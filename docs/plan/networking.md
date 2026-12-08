@@ -592,9 +592,12 @@ crates/core/client/src/
 
 apps/bot/src/
   main.rs            args and config only
-  scenario.rs        scripted scenarios: idle, walk, drive, enter as driver, enter as passenger
-  loadtest.rs        step up players until a budget breaks (M9)
-  record.rs          replay of the record format from observability.md
+  run.rs             session bring-up, tick pump, outcome
+  scenario.rs        scripted scenarios: idle, walk, vehicle_roundtrip, join_leave, load_step
+  replay.rs          --replay driver: VirtualClock, ReplayTransport, digest, exit codes
+  capture.rs         --record wiring
+  report.rs          metrics.jsonl, summary.json, position-log teardown
+  loadtest.rs        wiring only: connections into sixm-telemetry::loadtest (M9)
 
 crates/core/game-api/src/
   fake.rs            FakeGame behind feature "fake": headless Game implementation
@@ -609,6 +612,10 @@ crates/core/client/benches/    frame at 80 entities
 and the fake has three callers (client-core tests, `sixm-bot`, M6 headless resource tests), so it
 belongs in the crate whose traits it implements. Rejected for now: a separate `sixm-fake-game` crate
 (YAGNI below a few hundred lines; split in M9 if it grows).
+
+`apps/bot/src/loadtest.rs` wires connections and nothing else (rule 6): the step-up decision (which
+budget broke, when it has been broken for 30 consecutive seconds, the next step and the last good
+step) and the `summary.json` schema live in `crates/core/telemetry/src/loadtest.rs`.
 
 ### 2. Public interfaces
 
@@ -1061,7 +1068,7 @@ Sizes: S = one issue, M = one or two issues for one person plus AI within 1–3 
 | 21 | Join, leave, `EntityExit`, rejoin inside and outside the 30 s window | M4 | S |
 | 22 | D1 exit-test harness: 2 real clients plus 6 bots at 100 ms RTT / 1 % loss, owner-versus-observer log diff | M4 | M |
 | 23 | `sixm-sync::budget`: per-client accounting, ceiling enforcement, metrics | M9 | S |
-| 24 | `sixm-bot::loadtest`: step-up until a budget breaks, publish the curve | M9 | M |
+| 24 | Step-up until a budget breaks: logic in `sixm-telemetry::loadtest`, `apps/bot/src/loadtest.rs` wires the connections; publish the curve | M9 | M |
 | 25 | Transport decision point: keep `quinn` or replace it on the M9 numbers | M9 | S |
 | 26 | Hot-path allocation removal, criterion regression gates in CI | M9 | M |
 

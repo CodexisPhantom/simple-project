@@ -71,6 +71,7 @@ sequenceDiagram
     D-->>L: return
     W->>W: named mutex Local\SixM.client, else log and stay inert
     W->>W: tracing to LOCALAPPDATA SixM logs, VEH handler
+    W->>W: consume the launch file through sixm-layers::handoff, keep ConnectTarget
     W->>W: detour dxgi.dll swap-chain creation, before any device exists
     loop every 100 ms, up to 600 s
         W->>G: EnumProcessModules, CodeView RSDS match
@@ -79,12 +80,25 @@ sequenceDiagram
     W->>W: build identity, build data lookup
     W->>W: native scan, carrier detour, input hook
     W->>W: write status file, log ready
+    W->>W: sixm-client-core::connect with the ConnectTarget
 ```
 
 `DllMain` does nothing but `CreateThread` and return `TRUE`
 (`third_party/vicehook/src/core.cpp:759-771`). Everything else happens on the worker, including
 the `dxgi.dll` detour that [ADR-0019](decisions/0019-present-hook.md) requires before the layer
 creates a device.
+
+**Where the target server comes from.** The launcher writes the launch file
+(`%LOCALAPPDATA%\SixM\launch\pending.json`, [launcher.md](launcher.md) §9.2) before it starts the
+layer. The consumer is the host, not the client crate: once the log writer is up and still on the
+worker thread, `sixm-host` calls `sixm-layers::handoff` (`crates/adapters/layers/src/handoff.rs`,
+not behind the `install` feature), which checks freshness, returns the payload with its
+`ConnectTarget`, and renames the file to `pending.used.json`. The target then goes to
+`sixm-client-core::connect` (`crates/core/client/src/connect.rs`) as the first connection state, so
+"which server" is decided before any handshake exists. The host reads no file itself: the path and
+the format stay in `sixm-layers` (layering rule 3), and the game process never calls the services —
+the join ticket in the payload is the only credential the process holds
+([security.md](security.md) §7.2). Issue M5-019 implements the consume step.
 
 ## 4. Host profiles
 

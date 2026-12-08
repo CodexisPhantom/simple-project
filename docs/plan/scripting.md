@@ -139,7 +139,7 @@ Implementation plan, part 2.
 | `timers` | `CreateThread`, `Wait`, `SetTimeout`, `ClearTimeout`, `GetGameTimer` | both | none |
 | `state-bags` | `Entity(id).state`, `Player(id).state`, `GlobalState`, `GetStateBagValue`, `SetStateBagValue` | both | `statebag.read`, `statebag.write` |
 | `convars` | `GetConvar`, `GetConvarInt`, `SetConvar`, `SetConvarReplicated` | both; setters server only | `convar.read`, `convar.write` |
-| `ui` | `SendNUIMessage`, `RegisterNUICallback`, `SetNuiFocus` | client, M7 | `ui.page` |
+| `ui` | `SendNUIMessage`, `RegisterNUICallback`, `SetNuiFocus`, `SetNuiPageVisible` | client, M7 | `ui.page` |
 | `handlers` | the six guest entry points | guest exports | none |
 
 ### 2.4 WIT types to Lua values
@@ -188,7 +188,7 @@ never from a heuristic.
    without a capability tag is a hard error, so a new function cannot be added without deciding its
    permission); every name appears in `lua-names.toml`; no name mentions Lua; `handlers` covers
    exactly the documented entry points; no generated file would exceed its size budget.
-3. Render the four outputs of §3.2 into an in-memory tree.
+3. Render the outputs of §3.2 into an in-memory tree.
 4. Write, or with `--check` compare byte for byte and exit non-zero printing the first differing file
    with a unified diff of the first 40 lines.
 5. Every generated file starts with fixed text:
@@ -208,6 +208,7 @@ no absolute path, LF line endings. A test renders twice and compares.
 | API version constant | `crates/core/scripting/src/generated/version.rs` | both hosts, protocol handshake |
 | Capability enum | `crates/core/security/src/generated/capability.rs` | `sixm-security::capability` re-exports it; `sixm-resources` and `sixm-scripting` read it |
 | LuaLS stubs | `types/lua/sixm-api.lua` | editors inside a resource, `sixm types` |
+| Page message types (`.d.ts`) | `types/ui/<resource>.d.ts` | editors inside a resource's UI page source; one declaration per declared `ui_callbacks` message and callback ([ui.md](ui.md) §6) |
 | API markdown | `docs/api/<domain>.md`, `docs/api/README.md` | developers; generated so it never drifts |
 
 The capability enum is the only generated file outside `sixm-scripting`. It exists because
@@ -239,6 +240,12 @@ trigger-client-event = "TriggerClientEvent"
 [interface.state-bags]
 # A function exposed as a method on a table instead of a global:
 get = "Entity.state.get"        # reached as Entity(id).state[key]
+
+[interface.ui]
+send = "SendNUIMessage"
+register-callback = "RegisterNUICallback"
+set-focus = "SetNuiFocus"
+set-page-visible = "SetNuiPageVisible"
 ```
 
 ```toml
@@ -462,7 +469,10 @@ shape and the semantics are identical.
 | `ensure`, `restart`, `start`, `stop` console commands | same | The same words in the console, in `server.cfg` and in the `sixm` CLI |
 | server console | same, plus an in-game dev console (D18) | Same console on the server; the client gets a developer overlay showing its resources, errors and profiler |
 | `resmon` | `sixm resmon`, and `resmon` in either console | Runs on the server and on the client, per resource, exportable as NDJSON (§7.5) |
-| `SendNUIMessage`, `RegisterNUICallback` | same | Same pattern, typed messages, own origin per resource ([ADR-0010](decisions/0010-in-game-ui.md), M7) |
+| `SendNUIMessage(table)` | `SendNUIMessage(value)` | Same name and shape; `value` is typed, and must match the page's message schema in the manifest, generated from WIT ([ui.md](ui.md) §6) |
+| `RegisterNUICallback(name, cb)` | `RegisterNUICallback(name, fn)` | Same name and shape; `name` must be declared in `ui_callbacks` (§8), so a typo is `unknown_callback` instead of a callback that silently never fires |
+| `SetNuiFocus(hasFocus, hasCursor)` | `SetNuiFocus(has_focus, has_cursor)` | Same two booleans; the lease is renewed by the host page and force-released after 3 s, so a hung page cannot trap the player ([ui.md](ui.md) §7) |
+| (none; the page is loaded for as long as the resource runs) | `SetNuiPageVisible(visible)` | SixM-only. A visible page costs one renderer, so a page exists only while visible and is destroyed after `idle_page_secs` ([ui.md](ui.md) §2) |
 | natives called directly, `Citizen.InvokeNative` | typed game API; `InvokeNative(id, cells)` behind `game.native` | D17: client game access goes through a typed, game-agnostic API (`sixm-game-api`); raw natives are a declared capability checked against build data |
 | `PerformHttpRequest`, `SetHttpHandler` | absent in v1 | No `http.request` capability: the client network path is unverified under a layer (R3) and a fetch primitive multiplies the R9 surface. Later, behind a capability with an allowlist |
 | `LoadResourceFile` | `LoadResourceFile` | Reads only the files listed in the manifest `files`; a path outside the list is an error, not a `nil` |
@@ -470,6 +480,12 @@ shape and the semantics are identical.
 | Lua 5.4 | Lua 5.4 | Same version, same semantics, same scripts; only the sandbox and the typed layer differ |
 | `require` | absent | Scripts are declared in the manifest; a directory of files is a script list, not a module loader. Added later if it is missed (§Open questions) |
 | `debug` library | filtered `debug` | `traceback` and a filtered `getinfo` only, so scripts keep their traces and cannot hook the VM |
+
+The UI rows share one shape: no function takes a page argument, because a resource declares one
+`ui_page` (§8) and so has exactly one page ([ui.md](ui.md) §2). The other difference a resource
+author sees in the page's own code is the origin: `fetch('https://<resource>.sixm/__callback/<name>')`
+instead of `https://cfx-nui-<resource>/<callback>`, with nothing new to learn
+([ADR-0010](decisions/0010-in-game-ui.md)).
 
 ## 7. Developer experience (D18)
 
@@ -479,7 +495,10 @@ shape and the semantics are identical.
 types, `integer` versus `number` exactly as WIT says, enum literals as unions. `sixm types` installs
 it into a resource's `.luarc.json` or `.vscode/settings.json` `Lua.workspace.library` when the
 resource is scaffolded, so autocomplete works on the first keystroke. The second generated file,
-`types/lua/<resource>.lua`, types that resource's declared events, exports and commands.
+`types/lua/<resource>.lua`, types that resource's declared events, exports and commands. A resource
+with a `ui_page` gets a third, `types/ui/<resource>.d.ts`, which declares the messages its page
+receives and the callbacks it may call, so a TypeScript page has the completion the Lua side has
+(§3.2).
 
 ### 7.2 Typed events
 
@@ -588,7 +607,7 @@ degrades to the checks that need no parser plus a warning, and the choice become
 
 `resource.toml` at the package root mirrors `fxmanifest.lua`
 ([ADR-0017](decisions/0017-fivem-spirit.md)). Parsed by `sixm-resources` with `serde` and
-`deny_unknown_fields`: an unknown key is an error, never ignored, because a silently ignored `ui_pages`
+`deny_unknown_fields`: an unknown key is an error, never ignored, because a silently ignored `ui_page`
 is a bug the author finds in production.
 
 Schema, with the field types of the Rust structs listed in the Implementation plan part 3:
@@ -602,6 +621,7 @@ Schema, with the field types of the Rust structs listed in the Implementation pl
 | `shared_scripts`, `client_scripts`, `server_scripts` | `Vec<Utf8PathBuf>` | empty | must exist inside the package; load order is list order; `shared_scripts` load first |
 | `files` | `Vec<Utf8PathBuf>` | empty | the only files `LoadResourceFile` may read |
 | `ui_page` | `Utf8PathBuf` | absent | implies `ui.page`; starts the UI backend when the server hosts such a resource |
+| `ui_callbacks` | `Vec<UiMessage>` | empty | one entry per message across the bridge: `name`, `direction` (`script_to_page` or `page_to_script`), `fields` and `returns` in the type grammar below. An undeclared callback name is `unknown_callback` ([ui.md](ui.md) §6) |
 | `dependencies` | `Vec<DependencyReq>` | empty | `name@semver-req`; resolved to a total order at start |
 | `capabilities` | `BTreeSet<Capability>` | empty | unknown names are errors; granted-but-unrequested is a lint warning |
 | `[[events]]` | table array | empty | `name`, `direction`, `rate`, `burst`, `max_payload`, `fields`. The fields and their limits are [security.md](security.md) §3's and §5.1's; the value grammar is the type table below |
@@ -635,6 +655,16 @@ capabilities = ["game.read", "game.write", "statebag.read"]
 memory_mb       = 4
 cpu_ms_per_tick = 0.5
 threads         = 32
+
+[[ui_callbacks]]
+name      = "close"
+direction = "page_to_script"
+returns   = "bool"
+
+[[ui_callbacks]]
+name      = "contacts"
+direction = "script_to_page"
+fields    = { contacts = "list<string:1..64>" }
 
 [[events]]
 name        = "phone:send"
@@ -981,6 +1011,7 @@ pub struct ResourceProfile { /* the fields of §7.5 */ }
 pub struct Manifest {
     pub name: ResourceName, pub version: Version, pub scripts: ScriptSet,
     pub files: Vec<Utf8PathBuf>, pub ui_page: Option<Utf8PathBuf>,
+    pub ui_callbacks: Vec<UiMessage>,
     pub dependencies: Vec<DependencyReq>, pub capabilities: BTreeSet<Capability>,
     pub events: Vec<EventDecl>, pub exports: Vec<ExportDecl>, pub commands: Vec<CommandDecl>,
     pub limits: Limits,
@@ -1420,11 +1451,13 @@ interface ui {
     use types.{payload, host-error};
     /// Posts a message to this resource's own UI page.
     send: func(message: payload) -> result<(), host-error>;
-    /// Subscribes to a callback posted by the UI page.
+    /// Handles one callback the page calls, by declared name.
     register-callback: func(name: string, handler: func(payload: payload) -> result<payload, host-error>)
         -> callback-id;
-    /// Takes or releases keyboard and mouse focus. Needs ui.page.
-    set-focus: func(has-focus: bool);
+    /// Takes or releases keyboard focus and the cursor. Needs ui.page.
+    set-focus: func(has-focus: bool, has-cursor: bool);
+    /// Shows or hides this resource's page; showing materializes it. Needs ui.page.
+    set-page-visible: func(visible: bool) -> result<(), host-error>;
     /// An opaque callback identifier.
     type callback-id = u32;
 }

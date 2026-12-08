@@ -49,7 +49,7 @@ consume it.**
   crate for its own `LayerProfile`, so the host still owns *how our DLL enters the process*, while
   the crate owns *where the layer keeps its files*.
 - The launcher depends on `sixm-layers` (adapter) + `sixm-proto` (default port) + `sixm-common`
-  (logging, paths) + `sixm-security` (signature verify). Dependency direction stays
+  (logging, paths) + `sixm-security` (signature verify, `JoinTicket`). Dependency direction stays
   `apps -> adapters -> core`; nothing in core gains third-party knowledge.
 
 This narrows rule 3 rather than dropping it: "the facts about a layer's filesystem layout and
@@ -359,10 +359,10 @@ requires it; the layer's own configuration stays the user's business.
 Two mechanisms, one payload:
 
 - **Launch file** at `%LOCALAPPDATA%\SixM\launch\pending.json`, written by the launcher before the
-  spawn: a nonce, the target address, the launcher version, the channel, and where the address came
-  from. The DLL reads it, renames it to `pending.used.json` (single use, and the record survives for
-  a report), and writes the nonce into the status file so the launcher can prove the two belong
-  together.
+  spawn: a nonce, the target address, the join ticket, the launcher version, the channel, and where
+  the address came from. The game process consumes it through `sixm-layers::handoff`, which renames
+  it to `pending.used.json` (single use, and the record survives for a report); the client writes the
+  nonce into the status file so the launcher can prove the two belong together.
 - **Environment variable** `SIXM_LAUNCH` holding the same path. It exists so a user who starts the
   layer by hand can point at a launch the launcher prepared, and because it costs nothing. The
   launcher does **not** put the payload itself in the environment: a file is structured, has a
@@ -372,18 +372,26 @@ Two mechanisms, one payload:
   consumed. The window is short because a layer loads mods *before* it maps the game image
   (`third_party/larp/apps/larp/src/main.rs:270-283`), so the read happens seconds after the spawn on
   Windows. A stale file therefore cannot hijack a manual start hours later.
-- Nothing in the payload is secret: a server address, a nonce and versions. If M8 direct connect
-  needs an account token, the token is passed the same way and the file is written with an
-  owner-only ACL; that is [`security.md`](security.md)'s call.
+- **The payload is the address and the join ticket, nothing else.** The launcher asks the services
+  for the ticket, bound to the target server's identity key, and the game process presents it in the
+  `Hello` ([`security.md`](security.md) §7.2). Neither an account token nor a session token ever
+  reaches the game process: that process runs remote code and never calls the services itself. The
+  file is written with an owner-only ACL because it now carries a credential.
+- If the ticket expires before the DLL connects (a slow layer start), the DLL reports
+  `ticket_expired` in `last_error` and waits; the launcher mints a fresh ticket and rewrites the
+  launch file, so the long-lived credentials stay in the launcher process
+  ([`security.md`](security.md) §7.2).
 - Whether environment variables survive the layer's Proton wrapper scripts is **unknown** (spike 12);
   the fixed-path fallback exists so a Proton build without env pass-through still connects.
 - The directory comes from `sixm-telemetry::paths`, like every other SixM path, so the launcher adds
   one `launch_dir()` next to `status_dir()` in [`observability.md`](observability.md)'s path module
   rather than hard-coding a second convention. Name: `%LOCALAPPDATA%\SixM\launch\pending.json`.
-- The read side lives in the client, and no other plan document defines it yet: whoever owns the
-  client's start-up sequence ([`game-adapter.md`](game-adapter.md)'s `sixm-host`, or
-  `sixm-client-core`) needs the matching "consume the launch file, then connect" step. Recorded as an
-  open question rather than assumed to exist.
+- **The read side already exists and is `sixm-layers::handoff`**
+  (`crates/adapters/layers/src/handoff.rs`, not behind the `install` feature, so the DLL links no
+  install code). In the game process `sixm-host` consumes the launch file at start-up — after
+  logging is up, on the worker thread, never in `DllMain` — and passes the resulting `ConnectTarget`
+  to `sixm-client-core::connect` (`crates/core/client/src/connect.rs`). Issue M5-019 implements that
+  step; [`game-adapter.md`](game-adapter.md) §3 places it in the process.
 
 ### 9.3 Direct connect
 
@@ -399,10 +407,11 @@ Two entry points into one path:
 - Also accepted, M8: a server row chosen in the server browser, which produces the same
   `ConnectTarget`.
 
-Rejected: a Steam-style join token or a launcher-owned relay between client and server. The client
-DLL speaks QUIC to the server directly (M1 spike 6); a relay exists only as Q1's fallback, in which
-case the launch payload's target becomes the launcher's loopback relay and the relay address comes
-from the launcher — a change confined to `handoff.rs`.
+Rejected: a Steam-style join token in place of the direct connection, and a launcher-owned relay
+between client and server. The client DLL speaks QUIC to the server directly (M1 spike 6) and
+carries only the 60 s join ticket of §9.2; a relay exists only as Q1's fallback, in which case the
+launch payload's target becomes the launcher's loopback relay and the relay address comes from the
+launcher — a change confined to `handoff.rs`.
 
 ### 9.4 Start to connected
 
@@ -416,13 +425,13 @@ sequenceDiagram
     Note over D,L: every D to L arrow is a write to the status file, never a socket
     U->>L: Press Play
     L->>F: Shadow scan, then install or verify sixm-client.dll
-    L->>L: Delete old status file, write pending.json, set SIXM_LAUNCH
+    L->>L: Delete old status file, request join ticket, write pending.json, set SIXM_LAUNCH
     L->>G: Spawn with profile args and cwd
     G->>D: LoadLibraryW from the mods folder
     D->>D: Take Local mutex, start worker thread
     D->>L: status phase=image_found, then game_api_ready, with path and build
     L->>U: Show phase, installed version, build id
-    D->>D: Read pending.json, rename to pending.used.json
+    D->>D: sixm-layers::handoff consume, then sixm-client-core::connect
     D->>L: status server_state=connecting, then connected or refused
     L->>U: Show server, last_error text, export button
 ```
@@ -443,8 +452,8 @@ Failure cases and what the user sees:
 
 ## 10. Log and crash-dump export
 
-One action, one artifact: `sixm-diagnostics-<unix>.zip`. [`observability.md`](observability.md) §8
-owns the artifact: its contents, the 200 MB cap and its derivation, the drop order, the privacy pass
+One action, one artifact: `exports\sixm-report-<UTC>.zip`. [`observability.md`](observability.md) §8
+owns the artifact: its contents, the 100 MB cap and its derivation, the drop order, the privacy pass
 and `--no-dumps`. This document owns only the launcher's share of it.
 
 - The launcher contributes the entries observability §8 does not produce: the launcher's own log,
@@ -452,9 +461,9 @@ and `--no-dumps`. This document owns only the launcher's share of it.
   is active, the used launch file, and the machine summary (OS build, GPU and driver, layer id and
   version, launcher version, client DLL version and its hash, game build as reported in the status
   file, and the resolved mods folders with any shadowing copy marked).
-- Written where observability §8 says (next to the launcher binary), falling back to
-  `%LOCALAPPDATA%\SixM\exports\` when that directory is not writable, which is the normal case for
-  a machine-wide install. The window shows the contents and the size before writing anything, as §8
+- Written into the `exports\` folder next to the launcher binary, falling back to
+  `%LOCALAPPDATA%\SixM\exports\` when that directory is not writable, which is the normal case for a
+  machine-wide install. The window shows the contents and the size before writing anything, as §8
   requires, and reveals the file afterwards.
 - The launcher never redacts on its own terms: it hands the text entries to §8's privacy pass and
   reports the per-file redaction count, so there is one redaction policy, not two.
@@ -477,8 +486,8 @@ and `--no-dumps`. This document owns only the launcher's share of it.
 | Server browser | master list rows, filters, player counts | join | M8 |
 
 Screen state lives in `apps/launcher/src/screens/` as thin bindings; every decision worth a test
-(detection, install, verify, launch, report) lives in `sixm-layers`, per the app rule in
-`00-context.md` §5.3 rule 6.
+(detection, config migration, install, verify, launch, report) lives in `sixm-layers`, per the app
+rule in `00-context.md` §5.3 rule 6.
 
 ## 12. Linux (M10)
 
@@ -506,11 +515,15 @@ its own ([ADR-0013](decisions/0013-platforms.md), R6). What is known and what is
 | Candidate scan: 4 levels, 2 s | one bounded pass over five roots; a stalled scan is worse than a missed candidate | initial, tune in M5 |
 | Status poll 250 ms | one quarter of D1's 2 s "join visible to others" budget, so the launcher's feedback never dominates that number | initial, tune in M5 |
 | Lock retry: 3 × 250 ms | covers a transient antivirus handle; a running game never releases | initial, tune in M5 |
-| Launch file freshness 120 s | launcher write to DLL read is a few seconds on Windows (mods load before the image map) plus cold-start slack | initial, tune in M5 |
+| Launch file freshness 120 s | launcher write to the in-process read is a few seconds on Windows (mods load before the image map) plus cold-start slack | initial, tune in M5 |
 | Manifest fetch: 10 s, 2 attempts | one retry on a transient failure; longer blocks the first window | initial, tune in M5 |
 | `--apply-update` wait 30 s | a launcher exits in well under a second; 30 s keeps a hung old process from blocking forever | initial, tune in M5 |
-| Launcher RSS ≤ 80 MB | Slint with no webview, against the 250 MB CEF budget the design avoids (D15, ADR-0011) | initial, measured in M5 |
-| Window interactive ≤ 1 s | the launcher's only user-facing latency budget | initial, measured in M5 |
+| Launcher RSS ≤ 80 MB | Slint with no webview, against the 250 MB CEF budget the design avoids (D15, ADR-0011) | initial, measured in step 14 |
+| Window interactive ≤ 1 s | the launcher's only user-facing latency budget | initial, measured in step 14 |
+
+Both budgets sit outside D15, and [`performance.md`](performance.md) holds them as the single
+source, in its "Launcher (outside D15)" table; the derivations stay in this table and step 14 is the
+measurement.
 
 ## Implementation plan
 
@@ -531,7 +544,7 @@ apps/launcher/
   src/
     main.rs                //! crate doc; arg dispatch: normal | --apply-update | sixm:// URL
     error.rs               one Error enum, anyhow at the boundary
-    config.rs              launcher config load/save through sixm-common paths
+    config.rs              the config serde struct and load/save; migration lives in sixm-layers
     wiring.rs              builds the real UpdateSource, ProcessProbe, and the Slint callbacks
     update_apply.rs        the --apply-update helper command
     screens.rs             screen enum and transitions; no policy
@@ -551,7 +564,8 @@ crates/adapters/layers/
     error.rs
     layer.rs               LayerId, LayerProfile, LayerCapabilities
     profile.rs             embedded + override loading of data/layers/*.toml
-    detect.rs              fingerprint scoring of one root, ambiguity rule
+    detect.rs              fingerprint scoring of one root, ambiguity rule, digest revalidation
+    config.rs              launcher config schema version and migration to the current one
     locate.rs              Environment -> ModsFolders, data folders, exe candidates
     install.rs             InstallPlan, atomic install, rollback, uninstall      [install]
     shadow.rs              stale-copy scan across the three folders
@@ -564,7 +578,7 @@ crates/adapters/layers/
     platform/windows.rs    ReplaceFileW/MoveFileExW, Toolhelp process probe, ACL
     platform/linux.rs      prefix path mapping, XDG handler; starts empty
   tests/
-    detect.rs  install.rs  manifest.rs  handoff.rs  status.rs  report.rs
+    detect.rs  config.rs  install.rs  manifest.rs  handoff.rs  status.rs  report.rs
 ```
 
 `data/layers/` at the repo root holds the profile files (`larp.toml`, `larp-amd.toml`,
@@ -658,6 +672,7 @@ pub trait ProcessProbe { fn running(&self, exe_name: &str, root: &Path) -> Resul
 
 // sixm-layers::handoff
 pub struct LaunchRequest { pub nonce: Uuid, pub created_at: SystemTime, pub target: ConnectTarget,
+                           pub ticket: Option<JoinTicket>,   // None in developer mode; never a token
                            pub channel: Channel, pub launcher: Version, pub origin: ConnectOrigin }
 pub fn write_pending(request: &LaunchRequest, dir: &Path) -> Result<PathBuf, HandoffError>;
 pub fn consume(dir: &Path, now: SystemTime) -> Result<Option<LaunchRequest>, HandoffError>;
@@ -676,7 +691,7 @@ pub fn watch(path: &Path, sink: impl Fn(Status)) -> WatchHandle;
 pub struct ReportRequest { pub launch: Option<PathBuf>, pub include_dumps: bool,
                            pub include_layer_log: bool }
 pub struct Caps { pub total_bytes: u64, pub per_file_bytes: u64 }
-pub const CAPS: Caps;                    // 200 MB total and its drop order: observability.md §8
+pub const CAPS: Caps;                    // 100 MB total and its drop order: observability.md §8
 pub fn assemble(request: &ReportRequest, out_dir: &Path) -> Result<PathBuf, ReportError>;
 
 // sixm-security::signature
@@ -778,7 +793,7 @@ the file. The four fields this document needs from it, which §4 already leaves 
 | `launch_nonce` | string, uuid | echoes the launch file's nonce; delete-before-start is the primary correlation, this is the second check |
 | `server_address` | string or null | the address the client was told to reach, taken from the launch file |
 | `server_state` | `none`, `connecting`, `connected`, `refused` | the connection state the launcher shows |
-| `last_error` | `{ code, message }` or null | the failure the launcher renders, including a protocol rejection reason |
+| `last_error` | `{ code, message }` or null | the failure the launcher renders, including a protocol rejection reason or `ticket_expired` (§9.2) |
 
 A rejected protocol version is not a `loader_state`: it arrives as `server_state = refused` with the
 server's reason in `last_error`. This document introduces no second state vocabulary, so the
@@ -798,12 +813,14 @@ Launch file, `%LOCALAPPDATA%\SixM\launch\pending.json`:
   "launcher": { "version": "0.1.0", "pid": 19044 },
   "channel": "stable",
   "origin": "uri",
-  "target": { "address": "play.example.net:30120" }
+  "target": { "address": "play.example.net:30120" },
+  "ticket": "<163 B, base64url; null in developer mode>"
 }
 ```
 
-`origin` is `uri | field | browser | last`. The DLL renames the file to `pending.used.json` when it
-consumes it.
+`origin` is `uri | field | browser | last`. `sixm-layers::handoff` renames the file to
+`pending.used.json` when it consumes it. The file carries an address and a join ticket — never an
+account or session token, so a leaked file costs one single-use 60 s ticket and nothing else.
 
 Layer profile, `data/layers/larp.toml`:
 
@@ -886,7 +903,8 @@ report the layer (the diagnostics zip includes the tree).
 
 **Direct connect.** 1) `sixm://play.example.net:30120` arrives (URL handler or field or M8 browser)
 → parse with the default port from `sixm-proto`. 2) Layer ready and DLL installed and not shadowed.
-3) Write `pending.json`, set `SIXM_LAUNCH`, spawn the layer. 4) Watch the status file; show
+3) Request the join ticket from the services, write `pending.json` (address + ticket), set
+`SIXM_LAUNCH`, spawn the layer. 4) Watch the status file; show
 `phase` moving through `loading → image_found → game_api_ready → in_game`, with `server_state`
 `connecting → connected`. 5) On `server_state = refused`, show `last_error`; on `loader_state` other
 than `initialised`, show the matching diagnostic (§9.4); on no status file and a dead process, show
@@ -914,7 +932,7 @@ Each step is one or two issues of size S or M, mapped to its milestone.
 | 1 | `sixm-layers` skeleton, `data/layers/*.toml` schema, embedded plus override loading, `LayerProfile` | M5 | S | unit: parse every shipped profile; unknown field rejected; override wins |
 | 2 | `locate.rs`: `Environment` → `ModsFolders`, install folder, data folders, exe candidates | M5 | S | unit: three folder orders per profile; missing `LOCALAPPDATA`; Windows and Linux separators |
 | 3 | `detect.rs`: fingerprint scoring, ambiguity rule, candidate roots, bounded scan | M5 | M | unit: larp vs larp-amd on fixture trees; ties → `Ambiguous`; empty root → `Unknown` |
-| 4 | Launcher config: load, save, migrate, fingerprint revalidation | M5 | S | unit: round-trip; schema bump; changed fingerprint triggers redetect |
+| 4 | Launcher config: the serde struct and load/save in `apps/launcher`, schema migration in `sixm-layers::config`, fingerprint revalidation in `detect.rs` | M5 | S | unit: round-trip; schema bump; changed fingerprint triggers redetect |
 | 5 | `install.rs`: `.part` staging, hash verify, `ReplaceFileW`/`MoveFileExW`, `.old` rollback, uninstall | M5 | M | integration on a temp dir: install, reinstall, rollback, uninstall; locked target simulated by an open handle |
 | 6 | `process.rs`: `ProcessProbe`, layer-running gate, `Local\sixm-launcher` single instance | M5 | S | unit with a fake probe; manual: install blocked while the game runs |
 | 7 | `shadow.rs`: three-folder scan, identity check, `wins` decision | M5 | S | unit: fixture with copies in each folder; renamed copy not matched by name |
@@ -929,16 +947,15 @@ Each step is one or two issues of size S or M, mapped to its milestone.
 | 16 | `sixm://` handler: `HKCU` registration, argument parsing, single-instance forwarding | M5 | S | unit: URI parser (host, host:port, `[v6]:port`, malformed); manual: browser link starts the launcher |
 | 17 | Version summary on Home: launcher, DLL, layer, build from the status file | M5 | S | unit: mismatch matrix renders the right state |
 | 18 | Server browser data model, master-list fetch, rows and filters | M8 | M | unit: paging, filters, offline master list; see [`services.md`](services.md) |
-| 19 | Account login and token storage in the launcher | M8 | M | unit: token never written to logs or a report; see [`security.md`](security.md) |
+| 19 | Account login and token storage in the launcher; join ticket request for a direct connect | M8 | M | unit: the token never reaches a log or a report; the launch file carries the ticket, never the account or session token |
 | 20 | Launch a server from a browser row (same `ConnectTarget` path) | M8 | S | integration: browser row and URI produce identical launch files |
 | 21 | Linux launcher build: prefix path mapping, Proton release detection, start via the release scripts | M10 | M | manual on Linux: detect, install into the prefix, start, status file; depends on spike 12 |
 | 22 | VIctory profile and start path once spike 11 answers | M10 | M | manual: detect and start the released build; profile data only |
 | 23 | `sixm://` on Linux through an XDG `.desktop` entry | M10 | S | manual: link opens the launcher |
 
 No hot-path benchmark: the launcher has no per-frame work. Its measurable budgets are startup
-(≤ 1 s to an interactive window) and RSS (≤ 80 MB), both measured in step 14.
-[`performance.md`](performance.md) carries no launcher row today; these two numbers stay here and in
-the M5 exit note unless that document takes them.
+(≤ 1 s to an interactive window) and RSS (≤ 80 MB), both measured in step 14 and owned by
+[`performance.md`](performance.md)'s "Launcher (outside D15)" table; §13 keeps the derivations.
 
 ### 6. Tests
 
@@ -992,5 +1009,5 @@ the M5 exit note unless that document takes them.
 10. **Launcher packaging and self-update on Linux.** AppImage, `.deb` or a tarball, and whether the
     launcher may replace its own binary outside a package manager's knowledge. M10.
 11. Default server port: resolved, `sixm_proto::DEFAULT_PORT = 30210` (initial; chosen not to clash with a FiveM server on 30120 on the same host), owned by [networking.md](networking.md).
-12. Launch file read side: resolved, `sixm-client` passes its path to `sixm-client-core`, which reads it and connects; [game-adapter.md](game-adapter.md) is not involved.
+12. Launch file read side: resolved, `sixm-host` consumes it through `sixm-layers::handoff` at start-up (after logging, on the worker thread) and passes the `ConnectTarget` to `sixm-client-core::connect`; issue M5-019 implements it, and [game-adapter.md](game-adapter.md) §3 places it in the process (§9.2).
 13. One `config.toml` shared by launcher and client: resolved, kept as one file with per-section ownership.

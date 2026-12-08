@@ -578,7 +578,7 @@ crates/core/resources/
     lib.rs
     error.rs
     config.rs       store roots, size caps, trust policy path
-    manifest.rs     `resource.toml`: scripts, files, ui page, capabilities, event schemas
+    manifest.rs     `resource.toml`: scripts, files, `ui_page`, capabilities, event schemas
     package.rs      `Package`, `Manifest`, load/unpack, the generated `MANIFEST.toml` view
     package/digest.rs  per-file `sha256` + `size`, path canonicalisation (reject `..`, links)
     signature.rs    verify a package against a publisher key (`sixm_security::signature`)
@@ -832,7 +832,7 @@ Each step is one or two issues of size S or M. Mapped to the milestones in
 | 14 | `sixm-resources::signature` + `trust`: package verification, operator policy, enabled digests | M6 | M | tampered file, unknown `key_id`, edited policy all fail closed |
 | 15 | Host-function capability argument in the generated glue, and the audit hook | M6 | M | one denied call per capability in an integration test; no unguarded `pub fn` remains |
 | 16 | Sandbox verification obligations (§8.1): fuzz targets 5 and 6, patch-release tracking note in `sixm-scripting` | M6 | M | fuzz corpus runs 100 k executions clean in CI |
-| 17 | CEF origin, navigation and CSP enforcement, scheme allowlist, remote-origin capability | M7 | M | integration: a page cannot reach a remote host, another origin, or a file |
+| 17 | CEF origin, navigation and CSP enforcement, scheme allowlist | M7 | M | integration: a page cannot reach a remote host, another origin, or a file |
 | 18 | Auth service: argon2id parameters, token minting, refresh rotation with reuse detection, `kid` rotation with overlap | M8 | M | unit + integration; a retired `kid` stops verifying once the overlap ends |
 | 19 | Ticket key distribution and licence enforcement at the master list | M8 | M | unlicensed server absent from the list and its tickets refused |
 | 20 | Update-manifest verification in the launcher against the pinned anchors (with `sixm-security::signature`) | M8 | S | bad signature, unknown key, downgrade all refuse and keep the old DLL |
@@ -851,7 +851,7 @@ result; 18-20 are M8 and unblock nothing before it.
 | Integration | loopback QUIC with a test server | handshake order, protocol mismatch, ticket rejection, fingerprint mismatch |
 | `sixm-bot` | `apps/bot` scenarios | flood an event name, flood the aggregate, send malformed payloads, claim an entity it does not own, teleport, reconnect with a spent ticket |
 | Fuzz | `cargo-fuzz`, one crate per surface, nightly CI job | 1 `token_decode`, 2 `ticket_decode`, 3 `event_payload`, 4 `manifest_parse` (M6), 5 `lua_chunk` and 6 `host_function` (M6), 7 `ui_bridge` (M7) |
-| In-game | `sixm-client` in the layer | the client process holds no credential; a resource with a remote-origin UI page works only when the capability is granted |
+| In-game | `sixm-client` in the layer | the client process holds no credential; a UI page reaches no network, no other origin and no file (§11 item 5) |
 
 Fuzz targets 1-3 land with step 3/5 (M3), 4-6 with M6 (step 15), 7 with M7. Each target runs a
 5-minute budget per PR and a longer nightly run; the `fuzz` crates are separate workspaces because
