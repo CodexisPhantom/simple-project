@@ -70,9 +70,8 @@ policy is ours to enforce.
 - Open question: the pack-time rule belongs to `crates/core/resources/src/bundle.rs`, an M6-owned crate,
   but no M6 issue lists it. Either M6-003 grows by one validation rule or this issue edits that file; the
   issue needs the owner's decision so two people do not add it twice.
-- Open question: the manifest field is `ui_page` (singular, [scripting.md](../scripting.md#8-the-manifest))
-  while [security.md](../security.md#11-cef-hardening) mentions `ui_pages` in passing; the singular is what
-  the schema and the parser say, and this issue follows the schema.
-- Remote-origin capability: [security.md](../security.md#5-work-order) row 17 names one, while
-  [security.md](../security.md#11-cef-hardening) item 5 says there is no v1 path that widens
-  `connect-src`. This issue implements the item-5 behaviour; see M7-009's notes for the conflict.
+- Resolved in session C: the manifest field is `ui_page`, singular
+  ([scripting.md](../scripting.md#8-the-manifest)); security.md's `ui_pages` is corrected to match.
+- Resolved in session C: there is no remote origin in v1
+  ([security.md §11](../security.md#11-cef-hardening) wins, and work order row 17 no longer names a
+  remote-origin capability), so the origins here are the only ones; M7-009 adds the policy on top.

@@ -3,7 +3,7 @@
 - Milestone: M5 — Launcher v1
 - Labels: owner/dev-a, area/sixm-launcher, type/test, status/provisional, platform/windows
 - Size: M
-- Depends on: M4-012, M5-001, M5-002, M5-003, M5-004, M5-005, M5-006, M5-007, M5-008, M5-009, M5-011, M5-012, M5-014, M5-016, M5-017
+- Depends on: M4-012, M5-001, M5-002, M5-003, M5-004, M5-005, M5-006, M5-007, M5-008, M5-009, M5-011, M5-012, M5-014, M5-016, M5-017, M5-019
 - Budget: none
 
 ## Context

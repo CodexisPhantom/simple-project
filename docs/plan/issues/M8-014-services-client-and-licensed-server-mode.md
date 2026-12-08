@@ -9,7 +9,7 @@
 ## Context
 
 Everything M8 builds so far is a service nobody calls. This issue is the caller: the
-`ServicesClient` in `sixm-security` that the launcher, the client and the server all use, and the three
+`ServicesClient` in `sixm-security` that the launcher and the server both use, and the three
 modules that turn `sixm-server` from a developer-mode server into a licensed one
 ([services.md §1](../services.md#1-scope-and-boundaries) module tree, `apps/server/src/{config,license,
 admission,listing}.rs`).
@@ -76,12 +76,10 @@ ticket verification is M3-013, and the app builds and calls them.
 
 ## Notes / references
 
-- Spikes that can change this issue: **M1-006** (outbound networking from the DLL under each layer, R3).
-  [services.md §7](../services.md#7-spike-dependencies) expects the ticket request to be an in-game HTTPS
-  call by `sixm-client-core` and, if spike 6 fails, the launcher to relay it. Note that
-  [security.md §7.2](../security.md#72-join-ticket--launcher-to-server-60-seconds-single-use) already puts
-  minting in the launcher, which would make the relay unnecessary — the contradiction is recorded in the
-  milestone report and does not block this issue, which is the non-DLL half either way.
+- Resolved in session C: the launcher requests the join ticket from the services
+  ([security.md §7.2](../security.md#72-join-ticket--launcher-to-server-60-seconds-single-use) wins); the
+  game process never calls the services and never holds an account token, so services.md §7 has no
+  in-game HTTPS call, this issue needs no relay, and no spike gates it.
 - This issue carries [services.md](../services.md) work order row 16 and the "licence enforcement at the
   master list" half of [security.md](../security.md) work order row 19 that is not already in M8-006.
 - Open question: where `services.rs` gets its trust anchors for the services' TLS certificate. The client

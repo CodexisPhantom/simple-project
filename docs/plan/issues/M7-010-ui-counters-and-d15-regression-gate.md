@@ -64,8 +64,8 @@ review, and the harness that compares benchmarks exists from M0-004 while the gr
 - Open question: [observability.md](../observability.md#52-client-counters-sampled-or-recorded-on-the-game-thread)
   has no CEF-specific rows today, so this issue adds them. Names follow the existing `sixm_client_`
   convention; the final spelling is decided once, in the registry, not in the code comments.
-- Contradiction found: [performance.md](../performance.md#how-each-budget-is-measured) measures B4 with "M7
-  UI test with 5 UI pages" while [ui.md](../ui.md#2-ui-pages-origins-and-file-serving) caps `max_pages` at
-  4. Either the B4 test raises the cap for the measurement or performance.md is corrected to 4.
+- Resolved in session C: [performance.md](../performance.md#how-each-budget-is-measured) measures B4 with
+  the M7 UI test at 4 UI pages, the `max_pages` value of
+  [ui.md](../ui.md#2-ui-pages-origins-and-file-serving).
 - Open question: the working-set walk needs a job object or `NtQueryInformationProcess`; whichever is
   chosen, the sampling must stay off the game thread, as `sixm_client_ram_private_mb` already does.

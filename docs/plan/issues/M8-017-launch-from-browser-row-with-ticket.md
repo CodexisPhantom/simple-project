@@ -42,8 +42,7 @@ launcher mints a second ticket and rewrites the file.
 - The `ServicesClient` transport: M8-014.
 - The browser screen itself: M8-007.
 - The launch file's read side in the client (`sixm-host` / `sixm-client-core`), including the rename to
-  `pending.used.json`: M5-006 owns the mechanism, M3-003 the connection. See Notes: the read side is
-  recorded as an open question in launcher.md rather than assumed to exist.
+  `pending.used.json`: M5-006 owns the mechanism, M5-019 the consume step, M3-003 the connection.
 - Developer-mode and direct-connect joins, which must keep working with no account and no ticket: M5-006.
 - A launcher relay for the game's QUIC traffic: only if M1-006 fails, and then it is an ADR plus its own
   issue.
@@ -73,20 +72,18 @@ launcher mints a second ticket and rewrites the file.
 
 ## Notes / references
 
-- Spikes that can change this issue: **M1-006** (outbound networking from the DLL under each layer, R3).
-  If the DLL cannot reach the services, [services.md §7](../services.md#7-spike-dependencies) has the
-  launcher proxy ticket requests over a loopback IPC channel, which adds a live channel beside the launch
-  file and turns the payload's target into the relay address
-  ([launcher.md §9.3](../launcher.md#93-direct-connect)). Note the contradiction with
-  [security.md §7.2](../security.md#72-join-ticket--launcher-to-server-60-seconds-single-use), which
-  already mints in the launcher and adds "no new IPC surface"; the milestone report records it.
+- Resolved in session C: the launcher requests the join ticket from the services
+  ([security.md §7.2](../security.md#72-join-ticket--launcher-to-server-60-seconds-single-use) wins); the
+  game process never calls the services and never holds an account token, so ticket requests need no IPC
+  channel and no relay. The remaining M1-006 contingency is the game's own QUIC path, which M5-006
+  owns.
 - Open question: the status-file field name and shape for `ticket_expired`. [security.md §7.2](../security.md#72-join-ticket--launcher-to-server-60-seconds-single-use)
   names the concept; the status-file schema is owned by M5-007 and by
   [observability.md §4](../observability.md), so this issue agrees the field with that owner instead of
   inventing it.
-- Open question: launcher.md's §9.2 read side — "consume the launch file, then connect" in the client —
-  is recorded there as an open question with no owner. If M5-006 does not implement it, this issue cannot
-  prove the end-to-end criterion; the dependency list makes that visible rather than hidden.
+- Resolved in session C: the read side is M5-019 — `sixm-host` calls `sixm-layers::handoff` consume at
+  startup and passes the `ConnectTarget` to `sixm-client-core::connect` — so the end-to-end criterion
+  below has an owner.
 - The 60-second ticket lifetime is not extended here. If the measured layer start exceeds it, the answer is
   the refresh loop above, not a longer ticket: revocation visibility within a minute is the property
   ([services.md §4](../services.md#4-how-a-game-server-validates-a-player)).

@@ -62,10 +62,9 @@ builds, and the scheme allowlist asserted end to end.
   does OSR plus site isolation give one renderer per origin; if not, the isolation claim weakens and
   per-resource browsers come back as the answer to ui.md question 4), M1-012 (the same question under
   Proton, where the sandbox may be off entirely).
-- Contradiction found: [security.md](../security.md#5-work-order) row 17 names a "remote-origin
-  capability" while [security.md](../security.md#11-cef-hardening) item 5 states there is no v1 path that
-  widens `connect-src`. This issue implements item 5; a remote-origin capability would be a new decision,
-  not an extension of ADR-0007.
+- Resolved in session C: [security.md §11](../security.md#11-cef-hardening) wins — there is no remote
+  origin in v1, work order row 17 no longer names a remote-origin capability, and this issue implements
+  item 5 unchanged.
 - Open question: [security.md](../security.md#open-questions) question 1 says the sandbox question "needs
   an answer before M7 starts". Spike 8 answers it; if the answer arrives late, this issue is blocked rather
   than reordered.

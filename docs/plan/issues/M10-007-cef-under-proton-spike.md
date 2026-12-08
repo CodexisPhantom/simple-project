@@ -61,7 +61,7 @@ path is added (D10). So this spike has a defined answer for one of its two outco
 - One of two outcomes is recorded with evidence:
   - shared textures open and a page composites in the present hook — screenshot plus the numbers; or
   - they do not, and the documented fallback is asserted on Linux: `ui.available = false`, no page
-    materialised, `SendUiMessage` a logged no-op, no CEF process started, and a RAM delta near zero
+    materialised, `SendNUIMessage` a logged no-op, no CEF process started, and a RAM delta near zero
     against the no-UI client (ui.md §9, D10).
 - The pull request states whether the harness was throwaway or M7's own code, and the merged diff
   contains no production code that the result did not justify.

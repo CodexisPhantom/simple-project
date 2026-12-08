@@ -66,7 +66,7 @@ with both ends of the log compared.
   ([observability.md §3](../observability.md#3-client-crash-handling)).
 - The clock check passes: the worst `CLOCK` uncertainty of every observer is inside one tick, so the
   comparison is admissible ([observability.md §6.1](../observability.md#61-timeline)).
-- B5 held alongside: `sixm_server_tick_us` p99 <= 20 000 µs with no overrun counter above zero in the last
+- B5 held alongside: `sixm_server_tick_us` p99 <= 16 600 µs with no overrun counter above zero in the last
   10 minutes ([observability.md §5.3](../observability.md#53-server-counters)); B6 read from the client
   counters against [networking.md §10.2](../networking.md#102-the-d1-case-8-players-2-real--6-bots).
 - The run is reproducible: a second 5-minute run at the same simulated conditions, in its own session

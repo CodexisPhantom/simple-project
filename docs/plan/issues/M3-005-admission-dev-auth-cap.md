@@ -79,11 +79,9 @@ development connect.
 - Open question 12 of [networking.md](../networking.md#open-questions): whether developer-mode names
   must be unique per server. This issue's behaviour is "not reserved, duplicates allowed"; if M8
   decides otherwise, a name reservation lands in M8 and nothing on the wire changes.
-- The `sixm-security` module tree is described differently in
-  [security.md §1](../security.md#1-crates-and-modules) (`key.rs`, `token.rs`, `ticket.rs`,
-  `rate.rs`, `config.rs`) and [services.md §1](../services.md#1-crates-and-modules)
-  (`keys.rs`, `token/token.rs`, `token/session.rs`, `token/join_ticket.rs`, `rate_limit.rs`). This
-  issue follows security.md, which owns the crate. The conflict is reported to the plan owner.
+- Resolved in session C: `sixm-security` follows security.md §1 (`key.rs`, `signature.rs`,
+  `token.rs`, `ticket.rs`, `rate.rs`), and services.md now uses the same file names, so the two
+  documents agree and Scope lists the only module names in the plan.
 - `PlayerCount` counts admitted sessions only; a session inside the 30 s retention window after a
   disconnect does not hold a slot, otherwise a reconnect storm could lock a full server out of its
   own players. Stated here because no document says which side of that line retention falls on.

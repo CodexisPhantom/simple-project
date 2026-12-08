@@ -62,10 +62,10 @@ Screens hold no decisions; every rule worth a test lives in `sixm-layers`
 
 - Spikes that can change this issue: none. The shell renders whatever the status file holds, so no
   M1 result changes it.
-- The numbers are launcher-local: [performance.md](../performance.md) carries no launcher row today,
-  so `Budget:` is `none` and the 1 s window and 80 MB RSS targets live in
-  [launcher.md §13](../launcher.md#13-numbers-in-this-document). Whether performance.md gains a
-  launcher row is an open question for the owner (see report).
+- Resolved in session C: the 1 s window and the 80 MB RSS targets live in
+  [performance.md](../performance.md)'s launcher table, outside D15, measured in launcher.md work order
+  step 14; [launcher.md §13](../launcher.md#13-numbers-in-this-document) points to it. `Budget:` stays
+  `none` because no frame, tick or network budget applies to the launcher.
 - The UI file list in [launcher.md](../launcher.md#1-crates-and-modules) has no error dialog file:
   the dialog is currently expected to live in `app.slint`. If it grows its own screen file, that is a
   new path the plan does not name — open question.

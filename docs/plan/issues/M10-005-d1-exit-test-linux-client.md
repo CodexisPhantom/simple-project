@@ -64,7 +64,7 @@ record.
 - Zero leaked spawn pins at the end of the run, from the pin ledger metric (M2-012).
 - UI handled one way and recorded: if M10-007 says shared textures work under Proton, a second run
   adds one resource serving a `ui_page` and reports B2 and B4; if it does not, the run asserts the
-  Linux client has `ui.available = false` — no page materialised, `SendUiMessage` a logged no-op, no
+  Linux client has `ui.available = false` — no page materialised, `SendNUIMessage` a logged no-op, no
   CEF process in the tree ([ui.md](../ui.md) §9, D10).
 
 ## Notes / references

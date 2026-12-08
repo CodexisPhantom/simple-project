@@ -43,8 +43,8 @@ number, one owner.
 
 - Keys, signatures and token formats (M3-013, M3-019); admission policy (M3-005); event schemas
   (M3-017); capabilities (M6-012's neighbours, M6).
-- Per-IP and per-account limits on the services (`sixm-services/rate_limit.rs`, M8-009) — different
-  keys, different process.
+- Per-IP and per-account limits on the services (`crates/core/central/src/rate_limit.rs`, M8-009) —
+  different keys, different process.
 - Enforcing a limit at a call site: each of M3-004, M3-005 and M6-007 calls the limiter and owns its
   own policy value.
 
@@ -78,9 +78,8 @@ number, one owner.
   plan owner.
 - The three key kinds exist because M6 needs a per-event-name bucket and M4 needs a per-connection one;
   adding a fourth kind for per-account limits is an M8 decision, not this one.
-- [security.md §1](../security.md#1-crates-and-modules) and
-  [services.md §1](../services.md#1-crates-and-modules) name this module differently (`rate.rs` versus
-  `rate_limit.rs`) and disagree about the crate's file layout. This issue follows security.md, which
-  owns the crate.
+- Resolved in session C: the limiter module is `crates/core/security/src/rate.rs` in security.md §1 and
+  in services.md §1; the services' per-route limits are `crates/core/central/src/rate_limit.rs`, a
+  different module in a different crate.
 - `Limits` never restates a number that `sixm-proto::limits` owns; a test asserts the two cannot
   diverge by reading both through one accessor.

@@ -25,7 +25,7 @@ expiry and asks for confirmation — this issue is where that number is confirme
   verification accepts every active one.
 - `crates/core/central/src/app.rs`: `GET /v1/signing-keys` returning `kid → public key` for the current
   set, with the same encoding the heartbeat ack uses (M8-006).
-- `crates/core/security/src/keys.rs`: the embedded set accepts several `kid`s; the fixtures are checked
+- `crates/core/security/src/key.rs`: the embedded set accepts several `kid`s; the fixtures are checked
   in and the retired-key overlap constant lives in one place.
 - `../services.md` §3.3: the runbook — generate a key, publish it under a new `kid`, ship it in the next
   release, keep the old one until `retired_at`, retire it, and what to do for a server offline across the

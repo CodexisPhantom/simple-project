@@ -100,14 +100,15 @@ Sizes: S = 1 day or less, M = 2-3 days (counted as 3 for critical paths). Owners
 | [M5-008](M5-008-log-and-crash-dump-export.md) | Log and crash-dump export | M5 | M | dev-a | M0-001, M0-007, M2-017, M5-010 |
 | [M5-009](M5-009-setup-settings-connect-diagnostics-screens.md) | Layer setup, Settings, Connect and Diagnostics screens | M5 | M | dev-a | M5-001, M5-002, M5-004, M5-006, M5-007, M5-008, M5-011 |
 | [M5-010](M5-010-sixm-layers-locate-launcher-fields.md) | `sixm-layers` folder resolution and launcher-side layer fields | M5 | S | dev-a | M2-004 |
-| [M5-011](M5-011-launcher-config.md) | Launcher config: load, save, migrate, fingerprint revalidation | M5 | S | dev-a | M5-002, M5-010 |
+| [M5-011](M5-011-launcher-config.md) | Launcher config: struct and load/save in the app; migration and revalidation in `sixm-layers` | M5 | S | dev-a | M5-002, M5-010 |
 | [M5-012](M5-012-update-download-staging.md) | Update fetch, download, verification and staging | M5 | M | dev-a | M5-003, M5-005 |
 | [M5-013](M5-013-launcher-self-update-helper.md) | Launcher self-update through the `--apply-update` helper | M5 | M | dev-a | M5-001, M5-005, M5-012 |
 | [M5-014](M5-014-start-layer-and-watch.md) | Start the layer and watch for the DLL to load | M5 | M | dev-a | M1-011, M5-006, M5-010, M5-015 |
 | [M5-015](M5-015-process-probe-single-instance.md) | Process probe, running-layer gate and launcher single instance | M5 | S | dev-a | M5-010 |
 | [M5-016](M5-016-sixm-uri-handler.md) | Registered `sixm://` handler and single-instance forwarding | M5 | S | dev-a | M5-001, M5-006, M5-015 |
 | [M5-017](M5-017-version-summary-home.md) | Version summary and mismatch matrix on Home | M5 | S | dev-a | M5-001, M5-005, M5-007 |
-| [M5-018](M5-018-m5-exit-test-end-to-end.md) | M5 exit test: clean-account install, connect and export | M5 | M | dev-a | M4-012, M5-001, M5-002, M5-003, M5-004, M5-005, M5-006, M5-007, M5-008, M5-009, M5-011, M5-012, M5-014, M5-016, M5-017 |
+| [M5-018](M5-018-m5-exit-test-end-to-end.md) | M5 exit test: clean-account install, connect and export | M5 | M | dev-a | M4-012, M5-001, M5-002, M5-003, M5-004, M5-005, M5-006, M5-007, M5-008, M5-009, M5-011, M5-012, M5-014, M5-016, M5-017, M5-019 |
+| [M5-019](M5-019-client-consumes-launch-file.md) | Client consumes the launch file and connects | M5 | M | dev-a | M5-006, M2-017, M4-007 |
 | [M6-001](M6-001-wit-layout-and-first-interfaces.md) | `wit/` layout and first interfaces | M6 | M | dev-b | none |
 | [M6-002](M6-002-xtask-codegen-pipeline-and-check.md) | `xtask codegen`: parse, validate, emit traits, `--check` in CI | M6 | M | dev-b | M6-001 |
 | [M6-003](M6-003-resource-manifest-package-digest.md) | `resource.toml` schema, package digest and path rules | M6 | M | dev-b | M6-001 |
@@ -304,6 +305,7 @@ flowchart LR
     M5_016["M5-016"]
     M5_017["M5-017"]
     M5_018["M5-018"]
+    M5_019["M5-019"]
   end
   subgraph M6["M6 Scripting v1"]
     M6_001["M6-001"]
@@ -675,6 +677,10 @@ flowchart LR
   M5_014 --> M5_018
   M5_016 --> M5_018
   M5_017 --> M5_018
+  M5_019 --> M5_018
+  M5_006 --> M5_019
+  M2_017 --> M5_019
+  M4_007 --> M5_019
   M6_001 --> M6_002
   M6_001 --> M6_003
   M6_003 --> M6_004

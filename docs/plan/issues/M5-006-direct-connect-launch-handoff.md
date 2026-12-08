@@ -76,9 +76,9 @@ launcher never hard-codes a port ([launcher.md §9.3](../launcher.md#93-direct-c
   [networking.md](../networking.md) row 4 (`sixm-proto::version` plus `limits`). If that issue ships
   the protocol version without the port constant, this issue depends on a constant that does not
   exist yet — open question for the two owners.
-- The read side in the DLL is `sixm-client-core`, which consumes the launch file and connects
-  ([launcher.md open question 12](../launcher.md#open-questions)); no issue in M5 creates it. This
-  issue ends at the file and the parsed request.
+- Resolved in session C: the read side is M5-019 — `sixm-host` calls `handoff` consume at startup, after
+  logging is up and on the worker thread, and passes the `ConnectTarget` to
+  `sixm-client-core::connect`. This issue still ends at the file and the parsed request.
 - Freshness 120 s and the addressing rules are initial values tuned here
   ([launcher.md §13](../launcher.md#13-numbers-in-this-document)).
 - The `origin` values are `uri | field | browser | last`; `browser` is unused until M8.

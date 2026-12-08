@@ -46,7 +46,8 @@ shape on both sides and in an in-game console, which is why this is one issue an
 - A syntax error in a chunk is reported with the same `file:line` shape at the parse stage, before
   `on-start` runs; asserted in the same test.
 - In-game check, recorded in the M6 exit report: an error raised at a known line appears in the in-game
-  dev overlay with the same `resource:file:line` and trace the server console shows.
+  dev console with the same `resource:file:line` and trace the server console shows; the overlay copy is
+  M7-016's.
 - `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` green.
 
 ## Notes / references
@@ -55,9 +56,8 @@ shape on both sides and in an in-game console, which is why this is one issue an
   distinguishable from a normal one, which only affects how the `MemoryLimit` kind is phrased.
 - Budget: none — an error path is off the hot path; the profiler counts errors (M6-013) but does not time
   the renderer.
-- Overlap to record: D18 item 4 says "in-game dev console" and the scripting plan says "dev overlay list"
-  plus "console rendering". The overlay is M7's compositor; until M7 lands the surface is the metrics log
-  line and the server console, as [observability.md](../observability.md#open-questions) question 4 already
-  states for the egui overlay. This issue must not grow a second renderer.
+- Resolved in session C: the egui dev overlay is M7 ([ui.md](../ui.md) row 16,
+  [observability.md](../observability.md#p5-work-order) row 21), so this issue supplies the data and the
+  in-game dev console's rendering only, and must not grow a second renderer.
 - Open question: whether the dev overlay list is a bounded ring per resource (depth?) — the plan says "the
   last N errors" without N. Assumed 16 per resource, flagged for the owner.

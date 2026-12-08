@@ -25,14 +25,16 @@ This issue builds the driver, not the publication: M9-006 writes the curve from 
 
 ## Scope
 
-- `apps/bot/src/loadtest.rs`: the step-up loop — start at 8 connections, add 8 every 2 minutes, watch
-  tick p99, per-client bandwidth and server RSS, break after 30 s over any of them, and record one row
-  per step.
+- `crates/core/telemetry/src/loadtest.rs`: the step-up rule — start at 8 connections, add 8 every
+  2 minutes, watch tick p99, per-client bandwidth and server RSS, break after 30 s over any of them,
+  record the next step and the last good step, and define the `summary.json` schema.
+- `apps/bot/src/loadtest.rs`: wiring only — open the connections from the recordings, feed every sample
+  into `sixm_telemetry::loadtest`, and print what the rule decides.
 - `apps/bot/src/scenario.rs`: fill out the `load_step` scenario the plan already names, using replayed
   movement from M4 recordings for the players and one routing bucket for all of them.
-- `apps/bot/src/report.rs`: per-step `summary.json` (players, tick p50/p99/max, CPU per player per tick,
-  bandwidth mean and p99 per client, server RSS, the standard 5-resource set's share of the tick) and the
-  `metrics.jsonl` lines it is computed from.
+- `apps/bot/src/report.rs`: per-step `summary.json` on `sixm_telemetry::loadtest`'s schema (players,
+  tick p50/p99/max, CPU per player per tick, bandwidth mean and p99 per client, server RSS, the standard
+  5-resource set's share of the tick) and the `metrics.jsonl` lines it is computed from.
 - `apps/bot/src/main.rs`: the flags that make a run reproducible and citable — hardware profile label,
   seed, recording set, step size and interval, the ceiling values it applies.
 - Record the hardware profile in the run directory next to the artifacts, so a published number can be
@@ -78,11 +80,10 @@ This issue builds the driver, not the publication: M9-006 writes the curve from 
   the relay too, or the curve states that it measured the direct path).
 - Size justification: the step-up loop is small; the work is the scenario fidelity (replayed movement, one
   bucket, resources loaded), the report schema and the reproducibility flags.
-- Open question, for the owner: [../architecture.md#conventions-inside-every-crate](../architecture.md#conventions-inside-every-crate)
-  rule 6 says apps hold no logic, while the plan puts `loadtest.rs` in `apps/bot/src/`. Proposed split: the
-  break-condition arithmetic and the `summary.json` schema live in a crate (candidates: `sixm-telemetry`,
-  which already owns the metric snapshot, or a small module in `sixm-world`), and `loadtest.rs` only wires
-  and loops. The plan names no home for it, so this is a decision for the owner.
+- Resolved in session C: [../architecture.md#conventions-inside-every-crate](../architecture.md#conventions-inside-every-crate)
+  rule 6 holds — the break-condition arithmetic (which budget broke, 30 consecutive seconds, next step,
+  last good step) and the `summary.json` schema live in `crates/core/telemetry/src/loadtest.rs`, and
+  `apps/bot/src/loadtest.rs` only wires connections into it.
 - Open question: how many distinct recordings the run needs. The method says "a mix of on-foot and
   in-vehicle players spread over the map"; M4-010 records what M4 exercised, which is a small area. Extra
   recordings are M4 scope, not this issue's, and the run states which ones it used.
