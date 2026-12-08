@@ -1,6 +1,24 @@
-[package]
-name = "sixm"
+[workspace]
+resolver = "3"
+members = ["apps/*", "crates/core/*", "crates/adapters/*", "xtask"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.98"
+license = "PolyForm-Noncommercial-1.0.0"
+repository = "https://github.com/CodexisPhantom/sixm"
 
-[dependencies]
+[workspace.dependencies]
+# External crates. Every dependency of a workspace crate is declared here and
+# used as `dep = { workspace = true }` (rule 7). Only tooling needs any so far.
+anyhow = "1.0.100"
+serde_json = "1.0.145"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
