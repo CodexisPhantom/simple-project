@@ -115,8 +115,8 @@ two-person team. Rejected alternatives are one line each above.
 Chosen: PostgreSQL 16 + `sqlx` 0.8 (versions pinned in `[workspace.dependencies]`, rule 7), TLS by
 `rustls`. Refresh-token rotation uses `SELECT ... FOR UPDATE`; that is the deciding capability.
 
-Other proposed dependencies, each behind one module: `reqwest` (rustls, `services.rs` client),
-`lettre` (SMTP, `mail.rs`), `argon2` (credentials), `ed25519-dalek` (signatures), `bitcode` (the wire
+Other proposed dependencies, each behind one module: `reqwest` (rustls; the `services.rs` client and the email provider's HTTPS API in `mail.rs`),
+`argon2` (credentials), `ed25519-dalek` (signatures), `bitcode` (the wire
 structs, pinned like D16), `uuid`, `time` or `chrono`. All marked proposals for the same reason.
 
 ## 3. Accounts and sessions
@@ -419,6 +419,7 @@ Initial, tune in M8 step 17. The services hold no game data and no publisher dat
 | Heartbeat history | not stored | one row per server, overwritten |
 | Account deletion | `DELETE /v1/account`: soft-delete for 30 days, then hard delete with cascade | so a mistaken deletion is recoverable |
 | Server metrics and logs | 30 days | operational, not personal |
+| Email sent through the provider | the provider's retention, set to its minimum | the address and message body leave our servers; the provider is a data processor, named on the privacy page |
 
 No third-party analytics, no ad identifiers, no fingerprinting; the launcher ([launcher.md](launcher.md))
 sends nothing the services did not ask for. A data export and a privacy page are release-blocking paperwork,
@@ -503,7 +504,7 @@ apps/services/
     ticket.rs                join ticket issuance; the license gate lives here
     listing.rs               server registration, heartbeat verification, delisting, sweeper task
     browser.rs               browse and detail queries, pagination, filters
-    mail.rs                  outbox table + delivery worker (SMTP), one trait so tests use a fake
+    mail.rs                  outbox table + delivery worker calling the external email provider's HTTPS API behind a `Mailer` trait; a fake for tests
     rate_limit.rs            route limits, per-IP and per-account keying, trusted-proxy handling
     migrations/
       0001_account.sql       account.* schema
@@ -684,7 +685,7 @@ CREATE TABLE account.password_reset (            -- same shape, 30 min expiry
   consumed_at timestamptz NULL
 );
 
-CREATE TABLE account.mail_job (                  -- outbox so a dead SMTP host cannot lose a verify mail
+CREATE TABLE account.mail_job (                  -- outbox so a provider outage cannot lose a verify mail
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   to_address citext NOT NULL,
   template   text NOT NULL,                      -- 'verify_email' | 'password_reset'
@@ -990,8 +991,9 @@ runner).
 
 1. Hosting and TLS: resolved. TLS terminates in-process with `rustls` and ACME certificates; no reverse proxy, so
    `X-Forwarded-For` is never trusted. One binary, fewer moving parts for a two-person team.
-2. Email delivery: resolved. SMTP through `lettre` to a configurable relay; any provider or a self-hosted
-   server works, so a fork can run the services without our vendor.
+2. Email delivery: resolved. An external transactional email provider through its HTTPS API; SixM runs no
+   mail server. The provider sits behind the `Mailer` trait, so a fork can plug in its own. Which provider is
+   picked in M8 step 8 (needs a sending domain with SPF/DKIM).
 3. **Where the services code lives.** Resolved by [ADR-0024](decisions/0024-central-services-crate.md).
 4. Who may obtain a license: resolved. v1 keys are issued manually by the maintainers over the admin API;
    self-service is Later and needs its own abuse design.
