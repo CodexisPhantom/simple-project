@@ -1,0 +1,741 @@
+# In-game UI
+
+Resource UI pages in HTML/CSS/JS, rendered by CEF off-screen and composited into the frame the game
+is about to display. The decision is [ADR-0010](decisions/0010-in-game-ui.md); the hook that draws it
+is [ADR-0019](decisions/0019-present-hook.md); the budgets are
+[ADR-0015](decisions/0015-performance-budgets.md). This document does not restate them.
+
+Terms used here, and nowhere else in the plan with another meaning:
+
+- **UI page**: one resource's HTML/CSS/JS page (the glossary term; FiveM calls it NUI).
+- **UI paint**: one frame handed over by CEF through a shared texture, produced only when the page's
+  content changed.
+- **Composite**: our own draw of the visible UI pages into the game's back buffer, once per displayed
+  frame, in the present hook ([ADR-0019](decisions/0019-present-hook.md)).
+
+## 1. Topology
+
+```mermaid
+flowchart LR
+  subgraph Game["game process: sixm-client.dll"]
+    Host["sixm-host<br/>present hook + input hook<br/>D3D12 composite"]
+    Core["sixm-client-core<br/>sixm-ui facade: pages, focus, bridge"]
+    Backend["sixm-ui-cef<br/>libcef.dll loaded by full path"]
+    Device["the layer's D3D12 device<br/>and command queue"]
+    Host --> Device
+    Backend -- "TextureToken (u64)" --> Host
+    Core -- "UiCommand" --> Backend
+    Backend -- "UiEvent" --> Core
+    Host -- "UiInput" --> Core
+  end
+  Backend -- "browser_subprocess_path" --> Helper["sixm-ui-helper.exe<br/>renderer / GPU / utility"]
+  Cache["resource package in the client cache<br/>(sixm-resources)"] -- "files" --> Backend
+```
+
+Three kinds of process exist while UI is live: the game process (Chromium's browser side plus CEF's
+own allocations), CEF's subprocesses — one renderer per materialized page, one GPU process, utility
+processes — all launched from `sixm-ui-helper.exe`, and nothing else. The helper is never colocated
+with `sixm-client.dll`: it lives in the CEF folder (§8), because the layer loads every `.dll` in its
+mods folders (`third_party/larp/apps/larp/src/mods.rs:391`, R7).
+
+Nothing in the game process creates a D3D12 device. The device, queue and swap chain always belong to
+the layer ([ADR-0019](decisions/0019-present-hook.md)).
+
+## 2. UI pages, origins and file serving
+
+**One browser, one child frame per UI page.** The client owns a single `CefBrowser` showing a host
+page (`https://app.sixm/…`, shipped with SixM, not part of any resource; the label `app` is reserved).
+Each materialized UI page
+is a full-viewport `<iframe>` inside that host page, created and positioned by the host script through
+`postMessage`. Reason: D10 fixes one browser with one isolated frame per resource; a browser per page
+would multiply the browser-side allocation in the game process and break the D15 headroom.
+
+**Origin.** A UI page is loaded from `https://<resource>.sixm/`, where `<resource>` is the resource
+name. The request handler intercepts every request whose host ends in `.sixm` and serves it from the
+resource package in memory; no socket is ever opened (§10). Justification:
+
+- A regular `https` origin gives a secure context, standard `localStorage`/`IndexedDB` partitioning
+  and standard CORS semantics without registering a custom scheme, so a page behaves in CEF exactly
+  as it does in the developer's browser.
+- Chromium isolates distinct hosts itself, so a page cannot read another resource's storage or DOM
+  (D10 "its own origin"); with site isolation it also gets its own renderer.
+- FiveM already teaches this shape (`cfx-nui-<resource>` in the page address), so a resource author
+  finds the pattern familiar (D17).
+
+A resource name must be a DNS host label (`[a-z0-9-]{1,63}`, no leading or trailing `-`, not `app`)
+for its page to have an origin. The packer in `sixm-resources` rejects any other name for a resource that declares
+`ui_page`, so the rule fails at pack time, never at run time. This is a SixM difference to record in
+the FiveM table of [scripting.md](scripting.md).
+
+**Serving rules**, all in the request handler of `sixm-ui-cef`:
+
+- Path is normalized; `..`, absolute paths, drive letters, backslashes and percent-encoded separators
+  are rejected with 404.
+- Only `ui_page` and the files listed in the manifest's `files` (D17) are reachable. Everything else
+  in the package is 404, so a page cannot read a resource's scripts or data unless declared.
+- `Content-Type` from an extension table (`.html`, `.css`, `.js`, `.mjs`, `.wasm`, `.json`, `.png`,
+  `.jpg`, `.svg`, `.woff2`); unknown extensions are `application/octet-stream`.
+- Responses carry `Cache-Control: no-store` while the resource is in developer mode (hot reload,
+  D18) and `immutable` otherwise, since a package hash addresses its contents.
+- Every other scheme (`http`, `https` to a real host, `ftp`, …) is aborted before the socket layer.
+  `data:`, `blob:` and `about:blank` are allowed. This is a default-deny policy (D7) and it is
+  enforced by SixM, not by the layer: the layer's sandbox filters the *title's* imports only
+  (`third_party/larp/crates/larp-loader/src/windows.rs:238-250`), and Chromium does not use them.
+
+**Materialization.** A UI page exists only while it is visible. The script side asks for it
+(`SetUiPageVisible`), the backend creates the iframe, and on hide the page stays loaded until
+`idle_page_secs` pass, then the iframe is destroyed and its DOM state is gone; a resource that needs
+state across hides keeps it in Lua. At most `max_pages` (initial 4) pages are loaded at once, least
+recently shown evicted first. Derivation of the cap: the D15 CEF budget is 250 MB
+([ADR-0015](decisions/0015-performance-budgets.md)) and each isolated page costs one renderer; with
+the initial split in §8 four pages fit, and spike 8 replaces the split with a measurement.
+
+## 3. Off-screen rendering
+
+`CefSettings` (set once, §8): `windowless_rendering_enabled = 1`, `shared_texture_enabled = 1`,
+`multi_threaded_message_loop = 1`, `browser_subprocess_path = <install>/sixm-ui-helper.exe`,
+`no_sandbox` decided by spike 12, `log_severity` from the client's log level, and a cache path under
+`%LOCALAPPDATA%\SixM\cache\cef\<version>\`.
+
+`shared_texture_enabled` gives `OnAcceleratedPaint` with a shared texture handle per paint. That is
+the only paint path SixM uses; D10 rejects a CPU copy for the composite. The render handler still
+implements `OnPaint`, because CEF calls it for surfaces it cannot accelerate (some popup widgets); it
+records a counter and logs once per second, and the pixels are dropped. If spike 8 shows a widget a
+resource needs and only CPU paint provides it, the decision returns to
+[ADR-0010](decisions/0010-in-game-ui.md) rather than a CPU path being added quietly.
+
+Each `OnAcceleratedPaint` does O(1) work: it copies the handle, the texture size and the paint
+sequence number into the page's single-slot handoff, drops the previous slot value if it was never
+consumed, and returns. It opens no device resource: the CEF callback thread must never touch the
+game's device or block. Opening, caching and fencing are in §4.
+
+## 4. Composite in the present hook
+
+Per swap chain, `sixm-host` keeps one `PresentState` behind a mutex (uncontended while one thread
+presents, [ADR-0019](decisions/0019-present-hook.md)): the device, the command queue recorded at
+creation, the back-buffer views, and the UI pipeline objects. The composite runs before the original
+`Present`:
+
+1. Read the latest `CompositeFrame` from the lock-free single slot. If none, or no page is visible,
+   call the original `Present` immediately — the hidden-UI path costs one atomic load.
+2. For each quad whose `TextureToken` is not in the cache, open it on the game's device
+   (`ID3D12Device::OpenSharedHandle`), take a descriptor-heap slot and record the entry (LRU, at most
+   `2 * max_pages` = 8 entries, initial, tune in spike 8). A token already open is a lookup, so the
+   repeated cost is one hash lookup per quad, and the open happens once per paint at most.
+3. Synchronize with CEF's GPU process once per new paint, never per displayed frame. Initial model:
+   the handle is a keyed-mutex NT handle; the present path calls `AcquireSync(key, timeout = 0)` for
+   the new paint, and `sixm-host`'s worker thread calls `ReleaseSync(key)` once the composite fence
+   for that paint has passed. A timed-out acquire keeps the previous paint — one paint of latency —
+   instead of blocking the game thread. Spike 8 settles whether the handle is keyed and whether a
+   fence is exposed instead; the module boundary does not change either way.
+4. Build one command list: transition the back buffer `PRESENT → RENDER_TARGET`, draw one quad per
+   visible page in z-order with a scissor per quad, optionally draw the cursor quad last (§7),
+   transition back to `PRESENT`. Execute on the recorded queue; the original `Present` is always
+   called, and a failed composite only logs and bumps a counter.
+5. If the caller used `Present1` with a non-empty dirty-rect list and we drew, pass an empty list, so
+   nothing the UI drew is clipped away.
+
+Costs, with what they buy: one textured quad per visible page plus two barriers — the per-present CPU
+budget is ≤ 0.05 ms (initial, measured in spike 7 as
+[ADR-0019](decisions/0019-present-hook.md) requires) and the GPU cost is one full-screen-alpha blend
+per visible page over the region it covers. With frame generation on, this runs once per displayed
+frame, 2-4 times per game frame; that is the accepted price of never interpolating the UI
+(ADR-0019). The layer's own overlays are already in the back buffer when `Present` runs
+(`third_party/ReVictory-RDNA3/crates/larp-gpu/src/overlay.rs:1-15`), so the UI sits on top of them.
+
+Blending: two pipeline states, premultiplied (`ONE, INV_SRC_ALPHA`) and straight
+(`SRC_ALPHA, INV_SRC_ALPHA`). Which one CEF's shared texture needs is open question 3; the
+`CompositeFrame` carries the mode so switching it is a one-line config change, not a redesign.
+
+**DPI, resize, swap-chain re-creation.**
+
+- Device scale factor = `GetDpiForWindow(hwnd) / 96.0`, pushed with `SetDeviceScaleFactor` and on
+  `WM_DPICHANGED`. Every page rect travels in CSS pixels and is scaled at draw time, in exactly one
+  place.
+- On `ResizeBuffers`/`ResizeBuffers1`
+  (`third_party/larp/crates/larp-gpu/src/host.rs:17046-17086`) the hook drops the back-buffer views
+  and every cached texture handle (they belong to the old size), calls `WasResized(px / scale)` on
+  the UI thread, and rebuilds on the next present. Nothing waits for the UI thread inside `Present`.
+- A new swap chain from `CreateSwapChainForHwnd` gets a fresh `PresentState`; the old one is retired
+  when the detour sees it destroyed or when its last reference drops. A swap chain whose hwnd is not
+  the game window is ignored ([ADR-0019](decisions/0019-present-hook.md)).
+
+## 5. Repaint policy and the frame cap
+
+Two different rates, deliberately:
+
+- **Composite**: every displayed frame (§4), independent of content changes.
+- **UI paint**: only when Chromium's compositor has something new. Our cap is
+  `CefBrowserHost::SetWindowlessFrameRate(max_fps)`, initial 60. Derivation of 60: it matches the
+  common display refresh, and beyond it a menu or HUD gains nothing visible while the paint cost and
+  the composite source rate both grow; a resource can ask for less (25 is enough for a map), never
+  for more.
+
+`max_fps` is per browser, not per page, because there is one browser (D10), so an animating page
+consumes paint budget that the others do not get. The per-page paint count is a profiler counter
+(D18(5)), and the resource documentation recommends CSS transitions over per-paint JS.
+
+## 6. The bridge: scripts and pages
+
+FiveM's shape, typed (D10, D18):
+
+| FiveM | SixM | Difference |
+|---|---|---|
+| `SendNUIMessage(table)` | `SendUiMessage(page, value)` | `value` must match a schema declared in the manifest and generated from WIT |
+| `RegisterNUICallback(name, cb)` | `RegisterUiCallback(name, fn)` | `name` is declared; the return value is the HTTP response body |
+| `window.addEventListener('message')` | `window.addEventListener('message')` | same, plus a generated `.d.ts` for `value` |
+| `fetch('https://cfx-nui-<res>/<cb>')` | `fetch('https://<res>.sixm/__callback/<name>')` | nothing a resource author has to learn |
+
+Wire format is JSON in both directions: a resource author reads every message in CEF's devtools
+network panel, and the codegen types it on the Lua side and in a `.d.ts` on the page side. Envelope,
+shared by both directions:
+
+| Field | Type | Bytes on the wire | Rule |
+|---|---|---|---|
+| `v` | `u16` | 6 (`"v":1,`) | envelope version, 1 in v1; a mismatch is dropped and logged |
+| `seq` | `u32` | 9 (`"seq":41,`) | per resource, monotonic from 1, reset on resource restart; the reply echoes it |
+| `resource` | string | 14 + name (`"resource":"hud",`) | must equal the receiving page's resource |
+| `kind` | `"send"` \| `"callback"` | 14 / 18 | direction check: `send` only script to page, `callback` only page to script |
+| `name` | string | 10 + name, callbacks only (`"name":"close",`) | `[A-Za-z0-9_.-]{1,64}`, must be a declared callback |
+| `payload` | JSON value | 10 + bytes, plus the closing `}` = 1 | ≤ `max_message_bytes`, depth ≤ 32, no `NaN`/`Infinity` |
+
+Framing overhead is therefore 54 bytes plus the resource name — 57 bytes for `hud`, plus 15 for a
+callback called `close` — which is why the 64 KiB limit is a payload limit in practice, not a
+framing one.
+
+Limits, all enforced in `sixm-ui` before anything is parsed or copied:
+
+| Limit | Initial value | Derivation |
+|---|---|---|
+| message bytes, both directions | 65,536 | ~1,000 short fields of state; a larger payload belongs in `files`, fetched over the `.sixm` origin. Lowered if the M7 bench shows a 64 KiB parse costs more than 0.2 ms of the tick budget |
+| script → page rate | 60/s, 512 KiB/s per resource | one message per paint period is the useful ceiling at `max_fps` 60; 512 KiB/s = 8 × 64 KiB |
+| page → script rate | 30/s, 256 KiB/s per resource | user-driven callbacks; a fast typist is ~10/s; each callback costs a JSON parse plus a Lua call inside the D15 tick budget |
+| concurrent outstanding callbacks | 64 per resource | prevents a runaway page from pinning the callback queue; excess is refused with `busy` |
+
+Over-limit behaviour: the message is dropped, a per-resource counter increments, one log line per
+second, and after 60 consecutive drops in a second the resource's script receives
+`ui:bridge_overloaded` (so a developer sees it, D18(4)). The client never blocks on the bridge.
+
+Direction and routing: the script side lives in the resource's Lua state, so a callback is delivered
+to that state on the client's own thread during the tick, through the same event path as net events
+([scripting.md](scripting.md)). The page's `fetch` is answered from the request handler; the response
+is `{"v":1,"seq":N,"ok":true,"payload":…}` or `{"v":1,"seq":N,"ok":false,"error":{"code":"…","message":"…"}}`
+with codes `unknown_callback`, `invalid_payload`, `busy`, `rate_limited`, `resource_stopped`.
+
+## 7. Focus and input
+
+Focus is a lease held by one UI page at a time; `SetUiFocus(page, true, cursor)` is the equivalent of
+FiveM's `SetNuiFocus` and takes both booleans.
+
+- **Capture.** `sixm-ui` asks the input hook for capture. The hook detours the polling the game uses
+  for keys and the mouse and, while captured, stops forwarding to the game and forwards
+  `UiInput` events instead (M1 spike 9; the reference for the APIs to cover is ViceHook's
+  `GetAsyncKeyState`/`XInputGetState` blocking, `third_party/vicehook/src/input.cpp:22-34`, `:109-115`,
+  which SixM reimplements in Rust per [ADR-0003](decisions/0003-rust-only.md)). While captured, no
+  game action fires: the player does not walk while typing in a page.
+- **Delivery.** `UiInput` is translated in `sixm-ui-cef` to `CefKeyEvent`, `CefMouseEvent`,
+  `SendMouseWheelEvent` and `ImeSetComposition`/`ImeCommitText`. Mouse coordinates are window client
+  pixels → CSS pixels of the focused page: divide by the device scale factor, subtract the page rect.
+- **Release.** Release happens on: the page calling `SetUiFocus(false)`, the resource stopping,
+  disconnection, the dev console opening, focus moving to another page.
+- **Anti-lockout.** A page can hang, and a captured keyboard would then trap the player. The host
+  page (SixM's, not the resource's) renews the lease every 1 s and the lease expires after 3 missed
+  renewals; the host frame is a different origin and normally a different renderer, so a hung
+  resource script does not block renewal. Expiry force-releases, logs, and fires
+  `ui:focus_lost` to the resource. Three seconds is three renewal periods, about 180 frame
+  intervals at 60 fps, so no slow frame can trip it.
+- **Cursor.** With `ui.cursor = "drawn"` (initial) the composite draws a built-in cursor texture as
+  the last quad, so the cursor is never behind the game's own and never flickers with the layer's
+  menu handling. `"os"` hands the window cursor to the normal OS path for people who prefer it, at the
+  cost of one more thing the layer can interfere with. Either way the game's cursor is suppressed
+  while captured.
+- A page never receives input it did not ask for: unfocused pages get no key events, and only the
+  focused page receives mouse events.
+
+## 8. Lifecycle, process model and install layout
+
+State machine, per client process:
+
+```mermaid
+stateDiagram-v2
+  Dormant --> Starting: first connected resource declares ui_page
+  Starting --> Running: CefInitialize + host page loaded
+  Starting --> Failed: install missing, init error, helper exits
+  Running --> Running: page shown, hidden, created, destroyed
+  Running --> Draining: disconnect, or last page gone for idle_shutdown_secs
+  Draining --> Running: a page is needed again
+  Failed --> Failed: logged once, UI unavailable for the session
+```
+
+- **Dormant** is the normal state: no `libcef.dll`, no helper, no memory. A client that never connects,
+  and a server with no UI, pay nothing (D10).
+- **Starting** loads the library by full path, calls `CefInitialize` once, creates the request
+  context and the host page. `sixm-ui` allows 10 s for it (initial; two orders of magnitude above the
+  expected cold start, which spike 8 measures) and then reports **Failed**: the client keeps running,
+  resources with `ui_page` still start, and `SendUiMessage` becomes a logged no-op.
+- **Draining** destroys every iframe and the host page, destroys the request context, drops the
+  texture cache and tells scripting `ui:unavailable`. It does **not** call `CefShutdown`:
+  `CefInitialize`/`CefShutdown` are once-per-process, and D1's exit test disconnects and rejoins in
+  one session. `CefShutdown` runs once, from SixM's own UI thread, when the client stops or the
+  process exits — never from `DllMain`, which only signals the worker (spike 1's rule).
+- **Page cap and eviction**: §2.
+
+Process model and the D15 budget:
+
+| Process | Exists | Initial memory share of the 250 MB envelope |
+|---|---|---|
+| game process (browser side) | while CEF is initialized | ≤ 50 MB |
+| CEF GPU process | while CEF is initialized | ≤ 100 MB |
+| one renderer per materialized page | per page, at most `max_pages` = 4 | ≤ 40 MB each |
+| CEF utility process | while CEF is initialized | ≤ 10 MB |
+
+The shares are a split of the D15 total (250 MB, [ADR-0015](decisions/0015-performance-budgets.md)),
+not measurements; spike 8 measures each and replaces the table, and if the sum at four pages exceeds
+250 MB the page cap is lowered rather than the budget raised. The client reports every CEF process's
+working set in its in-game counters, so the budget is observable in a normal session, not only in a
+bench.
+
+A crashed helper (any CEF subprocess) is not fatal: CEF reports the child exit, the affected page is
+reloaded once, a second crash within `page_crash_window_secs` (60, initial) marks that page **Failed**
+for the session and logs, and other pages keep working. The game process is never restarted for a UI
+fault.
+
+Install layout, outside every mods folder (R7):
+
+```text
+%LOCALAPPDATA%\SixM\
+  config.toml
+  cache\cef\<cef-version>\          Chromium's own disk cache
+  cef\<cef-version>\
+    version.txt                     cef-version, sha256 of each file, SixM build id
+    libcef.dll
+    chrome_elf.dll
+    icudtl.dat
+    vk_swiftshader.dll, vk_swiftshader_icd.json
+    resources\*.pak
+    locales\en-US.pak
+    sixm-ui-helper.exe
+  dumps\
+  logs\
+```
+
+- `<cef-version>` is the CEF version pinned in the workspace's build data for the UI; the directory
+  is versioned so an update never breaks a game process that already loaded the old files, and so a
+  rollback is deleting a folder.
+- `libcef.dll` and `chrome_elf.dll` are loaded by full path (`LoadLibraryExW` with
+  `LOAD_WITH_ALTERED_SEARCH_PATH` through the cef-rs library loader), never through the default
+  search order. Nothing is written into `%LOCALAPPDATA%\larp\mods` except `sixm-client.dll` itself,
+  because the layer loads every `.dll` it finds there
+  (`third_party/larp/apps/larp/src/mods.rs:391`).
+- `version.txt` is written last and checked first; a missing or mismatched file means **Dormant**
+  with a log line, and the launcher offers the repair (its own document covers the download).
+- The client DLL never downloads CEF: the launcher installs it (D11).
+
+Config (TOML, read from the install root; the client's config section):
+
+```toml
+[ui]
+enabled = true
+max_fps = 60
+max_pages = 4
+cursor = "drawn"            # "drawn" | "os"
+idle_page_secs = 30         # a hidden page is destroyed after this
+idle_shutdown_secs = 30     # Draining after the last page has been gone this long
+max_message_bytes = 65536
+max_send_per_sec = 60
+max_callback_per_sec = 30
+page_crash_window_secs = 60
+dev_tools = false           # egui overlay, developer builds only
+```
+
+Every interval above is an initial value to tune in M7; the derivation of each is in §5, §6 and §8.
+
+## 9. Developer tools and Proton
+
+**egui** is allowed for developer tools only (D10) and is a cargo feature (`dev-tools`) of
+`sixm-host`: a dev console and profiler view (D18(4), D18(5)) over the same composite path. egui's
+mesh is uploaded into our own upload heap and drawn by a triangle pipeline next to the quad
+pipeline; it creates no device and no window, because
+[ADR-0019](decisions/0019-present-hook.md) forbids a device created before the layer's.
+
+**Proton** (Q6, R6): the loader, quinn and the present hook are expected to work; whether CEF's
+shared textures can be opened on vkd3d-proton's device is not known. M1 spike 12 repeats spike 8's
+checks under the larp Proton release. If shared textures fail there, the Linux client ships without
+in-game UI in v1: `ui.available = false`, pages are not materialized, `SendUiMessage` is a logged
+no-op, and no CPU-copy fallback is added (D10). The client otherwise behaves identically.
+
+## 10. Security properties this design keeps
+
+- Default-deny network: nothing leaves a page except a `.sixm` request served from the package
+  (§2). The layer's sandbox does not cover Chromium's sockets, so this is enforced here (D7).
+- Capability check: rendering a UI page needs the `ui` capability, and reading a declared callback
+  needs the same; a resource without it gets **Failed** with `ui:capability_denied` (D7).
+- The signed package is the only source of page bytes; the cache is content-addressed by
+  `sixm-resources`, so a modified file fails the hash and the page fails to load.
+- No page gets a handle to the game, a native, or another resource's origin. The bridge is the only
+  channel, and it is typed, sized and rate-limited (§6).
+
+## Implementation plan
+
+### 1. Crates and modules
+
+`crates/core/ui` — package `sixm-ui`, core layer, `#![forbid(unsafe_code)]`:
+
+```text
+crates/core/ui/
+  Cargo.toml
+  src/
+    lib.rs          crate doc, mod lines, pub use; the only place the API is visible
+    error.rs        Error (thiserror) and Result<T>
+    config.rs       UiConfig, serde, documented defaults (§8)
+    page.rs         UiPage, PageId, PageDescriptor, Origin, visibility and materialization state
+    frame.rs        CompositeFrame, FrameQuad, AlphaMode, TextureToken, PixelRect, UvRect
+    backend.rs      the UiBackend trait and the UiEvent types a backend raises
+    lifecycle.rs    the Dormant/Starting/Running/Draining/Failed machine, timeouts, page cap
+    focus.rs        focus lease, renewal, expiry, force release
+    input.rs        UiInput, key/mouse/wheel/IME events, CSS-pixel mapping
+    bridge.rs       envelope types, direction and schema checks, per-resource counters
+    bridge/limits.rs    size, depth, rate and outstanding-callback limits
+    bridge/route.rs     callback routing to a resource and reply construction
+    surface.rs      UiService: the facade sixm-client-core talks to
+  tests/
+    lifecycle.rs    state machine against a mock backend
+    bridge.rs       envelope and limit behaviour
+  benches/
+    bridge.rs       envelope validation and framing cost
+    composite_frame.rs  building a CompositeFrame from page state
+```
+
+`crates/adapters/ui-cef` — package `sixm-ui-cef`, adapter layer, unsafe allowed with `// SAFETY:`:
+
+```text
+crates/adapters/ui-cef/
+  Cargo.toml
+  src/
+    lib.rs          crate doc, mod lines, pub use
+    error.rs        Error and Result<T>
+    config.rs       CefConfig: settings that are not UiConfig (paths, log severity, sandbox)
+    install.rs      CefInstall: the §8 layout, version.txt check, full-path library load
+    library.rs      the cef-rs library handle and process-wide initialize/shutdown ordering
+    app.rs          CefApp: schemes, request context creation, browser process wiring
+    helper.rs       run_helper_process(): the helper's only entry, called from the app crate
+    browser.rs      the one CefBrowser and its host page
+    frame.rs        one iframe per UI page: creation, rect, visibility, load, reload
+    handler/
+      render.rs     GetViewRect, OnAcceleratedPaint, OnPaint (counted, dropped), WasResized
+      navigation.rs LoadError, console messages routed to tracing, crash reporting
+      request.rs    the .sixm resource handler: path rules, types, /__callback, default deny
+      life.rs       LifeSpanHandler: page/iframe lifecycle events
+    shared_texture.rs  TextureToken allocation and validity bookkeeping (no device access)
+    input.rs        UiInput → CefKeyEvent / CefMouseEvent / IME
+  tests/
+    request.rs      path normalization and file allowlist against a fake package
+    origin.rs       resource name → host label, and the pack-time rejection rule
+```
+
+`apps/ui-helper` — package `sixm-ui-helper`, no logic:
+
+```text
+apps/ui-helper/
+  Cargo.toml
+  src/main.rs       #![cfg(windows)]; ExitCode from sixm_ui_cef::run_helper_process()
+```
+
+`crates/adapters/host` — the present and input parts this document owns (the rest of the crate is
+[game-adapter.md](game-adapter.md)):
+
+```text
+crates/adapters/host/src/
+  present.rs            detour install for CreateSwapChainForHwnd/Present/Present1/
+                        ResizeBuffers/ResizeBuffers1, per-swap-chain registry, call-through
+  present/swap_chain.rs PresentState: device, queue, hwnd, back buffers, retirement
+  present/pipeline.rs   root signature, quad and cursor PSOs, sampler, descriptor heap
+  present/texture.rs    shared-texture cache: OpenSharedHandle, fence, LRU close
+  present/composite.rs  command list: barriers, one quad per visible page, cursor
+  present/dev_tools.rs  egui mesh upload and triangle pipeline (feature `dev-tools`)
+  input.rs              detours on the game's key/mouse polling, capture switch
+  input/capture.rs      forwarding decision: game, UI sink, or nobody
+```
+
+`apps/client/src/lib.rs` wires them: `sixm_host::worker` installs the hooks, builds
+`sixm_ui_cef::CefBackend`, and hands `sixm_ui::UiService` to `sixm_client_core`.
+
+### 2. Public interfaces
+
+```rust
+// crates/core/ui/src/backend.rs
+pub trait UiBackend: Send {
+    fn start(&mut self, cfg: &UiConfig, install: Option<&CefInstallInfo>) -> Result<()>;
+    fn create_page(&mut self, page: &PageDescriptor) -> Result<()>;
+    fn destroy_page(&mut self, page: PageId) -> Result<()>;
+    fn set_visible(&mut self, page: PageId, visible: bool, rect: CssRect, z: u8) -> Result<()>;
+    fn send_message(&mut self, page: PageId, payload: &[u8]) -> Result<u32>;
+    fn set_frame_rate(&mut self, fps: u32) -> Result<()>;
+    fn resize(&mut self, viewport: CssSize, scale: f32) -> Result<()>;
+    fn drain_events(&mut self, out: &mut Vec<UiEvent>) -> Result<usize>;
+    fn shutdown(&mut self) -> Result<()>;
+}
+
+// crates/core/ui/src/backend.rs
+pub enum UiEvent {
+    PageLoaded { page: PageId },
+    PageFailed { page: PageId, reason: PageFailure },
+    Callback { page: PageId, seq: u32, name: CallbackName, payload: Payload },
+    Crashed { page: PageId },
+    CpuPaintDropped { page: PageId },
+}
+
+// crates/core/ui/src/frame.rs
+#[repr(transparent)] pub struct TextureToken(NonZeroU64);
+pub struct FrameQuad { pub page: PageId, pub texture: TextureToken, pub dst: PixelRect, pub src: UvRect, pub alpha: AlphaMode, pub z: u8 }
+pub struct CompositeFrame { pub viewport: PixelSize, pub quads: [Option<FrameQuad>; MAX_QUADS], pub epoch: u64 }
+
+// crates/core/ui/src/surface.rs
+impl UiService {
+    pub fn new(backend: Box<dyn UiBackend>, cfg: UiConfig) -> Self;
+    pub fn on_connected(&mut self, now: Instant, pages: &[PageDescriptor]) -> Result<()>;
+    pub fn on_disconnected(&mut self, now: Instant) -> Result<()>;
+    pub fn on_resources_changed(&mut self, now: Instant, pages: &[PageDescriptor]) -> Result<()>;
+    pub fn set_focus(&mut self, page: Option<PageId>, cursor: bool) -> Result<()>;
+    pub fn send_message(&mut self, page: PageId, payload: &[u8]) -> Result<u32>;
+    pub fn complete_callback(&mut self, seq: u32, reply: Result<&[u8], CallbackError>) -> Result<()>;
+    pub fn tick(&mut self, now: Instant, events: &mut Vec<UiEvent>) -> Result<()>;
+    pub fn frame_source(&self) -> &dyn FrameSource;
+}
+
+// crates/core/ui/src/frame.rs — implemented by UiService, consumed by sixm-host
+pub trait FrameSource: Send + Sync {
+    fn take_latest(&self, out: &mut CompositeFrame) -> bool;
+}
+
+// crates/core/ui/src/input.rs
+pub trait InputRouter: Send + Sync {
+    fn set_capture(&self, captured: bool) -> Result<()>;
+    fn push(&self, input: UiInput) -> bool;
+}
+
+// crates/adapters/ui-cef/src/lib.rs
+pub fn run_helper_process() -> i32;
+pub fn load_install(root: &Path) -> Result<CefInstall>;
+pub struct CefBackend { /* app, browser, request context, pages */ }
+impl UiBackend for CefBackend { /* the trait above */ }
+
+// crates/adapters/host/src/present.rs
+pub(crate) fn install_create_detour() -> Result<()>;
+pub(crate) fn attach_frame_source(source: Arc<dyn FrameSource>) -> Result<()>;
+pub(crate) fn state_for(swap_chain: *mut c_void) -> Option<Arc<PresentState>>;
+
+// crates/adapters/host/src/present/texture.rs
+pub(crate) fn open(&mut self, device: &ID3D12Device, token: TextureToken, size: PixelSize) -> Result<Slot>;
+pub(crate) fn recycle_completed(&mut self, fence: &ID3D12Fence, completed: u64) -> Result<usize>;
+
+// crates/adapters/host/src/input/capture.rs
+pub(crate) fn set_capture(captured: bool) -> Result<()>;
+pub(crate) fn route(&self, key: &KeyEvent) -> Route;  // Route::{Game, Ui, Drop}
+```
+
+The scripting side (`SendUiMessage`, `RegisterUiCallback`, `SetUiFocus`, `SetUiPageVisible`) is
+declared once in `wit/` and appears in Lua through the generated glue; its signatures and the
+`resource.toml` fields (`ui_page`, `files`, `ui_callbacks`) belong to
+[scripting.md](scripting.md).
+
+### 3. Data
+
+Bridge envelope: §6, one table, both directions, 54 + `len(resource)` bytes of framing (57 for `hud`).
+
+`PageDescriptor` (what the client learns from a resource's manifest):
+
+| Field | Type | Note |
+|---|---|---|
+| `resource` | `String` | DNS label, ≤ 63 bytes (§2) |
+| `page` | `String` | path inside the package, e.g. `html/index.html` |
+| `files` | `Vec<String>` | the allowlist the request handler will serve |
+| `callbacks` | `Vec<CallbackName>` | declared callback names; anything else is `unknown_callback` |
+| `dev` | `bool` | developer mode: `no-store` caching, reload on change |
+
+Install layout and config: §8. Two facts the client asserts before starting: `version.txt` matches
+the pinned CEF version, and `sixm-ui-helper.exe` exists next to `libcef.dll`.
+
+In the game process, the memory the UI adds is: one `CompositeFrame` (under 1 KiB: a header plus
+`MAX_QUADS` = 8 quads of 64 B each; the cap is 2 × `max_pages`, so a double-buffered handoff never
+overflows), the texture cache (≤ 8 entries × ~64 B of bookkeeping), the pipeline objects (one root
+signature, two PSOs, one 64-descriptor heap, a fence: well under 1 MB), and CEF's own allocations
+counted in §8.
+
+### 4. Flows
+
+**Lazy start on connect.**
+
+1. Server sends the resource list; client scripts start; a resource with `ui_page` calls nothing yet.
+2. The client tells `UiService` the descriptor set. If no descriptor has a page, return: **Dormant**,
+   no library loaded.
+3. `UiService` → `Starting`: check install, load `libcef.dll` by full path, `CefInitialize` once,
+   create the request context with the default-deny handler, create the host page.
+4. Host page `PageLoaded` → **Running**. The resource's page is not materialized until the script
+   asks (§2).
+5. First `SetUiPageVisible(true)`: create the iframe at `https://<resource>.sixm/<page>`, request the
+   file through the handler, size it, mark the page visible.
+6. Failure: install missing → `Starting → Failed`, `ui:unavailable` to scripting, one log line; a
+   missing file → that page `Failed` with 404 detail while CEF stays **Running**.
+
+**A UI message round trip.**
+
+1. Client script calls `SendUiMessage(page, value)` during its tick. `sixm-scripting` serializes the
+   Lua value to JSON against the manifest schema.
+2. `UiService` checks direction, size (§6), rate. Over limit: drop, count, maybe overload event, done.
+3. `CefBackend` wraps it in the envelope with the next `seq`, posts to the browser's UI thread, and
+   the host script dispatches `postMessage` with the target origin `https://<resource>.sixm`.
+4. The page's listener runs; it may answer with
+   `fetch('https://<resource>.sixm/__callback/<name>', {method:'POST', body: json})`.
+5. The request handler validates direction, `name` against `callbacks`, size, depth, rate; enqueues
+   `UiEvent::Callback` and holds the response open, bounded by the 64-outstanding limit.
+6. On the client's next tick, `sixm-client-core` drains the event, runs the resource's callback in
+   its Lua state (inside the D15 tick budget), and calls `complete_callback(seq, reply)`.
+7. The reply becomes the HTTP response body; a `handler_error` or a timeout (5 s, initial) answers
+   `ok: false` and the page's `fetch` rejects, which a resource can catch.
+8. Failure cases: page not materialized → `resource_stopped`; resource restarted mid-flight → the
+   open callbacks are answered `resource_stopped` and `seq` restarts at 1.
+
+**Focus capture and release.**
+
+1. Script calls `SetUiFocus(page, true, cursor=true)`. `UiService` grants the lease, records the
+   page, tells `CefBrowserHost::SetFocus(true)`, and calls `InputRouter::set_capture(true)`.
+2. The input hook stops forwarding keys and mouse buttons to the game and forwards `UiInput` to
+   `CefBackend` → `SendKeyEvent`/`SendMouseClickEvent`/`SendMouseMoveEvent`; the composite draws the
+   cursor quad last.
+3. The host page renews the lease every 1 s; three missed renewals (3 s) force release.
+4. Release: `SetUiFocus(false)` → capture off, the hook passes everything to the game again, cursor
+   quad stops being drawn, and one `blur` goes to the page.
+5. Failure cases: capture while the game is in one of the layer's menus → those menu keys are
+   swallowed while captured and come back on release, and every focus change is logged with its
+   owner; the resource stops while focused → forced release before its Lua state is torn down, so no
+   key is lost to a dead page.
+
+**Helper process crash.**
+
+1. CEF reports a subprocess exit for page P. `UiEvent::Crashed`.
+2. `CefBackend` records the time and reloads P's iframe once (state is gone; the resource is told
+   `ui:page_crashed` so it can resend state).
+3. A second crash of the same page within 60 s (initial) marks it `Failed` for the session: its
+   iframe is replaced by nothing, `ui:page_failed` fires, the log carries the exit code.
+4. The composite keeps working for other pages; the game process is untouched. If the exit was the
+   GPU process, the composite stops drawing until a paint arrives again and logs once.
+
+**Swap-chain re-creation.**
+
+1. The layer calls `ResizeBuffers` or creates a new swap chain
+   (`third_party/larp/crates/larp-gpu/src/host.rs:17046-17086`).
+2. The detour drops the `PresentState` back buffers and every cached texture handle, marks the state
+   `stale`, and returns to the original.
+3. Next present: rebuild views and the descriptor heap, `WasResized(px / scale)` on the UI thread,
+   resume drawing. No present blocks on the UI thread; while stale, the original `Present` runs
+   unchanged.
+4. Failure case: the old state never retired (swap chain destroyed without a detour call) → the
+   registry retires entries whose COM refcount reached zero on the next present, and a leak counter
+   asserts zero in tests.
+
+**Resource restart reloading its frame.**
+
+1. `restart hud` (D17). The client destroys the page record: close its open callbacks
+   (`resource_stopped`), release focus if it held it, and destroy the iframe.
+2. The new manifest arrives; the descriptor is recreated; `seq` starts at 1.
+3. The page is materialized again on the next `SetUiPageVisible(true)`; because the package hash may
+   have changed, the request handler serves from the new package version and `no-store` in developer
+   mode makes the reload deterministic.
+4. Failure case: the restarted resource never asks for its page → no iframe, no cost, which is the
+   intended lazy behaviour.
+
+### 5. Work order
+
+| # | Step | Milestone | Size |
+|---|---|---|---|
+| 1 | Spike 7 harness: detour `dxgi.dll` functions, draw one quad from a file texture, measure with PresentMon | M1 spike 7 | M |
+| 2 | Spike 8: install layout, full-path `libcef.dll`, helper as `browser_subprocess_path`, one test page via `OnAcceleratedPaint`, open the handle on the game's device, composite it | M1 spike 8 | M |
+| 3 | Spike 8 measurements: per-present cost, per-process memory, paint rate, idle retention after `Draining`, keyed-mutex or fence behaviour | M1 spike 8 | S |
+| 4 | Spike 9: input hook capture/release; enumerate the polling APIs the game uses | M1 spike 9 | M |
+| 5 | `sixm-ui`: `error.rs`, `config.rs`, `page.rs`, `frame.rs`, the `UiBackend` trait, and a mock backend; unit tests | M7 | S |
+| 6 | `sixm-ui-cef`: `install.rs`, `library.rs`, `app.rs`, `helper.rs`, `apps/ui-helper`; process starts and exits cleanly | M7 | M |
+| 7 | `sixm-ui-cef`: `handler/request.rs` with path rules, allowlist, content types, `/__callback`, default deny; unit tests against a fake package | M7 | M |
+| 8 | `sixm-ui-cef`: `browser.rs` + `frame.rs`, origin per resource, iframe lifecycle, visibility, rects | M7 | M |
+| 9 | `sixm-ui-cef`: `handler/render.rs` + `shared_texture.rs`, verified against spike 8's findings | M7 | M |
+| 10 | `sixm-host/present/pipeline.rs` + `composite.rs`: quad, alpha states, scissor, cursor; in-game check | M7 | M |
+| 11 | `sixm-host/present/texture.rs`: open/cache/fence/LRU; bench and leak assertions | M7 | M |
+| 12 | `sixm-ui/bridge.rs` + `bridge/limits.rs` + `bridge/route.rs`; envelope tests, limit tests, bench | M7 | M |
+| 13 | WIT declarations for `SendUiMessage`/`RegisterUiCallback`/`SetUiFocus`/`SetUiPageVisible` and the generated Lua stubs plus `.d.ts` (with [scripting.md](scripting.md)) | M7 (after M6 codegen) | M |
+| 14 | `sixm-ui/focus.rs` + `input.rs`, `sixm-host/input/capture.rs`, `sixm-ui-cef/input.rs`; in-game capture and release | M7 | M |
+| 15 | `sixm-ui/lifecycle.rs`: the state machine, timeouts, page cap and eviction, `Draining` on disconnect | M7 | M |
+| 16 | `sixm-host/present/dev_tools.rs`: egui overlay behind `dev-tools` | M7 (dev only) | S |
+| 17 | Counters and profiler integration: paint rate per page, composite cost, CEF working sets, dropped CPU paints | M7 | S |
+| 18 | D15 regression gate: benchmarks and the in-game check wired into CI-on-Windows and the review checklist | M7 | S |
+| 19 | Spike 12 extension: spike 8's checks under the larp Proton release; record the outcome in §9 | M1 spike 12 / M10 | M |
+
+### 6. Tests
+
+| Kind | Test | Budget or assertion |
+|---|---|---|
+| Unit | envelope direction, version, seq, name pattern, depth, size | reject before parse; 0 allocations on rejection |
+| Unit | rate and outstanding-callback limits, per-resource isolation | counters exact; one resource cannot starve another |
+| Unit | resource name → host label; pack-time rejection | `[a-z0-9-]{1,63}` accepted, everything else refused |
+| Unit | request path normalization and allowlist | `..`, absolute, encoded separators, undeclared file all 404 |
+| Unit | lifecycle machine: every transition, timeouts, page cap eviction | no state reached that the diagram lacks |
+| Unit | focus lease renewal and expiry | expiry at 3 missed renewals, never earlier |
+| Integration | `UiService` + mock backend: connect, page show/hide, restart, disconnect | `Draining` reached, callbacks answered `resource_stopped` |
+| Integration | helper crash injection (mock backend raises `Crashed`) | one reload, then `Failed` inside the window |
+| Integration | serving a 64 KiB page file over the request handler (no game) | ≤ 2 ms, initial, tune in M7 |
+| `sixm-bot` | a resource with `ui_page` runs headless: descriptors, callbacks and limit errors checked with no CEF | bot reports the same errors a live client does |
+| In-game | one page visible over the game, correct place, correct alpha, on larp with and without frame generation | matches a reference screenshot; no smearing on generated frames |
+| In-game | composite CPU cost over 60 s, compared with the no-UI baseline | ≤ 0.05 ms per present, and PresentMon p50/p99 within noise (spike 7 method) |
+| In-game | CEF working sets (browser, GPU, per renderer) at 1 and 4 pages | ≤ 250 MB total (D15), page cap lowered if it does not fit |
+| In-game | capture and release: no game action while typing, no lost keys after release | scripted sequence, 100 iterations |
+| In-game | `ResizeBuffers`, alt-tab, resolution change with a page visible | no crash, no black frame lasting more than one present, texture re-opened once |
+| Bench | `bridge/envelope_validate` | ≤ 2 µs per message, initial |
+| Bench | `composite_frame` build from 4 visible pages | ≤ 10 µs, initial (feeds the 0.05 ms present budget) |
+| Bench | texture cache open/close bookkeeping | ≤ 5 µs per entry, initial |
+
+### 7. Spike dependencies
+
+| Spike | Question this document cannot answer | If the answer is X | What changes |
+|---|---|---|---|
+| 7 | Does the innermost present hook coexist with each frame-generation backend, and what is the composite cost? | Regression with a backend | That host profile draws at the outermost swap chain ([ADR-0019](decisions/0019-present-hook.md) consequence); §4 unchanged otherwise |
+| 8 | Can CEF's shared texture handle be opened on the game's D3D12 device (adapter, keyed mutex, fence)? | No | No UI on that configuration; if it is only Proton, §9's Linux-without-UI applies. If it fails on Windows too, D10 needs a new ADR |
+| 8 | Is `OnAcceleratedPaint` the only paint path the pages need? | Common widgets arrive as CPU paint | Return to [ADR-0010](decisions/0010-in-game-ui.md); do not add a CPU path silently |
+| 8 | Do cross-origin iframes in one browser with OSR give one renderer per resource? | No | One browser per resource behind the same `UiBackend`; §2's one-browser statement becomes a spike result to fold into D10 |
+| 8 | How much memory is retained while `Draining`? | Above the budget | `sixm-ui-helper` becomes the CEF browser process, textures handed to the game; new ADR, §8 changes |
+| 8 | Which CEF/cef-rs version exposes `OnAcceleratedPaint`, `SetWindowlessFrameRate`, the subprocess path and the full-path library loader? | Missing API | Blocked: the pinned version is chosen in the spike, before M7 step 6 |
+| 9 | Which polling does the game read keys and mouse through, and can it be captured cleanly? | Raw input (`WM_INPUT`) must be handled too | Item 14 grows by the extra detour; §7's capture list follows the spike |
+| 12 | Do shared textures and the helper work under Proton (Q6)? | No | Linux client ships without in-game UI in v1 (§9), M10 note only |
+
+## Open questions
+
+1. Does `OnAcceleratedPaint`'s shared handle open on the game's D3D12 device when CEF's GPU process
+   and the game pick the same adapter, and what does `OpenSharedHandle` require (cross-adapter flag,
+   shared heap, format)? Spike 8.
+2. Is the handle a keyed-mutex NT handle, or does CEF expose a fence for it, and what is the lifetime
+   contract — is the handle valid until the next paint, until an explicit release, or until the
+   browser is destroyed? Spike 8. The current design assumes "one paint, one acquire with zero
+   timeout, release after our fence", which tolerates a one-paint lag but not a handle reused under
+   an open resource.
+3. Is CEF's OSR shared texture premultiplied or straight alpha, and does it depend on the page's
+   `background-color`? Spike 8; both blend states exist, so this only picks a default.
+4. Does one browser with cross-origin iframes under `--site-per-process` give one renderer per
+   resource on the pinned CEF version, which is what D10's isolation needs inside one browser? Spike
+   8.
+5. Is memory retained after all browsers are destroyed low enough that `CefShutdown` never being
+   called mid-process is acceptable (D1's disconnect-and-rejoin)? Spike 8. If not, the browser process
+   moves into `sixm-ui-helper` and needs an ADR.
+6. Which APIs does the game poll for keyboard and mouse, and does it also read raw input
+   (`WM_INPUT`), which would bypass a `GetAsyncKeyState` detour? Spike 9.
+7. Does `CefInitialize` with `multi_threaded_message_loop = 1` work under Wine/Proton, or is an
+   external message loop pumped from a SixM thread required? Spike 12 (extension of spike 8).
+8. Does Chromium's sandbox start under Wine/Proton, or does SixM need `no_sandbox` on Linux, and what
+   that means for the security section? Spike 12.
+9. Does the layer or the game already set process DPI awareness (per-monitor v2), and is
+   `GetDpiForWindow` therefore the right scale factor source for CEF? Spike 8.
+10. Does a hidden-but-loaded page keep its renderer alive in a way that breaks the 250 MB budget at
+    four pages, so that `idle_page_secs` must be zero (destroy on hide) instead of 30 s? Spike 8 and
+    the M7 measurement.
+11. Do resources need `ui_page` inside an iframe at all, or do FiveM-authored pages assume they own
+    the viewport (fixed positioning, `body` size) in a way the host page must compensate for? M7,
+    answered by porting one real FiveM NUI page as a test fixture.
+12. Is `Present1`'s dirty-rect list used by any supported layer, so that clearing it (presenting the
+    full frame whenever the UI drew) costs measurable bandwidth? Spike 7.

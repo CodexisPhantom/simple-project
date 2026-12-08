@@ -1,0 +1,1761 @@
+# Scripting
+
+How a SixM resource's scripts run. The API is defined once in WIT
+([ADR-0005](decisions/0005-scripting.md)); `cargo xtask codegen` turns that definition into the mlua
+glue, the LuaLS stubs and the API docs, so the Lua backend and the later wasmtime backend are two
+implementations of one contract. The names and concepts come from FiveM
+([ADR-0017](decisions/0017-fivem-spirit.md)); the differences exist for safety or developer
+experience and are listed in §6 and §7 ([ADR-0018](decisions/0018-scripting-experience.md)).
+
+Sources: `docs/bootstrap/00-context.md` (D5, D7, D15, D17, D18, R9), `docs/bootstrap/answers-A.md`
+(Q10, no OS fibers), `docs/plan/research/third-party.md` (gotchas 11, 15, 16).
+
+## 1. Scope
+
+In scope, all of it M6 unless marked:
+
+- the WIT package under `wit/` and the generator that consumes it (§2, §3);
+- the mlua host: one Lua state per resource per side, sandbox, memory cap, CPU budget (§4);
+- the capability model (§5);
+- the FiveM concepts of D17: resources and their lifecycle, `resource.toml`, net events, exports,
+  commands, state bags, routing buckets, convars and `server.cfg`, `CreateThread`/`Wait`, the server
+  console, and the typed game API on the client (§6);
+- the eight D18 developer-experience features (§7);
+- the seam the later wasmtime host plugs into (§11).
+
+Out of scope: the game API itself (`game-adapter.md`), the wire messages (`networking.md`), the UI
+backend (`ui.md`), `sixm-bot`'s netcode (`networking.md`), account identity (`services.md`).
+
+Two things this document must never do: speak a raw native id outside a capability-gated call, and
+let a resource see another resource's Lua state. Both are reviewed.
+
+## 2. The API, defined once
+
+### 2.1 `wit/` layout
+
+One WIT package, one directory, one file per interface. The brief's "packages/interfaces per domain"
+is implemented as: one package (`sixm:api`), one interface per domain, one world per side.
+
+```
+wit/
+  api/                     one WIT package: package sixm:api@0.1.0;
+    world.wit              world server, world client (the only file with `package`)
+    types.wit              interface types     shared value types, ids, errors
+    resources.wit          interface resources  resource state, files, ensure/start/stop/restart
+    events.wit             interface events     local and net events, handler registration
+    exports.wit            interface exports    register and call a resource export
+    commands.wit           interface commands   register and execute console/chat commands
+    players.wit            interface players    the player list, names, routing buckets
+    entities.wit           interface entities   the typed game API (client) and entity state
+    timers.wit             interface timers     threads, waits, timeouts
+    state-bags.wit         interface state-bags entity, player and global state
+    convars.wit            interface convars    read and (server) write convars
+    ui.wit                 interface ui         the script <-> UI bridge (client, M7)
+    log.wit                interface log        `print` and structured logging
+  lua-names.toml           WIT name -> Lua name mapping; input of the generator, hand-edited
+  capabilities.toml        WIT function -> required capability; input of the generator, and of the Capability enum
+  schema-version           the WIT package version the generated code was built from
+```
+
+Notes that decide the shape:
+
+- **One package, not one package per domain.** A package per domain would need `wit/deps/` links or a
+  registry, and every cross-domain function would take a package-qualified type. One package keeps
+  `use types.{entity-id}` local and the generator trivial. Split only if a domain is ever published
+  separately.
+- **A domain gets its own interface** because the generator emits one Rust module and one Lua
+  namespace per interface, and because `capabilities.toml` is keyed by interface. A single `api.wit`
+  would generate one 2,000-line file and one flat namespace.
+- **`log.wit` is the one addition to the brief's list.** D18 item 4 needs a logging entry point that
+  is not `print` (level, structured fields) and the server console needs it too; folding it into
+  `resources.wit` would mix resource management with a logger.
+- `wit/deps/` is empty in v1 and stays absent. It appears only if we ever import a `wasi:` package;
+  the moment a domain needs one, the dependency is vendored there, never fetched at build time.
+- No WIT file mentions Lua. A codegen lint rejects an interface, type or function name containing
+  `lua` or `mlua`, and rejects the WIT `resource` handle type where a plain integer would do.
+
+### 2.2 Worlds, and which side is the guest
+
+A resource is the guest; the SixM host is the host. Everything a script calls is an **import**;
+everything the host calls is an **export** of the guest. In Lua terms a handler is a closure, so the
+glue keeps the closure in a registry table and the host dispatches through it; a WebAssembly guest
+implements the same entry points as component exports. Two worlds, because the client and the server
+have different host functions:
+
+```wit
+// wit/api/world.wit
+package sixm:api@0.1.0;
+
+/// The API a server-side script sees.
+world server {
+  import types;
+  import log;
+  import resources;
+  import events;
+  import exports;
+  import commands;
+  import players;
+  import entities;
+  import timers;
+  import state-bags;
+  import convars;
+  export handlers;
+}
+
+/// The API a client-side script sees.
+world client {
+  import types;
+  import log;
+  import resources;
+  import events;
+  import exports;
+  import commands;
+  import players;
+  import entities;
+  import timers;
+  import state-bags;
+  import convars;
+  import ui;
+  export handlers;
+}
+```
+
+`handlers` is the only exported interface and the only host-to-guest entry point: `on-start`,
+`on-stop`, `on-tick`, `on-event`, `on-command`, `on-export`. The full bodies are in the
+Implementation plan, part 2.
+
+### 2.3 Interfaces at a glance
+
+| Interface | Functions (Lua name) | Side | Capability |
+|---|---|---|---|
+| `types` | value types only | both | none |
+| `log` | `print`, plus `write` | both | none |
+| `resources` | `GetCurrentResourceName`, `GetResourceState`, `ListResources`, `LoadResourceFile`, `Ensure`, `Start`, `Stop`, `Restart` | both; the mutating four server only | `resources.manage` for the mutating four |
+| `events` | `AddEventHandler`, `RemoveEventHandler`, `TriggerEvent`, `RegisterNetEvent`, `TriggerServerEvent`, `TriggerClientEvent` | both | none for local events; net events must be declared in the manifest |
+| `exports` | `exports("name", fn)`, `exports.res:fn(...)`, `CallExport` | both | none inside a resource; cross-resource calls are typed by the target's manifest |
+| `commands` | `RegisterCommand`, `ExecuteCommand`, `AddCommandSuggestion` | both; a restricted command needs `command.<name>` | none |
+| `players` | `GetPlayers`, `GetPlayerName`, `GetPlayerPing`, `GetPlayerRoutingBucket`, `SetPlayerRoutingBucket`, `KickPlayer` | server | `players.read`, `routing.bucket`, `players.admin` |
+| `entities` | `GetPlayerPed`, `GetEntityCoords`, `SetEntityCoords`, `GetEntityHeading`, `SetEntityHeading`, `GetEntityVelocity`, `GetEntityHealth`, `SetEntityHealth`, `GetPlayerVehicle`, `SetPedIntoVehicle`, `CreatePed`, `CreateVehicle`, `DeleteEntity`, `InvokeNative` | client | `game.read`, `game.write`, `game.spawn`, `game.native` |
+| `timers` | `CreateThread`, `Wait`, `SetTimeout`, `ClearTimeout`, `GetGameTimer` | both | none |
+| `state-bags` | `Entity(id).state`, `Player(id).state`, `GlobalState`, `GetStateBagValue`, `SetStateBagValue` | both | `statebag.read`, `statebag.write` |
+| `convars` | `GetConvar`, `GetConvarInt`, `SetConvar`, `SetConvarReplicated` | both; setters server only | `convar.read`, `convar.write` |
+| `ui` | `SendNUIMessage`, `RegisterNUICallback`, `SetNuiFocus` | client, M7 | `ui.page` |
+| `handlers` | the six guest entry points | guest exports | none |
+
+### 2.4 WIT types to Lua values
+
+WIT has no recursive types and no `any`. That decides the payload model: an event, export or command
+payload is a **flat record of named scalars**, and nesting is expressed with dotted field names
+(`"target.id"`). It covers the payloads FiveM resources actually send, validates in one pass, and
+diffs cheaply on the wire.
+
+| WIT | Lua | Conversion rule |
+|---|---|---|
+| `u8`, `u16`, `u32` | `integer` | range-checked; out of range is a host error, never a wrap |
+| `s64` | `integer` | exact, Lua 5.4 integers are 64-bit |
+| `f32`, `f64` | `number` | `f32` narrowed on the way in; `NaN` and `inf` allowed locally, rejected by a schema |
+| `bool` | `boolean` | |
+| `string` | `string` | must be valid UTF-8; invalid UTF-8 is a host error, Lua strings are bytes |
+| `list<T>` | array table | indices `1..=n`; a hole is a host error |
+| `option<T>` | the value or `nil` | `nil` on the way in means `none` |
+| `result<T, host-error>` | the value, or a raised Lua error | the message is `kind: message`; the coroutine keeps its trace (§7.4) |
+| `record` | table with camelCase keys | `ped-type` becomes `pedType`; the mapping is data in `lua-names.toml`, never inferred |
+| `enum` | string literal | `"onFoot"`, `"inVehicle"`; the stub is a union of the literals |
+| `flags` | `integer` bitset | the stub declares one `---@alias` constant per flag |
+| `variant` | table `{ kind = "...", ... }` | one optional payload field per arm, named after the arm |
+| `tuple<A, B>` | two return values | only for `result`-free, two-result functions |
+| `scalar` variant (payloads) | plain Lua value | arms are `bool`, `int`, `float`, `text`, `position`, `entity`, `player`, `texts`, `ints`, `entities` |
+| `payload` record | table of named values | `{ fields: list<tuple<string, scalar>> }` in WIT, a key/value table in Lua |
+| a WIT `resource` handle | userdata with a metatable | only for state bags (`StateBag`), dropped with `__gc` |
+
+Integer versus number in the stubs matters: `---@type integer` catches the `1.0`-versus-`1` mistake a
+developer makes after reading FiveM code that mixes them. The generator emits it from the WIT type,
+never from a heuristic.
+
+## 3. The generator
+
+### 3.1 Pipeline
+
+`cargo xtask codegen`, and `cargo xtask codegen --check` in CI (rule 8 of `00-context.md` §5.3):
+
+1. Parse `wit/api/` into an in-memory model. **Candidate crate:** `wit-parser` from wasm-tools
+   (Apache-2.0 WITH LLVM-exception, compatible per [ADR-0004](decisions/0004-license.md)). It is
+   a WIT parser and resolver with no wasm runtime pulled in; unverified in this repo, so it is a
+   candidate, and the generator wraps it behind `xtask/src/codegen/wit_model.rs` so its internals
+   never leak. Alternative if it drags in too much: `wit-bindgen-core` (internal, unstable API).
+2. Validate, failing with a file and line per finding: every world imports only interfaces of the
+   package; every function has a `///` doc; every function appears in `capabilities.toml` (a function
+   without a capability tag is a hard error, so a new function cannot be added without deciding its
+   permission); every name appears in `lua-names.toml`; no name mentions Lua; `handlers` covers
+   exactly the documented entry points; no generated file would exceed its size budget.
+3. Render the four outputs of §3.2 into an in-memory tree.
+4. Write, or with `--check` compare byte for byte and exit non-zero printing the first differing file
+   with a unified diff of the first 40 lines.
+5. Every generated file starts with fixed text:
+   `//! generated by cargo xtask codegen from wit/api — do not edit`.
+
+Determinism: interfaces sorted by name, functions sorted by name inside an interface, no timestamp,
+no absolute path, LF line endings. A test renders twice and compares.
+
+### 3.2 Outputs
+
+| Output | Path | Consumer |
+|---|---|---|
+| Rust glue, one module per interface | `crates/core/scripting/src/generated/<domain>.rs` | `sixm-scripting` |
+| API traits, one per world | `crates/core/scripting/src/generated/api.rs` | `sixm-server`, `sixm-client-core`, `sixm-bot` |
+| Global installation | `crates/core/scripting/src/generated/globals.rs` | `sixm-scripting` |
+| Value conversions | `crates/core/scripting/src/generated/types.rs` | `sixm-scripting` |
+| API version constant | `crates/core/scripting/src/generated/version.rs` | both hosts, protocol handshake |
+| Capability enum | `crates/core/security/src/generated/capability.rs` | `sixm-security::capability` re-exports it; `sixm-resources` and `sixm-scripting` read it |
+| LuaLS stubs | `types/lua/sixm-api.lua` | editors inside a resource, `sixm types` |
+| API markdown | `docs/api/<domain>.md`, `docs/api/README.md` | developers; generated so it never drifts |
+
+The capability enum is the only generated file outside `sixm-scripting`. It exists because
+[security.md](security.md) expects `sixm-security::capability` to be generated from `wit/`: one
+spelling of every capability name, checked once.
+
+The glue modules are thin on purpose. Per function they emit one Rust function with three parts: a
+capability check (`capabilities.grants(CAP)` else `Error::CapabilityDenied`), the argument conversion from
+`lua::Value` to the WIT type, and the call plus result conversion. Nothing else, so a reviewer reading
+one generated function knows all sixty others.
+
+`sixm-api.lua` is one `---@meta` file with one class per interface (`---@class SixM.Events`,
+`SixM.Events.TriggerServerEvent`). A second, per-resource stub file types the events, exports and
+commands that resource declared, which is what makes D18 item 2 visible in the editor (§7.1).
+
+### 3.3 Name mapping is data
+
+WIT identifiers are kebab-case; Lua names are FiveM's. The mapping is hand-curated, reviewed once,
+and read by the generator, because inferring `TriggerServerEvent` from `trigger-server-event` is
+exactly the kind of guess this project refuses.
+
+```toml
+# wit/lua-names.toml
+[interface.events]
+add-handler = "AddEventHandler"
+trigger-server-event = "TriggerServerEvent"
+trigger-client-event = "TriggerClientEvent"
+
+[interface.state-bags]
+# A function exposed as a method on a table instead of a global:
+get = "Entity.state.get"        # reached as Entity(id).state[key]
+```
+
+```toml
+# wit/capabilities.toml — one line per function, so no generated method can skip its check
+[interface.entities]
+coords = "game.read"
+set-coords = "game.write"
+spawn = "game.spawn"
+invoke-native = "game.native"
+```
+
+## 4. The Lua host
+
+### 4.1 One state per resource, per side
+
+D5 fixes one Lua state per resource. Concretely, `sixm-scripting` owns a `Lua` per started
+`(resource, side)` pair: a client resource has a client state, the same resource on the server has a
+separate server state, and `shared_scripts` load into both. Consequences, accepted on purpose:
+
+- A resource cannot see or corrupt another resource's globals. Two resources that both define
+  `function helper()` do not collide, which diverges from FiveM's per-side global table and is a
+  documented difference (§6).
+- Cross-resource calls are impossible by construction; the only door is `exports` (§10.2), which is
+  typed and validated.
+- A broken state is a broken resource, never a broken server: a Lua error that escapes a chunk stops
+  that resource only. ([ADR-0020](decisions/0020-fault-policy.md) is the game-memory counterpart:
+  never resume after a fault.)
+- Cost: memory per state. A bare Lua 5.4 state plus the stdlib we keep is a fixed cost per resource,
+  measured in M1 spike 10; until then every memory number below is derived from the budget, not from
+  a measurement.
+
+`#![forbid(unsafe_code)]` in `sixm-scripting` (rule 4 of `00-context.md` §5.3). mlua is a prebuilt
+third-party library allowed by [ADR-0003](decisions/0003-rust-only.md); the FFI stays inside it.
+
+### 4.2 Sandbox: the exact list
+
+Built with `Lua::new_with(StdLib::…, LuaOptions)`, then a strip pass and a re-add pass for the
+wrappers. Kept and removed, exhaustively:
+
+| Library | State | Detail |
+|---|---|---|
+| `base` | partial | function list below |
+| `coroutine` | kept, whole | `Wait` is built on it ([ADR-0021](decisions/0021-tick-without-fibers.md)) |
+| `table` | kept, whole | |
+| `string` | kept minus `dump` | `string.dump` emits bytecode that `load` refuses; removed to close the pair |
+| `math` | kept, whole | `math.random` reseeded per state from the host RNG |
+| `utf8` | kept, whole | |
+| `os` | partial | kept: `time`, `date`, `clock`, `difftime`. Removed: `exit`, `execute`, `getenv`, `remove`, `rename`, `tmpname`, `setlocale` |
+| `io` | removed | no file access in v1; a resource reads its declared files with `LoadResourceFile` |
+| `package` | removed | no `require`, `loadlib`, `searchers`, `path`, `cpath`; scripts are declared in the manifest |
+| `debug` | partial | kept: `traceback`, a filtered `getinfo`. Removed: `sethook`, `gethook`, `getlocal`, `setlocal`, `setupvalue`, `getupvalue`, `upvalueid`, `upvaluejoin`, `setuservalue`, `getuservalue`, `getregistry`, `setmetatable`, `getmetatable` |
+| `ffi` | absent | not part of Lua 5.4 nor of mlua's std libraries; nothing to remove |
+
+`base`, function by function:
+
+- **Removed:** `dofile`, `loadfile` (no filesystem), `require` (no `package`), `load` (replaced),
+  `collectgarbage` (replaced), `print` (replaced).
+- **Replaced:**
+  - `load(chunk, name?, mode?)` — accepts a string chunk only, forces `mode = "t"`, refuses a chunk
+    whose first byte is `\x1b` with `bytecode chunks are refused`, always loads with `_ENV` set to the
+    resource's global table, and refuses a function or table as `chunk`. A refusal is counted as a
+    sandbox violation.
+  - `collectgarbage(opt)` — allows `count`, `step`, `collect`, `incremental`, `generational`,
+    `isrunning`; refuses `stop`, `restart`, `setpause`, `setstepmul`, because a stopped collector
+    turns the memory cap into a wall for the whole resource.
+  - `print(...)` — joined with tabs, written to the resource log at info level, prefixed with the
+    resource name; the same sink as `log.wit`.
+- **Kept unchanged:** `assert`, `error`, `pcall`, `xpcall`, `select`, `type`, `next`, `pairs`,
+  `ipairs`, `tonumber`, `tostring`, `rawget`, `rawset`, `rawequal`, `rawlen`, `setmetatable`,
+  `getmetatable`, `warn`, `_G`, `_VERSION`.
+
+`debug.getinfo` is a filtered wrapper: it accepts a level or a function and returns only
+`currentline`, `source`, `short_src`, `what`, `name`, `namewhat`, `nups`. It never returns `func`,
+`activelines`, `ftransfer` or `ntransfer`, so a script cannot walk its own closures or read another
+frame's locals, while `debug.traceback()` still gives it its own trace.
+
+Two rules keep the sandbox honest:
+
+- **The budget hook cannot be removed by a script.** `debug.sethook` is gone; the host sets the hook
+  on the state, and a coroutine created from it inherits the hook, so no coroutine escapes the
+  instruction budget.
+- **No path from a script to the FFI.** No `loadlib`, no `package`, no `ffi`, no serialized function
+  reaching `load`, no `io`. The remaining escape surface is a Lua VM bug, tracked as R9, mitigated by
+  pinned patch releases and by the fuzz targets of part 5 step 23
+  ([ADR-0007](decisions/0007-security.md)).
+
+`load` refuses bytecode because bytecode is the standard way to feed a VM bytes that violate its
+invariants; D5 makes this explicit. The refusal is a logged, counted event rather than a silent
+`nil`, so a developer who ships a precompiled chunk sees why it fails.
+
+### 4.3 Memory cap
+
+Enforced by mlua's memory limit, which installs a Lua allocator that returns `NULL` past the cap, so
+Lua raises `not enough memory` at the allocation site and the current coroutine dies with a normal
+Lua error that carries a trace. Per resource, per state:
+
+| Limit | Value | Derivation | Status |
+|---|---|---|---|
+| per resource, server | 16 MiB | room for a route table or a 100k-row lookup without special handling; the operator may raise it per resource | initial, tune in M6 |
+| all resources, server | 256 MiB | 16 × 16 MiB, the default cap times the number of resources a small server runs; more needs a per-resource grant and a total check | initial, tune in M9 |
+| per resource, client | 4 MiB | client scripting gets 32 MiB of B3 (150 MB extra RAM, [performance.md](performance.md)), and 8 concurrent client resources is the M6 target | initial, tune in M6 |
+| all resources, client | 32 MiB | 8 × 4 MiB ≈ 21% of 150 MB, leaving 118 MB for sync, net, world state and the rest | initial, tune in M6 |
+| baseline of one empty state | to measure | a Lua 5.4 state plus the kept stdlib; if it is not well below 4 MiB the client cap is wrong | M1 spike 10 |
+
+A resource asks for a different cap in `[limits] memory_mb` (§8); the operator's `server.cfg` bounds
+the sum, and a request above the operator's cap fails at start rather than at the first allocation.
+Exceeding the cap: the coroutine errors, the report is `memory limit exceeded (4 MiB)` with a trace,
+`memory_limit_exceeded` rises, and the resource is stopped after 3 occurrences in 60 s (initial: one
+hit is usually a spike, repeats are a leak).
+
+### 4.4 CPU budget
+
+Two mechanisms, both needed. The instruction hook is the dispatcher, the clock is the truth. An
+instruction count alone cannot bound wall time (a host call, a string concat or a GC step costs far
+more than one instruction), and checking the clock on every instruction is too slow, so a hook
+strided to every N instructions compares both the counter and the clock against the resource's slice.
+
+| Quantity | Server | Client | Derivation | Status |
+|---|---|---|---|---|
+| script tick rate | 30 Hz (D15) | one script tick per game frame, gated on `GET_FRAME_COUNT` ([ADR-0021](decisions/0021-tick-without-fibers.md)), ≈ 60 Hz at 60 fps | locked decisions | locked |
+| wall time per tick | 33.3 ms | 16.7 ms at 60 fps | reciprocal of the rate | locked |
+| scripting slice, all resources | 4 ms | 0.4 ms | 25% of B5 (16.6 ms of CPU per tick, [performance.md](performance.md)), the other 75% covering netcode, world and I/O. Client: 40% of B1 (1 ms of added frame cost), the rest covering sync, interpolation and net decode | initial, tune in M9 and M1 spike 10 |
+| default per resource | 0.5 ms | 0.05 ms | server: 4 ms ÷ 8 default resources. Client: 0.4 ms ÷ 8 concurrent resources | initial |
+| instructions per tick per resource | 100,000 | 10,000 | slice ÷ the assumed cost of one Lua bytecode instruction. At 5 ns per instruction (an optimistic 200 M/s interpreter dispatch, **to measure**) 0.5 ms holds 100,000 and 0.05 ms holds 10,000. The number moves inversely with the measured cost | initial, set by M1 spike 10 |
+| hook stride | every 10,000 instructions | every 10,000 | 5 hook calls per server slice and one per client slice; at ~100 ns per call that is ≤ 0.5 µs per slice, ≤ 0.1% of 0.5 ms | initial |
+| deadline check | every hook call | every hook call | `Instant::now()` is ~20 ns; 5 calls per slice is noise | measured in M1 spike 10 |
+| threads per resource | 64 | 64 | 64 × the 2 µs resume cost is 128 µs, 3% of the 4 ms slice | initial |
+| host call round trip | ≤ 1 µs | ≤ 1 µs | the client has 1 ms per frame; 100 host calls would take 100 µs, 10% of it. **Measured by M1 spike 10, not assumed** | M1 spike 10 |
+
+Overrun handling, in order:
+
+1. the hook fires; `instructions >= budget` or `now > deadline`;
+2. the resource's current coroutine is failed with a `ScriptError` of kind `budget-exceeded` carrying
+   the trace and the `resource:file:line` of the running chunk;
+3. the host records `budget_exceeded` and does not reschedule that coroutine for the rest of the tick;
+   the resource's other threads still run while the slice has room, so one bad loop does not starve
+   its timers;
+4. when the slice is spent, the tick stops scheduling scripts and returns
+   `TickReport { shortfall }`, so `sixm-scripting` never violates the D15 frame cost;
+5. 5 overruns in 30 ticks stops the resource with a diagnostic naming the chunk and the line
+   (initial: a single spike is normal, a loop that recurs within a second is a bug).
+
+A script cannot raise its own budget. `[limits] cpu_ms_per_tick` may lower it; raising it needs a
+`server.cfg` grant, so a resource author cannot smuggle a spin loop past the operator.
+
+### 4.5 The scheduler
+
+`CreateThread(f)` creates a coroutine; `Wait(ms)` yields it with an earliest resume time. No OS
+fibers anywhere ([ADR-0021](decisions/0021-tick-without-fibers.md), answers-A Q10), which is why this
+section exists: a thread is a queue entry, not a kernel stack.
+
+| Rule | Value | Why |
+|---|---|---|
+| `Wait(0)` | resumes on the next tick, never in the same tick | FiveM semantics; a `Wait(0)` loop becomes 30 iterations/s instead of a spin |
+| `Wait(ms)` | earliest resume is `start + ms`, rounded up to a tick boundary | a 100 ms wait at 30 Hz resumes between 100 and 133 ms later |
+| tick order | deadline order, ties broken by creation order | deterministic, so a recorded session replays |
+| per-tick work | each due coroutine is resumed at most once, up to the thread cap, inside the slice | bounded worst case per tick |
+| client tick | driven by the game frame, not a timer, so scripting costs nothing while the game is not running | [ADR-0021](decisions/0021-tick-without-fibers.md) |
+| `Wait` outside a thread | a host error naming that fact, not a crash | |
+| a thread that errors | reported, dropped, never resumed | a dead thread leaves the queue |
+| teardown | resource stop closes every coroutine, `__gc` runs, the state drops | |
+
+`Wait` is also how the client hides the async spawn (R2): the Lua `CreatePed` wrapper yields the
+calling coroutine until the spawn ticket reports ready or failed. The author writes the FiveM idiom,
+the host keeps its polled state machine, and only the coroutine is suspended, never a frame. That is a
+deliberate difference from FiveM, where the modder polls too, and it is listed in §6.
+
+## 5. Capabilities
+
+Deny by default; declared in the manifest, granted by the operator
+([ADR-0007](decisions/0007-security.md)). The check sits inside every generated host function, so it
+cannot be skipped by adding a function.
+
+| Capability | Grants | Server default | Client default |
+|---|---|---|---|
+| `game.read` | position, heading, velocity, health, vehicle, input through the typed API | not applicable | dev-mode grant when declared |
+| `game.write` | move entities, set health, put a ped in a vehicle | not applicable | dev-mode grant when declared |
+| `game.spawn` | `CreatePed`, `CreateVehicle`, `DeleteEntity` (R2) | not applicable | dev-mode grant when declared |
+| `game.native` | `InvokeNative(id, cells)`; the id must exist in build data | not applicable | **denied**, needs an explicit grant |
+| `statebag.read`, `statebag.write` | bags of entities and players the resource does not own, and `GlobalState` | granted | granted |
+| `players.read` | the player list and names | granted | not applicable |
+| `players.admin` | kick, and the routing bucket of another player | denied | not applicable |
+| `routing.bucket` | move any player to another bucket | denied | not applicable |
+| `convar.read`, `convar.write` | read every convar; write a replicated one | partial without the grant (§10.6) | never |
+| `resources.manage` | `Ensure`, `Start`, `Stop`, `Restart` from a script | denied | denied |
+| `ui.page` | implied by `ui_page` in the manifest | not applicable | granted |
+| `command.<name>` | run one restricted command | per command in `server.cfg` | per command |
+| `net.trigger` | emit this resource's own declared net events | not requested: it follows from declaring the event | not requested |
+
+Grant sources, in priority order: `server.cfg` (`grant <resource> <capability>`,
+`revoke <resource> <capability>`), a developer-mode auto-grant of the capabilities a manifest
+declares (D9 dev mode, logged loudly at start), then the built-in defaults above. A requested
+capability with no grant fails the start with the missing list, and the console prints the exact
+`grant` line to paste, so the fix is a copy-paste rather than a hunt. `game.native` additionally
+requires the native id to exist in `data/builds/<build-id>.toml`
+([ADR-0012](decisions/0012-game-builds.md)): an unknown id is a hard error, never a guess (D12), and
+every call is logged at debug level with the id and the cell count, which is what lets an operator
+grant it with confidence.
+
+## 6. FiveM concepts kept
+
+Every row is `FiveM name -> SixM name -> difference and why`. An empty difference means the name, the
+shape and the semantics are identical.
+
+| FiveM | SixM | Difference and why |
+|---|---|---|
+| `fxmanifest.lua` | `resource.toml` | Declarative TOML instead of executable Lua: the manifest is data, so the server validates it before running anything and a downloaded package cannot execute code at load time. Field names mirror FiveM's (§8) |
+| `client_scripts`, `server_scripts`, `shared_scripts`, `ui_page`, `files`, `dependencies` | same names | Same meaning, same load order; `shared_scripts` load into both states |
+| `resource_manifest_version` | `manifest_version` | Required and versioned; an unknown version is refused, not guessed |
+| `RegisterNetEvent(name, handler?)` | `RegisterNetEvent` | The event must be declared in the manifest with a schema; an undeclared event is refused at start, not at the first trigger |
+| `AddEventHandler`, `RemoveEventHandler` | same | Local events are unrestricted; they never leave the process |
+| `TriggerServerEvent`, `TriggerClientEvent` | same | The payload is schema-validated on both ends, rate limited per client, and the event must be declared. A violation is dropped and counted, never delivered (§10.1) |
+| `exports("name", fn)`, `exports.res:fn(...)` | same | Cross-resource calls are validated against the target's declared export signature, and the callee must not yield (§10.2) |
+| `RegisterCommand(name, cb, restricted)` | same | `restricted = true` needs a `command.<name>` grant; arguments are declared with types, so the console completes and the handler gets typed values |
+| `CreateThread(fn)`, `Wait(ms)`, `SetTimeout` | same | Lua coroutines driven by the server tick or the game frame; no OS fibers ([ADR-0021](decisions/0021-tick-without-fibers.md)). `Wait` inside an export handler is an error |
+| `CreatePed`, `CreateVehicle` | `CreatePed`, `CreateVehicle` | Return a ticket immediately; the Lua wrapper yields the coroutine until the async game spawn finishes (R2), so the script reads like a blocking call without blocking a frame |
+| `Entity(id).state`, `Player(id).state`, `GlobalState` | same | Same access syntax; a replicated bag is capped at 8 KiB per entity (§10.4), so one resource cannot push a megabyte through a delta |
+| `SetPlayerRoutingBucket` | same | Same meaning, `u32` bucket id; buckets are enforced in interest management, so two buckets never see each other |
+| `GetConvar`, `SetConvar`, `SetConvarReplicated` | same | Reads are limited to public convars plus the resource's own `setr` values unless `convar.read` is granted; a convar marked secret is never replicated |
+| `server.cfg` with `ensure`, `start`, `stop`, `restart`, `set`, `setr` | same file name and directives | Plus `grant`, `revoke` and `sv_` settings; an unknown directive fails the boot instead of being ignored |
+| `ensure`, `restart`, `start`, `stop` console commands | same | The same words in the console, in `server.cfg` and in the `sixm` CLI |
+| server console | same, plus an in-game dev console (D18) | Same console on the server; the client gets a developer overlay showing its resources, errors and profiler |
+| `resmon` | `sixm resmon`, and `resmon` in either console | Runs on the server and on the client, per resource, exportable as NDJSON (§7.5) |
+| `SendNUIMessage`, `RegisterNUICallback` | same | Same pattern, typed messages, own origin per resource ([ADR-0010](decisions/0010-in-game-ui.md), M7) |
+| natives called directly, `Citizen.InvokeNative` | typed game API; `InvokeNative(id, cells)` behind `game.native` | D17: client game access goes through a typed, game-agnostic API (`sixm-game-api`); raw natives are a declared capability checked against build data |
+| `PerformHttpRequest`, `SetHttpHandler` | absent in v1 | No `http.request` capability: the client network path is unverified under a layer (R3) and a fetch primitive multiplies the R9 surface. Later, behind a capability with an allowlist |
+| `LoadResourceFile` | `LoadResourceFile` | Reads only the files listed in the manifest `files`; a path outside the list is an error, not a `nil` |
+| one global table per side | one state per resource | Resources cannot see each other's globals. Buys isolation, costs the "put a helper in a shared script and read it everywhere" trick; the replacement is `exports` |
+| Lua 5.4 | Lua 5.4 | Same version, same semantics, same scripts; only the sandbox and the typed layer differ |
+| `require` | absent | Scripts are declared in the manifest; a directory of files is a script list, not a module loader. Added later if it is missed (§Open questions) |
+| `debug` library | filtered `debug` | `traceback` and a filtered `getinfo` only, so scripts keep their traces and cannot hook the VM |
+
+## 7. Developer experience (D18)
+
+### 7.1 Typed API: stubs from WIT
+
+`types/lua/sixm-api.lua` is generated with `---@meta`: one class per interface, real payload table
+types, `integer` versus `number` exactly as WIT says, enum literals as unions. `sixm types` installs
+it into a resource's `.luarc.json` or `.vscode/settings.json` `Lua.workspace.library` when the
+resource is scaffolded, so autocomplete works on the first keystroke. The second generated file,
+`types/lua/<resource>.lua`, types that resource's declared events, exports and commands.
+
+### 7.2 Typed events
+
+An event is declared in the manifest with a direction, a rate and a field schema (§8, §10.1). Three
+benefits fall out of one declaration: the server validates the payload before a handler sees it, the
+handler is typed in the editor, and the profiler can count per-event traffic. Triggering an
+undeclared event is a start error, not a runtime surprise.
+
+### 7.3 Hot reload
+
+Developer mode only (`sv_dev_mode 1`, or a server without a license key, D9, [ADR-0009](decisions/0009-server-licensing.md)). A file watcher over each
+started resource's package; a change debounces 200 ms (a save that writes three files restarts once),
+then that resource restarts. Rules:
+
+- a failed reload keeps the previous instance running and logs the error; the operator sees the new
+  code's diagnostic while the old code keeps serving. A live dev server should not go dark on a typo;
+- a change to `resource.toml` reloads the manifest first and restarts only if it parses;
+- state bags the resource set are dropped on reload, so no stale schema survives a reload;
+- the watcher watches resource packages only, never the server's own config; a `server.cfg` change
+  needs a restart and says so.
+
+### 7.4 Errors with `resource:file:line` and a trace
+
+Every chunk is loaded with the chunk name `@<resource>/<path-inside-package>`, so Lua's own messages
+already read `phone/server/main.lua:42`. The host wraps each chunk and each handler in `xpcall` with a
+traceback handler, then maps the result to:
+
+```rust
+pub struct ScriptError {
+    pub resource: ResourceName,
+    pub side: Side,
+    pub file: Arc<str>,      // "server/main.lua"
+    pub line: u32,           // 42
+    pub kind: ErrorKind,     // Runtime, Budget, MemoryLimit, Sandbox, CapabilityDenied, Schema
+    pub message: String,     // "attempt to index a nil value (field 'contacts')"
+    pub trace: String,       // the Lua traceback, resource-relative lines only
+}
+```
+
+Rendered as one line for the console and a block for the dev overlay:
+
+```
+[phone] error: server/main.lua:42: attempt to index a nil value (field 'contacts')
+  server/main.lua:42  in function 'loadContacts'
+  server/main.lua:57  in function 'CreateThread body'
+  server/main.lua:12  in main chunk
+```
+
+Absolute build paths never reach a log: the chunk name starts with `@` and the trace is rewritten to
+resource-relative paths, because a path on the operator's machine is not the player's business.
+
+### 7.5 Per-resource profiler
+
+Counters per resource per side, sampled every tick and aggregated with an EWMA over 300 ticks (10 s at
+30 Hz): CPU milliseconds per tick, memory used against the cap, live threads, events in and out per
+second, export calls, errors, budget overruns, spawn tickets pending. Surfaces: `resmon` in the server
+console as a table, `sixm resmon --json` as NDJSON (one line per resource per second), and the client's
+dev overlay. The record:
+
+```json
+{"t":1234567,"side":"server","resource":"phone","cpu_ms_per_tick":0.12,"memory_bytes":3145728,
+ "memory_cap":16777216,"threads":6,"events_in":3,"events_out":5,"exports":0,"errors":0,"budget_exceeded":0}
+```
+
+### 7.6 Debugger over the Debug Adapter Protocol
+
+Developer mode only, loopback only, and honest about the trade-off: a Lua breakpoint suspends the
+server tick thread, because there is nowhere else to suspend. While stopped the world does not
+advance and clients see a frozen server; the console says so in one line. Implementation: mlua's line
+hook plus a breakpoint set, and a DAP listener in `sixm-scripting` serving `initialize`,
+`setBreakpoints`, `continue`, `next`, `stepIn`, `stepOut`, `stackTrace`, `scopes`, `variables`;
+variables are read through mlua's stack introspection on the paused state. Rejected: a second
+instrumented VM (needs a deterministic tick replay, which is Later), and yielding the stopped thread
+to the scheduler (a Lua VM cannot be put down mid-frame without losing its frames).
+
+### 7.7 Headless resource tests
+
+`sixm test` runs a resource's `tests/` with `sixm-bot`'s fake game and no rendered frame: client
+scripts against a `ClientApi` backed by the fake game, server scripts against an in-process server
+with the real tick. A small module, `sixm.test`, provides `Test(name, fn)`, `Expect(v):toBe(x)`,
+`ExpectType`, `After(ms, fn)`, `MockEvent(name, payload)`. Output is TAP-like and the exit code is
+non-zero on failure, so CI runs it per resource. This is what makes a resource's behaviour testable at
+all, and it is why the API traits have three implementations (server, client, bot).
+
+### 7.8 The `sixm` CLI
+
+`apps/cli`, thin per rule 6; the logic lives in `sixm-resources`, `sixm-scripting` and a library
+target of `sixm-server`.
+
+| Command | Does | Logic in |
+|---|---|---|
+| `sixm new <name> [--template basic\|server\|ui]` | writes a resource skeleton: `resource.toml`, two scripts, the manifest-typed stub, `.luarc.json`, a `tests/` file | `sixm_resources::scaffold` |
+| `sixm dev [--server <addr>]` | starts a developer-mode server, watches resources, hot reloads, prints `resmon` | `sixm-server` library + `lifecycle` |
+| `sixm lint [path]` | manifest validation, event name namespacing, capability plausibility, undeclared file reads, unused declared events, script syntax | `sixm_resources::lint` + a Lua parser |
+| `sixm pack [path] -o out.sixm` | canonical archive plus digest | `sixm_resources::bundle` |
+| `sixm sign out.sixm -k key` | ed25519 signature over the digest, written beside the archive | `sixm_resources::signature` |
+| `sixm types` | installs `sixm-api.lua` and the resource stub into the editor config | `sixm_resources::scaffold` |
+| `sixm test [path]` | headless resource tests (§7.7) | `sixm-bot` + `sixm-scripting` |
+| `sixm resmon --json` | attaches to a dev server and prints the profiler stream | `sixm_scripting::profiler` |
+
+Lint's script parsing is the one third-party unknown here: **candidate** `full_moon` (a Lua parser in
+Rust), used only by `sixm lint`, never at runtime. If it cannot parse the 5.4 constructs we use, lint
+degrades to the checks that need no parser plus a warning, and the choice becomes a spike.
+
+## 8. The manifest
+
+`resource.toml` at the package root mirrors `fxmanifest.lua`
+([ADR-0017](decisions/0017-fivem-spirit.md)). Parsed by `sixm-resources` with `serde` and
+`deny_unknown_fields`: an unknown key is an error, never ignored, because a silently ignored `ui_pages`
+is a bug the author finds in production.
+
+Schema, with the field types of the Rust structs listed in the Implementation plan part 3:
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `manifest_version` | `u32` | required | must equal the supported version |
+| `name` | `ResourceName` | required | `[a-z0-9][a-z0-9_-]{0,63}`, unique in the store |
+| `version` | semver `String` | required | used for dependency resolution |
+| `author`, `description`, `license` | `String` | empty | surfaced by `sixm lint` and the console |
+| `shared_scripts`, `client_scripts`, `server_scripts` | `Vec<Utf8PathBuf>` | empty | must exist inside the package; load order is list order; `shared_scripts` load first |
+| `files` | `Vec<Utf8PathBuf>` | empty | the only files `LoadResourceFile` may read |
+| `ui_page` | `Utf8PathBuf` | absent | implies `ui.page`; starts the UI backend when the server hosts such a resource |
+| `dependencies` | `Vec<DependencyReq>` | empty | `name@semver-req`; resolved to a total order at start |
+| `capabilities` | `BTreeSet<Capability>` | empty | unknown names are errors; granted-but-unrequested is a lint warning |
+| `[[events]]` | table array | empty | `name`, `direction`, `rate`, `burst`, `max_payload`, `fields`. The fields and their limits are [security.md](security.md) §3's and §5.1's; the value grammar is the type table below |
+| `[[exports]]` | table array | empty | `name`, `side`, `params`, `returns` |
+| `[[commands]]` | table array | empty | `name`, `args`, `restricted` |
+| `[limits]` | table | §4 defaults | `memory_mb`, `cpu_ms_per_tick`, `threads` |
+
+Full example:
+
+```toml
+manifest_version = 1
+name = "phone"
+version = "1.2.0"
+author = "Example"
+description = "In-game phone with typed events"
+license = "MIT"
+
+shared_scripts = ["shared/config.lua"]
+client_scripts = ["client/main.lua", "client/ui.lua"]
+server_scripts = ["server/main.lua"]
+
+files   = ["data/contacts.json", "ui/index.html", "ui/app.js", "ui/style.css"]
+ui_page = "ui/index.html"
+
+dependencies = ["core@^0.3", "sixm-db@>=1.0,<2"]
+
+capabilities = ["game.read", "game.write", "statebag.read"]
+
+[limits]
+# At or below the §4 defaults; a raise needs an operator grant in server.cfg.
+memory_mb       = 4
+cpu_ms_per_tick = 0.5
+threads         = 32
+
+[[events]]
+name        = "phone:send"
+direction   = "client_to_server"
+rate        = 8
+burst       = 16
+max_payload = 512
+fields      = { to = "player", text = "string:1..280" }
+
+[[events]]
+name        = "phone:receive"
+direction   = "server_to_client"
+rate        = 16
+burst       = 32
+fields      = { from = "player", text = "string:1..280", at = "i64:0..9999999999" }
+
+[[exports]]
+name    = "getContactCount"
+side    = "server"
+params  = { player = "player" }
+returns = "u32:0..100000"
+
+[[commands]]
+name       = "phone"
+restricted = false
+args       = { sub = "enum(dial,hangup)" }
+```
+
+The schema type language. The base names are [security.md](security.md) §3's (`u32`, `string`,
+`vector3`, `player`); the `:min..max` refinement and the container forms are this document's, and the
+decoder in `sixm-security::event` implements both:
+
+| Declaration | Accepts | Size bound |
+|---|---|---|
+| `bool` | boolean | 1 byte |
+| `u8`, `u16`, `u32`, `i64`, and the same with `:a..b` | an integer in the type's range | 1 to 9 bytes |
+| `f32`, `f64`, `f32:a..b`, `f64:a..b` | a finite number in range | 4 or 9 bytes |
+| `string`, `string:n..m` | UTF-8 string of n to m bytes, at most `max_payload` | the declared max |
+| `player`, `entity` | an id, existence checked by the host | 9 bytes |
+| `vector3` | `{x, y, z}` numbers | 13 bytes |
+| `enum(a,b,c)` | one of the literals | 1 byte index |
+| `list<u32>`, `list<string:n..m>`, `list<entity>` | an array of at most 64 elements | 64 × element |
+| `optional<T>` | `T` or `nil` | 1 byte + T |
+
+Whole-payload caps: 32 fields, 1 KiB serialized, field name ≤ 64 bytes, 64 elements per list. A
+declaration that breaks a cap is a manifest error at start (initial; derivation: 64 inbound events/s
+× 1 KiB = 64 KiB/s worst case per client, the share §10.1 allows). A protocol constant, not a
+per-resource one: `sixm-proto` enforces the same numbers at decode, before any allocation
+([security.md](security.md) §5.1).
+
+## 9. Resource lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Absent
+    Absent --> Starting: ensure or start
+    Starting --> Started: scripts loaded and top level ran
+    Starting --> Failed: manifest signature capability dependency or script error
+    Started --> Stopping: stop or restart
+    Stopping --> Stopped
+    Stopped --> Starting: start
+    Failed --> Starting: start after the fix
+    Started --> Starting: restart with a new package
+```
+
+`ensure` starts a resource only if it is not already started; `start` always passes through `Stopping`
+and `Stopped` first; `restart` is `stop` then `start` with the same resource id, so a handle a script
+held fails loudly instead of pointing at a dead state. Stop order is the reverse of start order, and a
+resource with dependents refuses to stop unless the operator passes `--force`, which stops the
+dependents first in reverse dependency order.
+
+## 10. Events, exports, commands, state bags, routing buckets, convars
+
+### 10.1 Net events
+
+Three registrations exist and they are not the same thing:
+
+- `RegisterNetEvent(name)` marks the resource as a receiver; the event must be declared with the
+  direction that matches the side (a client registers `server_to_client`, a server registers
+  `client_to_server`);
+- `AddEventHandler(name, fn)` subscribes; subscribing to a net event without `RegisterNetEvent` is a
+  start-time lint error, unlike FiveM where it silently never fires;
+- `TriggerServerEvent` and `TriggerClientEvent` send.
+
+Because directions are declared, a spoofed direction is impossible: a client cannot send an event its
+manifest declared `server_to_client`. Rate limits are token buckets: one per
+`(session, resource, event)` and one per session for the aggregate on the server, and one per
+`(resource, event)` on the client. The per-session aggregate is [security.md](security.md) §5.1's
+`BucketKey::Connection`; the first key is its `BucketKey::Event` with the session added, which is the
+one refinement this document makes to that key.
+
+| Limit | Value | Derivation | Status |
+|---|---|---|---|
+| inbound per client, per declared event | the manifest `rate`, default 8/s, burst 2 × rate | a script that fires once per frame at 60 fps needs 60/s; the default covers chat-like events, and a resource that needs more declares it | initial, tune in M9 |
+| inbound per client, all events | 64/s sustained, 128 burst | 8 default-rate events at 8/s; a client cannot exceed this whatever it declares | initial |
+| payload | 1 KiB serialized, 32 fields | §8 | initial |
+| per-client bandwidth share | at most 10% of the networking budget | 64/s at a 256 B average is 16 KiB/s = 128 kbit/s; the per-client budget (B6) is set in [networking.md](networking.md) and this must fit inside it | open question for M3 |
+| server CPU per event | 5 µs validate plus dispatch | 512 events/s inbound at the 8-player dev cap is 17 per tick × 5 µs = 86 µs, 2% of the 4 ms scripting slice | benchmarked in part 6 |
+
+Violations (D7): an over-rate trigger is dropped without a reply (a reply is an oracle), counted, and
+logged at warn level once per second per client, never once per event. A schema violation is dropped,
+counted, and logged with the event name and the offending field. 64 rate violations or 16 schema
+violations from one client within 60 s disconnect that client with a reason (initial: room for a
+legitimate burst, tight enough that a fuzzer trips it quickly).
+
+### 10.2 Exports
+
+```lua
+-- resource "contacts"
+exports("count", function(player) return #db.contacts(player) end)
+
+-- resource "phone"
+local n = exports["contacts"]:count(GetPlayerServerId())
+```
+
+A registered export is checked against the manifest's `[[exports]]` declaration: arity and types must
+match, which is what makes the caller's stubs correct. A cross-resource call runs synchronously in the
+caller's coroutine on the same thread; the callee's handler must not yield, and a `Wait` inside it is
+an error (`export-yielded`) rather than a deadlock. Calls nest at most 8 deep, so mutual recursion
+errors instead of exhausting the stack; a call into a stopped resource is an error carrying its state.
+
+### 10.3 Commands
+
+`RegisterCommand(name, handler, restricted)`. A command can be registered on the server, on the
+client, or both; the console sends the server form. `restricted = true` requires the grant
+`command.<name>`, given in `server.cfg` with `grant <resource> command.kick`. Arguments are declared,
+so the handler receives typed values (`sub = "enum(dial,hangup)"`) and the console and chat can
+complete them. `AddCommandSuggestion` keeps the FiveM shape.
+
+### 10.4 State bags
+
+Three scopes, three owners: `Entity(id).state`, `Player(id).state`, `GlobalState`. A write is local
+unless marked replicated (`state.foo = { value = 1, replicated = true }`, or
+`SetStateBagValue(..., replicated)`). Replicated writes are queued, deduplicated per key, and carried
+as reliable control messages in `bitcode` ([ADR-0016](decisions/0016-base-stack.md)), never in the
+quantized snapshot path. Caps, so one resource cannot push a megabyte into a delta:
+
+| Limit | Value | Derivation | Status |
+|---|---|---|---|
+| replicated bytes per entity | 8 KiB | 8× a full player snapshot; past that the resource wants its own message, not a bag | initial, tune with the M9 numbers |
+| replicated keys per entity | 64 | 64 × a 128 B average is the 8 KiB cap | initial |
+| key length | 64 B | | |
+| single value | 1 KiB | the same bound as a payload field | |
+
+The server owns replicated bag authority: a client may write only bags of entities it owns (D6, [ADR-0006](decisions/0006-netcode-authority.md)); a
+write for a foreign entity is dropped and counted.
+
+### 10.5 Routing buckets
+
+`SetPlayerRoutingBucket(player, bucket)` (server, `routing.bucket`). A bucket is a `u32`, bucket 0 is
+the default world. Buckets partition interest management: players in different buckets never receive
+each other's entities, and a bucket's entities are not replicated across it. State bags and events are
+not partitioned (a `GlobalState` is global by definition), which is documented because script authors
+assume otherwise. Moving a player between buckets forces a full resync for that client, so it is not a
+per-frame operation and the profiler counts it.
+
+### 10.6 Convars and `server.cfg`
+
+`server.cfg` is line-oriented and parsed by `sixm-resources::config`: `ensure`, `start`, `stop`,
+`restart`, `set <k> <v>`, `setr <k> <v>`, `grant`, `revoke`, `sv_*` settings, `#` comments. An unknown
+directive fails the boot with a line number, because a typo in an operator's cfg is a startup error,
+not a silently ignored line. Convars: `set` is server-only and never leaves the process; `setr` is
+replicated and needs `convar.write`; a convar whose name matches `*_secret`, or that `server.cfg`
+lists with `secret`, is readable by no client script.
+
+## 11. The later wasmtime host
+
+The host is a `ScriptBackend` implementation. The resource, manifest, capability, event, command,
+export and state-bag layers above it do not change, because they only speak the WIT types.
+
+```mermaid
+flowchart LR
+    W["wit/api"] --> G["cargo xtask codegen"]
+    G --> L["mlua glue and stubs"]
+    G --> A["api traits"]
+    G --> D["docs and wasm bindings later"]
+    L --> M["LuaHost"]
+    A --> M
+    A --> B["WasmHost later"]
+    D --> B
+    M --> R["lifecycle events exports commands state bags"]
+    B --> R
+```
+
+Four obligations in v1 keep the door open, all cheap:
+
+1. **Every host-to-guest entry point is in `handlers`.** Codegen fails if a function in
+   `capabilities.toml` has no counterpart there.
+2. **No Lua type leaks into `wit/`.** The codegen lint of §2.1 rejects it.
+3. **`wait` is a WIT operation** (`timers.wait`), implemented today by a Lua coroutine yield. In a
+   WebAssembly guest it becomes an async component call; the scheduler's contract, "the host resumes
+   this task at or after a deadline", is identical, so the scheduler is shared.
+4. **Payloads are flat scalars.** No generated type needs recursive data, which the component model
+   does not have.
+
+What the wasmtime backend adds: memory limits through `StoreLimits`, CPU through epoch interruption or
+fuel instead of an instruction hook, no `debug` library and no bytecode question at all, and Rust,
+JS/TS, C# and C++ guests that are memory-safe by construction. It also removes R9 for those languages,
+which is why D14 lists it ([ADR-0014](decisions/0014-later-scope.md)). It is a placeholder milestone with no issues; the only M6 work is the seam
+and the `RecordBackend` test of part 5 step 20.
+
+## Implementation plan
+
+### 1. Crates and modules
+
+Three core crates and one tool. Paths are under each crate's `src/`, following `00-context.md` §5.3:
+no `mod.rs`, one module per concept, `generated/` committed, `lib.rs` with the four-heading doc block.
+
+`crates/core/scripting` — `sixm-scripting`:
+
+```
+src/
+  lib.rs                      crate doc, pub use of the public API, no logic
+  error.rs                    Error (thiserror) and pub type Result
+  config.rs                   Config: slices, caps, strides, documented defaults
+  vm.rs                       one Lua state per resource: create, install, registry keys, drop
+  sandbox.rs                  the strip and re-add passes of §4.2, the load and collectgarbage wrappers
+  budget.rs                   instruction hook, deadline check, per-resource accounting
+  scheduler.rs                threads, due queue, deadlines, Wait, teardown
+  events.rs                   local and net event registry, dispatch, RegisterNetEvent rules
+  export.rs                   export registry, typed call, depth limit, yield rejection
+  command.rs                  command registry, typed arguments, command grants
+  state_bag.rs                entity, player and global bags, dirty tracking, caps, metatables
+  convar.rs                   the convar view a script sees, read rules, replicated writes
+  profiler.rs                 counters, EWMA, snapshots, NDJSON export
+  diagnostics.rs              ScriptError construction, chunk-name mapping, trace rewriting
+  debugger.rs                 DAP listener and line-hook bridge (dev mode, later milestone)
+  host.rs                     LuaHost: owns the states, implements ScriptBackend, wires the api traits
+  generated/
+    api.rs                    generated: ServerApi, ClientApi, handlers
+    globals.rs                generated: installs every interface's globals into a state
+    types.rs                  generated: Lua <-> WIT conversions
+    events.rs, entities.rs, … generated: one module per interface
+    version.rs                generated: API version constant
+tests/                        through the public API only
+benches/                      lua_call.rs, scheduler.rs, event.rs, state.rs, vm.rs, export.rs, tick.rs
+```
+
+`crates/core/resources` — `sixm-resources`:
+
+```
+src/
+  lib.rs
+  error.rs
+  manifest.rs                 Manifest model, serde, deny_unknown_fields, validation
+  manifest/                   dependency.rs, event.rs, export.rs, command.rs, limits.rs, schema.rs
+  package.rs                  ResourcePackage: root, manifest, file list, per-file hashes, digest
+  package/loader.rs           load from a directory or an archive, resolve file lists
+  store.rs                    the installed set, name to package, version selection
+  order.rs                    dependency graph, topological order, cycle detection
+  lifecycle.rs                ensure/start/stop/restart state machine and its events
+  config.rs                   server.cfg parsing: directives, convars, grants, secrets
+  signature.rs                ed25519 sign and verify, trust store
+  bundle.rs                   the .sixm archive: canonical layout, digest, read and write
+  lint.rs                     manifest, package and capability findings
+  scaffold.rs                 `sixm new` templates and editor stub installation
+```
+
+`apps/cli` — `sixm-cli`. Apps hold no logic (rule 6), so every command below calls a crate:
+
+```
+src/
+  main.rs                     clap parse, dispatch, exit codes
+  command.rs                  the Command enum and its dispatch
+  command/new.rs              scaffold
+  command/dev.rs              dev server, watcher, profiler stream
+  command/lint.rs             findings rendering
+  command/pack.rs             pack and sign
+  command/types.rs            editor stub installation
+  command/test.rs             headless resource tests via sixm-bot
+  command/resmon.rs           attach and print the profiler stream
+```
+
+`xtask`, the generator part:
+
+```
+src/
+  main.rs                     subcommand dispatch: `codegen`, `codegen --check`, `layering`
+  codegen.rs                  orchestration: parse, validate, render, write or compare
+  codegen/wit_model.rs        the only module that touches the WIT parser crate
+  codegen/lua_names.rs        wit/lua-names.toml and wit/capabilities.toml models
+  codegen/rust_glue.rs        generated/<domain>.rs, api.rs, globals.rs, types.rs, version.rs,
+                              and the capability enum for sixm-security
+  codegen/lua_stub.rs         types/lua/sixm-api.lua and types/lua/<resource>.lua
+  codegen/docs_md.rs          docs/api/<domain>.md
+  codegen/golden.rs           write, compare and diff rendering for --check
+```
+
+### 2. Public interfaces
+
+Rust, no bodies. `sixm-scripting`:
+
+```rust
+pub struct Config {
+    pub max_memory_server: u64,          // 16 MiB
+    pub max_memory_client: u64,          // 4 MiB
+    pub cpu_deadline_server: Duration,   // 0.5 ms per resource
+    pub cpu_deadline_client: Duration,   // 0.05 ms per resource
+    pub instructions_server: u64,        // 100_000
+    pub instructions_client: u64,        // 10_000
+    pub hook_stride: u32,                // 10_000
+    pub max_threads_per_resource: u32,   // 64
+    pub max_export_depth: u8,            // 8
+    pub dev_mode: bool,
+}
+
+pub trait ScriptBackend {
+    fn start(&mut self, package: &ResourcePackage, capabilities: &CapabilitySet)
+        -> Result<ResourceId>;
+    fn stop(&mut self, resource: ResourceId) -> Result<()>;
+    fn tick(&mut self, now: TickInstant) -> TickReport;
+    fn dispatch_event(&mut self, route: &EventRoute, payload: &Payload) -> Result<Dispatch>;
+    fn call_export(&mut self, target: ResourceId, name: &str, args: &Payload) -> Result<Payload>;
+    fn run_command(&mut self, target: ResourceId, ctx: &CommandContext) -> Result<()>;
+    fn snapshot(&self) -> ProfilerSnapshot;
+}
+
+pub struct LuaHost { /* states, registries, budgets */ }
+
+impl LuaHost {
+    /// A host for one server side; the only `api` a server state can reach.
+    pub fn server(config: Config, api: Arc<dyn ServerApi>, dev: DevHooks) -> Result<Self>;
+    /// A host for one client side; the only `api` a client state can reach.
+    pub fn client(config: Config, api: Arc<dyn ClientApi>, dev: DevHooks) -> Result<Self>;
+    pub fn resource_state(&self, id: ResourceId) -> ResourceState;
+    pub fn errors_since(&self, id: ResourceId, mark: ErrorMark) -> Vec<ScriptError>;
+}
+
+pub struct TickReport {
+    pub cpu: Duration,
+    pub threads_resumed: u32,
+    pub threads_killed: u32,
+    pub shortfall: Option<Duration>,   // slice spent with scripts still due
+}
+
+pub struct ScriptError { /* the fields of §7.4 */ }
+pub struct ProfilerSnapshot { pub at: TickInstant, pub resources: Vec<ResourceProfile> }
+pub struct ResourceProfile { /* the fields of §7.5 */ }
+```
+
+`sixm-resources`:
+
+```rust
+pub struct Manifest {
+    pub name: ResourceName, pub version: Version, pub scripts: ScriptSet,
+    pub files: Vec<Utf8PathBuf>, pub ui_page: Option<Utf8PathBuf>,
+    pub dependencies: Vec<DependencyReq>, pub capabilities: BTreeSet<Capability>,
+    pub events: Vec<EventDecl>, pub exports: Vec<ExportDecl>, pub commands: Vec<CommandDecl>,
+    pub limits: Limits,
+}
+
+pub struct ResourcePackage {
+    pub manifest: Manifest, pub root: PackageRoot,
+    pub digest: [u8; 32], pub files: Vec<PackageFile>,
+}
+
+pub fn load_dir(root: &Path) -> Result<ResourcePackage>;
+pub fn load_archive(bytes: &[u8], trust: &TrustStore) -> Result<ResourcePackage>;
+pub fn validate(manifest: &Manifest, root: &PackageRoot) -> Result<()>;
+
+pub struct Store { /* name and version to package */ }
+impl Store {
+    pub fn insert(&mut self, package: ResourcePackage) -> Result<()>;
+    pub fn get(&self, name: &ResourceName, req: &DependencyReq) -> Option<&ResourcePackage>;
+    pub fn start_order(&self, roots: &[ResourceName]) -> Result<Vec<ResourceName>>;
+}
+
+pub enum ResourceState { Absent, Starting, Started, Stopping, Stopped, Failed(Failure) }
+
+pub struct Lifecycle { /* store, backend, states */ }
+impl Lifecycle {
+    pub fn ensure(&mut self, name: &ResourceName) -> Result<()>;
+    pub fn start(&mut self, name: &ResourceName) -> Result<()>;
+    pub fn stop(&mut self, name: &ResourceName, force: bool) -> Result<()>;
+    pub fn restart(&mut self, name: &ResourceName) -> Result<()>;
+    pub fn order_for_stop(&self, name: &ResourceName) -> Result<Vec<ResourceName>>;
+}
+
+pub struct ServerConfig { pub convars: ConvarSet, pub grants: Vec<GrantRule>, pub secrets: Vec<String>,
+    pub ensures: Vec<ResourceName> }
+/// One `grant` or `revoke` line, applied per resource at start.
+pub struct GrantRule { pub resource: ResourceName, pub capability: Capability, pub grant: bool }
+pub fn parse_server_cfg(text: &str) -> Result<ServerConfig, ConfigError>;
+
+pub fn lint(package: &ResourcePackage) -> Vec<LintFinding>;
+pub fn pack(package: &ResourcePackage, key: Option<&SigningKey>) -> Result<Vec<u8>>;
+pub fn verify(archive: &[u8], trust: &TrustStore) -> Result<[u8; 32]>;
+pub fn scaffold(template: Template, name: &ResourceName, dir: &Path) -> Result<()>;
+```
+
+`sixm-security` (created by M3 from `00-context.md` §5.2, with the layout in
+[security.md](security.md) §2). M6 adds or fills three modules there if M3 left them out: `capability`,
+`event` and `rate`. The scripting side owns no copy of a capability name, an event schema or a bucket:
+
+```rust
+// sixm-security::capability — the enum is generated from wit/capabilities.toml (see §3.2), so a
+// capability cannot exist in one place and be missing in the other. Full shape in
+// [security.md](security.md) §4; these members are what the scripting side reads.
+pub enum Capability {
+    GameRead, GameWrite, GameSpawn, GameNative, StateBagRead, StateBagWrite,
+    PlayersRead, PlayersAdmin, RoutingBucket, ConvarRead, ConvarWrite,
+    ResourcesManage, UiPage, NetTrigger,
+}
+impl Capability {
+    pub fn parse(s: &str) -> Result<Self, UnknownCapability>;
+    pub fn as_str(self) -> &'static str;
+}
+
+pub struct CapabilitySet { /* capability bits plus per-command grants */ }
+impl CapabilitySet {
+    /// What a resource actually gets: what it declared, intersected with what the operator granted.
+    pub fn effective(declared: &CapabilitySet, granted: &CapabilitySet)
+        -> Result<Self, CapabilityError>;
+    pub fn grants(&self, capability: Capability) -> bool;
+    pub fn check(&self, capability: Capability) -> Result<(), CapabilityError>;
+    pub fn grants_command(&self, name: &str) -> bool;
+}
+
+// sixm-security::event — the schema and the rate limits are security's ([security.md](security.md)
+// §5.1); `Payload` and `Scalar` are the decoded form the scripting side converts to Lua values.
+pub struct EventSchema { /* name, direction, fields, max_payload, rate, burst */ }
+impl EventSchema {
+    /// Validates the wire bytes and decodes them. Runs before any Lua call, so a bad payload is a
+    /// rejected message, never a host call with garbage.
+    pub fn validate(&self, bytes: &[u8]) -> Result<Payload, SchemaViolation>;
+    /// Encodes a payload built from Lua values, for the sending side of the same schema.
+    pub fn encode(&self, payload: &Payload) -> Result<Vec<u8>, SchemaViolation>;
+}
+
+pub struct Payload { pub fields: Vec<(Name, Scalar)> }   // Name is capped at 64 bytes
+
+pub enum Scalar {
+    Bool(bool), Int(i64), Float(f64), Text(String), Position(Vector3),
+    Entity(EntityId), Player(PlayerId), Texts(Vec<String>), Ints(Vec<i64>), Entities(Vec<EntityId>),
+}
+
+pub struct SchemaViolation { pub field: Name, pub kind: ViolationKind }
+
+// sixm-security::rate — one instance per side, swept; the buckets and their defaults are §10.1's.
+pub struct RateLimiter { /* token buckets per BucketKey */ }
+impl RateLimiter {
+    pub fn take(&mut self, key: BucketKey, policy: &RatePolicy, now: Instant)
+        -> Result<(), RateError>;
+}
+```
+
+`sixm-cli` is this enum plus dispatch, with every body a call into a crate (rule 6):
+
+```rust
+pub enum Command {
+    New { name: ResourceName, template: Template, dir: PathBuf },
+    Dev { server: Option<SocketAddr>, path: PathBuf },
+    Lint { path: PathBuf },
+    Pack { path: PathBuf, out: PathBuf },
+    Sign { archive: PathBuf, key: PathBuf },
+    Types { path: PathBuf },
+    Test { path: PathBuf },
+    Resmon { server: SocketAddr, json: bool },
+}
+```
+
+The generated traits, `crates/core/scripting/src/generated/api.rs`, one method per WIT function. Two
+examples each; the rest follow the same shape mechanically:
+
+```rust
+pub trait ServerApi: Send + Sync {
+    fn log_write(&self, level: LogLevel, message: &str);
+    fn resources_get_state(&self, name: &str) -> Result<ResourceState>;
+    fn players_list(&self) -> Vec<PlayerId>;
+    fn players_name(&self, player: PlayerId) -> Result<String>;
+    fn players_set_routing_bucket(&self, player: PlayerId, bucket: u32) -> Result<()>;
+    fn players_kick(&self, player: PlayerId, reason: &str) -> Result<()>;
+    fn events_trigger_client(&self, event: &str, target: Option<PlayerId>, payload: Payload)
+        -> Result<Receipt>;
+    fn events_schema(&self, event: &str) -> Result<EventSchema>;
+    fn state_bags_set(&self, bag: BagKey, key: &str, value: Option<Scalar>, replicated: bool)
+        -> Result<()>;
+    fn convars_set_replicated(&self, name: &str, value: &str) -> Result<()>;
+    /* one method per function of the server world */
+}
+
+pub trait ClientApi: Send + Sync {
+    fn entities_player_position(&self) -> Result<Vector3>;
+    fn entities_coords(&self, entity: EntityId) -> Result<Vector3>;
+    fn entities_set_coords(&self, entity: EntityId, at: Vector3) -> Result<()>;
+    fn entities_spawn(&self, request: SpawnRequest) -> Result<SpawnTicket>;
+    fn entities_spawn_status(&self, ticket: SpawnTicket) -> SpawnStatus;
+    fn entities_invoke_native(&self, native: u64, cells: &[i64]) -> Result<Vec<i64>>;
+    fn events_trigger_server(&self, event: &str, payload: Payload) -> Result<()>;
+    fn ui_send(&self, message: Payload) -> Result<()>;
+    /* one method per function of the client world */
+}
+```
+
+The WIT interfaces, complete. Everything else in this document is generated from these files or runs
+against them, so this is the contract:
+
+```wit
+// wit/api/types.wit
+package sixm:api@0.1.0;
+
+/// Shared value types. This interface has no function; the others `use` its items.
+interface types {
+    /// A player's server-assigned id, stable for the session.
+    type player-id = u32;
+    /// A generational entity handle owned by the server.
+    type entity-id = u64;
+    /// A resource's handle, stable while the resource is started.
+    type resource-id = u32;
+
+    /// A position or direction in world space, in metres.
+    record vector3 { x: f32, y: f32, z: f32 }
+
+    /// What kind of thing an entity is.
+    enum entity-kind { ped, vehicle, object }
+
+    /// The side a resource runs on.
+    enum side { server, client }
+
+    /// A resource's lifecycle state.
+    enum resource-state { absent, starting, started, stopping, stopped, failed }
+
+    /// How a host function failed.
+    record host-error {
+        /// The machine-readable kind.
+        kind: error-kind,
+        /// The message shown to the developer.
+        message: string,
+    }
+
+    /// The kinds of host failure a script can see.
+    enum error-kind {
+        capability-denied,
+        not-found,
+        not-started,
+        invalid-argument,
+        budget-exceeded,
+        memory-exceeded,
+        game-unavailable,
+        unknown-native,
+        export-yielded,
+        rate-limited,
+    }
+
+    /// One value inside a payload.
+    variant scalar {
+        bool(bool),
+        int(s64),
+        float(f64),
+        text(string),
+        position(vector3),
+        entity(entity-id),
+        player(player-id),
+        texts(list<string>),
+        ints(list<s64>),
+        entities(list<entity-id>),
+    }
+
+    /// A flat record of named scalars. Nesting uses dotted names.
+    record payload { fields: list<tuple<string, scalar>> }
+
+    /// Which state bag a key belongs to.
+    variant bag-key {
+        entity(entity-id),
+        player(player-id),
+        global,
+    }
+}
+
+// wit/api/log.wit
+/// The resource log and the console.
+interface log {
+    /// Writes one message at info level, prefixed with the resource name.
+    print: func(message: string);
+    /// Writes one message at the given level.
+    write: func(level: log-level, message: string);
+    /// The levels a script may log at.
+    enum log-level { trace, debug, info, warn, error }
+}
+
+// wit/api/resources.wit
+/// The resource a script runs in, and the others on this side.
+interface resources {
+    use types.{resource-state, host-error};
+    /// The running resource's own name.
+    get-current-name: func() -> string;
+    /// The state of a named resource on this side.
+    get-state: func(name: string) -> result<resource-state, host-error>;
+    /// Every resource known on this side with its state.
+    list: func() -> list<tuple<string, resource-state>>;
+    /// Reads one file listed in the manifest's files array.
+    load-file: func(path: string) -> result<list<u8>, host-error>;
+    /// Starts a resource that is not started. Needs resources.manage.
+    ensure: func(name: string) -> result<(), host-error>;
+    /// Starts or restarts a resource. Needs resources.manage.
+    start: func(name: string) -> result<(), host-error>;
+    /// Stops a resource. Needs resources.manage.
+    stop: func(name: string) -> result<(), host-error>;
+    /// Restarts a started resource. Needs resources.manage.
+    restart: func(name: string) -> result<(), host-error>;
+}
+
+// wit/api/events.wit
+/// Local events and network events.
+interface events {
+    use types.{payload, player-id, host-error};
+    /// Registers this resource as a receiver of a declared network event.
+    register-net-event: func(event: string) -> result<(), host-error>;
+    /// Subscribes a handler to a local or registered event.
+    add-handler: func(event: string, handler: func(payload: payload)) -> handler-id;
+    /// Removes a handler.
+    remove-handler: func(handler: handler-id);
+    /// Fires an event inside this resource only.
+    trigger-local: func(event: string, payload: payload);
+    /// Sends an event to the server. Client side only.
+    trigger-server-event: func(event: string, payload: payload) -> result<(), host-error>;
+    /// Sends an event to one client, or to every client the sender's bucket holds.
+    trigger-client-event: func(event: string, target: option<player-id>, payload: payload)
+        -> result<receipt, host-error>;
+    /// An opaque handler identifier.
+    type handler-id = u32;
+    /// Which clients accepted an event.
+    record receipt { accepted: u32, refused: u32 }
+}
+
+// wit/api/exports.wit
+/// Functions another resource can call.
+interface exports {
+    use types.{payload, host-error};
+    /// Registers a function under a name declared in the manifest.
+    register: func(name: string, handler: func(payload: payload) -> result<payload, host-error>)
+        -> export-id;
+    /// Calls a function registered by another resource on this side.
+    call: func(resource: string, name: string, args: payload) -> result<payload, host-error>;
+    /// An opaque export identifier.
+    type export-id = u32;
+}
+
+// wit/api/commands.wit
+/// Console and chat commands.
+interface commands {
+    use types.{payload, player-id, host-error};
+    /// Registers a command declared in the manifest.
+    register: func(name: string, handler: func(ctx: command-context))
+        -> result<command-id, host-error>;
+    /// Runs a command line as if the given source typed it.
+    execute: func(source: option<player-id>, line: string) -> result<(), host-error>;
+    /// Adds completion suggestions to a command.
+    suggest: func(name: string, values: list<string>);
+    /// Where a command came from and what it was given.
+    record command-context {
+        /// The player who typed it, or none for the console.
+        source: option<player-id>,
+        /// The line as typed.
+        raw: string,
+        /// The declared arguments, already typed.
+        args: payload,
+    }
+    /// An opaque command identifier.
+    type command-id = u32;
+}
+
+// wit/api/players.wit
+/// The players connected to this server.
+interface players {
+    use types.{player-id, host-error};
+    /// Every connected player id.
+    list: func() -> list<player-id>;
+    /// A player's display name.
+    name: func(player: player-id) -> result<string, host-error>;
+    /// Round-trip time in milliseconds as the server measured it.
+    ping: func(player: player-id) -> result<u32, host-error>;
+    /// The routing bucket a player is in.
+    routing-bucket: func(player: player-id) -> result<u32, host-error>;
+    /// Moves a player to another bucket, forcing a resync. Needs routing.bucket.
+    set-routing-bucket: func(player: player-id, bucket: u32) -> result<(), host-error>;
+    /// Disconnects a player. Needs players.admin.
+    kick: func(player: player-id, reason: string) -> result<(), host-error>;
+}
+
+// wit/api/entities.wit
+/// The typed game API, the only way a client script reaches the game.
+interface entities {
+    use types.{entity-id, entity-kind, vector3, host-error};
+    /// The position of the ped the local player controls.
+    player-position: func() -> result<vector3, host-error>;
+    /// An entity's position.
+    coords: func(entity: entity-id) -> result<vector3, host-error>;
+    /// Moves an entity.
+    set-coords: func(entity: entity-id, at: vector3) -> result<(), host-error>;
+    /// An entity's heading in degrees.
+    heading: func(entity: entity-id) -> result<f32, host-error>;
+    /// Sets an entity's heading in degrees.
+    set-heading: func(entity: entity-id, degrees: f32) -> result<(), host-error>;
+    /// An entity's velocity in metres per second.
+    velocity: func(entity: entity-id) -> result<vector3, host-error>;
+    /// An entity's health.
+    health: func(entity: entity-id) -> result<f32, host-error>;
+    /// Sets an entity's health.
+    set-health: func(entity: entity-id, health: f32) -> result<(), host-error>;
+    /// The ped the local player controls.
+    player-ped: func() -> result<entity-id, host-error>;
+    /// The vehicle the local player is in, if any.
+    player-vehicle: func() -> result<option<entity-id>, host-error>;
+    /// Puts a ped into a vehicle seat. Needs game.write.
+    put-in-vehicle: func(entity: entity-id, vehicle: entity-id, seat: u8)
+        -> result<(), host-error>;
+    /// Asks the game to spawn something. Returns a ticket immediately.
+    spawn: func(request: spawn-request) -> result<spawn-ticket, host-error>;
+    /// Polls a spawn request.
+    spawn-status: func(ticket: spawn-ticket) -> spawn-status;
+    /// Deletes an entity.
+    delete: func(entity: entity-id) -> result<(), host-error>;
+    /// Calls a raw native by id. Needs game.native and a build-data entry.
+    invoke-native: func(native: u64, cells: list<s64>) -> result<list<s64>, host-error>;
+    /// What to spawn.
+    record spawn-request {
+        kind: entity-kind,
+        model: u64,
+        at: vector3,
+        heading: f32,
+    }
+    /// A handle to a spawn in flight.
+    type spawn-ticket = u32;
+    /// The state of a spawn in flight.
+    variant spawn-status {
+        pending,
+        ready(entity-id),
+        failed(string),
+    }
+}
+
+// wit/api/timers.wit
+/// Coroutine threads and wall-clock helpers.
+interface timers {
+    use types.{host-error};
+    /// Starts a coroutine that first runs on the next tick.
+    create-thread: func(body: func()) -> thread-id;
+    /// Suspends the calling coroutine for at least the given delay.
+    wait: func(milliseconds: u32) -> result<(), host-error>;
+    /// Runs a function once after a delay.
+    set-timeout: func(milliseconds: u32, body: func()) -> timer-id;
+    /// Cancels a timeout.
+    clear-timeout: func(timer: timer-id);
+    /// Milliseconds since this side's process started.
+    now: func() -> u64;
+    /// An opaque thread identifier.
+    type thread-id = u32;
+    /// An opaque timeout identifier.
+    type timer-id = u32;
+}
+
+// wit/api/state-bags.wit
+/// Replicated key and value state on entities, players and the world.
+interface state-bags {
+    use types.{bag-key, scalar, host-error};
+    /// Reads one key, if set.
+    get: func(bag: bag-key, key: string) -> option<scalar>;
+    /// Every key of one bag.
+    keys: func(bag: bag-key) -> list<string>;
+    /// Writes or clears one key. A replicated write is capped and authority-checked.
+    set: func(bag: bag-key, key: string, value: option<scalar>, replicated: bool)
+        -> result<(), host-error>;
+}
+
+// wit/api/convars.wit
+/// Server settings a script may read or write.
+interface convars {
+    use types.{host-error};
+    /// Reads a convar the resource may see.
+    get: func(name: string) -> result<option<string>, host-error>;
+    /// Reads a convar as an integer, or the default when absent.
+    get-int: func(name: string, default: i64) -> result<i64, host-error>;
+    /// Writes a server-only convar. Needs convar.write.
+    set: func(name: string, value: string) -> result<(), host-error>;
+    /// Writes a replicated convar. Needs convar.write.
+    set-replicated: func(name: string, value: string) -> result<(), host-error>;
+}
+
+// wit/api/ui.wit
+/// The script side of a resource's UI page. Client only, M7.
+interface ui {
+    use types.{payload, host-error};
+    /// Posts a message to this resource's own UI page.
+    send: func(message: payload) -> result<(), host-error>;
+    /// Subscribes to a callback posted by the UI page.
+    register-callback: func(name: string, handler: func(payload: payload) -> result<payload, host-error>)
+        -> callback-id;
+    /// Takes or releases keyboard and mouse focus. Needs ui.page.
+    set-focus: func(has-focus: bool);
+    /// An opaque callback identifier.
+    type callback-id = u32;
+}
+
+// wit/api/handlers.wit
+/// What the guest implements. The host calls these; nothing else crosses the boundary inward.
+interface handlers {
+    use types.{payload, host-error};
+    /// Called once, after the resource's chunks have run.
+    on-start: func();
+    /// Called once, before the state is dropped.
+    on-stop: func();
+    /// Called every script tick, before threads are resumed.
+    on-tick: func(delta-milliseconds: u32);
+    /// Called for a subscribed event.
+    on-event: func(handler: u32, payload: payload);
+    /// Called for a command this guest registered.
+    on-command: func(handler: u32, ctx: payload);
+    /// Called for an export this guest registered.
+    on-export: func(handler: u32, args: payload) -> result<payload, host-error>;
+}
+```
+
+### 3. Data
+
+**Manifest.** Full example in §8. Caps that matter: 64 KiB per manifest, 512 script entries per
+section, 256 declared events, 128 exports, 128 commands, 32 capabilities. Exceeding a cap is a
+manifest error naming the section (initial; derivation: nobody hand-writes more, and a generated
+10,000-event manifest would make the registry quadratic at start).
+
+**Package on disk**, as it looks in development and on a local server:
+
+```
+phone/
+  resource.toml
+  shared/config.lua
+  client/main.lua
+  client/ui.lua
+  server/main.lua
+  data/contacts.json
+  ui/index.html
+  ui/app.js
+  ui/style.css
+  tests/server_spec.lua
+```
+
+**Packed archive `.sixm`** (`sixm pack`), for download and signing: a ZIP with `resource.toml` at the
+root and the files stored. The digest is SHA-256 over a canonical entry list `(path, sha256, size)`
+sorted by path, with the manifest's raw bytes included. `sixm sign` signs that digest with ed25519 and
+writes `resource.sig` (`version`, `key-id`, `signature`, TOML) beside the manifest. The server verifies
+against a trust store from `server.cfg` (`sv_trusted_key <key-id> <base64>`); an unsigned resource
+starts only in developer mode, with a warning. Reference archive layout:
+
+```
+resource.toml
+resource.sig            (optional, present only when signed)
+shared/config.lua
+client/main.lua
+server/main.lua
+data/contacts.json
+ui/index.html
+```
+
+**Profiler record**: §7.5, NDJSON, one line per resource per second per side.
+
+**Resource identity**: a `resource-id` is a `u32` from a generational pool, so a stale handle from a
+stopped resource is rejected rather than aliased onto a restarted one.
+
+**Generated code size**: one Rust module per interface, at most 400 lines by construction (`entities`
+is the largest at 14 functions); `globals.rs` at most 200. Codegen fails if a file would exceed that,
+which forces a domain to be split rather than a file to grow.
+
+### 4. Flows
+
+**4.1 Start a resource (`ensure phone`)**
+
+1. The console, a `server.cfg` `ensure` line, or `resources.manage` from another script calls
+   `Lifecycle::ensure("phone")`.
+2. `Store::get` resolves the package: local directory in development, installed archive on a server,
+   and from M8 a download from the content source. Missing gives `Failed(not-found)`.
+3. If signatures are required, `verify` checks the digest against the trust store. A bad or missing
+   signature gives `Failed(signature)` with the expected and the actual digest in the message.
+4. `validate` checks the manifest: `manifest_version`, name syntax, every script and file path
+   existing inside the package, dependency requirements parseable, event names namespaced
+   `^[a-z0-9_-]+:` and equal to the resource name or a prefix it declared, schema declarations within
+   the caps. The first problem gives `Failed(manifest)`, naming the key and the reason.
+5. Capability check: requested must be a subset of granted. A missing set gives `Failed(capability)`,
+   and the console prints the `grant` lines to paste.
+6. Dependency resolution: `Store::start_order(["phone"])` returns a topological order of the
+   not-yet-started dependencies. A cycle gives `Failed(dependency-cycle)` listing it; a version
+   conflict gives `Failed(dependency-version)` naming both requirements.
+7. Each dependency starts recursively from step 2. If a dependency fails, the dependent becomes
+   `Failed(dependency-failed)` and never starts. A partially started chain is rolled back in reverse
+   order, so a failed `ensure` leaves nothing running that this call started.
+8. `ScriptBackend::start`: create the state (`vm::create`), install the kept stdlib, the sandbox
+   wrappers, the memory cap and the budget hook, install the generated globals with the resource's
+   `CapabilitySet`, register the declared events, exports and commands, then load `shared_scripts` in order
+   followed by the side's scripts, each chunk named `@phone/server/main.lua`.
+9. Each chunk's top level runs inside `xpcall`. A chunk error gives `Failed(script)`: the state is
+   dropped, the registries are rolled back, and the console shows `phone/server/main.lua:12: …` with a
+   trace. A syntax error produces the same shape at the parse stage, before anything runs.
+10. `handlers.on-start` runs, then the side becomes `Started`, then any thread created at top level is
+    queued for the next tick. Threads never run inside `start`, so start time is bounded and
+    measurable.
+11. `onResourceStart` reaches the other resources' handlers, one console line records the version and
+    the digest prefix, and the resource appears in the profiler.
+
+Handled failures: steps 2 to 7 and 9. Every one leaves no half-started state, because the rollback
+covers registries, the state and the dependency chain, and `GetResourceState` reports `failed` with the
+reason on the console.
+
+**4.2 Net event round trip with a schema violation**
+
+```mermaid
+sequenceDiagram
+    participant CS as Client script
+    participant CL as Client LuaHost
+    participant SN as Server net layer
+    participant SS as Server LuaHost
+    participant SR as Server resource
+    CS->>CL: TriggerServerEvent phone send
+    CL->>CL: declared and registered check
+    CL->>CL: per event bucket and payload cap
+    CL->>SN: event frame resource event payload
+    SN->>SS: dispatch event for resource
+    SS->>SS: schema lookup and bucket refill
+    alt schema valid and rate ok
+        SS->>SR: handler invoked
+    else rate exceeded
+        SS->>SS: drop and count warn once per second
+    else schema violation
+        SS->>SS: drop and count and log field
+        SS->>SS: strikes over threshold disconnect
+    end
+```
+
+1. The client's generated `TriggerServerEvent` checks that the event is declared `client_to_server`,
+   that the per-event bucket has a token, and that the payload is inside its caps, serializes it, and
+   hands it to `sixm-net`. An undeclared event is a host error before a byte leaves.
+2. The server's net layer attributes the frame to the session's resource set (a client may only send
+   for resources it was told about) and hands it to `LuaHost::dispatch_event`.
+3. The schema is looked up in the manifest, the bucket for `(resource, event, client)` refilled, and
+   the payload validated field by field.
+4. Valid: dispatched to every handler, each in its own `xpcall`, counted in the profiler.
+5. Rate exceeded: dropped, counted, one warn per client per second, no reply.
+6. Schema violation: dropped, counted, logged with the event name and the offending field; 16 in 60 s
+   disconnects the client with `event schema violations`.
+7. A handler error produces a `ScriptError` on the server side only; the client is not told, because a
+   distinguishable error is an oracle.
+
+**4.3 Hot reload**
+
+1. In developer mode a watcher over the package reports a change.
+2. Debounce 200 ms; further changes restart the timer.
+3. Re-read and re-validate the manifest. An invalid manifest logs the manifest error and leaves the
+   running instance untouched, so the dev server keeps working while the TOML is fixed.
+4. `Lifecycle::restart`: `stop` (cancel threads, drop the state bags this resource set, close the
+   state, call `on-stop`, remove the registries), then the start flow of 4.1 with the same resource id.
+5. If the restart fails at any step, the previous package is started again: the console reports the
+   failure and says `reload of phone failed, previous version is running`. The previous package's bytes
+   are kept in memory for exactly this case, one version deep.
+6. On success one console line: `phone reloaded in 41 ms`. Reloads are limited to one per resource per
+   500 ms, so a `git checkout` that rewrites fifty files restarts twice, not fifty times.
+
+**4.4 A script exceeding its CPU budget**
+
+1. The hook fires at the stride or the deadline check trips.
+2. `budget.rs` fails the running coroutine with `ScriptError` of kind `budget-exceeded` and message
+   `CPU budget exceeded: 100000 instructions in one tick`, capturing the trace at the hook, so the
+   reported line is inside the loop, not at the handler that called it.
+3. The coroutine is dropped and not rescheduled this tick. The resource's other threads still run
+   while the slice has room, so one bad loop does not starve its timers.
+4. The profiler counts `budget_exceeded`; the console logs once per second per resource, never once
+   per tick.
+5. A fifth overrun within 30 ticks stops the resource with `Failed(budget)`, prints the offending chunk
+   and line, and adds one line of advice.
+6. If the whole slice is spent, `TickReport::shortfall` is set and the server logs a warn with the
+   per-resource breakdown. D15 treats that as a budget regression in review.
+
+**4.5 An export call between resources**
+
+1. Script A evaluates `exports["contacts"]:count(id)`. The generated metatable finds the declared
+   signature and checks arity and argument types locally, so a mistake is a script error at A's own
+   line.
+2. `call_export` looks up the target `resource-id` and the export registry. A stopped or failed target
+   gives a host error carrying its state; an unknown name gives `not-found` listing the names the
+   target declares.
+3. The depth check against `max_export_depth` (8) gives `invalid-argument` naming the depth, so mutual
+   recursion is a clear error rather than a stack overflow.
+4. The arguments become a `Payload` and the call re-enters B's state, running B's handler
+   synchronously on the same thread inside `xpcall`.
+5. If B's handler calls `Wait`, the host raises `export-yielded` in B and returns it to A: a coroutine
+   cannot be suspended across a resource boundary, because the resume would land on B's queue after
+   A's stack is gone.
+6. The return value is validated against the declared `returns` type and converted into A's Lua values.
+   A mismatch is `invalid-argument` on A naming the field, and is counted in A's profiler row.
+7. An error in B is reported as B's `ScriptError` and returned to A as a host error whose message
+   carries B's `resource:file:line`; A's own trace stays in A's own error.
+
+### 5. Work order
+
+Each step is one or two issues of size S (a day or less) or M (one to three days). M6 is the milestone
+unless stated. Steps 1 to 4 unblock the rest.
+
+| # | Step | Size | Milestone | Depends on |
+|---|---|---|---|---|
+| 1 | `wit/api` package skeleton (every interface with docs, `lua-names.toml`, `capabilities.toml`) and `cargo xtask codegen` v1: parse, validate, emit `version.rs` and `api.rs`, `--check` in CI | M | M6 | — |
+| 2 | `sixm-security::capability`: `Capability`, `CapabilitySet::effective`, `grant`/`revoke` parsing in `server.cfg` | S | M6 (M3 creates the crate) | — |
+| 3 | `sixm-resources::manifest`: model, `deny_unknown_fields`, validation with field-named errors, fixtures | S | M6 | 1 |
+| 4 | `sixm-scripting::vm` + `sandbox` + `budget`: state creation, stdlib strip, `load` and `collectgarbage` wrappers, memory cap, instruction hook, deadline, `ScriptError` mapping | M | M6 | 1, M1 spike 10 |
+| 5 | codegen: Lua glue and `globals.rs` for `types`, `log`, `resources`, `timers`, plus `types/lua/sixm-api.lua` and `docs/api/*.md`; a hello-world resource runs on both sides | M | M6 | 4 |
+| 6 | `scheduler`: `CreateThread`, `Wait`, `SetTimeout`, `ClearTimeout`, due queue, teardown, on the server tick | M | M6 | 5 |
+| 7 | `events`, local: `AddEventHandler`, `RemoveEventHandler`, `TriggerEvent`, handler registry, per-handler error isolation | S | M6 | 6 |
+| 8 | `sixm-security::event` and `::rate`: `EventSchema` validate and encode, `Payload`, `Scalar`, `SchemaViolation`, `RateLimiter` | M | M6 | 2 |
+| 9 | net events end to end: proto event frames, `RegisterNetEvent`, `TriggerServerEvent`, `TriggerClientEvent`, validation, rate limits, disconnect policy, client shim | M | M6 | 7, 8, M3 transport |
+| 10 | `export`: registry, typed signature check, synchronous cross-state call, depth limit, yield rejection | S | M6 | 7 |
+| 11 | `command`: registry, typed arguments, `command.<name>` grants, `ExecuteCommand`, suggestions | S | M6 | 10 |
+| 12 | `lifecycle` + `order`: the state machine of §9, dependency order, rollback, stop order, `--force` | M | M6 | 3, 5, 11 |
+| 13 | state bags, local: entity, player and global scopes, `Entity(id).state` metatables, caps, authority | S | M6 | 12 |
+| 14 | replicated state bags as `bitcode` control messages, dirty diffing, routing buckets in interest management | M | M6 | 13, M4 sync |
+| 15 | client host: `ClientApi` over `sixm-game-api`, the `entities` functions, spawn tickets, the yielding `CreatePed` and `CreateVehicle` wrappers, client tick from the carrier | M | M6 | 5, M2 game API, M1 spikes 3 and 5 |
+| 16 | diagnostics: chunk naming, trace rewriting, `resource:file:line` on both sides, console rendering, dev overlay list | S | M6 | 4 |
+| 17 | profiler: counters, EWMA, `resmon` table, `sixm resmon --json` | M | M6 | 12, 14 |
+| 18 | `sixm` CLI: `new`, `lint`, `pack`, `sign`, `types`, with the logic in `sixm-resources` | M | M6 | 3, 12 |
+| 19 | hot reload: watcher, debounce, previous-package fallback, reload rate limit | S | M6 | 12 |
+| 20 | wasmtime seam: `ScriptBackend` over `LuaHost`, plus a `RecordBackend` implementing `handlers` in Rust and a test driving both through the same lifecycle, event and export paths | S | M6 | 12 |
+| 21 | headless resource tests: `sixm.test` module, `sixm-bot` fake-game `ClientApi`, `sixm test` runner, TAP output | M | M7 (moved from M6, [ADR-0018](decisions/0018-scripting-experience.md)) | 15, 18 |
+| 22 | DAP debugger: line hook, breakpoints, stepping, variables, loopback listener, world-pause warning | M | Later (moved; after M7) | 16 |
+| 23 | Fuzz targets for the host boundary, as the R9 mitigation: Lua argument conversion, state-bag keys and values, event payload decode, `load` refusal | S | M6 | 4, 8 |
+
+### 6. Tests and benchmarks
+
+The narrowest test that can fail, per step, plus a criterion benchmark where the code is hot.
+Benchmarks live in `benches/` and assert their budget inside the test body (`assert!(d < budget)`), so
+a regression fails a test instead of sitting unread in a report
+([ADR-0015](decisions/0015-performance-budgets.md)).
+
+| Step | Unit | Integration | `sixm-bot` | Benchmark and D15 budget |
+|---|---|---|---|---|
+| 1 | the model over fixture WIT; a missing doc, a missing capability tag and a missing Lua name each fail with file and line | `codegen --check` fails after a hand edit; two renders are byte-identical | — | codegen ≤ 2 s for the package (developer loop) |
+| 2 | `Capability::parse` round trip, deny by default, unknown name | a `grant` line applies to a started resource | — | — |
+| 3 | one test per validation rule, each asserting the error names the key | fixtures: minimal, full, and ten invalid manifests | — | `manifest/parse` ≤ 1 ms for the full example |
+| 4 | every removed global is absent; `load` refuses bytecode and `b` mode; `collectgarbage("stop")` refused; the cap errors at the cap; the hook trips on a `while true` loop | a state that allocates past its cap reports `memory-exceeded` and the host survives | — | `lua/host_call` ≤ 1 µs; `lua/state_create` ≤ 1 ms; idle state memory measured and recorded |
+| 5 | a `types` coercion per row of the §2.4 table, including integer range and UTF-8 refusal | hello-world resource prints and returns values on both sides | — | `lua/globals_install` ≤ 200 µs per state |
+| 6 | due-queue order, ties by creation, `Wait(0)` is the next tick, teardown closes threads | 100 threads at 30 Hz for one second keep their order and deadlines | — | `scheduler/resume_wait` ≤ 2 µs per switch; 64 threads resumed ≤ 128 µs |
+| 7 | add and remove, two handlers both fire, a failing handler does not stop the next | 1,000 local events do not leak handlers | — | `event/dispatch_local` ≤ 5 µs |
+| 8 | every schema rule accepts and rejects; the caps; refill and burst | — | — | `event/validate` ≤ 5 µs for an eight-field payload |
+| 9 | a declared direction is enforced; an undeclared event is refused at start | a client-to-server round trip; an over-rate trigger dropped and counted; a schema violation dropped, logged, and disconnected at the threshold | two bots exchange events at the limit for 60 s | `event/net_round_trip` ≤ 5 µs server side; 512 events/s inside 2% of the slice |
+| 10 | signature arity and types, depth limit, `Wait` in a handler is `export-yielded` | A calls B across two states; a stopped target errors with its state | — | `export/call` ≤ 5 µs |
+| 11 | typed arguments, enum literals, a restricted command without its grant | a console command executes; a chat command arrives from a bot | — | `command/parse` ≤ 5 µs |
+| 12 | diamond dependencies, cycle, version conflict, rollback leaves no registry entry | a three-resource `ensure` chain; stop order reversed; `--force` stops dependents first | — | `lifecycle/start` ≤ 5 ms for a three-script resource, excluding chunk time |
+| 13 | caps, key length, authority rejection, clearing with `nil` | two resources write `Entity(id).state` and each sees the other's key | — | `state/read_write` ≤ 1 µs |
+| 14 | diff coalescing, per-entity cap error | a replicated bag reaches a bot client; a foreign-entity write is dropped | two bots in different buckets never see each other's bags | `state/replicate_diff` ≤ 2 µs per entity per tick |
+| 15 | the spawn ticket state machine against a fake game; yield-until-ready | a client resource spawns a ped and moves it; the input read path | the bot's fake game serves `entities` to a client script | `lua/host_call` reused; `tick/idle` ≤ 50 µs for 8 client resources |
+| 16 | trace rewriting strips absolute paths; the syntax-error shape | an error on a known line yields the exact `file:line` and trace | — | — |
+| 17 | EWMA math, counter reset, NDJSON shape | `resmon` output for two resources | — | sampling ≤ 10 µs per resource per tick |
+| 18 | pack and verify round trip, a tampered archive fails, every template renders | `new` then `pack` then `sign` through the crate APIs | — | pack ≤ 50 ms for a 1 MB package |
+| 19 | debounce window, rate limit, previous-package fallback | a good edit reloads; an edit with a syntax error keeps the previous version running | — | reload of a three-script resource ≤ 50 ms |
+| 20 | `RecordBackend` passes the shared lifecycle, event and export suite | the same event and export integration tests run against both backends | — | — |
+| 21 | the runner finds and orders spec files; a failing spec sets the exit code | a server spec asserts state; a client spec drives the fake game | `sixm test` for the example resource in CI | — |
+| 22 | breakpoint set, hit, resume, step | a paused server resumes on `continue` and the tick catches up | — | — |
+| 23 | the fuzz corpus runs clean for 10 minutes per target in CI | a fuzzed payload never produces a Lua call, and a fuzzed chunk name never escapes the resource prefix | — | — |
+
+**In-game checks.** Four steps cannot be closed without a real game session, and each is recorded in
+the M6 exit report with the build id and the layer:
+
+- step 15: a client resource spawns a ped, moves it 10 m and deletes it, three runs in a row, with no
+  leaked spawn pin (answers-A Q12 counts leaked pins as a metric);
+- step 16: an error raised deliberately at a known line appears in the in-game dev overlay with the
+  same `resource:file:line` and trace the server console shows;
+- step 17: the client's `resmon` row for a busy resource stays under the 0.4 ms script slice over a
+  60 s session, and the profiler's CPU figure agrees with an external profile to within 20%;
+- step 19: edit, watch the reload line, and confirm the world does not stutter, measured as a
+  frame-time histogram compared with the no-reload baseline.
+
+The client-side idle budget (`tick/idle` ≤ 50 µs for 8 resources) is also asserted in game, because
+the bot's fake game cannot show the real carrier's jitter.
+
+### 7. Spike dependencies
+
+| Part of this document | Spike or milestone | If the result is X, change Y |
+|---|---|---|
+| §4.3 caps, §4.4 stride, instruction budget and deadline cadence, §7.5 sampling, every per-call number | **M1 spike 10** (mlua in the client DLL: a state with the D5 sandbox, the memory cap and the instruction hook, ticking on the script thread, cost per call measured) | cost per call above 1 µs: raise the per-frame share or batch the generated getters; measured instruction cost above 5 ns: lower the instruction counts proportionally; the hook not inherited by coroutines: move the budget check to the resume path with a coarser stride; vendored Lua not building on the pinned toolchain: pin another `mlua`, and if that fails the backend choice reopens as an ADR |
+| §4.5 client tick rate | M1 spike 3 (code on a game script thread every tick) | if the carrier fires more than once per frame, the client budgets are per frame as written and the profiler reports per tick; if it fires less than once per frame, client budgets double and this table changes |
+| client `CreatePed` and `CreateVehicle` yielding wrappers (§6, step 15) | M1 spike 5 (spawn a ped and a vehicle) | if the async create needs a fiber (answers-A Q10), the wrappers become a polling idiom, §6's row changes, and the WIT ticket API is unaffected |
+| `wait` as a WIT operation (§11) | component-model async in the pinned wasmtime, later spike | if an async import is unusable, a guest returns a yield status and the scheduler resumes it, and `handlers` gains one entry point |
+| event bandwidth share (§10.1) and replicated bag caps (§10.4) | M3 transport, M9 bandwidth budget | if the per-client budget cannot hold 128 kbit/s of events, the default rates drop or events move to the reliable stream with the snapshots |
+| event CPU per tick (§10.1) | M9 scale | at 64 players, 64 × 64 = 4,096 events/s is 137 per tick × 5 µs = 683 µs, 17% of the slice: the validator needs a fast path or the default rate drops |
+| the whole net-event module (step 9) | M3 session and protocol version | if the protocol needs resource-scoped multiplexing, `sixm-proto` gains a channel id and step 9 grows a message class |
+| `ui.wit` shape (§2.3) | M1 spikes 7 and 8, then M7 | typed UI messages may need a per-message size cap like `files`; the interface stays, the caps change |
+| `sixm lint` script parsing (§7.8) | candidate `full_moon`, no spike yet | if it cannot parse the 5.4 constructs we use, lint keeps the manifest-only checks and the parser becomes a spike |
+| the generator's parser (§3.1) | candidate `wit-parser`, no spike | if it drags in too much, swap for `wit-bindgen-core` behind `codegen/wit_model.rs` |
+| resource signing (§8) | candidate `ed25519-dalek`, no spike | a different crate changes `signature.rs` only |
+
+## Open questions
+
+1. What is the real cost of one Lua host call round trip (acquire the state, convert, dispatch, return)
+   under mlua with Lua 5.4 vendored? Every per-frame number in §4.4 assumes ≤ 1 µs. M1 spike 10.
+2. How many nanoseconds does one Lua 5.4 bytecode instruction cost on the target hardware, and does the
+   cost vary enough between a tight loop and a table-heavy loop that an instruction count is a poor
+   proxy for time? M1 spike 10 decides the stride and the counts; the deadline check exists because of
+   this uncertainty.
+3. Does mlua's memory limit interact correctly with `coroutine.close` and with userdata `__gc`, with no
+   leak and no double free after the cap is hit? M1 spike 10.
+4. Does the instruction hook fire inside coroutines made with `coroutine.create`, and can a script reach
+   an unhooked path through `coroutine.wrap`? M1 spike 10; if not, the budget check moves to the resume
+   path.
+5. What does a bare sandboxed state cost in RSS, including our wrappers and the generated globals, and
+   therefore how many client resources fit in 32 MiB? M1 spike 10 decides whether the 4 MiB per-resource
+   default is sane.
+6. Does the candidate `wit-parser` accept one package spread over a directory with a single `package`
+   declaration, function types as parameters (`func(payload) -> ()`), and the `use types.{…}` form used
+   in part 2? Unverified; settled by the first codegen commit.
+7. Can the wasmtime host express `timers.wait` as an async component call, and does the pinned wasmtime
+   support function-typed imports for handler closures? Later milestone; if not, `handlers` gains a
+   yield-status entry point (§11).
+8. Is the flat `payload` model (named scalars, dotted keys, 32 fields, 1 KiB) enough for real FiveM
+   resources, or do resources commonly need nested tables? Answered by porting two real FiveM resources
+   during M6 and recording every payload that does not fit.
+9. Is one bucket per (session, resource, event) plus one aggregate per session enough, or does a
+   resource need its own share of the aggregate to stop it starving the others? Settled in the step 9
+   implementation and revisited with the M9 load numbers.
+10. What is the per-client scripting bandwidth share in [networking.md](networking.md), and does 64
+    events/s at 1 KiB fit inside it? M3 sets the budget; if not, the §10.1 caps change.
+11. Does blocking the tick thread for the DAP debugger (§7.6) hold up in practice, or does the game
+    client disconnect a frozen server first? Needs a real client, so it is answered when step 22 is
+    built; the fallback is a per-resource pause, which needs a way to suspend a Lua state mid-frame.
+12. Can `full_moon` parse the Lua 5.4 constructs resources use, for `sixm lint`? Unverified; becomes a
+    spike if manifest-only lint is not enough.
+13. Do FiveM resources depend on `require` enough that removing the `package` library breaks the
+    porting story? Answered by the same exercise as question 8; if yes, a per-resource module loader is
+    added to `resources.wit` instead of the whole `package` library.
+14. Which ed25519 crate and key format for resource signing, and does the launcher also verify
+    resources? Candidate `ed25519-dalek`; the trust-store format is settled with `services.md` in M8.
