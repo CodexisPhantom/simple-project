@@ -5,7 +5,7 @@ Threat model and the controls that answer it. Decisions live in
 (licensing in the services, developer mode in the binary); this document does not restate them.
 Token and ticket formats are defined here; the transport is [networking.md](networking.md), the
 sandbox and capability list are [scripting.md](scripting.md), the origins and CSP are
-[ui.md](ui.md), update signing is [launcher.md](launcher.md).
+[ui.md](ui.md), update signing is [launcher.md](launcher.md) and [ADR-0027](decisions/0027-release-signing.md).
 
 The one sentence to keep in mind: **SixM is a system where a player's machine and a server
 operator's machine run each other's code, and neither is trusted by the other.** The controls are

@@ -984,9 +984,8 @@ the M5 exit note unless that document takes them.
    `SIXM_LAUNCH` is usable on Linux.
 6. **Where `%LOCALAPPDATA%` points inside the Proton prefix** for the larp release, and whether a
    per-prefix `SixM` folder is correct or the launcher should use a host-side folder. Spike 12.
-7. **Who holds the update signing private key and where CI signs.** A compromised key can ship an
-   arbitrary DLL into every user's mods folder. Needs the M8/CI decision; the launcher's pinned
-   anchors are the only defence.
+7. Update signing key: resolved by [ADR-0027](decisions/0027-release-signing.md) (offline root key, CI release
+   key behind a protected environment, launcher pins the root).
 8. Removing a shadowing copy: resolved, allowed only on explicit confirmation and only for a proven SixM DLL (the single documented exception to D2, listed under R5 in [risks.md](risks.md)).
 9. **Layer auto-detection from the registry.** No evidence any layer registers an uninstall key; the
     design does not read the registry. Confirm or drop in spike 11.

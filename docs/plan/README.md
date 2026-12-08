@@ -46,7 +46,7 @@ loading ViceHook or Kerosene at runtime ([ADR-0003](decisions/0003-rust-only.md)
 | [observability.md](observability.md) | logs, dumps, metrics, record/replay |
 | [risks.md](risks.md) | R1-R9 |
 | [milestones.md](milestones.md) | M0-M10 and Later |
-| [decisions/](decisions/) | ADR-0001 to ADR-0018 (D1-D18), ADR-0019 to ADR-0026 (added by session B) |
+| [decisions/](decisions/) | ADR-0001 to ADR-0018 (D1-D18), ADR-0019 to ADR-0027 (added by session B) |
 | [research/third-party.md](research/third-party.md) | digest of the submodules |
 | [../bootstrap/answers-A.md](../bootstrap/answers-A.md) | owner's answers to the digest's open questions |
 

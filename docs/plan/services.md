@@ -988,15 +988,15 @@ runner).
 
 ## Open questions
 
-1. **Hosting and TLS (M8).** Terminate TLS in-process with `rustls` or behind a reverse proxy? It decides
-   whether `rate_limit.rs` may trust `X-Forwarded-For` and who holds the certificate. Needs the owner.
-2. **Email delivery (M8).** SMTP through `lettre` from our own host, or a transactional provider's API? It
-   changes step 8's dependency and the sender-domain setup.
+1. Hosting and TLS: resolved. TLS terminates in-process with `rustls` and ACME certificates; no reverse proxy, so
+   `X-Forwarded-For` is never trusted. One binary, fewer moving parts for a two-person team.
+2. Email delivery: resolved. SMTP through `lettre` to a configurable relay; any provider or a self-hosted
+   server works, so a fork can run the services without our vendor.
 3. **Where the services code lives.** Resolved by [ADR-0024](decisions/0024-central-services-crate.md).
-4. **Who may obtain a license (M8).** v1 assumes the project owner issues keys manually over the admin API.
-   If self-service is wanted, the abuse gate at issuance is undesigned.
-5. **Behaviour of a revoked license with more than 8 players connected (M8).** Proposed: keep them, refuse
-   new joins, never kick. The alternative is a hard cap that disconnects the excess. Needs the owner.
+4. Who may obtain a license: resolved. v1 keys are issued manually by the maintainers over the admin API;
+   self-service is Later and needs its own abuse design.
+5. Revoked license with more than 8 players: resolved. Connected players stay, new joins are refused, nobody is
+   kicked. Enforcement lives in the services (D9); punishing players for an operator's revocation buys nothing.
 6. **Rate limiting and heartbeat capacity beyond one instance (M9).** Counters are in-process and the
    heartbeat figures assume one PostgreSQL. The shared-store design and the sharding threshold are M9 work.
 7. **Verified names and listing trust (Later).** Nothing marks a listing as "official" beyond the license
