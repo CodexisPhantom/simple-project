@@ -36,9 +36,9 @@ Out of scope:
 
 ## 2. Service topology
 
-One binary, `sixm-services` (`apps/services/`, an app with a `lib.rs` so its modules are testable), run as
-one deployment next to one PostgreSQL database. Inside, four bounded contexts with their own module tree,
-their own tables and their own router, mounted by one `axum::Router`:
+One binary, `sixm-services` (`apps/services/`, a thin `main.rs` over `sixm-central` in
+`crates/core/central/`), run as one deployment next to one PostgreSQL database. Inside, four bounded contexts
+with their own module tree, their own tables and their own router, mounted by one `axum::Router`:
 
 | Context | Owns | Tables |
 |---|---|---|
@@ -55,7 +55,6 @@ move of its tables, which is why the schema is per-context instead of per-table.
 flowchart LR
     subgraph clients [Players and operators]
         LA[Launcher]
-        CC[Client DLL]
         GS[Licensed game server]
         DS[Developer-mode server]
     end
@@ -67,9 +66,8 @@ flowchart LR
         DB[(PostgreSQL)]
     end
     LA -->|HTTPS| AC
-    LA -->|HTTPS| SE
-    LA -->|HTTPS| LS
-    CC -->|HTTPS join ticket| SE
+    LA -->|HTTPS: sessions, join ticket| SE
+    LA -->|HTTPS: server list| LS
     GS -->|HTTPS heartbeat| LS
     GS -->|HTTPS certificate| LI
     DS -.->|no services| DS
@@ -135,7 +133,7 @@ heartbeat needs. The PHC string is self-describing, so raising the parameters la
 successful login; no migration script is needed.
 
 **Session token lifetime: 15 minutes** (initial, tune in M8). Derivation: the token is a bearer credential
-that lives in the launcher's memory and in the client's config dir; a 15-minute window caps the value of a
+that lives in the launcher's memory; a 15-minute window caps the value of a
 stolen token at 15 minutes while keeping refresh traffic at one request per 10 minutes per player (refresh at
 5 minutes remaining). **Refresh token: 30 days, rotated on every use, reuse detected**: a rotated refresh
 token that is presented again revokes the whole session chain, which is the standard theft signal.
@@ -150,17 +148,18 @@ join (networking.md owns the handshake budget).
 
 | Artifact | Layout | Bytes | Lifetime | Held by |
 |---|---|---|---|---|
-| Session (access) token | v1, kid u16, issued u64, expires u64, account u128, session u128 + 64-byte signature | 51 + 64 = **115** | 15 min | launcher, client-core |
-| Join ticket | v1, kid u16, issued u64, expires u64, nonce 16, account 16, session 16, server key 32 + 64 | 99 + 64 = **163** | 60 s | client-core, then the game server |
+| Session (access) token | v1, kid u16, issued u64, expires u64, account u128, session u128 + 64-byte signature | 51 + 64 = **115** | 15 min | launcher |
+| Join ticket | v1, kid u16, issued u64, expires u64, nonce 16, account 16, session 16, server key 32 + 64 | 99 + 64 = **163** | 60 s | launcher, then the launch file, the game process and the game server |
 | License certificate | v1, kid u16, license id 16, server key 32, issued u64, expires u64, max_players u32 + 64 | 71 + 64 = **135** | 1 year (initial) | server operator, on disk |
-| Refresh token | random 32 bytes; the database stores SHA-256 of it | 32 | 30 days | launcher, client-core |
+| Refresh token | random 32 bytes; the database stores SHA-256 of it | 32 | 30 days | launcher |
 | Email verification / reset secret | random 32 bytes; the database stores SHA-256 of it | 32 | 24 h / 30 min | the user's mailbox |
 
 115 bytes is 154 characters in unpadded base64url, which is what crosses HTTP headers; over QUIC the ticket
 travels as raw bytes. `kid` (key id) lets a release carry several public keys during rotation (§3.3).
 
-The session token **never reaches a game server**. It authenticates the player to the services only. §4
-explains why the server gets a join ticket instead.
+The session token **never reaches a game server or the game process**. It authenticates the player to the
+services, and only the launcher holds it. The game process receives one join ticket and asks the launcher for
+another if it needs one. §4 explains why the server gets a join ticket instead.
 
 ### 3.2 Three kinds of admission, one decision point
 
@@ -177,7 +176,7 @@ testable without a game or a network. `sixm-server` is still the process that en
 ### 3.3 Keys, rotation and what is embedded
 
 The services sign with an Ed25519 key identified by a `u16` key id. Each SixM release embeds the current
-public keys (`kid 1` at v1) in `sixm-security::keys`, so verification works offline forever. Rotation: publish
+public keys (`kid 1` at v1) in `sixm-security::key`, so verification works offline forever. Rotation: publish
 the new key under a new `kid`, keep the old key in the set until the longest artifact it signed has expired
 (1 day covers the 15-minute token and the 1-year certificate for new issuance only — old certificates stay
 valid until their own expiry), then retire it (overlap: open question 11). `GET /v1/signing-keys` exists so a server or launcher that has
@@ -341,8 +340,9 @@ joins (§5), and the count-down to the cap is the operator's problem to manage; 
 
 ## 7. Server browser API
 
-The launcher reads the browser ([launcher.md](launcher.md)); the in-game browser (M7) reads the same
-endpoints through `sixm-security::services`. Full endpoint list in the implementation plan, part 3. Semantics:
+The launcher reads the browser ([launcher.md](launcher.md)); the in-game browser (M7) shows the page the
+launcher already fetched, because no services call leaves the game process ([security.md](security.md) §7.2).
+Full endpoint list in the implementation plan, part 3. Semantics:
 
 - `GET /v1/servers` returns a page of listings, 50 per page (initial): filter by region, tag, protocol
   version, and a substring match on name; sort by players online or by name. **Only servers whose heartbeat
@@ -396,8 +396,8 @@ request body caps (1 KiB on auth routes, 4 KiB on heartbeat), and all auth respo
 | Services Ed25519 signing key | **only here** | no | never (public keys only) |
 | License key secret | hash only | yes, shown once | no |
 | Server identity private key | never | yes, on disk | no |
-| Join ticket | no (mints it) | receives it as a bearer artifact | requests it |
-| Player session token | mints it | **never sees it** | holds its own |
+| Join ticket | no (mints it) | receives it as a bearer artifact | the launcher requests it; the launch file carries it to the game process |
+| Player session token | mints it | **never sees it** | the launcher holds its own; never the game process |
 
 Rules that follow: no endpoint returns another account's data; the license key is displayed exactly once and
 stored as a hash; tokens and emails never appear in logs (the `tracing` layer redacts the `Authorization`
@@ -467,7 +467,7 @@ this is a description, not a defence.
   license. Without one, the services refuse, and a self-signed ticket fails verification against the embedded
   key set in every unmodified client.
 - **Forge tokens or certificates.** Those need the services' Ed25519 private keys, which never leave the
-  services (`sixm-security::keys` on the other side of the process holds public keys only).
+  services (`sixm-security::key` on the other side of the process holds public keys only).
 - **Impersonate a listed server.** Heartbeats and registrations are signed by the identity key bound to the
   license, and the advertised address is inside the signature (§6.4).
 - **Keep a revoked license working.** Tickets stop within a minute and the listing within a heartbeat.
@@ -484,15 +484,15 @@ is not rediscovered as a surprise.
 The services logic lives in the core crate `sixm-central` (`crates/core/central/`,
 [ADR-0024](decisions/0024-central-services-crate.md)); `apps/services/` is a thin `main.rs` that reads config and
 runs `sixm_central::build_router`. The token formats, the admission decision and the services client live in
-`sixm-security`, where §5.2 already puts tokens. In the tree below, every module except `main.rs` sits under
+`sixm-security`, where §5.2 already puts tokens, with the module names [security.md](security.md) §1 defines.
+The tree below shows both crates: everything except `apps/services/src/main.rs` sits in `sixm-central` under
 `crates/core/central/src/`.
 
 ```text
-apps/services/
+crates/core/central/
   Cargo.toml                 workspace deps only (rule 7)
   src/
     lib.rs                   crate doc (four headings) + mod lines + pub use of the router builder
-    main.rs                  args, config, tracing + migrator, build the router, serve; no logic
     config.rs                Config struct with documented defaults and byte sizes
     error.rs                 Error (thiserror) + pub type Result<T>
     app.rs                   AppState (pool, keys, clock, limiters) and build_router()
@@ -519,6 +519,11 @@ apps/services/
     listing_flow.rs          register, heartbeat, delist, sweep, spoof rejection
     browser_flow.rs          filters, pagination, staleness
     loadtest.rs              heartbeat and browse load, ignored by default
+
+apps/services/
+  Cargo.toml                 workspace deps only (rule 7)
+  src/
+    main.rs                  args, config, tracing, AppState and the router from sixm_central, serve; no logic
 ```
 
 ```text
@@ -526,18 +531,16 @@ crates/core/security/                       # sixm-security, core, #![forbid(uns
   src/
     lib.rs                                  # crate doc + mods + pub use
     error.rs                                # Error + Result
-    keys.rs                                 # KeyId, PublicKeySet, the embedded release keys
-    token/
-      token.rs                              # shared envelope: version, kid, fixed layout, sign, verify
-      session.rs                            # SessionToken: 115 B
-      join_ticket.rs                        # JoinTicket: 163 B, nonce, server key binding
-      license_certificate.rs                # LicenseCertificate: 135 B, max_players, validity
+    key.rs                                  # KeyId, PublicKeySet, the embedded release keys
+    signature.rs                            # Ed25519 sign/verify over the fixed layouts
+    token.rs                                # SessionToken: 115 B
+    ticket.rs                               # JoinTicket: 163 B, nonce, server key binding
+    license.rs                              # LicenseCertificate: 135 B, max_players, validity; LicenseFile (TOML), ServerIdentity keypair, dev fallback
     admission.rs                            # AdmissionMode, PlayerCount, admit() -> admit or refuse
-    license.rs                              # LicenseFile (TOML), ServerIdentity keypair, dev fallback
     services/
       services.rs                           # ServicesClient: base URL, rustls, retry policy, error mapping
       api.rs                                # request and response structs, bitcode, serde where needed
-    rate_limit.rs                           # Bucket and RateLimiter, injected clock
+    rate.rs                                 # Bucket and RateLimiter, injected clock
 ```
 
 `sixm-server` gains three modules; it stays an app that wires crates (rule 6):
@@ -553,12 +556,12 @@ apps/server/src/
 
 Rationale for the split: everything a server or a test must reason about without a game, a database or a
 socket sits in `sixm-security` (tokens, admission, license file, rate limits); the HTTP surface sits in
-`apps/services`; the server app only wires.
+`sixm-central`, which `apps/services` only serves; the server app only wires.
 
 ### 2. Public interfaces
 
 ```rust
-// sixm-security::keys
+// sixm-security::key
 pub struct KeyId(u16);
 pub struct PublicKeySet { /* kid -> ed25519_dalek::VerifyingKey */ }
 
@@ -568,7 +571,8 @@ impl PublicKeySet {
     pub fn verify(&self, kid: KeyId, signed: &[u8], signature: &[u8; 64]) -> Result<(), Error>;
 }
 
-// sixm-security::token
+// sixm-security::token, with ticket.rs's JoinTicket and license.rs's LicenseCertificate:
+// one signed-artifact shape, three types
 pub trait SignedPayload: Sized {
     const ENCODED_LEN: usize;
     fn kid(&self) -> KeyId;
@@ -834,8 +838,9 @@ argon2 semaphore saturated → `503` with `Retry-After: 1`.
 
 ```mermaid
 sequenceDiagram
-    participant L as Launcher and client-core
+    participant L as Launcher
     participant S as sixm-services
+    participant C as Client DLL in the game process
     participant G as Licensed server
     L->>S: POST /sessions
     S-->>L: access 15 min, refresh 30 d
@@ -844,21 +849,26 @@ sequenceDiagram
     L->>S: POST /join-tickets for that key
     S->>S: license active and bound to that key
     S-->>L: join ticket 163 B, 60 s, single use
-    L->>G: QUIC connect plus ticket
+    L->>C: launch file: address and ticket
+    C->>G: QUIC connect plus ticket
     G->>G: verify signature offline against embedded keys
-    G-->>L: admitted as account id
+    G-->>C: admitted as account id
 ```
 
 1. Browse (§7), pick a server, read its public key from the listing.
-2. Request a ticket. Services check the access token, the license is `active` and `server_key` equals the
-   requested key, and `max_players` is not exceeded by the last heartbeat; mint the ticket with a fresh nonce.
-3. Connect. The handshake carries the ticket (`networking.md` owns the message).
+2. The launcher requests a ticket. Services check the access token, the license is `active` and `server_key`
+   equals the requested key, and `max_players` is not exceeded by the last heartbeat; mint the ticket with a
+   fresh nonce. This is the only services call on the join path, and the game process makes none
+   ([security.md](security.md) §7.2).
+3. The launcher writes the address and the ticket to the launch file; the game process connects and the
+   handshake carries the ticket (`networking.md` owns the message).
 4. The server verifies: signature and `kid` in the embedded set, `expires_at > now` with 60 s skew allowance,
    `server_key == own identity key`, nonce unseen, `players_online < cap`. It records the nonce for 60 s,
    admits the player as `account_id`, and the game session begins with no further services traffic.
 
-Failure cases: no ticket but licensed mode → `MissingTicket`, the client re-requests once; expired ticket →
-`BadTicket(Expired)`, retry once with a new ticket, then a message; wrong server key (a ticket for another
+Failure cases: no ticket but licensed mode → `MissingTicket`, the launcher requests one and rewrites the
+launch file once; expired ticket → `BadTicket(Expired)`, the game process reports `ticket_expired` and retries
+once with a new ticket from the launcher, then a message; wrong server key (a ticket for another
 server) → `ServerKeyMismatch` and an audit log line; nonce seen → `TicketReused`, rejected and logged as
 possible theft; services unreachable at step 2 → the launcher offers the other servers and states why;
 services unreachable at step 4 → irrelevant, the check is offline; over cap → `OverCap` with the number.
@@ -918,12 +928,12 @@ Sizes: S ≤ 1 day, M 1–3 days.
 
 | # | Step | Milestone | Size | Depends on |
 |---|---|---|---|---|
-| 1 | `sixm-security::keys` and `token/token.rs`: envelope, `kid`, sign and verify, error type | M3 | S | — |
-| 2 | `SessionToken`, `JoinTicket`, `LicenseCertificate` encode/decode with fixed offsets | M3 | S | 1 |
+| 1 | `sixm-security::key` and `signature.rs`: key set by `kid`, sign and verify, error type | M3 | S | — |
+| 2 | `token.rs`, `ticket.rs` and `license.rs`: `SessionToken`, `JoinTicket`, `LicenseCertificate` encode/decode with fixed offsets | M3 | S | 1 |
 | 3 | `sixm-security::admission`: modes, cap 8, ticket check, nonce cache, local ids | M3 | M | 2 |
 | 4 | `sixm-server` developer-mode path: config, `admission` wiring, refusal message, log line | M3 | S | 3 |
 | 5 | `sixm-security::license`: license file TOML, identity keypair generation, dev fallback reasons | M8 | S | 2 |
-| 6 | `sixm-services` skeleton: config, `db.rs`, migrations, `app.rs`, `healthz`, tracing | M8 | S | — |
+| 6 | `sixm-central` skeleton: config, `db.rs`, migrations, `app.rs`, `healthz`, tracing; `apps/services` stays a `main.rs` | M8 | S | — |
 | 7 | `account.rs` register + argon2id parameters + lockout fields | M8 | M | 6 |
 | 8 | `mail.rs` outbox and worker, fake mailer for tests, verification endpoint | M8 | M | 7 |
 | 9 | `session.rs` login, access token mint, refresh rotation and reuse detection, revoke | M8 | M | 7 |
@@ -974,13 +984,11 @@ runner).
 
 ### 7. Spike dependencies
 
-- **M1 spike 6 (outbound networking from the DLL under larp, R3).** The client-side ticket request in F2 step
-  2 is an HTTPS call made from inside the game process by `sixm-client-core`. Spike 6 covers QUIC outbound;
-  HTTPS uses the same `ws2_32` path the digest describes (`third_party/larp/crates/larp-hle/src/modules/net.rs:834-838`,
-  consulted only for the title's imports), so it is expected to work — expected, not proven. **If it fails:**
-  the launcher opens a loopback IPC channel and proxies ticket requests for the connected server, the same
-  relay [launcher.md](launcher.md) describes for its connect target; tickets are 60 s, so the channel must be
-  live, not a one-shot at launch. That is an ADR plus one step in M8 (open question 9).
+- **M1 spike 6 (outbound networking from the DLL under larp, R3).** No services call is made from the game
+  process: the launcher requests the join ticket ([security.md](security.md) §7.2), so spike 6 only has to
+  cover the QUIC session between the client DLL and the game server. **If that fails:** the launcher opens a
+  loopback IPC channel and relays the session, the same relay [launcher.md](launcher.md) describes for its
+  connect target; it is no longer on the ticket path. That is an ADR plus one step in M8 (open question 9).
 - **M8 hosting decision (open question 1).** TLS termination in-process with `rustls` versus a reverse proxy
   in front. Nothing in the code depends on the answer except `rate_limit.rs`'s trusted-proxy setting, which is
   why step 15 is the last of the account/license group.
@@ -1006,9 +1014,10 @@ runner).
 8. **Ban portability across servers (M8).** A ticket carries `account_id` only. Whether the services should
    host a shared ban list, and whether operators may see any account data, is undesigned and interacts with
    §10.
-9. **Client-side outbound HTTPS under larp (M1 spike 6).** If the DLL cannot reach the services, the launcher
-   proxy path described in part 7 of the implementation plan is needed; that is an ADR and one
-   extra step in M8.
+9. **Client-side outbound networking under larp (M1 spike 6).** Resolved for the services: the launcher
+   requests the join ticket ([security.md](security.md) §7.2), so no HTTPS call leaves the game process and
+   the ticket relay described in part 7 is not needed. What stays open is the QUIC session itself; if spike 6
+   fails there, the launcher relay is the fallback (an ADR plus one step in M8).
 10. **Developer-mode local ids (M3).** Proposed: client-generated, stored in the client config dir, unsigned,
     optionally protected by a shared `join_secret`. Signing them with the server's identity key would make
     them unforgeable but still local. Needs the owner's call before step 3.

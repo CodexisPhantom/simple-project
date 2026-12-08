@@ -83,7 +83,7 @@ the FiveM table of [scripting.md](scripting.md).
   (`third_party/larp/crates/larp-loader/src/windows.rs:238-250`), and Chromium does not use them.
 
 **Materialization.** A UI page exists only while it is visible. The script side asks for it
-(`SetUiPageVisible`), the backend creates the iframe, and on hide the page stays loaded until
+(`SetNuiPageVisible`), the backend creates the iframe, and on hide the page stays loaded until
 `idle_page_secs` pass, then the iframe is destroyed and its DOM state is gone; a resource that needs
 state across hides keeps it in Lua. At most `max_pages` (initial 4) pages are loaded at once, least
 recently shown evicted first. Derivation of the cap: the D15 CEF budget is 250 MB
@@ -181,10 +181,16 @@ FiveM's shape, typed (D10, D18):
 
 | FiveM | SixM | Difference |
 |---|---|---|
-| `SendNUIMessage(table)` | `SendUiMessage(page, value)` | `value` must match a schema declared in the manifest and generated from WIT |
-| `RegisterNUICallback(name, cb)` | `RegisterUiCallback(name, fn)` | `name` is declared; the return value is the HTTP response body |
+| `SendNUIMessage(table)` | `SendNUIMessage(value)` | `value` must match the page's message schema declared in the manifest and generated from WIT |
+| `RegisterNUICallback(name, cb)` | `RegisterNUICallback(name, fn)` | `name` must be declared in the manifest's `ui_callbacks`; the return value is the HTTP response body |
+| `SetNuiFocus(hasFocus, hasCursor)` | `SetNuiFocus(has_focus, has_cursor)` | the same two booleans; the lease, its renewal and its expiry are §7's |
+| (none; the page is always loaded) | `SetNuiPageVisible(visible)` | SixM-only. A visible page costs one renderer, so a hidden page is destroyed after `idle_page_secs` (§2) |
 | `window.addEventListener('message')` | `window.addEventListener('message')` | same, plus a generated `.d.ts` for `value` |
 | `fetch('https://cfx-nui-<res>/<cb>')` | `fetch('https://<res>.sixm/__callback/<name>')` | nothing a resource author has to learn |
+
+No function in this table takes a page argument: a resource declares one `ui_page`, so it has one page
+and a script always means its own. The FiveM spelling stays wherever the shape is the same (D17); the
+difference column is the whole list of what a FiveM author has to read.
 
 Wire format is JSON in both directions: a resource author reads every message in CEF's devtools
 network panel, and the codegen types it on the Lua side and in a `.d.ts` on the page side. Envelope,
@@ -224,8 +230,8 @@ with codes `unknown_callback`, `invalid_payload`, `busy`, `rate_limited`, `resou
 
 ## 7. Focus and input
 
-Focus is a lease held by one UI page at a time; `SetUiFocus(page, true, cursor)` is the equivalent of
-FiveM's `SetNuiFocus` and takes both booleans.
+Focus is a lease held by one UI page at a time; `SetNuiFocus(has_focus, has_cursor)` is FiveM's own
+function, taking the same two booleans.
 
 - **Capture.** `sixm-ui` asks the input hook for capture. The hook detours the polling the game uses
   for keys and the mouse and, while captured, stops forwarding to the game and forwards
@@ -236,7 +242,7 @@ FiveM's `SetNuiFocus` and takes both booleans.
 - **Delivery.** `UiInput` is translated in `sixm-ui-cef` to `CefKeyEvent`, `CefMouseEvent`,
   `SendMouseWheelEvent` and `ImeSetComposition`/`ImeCommitText`. Mouse coordinates are window client
   pixels → CSS pixels of the focused page: divide by the device scale factor, subtract the page rect.
-- **Release.** Release happens on: the page calling `SetUiFocus(false)`, the resource stopping,
+- **Release.** Release happens on: the page calling `SetNuiFocus(false, false)`, the resource stopping,
   disconnection, the dev console opening, focus moving to another page.
 - **Anti-lockout.** A page can hang, and a captured keyboard would then trap the player. The host
   page (SixM's, not the resource's) renews the lease every 1 s and the lease expires after 3 missed
@@ -272,7 +278,7 @@ stateDiagram-v2
 - **Starting** loads the library by full path, calls `CefInitialize` once, creates the request
   context and the host page. `sixm-ui` allows 10 s for it (initial; two orders of magnitude above the
   expected cold start, which spike 8 measures) and then reports **Failed**: the client keeps running,
-  resources with `ui_page` still start, and `SendUiMessage` becomes a logged no-op.
+  resources with `ui_page` still start, and `SendNUIMessage` becomes a logged no-op.
 - **Draining** destroys every iframe and the host page, destroys the request context, drops the
   texture cache and tells scripting `ui:unavailable`. It does **not** call `CefShutdown`:
   `CefInitialize`/`CefShutdown` are once-per-process, and D1's exit test disconnects and rejoins in
@@ -361,7 +367,7 @@ pipeline; it creates no device and no window, because
 **Proton** (Q6, R6): the loader, quinn and the present hook are expected to work; whether CEF's
 shared textures can be opened on vkd3d-proton's device is not known. M1 spike 12 repeats spike 8's
 checks under the larp Proton release. If shared textures fail there, the Linux client ships without
-in-game UI in v1: `ui.available = false`, pages are not materialized, `SendUiMessage` is a logged
+in-game UI in v1: `ui.available = false`, pages are not materialized, `SendNUIMessage` is a logged
 no-op, and no CPU-copy fallback is added (D10). The client otherwise behaves identically.
 
 ## 10. Security properties this design keeps
@@ -534,7 +540,7 @@ pub(crate) fn set_capture(captured: bool) -> Result<()>;
 pub(crate) fn route(&self, key: &KeyEvent) -> Route;  // Route::{Game, Ui, Drop}
 ```
 
-The scripting side (`SendUiMessage`, `RegisterUiCallback`, `SetUiFocus`, `SetUiPageVisible`) is
+The scripting side (`SendNUIMessage`, `RegisterNUICallback`, `SetNuiFocus`, `SetNuiPageVisible`) is
 declared once in `wit/` and appears in Lua through the generated glue; its signatures and the
 `resource.toml` fields (`ui_page`, `files`, `ui_callbacks`) belong to
 [scripting.md](scripting.md).
@@ -573,14 +579,14 @@ counted in §8.
    create the request context with the default-deny handler, create the host page.
 4. Host page `PageLoaded` → **Running**. The resource's page is not materialized until the script
    asks (§2).
-5. First `SetUiPageVisible(true)`: create the iframe at `https://<resource>.sixm/<page>`, request the
+5. First `SetNuiPageVisible(true)`: create the iframe at `https://<resource>.sixm/<page>`, request the
    file through the handler, size it, mark the page visible.
 6. Failure: install missing → `Starting → Failed`, `ui:unavailable` to scripting, one log line; a
    missing file → that page `Failed` with 404 detail while CEF stays **Running**.
 
 **A UI message round trip.**
 
-1. Client script calls `SendUiMessage(page, value)` during its tick. `sixm-scripting` serializes the
+1. Client script calls `SendNUIMessage(value)` during its tick. `sixm-scripting` serializes the
    Lua value to JSON against the manifest schema.
 2. `UiService` checks direction, size (§6), rate. Over limit: drop, count, maybe overload event, done.
 3. `CefBackend` wraps it in the envelope with the next `seq`, posts to the browser's UI thread, and
@@ -598,13 +604,13 @@ counted in §8.
 
 **Focus capture and release.**
 
-1. Script calls `SetUiFocus(page, true, cursor=true)`. `UiService` grants the lease, records the
+1. Script calls `SetNuiFocus(true, true)`. `UiService` grants the lease, records the
    page, tells `CefBrowserHost::SetFocus(true)`, and calls `InputRouter::set_capture(true)`.
 2. The input hook stops forwarding keys and mouse buttons to the game and forwards `UiInput` to
    `CefBackend` → `SendKeyEvent`/`SendMouseClickEvent`/`SendMouseMoveEvent`; the composite draws the
    cursor quad last.
 3. The host page renews the lease every 1 s; three missed renewals (3 s) force release.
-4. Release: `SetUiFocus(false)` → capture off, the hook passes everything to the game again, cursor
+4. Release: `SetNuiFocus(false, false)` → capture off, the hook passes everything to the game again, cursor
    quad stops being drawn, and one `blur` goes to the page.
 5. Failure cases: capture while the game is in one of the layer's menus → those menu keys are
    swallowed while captured and come back on release, and every focus change is logged with its
@@ -639,7 +645,7 @@ counted in §8.
 1. `restart hud` (D17). The client destroys the page record: close its open callbacks
    (`resource_stopped`), release focus if it held it, and destroy the iframe.
 2. The new manifest arrives; the descriptor is recreated; `seq` starts at 1.
-3. The page is materialized again on the next `SetUiPageVisible(true)`; because the package hash may
+3. The page is materialized again on the next `SetNuiPageVisible(true)`; because the package hash may
    have changed, the request handler serves from the new package version and `no-store` in developer
    mode makes the reload deterministic.
 4. Failure case: the restarted resource never asks for its page → no iframe, no cost, which is the
@@ -661,7 +667,7 @@ counted in §8.
 | 10 | `sixm-host/present/pipeline.rs` + `composite.rs`: quad, alpha states, scissor, cursor; in-game check | M7 | M |
 | 11 | `sixm-host/present/texture.rs`: open/cache/fence/LRU; bench and leak assertions | M7 | M |
 | 12 | `sixm-ui/bridge.rs` + `bridge/limits.rs` + `bridge/route.rs`; envelope tests, limit tests, bench | M7 | M |
-| 13 | WIT declarations for `SendUiMessage`/`RegisterUiCallback`/`SetUiFocus`/`SetUiPageVisible` and the generated Lua stubs plus `.d.ts` (with [scripting.md](scripting.md)) | M7 (after M6 codegen) | M |
+| 13 | WIT declarations for `SendNUIMessage`/`RegisterNUICallback`/`SetNuiFocus`/`SetNuiPageVisible` and the generated Lua stubs plus `.d.ts` (with [scripting.md](scripting.md)) | M7 (after M6 codegen) | M |
 | 14 | `sixm-ui/focus.rs` + `input.rs`, `sixm-host/input/capture.rs`, `sixm-ui-cef/input.rs`; in-game capture and release | M7 | M |
 | 15 | `sixm-ui/lifecycle.rs`: the state machine, timeouts, page cap and eviction, `Draining` on disconnect | M7 | M |
 | 16 | `sixm-host/present/dev_tools.rs`: egui overlay behind `dev-tools` | M7 (dev only) | S |
