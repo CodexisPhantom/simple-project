@@ -1027,9 +1027,9 @@ regression fails review:
    `Normal | WithThreadInfo | WithUnloadedModules`? M1 spike 1; §3.3's 30 MB is an estimate from
    committed stack pages, not a measurement.
 3. `sixm-telemetry` as a new crate: resolved, [ADR-0025](decisions/0025-telemetry-crate.md).
-4. Should the egui dev overlay be built at all in v1, or is the metrics line enough until M7? Cost
-   is a D3D12 renderer for egui fragments inside `sixm-host`; decided after M1 spike 7 with the
-   composite pass known.
+4. egui dev overlay: resolved. Not before M7; until then the metrics log line and the `metrics` console
+   command are the surface. In M7 it reuses the UI compositor, developer mode only (D10 allows egui for
+   developer tools).
 5. Are the rates in §7.3 (networking.md §10.2's 132 B snapshots at 20 Hz, 47 B updates at 30 Hz)
    what the wire actually carries once measured? M3 fixes ring depth, cap and the estimate.
 6. Does `%LOCALAPPDATA%` resolve inside the Proton prefix for a DLL loaded by larp, and can the
