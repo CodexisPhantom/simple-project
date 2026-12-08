@@ -126,6 +126,7 @@ sixm/
     services/           sixm-services    central services                         (M8)
   crates/
     core/               game-agnostic; never depends on crates/adapters
+      telemetry/        sixm-telemetry                                            (M0)
       common/           sixm-common
       proto/            sixm-proto
       net/              sixm-net
@@ -137,9 +138,11 @@ sixm/
       resources/        sixm-resources                                            (M6)
       scripting/        sixm-scripting                                            (M6)
       ui/               sixm-ui                                                   (M7)
+      central/          sixm-central                                              (M8)
     adapters/           the only code that knows a third-party tool or the game
       host/             sixm-host
       gta6/             sixm-gta6
+      layers/           sixm-layers                                               (M2/M5)
       ui-cef/           sixm-ui-cef                                               (M7)
   wit/                  the scripting API, defined once (D5)                     (M6)
   data/builds/          per-game-build data files (D12)
@@ -162,6 +165,7 @@ no milestone tag; the others are created by the first issue that needs them.
 | `sixm-cli` | app | scaffold, dev server, lint, pack and sign resources |
 | `sixm-ui-helper` | app | the CEF subprocess, installed outside the mods folder |
 | `sixm-services` | app | auth, master list, license keys |
+| `sixm-telemetry` | core | metrics registry, crash record, position log, log paths, the load-test step-up (ADR-0025) |
 | `sixm-common` | core | logging setup, config loading, shared ids; nothing else |
 | `sixm-proto` | core | wire messages, protocol version, bit-packing |
 | `sixm-net` | core | transport (quinn), sessions, handshake |
@@ -173,12 +177,14 @@ no milestone tag; the others are created by the first issue that needs them.
 | `sixm-resources` | core | resource packages, `resource.toml`, signing, download |
 | `sixm-scripting` | core | mlua host, API glue generated from `wit/`, capabilities, resource lifecycle, profiler |
 | `sixm-ui` | core | the UI trait and the script <-> UI message bridge |
+| `sixm-central` | core | central services logic: accounts, sessions, licenses, listing (ADR-0024) |
 | `sixm-host` | adapter | entry into the game process: DllMain, image discovery, tick, present and input hooks; one profile per layer |
 | `sixm-gta6` | adapter | `sixm-game-api` on GTA VI natives: scanner, invoker, script thread, async spawn tasks, build data loader |
+| `sixm-layers` | adapter | layer filesystem facts from `data/layers/*.toml`, shared by host and launcher (ADR-0026) |
 | `sixm-ui-cef` | adapter | CEF off-screen rendering, shared textures, input forwarding |
 
 Dependency direction: `apps -> adapters -> core`, and `apps -> core`. Inside core, a crate depends
-only on crates listed above it in the table (`common` at the bottom of everything).
+only on crates listed above it in the table (`telemetry` at the bottom, then `common`).
 
 ### 5.3 Conventions inside every crate
 
@@ -228,7 +234,7 @@ Rules:
    a violation or on a crate outside `apps/`, `crates/core/`, `crates/adapters/` and `xtask/`.
 2. Only `sixm-gta6` knows native ids, hashes, offsets or the 16-byte cell layout
    (`third_party/vicehook/sdk/inc/types.h`).
-3. Only `sixm-host` knows how a layer loads DLLs and where its folders are.
+3. Only `sixm-host` and `sixm-layers` know how a layer loads DLLs and where its folders are (ADR-0026).
 4. A new layer is a new host profile (a new crate only if its loading contract differs). A new game
    build is a new data file. A native PC build is a new host profile plus build data. None of these
    change core crates.
