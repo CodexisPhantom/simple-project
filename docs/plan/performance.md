@@ -1,0 +1,53 @@
+# Performance
+
+Budgets are requirements ([ADR-0015](decisions/0015-performance-budgets.md)). A budget regression
+fails review. Where each budget is spent: [architecture.md](architecture.md#where-each-d15-budget-is-spent).
+
+## Budgets
+
+| # | Budget | Value | Source |
+|---|---|---|---|
+| B1 | Client CPU added to the game thread | <= 1 ms per frame | D15 |
+| B2 | Client CPU in the present hook | <= 0.05 ms per present (initial, tune in M1 spike 7) | [ADR-0019](decisions/0019-present-hook.md) |
+| B3 | Client extra RAM without UI | <= 150 MB | D15 |
+| B4 | CEF processes RAM | <= 250 MB (initial; set from M1 spike 8) | D15 |
+| B5 | Server tick | 30 Hz fixed, <= 16.6 ms CPU per tick (initial: 50% of the 33.3 ms period so a 2x spike still fits; tune in M9) | D15 |
+| B6 | Bandwidth per client | per [networking.md](networking.md) (budget with arithmetic) | D16 |
+| B7 | Tick carrier fast path | <= 1 µs per call (initial, tune in M1 spike 3) | [ADR-0021](decisions/0021-tick-without-fibers.md) |
+| B8 | Hot-loop allocations on the server | 0 per tick in steady state | D15 |
+
+## How each budget is measured
+
+| Budget | Benchmark (CI) | In-game / in-process counter | Load test |
+|---|---|---|---|
+| B1 | criterion benches for each step on the fake game in `sixm-bot` (interpolation, state read mapping, script resume) | `QueryPerformanceCounter` around the client tick; p50/p99/max over 1 s windows, shown in the dev overlay and logged every 10 s | D1 exit test logs the histogram |
+| B2 | - | timer around our draw in the present hook | PresentMon frame-time p50/p99 with and without SixM (spike 7, M7) |
+| B3 | - | process private bytes at menu, after connect, after 30 min; delta vs the same layer without SixM | D1 exit test |
+| B4 | - | sum of private bytes of CEF processes (job object or process tree walk) | M7 UI test with 5 UI pages |
+| B5 | criterion benches: validation, interest, delta encode, script tick with N entities | per-tick duration histogram, overrun counter, server console `perf` command | `sixm-bot` step-up test (below) |
+| B6 | criterion benches for encoded size per entity | bytes sent/received per session per second | `sixm-bot` step-up test |
+| B7 | criterion bench of the fast-path logic | carrier calls per frame counter (spike 3) | - |
+| B8 | counting allocator in a test build of the server tick | - | - |
+
+Benchmarks run on CI with a stored baseline; a regression over 10% (initial threshold, tune in M3)
+fails the job and needs an explicit review note.
+
+## M9 method: max players per process
+
+1. Hardware: one documented machine profile (CPU model, cores, RAM, NIC); results are published
+   per profile.
+2. Scenario: `sixm-bot` instances replay movement recordings from M4 ([observability.md](observability.md)):
+   a mix of on-foot and in-vehicle players spread over the map, with one routing bucket, plus a
+   standard resource set (initial: 5 resources with timers and events).
+3. Step-up: start at 8 bots, add 8 every 2 minutes (initial), until any of B5 (p99 tick time),
+   B6 (bandwidth per client) or server RAM (initial ceiling 8 GB) breaks for 30 consecutive
+   seconds. The last step under all budgets is the result.
+4. Record per step: players, tick p50/p99/max, CPU per player per tick, bandwidth per client
+   (mean, p99), server RSS.
+5. Profile the top three costs at the breaking step (`tracing` spans plus a sampling profiler),
+   fix, repeat.
+6. Publish the curve (players vs tick time vs bandwidth vs RAM) next to
+   [fivem-baseline.md](fivem-baseline.md), with the scenario and hardware.
+
+Open question (M9): whether to measure FiveM on the same hardware for a direct comparison, or
+only cite [fivem-baseline.md](fivem-baseline.md).
