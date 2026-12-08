@@ -10,3 +10,9 @@
 [submodule "third_party/ReVictory-RDNA3"]
 	path = third_party/ReVictory-RDNA3
 	url = https://github.com/VGLALALA/ReVictory-RDNA3
+[submodule "third_party/Kerosene"]
+	path = third_party/Kerosene
+	url = https://github.com/ACDevkit/Kerosene
+[submodule "third_party/vicehook"]
+	path = third_party/vicehook
+	url = https://github.com/0x000NULL/vicehook
