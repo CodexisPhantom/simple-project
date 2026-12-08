@@ -34,7 +34,7 @@ loading ViceHook or Kerosene at runtime ([ADR-0003](decisions/0003-rust-only.md)
 | Document | Content |
 |---|---|
 | [architecture.md](architecture.md) | tree, crates, layering, frame and tick walkthroughs, threads, budget split |
-| [performance.md](performance.md) | D15 budgets and how each is measured; M9 method |
+| [performance.md](performance.md) | D15 budgets and how each is measured; launcher budgets; M9 method |
 | [fivem-baseline.md](fivem-baseline.md) | FiveM figures we compare against |
 | [networking.md](networking.md) | transport, messages, snapshots, ownership, interest, bandwidth |
 | [scripting.md](scripting.md) | mlua host, WIT, capabilities, FiveM mapping, developer tools |
@@ -105,7 +105,8 @@ One term per concept. Seed from `docs/bootstrap/00-context.md` §6, extended.
 - **Account**: a SixM identity (email + password).
 - **Session token**: a short-lived signed proof of an account.
 - **Join ticket**: a short-lived proof, issued only for a licensed server, that an account may join it.
-- **License key**: the key that lifts developer mode and lists a server.
+- **License key**: the 32-byte secret issued once to an operator; it authorises requests about its own license (fetch a certificate, rotate the bound key) and signs nothing.
+- **License certificate**: the services' signature over the license id, the server's identity key, the validity and the maximum players; presenting it is what lifts developer mode and lists the server, and heartbeats are signed by the server's identity key ([services.md](services.md) §5).
 - **Developer mode**: a server without a license key, capped at 8 players.
 - **Dev auth mode**: a server setting that accepts unauthenticated local names, for development (developer mode only).
 - **Master list**: the services' list of licensed servers; **heartbeat**: a server's periodic report to it.

@@ -68,9 +68,11 @@ Subsystem detail: [game-adapter.md](game-adapter.md), [networking.md](networking
 
 ```mermaid
 flowchart BT
-  common[sixm-common]
+  telemetry[sixm-telemetry]
+  common[sixm-common] --> telemetry
   proto[sixm-proto] --> common
   net[sixm-net] --> proto
+  net --> telemetry
   world[sixm-world] --> common
   sync[sixm-sync] --> proto
   sync --> world
@@ -85,17 +87,22 @@ flowchart BT
   clientcore --> gameapi
   clientcore --> scripting
   clientcore --> ui
+  central[sixm-central] --> security
+  layers[sixm-layers]
   host[sixm-host] --> common
+  host --> layers
   gta6[sixm-gta6] --> gameapi
   uicef[sixm-ui-cef] --> ui
   client[app: sixm-client] --> host
   client --> gta6
   client --> uicef
   client --> clientcore
+  launcher[app: sixm-launcher] --> layers
   server[app: sixm-server] --> net
   server --> sync
   server --> scripting
   server --> security
+  services[app: sixm-services] --> central
   bot[app: sixm-bot] --> clientcore
 ```
 
@@ -184,7 +191,7 @@ datagrams; the present hook composites dirty UI textures on every displayed fram
 
 ## One server tick
 
-At 30 Hz the tick period is 33.3 ms. Initial CPU budget: 16.6 ms (50% of the period, so a 2x
+At 30 Hz the tick period is 33 333 µs. Initial CPU budget: 16 600 µs (50% of the period, so a 2x
 spike still fits), on one core; tuned in M9.
 
 ```mermaid
@@ -226,9 +233,9 @@ I/O on the game, present or simulation thread.
 | Budget | Value | Spent on | Measured by |
 |---|---|---|---|
 | Client CPU on game thread | <= 1 ms per frame | steps 1-7 of the client frame above | in-game counter, [performance.md](performance.md) |
-| Client RAM without UI | <= 150 MB | code and build data (initial 20 MB), net buffers (10 MB), world mirror and interpolation (20 MB), Lua states (initial 64 MB total), logs and reserve (36 MB) | private bytes delta |
+| Client RAM without UI | <= 150 MB | code and build data (initial 20 MB), net buffers (10 MB), world mirror and interpolation (20 MB), Lua states (initial 32 MB total), logs and reserve (68 MB) | private bytes delta |
 | CEF processes | <= 250 MB initial | browser + renderer + GPU processes | spike 8, M7 |
-| Server tick CPU | 16.6 ms initial at 30 Hz | steps 1-6 of the tick | per-tick histogram |
+| Server tick CPU | 16 600 µs initial at 30 Hz | steps 1-6 of the tick | per-tick histogram |
 | Bandwidth per client | see [networking.md](networking.md) | snapshots, reliable messages | `sixm-bot` load test |
 
 All splits are initial and are tuned in the milestone that implements the part.

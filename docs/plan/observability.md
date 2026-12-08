@@ -154,9 +154,9 @@ Budget split of the 1 ms, for the parts this document spends (performance.md own
 
 ### 2.5 What is never logged (D7)
 
-- Session tokens, license keys, passwords, argon2 hashes, private keys. The `sixm-security` types
-  do not derive `Debug`; they implement it as `<redacted>`, so a log statement cannot leak them by
-  accident.
+- Session tokens, join tickets, license keys, passwords, argon2 hashes, private keys. The
+  `sixm-security` types do not derive `Debug`; they implement it as `<redacted>`, so a log statement
+  cannot leak them by accident.
 - Resource source code and full event payloads (a payload may carry what the schema marks
   sensitive); log the schema id and the length.
 - Whole filesystem paths of the user's game install in anything the launcher uploads (§8 strips).
@@ -319,8 +319,8 @@ returns a `Copy` handle; recording is one relaxed atomic add plus a linear scan 
 
 Bucket bounds in µs — per-frame cost `[50, 100, 250, 500, 750, 1000, 1500,
 2000, 5000, +Inf]` (the D15 1000 µs threshold sits inside the set, so the tail is readable);
-per-tick cost `[1000, 2000, 5000, 10000, 15000, 20000, 25000, 33333, +Inf]` (the 30 Hz period is
-33 333 µs).
+per-tick cost `[1000, 2000, 5000, 10000, 15000, 16600, 25000, 33333, +Inf]` (B5's 16 600 µs budget
+sits inside the set too, and the 30 Hz period is 33 333 µs).
 
 Alternative rejected: the `metrics` crate family. It brings a macro layer and an exporter tree for
 what is 16 atomics here, and it does not give fixed buckets shared by the overlay, the log line and
@@ -358,7 +358,7 @@ parts. RAM and bandwidth are sampled off the game thread because the sampling ca
 
 | Name | Type | Unit | Written by | Budget / meaning |
 |---|---|---|---|---|
-| `sixm_server_tick_us` | histogram | µs | `sixm-server` simulation thread | p99 ≤ 20 000 (60% of the 33 333 µs period; initial, tune in M9) |
+| `sixm_server_tick_us` | histogram | µs | `sixm-server` simulation thread | p99 ≤ 16 600 (B5: 50% of the 33 333 µs period; initial, tune in M9) |
 | `sixm_server_tick_overruns_total` | counter | ticks | same | 0 at the rated player count |
 | `sixm_server_tick_rate_hz` | gauge | Hz | same | observed 30 against configured 30 |
 | `sixm_server_players` | gauge | count | `sixm-world` | — |
@@ -389,7 +389,8 @@ One snapshot type, four writers:
    it, `metrics json` prints one line for a script. The console command surface is shared with
    scripting.md's server console (D17); this document uses three verbs of it.
 4. **`sixm-bot`.** `metrics.jsonl`, one object per interval, in the run directory, plus a final
-   `summary.json` (counts, p50/p99 per histogram, peak RAM). Load tests parse it; no server needed.
+   `summary.json` (counts, p50/p99 per histogram, peak RAM), whose schema is
+   `sixm-telemetry::loadtest`'s (P1). Load tests parse it; no server needed.
 
 ## 6. The D1 position log
 
@@ -490,7 +491,7 @@ after a spawn or an ownership change — `own_spawn_done` or `ownership_gained` 
 (`--report p99`, `--report histogram`); the exit test uses the strict one.
 
 Also checked, same run: zero `sixm_client_spawn_pins_leaked_total` on every participant, zero
-crash records, `sixm_client_frame_cost_us` p99 ≤ 1000 µs, `sixm_server_tick_us` p99 ≤ 20 000 µs.
+crash records, `sixm_client_frame_cost_us` p99 ≤ 1000 µs, `sixm_server_tick_us` p99 ≤ 16 600 µs.
 
 ### 6.4 The tool
 
@@ -679,10 +680,11 @@ This document supplies the sources and the rules the launcher cannot know:
 - **Privacy pass** (D7), applied by the launcher to every text entry before the zip is closed: any
   line whose key matches `token`, `session_token`, `authorization`, `password`, `secret`,
   `license_key`, `apikey` has its value replaced by `<redacted>`, with a per-file count in
-  `manifest.txt`. The 16-byte session token never appears in a log in the first place (§2.5); the
-  pass exists for third-party text (a layer's own log) and for a field added by mistake.
-- Binary entries cannot be scrubbed: a minidump contains process memory, including the session
-  token the client holds. The UI states that before the zip is created, and `--no-dumps` is offered.
+  `manifest.txt`. The join ticket the client holds never appears in a log in the first place (§2.5),
+  and it expires in 60 s; the pass exists for third-party text (a layer's own log) and for a field
+  added by mistake.
+- Binary entries cannot be scrubbed: a minidump contains process memory, including the join ticket
+  the client holds. The UI states that before the zip is created, and `--no-dumps` is offered.
 - Nothing is uploaded in v1. If services.md adds a report endpoint (M8), uploading is a separate,
   explicit action on the same zip.
 
@@ -717,6 +719,7 @@ src/position_log/format.rs    byte layouts, magic, versions
 src/position_log/writer.rs    ring + writer thread
 src/position_log/reader.rs    fixed-stride reader, validation
 src/position_log/compare.rs   owner/observer pairing, D1 error metrics
+src/loadtest.rs               step-up rule, next step, last good step, summary.json schema
 ```
 
 `crates/core/common/src/` — logging only:
@@ -762,7 +765,12 @@ src/scenario.rs               named scenarios: idle, walk, vehicle_roundtrip, jo
 src/replay.rs                 --replay driver: VirtualClock, ReplayTransport, digest, exit codes
 src/capture.rs                --record wiring
 src/report.rs                 metrics.jsonl, summary.json, position-log teardown
+src/loadtest.rs               step-up wiring only: connections into sixm-telemetry::loadtest (M9)
 ```
+
+Rule 6 (apps hold no logic) governs the load test: the step-up decision (a budget broken for 30
+consecutive seconds, the next step, the last good step) and the `summary.json` schema belong to
+`sixm-telemetry::loadtest` (P1); `apps/bot/src/loadtest.rs` only opens the connections and feeds it.
 
 `xtask/src/`: `exit_test.rs` (the D1 comparison CLI, uses `sixm-telemetry`), `lints.rs` (the
 no-wall-clock grep of the §7.5 rules). `xtask` gains a path dependency on `sixm-telemetry`.
@@ -960,9 +968,9 @@ Each step is one or two issues of size S or M.
 | 16 | `ReplayTransport` + `VirtualClock` plumbing through client-core; divergence report | M3 | M |
 | 17 | Determinism digest + `cargo xtask lints` (no wall clock below the apps) + golden digest in CI | M3 | S |
 | 18 | Bot `--replay` and `--record` drivers; `join_leave` and `load_step` scenarios | M3 | M |
-| 19 | Bot load-test step-up: N connections from recordings, `summary.json`, curve output | M9 | M |
+| 19 | `sixm-telemetry::loadtest`: the step-up rule and the `summary.json` schema; the `apps/bot/src/loadtest.rs` wiring that opens N connections from recordings; curve output | M9 | M |
 | 20 | Launcher export: file selection, manifest with hashes, privacy pass, size cap | M5 | M |
-| 21 | Dev overlay (`egui` in the present composite); only after spike 7 | M2–M3 | M |
+| 21 | Dev overlay (`egui` in the present composite); only after spike 7 | M7 ([ui.md](ui.md) row 16) | M |
 
 ### P6. Tests and benches
 
@@ -991,6 +999,7 @@ Every step in P5 appears at least once. "Unit" is a `#[cfg(test)]` test next to 
 | 16-18 | Replay | `sixm-bot`: record a 60 s two-bot session against a local server, replay twice → identical digests; replay with a mutated protocol version → exit 4 |
 | 17 | Determinism | `cargo xtask lints` fails on an `Instant::now` added to `crates/core/net`; two replays on two machines produce the same digest |
 | 19 | Load step-up | `sixm-bot replay --connections 8` against a dev server: every connection authenticates, `summary.json` reports `inexact` only when the recording was truncated |
+| 19 | Step-up rule | unit in `sixm-telemetry`: 30 consecutive broken seconds advance the step and 29 do not; the last good step is the one reported, and the `summary.json` fields match the schema |
 | 20 | Export | unit: the redaction pass masks every key in the list and counts per file; the cap drops recordings before dumps; a locked log is skipped and listed |
 | 21 | Overlay | in game: `SIXM_OVERLAY=1` shows the counters, `sixm_client_overlay_cost_us` p99 ≤ 100 µs, off by default in release |
 
