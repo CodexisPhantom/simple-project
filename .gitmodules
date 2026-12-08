@@ -1,0 +1,12 @@
+[submodule "third_party/larp"]
+	path = third_party/larp
+	url = https://github.com/larpcity/larp
+[submodule "third_party/larp-amd"]
+	path = third_party/larp-amd
+	url = https://github.com/iceboerg00/larp-amd
+[submodule "third_party/victory-bogdy"]
+	path = third_party/victory-bogdy
+	url = https://github.com/ByBogdy/victory-bogdy
+[submodule "third_party/ReVictory-RDNA3"]
+	path = third_party/ReVictory-RDNA3
+	url = https://github.com/VGLALALA/ReVictory-RDNA3
