@@ -47,7 +47,7 @@ module. The offline verification of the minted ticket is M3-013's, not this issu
   expired license → refused; `players_online >= max_players` with `max_players != 0` → refused with the
   cap in the body (services.md §6 row 12).
 - `cargo test -p sixm-central ticket::tests::ticket_is_163_bytes_and_verifies` decodes the response with
-  `sixm_security::token::join_ticket::JoinTicket`, checks the 163-byte length, the 60-second lifetime
+  `sixm_security::ticket::JoinTicket`, checks the 163-byte length, the 60-second lifetime
   and `JoinTicket::verify(&public_keys, now, server_key)` succeeding for the requested server and
   failing for any other.
 - `cargo test -p sixm-central ticket::tests::thousand_mints_have_distinct_nonces` mints 1 000 tickets
@@ -60,11 +60,10 @@ module. The offline verification of the minted ticket is M3-013's, not this issu
 
 ## Notes / references
 
-- Spikes that can change this issue: none server-side. The client half of F2 step 2 is the caller's
-  problem (M8-017 in the launcher; see the contradiction recorded in the milestone report about
-  [services.md §7](../services.md#7-spike-dependencies) expecting an in-game HTTPS call while
-  [security.md §7.2](../security.md#72-join-ticket--launcher-to-server-60-seconds-single-use) puts
-  minting in the launcher).
+- Resolved in session C: the launcher requests the join ticket from the services
+  ([security.md §7.2](../security.md#72-join-ticket--launcher-to-server-60-seconds-single-use) wins); the
+  game process never calls the services and never holds an account token, so services.md §7 no longer
+  expects an in-game HTTPS call and no spike can change this issue.
 - Open question: the `max_players` precondition uses the *last heartbeat's* player count, which can be
   30 s stale ([services.md §6.2](../services.md#62-heartbeat)). The doc accepts that for joining; it is
   recorded here because it is the one gate whose input is a statistic rather than a row.

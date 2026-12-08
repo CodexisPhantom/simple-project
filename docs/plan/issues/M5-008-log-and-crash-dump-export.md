@@ -68,11 +68,9 @@ after a crash and why the UI warns before writing.
 
 - Spikes that can change this issue: M1-001 (it confirms the log and dump locations the export
   enumerates) and M1-008 only indirectly, through the CEF entry M7 adds later.
-- Contradiction to settle: [launcher.md §10](../launcher.md#10-log-and-crash-dump-export) says §8 owns
-  the artifact and quotes a 200 MB cap and the name `sixm-diagnostics-<unix>.zip`, while
-  [observability.md §8](../observability.md#8-launcher-export) states a 100 MB cap and
-  `exports\sixm-report-<UTC>.zip`. Observability owns the artifact, so this issue implements 100 MB
-  and the `sixm-report-<UTC>.zip` name, and launcher.md's numbers are stale (see report).
+- Resolved in session C: [observability.md §8](../observability.md#8-launcher-export) owns the artifact —
+  one zip `exports\sixm-report-<UTC>.zip`, 100 MB cap — and launcher.md §10 and its `CAPS` comment now
+  state the same numbers, so this issue has one source.
 - The privacy pass is one policy, not two: the launcher never redacts on its own terms
   ([launcher.md §10](../launcher.md#10-log-and-crash-dump-export)).
 - A running game appends to its log rather than locking it, so a partial tail is expected; a locked

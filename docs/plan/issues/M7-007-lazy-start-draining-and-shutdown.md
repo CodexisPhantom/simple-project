@@ -47,7 +47,7 @@ arrives with M6-011.
 - Dormant is free: with no descriptor declaring `ui_page`, `on_connected` records zero `start` calls on the
   mock backend and reports Dormant.
 - Starting times out at 10 s into Failed: a mock backend that never reports loaded yields Failed once, one
-  log line, and `SendUiMessage` becomes a logged no-op that returns Ok.
+  log line, and `SendNUIMessage` becomes a logged no-op that returns Ok.
 - Draining never shuts CEF down: a connect, disconnect, reconnect sequence asserts zero backend `shutdown`
   calls and two `start` calls; this is D1's disconnect-and-rejoin in the form a test can hold.
 - Page cap: five descriptors with `max_pages` 4 materialize four and evict the least recently shown page,

@@ -45,7 +45,7 @@ how ui.md open question 11 gets answered.
 
 - A page shows in game: the resource's page is visible at the declared rect, over the game, with the right
   alpha, compared to a reference screenshot; the file is attached to the run record.
-- A message round trip works: a client script `SendUiMessage` reaches the page, the page posts a callback, the
+- A message round trip works: a client script `SendNUIMessage` reaches the page, the page posts a callback, the
   Lua handler returns a value, and the `fetch` resolves with it; the log lines of both sides are in the record.
 - Focus captures and releases input: a scripted 100-iteration sequence shows no game action while typing and no
   key lost after release.
@@ -65,9 +65,10 @@ how ui.md open question 11 gets answered.
 - Spikes that can change this issue: M1-007 (which backends the FG-on half can be run against), M1-008 (the
   CEF version, the memory split and the paint path everything above assumes), M1-009 (the input behaviour the
   focus sequence exercises), M1-012 (whether a Proton run can be added to the record now or only in M10).
-- Open question: the exit criterion says "CEF RAM within B4" but [performance.md](../performance.md#how-each-budget-is-measured)
-  measures B4 with five pages while `max_pages` is 4. The record should state which it measured, and one of the
-  two documents should change.
+- Resolved in session C: B4 is measured at 4 UI pages, the `max_pages` value of
+  [ui.md](../ui.md#2-ui-pages-origins-and-file-serving), and
+  [performance.md](../performance.md#how-each-budget-is-measured) now says four, so the record quotes the
+  run at four materialized pages.
 - Open question: whose machine, and which GPU. PresentMon numbers are only comparable within one machine
   profile, the way [performance.md](../performance.md#m9-method-max-players-per-process) treats the M9 curve;
   the record needs the profile stated or the numbers are not reusable.

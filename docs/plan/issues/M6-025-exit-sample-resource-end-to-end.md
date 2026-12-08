@@ -29,7 +29,8 @@ produces. It is the proof the milestone is over, and the reference resource late
 - A `cargo test` that starts the sample on the server host and drives it through `sixm-bot`, so the run is
   reproducible in CI without the game.
 - Negative cases in the same run: a schema-violating payload (dropped, counted, field named) and a `while
-  true` loop (budget error with `resource:file:line`), both shown in the console and the overlay.
+  true` loop (budget error with `resource:file:line`), both shown in the server console and in the
+  in-game dev console; the overlay copy is M7-016's.
 
 ## Out of scope
 
@@ -47,7 +48,7 @@ produces. It is the proof the milestone is over, and the reference resource late
 - In game, recorded in the exit report with build id and layer: the client script of the sample spawns and
   moves a ped (M6-011's check) within the same run.
 - Recorded: a schema violation is reported with the event name and the offending field, and a CPU overrun
-  with `resource:file:line` and a trace, in the server console and in the in-game dev overlay, identical in
+  with `resource:file:line` and a trace, in the server console and in the in-game dev console, identical in
   both.
 - Recorded: `resmon` output for the sample exported as NDJSON, one line per resource per second, and the
   client row stays under the 0.4 ms script slice over a 60 s session.

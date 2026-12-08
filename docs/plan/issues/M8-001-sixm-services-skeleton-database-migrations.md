@@ -85,10 +85,9 @@ them before the first line is written (see Notes).
   `apps/services/src/main.rs` (single binary, in-process `rustls`, per
   [services.md](../services.md) open question 1 which resolved to in-process TLS with no reverse proxy)
   or a proxy the plan says it does not want. Needs a launcher.md-style module-tree edit before coding.
-- Open question: `config.rs` and `error.rs` sit in the tree under `apps/services/src/`, but ADR-0024
-  moves every module except `main.rs` into `sixm-central`. This issue assumes they move with the rest;
-  if the owner keeps config in the app, `Config` stops being testable and the assumption in the
-  acceptance criteria above has to be rewritten.
+- Resolved in session C: every module except `apps/services/src/main.rs` sits in `sixm-central` under
+  `crates/core/central/src/`, per [ADR-0024](../decisions/0024-central-services-crate.md), `config.rs`
+  and `error.rs` included; services.md §1 draws the tree that way.
 - `account.mail_job` is created here although the worker is M8-011: the table belongs to the account
   schema, and splitting one migration per issue is worse than one schema per context.
 - Related: [services.md §3](../services.md#3-accounts-and-sessions) (schema),

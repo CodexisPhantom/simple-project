@@ -28,7 +28,7 @@ The stake is not the feature but the anti-lockout rule: a hung page must never t
   capture switch and the bounded queue the backend drains.
 - `crates/adapters/ui-cef/src/input.rs`: `UiInput` to `CefKeyEvent`, `CefMouseEvent`,
   `SendMouseWheelEvent`, `ImeSetComposition`/`ImeCommitText`.
-- Release on all five paths: `SetUiFocus(false)`, resource stop, disconnect, the dev console opening,
+- Release on all five paths: `SetNuiFocus(false, false)`, resource stop, disconnect, the dev console opening,
   focus moving to another page. A resource that stops while focused is force-released before its Lua state
   is torn down.
 

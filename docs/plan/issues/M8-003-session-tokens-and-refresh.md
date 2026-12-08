@@ -11,7 +11,7 @@
 The session token is the only long-lived credential a player holds, and it never reaches a game server
 ([security.md §7.1](../security.md#71-session-token--launcher-to-services-15-minutes),
 [D7](../../bootstrap/00-context.md)). The bytes are already fixed by M3-013:
-`crates/core/security/src/token/session.rs` owns the 115-byte `SessionToken`, its `kid` and its
+`crates/core/security/src/token.rs` owns the 115-byte `SessionToken`, its `kid` and its
 verification. This issue is the issuing side: login, mint, refresh rotation with reuse detection, revoke.
 
 Refresh rotation uses `SELECT ... FOR UPDATE`, which is the capability that decided PostgreSQL over
@@ -37,7 +37,7 @@ Reuse of a rotated token revokes the whole chain — the standard theft signal, 
 
 ## Out of scope
 
-- The `SessionToken` encoding and verification themselves: `crates/core/security/src/token/session.rs`,
+- The `SessionToken` encoding and verification themselves: `crates/core/security/src/token.rs`,
   delivered by M3-013.
 - Publishing and retiring `kid`s: M8-015 owns the rotation runbook; the verification side that makes a
   retired `kid` fail is asserted here, on a two-key set.

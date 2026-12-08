@@ -60,13 +60,11 @@ fake cannot fake is either a leak of game concepts into core crates or a missing
 
 ## Notes / references
 
-- Two module trees describe `apps/bot`: [networking.md §1](../networking.md#1-crates-and-modules)
-  lists `main.rs`, `scenario.rs`, `loadtest.rs`, `record.rs`, while
-  [observability.md §P1](../observability.md#p1-crates-and-modules) lists `main.rs`, `run.rs`,
-  `scenario.rs`, `replay.rs`, `capture.rs`, `report.rs`. This issue uses the observability tree for
-  the driver modules, because that document owns the record/replay work, and adds nothing from the
-  networking tree beyond `loadtest.rs`'s M9 slot. The conflict is reported to the plan owner; nothing
-  in this issue depends on resolving it beyond file names.
+- Resolved in session C: the `apps/bot` tree is
+  [observability.md §P1](../observability.md#p1-crates-and-modules) (`main.rs`, `run.rs`,
+  `scenario.rs`, `replay.rs`, `capture.rs`, `report.rs`) plus `loadtest.rs` (M9, wiring only), and
+  networking.md's `record.rs` is replaced by `replay.rs` + `capture.rs`. The names in Scope are the
+  only ones in the plan; the net crate's own recorder stays `crates/core/net/src/record.rs`.
 - The fake game is the only implementation of the traits that exists before M2-010 through M2-013; if
   a trait method can only be implemented against a native, that is a finding for M2-001's review, not a
   reason to weaken the trait.

@@ -74,7 +74,7 @@ Work-order coverage: this is the ownership half of [networking.md](../networking
 - `cargo test -p sixm-sync --release no_alloc` reports 0 allocations per tick for the ownership pass and
   the seat handlers: B8.
 - The ownership pass runs inside the server tick, so its cost is proved by the tick histogram
-  `sixm_server_tick_us` p99 <= 20 000 µs over the D1 run
+  `sixm_server_tick_us` p99 <= 16 600 µs over the D1 run
   ([observability.md §5.3](../observability.md#53-server-counters)): B5. No criterion bench is added
   here because [networking.md](../networking.md#6-tests) names none for this module; see Notes.
 - The rejoin window is configurable and set to 30 s (initial,

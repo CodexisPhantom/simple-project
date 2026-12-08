@@ -166,7 +166,7 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   - [M5-008](issues/M5-008-log-and-crash-dump-export.md) Log and crash-dump export (M)
   - [M5-009](issues/M5-009-setup-settings-connect-diagnostics-screens.md) Layer setup, Settings, Connect and Diagnostics screens (M)
   - [M5-010](issues/M5-010-sixm-layers-locate-launcher-fields.md) `sixm-layers` folder resolution and launcher-side layer fields (S)
-  - [M5-011](issues/M5-011-launcher-config.md) Launcher config: load, save, migrate, fingerprint revalidation (S)
+  - [M5-011](issues/M5-011-launcher-config.md) Launcher config: struct and load/save in the app; migration and revalidation in `sixm-layers` (S)
   - [M5-012](issues/M5-012-update-download-staging.md) Update fetch, download, verification and staging (M)
   - [M5-013](issues/M5-013-launcher-self-update-helper.md) Launcher self-update through the `--apply-update` helper (M)
   - [M5-014](issues/M5-014-start-layer-and-watch.md) Start the layer and watch for the DLL to load (M)
@@ -174,6 +174,7 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   - [M5-016](issues/M5-016-sixm-uri-handler.md) Registered `sixm://` handler and single-instance forwarding (S)
   - [M5-017](issues/M5-017-version-summary-home.md) Version summary and mismatch matrix on Home (S)
   - [M5-018](issues/M5-018-m5-exit-test-end-to-end.md) M5 exit test: clean-account install, connect and export (M)
+  - [M5-019](issues/M5-019-client-consumes-launch-file.md) Client consumes the launch file and connects (M)
 
 ## M6 — Scripting v1
 

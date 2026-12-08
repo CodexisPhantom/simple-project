@@ -65,12 +65,10 @@ an unknown `key_id` refuses, it does not fall back to the newest key.
 
 ## Notes / references
 
-- Open question for the plan owner: [security.md §1](../security.md#1-crates-and-modules) names
-  `key.rs`, `signature.rs` and `token.rs`, while
-  [services.md §1](../services.md#1-crates-and-modules) names `keys.rs` and a `token/` directory with
-  `token.rs`, `session.rs`, `join_ticket.rs`, `license_certificate.rs`. This issue follows security.md
-  and notes that the three concrete formats (M3-019) will likely want the `token/` split anyway; one of
-  the two documents should be corrected.
+- Resolved in session C: `sixm-security` follows security.md §1 (`key.rs`, `signature.rs`,
+  `token.rs`, `ticket.rs`, `rate.rs`) and services.md now uses the same file names, so there is no
+  `token/` directory: the three concrete formats of M3-019 live in `token.rs`, `ticket.rs` and
+  `license.rs`.
 - "No domain byte" is taken literally: the version byte inside the signed range is the type tag, so a
   session token cannot be replayed as a join ticket even though both start with `version = 1`. If the
   reviewer reads the row differently, the change is a one-byte prefix and a protocol-level decision —

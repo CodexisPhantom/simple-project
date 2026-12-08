@@ -15,7 +15,7 @@ the rule that `X-Forwarded-For` is never trusted, because TLS terminates in-proc
 ([services.md](../services.md) open question 1, resolved); and `429` with `Retry-After` instead of a
 silent drop, so a client can behave.
 
-The bucket primitives already exist: `crates/core/security/src/rate_limit.rs` ships `Bucket` and
+The bucket primitives already exist: `crates/core/security/src/rate.rs` ships `Bucket` and
 `RateLimiter` with an injected clock in M3-010. This issue must use them rather than write a second
 token bucket in the services (`DRY`; two implementations of the same arithmetic is how the two ends
 disagree about a boundary).

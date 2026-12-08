@@ -59,10 +59,10 @@ only way to exercise the session retention path before M4's spawn machinery exis
 
 ## Notes / references
 
-- The `apps/bot` module names disagree between
-  [networking.md §1](../networking.md#1-crates-and-modules) (`record.rs`) and
-  [observability.md §P1](../observability.md#p1-crates-and-modules) (`capture.rs`, `replay.rs`). This
-  issue follows observability.md; the plan owner should delete the other naming.
+- Resolved in session C: the `apps/bot` tree is
+  [observability.md §P1](../observability.md#p1-crates-and-modules), so the drivers are `capture.rs` and
+  `replay.rs`; networking.md's `record.rs` is gone, and the net crate's own recorder stays
+  `crates/core/net/src/record.rs`.
 - `join_leave` in M3 exercises sessions, not entities: no remote ped spawns until M4-007, so the
   scenario's success criterion is the session and the `PlayerJoined`/`PlayerLeft` control messages.
 - Exit codes are part of the interface because CI reads them; they belong in the crate doc's *Entry

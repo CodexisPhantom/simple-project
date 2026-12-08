@@ -29,8 +29,8 @@ involved.
 - `apps/cli/src/command/test.rs`: the `sixm test [path]` command, TAP-like output, non-zero exit on
   failure.
 - `crates/core/game-api/src/fake.rs` (`FakeGame`, feature `fake`) as the client backing, plus the
-  descriptor and bridge stubs a `ui_page` resource needs so `SendUiMessage`, `RegisterUiCallback` and
-  `SetUiFocus` exist with no backend.
+  descriptor and bridge stubs a `ui_page` resource needs so `SendNUIMessage`, `RegisterNUICallback` and
+  `SetNuiFocus` exist with no backend.
 - `crates/core/scripting/src/host.rs`: the client host wiring the tests drive.
 
 ## Out of scope
@@ -51,7 +51,7 @@ involved.
   moves it and asserts the coordinates.
 - `sixm test` runs in CI for the example resource and a red spec turns the job red, quoted in the pull
   request.
-- UI headless: a resource with `ui_page` starts, its descriptor is accepted, `SendUiMessage` is a no-op that
+- UI headless: a resource with `ui_page` starts, its descriptor is accepted, `SendNUIMessage` is a no-op that
   records calls, a registered callback is invoked from a mocked page event, and the limit errors
   (`unknown_callback`, over-size, over-rate) are the same errors a live client reports
   ([ui.md](../ui.md#6-tests)).

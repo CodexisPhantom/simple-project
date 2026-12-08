@@ -63,7 +63,7 @@ system and a virtual implementation. Nothing measures anything yet.
   ([observability.md](../observability.md#p1-crates-and-modules)); that file is created by M0-001.
 - Rust std has no directories API: read `LOCALAPPDATA`, then `XDG_STATE_HOME`, then `HOME`. Do not add
   the `directories` crate for three environment variables (KISS, and rule 7 on dependency weight).
-- The dependency direction changes the crate map: `sixm-common` now depends on `sixm-telemetry`.
-  [architecture.md](../architecture.md#dependency-graph) draws no telemetry node and
-  [00-context.md §5.2](../../bootstrap/00-context.md#52-what-each-crate-owns) still says `common` sits
-  at the bottom of everything. Both need an edit; ADR-0025 already decided the direction.
+- Resolved in session C: `sixm-common` depends on `sixm-telemetry`, and the crate map says so —
+  [architecture.md](../architecture.md#dependency-graph) draws the `telemetry` node and
+  [00-context.md §5.2](../../bootstrap/00-context.md#52-what-each-crate-owns) reads "`telemetry` at the
+  bottom, then `common`" ([ADR-0025](../decisions/0025-telemetry-crate.md)).
