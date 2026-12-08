@@ -1,0 +1,997 @@
+# Launcher
+
+Scope (session B §1): layer detection (larp, its forks, VIctory), installing the SixM client DLL
+into the layer's mods folder (D2), version checks, the update channel, direct connect, and log and
+crash-dump export. The launcher is package `sixm-launcher`, app `apps/launcher/`, milestone M5; the
+server browser is M8, Linux is M10.
+
+The launcher is what a player installs ([ADR-0011](decisions/0011-delivery-launcher.md)). It does
+not run SixM code itself: it puts `sixm-client.dll` where the layer's mods loader will find it, then
+starts the layer's executable. SixM code runs only inside the game process (D11).
+
+Terms used here: *layer*, *mods folder*, *status file*, *launch file*, *channel*, *shadowing
+copy*. Definitions in [`README.md`](README.md) § Glossary.
+
+## 1. Constraints the design obeys
+
+| Constraint | Source | Effect on the launcher |
+|---|---|---|
+| Support larp and its forks first, VIctory second; install for larp into `%LOCALAPPDATA%\larp\mods` | D2, [ADR-0002](decisions/0002-runtime-layers.md) | install folder is per user, outside the layer's install |
+| VIctory unsupported until spike 11; never plant a proxy DLL or inject | answers-A Q5 | VIctory is detected but not installable |
+| Never redistribute game files or a layer | R5 | the launcher downloads only SixM artifacts and links to the layer's own source |
+| Windows and Linux; client DLL always a Windows target | D13, [ADR-0013](decisions/0013-platforms.md) | one launcher binary per platform, one DLL artifact |
+| CEF lives outside the mods folder | R7 | `%LOCALAPPDATA%\SixM\cef\`, see [`ui.md`](ui.md) |
+| Never guess at runtime | D12 | an unknown layer, build or manifest signature refuses, with a reason |
+| Slint UI, native, no webview | D11, [ADR-0011](decisions/0011-delivery-launcher.md) | nothing in the launcher needs a browser engine |
+| Clients are untrusted; secrets never reach the client | D7 | the diagnostics zip runs one privacy pass; the launcher logs no session token |
+
+What the launcher never does: write into a layer's install without the user's confirmation, replace
+a DLL while a layer process is running, terminate a process it did not start, or add anything to
+`System32` or a game folder.
+
+## 2. Where layer knowledge lives
+
+Layering rule 3 (`00-context.md` §5.4) says only `sixm-host` knows how a layer loads DLLs and where
+its folders are. The launcher needs the folder part and must not depend on `sixm-host`: that crate
+is in-game code (DLL entry, hooks, tick) and starts with `#![cfg(windows)]`, so a desktop app would
+link the whole host adapter to compute a path.
+
+**Decision: one adapter crate owns the layer profile, as data plus resolution, and both apps
+consume it.**
+
+- `data/layers/<layer-id>.toml` is the single declaration of a layer: executable names, mods
+  folders in loader order, install folder, data folders, environment switches, fingerprint evidence,
+  start arguments, capability flags (`mods_loader`, `host_name_window`, `asi_handover`,
+  `frame_generation_backends`).
+- `crates/adapters/layers/` (package `sixm-layers`) owns the schema, the resolution of those folders
+  against a real environment, and the layer-facing operations the launcher needs (install, shadow
+  scan, manifest verify, launch and status files, diagnostics zip). `sixm-host` depends on the same
+  crate for its own `LayerProfile`, so the host still owns *how our DLL enters the process*, while
+  the crate owns *where the layer keeps its files*.
+- The launcher depends on `sixm-layers` (adapter) + `sixm-proto` (default port) + `sixm-common`
+  (logging, paths) + `sixm-security` (signature verify). Dependency direction stays
+  `apps -> adapters -> core`; nothing in core gains third-party knowledge.
+
+This narrows rule 3 rather than dropping it: "the facts about a layer's filesystem layout and
+executables are data shared by both consumers; the loading contract stays in `sixm-host`." It needs a
+one-paragraph amendment to `00-context.md` §5.4 recorded as [ADR-0026](decisions/0026-layer-data.md). It also needs two glossary entries in
+[`README.md`](README.md) adjusted to match: *host profile* holds the layer specifics, not the folder
+strings, and `sixm-layers` joins the adapter list.
+
+Reconciliation with [`game-adapter.md`](game-adapter.md) §4, which describes one compile-time host
+profile per layer in `sixm-host::profile`:
+
+- The profile's *table* (mods folders, install folder, data folders, executable, start arguments) is
+  what this document moves into `data/layers/*.toml`; that document's table stays correct as the
+  description of the data, and its rules stay true ("a profile never installs anything; it only knows
+  where the folders are").
+- What remains code in `sixm-host::profile` is what cannot be data: module-name hints, the present
+  target per backend, the DLL file name and the layer specifics in that document's third column.
+  `sixm-host::profile::larp()` and friends become typed views over the parsed data instead of
+  hand-written constants, so the two documents cannot drift.
+- If the owner prefers constants after all, the launcher's side is unchanged: it still reads
+  `data/layers/`, and the duplicate folder strings in `sixm-host` become the second source of truth
+  that DRY rejects.
+
+Rejected alternatives, one line each:
+
+- Launcher depends on `sixm-host`: drags Windows in-game code and its hook stack into a desktop app.
+- The profile schema in `sixm-common`: puts third-party layer knowledge in core, against the
+  layering table in `00-context.md` §5.2.
+- Two independent parsers (launcher and host): DRY violation on a schema that will change; a drift
+  between the two is exactly the failure mode of D2's install path.
+
+Profiles are data, not code, for the same reason as build data (D12): a new layer, or a fixed layer
+fact, becomes a signed data update instead of a release. The launcher embeds
+`data/layers/*.toml` with `include_str!` and reads an override from `%LOCALAPPDATA%\SixM\layers\`
+first, so a profile patch ships through the update manifest (§7).
+
+## 3. The layers we support
+
+Everything in the table comes from [`research/third-party.md`](research/third-party.md); no entry was
+run. "Loader" means the layer's own mods loader, which is the only mechanism SixM uses.
+
+| Layer | Executable | Mods folders (loader order) | Install folder (D2) | Loader evidence |
+|---|---|---|---|---|
+| larp | `larp.exe` | `<root>\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\larp\mods` | `%LOCALAPPDATA%\larp\mods` | `third_party/larp/apps/larp/src/mods.rs:370-382` |
+| larp-amd | `larp.exe` | same three | `%LOCALAPPDATA%\larp\mods` | `third_party/larp-amd/apps/larp/src/mods.rs:91-149` |
+| ReVictory-RDNA3 | `ReVictory-RDNA3.exe` | same three; the subfolder is still `larp` | `%LOCALAPPDATA%\larp\mods` | `third_party/ReVictory-RDNA3/apps/larp/src/mods.rs:278-315` |
+| victory-bogdy (VIctory) | `victory-amd.exe` | none in this source | none: **unsupported** | no loader; `runtime/crates/victory-hle/src/host.rs:103`, `:133` |
+
+Consequences the launcher must encode:
+
+- The mods folder set is the same for the three supported layers, so one resolver serves all three;
+  only the install folder is re-derived per profile in case a fork changes it.
+- The loader skips duplicates by lowercased file name across folders and the first folder wins
+  (`mods.rs:319-320`, `:343-345`). This is why a shadowing copy is a first-class case and not a
+  rarity (§6).
+- `LARP_NO_MODS` disables the loader only when its trimmed value is exactly `1`
+  (`mods.rs:368`). The launcher treats a set `LARP_NO_MODS` as a diagnostic ("the layer will not
+  load SixM"), never as something it unsets in a process it starts for the user's layer, and it
+  never sets it for the user's own runs. It shows the variable, the value and the fix.
+- larp-amd runs its mods loader only for `run --execute`
+  (`third_party/larp-amd/apps/larp/src/main.rs:216-220`),
+  so the start arguments matter for that profile (§9).
+- victory-bogdy in this checkout refuses host DLLs outside `System32` and has a test enforcing
+  "never from the current folder" (`runtime/crates/victory-hle/tests/no_dll_planting.rs:1-28`).
+  The launcher therefore lists VIctory as *detected, unsupported* and links to the spike. It does
+  not try the install, does not offer a manual "copy it here anyway" path, and does not use
+  `CreateRemoteThread`. The released V1.3/V1.4 build may ship a mods folder
+  (`third_party/victory-bogdy/CHANGELOG.md:16-20`, `:61`, `:63`), which is what spike 11 inspects.
+
+## 4. Detection
+
+Two inputs, in this order: the folder the user picks, and a fingerprint of what is in it. There is
+no registry lookup: the digest shows no evidence that any layer registers itself, so reading the
+registry for detection would be a guess. If spike 11 finds an uninstall key, it becomes a
+`[fingerprint]` field in the profile, not launcher code.
+
+```mermaid
+flowchart TD
+    A["User picks a folder"] --> B{"Profile executable found?"}
+    B -- no --> U["Unknown layer: explain, ask again"]
+    B -- yes --> C{"Fingerprint matches one profile?"}
+    C -- exactly one --> D["Layer identified and stored in config"]
+    C -- several --> E["Ask which layer it is"]
+    C -- none --> U
+    D --> F["Resolve mods folders and install folder"]
+    F --> G{"Install folder writable?"}
+    G -- no --> H["Show the folder and the failing reason"]
+    G -- yes --> I["Ready"]
+```
+
+- **Known locations.** A first-run scan offers a list of candidate roots instead of a file dialog:
+  `<ProgramFiles>`, `<ProgramFiles(x86)>`, `%LOCALAPPDATA%\Programs`, the user profile's `Desktop`
+  and `Downloads` folders, and any root remembered in config. Each candidate is fingerprinted; a
+  candidate with no profile executable is dropped from the list. The scan is bounded (initial: 4
+  directory levels, 2 s wall clock, tune in M5) so a large drive never stalls the window.
+- **Fingerprint.** Fixed evidence per profile, all readable without running anything: executable
+  name, presence or absence of shipped marker files (`winmm.dll` proxy present for larp and
+  ReVictory, absent for larp-amd per `third_party/larp-amd` having no proxy, `linux/README-LINUX.txt`
+  for a Proton release), presence of the layer's state or data folder, and — if the release carries
+  a version resource — product name and file version. Whether the Rust layers embed a version
+  resource is **unknown**: the digest reads source, not release binaries. Spike 11 records it and
+  turns the `version_resource` profile field into a fact; until then detection must work without it.
+- **Fork versus upstream larp.** larp and larp-amd share the process name `larp.exe` and the install
+  folders, so a name is not evidence. What separates them in the digest is the *file set*: larp-amd
+  has no `winmm.dll` proxy and no `.asi` handover, and its release ships `launcher.cmd` and
+  `options.ini` (`third_party/larp-amd/docs/setup-and-quickstart.md:11`). The launcher scores the
+  profiles on their declared evidence and applies one rule: **exactly one profile matches, else ask
+  the user.** Ties are never broken by a heuristic, because the wrong profile installs a DLL into a
+  folder the other layer may not load and starts the wrong executable with the wrong arguments.
+- **What is stored.** `layer.id`, `layer.root`, `layer.exe`, the fingerprint hash, and the resolved
+  folders. On every start the fingerprint is recomputed; a mismatch (the user updated or switched
+  the layer) re-runs detection and keeps the old install record visible until the new one is
+  confirmed.
+- **The user's choice wins.** A profile the user selected among several is stored as `layer.chosen`
+  and reused while the fingerprint still matches, so the dialog never appears twice for the same
+  install.
+
+## 5. Installing the client DLL
+
+The shipped file name is fixed: `sixm-client.dll` (answers-A Q15). One DLL, one version per
+channel, installed into the profile's install folder.
+
+**Atomic replace.** The sequence, on Windows:
+
+1. `create_new` the target's temp name `sixm-client.dll.part` in the same folder (same volume, so
+   the later rename is atomic; not a `.dll` or `.asi` name, so a loader that runs mid-install
+   cannot pick up a half-written file — `mods.rs:299-301`).
+2. Write the bytes, flush, `sync_all`.
+3. Hash the temp file and compare against the manifest's `sha256`; a mismatch aborts before the
+   target is touched.
+4. `ReplaceFileW(temp, target, target.old, ...)` when the target exists, `MoveFileExW` with
+   `MOVEFILE_REPLACE_EXISTING` otherwise. `ReplaceFileW` is preferred because the previous file
+   survives as `sixm-client.dll.old`, which is the rollback target.
+5. Re-hash the target. On mismatch, rename `.old` back and report.
+
+**File locked because the game is running.** The image section of a loaded DLL cannot be replaced;
+the write fails with `ERROR_SHARING_VIOLATION` (32), `ERROR_ACCESS_DENIED` (5) or
+`ERROR_USER_MAPPED_FILE` (1224). The launcher:
+
+- checks for a running layer process before it starts, through the `ProcessProbe`
+  (implementation plan part 2), and blocks the install with "close <exe> first" plus the process
+  id;
+- when a lock appears anyway (a process started after the probe, or an antivirus scan), retries
+  three times, 250 ms apart, then reports the failing path and OS error code;
+- never terminates the layer process. Only a process the launcher spawned in this session may be
+  terminated, and only on the user's request (a stuck pre-game start).
+
+**Single instance.** The launcher holds `Local\sixm-launcher` for its lifetime; a second instance
+receives the `sixm://` URL over a named pipe, or shows the existing window. Rationale: two
+launchers installing at once produce the `.part`/`.old` dance twice (Kerosene's duplicated-plugin
+lesson, `third_party/Kerosene/src/instance.cpp:10-14`, digest gotcha 17).
+
+**Uninstall.** Remove `sixm-client.dll` and its `.old` from every mods folder of every profile the
+user has used, but only files that are provably ours: name matches `sixm-client.dll` (case
+insensitively) and the PE version resource's product name is SixM, or the file's SHA-256 is one the
+launcher installed. Remove the `sixm://` handler key, and offer to delete `%LOCALAPPDATA%\SixM\`.
+Layer files, layer settings and the game are never removed.
+
+## 6. Shadowing copies
+
+A copy of our DLL in `<root>\mods` or `<exe-dir>\mods` loads first and silently wins over the one
+the launcher installed (`mods.rs:343-345`, digest gotcha 3). Detection therefore happens in two
+places (answers-A Q15):
+
+| Who | What it checks | What it reports |
+|---|---|---|
+| Launcher, before start | every mods folder of the profile: any file whose lowercased name equals `sixm-client.dll`, plus any DLL whose PE version resource names SixM | path, version, folder order, which one the loader will pick |
+| DLL, at start | its own full path and version into the status file | the launcher compares with what it installed and shows a mismatch |
+
+- The scan and start are one operation: the scan runs again immediately before the spawn, so a
+  copy dropped between the UI render and the click cannot slip through.
+- Blocking: a shadowing copy in an earlier folder blocks Play with a dialog naming the path and the
+  version and offering to remove it. Removal is a write into the layer's install, which D2 keeps us
+  out of, so it happens only on explicit confirmation in that dialog and only for a file the scan
+  proved to be a SixM DLL. That is the single documented exception to "do not touch the layer's
+  install"; it is recorded as such in [`risks.md`](risks.md) under R5.
+- A copy the loader skips (same name, later folder) is reported as a warning, not a block.
+- A second copy inside one folder (a renamed file) is invisible to the by-name dedup. The DLL
+  handles it: a per-process named mutex `Local\sixm-client-<pid>` lets only the first instance
+  initialise; the second logs and stays inert. The mutex name includes the process id because the
+  launcher may run two game processes; the name is owned by `sixm-host` (see
+  [`game-adapter.md`](game-adapter.md)).
+- A stale DLL also fails loudly at connect: the server rejects a mismatched protocol version
+  ([`networking.md`](networking.md)). The launcher's job is to make that the second line of
+  defence, not the first.
+
+## 7. Versions, update manifest, channels, self-update
+
+Five versions matter and each has one source:
+
+| Version | Source of truth | Consequence of a mismatch |
+|---|---|---|
+| Launcher | its own build, `--version` | self-update (§7.4) |
+| SixM client DLL | manifest `[client].version` | update or reinstall the DLL |
+| Layer | fingerprint / version resource, advisory | warn only: the layer is the user's install |
+| Game build | the DLL, D12 | the DLL refuses to start and reports `loader_state = unsupported_build` |
+| Protocol | `sixm-proto`, checked at handshake | server rejects; the launcher shows the server's reason |
+
+### 7.1 Manifest and signature
+
+The channel manifest is TOML, published as two files: `channels/<channel>/manifest.toml` and
+`channels/<channel>/manifest.toml.sig`. The signature is detached Ed25519 over the **exact bytes**
+of `manifest.toml`, base64 in the `.sig` file. No canonicalisation step exists, so there is no
+canonicalisation bug: what is hashed is what was served, and the launcher hashes the same bytes it
+parses only after the signature verifies.
+
+Public keys are pinned in the launcher binary (`sixm-layers::manifest::TRUST_ANCHORS`), each with a
+`key_id` and an optional `retires_after` so a rotation ships one release ahead. The manifest's
+`key_id` selects the anchor; an unknown `key_id` is a hard failure, not a fallback to another key.
+Verification lives in `sixm-security` (crypto is game-agnostic and the resource signing in M6 needs
+the same primitive), the pinned keys live in `sixm-layers`. Example manifest in part 3 of the
+implementation plan.
+
+### 7.2 Channels
+
+- `stable` and `beta`. A build is published to `stable` only after its exit test; `beta` carries
+  releases and pre-releases tagged in `docs/releases` style. The launcher defaults to `stable`.
+- Switching channel is a settings action with a confirmation; the launcher never switches silently,
+  including on a manifest whose `channel` field disagrees with the one requested.
+- Anti-downgrade: an artifact whose version is lower than the installed one is refused unless the
+  user explicitly switched to a channel that only has the older version. Rollback stays possible for
+  one step through `sixm-client.dll.old` (§5).
+- Checks happen on start and on a manual "check for updates". No background polling: a launch is the
+  only moment a new version can be used.
+
+### 7.3 What an update decision looks like
+
+1. Fetch `manifest.toml` and `manifest.toml.sig` (timeout 10 s initial, tune in M5; two attempts).
+2. Verify the signature, then `schema` and `channel`.
+3. Compare `[launcher].min_version` with our own version: if we are older, the launcher offers
+   self-update and refuses to install a client the launcher cannot talk to.
+4. Compare `[client].version` with the installed one and with the installed file's hash.
+5. Download `[client].file` into `%LOCALAPPDATA%\SixM\updates\`, check `sha256` and `size`, then
+   install per §5.
+6. `[cef]` is handled separately (§8).
+7. Record `updates.last_check` and the manifest hash in the log.
+
+A failed signature, a truncated download, or an implausible `size` leaves the installed DLL in
+place and reports; the launcher never installs from a partial or unverified artifact.
+
+### 7.4 Launcher self-update
+
+A running Windows image cannot be overwritten by its own process, so the launcher updates itself
+through a hidden subcommand of the same binary:
+
+1. Download the platform artifact for this target triple, verify `sha256` against the manifest.
+2. Stage it at `%LOCALAPPDATA%\SixM\updates\sixm-launcher-<version><ext>`.
+3. Spawn `sixm-launcher --apply-update --wait-pid <our pid> --replace <staged> --target <our exe>`.
+4. The old process exits; the helper waits for the pid to disappear (initial timeout 30 s, tune in
+   M5), copies the staged file over the target, and starts the new launcher with the arguments it
+   received.
+5. On any failure the helper leaves the staged file in place, writes
+   `%LOCALAPPDATA%\SixM\updates\last-error.txt`, and starts the old launcher again.
+
+No separate updater binary and no assumption about renaming a running image. Linux (M10) has no
+such constraint; the self-update there replaces the file and re-execs, with the packaging question
+open (§14).
+
+## 8. CEF bundle
+
+CEF's DLLs and resources must never sit in a mods folder: the loader loads **every** `.dll` there
+(digest gotcha 2, R7). The launcher installs the bundle into `%LOCALAPPDATA%\SixM\cef\<version>\` and
+the client loads it by full path; layout, process model and the texture path are
+[`ui.md`](ui.md)'s, and this document only owns the download and the placement.
+
+- Installed on first need, not at first launcher run: only when the user first starts a game whose
+  server is known to provide a UI page, and lazily inside the client per D10. Rationale: the bundle
+  is the single largest artifact (~120 MB in the manifest example) and most sessions never open a UI
+  page.
+- One versioned directory per CEF version, as [`ui.md`](ui.md) defines it. An update stages the new
+  version beside the running one and switches on the next start; the old version is removed on the
+  start after that, so a game process that already loaded the old files keeps working.
+- Verified against `[cef].sha256` before unpacking, unpacked to a temp directory, renamed into
+  place. `version.txt` is written last, which is the same rule `ui.md` uses when the client decides
+  the bundle is complete: a missing or mismatched `version.txt` means *Dormant*, and the launcher's
+  repair action reinstalls the bundle.
+- Chromium's own disk cache (`%LOCALAPPDATA%\SixM\cache\cef\<version>\`) is created by CEF at
+  runtime; the launcher never writes into it, and uninstall offers to delete it.
+- Under Proton the paths differ and are unverified (R7, spike 12) — M10, open question.
+
+## 9. Starting the game and direct connect
+
+### 9.1 What the launcher starts
+
+The layer's own executable, in its own root, with the profile's arguments, and nothing else. The
+launcher never passes the game path or overrides a layer setting unless the profile says the layer
+requires it; the layer's own configuration stays the user's business.
+
+- cwd: the profile's `cwd` (usually the layer root). victory-bogdy reads `victory.toml` relative to
+  the working directory (`runtime/crates/victory-core/src/config.rs:62-77`), which is why cwd is a
+  profile field and not "wherever the launcher happens to be".
+- arguments: `start.args` in the profile (initial guess `["run", "--execute"]` for larp and
+  larp-amd, because larp-amd runs its mods loader only for `run --execute`; ReVictory starts the
+  game through `self run <game> --execute`,
+  `third_party/ReVictory-RDNA3/apps/larp/src/launcher.rs:488-496`). **The exact argv that makes each
+  release run its mods loader is unverified** (spike 11). If a release only runs through its own
+  launcher window, the profile gets an empty `args` and the launcher guides the user through the
+  layer's own UI once, then waits for the process.
+- environment: inherited, plus the launch variable below. The launcher does not set `LARP_*`
+  variables, except the documented disable switch never being set by us. Env behaviour that matters:
+  `LARP_NO_MODS=1` disables the loader, `LARP_HOST_NAME` applies only during the load window and
+  SixM does not depend on it, and `LARP_LOG` filters `play.log`, which is the log the diagnostics zip
+  collects if it exists.
+
+### 9.2 Handing the target server to the DLL
+
+Two mechanisms, one payload:
+
+- **Launch file** at `%LOCALAPPDATA%\SixM\launch\pending.json`, written by the launcher before the
+  spawn: a nonce, the target address, the launcher version, the channel, and where the address came
+  from. The DLL reads it, renames it to `pending.used.json` (single use, and the record survives for
+  a report), and writes the nonce into the status file so the launcher can prove the two belong
+  together.
+- **Environment variable** `SIXM_LAUNCH` holding the same path. It exists so a user who starts the
+  layer by hand can point at a launch the launcher prepared, and because it costs nothing. The
+  launcher does **not** put the payload itself in the environment: a file is structured, has a
+  nonce, and cannot be truncated by a command line.
+- Fallback without the variable: the DLL reads the fixed path and accepts it only if
+  `created_at` is within the freshness window (initial 120 s, tune in M5) and the file is not yet
+  consumed. The window is short because a layer loads mods *before* it maps the game image
+  (`third_party/larp/apps/larp/src/main.rs:270-283`), so the read happens seconds after the spawn on
+  Windows. A stale file therefore cannot hijack a manual start hours later.
+- Nothing in the payload is secret: a server address, a nonce and versions. If M8 direct connect
+  needs an account token, the token is passed the same way and the file is written with an
+  owner-only ACL; that is [`security.md`](security.md)'s call.
+- Whether environment variables survive the layer's Proton wrapper scripts is **unknown** (spike 12);
+  the fixed-path fallback exists so a Proton build without env pass-through still connects.
+- The directory comes from `sixm-telemetry::paths`, like every other SixM path, so the launcher adds
+  one `launch_dir()` next to `status_dir()` in [`observability.md`](observability.md)'s path module
+  rather than hard-coding a second convention. Name: `%LOCALAPPDATA%\SixM\launch\pending.json`.
+- The read side lives in the client, and no other plan document defines it yet: whoever owns the
+  client's start-up sequence ([`game-adapter.md`](game-adapter.md)'s `sixm-host`, or
+  `sixm-client-core`) needs the matching "consume the launch file, then connect" step. Recorded as an
+  open question rather than assumed to exist.
+
+### 9.3 Direct connect
+
+Two entry points into one path:
+
+- **URI**: `sixm://<host>:<port>`, registered per user under `Software\Classes\sixm` in `HKCU` (no
+  admin rights, nothing machine-wide). The launcher registers it on first run and unregisters it on
+  uninstall. On Linux M10 uses an XDG `.desktop` entry with
+  `MimeType=x-scheme-handler/sixm`.
+- **Address field**: accepts `host`, `host:port`, `ip:port` and `[v6]:port`. With no port it uses
+  the default port constant from `sixm-proto` ([`networking.md`](networking.md) owns the value); the
+  launcher never hard-codes a port number.
+- Also accepted, M8: a server row chosen in the server browser, which produces the same
+  `ConnectTarget`.
+
+Rejected: a Steam-style join token or a launcher-owned relay between client and server. The client
+DLL speaks QUIC to the server directly (M1 spike 6); a relay exists only as Q1's fallback, in which
+case the launch payload's target becomes the launcher's loopback relay and the relay address comes
+from the launcher — a change confined to `handoff.rs`.
+
+### 9.4 Start to connected
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant L as sixm-launcher
+    participant F as "Mods folder"
+    participant G as "larp.exe"
+    participant D as "sixm-client.dll"
+    Note over D,L: every D to L arrow is a write to the status file, never a socket
+    U->>L: Press Play
+    L->>F: Shadow scan, then install or verify sixm-client.dll
+    L->>L: Delete old status file, write pending.json, set SIXM_LAUNCH
+    L->>G: Spawn with profile args and cwd
+    G->>D: LoadLibraryW from the mods folder
+    D->>D: Take Local mutex, start worker thread
+    D->>L: status phase=image_found, then game_api_ready, with path and build
+    L->>U: Show phase, installed version, build id
+    D->>D: Read pending.json, rename to pending.used.json
+    D->>L: status server_state=connecting, then connected or refused
+    L->>U: Show server, last_error text, export button
+```
+
+Failure cases and what the user sees:
+
+| Failure | Launcher behaviour |
+|---|---|
+| Layer process exits before any status file | "SixM did not load", with the three mods folder paths, the value of `LARP_NO_MODS`, and the layer's `play.log` tail if present |
+| `loader_state = unsupported_build` (D12) | show the build identity the DLL found and the supported build list; no retry |
+| `loader_state = image_not_found` | show the retry budget the DLL used and the export button |
+| `loader_state = inert_second_instance` | two SixM DLLs initialised; point at the shadow scan (§6) |
+| `dll_path` differs from the installed path | shadowing copy (§6), with both paths |
+| `dll_version` differs from the manifest | offer the update, mark the shown state as stale |
+| `phase` stops moving but the process lives | stay at that phase — a cold start maps the game image and compiles pipelines, so there is no honest timeout; the UI offers "export diagnostics" |
+| Server refuses the protocol version | show the server's reason and the two versions; link the channel setting |
+| URI with a malformed address | refuse before spawning, keep the window open |
+
+## 10. Log and crash-dump export
+
+One action, one artifact: `sixm-diagnostics-<unix>.zip`. [`observability.md`](observability.md) §8
+owns the artifact: its contents, the 200 MB cap and its derivation, the drop order, the privacy pass
+and `--no-dumps`. This document owns only the launcher's share of it.
+
+- The launcher contributes the entries observability §8 does not produce: the launcher's own log,
+  the layer's `play.log` when the profile declares one, ReVictory's `logs\` folder when that profile
+  is active, the used launch file, and the machine summary (OS build, GPU and driver, layer id and
+  version, launcher version, client DLL version and its hash, game build as reported in the status
+  file, and the resolved mods folders with any shadowing copy marked).
+- Written where observability §8 says (next to the launcher binary), falling back to
+  `%LOCALAPPDATA%\SixM\exports\` when that directory is not writable, which is the normal case for
+  a machine-wide install. The window shows the contents and the size before writing anything, as §8
+  requires, and reveals the file afterwards.
+- The launcher never redacts on its own terms: it hands the text entries to §8's privacy pass and
+  reports the per-file redaction count, so there is one redaction policy, not two.
+- A minidump warning is shown on the same screen: a dump contains process memory, which is why §8
+  offers `--no-dumps` and why the checkbox defaults to on only after a crash.
+- Nothing is uploaded in v1; when [`services.md`](services.md) adds a report endpoint (M8), the upload
+  is a separate explicit action on the same zip.
+
+## 11. UI screens (Slint)
+
+| Screen | Shows | Actions | Milestone |
+|---|---|---|---|
+| Home | layer id and version, DLL installed version vs manifest version, channel, last server | Play, Connect, Check for updates, Export diagnostics | M5 |
+| Layer setup | candidate roots, fingerprint result, ambiguity question, install folder and writability | pick root, confirm the layer, forget the layer | M5 |
+| Settings | channel, install folder (read-only, resolved), CEF installed version, auto-check on start, report contents | change channel, reinstall client, remove CEF | M5 |
+| Connect | address field, direct-connect URI handling, recent servers | connect, cancel | M5 (browser rows M8) |
+| Progress | download or install step, bytes, current file | cancel | M5 |
+| Diagnostics | status file contents, mods folder listing with shadow markers, log tail, dump list | copy paths, export | M5 |
+| Error dialog | one failure, one cause, one next step, paths and OS error codes | retry, copy, export | M5 |
+| Server browser | master list rows, filters, player counts | join | M8 |
+
+Screen state lives in `apps/launcher/src/screens/` as thin bindings; every decision worth a test
+(detection, install, verify, launch, report) lives in `sixm-layers`, per the app rule in
+`00-context.md` §5.3 rule 6.
+
+## 12. Linux (M10)
+
+The launcher is native on Linux and starts the layer's **Proton release**, not a Windows process of
+its own ([ADR-0013](decisions/0013-platforms.md), R6). What is known and what is not:
+
+- Known: a Proton release exists with `linux/` scripts and `README-LINUX.txt`, which the vendored
+  checkout does not contain (`third_party/larp/docs/releases.md:9-11`, `:23-27`,
+  `docs/troubleshooting-and-crashes.md:138`). Mods load before the game image on the same code path,
+  so `%LOCALAPPDATA%\larp\mods` resolves inside the Wine prefix. Wine detection flips layer defaults
+  (`crates/larp-gpu/src/host.rs:14185-14195`).
+- Unknown: which script to invoke and with which arguments; the exact prefix path the user's release
+  uses; whether `LOCALAPPDATA` and `SIXM_LAUNCH` reach the Windows process; whether CEF works
+  (R7/R6). All four are spike 12, and M10 consumes the answers. Until then the Linux build detects
+  the release folder, shows the Proton path, and refuses to install rather than guessing a prefix.
+- Design consequence that holds either way: the profile resolver takes an `Environment` value
+  (`local_appdata`, `program_files`, `sep`) instead of calling `std::env` directly, so the Linux
+  build substitutes the prefix's `drive_c` paths without a second code path (implementation plan
+  part 2).
+
+## 13. Numbers in this document
+
+| Number | Derivation | Status |
+|---|---|---|
+| Candidate scan: 4 levels, 2 s | one bounded pass over five roots; a stalled scan is worse than a missed candidate | initial, tune in M5 |
+| Status poll 250 ms | one quarter of D1's 2 s "join visible to others" budget, so the launcher's feedback never dominates that number | initial, tune in M5 |
+| Lock retry: 3 × 250 ms | covers a transient antivirus handle; a running game never releases | initial, tune in M5 |
+| Launch file freshness 120 s | launcher write to DLL read is a few seconds on Windows (mods load before the image map) plus cold-start slack | initial, tune in M5 |
+| Manifest fetch: 10 s, 2 attempts | one retry on a transient failure; longer blocks the first window | initial, tune in M5 |
+| `--apply-update` wait 30 s | a launcher exits in well under a second; 30 s keeps a hung old process from blocking forever | initial, tune in M5 |
+| Launcher RSS ≤ 80 MB | Slint with no webview, against the 250 MB CEF budget the design avoids (D15, ADR-0011) | initial, measured in M5 |
+| Window interactive ≤ 1 s | the launcher's only user-facing latency budget | initial, measured in M5 |
+
+## Implementation plan
+
+### 1. Crates and modules
+
+`apps/launcher/` — package `sixm-launcher`, thin: parse arguments, build the crates' types, run the
+Slint event loop. Slint sources sit in `ui/` (compiled by `build.rs` into `OUT_DIR`), the only
+non-Rust asset folder in the crate.
+
+```
+apps/launcher/
+  Cargo.toml
+  build.rs                 slint_build: compiles ui/*.slint
+  ui/
+    app.slint              window, screen router, shared types
+    home.slint  setup.slint  settings.slint  connect.slint
+    progress.slint  diagnostics.slint  browser.slint
+  src/
+    main.rs                //! crate doc; arg dispatch: normal | --apply-update | sixm:// URL
+    error.rs               one Error enum, anyhow at the boundary
+    config.rs              launcher config load/save through sixm-common paths
+    wiring.rs              builds the real UpdateSource, ProcessProbe, and the Slint callbacks
+    update_apply.rs        the --apply-update helper command
+    screens.rs             screen enum and transitions; no policy
+    screens/
+      home.rs  setup.rs  settings.rs  connect.rs  progress.rs  diagnostics.rs  browser.rs
+```
+
+`crates/adapters/layers/` — package `sixm-layers`, layer layout and launcher operations. The
+`install` feature (default off) holds everything that writes files or spawns processes, so
+`sixm-host` links only the profile and identity code into the client DLL.
+
+```
+crates/adapters/layers/
+  Cargo.toml
+  src/
+    lib.rs                 //! Owns / Must not / Depends on / Entry points; pub use
+    error.rs
+    layer.rs               LayerId, LayerProfile, LayerCapabilities
+    profile.rs             embedded + override loading of data/layers/*.toml
+    detect.rs              fingerprint scoring of one root, ambiguity rule
+    locate.rs              Environment -> ModsFolders, data folders, exe candidates
+    install.rs             InstallPlan, atomic install, rollback, uninstall      [install]
+    shadow.rs              stale-copy scan across the three folders
+    manifest.rs            manifest schema, TRUST_ANCHORS, verify + channel rules
+    update.rs              UpdateSource trait, download, hash and size checks     [install]
+    process.rs             ProcessProbe trait, layer-running gate                [install]
+    handoff.rs             launch file write/read/consume, freshness
+    status.rs              the launcher's view of observability.md §4 status file, read and watch
+    report.rs              diagnostics zip: launcher entries, §8 caps, privacy pass [install]
+    platform/windows.rs    ReplaceFileW/MoveFileExW, Toolhelp process probe, ACL
+    platform/linux.rs      prefix path mapping, XDG handler; starts empty
+  tests/
+    detect.rs  install.rs  manifest.rs  handoff.rs  status.rs  report.rs
+```
+
+`data/layers/` at the repo root holds the profile files (`larp.toml`, `larp-amd.toml`,
+`revictory.toml`, `victory.toml`), matching D12's precedent of data files next to `data/builds/`.
+
+`sixm-security` gains `signature.rs` (Ed25519 verify with `ed25519-dalek`), shared with M6 resource
+signing. `sixm-common` gains nothing; the launcher uses its existing logging setup and path helpers.
+
+### 2. Public interfaces
+
+```rust
+// sixm-layers::layer
+pub enum LayerId { Larp, LarpAmd, Revictory, Victory }
+pub struct LayerProfile {
+    pub id: LayerId,
+    pub display_name: &'static str,
+    pub executables: &'static [&'static str],
+    pub process_names: &'static [&'static str],
+    pub fingerprint: Fingerprint,
+    pub mods: ModsSpec,
+    pub start: StartSpec,
+    pub capabilities: LayerCapabilities,
+}
+pub struct LayerCapabilities {
+    pub mods_loader: bool,
+    pub host_name_window: bool,
+    pub asi_handover: bool,
+    pub frame_generation: &'static [FrameGen],   // Ngx, Streamline, XessFg, FsrFg
+}
+
+// sixm-layers::profile
+pub fn profile(id: LayerId) -> &'static LayerProfile;
+pub fn all_profiles() -> &'static [LayerProfile];
+
+// sixm-layers::locate
+pub struct Environment {                        // all paths injected, never read from std::env inside
+    pub local_appdata: PathBuf,
+    pub program_files: Vec<PathBuf>,
+    pub sep: char,
+    pub variables: BTreeMap<String, String>,
+}
+pub struct ModsFolders { pub folders: Vec<PathBuf>, pub install: PathBuf }
+pub fn resolve_folders(profile: &LayerProfile, root: &Path, env: &Environment)
+    -> Result<ModsFolders, LocateError>;
+
+// sixm-layers::detect
+pub enum Detection {
+    Identified { id: LayerId, root: PathBuf, fingerprint: FingerprintDigest },
+    Ambiguous { candidates: Vec<LayerId>, root: PathBuf },
+    Unknown { root: PathBuf, reason: UnknownReason },
+}
+pub fn detect(root: &Path, env: &Environment) -> Detection;
+pub fn candidate_roots(env: &Environment, remembered: &[PathBuf]) -> Vec<PathBuf>;
+pub fn digest(root: &Path) -> Result<FingerprintDigest, DetectError>;
+
+// sixm-layers::install           (feature = "install")
+pub struct Installed { pub path: PathBuf, pub version: Version, pub sha256: Digest }
+pub struct InstallPlan { pub target: PathBuf, pub staged: PathBuf, pub backup: PathBuf }
+pub fn plan(profile: &LayerProfile, root: &Path, env: &Environment, artifact: &Artifact)
+    -> Result<InstallPlan, InstallError>;
+pub fn install(plan: &InstallPlan, artifact: &Artifact) -> Result<Installed, InstallError>;
+pub fn revert(plan: &InstallPlan) -> Result<(), InstallError>;
+pub fn uninstall(profile: &LayerProfile, root: &Path, env: &Environment) -> Result<Removed, InstallError>;
+
+// sixm-layers::shadow
+pub struct Shadowing { pub path: PathBuf, pub version: Option<Version>, pub wins: bool }
+pub fn scan(folders: &ModsFolders) -> Result<Vec<Shadowing>, ScanError>;
+
+// sixm-layers::manifest
+pub struct Manifest { pub schema: u32, pub channel: Channel, pub key_id: String, pub client: Artifact,
+                       pub cef: Option<Artifact>, pub launcher: LauncherRelease }
+pub struct Artifact { pub version: Version, pub file: String, pub sha256: Digest, pub size: u64,
+                      pub min_layer: Option<String> }
+pub enum Channel { Stable, Beta }
+pub struct TrustAnchor { pub key_id: &'static str, pub key: [u8; 32], pub retires_after: Option<Version> }
+pub fn verify(bytes: &[u8], signature: &[u8], anchors: &[TrustAnchor], wanted: Channel)
+    -> Result<Manifest, ManifestError>;
+
+// sixm-layers::update            (feature = "install")
+pub trait UpdateSource {                        // injected: http in the app, files in tests
+    fn fetch(&self, channel: Channel, name: &str) -> Result<Vec<u8>, SourceError>;
+}
+pub enum Step { Launcher, Client, Cef }
+pub struct Plan { pub steps: Vec<Step>, pub manifest_sha: Digest }
+pub fn plan_update(installed: &Installed, manifest: &Manifest, own: Version) -> Plan;
+pub fn download(source: &dyn UpdateSource, artifact: &Artifact, into: &Path)
+    -> Result<PathBuf, UpdateError>;
+
+// sixm-layers::process           (feature = "install")
+pub trait ProcessProbe { fn running(&self, exe_name: &str, root: &Path) -> Result<Option<u32>, ProbeError>; }
+
+// sixm-layers::handoff
+pub struct LaunchRequest { pub nonce: Uuid, pub created_at: SystemTime, pub target: ConnectTarget,
+                           pub channel: Channel, pub launcher: Version, pub origin: ConnectOrigin }
+pub fn write_pending(request: &LaunchRequest, dir: &Path) -> Result<PathBuf, HandoffError>;
+pub fn consume(dir: &Path, now: SystemTime) -> Result<Option<LaunchRequest>, HandoffError>;
+
+// sixm-layers::status            observability.md §4 owns the file; this is the launcher's view
+pub struct Status { pub schema: u32, pub phase: Phase, pub loader_state: LoaderState, pub pid: u32,
+                    pub written_unix_ms: u64, pub dll_path: PathBuf, pub dll_version: Version,
+                    pub commit: String, pub host_profile: String,
+                    pub game_build: Option<GameBuild>, pub protocol_version: u16,
+                    pub launch_nonce: Option<Uuid>, pub server_address: Option<String>,
+                    pub server_state: ServerState, pub last_error: Option<ClientError> }
+pub fn read(path: &Path) -> Result<Option<Status>, ReadError>;
+pub fn watch(path: &Path, sink: impl Fn(Status)) -> WatchHandle;
+
+// sixm-layers::report            (feature = "install")
+pub struct ReportRequest { pub launch: Option<PathBuf>, pub include_dumps: bool,
+                           pub include_layer_log: bool }
+pub struct Caps { pub total_bytes: u64, pub per_file_bytes: u64 }
+pub const CAPS: Caps;                    // 200 MB total and its drop order: observability.md §8
+pub fn assemble(request: &ReportRequest, out_dir: &Path) -> Result<PathBuf, ReportError>;
+
+// sixm-security::signature
+pub fn verify_detached(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool;
+```
+
+### 3. Data
+
+Update manifest, `channels/stable/manifest.toml` (signature in `manifest.toml.sig`, detached over
+these exact bytes):
+
+```toml
+schema = 1
+channel = "stable"
+key_id = "sixm-2026-1"
+published = "2026-02-14T09:00:00Z"
+notes_url = "https://github.com/CodexisPhantom/sixm/releases/tag/v0.1.0"
+
+[client]
+version = "0.1.0"
+file = "sixm-client-0.1.0.dll"
+sha256 = "b1c0e3f0f5f4a1d2c3b4a5968778695a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e"
+size = 4812800
+min_layer = "larp/1.1.0"
+tested_layers = ["larp/1.1.11", "larp-amd/4.6.1", "revictory/3.7"]
+
+[cef]
+version = "133.0.0-sixm.1"
+file = "sixm-cef-133.0.0-sixm.1.zip"
+sha256 = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+size = 121634816
+
+[launcher]
+min_version = "0.1.0"
+
+[[launcher.platform]]
+target = "x86_64-pc-windows-msvc"
+file = "sixm-launcher-0.1.0-windows-x64.exe"
+sha256 = "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b"
+size = 9437184
+
+[[launcher.platform]]
+target = "x86_64-unknown-linux-gnu"
+file = "sixm-launcher-0.1.0-linux-x64.tar.gz"
+sha256 = "5f4e3d2c1b0a99887766554433221100ffeeddccbbaa99887766554433221100"
+size = 11010048
+```
+
+Launcher config: `%LOCALAPPDATA%\SixM\config.toml`, the install-root config file that
+[`ui.md`](ui.md) also uses for its `[ui]` section (TOML per D16, user-editable). Sections below belong
+to the launcher; the launcher rewrites only the keys it owns and preserves every other section and
+unknown key, because the client's settings live in the same file.
+
+```toml
+schema = 1
+channel = "stable"
+
+[layer]
+id = "larp"
+chosen = false                  # true once the user resolved an ambiguous detection
+root = 'C:\Games\larp'
+exe = 'larp.exe'
+fingerprint = "sha256:0d1f3a…"  # digest taken when the layer was picked
+data_dir = 'C:\Users\ana\AppData\Local\larp'
+
+[install]
+mods_folder = 'C:\Users\ana\AppData\Local\larp\mods'
+client_version = "0.1.0"
+client_sha256 = "b1c0e3f0…"
+
+[cef]
+installed = false
+version = ""
+
+[connect]
+last = "play.example.net:30120"
+
+[favorites]
+servers = ["play.example.net:30120", "192.0.2.10:30120"]
+
+[updates]
+auto_check_on_start = true
+last_check = "2026-02-14T09:03:11Z"
+
+[report]
+include_dumps = true
+include_layer_log = true
+```
+
+Status file: `%LOCALAPPDATA%\SixM\status\sixm-client.json`, one file, replaced atomically, and deleted
+by the launcher before it starts the game. [`observability.md`](observability.md) §4 owns it: the
+schema, the `phase` vocabulary (`loading`, `image_found`, `game_api_ready`, `in_game`,
+`shutting_down`), `loader_state` (`initialising`, `initialised`, `inert_second_instance`,
+`unsupported_build`, `image_not_found`), and the fields the DLL writes. The launcher adds nothing to
+the file. The four fields this document needs from it, which §4 already leaves room for:
+
+| Field | Type | Meaning here |
+|---|---|---|
+| `launch_nonce` | string, uuid | echoes the launch file's nonce; delete-before-start is the primary correlation, this is the second check |
+| `server_address` | string or null | the address the client was told to reach, taken from the launch file |
+| `server_state` | `none`, `connecting`, `connected`, `refused` | the connection state the launcher shows |
+| `last_error` | `{ code, message }` or null | the failure the launcher renders, including a protocol rejection reason |
+
+A rejected protocol version is not a `loader_state`: it arrives as `server_state = refused` with the
+server's reason in `last_error`. This document introduces no second state vocabulary, so the
+launcher's UI is a mapping from `(phase, loader_state, server_state)` to one screen.
+
+The DLL rewrites the file on a `phase` or `loader_state` change and at most every 250 ms, never per
+frame (D15). `last_error` carries `{ code, message, resource: Option<String> }`, so D12's refusal is
+`loader_state = unsupported_build` with `last_error.code = "unknown-build"` and the identity it found.
+
+Launch file, `%LOCALAPPDATA%\SixM\launch\pending.json`:
+
+```json
+{
+  "schema": 1,
+  "nonce": "9f2c4b1e-0d3a-4c77-8a1e-5b6f7c8d9e0f",
+  "created_at": "2026-02-14T09:07:02Z",
+  "launcher": { "version": "0.1.0", "pid": 19044 },
+  "channel": "stable",
+  "origin": "uri",
+  "target": { "address": "play.example.net:30120" }
+}
+```
+
+`origin` is `uri | field | browser | last`. The DLL renames the file to `pending.used.json` when it
+consumes it.
+
+Layer profile, `data/layers/larp.toml`:
+
+```toml
+schema = 1
+id = "larp"
+display_name = "larp"
+source = "https://github.com/larpcity/larp"
+
+[executables]
+names = ["larp.exe"]
+process_names = ["larp.exe"]
+
+[fingerprint]
+# Evidence only; scoring needs one unique match, else the launcher asks.
+files_any = ["winmm.dll", "linux/README-LINUX.txt"]
+files_none = []
+dirs_any = ["mods"]
+
+[mods]
+folders = [
+  { kind = "root",        suffix = "mods" },
+  { kind = "exe_dir",     suffix = "mods" },
+  { kind = "local_appdata", suffix = "larp/mods" },
+]
+install_folder = { kind = "local_appdata", suffix = "larp/mods" }
+disable_env = { name = "LARP_NO_MODS", value = "1" }
+loader_log = "play.log"
+
+[start]
+args = ["run", "--execute"]   # unverified until spike 11; see open question 1
+cwd = "root"
+launch_env = "SIXM_LAUNCH"
+
+[capabilities]
+mods_loader = true
+host_name_window = true
+asi_handover = true
+frame_generation = ["ngx", "streamline"]
+
+[support]
+state = "supported"
+```
+
+`victory.toml` carries `[start] args = []`, `[capabilities] mods_loader = false` and
+`[support] state = "unsupported"` with `reason = "spike 11"`.
+
+### 4. Flows
+
+**First install.** 1) First run: no config → scan `candidate_roots`. 2) Fingerprint each candidate;
+show the matching one, or ask if ambiguous, or show "unknown layer" with the folder tree and a link.
+3) From the chosen root, resolve `ModsFolders`; check the install folder exists, creating
+`%LOCALAPPDATA%\larp\mods` when the parent exists (a per-user folder, not a layer file). 4) Fetch and
+verify the manifest; pick `[client]`. 5) Shadow scan; on a winning stale copy, block and offer
+removal. 6) Download, verify hash, atomic install with `.old` backup. 7) Persist config. Failure
+cases: no network (offer "continue offline, install later": Play stays disabled), unwritable install
+folder (path + reason), manifest signature failure (hard stop, report an error code the user can
+quote), hash mismatch (abort, keep `.old`).
+
+**Update while the game runs.** 1) Start: manifest shows a newer `[client]`. 2) `ProcessProbe` finds
+`larp.exe` with the layer root → Home shows "update available, close larp.exe to install". 3) The
+user closes the game; a 1 s poll (initial, tune in M5) flips the button to enabled. 4) Install
+performs the atomic replace; a lock error falls back to the retry-and-report path. 5) The status file
+of the next start confirms the new version. Never: kill the process, install into a `mods` folder of
+a second profile the user is not using, or drop a `.part` file that a running loader could pick up.
+
+**Stale DLL shadowing.** 1) Pre-spawn scan finds `<root>\mods\sixm-client.dll`, version 0.0.9. 2) The
+dialog names the path, the version, the folder order and the copy that will load. 3) Confirm →
+delete that one file (it passes the SixM identity check), rescan, continue. Cancel → Play stays
+disabled. 4) A renamed duplicate is caught after start: the DLL's mutex makes it inert, the status
+file shows one DLL, and the log shows the second. 5) A wrong-version DLL that still wins fails at
+handshake with the protocol error, which is loud.
+
+**Unknown layer.** 1) The user picks a folder with `victory-amd.exe`. 2) Detection returns
+`Identified(Victory)`, whose profile is `unsupported`. 3) The window explains that VIctory has no
+mods loader we can use yet, cites spike 11, links the layer source, and offers to pick another folder
+or to export a report. No install is attempted, no DLL is copied anywhere, no injection is offered.
+4) If the fingerprint matches nothing, the window lists what it looked for and asks the user to
+report the layer (the diagnostics zip includes the tree).
+
+**Direct connect.** 1) `sixm://play.example.net:30120` arrives (URL handler or field or M8 browser)
+→ parse with the default port from `sixm-proto`. 2) Layer ready and DLL installed and not shadowed.
+3) Write `pending.json`, set `SIXM_LAUNCH`, spawn the layer. 4) Watch the status file; show
+`phase` moving through `loading → image_found → game_api_ready → in_game`, with `server_state`
+`connecting → connected`. 5) On `server_state = refused`, show `last_error`; on `loader_state` other
+than `initialised`, show the matching diagnostic (§9.4); on no status file and a dead process, show
+the "did not load" diagnostics. 6) A second URI while a game is running is queued: the launcher
+offers to restart the game, never starts two game processes silently.
+
+**Crash-dump export.** 1) The user hits Export diagnostics, or a `loader_state` failure offers it.
+2) Build the request: which of observability §8's entries exist on this machine, whether the launch
+file exists, and whether dumps are included. 3) Show the contents and the size before writing, as §8
+requires. 4) Assemble, run §8's privacy pass, and reveal the zip. 5) Failure (disk full, a log locked
+by the running game): retry once with the locked file skipped, then list what was skipped. A running
+game's log is appended, not locked, so a partial tail is expected.
+
+**Self-update.** 1) The manifest lists a newer launcher build for this target triple. 2) Download the
+platform artifact, verify. 3) Stage, spawn `--apply-update`, exit. 4) The helper waits, replaces,
+restarts, deletes the staged file. 5) Any failure: `last-error.txt`, restart the old binary, and Home
+shows "update failed" with the path to the staged file.
+
+### 5. Work order
+
+Each step is one or two issues of size S or M, mapped to its milestone.
+
+| # | Step | Milestone | Size | Tests |
+|---|---|---|---|---|
+| 1 | `sixm-layers` skeleton, `data/layers/*.toml` schema, embedded plus override loading, `LayerProfile` | M5 | S | unit: parse every shipped profile; unknown field rejected; override wins |
+| 2 | `locate.rs`: `Environment` → `ModsFolders`, install folder, data folders, exe candidates | M5 | S | unit: three folder orders per profile; missing `LOCALAPPDATA`; Windows and Linux separators |
+| 3 | `detect.rs`: fingerprint scoring, ambiguity rule, candidate roots, bounded scan | M5 | M | unit: larp vs larp-amd on fixture trees; ties → `Ambiguous`; empty root → `Unknown` |
+| 4 | Launcher config: load, save, migrate, fingerprint revalidation | M5 | S | unit: round-trip; schema bump; changed fingerprint triggers redetect |
+| 5 | `install.rs`: `.part` staging, hash verify, `ReplaceFileW`/`MoveFileExW`, `.old` rollback, uninstall | M5 | M | integration on a temp dir: install, reinstall, rollback, uninstall; locked target simulated by an open handle |
+| 6 | `process.rs`: `ProcessProbe`, layer-running gate, `Local\sixm-launcher` single instance | M5 | S | unit with a fake probe; manual: install blocked while the game runs |
+| 7 | `shadow.rs`: three-folder scan, identity check, `wins` decision | M5 | S | unit: fixture with copies in each folder; renamed copy not matched by name |
+| 8 | `manifest.rs` + `sixm-security::signature`: schema, channel rules, trust anchors, anti-downgrade | M5 | M | unit: valid, bad signature, unknown `key_id`, wrong channel, older version; fixtures generated in `tests/` |
+| 9 | `update.rs`: `UpdateSource`, HTTP implementation, download, size and hash checks, staging | M5 | M | integration against a local file source; truncated body; wrong hash |
+| 10 | `handoff.rs` + `status.rs`: launch write/consume, status read/watch, nonce correlation | M5 | M | unit: freshness window, consumed file, mismatch nonce; integration with a fixture status writer |
+| 11 | Start the game: profile argv, cwd, env, spawn, exit watch, "did not load" diagnostics | M5 | M | unit: argv assembly per profile; manual: larp, larp-amd, ReVictory start and load the DLL |
+| 12 | `update_apply.rs`: `--apply-update` helper, wait-pid, replace, restart, error file | M5 | M | integration: two throwaway binaries in a temp dir replace each other |
+| 13 | `report.rs`: entry enumeration, §8 caps and drop order, privacy pass, zip assembly | M5 | M | unit: missing entries listed; drop order honoured; redaction count reported |
+| 14 | Slint shell: window, router, Home, Progress, Error dialog | M5 | M | manual: states render with fixture status; no policy in the screen layer |
+| 15 | Slint Layer setup, Settings, Connect, Diagnostics screens wired to `sixm-layers` | M5 | M | manual: ambiguous layer question, channel switch, address validation, shadow listing |
+| 16 | `sixm://` handler: `HKCU` registration, argument parsing, single-instance forwarding | M5 | S | unit: URI parser (host, host:port, `[v6]:port`, malformed); manual: browser link starts the launcher |
+| 17 | Version summary on Home: launcher, DLL, layer, build from the status file | M5 | S | unit: mismatch matrix renders the right state |
+| 18 | Server browser data model, master-list fetch, rows and filters | M8 | M | unit: paging, filters, offline master list; see [`services.md`](services.md) |
+| 19 | Account login and token storage in the launcher | M8 | M | unit: token never written to logs or a report; see [`security.md`](security.md) |
+| 20 | Launch a server from a browser row (same `ConnectTarget` path) | M8 | S | integration: browser row and URI produce identical launch files |
+| 21 | Linux launcher build: prefix path mapping, Proton release detection, start via the release scripts | M10 | M | manual on Linux: detect, install into the prefix, start, status file; depends on spike 12 |
+| 22 | VIctory profile and start path once spike 11 answers | M10 | M | manual: detect and start the released build; profile data only |
+| 23 | `sixm://` on Linux through an XDG `.desktop` entry | M10 | S | manual: link opens the launcher |
+
+No hot-path benchmark: the launcher has no per-frame work. Its measurable budgets are startup
+(≤ 1 s to an interactive window) and RSS (≤ 80 MB), both measured in step 14.
+[`performance.md`](performance.md) carries no launcher row today; these two numbers stay here and in
+the M5 exit note unless that document takes them.
+
+### 6. Tests
+
+- Unit tests next to the code in every module above, using fixture directory trees written into a
+  temp dir; no test touches `%LOCALAPPDATA%` of the machine.
+- `crates/adapters/layers/tests/` covers the cross-module behaviour: detect → resolve → plan →
+  install → shadow → status, in one integration test per flow in §4.
+- Signature fixtures are generated in the test from a throwaway key pair; the production anchors are
+  never used in a test.
+- The `install` feature gate is tested twice in CI: `cargo test -p sixm-layers` (host side, no
+  `install`) and `cargo test -p sixm-layers --features install` (launcher side), so the DLL never
+  links install code.
+- Manual in-game checks, recorded in the M5 exit note: larp install and start; larp-amd install and
+  start; ReVictory install and start; VIctory refused; a stale copy in `<root>\mods` blocks Play; an
+  update while the game runs; a diagnostics zip from a crash.
+
+### 7. Spike dependencies
+
+| Spike | Question | If the answer changes |
+|---|---|---|
+| M1 spike 1 | does a Rust DLL loaded from `%LOCALAPPDATA%\larp\mods` run, log and dump | confirms D2's install folder and the log and dump locations the diagnostics zip enumerates (§10) |
+| M1 spike 11 | argv per release, fingerprint evidence, VIctory mods path | `[start].args`, `[fingerprint]` and `victory.toml` change; profile data only, no code (steps 1, 3, 11, 22) |
+| M1 spike 12 | Proton: env pass-through, prefix paths, `%LOCALAPPDATA%` inside the prefix | `SIXM_LAUNCH` becomes optional (fixed-path fallback only); `locate.rs` prefix mapping changes (steps 2, 21) |
+| M1 spike 2 | build identity | the status file's `build` block is only as good as the identity hash (step 10) |
+| M1 spike 8 | CEF in the game | bundle layout, version pinning and the size cap in the manifest (step 8) |
+| M1 spike 6 | outbound QUIC from the DLL | if a launcher relay is needed, the launch payload's target becomes loopback and `handoff.rs` grows a relay address (step 10) |
+
+## Open questions
+
+1. **Exact argv that makes each release run its mods loader.** larp-amd runs the loader only for
+   `run --execute`; whether plain larp and ReVictory need `run <game> --execute`, or only their own
+   launcher UI, is unverified. Spike 11, then `data/layers/*.toml` `[start].args`. Blocks step 11.
+2. **How larp and larp-amd are told apart offline.** Both ship `larp.exe` and use the same folders.
+   Do the release binaries embed a version resource, and does larp-amd's release contain `winmm.dll`
+   or not? Spike 11. Blocks the ambiguity rule in step 3.
+3. **Does the launcher have to drive ReVictory's own launcher window** to have it map the game (game
+   path in `launcher.txt`), or do the CLI arguments suffice? Spike 11. Changes step 11 and the UI
+   flow.
+4. **VIctory mods folder in V1.3/V1.4.** Unknown until spike 11; until then VIctory is detected and
+   unsupported. Blocks steps 22.
+5. **Do environment variables reach the Windows process under the Proton wrapper scripts**, and does
+   the launcher know the prefix path the release uses? Spike 12. Blocks step 21 and decides whether
+   `SIXM_LAUNCH` is usable on Linux.
+6. **Where `%LOCALAPPDATA%` points inside the Proton prefix** for the larp release, and whether a
+   per-prefix `SixM` folder is correct or the launcher should use a host-side folder. Spike 12.
+7. **Who holds the update signing private key and where CI signs.** A compromised key can ship an
+   arbitrary DLL into every user's mods folder. Needs the M8/CI decision; the launcher's pinned
+   anchors are the only defence.
+8. Removing a shadowing copy: resolved, allowed only on explicit confirmation and only for a proven SixM DLL (the single documented exception to D2, listed under R5 in [risks.md](risks.md)).
+9. **Layer auto-detection from the registry.** No evidence any layer registers an uninstall key; the
+    design does not read the registry. Confirm or drop in spike 11.
+10. **Launcher packaging and self-update on Linux.** AppImage, `.deb` or a tarball, and whether the
+    launcher may replace its own binary outside a package manager's knowledge. M10.
+11. Default server port: resolved, `sixm_proto::DEFAULT_PORT = 30210` (initial; chosen not to clash with a FiveM server on 30120 on the same host), owned by [networking.md](networking.md).
+12. Launch file read side: resolved, `sixm-client` passes its path to `sixm-client-core`, which reads it and connects; [game-adapter.md](game-adapter.md) is not involved.
+13. One `config.toml` shared by launcher and client: resolved, kept as one file with per-section ownership.
