@@ -17,7 +17,8 @@
 //!
 //! # Entry points
 //! `Clock`, `SystemClock`, `VirtualClock`, `MonotonicUs` (module `clock`),
-//! `data_dir`, `log_dir`, `dump_dir`, `status_dir`, `session_dir` and `Role`
+//! `data_dir(role)`, `log_dir(role)`, `dump_dir(role)`, `status_dir()`,
+//! `session_dir(session_id)` and `Role`
 //! (module `paths`), and `Error` / `Result` (module `error`).
 #![forbid(unsafe_code)]
 

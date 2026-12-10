@@ -3,10 +3,16 @@
 //! ```text
 //! <root>\                       (Windows: %LOCALAPPDATA%\SixM)
 //!   logs\<role>\                (Linux: $XDG_STATE_HOME/sixm, fallback ~/.local/state/sixm)
-//!   dumps\
+//!   dumps\<role>\
 //!   status\
 //!   sessions\<session-id>\
 //! ```
+//!
+//! Signatures follow the issue specs (`data_dir(role)` per M0-002,
+//! `dump_dir(role)` per M0-010, `status_dir()` per launcher.md §9.2);
+//! resulting paths follow the §2.3 tree, with one deviation: the tree's
+//! `dumps\` is flat with the role in the file name, while [`dump_dir`]
+//! scopes the directory itself.
 //!
 //! Pure functions of the role and the environment: nothing here creates a
 //! directory. Rust std has no directories API, so the root is read from
@@ -46,32 +52,52 @@ impl Role {
     }
 }
 
-/// The per-user SixM root holding `config.toml` and the tree below. It does
-/// not depend on the role: the config file is shared by every binary.
-pub fn data_dir() -> PathBuf {
+/// The per-user SixM root holding `config.toml` and the tree below.
+///
+/// The `role` parameter matches the `data_dir(role)` signature the specs
+/// consume (M0-002 reads `data_dir(role)/config.toml`), but the role does
+/// not appear in the path: the root is shared by every binary. The §2.3
+/// tree has no per-role root segment, and `config.toml` is one shared
+/// file (`%LOCALAPPDATA%\SixM\config.toml`, M0-002), so every role returns
+/// the same root.
+pub fn data_dir(_role: Role) -> PathBuf {
     state_root()
 }
 
 /// `<root>/logs/<role>/`, one directory per binary role.
 pub fn log_dir(role: Role) -> PathBuf {
-    data_dir().join("logs").join(role.as_str())
+    data_dir(role).join("logs").join(role.as_str())
 }
 
-/// `<root>/dumps/`. Crash records and minidumps carry the role in the file
-/// name (`dumps/<role>-<pid>-<start-unix>.txt`), not in a subdirectory.
-pub fn dump_dir() -> PathBuf {
-    data_dir().join("dumps")
+/// `<root>/dumps/<role>/`, one directory per binary role, parallel to
+/// `logs/<role>/`.
+///
+/// Deviation from observability.md §2.3, whose `dumps\` directory is flat
+/// with the role carried by the file name
+/// (`dumps\<role>-<pid>-<start-unix>.txt`): M0-010 consumes
+/// `dump_dir(role)`, so the directory itself is role-scoped here and the
+/// exact result is `<root>/dumps/<role>/`. Crash records and minidumps
+/// written under it may keep or drop the now-redundant `<role>-`
+/// file-name prefix.
+pub fn dump_dir(role: Role) -> PathBuf {
+    data_dir(role).join("dumps").join(role.as_str())
 }
 
-/// `<root>/status/`, holding the client status file.
+/// `<root>/status/`, holding the client status file. Takes no role: the
+/// specs write `status_dir()` (launcher.md §9.2, M5-006) and §2.3 defines
+/// one shared `status\` directory.
 pub fn status_dir() -> PathBuf {
-    data_dir().join("status")
+    // No role in this signature, so join onto the root directly instead of
+    // passing an arbitrary role through `data_dir`.
+    state_root().join("status")
 }
 
 /// `<root>/sessions/<session-id>/`, holding that session's position logs and
-/// recordings. The id is rendered in decimal.
+/// recordings. The id is rendered in decimal. Takes no role: §2.3 defines
+/// `sessions\<session-id>\` and M4-012 consumes `session_dir` for that
+/// path.
 pub fn session_dir(session_id: u64) -> PathBuf {
-    data_dir().join("sessions").join(session_id.to_string())
+    state_root().join("sessions").join(session_id.to_string())
 }
 
 /// The one environment lookup. Empty values count as unset: an empty
@@ -163,13 +189,28 @@ mod tests {
 
     #[test]
     fn role_subdirectories() {
-        let root = data_dir();
+        let root = data_dir(Role::Client);
+        // The root is shared: `data_dir` takes a role (M0-002) but every
+        // role returns the same §2.3 root, so `config.toml` stays one
+        // shared file at `<root>/config.toml`.
+        assert_eq!(data_dir(Role::Server), root);
+        assert_eq!(data_dir(Role::Bot), root);
         assert_eq!(log_dir(Role::Client), root.join("logs").join("client"));
         assert_eq!(log_dir(Role::Server), root.join("logs").join("server"));
         assert_eq!(log_dir(Role::Bot), root.join("logs").join("bot"));
         assert_eq!(log_dir(Role::Launcher), root.join("logs").join("launcher"));
         assert_eq!(log_dir(Role::Services), root.join("logs").join("services"));
-        assert_eq!(dump_dir(), root.join("dumps"));
+        assert_eq!(dump_dir(Role::Client), root.join("dumps").join("client"));
+        assert_eq!(dump_dir(Role::Server), root.join("dumps").join("server"));
+        assert_eq!(dump_dir(Role::Bot), root.join("dumps").join("bot"));
+        assert_eq!(
+            dump_dir(Role::Launcher),
+            root.join("dumps").join("launcher")
+        );
+        assert_eq!(
+            dump_dir(Role::Services),
+            root.join("dumps").join("services")
+        );
         assert_eq!(status_dir(), root.join("status"));
         assert_eq!(session_dir(42), root.join("sessions").join("42"));
     }
