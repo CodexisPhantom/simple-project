@@ -94,7 +94,9 @@ tree owns the diagnostic entries, and the file names here are the ones
   or two bots on one machine never interleave.
 - Retention sweep at startup and on demand: delete files in `logs/<role>` older than
   `retention_days` (default 7) and, if the directory still exceeds `max_dir_mb` (default 200),
-  delete the oldest first. Derivation of the defaults: an info-level client session writes one
+  delete the oldest first. The same sweep deletes a `sessions/<id>` directory (position logs and
+  recordings, §2.6) whose newest file is older than 30 days (initial, tune in M3); the current
+  session is never swept. Derivation of the defaults: an info-level client session writes one
   metrics line every 5 s (~350 B) plus a handful of lifecycle events, about 0.3 MB/h; a day of
   play is ~7 MB, seven days ~50 MB, so 200 MB is a 4× margin and the cap never bites in normal
   use. A debug session (a developer) is ~3× that; still under the cap.
@@ -134,8 +136,9 @@ flowchart LR
   blocks, never grows. A non-zero counter is a bug in a log statement, not a runtime condition.
 - Hot-path cost: a disabled callsite is a cached interest check (~1 ns); an enabled `info` event
   formats lazily on the writer thread; what the game thread pays is the interest check plus one
-  uncontended push into the ring. Budget: **≤ 250 ns per event**, ≤ 4 events per frame, ≤ 1 µs per
-  frame = 0.1% of the 1 ms D15 budget. Benchmarked (`benches/log_hot_path.rs`, P6).
+  uncontended push into the ring. Budget: **≤ 250 ns per event**, ≤ 4 events per frame, so ≤ 1 µs
+  per frame in steady state (0.1% of the 1 ms D15 budget); the 5 µs logging row in the split below
+  is the ceiling once throttle checks are counted. Benchmarked (`benches/log_hot_path.rs`, P6).
 - Per-frame logging is forbidden; anything per-frame is a counter or a histogram (§5). Periodic
   statements are throttled by `logging::throttle::Throttle` (last-instant + minimum interval), which
   reads `Instant::now` (~20 ns) and sends nothing until the interval elapses.
@@ -146,20 +149,59 @@ Budget split of the 1 ms, for the parts this document spends (performance.md own
 |---|---|---|
 | carrier fast path | 1 µs | [ADR-0021](decisions/0021-tick-without-fibers.md) |
 | tick work (natives, spawn state machines, interpolation) | 600 µs | initial, tune in M2/M9 |
-| present composite (UI quad) | 50 µs | answers-A Q2 |
-| logging | 5 µs | 4 events × 250 ns + throttle checks |
+| logging | 5 µs | ceiling: 4 events × 250 ns = 1 µs steady state + throttle checks (§2.4) |
 | position samples | 2 µs | 10 samples × ~100 ns + record encoding (§6.2) |
 | metrics updates | 1 µs | ~25 counter/histogram records × ~40 ns (§5.1) |
-| **headroom** | **341 µs** | remainder |
+| **headroom** | **391 µs** | remainder |
+
+The present composite (≤ 50 µs, answers-A Q2) is **not** in this split: it runs in the present
+hook on the present thread and has its own budget B2 ([performance.md](performance.md#budgets)),
+so counting it here would charge the same work to both B1 and B2.
 
 ### 2.5 What is never logged (D7)
 
-- Session tokens, join tickets, license keys, passwords, argon2 hashes, private keys. The
-  `sixm-security` types do not derive `Debug`; they implement it as `<redacted>`, so a log statement
-  cannot leak them by accident.
-- Resource source code and full event payloads (a payload may carry what the schema marks
-  sensitive); log the schema id and the length.
-- Whole filesystem paths of the user's game install in anything the launcher uploads (§8 strips).
+Redaction happens at emit time, in the `tracing` layer, before a line reaches any ring, file,
+crash record or export. The launcher's export pass (§8) is a second defence for third-party text,
+not the primary one: a crash record's `log_tail` (§3.4) is copied from already-redacted lines,
+because the fault path cannot afford a second filter.
+
+- Session tokens, join tickets, license keys, passwords, argon2 hashes, private keys, cookies,
+  `Authorization` values. The `sixm-security` types do not derive `Debug`; they implement it as
+  `<redacted>`, so a log statement cannot leak them by accident. Any field whose name matches
+  `token`, `password`, `secret`, `authorization`, `cookie`, `license_key`, `apikey`, `api_key` or
+  `private_key` (case-insensitive) is replaced by `<redacted>` by the layer, whatever the value.
+- Resource source code, chat text, and full event payloads (a payload may carry what the schema
+  marks sensitive, and chat is other players' words); log the schema id and the length.
+- Email addresses and account passwords never appear; identify an account by its account id.
+- Full IP addresses at `info` level: a client address keeps its first octet (IPv4) or first
+  16 bits (IPv6) in default logs and in every export (§8). A full address is allowed only in a
+  local `debug` log on the operator's own machine, never in a bundle that leaves the machine.
+- Whole filesystem paths of the user's home directory or game install in anything exported (§8
+  strips them to a `<home>` placeholder); inside a local log the path is needed to debug, so it
+  stays local and is removed on export.
+
+### 2.6 Recordings, dumps and telemetry: consent and retention
+
+Logs and crash records are the local user's own diagnostics. Two artefacts are not, and one
+channel does not exist:
+
+- **Recordings (§7) contain other players' data**: decrypted datagrams and stream messages carry
+  positions, chat events, names and session bytes for everyone in the session, including a client
+  capture of a server the recorder does not run. Recording is off by default (`SIXM_RECORD_DIR`
+  unset, `--record` absent), writes only to the local session directory, and the server operator
+  must tell connected players that the session is being recorded (a server console line at enable
+  time is the minimum; a client capture likewise logs one line). A recording is shared only when
+  the user explicitly adds it to a report bundle (§8 says so in the manifest), and it is deleted
+  with its session directory after 30 days (initial, tune in M3) or when the bug it reproduced is
+  closed, whichever comes first. `sixm-bot` load-test recordings are synthetic and exempt.
+- **Minidumps contain process memory** (§3.3, §8): they can hold a live join ticket, chat buffers
+  and resource payloads, and binary entries cannot be scrubbed. They stay local by default, are
+  exported only on an explicit `--no-dumps`-opt-out basis (§8), and are never uploaded by SixM.
+- **Telemetry upload: none.** Despite the crate name, `sixm-telemetry` sends nothing anywhere.
+  Metrics, logs, crash records, position logs and recordings stay on the machine that produced
+  them; the only way out is the user exporting a bundle (§8) or copying a crash record into a
+  report by hand. Any future opt-in usage telemetry needs its own ADR, an off-by-default switch,
+  and a published field list before it ships.
 
 ## 3. Client crash handling
 
@@ -259,10 +301,14 @@ game crash — re-run with `SIXM_LOG=debug`").
 
 `sixm-server`, `sixm-bot`, `sixm-launcher` and `sixm-services` install a panic hook only
 (`telemetry::crash::panic_hook::install(role)`): it writes the same crash-record format with the
-panic message and location, and an aborted-vs-unwound marker. No minidump in v1 — a dedicated
-server fault would need a dumper that does not share the faulting process's allocator, which is M9
-work, and a Rust panic in these binaries carries its own message. A segfault inside `mlua` on the
-server (M6) is the case that will force it; recorded as an open question, not guessed at.
+panic message and location, and an aborted-vs-unwound marker. **Decided**
+([ADR-0028](decisions/0028-server-crash-record.md)): no server minidump in v1. The crash record is
+written always; on Linux the operator may enable core dumps (`ulimit -c`, `core_pattern`,
+`coredumpctl`) and on Windows WER local dumps — both are the operator's choice and the operator's
+artefact, documented in the server operator notes, not something SixM writes or collects. The
+reason is in ADR-0028: a dumper inside the faulting process shares its allocator and locks. The
+case that could reopen this is a native segfault inside `mlua` on the server (M6) that leaves the
+record non-actionable repeatedly; that evidence, not a guess, would take it to a new ADR in M9.
 
 Release profile: `panic = "abort"` for `sixm-client` (unwinding across the `extern "system"`
 boundary of a cdylib is undefined; ADR-0020's "never resume"). The hook runs before the abort.
@@ -369,6 +415,9 @@ parts. RAM and bandwidth are sampled off the game thread because the sampling ca
 | `sixm_server_script_cpu_us_per_tick` | histogram | µs | `sixm_scripting::profiler`, summed per tick | inside the tick budget; per resource, `resmon` in the server console |
 | `sixm_server_record_dropped_total` | counter | records | `sixm-net` recorder | > 0 marks a server capture inexact (§7.4) |
 | `sixm_server_validation_rejects_total` | counter | updates | `sixm-sync` | security.md |
+| `sixm_server_entity_create_denied_total{reason}` | counter | denied creations | `sixm-sync` creation policy (M4-016) | `reason` = `Disabled` \| `CapReached` \| `ModelNotAllowed` \| `OutOfBounds` \| `RateLimited` ([networking.md §7.6](networking.md#76-entity-creation-server-authoritative-spawn)); a sustained rise is a misconfigured allowlist or cap, not noise |
+| `sixm_server_entities_spawned_total` | counter | spawned entities | `sixm-world` creation dispatch (M4-016) | compare against the 2 048 world hard cap and per-bucket caps; sources 1–3 of networking.md §7.6 all count here |
+| `sixm_server_datagrams_dropped_total` | counter | dropped datagrams | `sixm-net` / `sixm-sync` abuse buckets (M4-018) | datagram-flood bucket (§2.4: 150/s sustained, burst 300, initial) and bounded-queue drops; sustained excess feeds the §7.3 disconnect counter, a brief rise is jitter |
 
 ### 5.4 Export
 
@@ -679,12 +728,18 @@ This document supplies the sources and the rules the launcher cannot know:
   dump, then yesterday's logs; `manifest.txt` lists every drop and every truncation.
 - **Privacy pass** (D7), applied by the launcher to every text entry before the zip is closed: any
   line whose key matches `token`, `session_token`, `authorization`, `password`, `secret`,
-  `license_key`, `apikey` has its value replaced by `<redacted>`, with a per-file count in
-  `manifest.txt`. The join ticket the client holds never appears in a log in the first place (§2.5),
-  and it expires in 60 s; the pass exists for third-party text (a layer's own log) and for a field
-  added by mistake.
+  `license_key`, `apikey`, `api_key`, `private_key`, `cookie` or `email` (case-insensitive) has
+  its value replaced by `<redacted>`, with a per-file count in `manifest.txt`. Value patterns are
+  scrubbed too: a full IPv4/IPv6 address keeps only its §2.5 prefix, an email-shaped string is
+  replaced, and the user's home path (`C:\Users\<name>\`, `/home/<name>/`) becomes `<home>`. The
+  join ticket the client holds never appears in a log in the first place (§2.5), and it expires
+  in 60 s; the pass exists for third-party text (a layer's own log) and for a field added by
+  mistake.
 - Binary entries cannot be scrubbed: a minidump contains process memory, including the join ticket
-  the client holds. The UI states that before the zip is created, and `--no-dumps` is offered.
+  the client holds, and a recording contains other players' session data (§2.6, §7). The UI states
+  that before the zip is created, `--no-dumps` is offered for dumps, and a recording is included
+  only when the user explicitly keeps it in the bundle; the manifest lists every binary entry by
+  name so the sender sees exactly what leaves the machine.
 - Nothing is uploaded in v1. If services.md adds a report endpoint (M8), uploading is a separate,
   explicit action on the same zip.
 
@@ -726,6 +781,7 @@ src/loadtest.rs               step-up rule, next step, last good step, summary.j
 
 ```
 src/lib.rs                    updated crate doc (Owns now names the file/console/ring contract)
+src/config.rs                 TOML load, documented defaults, env override (M0-002)
 src/logging.rs                init(role, settings) -> LoggingGuard, Role
 src/logging/filter.rs         SIXM_LOG -> EnvFilter, defaults per role
 src/logging/layer.rs          file, console, OutputDebugString layers; single global filter
@@ -1025,7 +1081,7 @@ regression fails review:
 | M1 spike 3 | the carrier fires more than once per frame or not in menus | `frame_cost_us` is per *carrier invocation*, not per frame; the budget is restated as a per-second sum (still ≤ 1 ms per game frame) |
 | M3 measurement | the real per-client rates differ from networking.md §10.2 (132 B snapshots at 20 Hz) | §7.3's arithmetic is restated; the cap and ring depth follow |
 | M3 first replay | the pipeline still reads time outside `Clock` | `cargo xtask lints` already fails; the fix is in the offending crate, not here |
-| M6 (`mlua` on the server) | a native fault outside Rust needs a server dump | a dumper for non-game processes, M9 |
+| M6 (`mlua` on the server) | a native fault outside Rust leaves the crash record non-actionable repeatedly | evidence for a new ADR on a server dumper (M9); until then [ADR-0028](decisions/0028-server-crash-record.md) stands: record always, operator core dump optional |
 
 ## Open questions
 
@@ -1049,6 +1105,7 @@ regression fails review:
 8. Is a per-resource `sixm_server_script_cpu_us_per_tick` histogram cheap enough to record inside
    the tick, or must the scripting profiler aggregate and publish once per second? M6, with
    scripting.md.
-9. Does a dedicated server fault (an `mlua`/CEF segfault, not a panic) need a minidump in v1? M6
-   makes the call; §3.6 currently says no.
+9. Server minidump: resolved, [ADR-0028](decisions/0028-server-crash-record.md). Crash record
+   always, no SixM-written server dump in v1; Linux core dumps are the operator's choice (§3.6).
+   Revisit in M9 only on repeated non-actionable native faults.
 10. Console ownership: resolved, the server console registers both `metrics` and `resmon` ([ADR-0025](decisions/0025-telemetry-crate.md)).

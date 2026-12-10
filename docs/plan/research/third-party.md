@@ -420,8 +420,8 @@ Reference only (D3). Paths are relative to `third_party/Kerosene/`.
 2. **larp loads every `.dll` in every mods folder** (`third_party/larp/apps/larp/src/mods.rs:391`),
    so any helper DLL we ship (CEF, R7) must live outside them.
 3. **Files with the same name shadow each other silently across the three folders**
-   (`third_party/larp/apps/larp/src/mods.rs:343-345`). `<root>\mods\sixm.dll` beats our D2 path
-   `%LOCALAPPDATA%\larp\mods\sixm.dll`, so a stale copy there wins with no warning.
+   (`third_party/larp/apps/larp/src/mods.rs:343-345`). `<root>\mods\sixm-client.dll` beats our D2
+   path `%LOCALAPPDATA%\larp\mods\sixm-client.dll`, so a stale copy there wins with no warning.
 4. **`LARP_NO_MODS` only recognises `1`** (`third_party/larp/apps/larp/src/mods.rs:368`).
 5. **`LARP_HOST_NAME` applies only during the load window, and larp-amd does not implement it**
    (`third_party/larp/apps/larp/src/host_name.rs:1-12`; absent from larp-amd's code). A mod that

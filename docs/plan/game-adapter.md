@@ -182,7 +182,7 @@ Every value carries or inherits one of:
 |---|---|---|
 | `verified` | Confirmed in game by a named spike | Accepted |
 | `reference` | Copied from a cited third-party source, not yet run in game | Accepted, logged once at start as a count |
-| `to measure` | Must be obtained by a spike or a tool | Allowed in `[limits]`, `[models]` and `[identity]`; **rejected anywhere a native call depends on it** |
+| `to measure` | Must be obtained by a spike or a tool | Allowed in `[limits]`, `[models]`, `[identity]`, `[suppression]` and `[environment]`; **rejected anywhere a native call depends on it** |
 
 A file whose `[identity]` is still `to measure` cannot load, which is what keeps an invented hash
 out of the repository: 1.0.2.1's headers SHA-256 and CodeView GUID are produced by M1 spike 2 and
@@ -268,6 +268,21 @@ tls_slot_max = 128                    # slots probed 0..127
 [models]                              # 64-bit model keys, never truncated (gotcha 12)
 sultan = "to measure"
 police = "to measure"
+player_ped = "to measure"             # default remote-ped model named by EntitySpawned
+
+[suppression]                         # §14.1; capability slots, native name/id per slot is "to measure"
+ambient_peds = "to measure"
+ambient_traffic = "to measure"
+wanted_level = "to measure"
+story_triggers = "to measure"
+autosave = "to measure"
+
+[environment]                         # §14.1; server sets these, client applies them
+set_time_of_day = "to measure"        # native name slot, id/args to measure (M2-023)
+set_weather = "to measure"            # native name slot, id/args to measure (M2-023)
+
+[weather]                             # index on the wire (networking.md §4.1) -> native value; M2-023
+clear = "to measure"
 
 [natives.PLAYER_PED_ID]
 id = "0x6471F11FF69D8A77"
@@ -283,6 +298,13 @@ source = "third_party/vicehook/sdk/inc/natives.h:4902"
 cell count against `args_cells` before every call and returns `Error::ArgCells` on a mismatch, which
 turns a wrong argument list into a logged error instead of a crash in game code
 ([ADR-0020](decisions/0020-fault-policy.md)).
+
+The `[suppression]`, `[environment]` and `[weather]` values above are *capability slots*, not native
+names: each slot names what SixM needs to control, and its value stays `"to measure"` until
+[M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md) and M2-022/M2-023 record the real native name, id and argument cells. No
+native name or id is asserted for them anywhere in this document. `[limits]` values are ceilings
+measured in game; the server's interest N (`n_ped`/`n_vehicle`) is chosen at or below them by the
+operator in server config ([networking.md §8](networking.md#8-interest-management-r4)).
 
 ### 7.3 Filled example for 1.0.2.1
 
@@ -494,7 +516,7 @@ refuse, and no method takes a native id.
 | Trait | Game concept | Shape |
 |---|---|---|
 | `Game` | The running game: entry to everything else | `world()`, `player()`, `input()`, `camera()`, `tick()`, `frame()` |
-| `World` | The world around the local player: entity lookup, model availability, entity creation | `entity(handle)`, `ped(handle)`, `vehicle(handle)`, `request_model`, `spawn_ped`, `spawn_vehicle`, `delete` |
+| `World` | The world around the local player: entity lookup, model availability, entity creation, single-player suppression, environment | `entity(handle)`, `ped(handle)`, `vehicle(handle)`, `request_model`, `spawn_ped`, `spawn_vehicle`, `delete`, `suppress_single_player_state`, `set_time_of_day`, `set_weather` |
 | `Entity` | Anything with a position and a handle | `handle`, `exists`, `position`, `heading`, `set_position`, `set_heading`, `speed`, `is_dead` |
 | `Ped` | A character | `is_in_vehicle`, `vehicle`, `seat`, `movement`, `animation`, `put_in_vehicle` |
 | `Vehicle` | A drivable entity | `driver`, `occupant(seat)`, `seat_count` |
@@ -628,6 +650,62 @@ A spawned entity is not usable by other systems until the machine reaches `Done`
 `DOES_ENTITY_EXIST` agrees; handles are assumed valid for the life of the entity, which is
 unverified (open question 1).
 
+Which spawns replicate is not this layer's call: the rule is server-created spawns replicate,
+client-created spawns are local-only, and replicated objects are Later
+([networking.md §7.6–§7.7](networking.md#76-entity-creation-server-authoritative-spawn),
+[ADR-0031](decisions/0031-server-authoritative-entity-creation.md)). This layer only executes spawns
+it is asked for, with the model the `EntitySpawned` message named; an unknown model is a
+`SpawnFailed` report, never a substitute model.
+
+### 14.1 Single-player state suppression, and environment application
+
+A connected client still runs the whole single-player world underneath SixM: ambient peds and
+traffic spawn, the wanted level reacts to crimes, story missions and phone triggers fire, and the
+game autosaves. Without countermeasures every client shows a different single-player world around
+the shared one. The server world is the only world; single-player population and story systems are
+suppressed, and the in-game clock and weather are set from the server's `Environment` message
+([networking.md §4.1](networking.md#41-environment-clock-and-weather)).
+
+**What must hold (the requirement), and the build-data slot that will satisfy it:**
+
+| System | Required effect while connected | `[suppression]` / `[environment]` slot | Confidence |
+|---|---|---|---|
+| Ambient peds | none spawn within the streamed area; existing ones are removed | `ambient_peds` | `to measure` |
+| Ambient traffic | no ambient vehicles spawn; parked vehicles are the server's (§7.6 networking) | `ambient_traffic` | `to measure` |
+| Wanted level | level is 0 and cannot rise from local simulation | `wanted_level` | `to measure` |
+| Story / mission triggers | no story mission, cutscene trigger or phone mission starts from local state | `story_triggers` | `to measure` |
+| Autosave | the game writes no single-player save while connected | `autosave` | `to measure` |
+| Time of day | server `minute_of_day` applied, then local advancement by the server rate | `set_time_of_day` | `to measure` |
+| Weather | server weather index applied | `set_weather` + `[weather]` | `to measure` |
+
+No native name, id, argument cells or call frequency is asserted for any row. Each slot becomes a
+`[natives.<NAME>]` entry with a cited source only after measurement, exactly like §7.3's rows; until
+then the loader's `to measure` rule (§7.1) keeps every one of them out of a native call, and the
+trait methods of §11 return `Error::NotInBuild { native }` naming the *slot*.
+
+**Ordering and failure behaviour.**
+
+- Suppression is applied on the elected tick after admission and **before** the first remote entity
+  is spawned into the area, so ambient entities are never mistaken for (or counted with) remote ones.
+  It is re-applied after any loading-screen transition the spike shows to reset it.
+- `set_time_of_day`/`set_weather` are applied when an `Environment` version arrives (networking.md
+  §4.1); the client then awaits the server heartbeat rather than free-running weather changes.
+- If a slot is still `to measure`, the call is a logged no-op per session (once, not per tick) and
+  `TickStats` carries a suppression-unavailable flag the dev overlay shows. A silent mixed world is
+  the failure this avoids: degraded is visible. Whether a session may *start* with suppression
+  unmeasured is the spike's decision to recommend (open question 14); v1 ships the no-op only behind
+  that flag until M2-022 measures the slots.
+- Cost is unmeasured by construction: the spike records native-call count and per-call cost for each
+  row, and §10's frame budget (`call_budget_us` = 500 µs) is re-derived from that number.
+
+**Measurement (M2-022, M2-023; proposed as an M1 spike for the discovery half).** The integrator
+numbers the M1 spike; the M2 issues own the findings. For each slot: find the candidate native(s) in
+the reference table, call them in game, and record name, id, args/returns cells, how often each must
+be called to hold the effect, and whether the effect survives loading screens. Environment rows
+additionally record whether weather is settable by a small integer index (the wire type of
+networking.md §4.1) or only by a hashed name. Unmeasured rows stay `to measure`; a measured row is
+committed with its source, per §7.3.
+
 ## 15. Input hook
 
 The UI needs the keyboard and the mouse, and the game must keep them when the UI does not (D10,
@@ -726,7 +804,10 @@ src/
   tick.rs         carrier detour, frame gate, election, budgeted batch, TickStats
   present.rs      DXGI creation and Present detours, swap-chain registry (ADR-0019)
   input.rs        keyboard and mouse capture detours, event queue (spike 9)
-  fault.rs        VEH: minidump and log, then crash (ADR-0020)
+  crash.rs        arm policy: arm() -> ArmGuard, crash thread wiring (ADR-0020)
+  crash/vectored.rs  VEH: extern "system" handler, minidump and log, then crash (ADR-0020)
+  crash/dump.rs      MiniDumpWriteDump binding, dump type, free-space guard
+  crash/loader_window.rs  enter()/exit() around DllMain; the atomic the handler reads
   ffi/mod.rs      raw Win32 declarations and thin safe wrappers
 benches/
   tick_fast_path.rs
@@ -930,6 +1011,13 @@ pub trait World: Send + Sync {
     fn spawn_vehicle(&self, request: VehicleRequest) -> Result<SpawnId>;
     fn spawn_status(&self, id: SpawnId) -> SpawnStatus;
     fn delete(&self, handle: EntityHandle) -> Result<()>;
+    /// §14.1: ambient population/traffic, wanted level, story triggers, autosave.
+    /// `Error::NotInBuild` until the [suppression] slots are measured (M2-022).
+    fn suppress_single_player_state(&self) -> Result<()>;
+    /// §14.1: apply the server's Environment message (networking.md §4.1).
+    /// `Error::NotInBuild` until the [environment] slots are measured (M2-023).
+    fn set_time_of_day(&self, minute_of_day: u16) -> Result<()>;
+    fn set_weather(&self, weather_index: u16) -> Result<()>;
 }
 
 pub trait Entity: Send + Sync {
@@ -1089,6 +1177,8 @@ Each step is one or two issues of size S or M.
 | 20 | `cargo xtask build-diff`, `cargo xtask build-id`, native dump mode in the client | M2 | S |
 | 21 | Notices rows for every ported module (§18) | M2 | S |
 | 22 | Spike findings folded back into this document and the ADRs | M1 exit | S |
+| 23 | Single-player suppression: measure the `[suppression]` natives, implement `suppress_single_player_state` ([M2-022](issues/M2-022-single-player-state-suppression.md)) | M2 | M |
+| 24 | Environment application: measure `[environment]`/`[weather]` natives, implement `set_time_of_day`/`set_weather` ([M2-023](issues/M2-023-environment-natives-time-and-weather.md)) | M2 | M |
 
 ### 6. Tests
 
@@ -1115,6 +1205,11 @@ Each step is one or two issues of size S or M.
   capture left behind.
 - **Long run** for the D1 gate: 30 minutes, 2 clients and 6 bots, zero leaked pins, zero un-released
   input captures, no crash dump.
+- **Suppression and environment, in game** (M2-022/M2-023): with suppression applied, a 2-minute
+  observation around the local player shows no ambient ped or traffic spawn, wanted level 0 after a
+  simulated crime, no story trigger, and no save write; after an `Environment` change both clients
+  show the new minute of day and weather within one heartbeat (30 s, networking.md §4.1). Measured
+  call counts and costs are recorded against the §10 batch budget.
 
 ### 7. Spike dependencies
 
@@ -1134,6 +1229,8 @@ Each step is one or two issues of size S or M.
 | `retour` (§10, §16) | M1 spikes 1, 3, 12 | `retour` fails on stable or under Proton: an in-house detour on `iced-x86` behind `detour.rs`, ADR-0023 updated |
 | VIctory profile (§4) | M1 spike 11 | A loader exists: the profile gains its folders; none: it stays M10 and unsupported |
 | Entity limits (§7.2 `[limits]`) | M2 measurement, R4 | Limits are lower than assumed: interest management in [networking.md](networking.md) changes its N per client |
+| Suppression slots (§14.1) | [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md), then M2-022 | A slot has no usable native, or needs per-frame calls beyond the batch budget: suppression stays flagged unavailable for that row, and the M2 exit criteria are argued with the measurement attached |
+| Environment slots (§14.1) | [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md), then M2-023 | Weather is not index-settable: the `[weather]` table maps the wire index to whatever the native takes; the wire does not change |
 
 ## Open questions
 
@@ -1167,3 +1264,12 @@ Each step is one or two issues of size S or M.
     should list, or is the CodeView record the only reliable selector? Depends on M1 spike 2.
 13. Where does the released VIctory load DLLs from, and does the VIctory profile ever ship? Depends
     on M1 spike 11.
+14. Which natives suppress ambient peds/traffic, wanted level, story triggers and autosave (§14.1),
+    how often must each be called to hold the effect, and does the effect survive loading screens?
+    All five `[suppression]` slots are `to measure`; no native is asserted. Depends on
+    [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md) and M2-022. If a row cannot be held inside the frame budget, §14.1's visible-degraded
+    flag is the v1 behaviour for that row until a cheaper native is found.
+15. Which natives set time of day and weather, and is weather settable by a small integer index
+    (the `Environment.weather: u16` wire field) or only by name/hash? Both `[environment]` slots and
+    `[weather]` are `to measure`. Depends on
+    [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md) and M2-023.

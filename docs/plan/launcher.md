@@ -27,7 +27,9 @@ copy*. Definitions in [`README.md`](README.md) § Glossary.
 
 What the launcher never does: write into a layer's install without the user's confirmation, replace
 a DLL while a layer process is running, terminate a process it did not start, or add anything to
-`System32` or a game folder.
+`System32` or a game folder. It never runs elevated: no UAC prompt, no machine-wide install, and
+every write is per user (§5). A folder another user can write to is refused as an install target,
+because everything executed from it (the client DLL, CEF) would run with this user's rights.
 
 ## 2. Where layer knowledge lives
 
@@ -84,7 +86,10 @@ Rejected alternatives, one line each:
 Profiles are data, not code, for the same reason as build data (D12): a new layer, or a fixed layer
 fact, becomes a signed data update instead of a release. The launcher embeds
 `data/layers/*.toml` with `include_str!` and reads an override from `%LOCALAPPDATA%\SixM\layers\`
-first, so a profile patch ships through the update manifest (§7).
+first, so a profile patch ships through the update manifest (§7). An override is untrusted input:
+it must pass the same strict schema as the embedded profiles, every path it names must be absolute
+and inside the detected layer root or the per-user SixM folders, and a value that points the
+executable or the install folder elsewhere is refused with a log line, never silently honoured.
 
 ## 3. The layers we support
 
@@ -202,6 +207,26 @@ receives the `sixm://` URL over a named pipe, or shows the existing window. Rati
 launchers installing at once produce the `.part`/`.old` dance twice (Kerosene's duplicated-plugin
 lesson, `third_party/Kerosene/src/instance.cpp:10-14`, digest gotcha 17).
 
+**Paths, ACLs and DLL planting.** Five rules, all fail closed:
+
+- The launcher loads nothing by bare file name. Every executable it spawns (the layer, its own
+  `--apply-update` helper) and every DLL the client loads (`libcef.dll`, `sixm-ui-helper.exe`,
+  [ui.md](ui.md) §8) is addressed by absolute path, and the current folder is never added to a
+  search path. A DLL planted in the layer root, the download folder or the working directory
+  therefore cannot ride on a SixM launch.
+- Folders the launcher creates (`%LOCALAPPDATA%\SixM\`, its `updates\`, `launch\` and `cef\`
+  children, and a created mods folder) keep the default per-user ACL: owner full control, no
+  entry for other users, never world-writable. An existing install folder that another user can
+  write to is refused before install, with the path named.
+- The staged `.part` write uses `create_new` and never follows a symlink or reparse point that
+  appeared at the staged path; the same rule covers the update staging folder (§7.3), so a
+  swapped staged file shows up as a hash mismatch, not as installed code.
+- The launcher never requests elevation to fix a permission. Unwritable target, read-only
+  folder, locked file: report the path and the OS error and stop (§5, §9.4).
+- Replacement is verified twice: the hash checked before the rename (step 3 above) is checked
+  again on the staged bytes immediately before the rename, from the same open handle, so a file
+  swapped between download verification and install cannot pass (§7.3).
+
 **Uninstall.** Remove `sixm-client.dll` and its `.old` from every mods folder of every profile the
 user has used, but only files that are provably ours: name matches `sixm-client.dll` (case
 insensitively) and the PE version resource's product name is SixM, or the file's SHA-256 is one the
@@ -256,12 +281,53 @@ of `manifest.toml`, base64 in the `.sig` file. No canonicalisation step exists, 
 canonicalisation bug: what is hashed is what was served, and the launcher hashes the same bytes it
 parses only after the signature verifies.
 
-Public keys are pinned in the launcher binary (`sixm-layers::manifest::TRUST_ANCHORS`), each with a
-`key_id` and an optional `retires_after` so a rotation ships one release ahead. The manifest's
-`key_id` selects the anchor; an unknown `key_id` is a hard failure, not a fallback to another key.
+Trust follows [ADR-0027](decisions/0027-release-signing.md), in four steps, each one failing
+closed before the next runs; issue M8-018 implements steps 1-2, M5-005 the rest:
+
+1. **Root.** The launcher pins only the offline root public key (or keys, during a planned root
+   rotation) in `sixm-layers::manifest::TRUST_ANCHORS`. An unknown root `key_id` is a hard
+   failure, not a fallback to another key.
+2. **Release-key certificate.** The manifest carries a `[release_key]` certificate: the release
+   public key, its `key_id`, `not_before`/`not_after`, and the root's signature over those fields.
+   The launcher checks the root signature, then that `not_before <= now <= not_after`. No release
+   key is ever pinned in the binary, so rotating one needs no launcher release (ADR-0027).
+3. **Manifest.** The manifest signature must verify under the certified release key, and its
+   `key_id` must equal the certificate's.
+4. **Files.** Each artifact's `sha256` and `size` are checked against the downloaded bytes before
+   anything is installed (§7.3).
+
+**When the release-key certificate expires** (`now > not_after`): the manifest is refused, no
+download and no install starts, and the installed DLL and launcher keep running unchanged. The
+error names the expiry date and the remedy (update the launcher — a launcher release ships a
+manifest with a fresh certificate — or wait for a re-signed manifest). Expiry is a refusal, not a
+silent extension: refusing an expired certificate is what makes a leaked release key self-limiting
+(ADR-0027), and a launcher that has been offline past `not_after` must not accept the old chain
+just because the signature still verifies mathematically.
+
+**Anti-rollback.** Signature validity alone does not stop replay: an old, correctly signed
+manifest would re-install an old DLL with a known bug. Two fields close that, and both are checked
+in step 3 of §7.3:
+
+- `sequence` (integer, per channel): the launcher records the highest accepted `sequence` and its
+  manifest hash in config (`[updates] last_sequence`, §3 data). A manifest with a lower
+  `sequence` is refused. Equal `sequence` with a different hash is also refused — that is a
+  re-signed rewrite of history, not an update. A higher `sequence` is accepted and recorded.
+  Sequences are independent per channel, so switching `stable` to `beta` starts from that
+  channel's own recorded value, never below it.
+- `expires_at` (UTC timestamp): a manifest past its expiry is refused for every new download and
+  install (initial: 30 days after `published`, tune in M5/M8 — long enough that a stalled release
+  train does not brick updates mid-cycle, short enough that a served old manifest dies on its
+  own). Play with an already installed DLL is unaffected. Clock skew: the launcher trusts its
+  system clock; a clock wrong by more than the manifest tolerance window refuses with that stated
+  as the likely cause, never by accepting the manifest anyway.
+
+The one-step `.old` rollback (§5) is a local file restore, not a manifest: it is offered only when
+the `.old` file's hash equals the hash recorded when that version was installed, and it never
+lowers the recorded `sequence`.
+
 Verification lives in `sixm-security` (crypto is game-agnostic and the resource signing in M6 needs
-the same primitive), the pinned keys live in `sixm-layers`. Example manifest in part 3 of the
-implementation plan.
+the same primitive); the pinned root keys and the certificate and manifest schemas live in
+`sixm-layers`. Example manifest in part 3 of the implementation plan.
 
 ### 7.2 Channels
 
@@ -269,23 +335,31 @@ implementation plan.
   releases and pre-releases tagged in `docs/releases` style. The launcher defaults to `stable`.
 - Switching channel is a settings action with a confirmation; the launcher never switches silently,
   including on a manifest whose `channel` field disagrees with the one requested.
-- Anti-downgrade: an artifact whose version is lower than the installed one is refused unless the
-  user explicitly switched to a channel that only has the older version. Rollback stays possible for
-  one step through `sixm-client.dll.old` (§5).
+- Anti-rollback: the per-channel `sequence` and `expires_at` rules of §7.1. A lower artifact
+  version than the installed one is refused as a consequence of the sequence check; switching
+  channel is the only way to move to a channel whose current version is older, and that channel's
+  own sequence still applies. Rollback stays possible for one step through
+  `sixm-client.dll.old` (§5), hash-checked as §7.1 states.
 - Checks happen on start and on a manual "check for updates". No background polling: a launch is the
   only moment a new version can be used.
 
 ### 7.3 What an update decision looks like
 
 1. Fetch `manifest.toml` and `manifest.toml.sig` (timeout 10 s initial, tune in M5; two attempts).
-2. Verify the signature, then `schema` and `channel`.
+2. Verify the chain of §7.1 (root -> release-key certificate -> manifest), then `schema`,
+   `channel`, `sequence` against the recorded value for this channel, and `expires_at`.
 3. Compare `[launcher].min_version` with our own version: if we are older, the launcher offers
    self-update and refuses to install a client the launcher cannot talk to.
 4. Compare `[client].version` with the installed one and with the installed file's hash.
-5. Download `[client].file` into `%LOCALAPPDATA%\SixM\updates\`, check `sha256` and `size`, then
-   install per §5.
-6. `[cef]` is handled separately (§8).
-7. Record `updates.last_check` and the manifest hash in the log.
+5. Download `[client].file` into `%LOCALAPPDATA%\SixM\updates\` (per-user ACL, §5; `create_new`,
+   no symlink follow), check `sha256` and `size`. The installer re-hashes the staged file from
+   the same handle immediately before the rename (§5), so a swap between this check and the
+   install is a refusal, not an install.
+6. `[cef]`, when the plan includes it, is downloaded, verified and unpacked by the launcher
+   itself (§8, M5-012); never by the client DLL.
+7. Only after a step succeeds: record `updates.last_check`, the manifest hash and
+   `updates.last_sequence` for this channel. A refused manifest never moves the recorded
+   sequence.
 
 A failed signature, a truncated download, or an implausible `size` leaves the installed DLL in
 place and reports; the launcher never installs from a partial or unverified artifact.
@@ -296,17 +370,24 @@ A running Windows image cannot be overwritten by its own process, so the launche
 through a hidden subcommand of the same binary:
 
 1. Download the platform artifact for this target triple, verify `sha256` against the manifest.
-2. Stage it at `%LOCALAPPDATA%\SixM\updates\sixm-launcher-<version><ext>`.
-3. Spawn `sixm-launcher --apply-update --wait-pid <our pid> --replace <staged> --target <our exe>`.
+2. Stage it at `%LOCALAPPDATA%\SixM\updates\sixm-launcher-<version><ext>` and pass the expected
+   `sha256` and the validated restart arguments to the helper; both travel as separate arguments,
+   never inside a path string.
+3. Spawn `sixm-launcher --apply-update --wait-pid <our pid> --replace <staged> --target <our exe>`
+   by absolute path (§5).
 4. The old process exits; the helper waits for the pid to disappear (initial timeout 30 s, tune in
-   M5), copies the staged file over the target, and starts the new launcher with the arguments it
-   received.
+   M5), re-hashes the staged file and refuses to copy on a mismatch, copies it over the target,
+   and starts the new launcher. Restart arguments come from the allowlist the launcher passed —
+   none, or one already validated `sixm://` URL — never arbitrary inherited command-line text, so
+   a URL or a stray flag cannot be smuggled through the helper into the new process.
 5. On any failure the helper leaves the staged file in place, writes
-   `%LOCALAPPDATA%\SixM\updates\last-error.txt`, and starts the old launcher again.
+   `%LOCALAPPDATA%\SixM\updates\last-error.txt`, and starts the old launcher again. If the target
+   sits in a folder this user cannot write to, the copy fails and is reported; the helper never
+   asks for elevation (§5).
 
 No separate updater binary and no assumption about renaming a running image. Linux (M10) has no
 such constraint; the self-update there replaces the file and re-execs, with the packaging question
-open (§14).
+open (§14, M10-008).
 
 ## 8. CEF bundle
 
@@ -322,12 +403,39 @@ the client loads it by full path; layout, process model and the texture path are
 - One versioned directory per CEF version, as [`ui.md`](ui.md) defines it. An update stages the new
   version beside the running one and switches on the next start; the old version is removed on the
   start after that, so a game process that already loaded the old files keeps working.
-- Verified against `[cef].sha256` before unpacking, unpacked to a temp directory, renamed into
-  place. `version.txt` is written last, which is the same rule `ui.md` uses when the client decides
-  the bundle is complete: a missing or mismatched `version.txt` means *Dormant*, and the launcher's
+- **Owner: the launcher, in M5-012.** The download, verification, unpacking and placement code
+  path lives in `sixm-layers::update` (the `Step::Cef` step), not in M7. M7-002 owns only the
+  layout the bundle must satisfy — directory shape and `version.txt` contents, as
+  [`ui.md`](ui.md) §8 fixes them — and the client-side check that reads it. **The repair handshake
+  is the `cef-status.toml` file contract of [`ui.md`](ui.md) §8, and this section only links it:**
+  on a failed check the client writes `cef-status.toml` atomically (`state`, `expected`, `found`,
+  and `bad_file` for a hash failure) in the install root; there is no IPC and no polling. The
+  launcher reads that file at startup and again before Play is enabled. While it reports a repair
+  pending (`missing`, `mismatch` or `corrupt`) Play is gated: the button stays disabled with the
+  reason named (`state`, `expected`/`found`, `bad_file`) and the repair action (the `Step::Cef`
+  download, verify and install above) is offered. The one way past the gate is the explicit
+  "Play without UI repair" action, which warns that UI stays *Dormant* for that session until the
+  bundle is repaired and the client rejoins; it never silently downloads anything. A successful
+  client check writes no status file, which clears the gate.
+- Verified against `[cef].sha256` and `[cef].size` before unpacking, unpacked to a temp directory,
+  renamed into place. Unpacking is defensive: entry paths must stay under the temp directory (no
+  absolute paths, no `..`, no symlink or reparse-point entries), the unpacked total is checked
+  against the archive size, and a hostile archive aborts with the installed bundle untouched.
+  `version.txt` is written last, with the contents `ui.md` §8 fixes (CEF version, SHA-256 of each
+  file, SixM build id), which is the same rule that document uses when the client decides the
+  bundle is complete: a missing or mismatched `version.txt` means *Dormant*, and the launcher's
   repair action reinstalls the bundle.
 - Chromium's own disk cache (`%LOCALAPPDATA%\SixM\cache\cef\<version>\`) is created by CEF at
   runtime; the launcher never writes into it, and uninstall offers to delete it.
+- **Failed client packages at join** ([scripting.md §4.6](scripting.md#46-sending-client-packages-to-the-client-at-join),
+  [ADR-0032](decisions/0032-resource-transfer-and-client-cache.md)): when a package fails to verify
+  on the client (completed-file hash mismatch, signature failure, over-cap advertisement, truncated
+  transfer), the client records the reason — resource name, file, expected and actual digest where
+  applicable, and the cap or tier that failed — in its status file `last_error`
+  (`{ code, message, resource }`, Implementation plan, status file) and in the client log. The launcher shows that reason on the
+  Home screen for the server profile it launched and in Diagnostics, verbatim with the resource
+  named; it never retries the transfer itself and never hides the failure behind a generic
+  "connection failed". The resource and its dependents do not start; other resources continue.
 - Under Proton the paths differ and are unverified (R7, spike 12) — M10, open question.
 
 ## 9. Starting the game and direct connect
@@ -376,7 +484,11 @@ Two mechanisms, one payload:
   for the ticket, bound to the target server's identity key, and the game process presents it in the
   `Hello` ([`security.md`](security.md) §7.2). Neither an account token nor a session token ever
   reaches the game process: that process runs remote code and never calls the services itself. The
-  file is written with an owner-only ACL because it now carries a credential.
+  file is written with an owner-only ACL because it now carries a credential: written to a temp
+  name in the same folder and renamed into place, the `launch\` folder itself per-user only (§5).
+  The consumed copy (`pending.used.json`) keeps the ticket until the next launch overwrites it —
+  it is single-use and expired by then, and the diagnostics export redacts the field regardless
+  (§10).
 - If the ticket expires before the DLL connects (a slow layer start), the DLL reports
   `ticket_expired` in `last_error` and waits; the launcher mints a fresh ticket and rewrites the
   launch file, so the long-lived credentials stay in the launcher process
@@ -406,6 +518,22 @@ Two entry points into one path:
   launcher never hard-codes a port number.
 - Also accepted, M8: a server row chosen in the server browser, which produces the same
   `ConnectTarget`.
+
+**`sixm://` is untrusted input.** A web page controls the whole URI, so the handler applies three
+rules before a ticket is requested or a process is spawned:
+
+- Strict shape: exactly one `sixm://host[:port]` authority (the shapes of §9.3), length-capped,
+  port in range. Userinfo, query, fragment, percent-escapes in the host, credentials, extra
+  arguments and control characters are refused. The URI never carries options: nothing in it can
+  reach `--apply-update`, a channel switch or a file path.
+- Confirmation in the launcher: a URI fills the Connect screen and shows the target host and port
+  (and the server fingerprint when already known) with a Connect button. The browser's own
+  external-protocol prompt does not count as this confirmation, and no join ticket is requested
+  until the user presses Connect. A malicious page can therefore pre-fill an attacker server, but
+  the user sees exactly where Play would go before anything starts.
+- The forwarded copy is re-validated: a URL handed to a running launcher over the named pipe
+  (§5, pipe ACL owner-only, message length-capped) goes through the same parser and the same
+  confirmation as a fresh argument. The sending process is never trusted to have parsed it.
 
 Rejected: a Steam-style join token in place of the direct connection, and a launcher-owned relay
 between client and server. The client DLL speaks QUIC to the server directly (M1 spike 6) and
@@ -466,11 +594,17 @@ and `--no-dumps`. This document owns only the launcher's share of it.
   machine-wide install. The window shows the contents and the size before writing anything, as §8
   requires, and reveals the file afterwards.
 - The launcher never redacts on its own terms: it hands the text entries to §8's privacy pass and
-  reports the per-file redaction count, so there is one redaction policy, not two.
+  reports the per-file redaction count, so there is one redaction policy, not two. Two entries are
+  named here because they carry secrets by construction: the used launch file's `ticket` field
+  (§9.2) is replaced with `<redacted>` before zipping, and the config entry passes the same
+  field-by-field pass (§8) so a future secret-shaped key cannot ride along. A minidump is the one
+  entry that cannot be redacted; the screen says so before writing (§10 above).
 - A minidump warning is shown on the same screen: a dump contains process memory, which is why §8
   offers `--no-dumps` and why the checkbox defaults to on only after a crash.
-- Nothing is uploaded in v1; when [`services.md`](services.md) adds a report endpoint (M8), the upload
-  is a separate explicit action on the same zip.
+- Upload (M8, [M8-021](issues/M8-021-diagnostics-report-upload.md)): a separate **Send to SixM** button on the
+  same screen, enabled only when logged in. It shows the consent text (what the zip holds, that a
+  minidump holds process memory, the 30-day retention, who can read it) and uploads only after the
+  user confirms, through `ServicesClient::upload_diagnostics`. Nothing is ever sent automatically.
 
 ## 11. UI screens (Slint)
 
@@ -518,12 +652,52 @@ its own ([ADR-0013](decisions/0013-platforms.md), R6). What is known and what is
 | Launch file freshness 120 s | launcher write to the in-process read is a few seconds on Windows (mods load before the image map) plus cold-start slack | initial, tune in M5 |
 | Manifest fetch: 10 s, 2 attempts | one retry on a transient failure; longer blocks the first window | initial, tune in M5 |
 | `--apply-update` wait 30 s | a launcher exits in well under a second; 30 s keeps a hung old process from blocking forever | initial, tune in M5 |
+| Manifest `expires_at` 30 days after `published` | a stalled release train must not brick updates; a served old manifest must still die (§7.1) | initial, tune in M5/M8 |
+| Release-key certificate 90 days | shorter than a quarterly release gap costs a re-sign; longer extends a leaked key's life (ADR-0027) | initial, tune in M8 |
 | Launcher RSS ≤ 80 MB | Slint with no webview, against the 250 MB CEF budget the design avoids (D15, ADR-0011) | initial, measured in step 14 |
 | Window interactive ≤ 1 s | the launcher's only user-facing latency budget | initial, measured in step 14 |
 
 Both budgets sit outside D15, and [`performance.md`](performance.md) holds them as the single
 source, in its "Launcher (outside D15)" table; the derivations stay in this table and step 14 is the
 measurement.
+
+## 14. First install, uninstall, language and accessibility
+
+**Getting the launcher the first time.** The bootstrap problem is real: the signed-manifest chain
+of §7.1 trusts only a launcher the user already has. The first download therefore carries two
+independent statements of identity, and the download page (the project release page, the same one
+`notes_url` in the manifest points back to) shows both:
+
+- the portable per-user executable (Windows `.exe`; Linux per M10-008), signed with Authenticode
+  ([ADR-0036](decisions/0036-windows-code-signing.md)) — the publisher name is the bootstrap trust
+  signal, before any SixM signature exists on the machine;
+- its SHA-256, printed on the release page next to the download.
+
+SHA-256 on the same page as the file only catches a corrupted or substituted download in transit;
+it is not independent trust, and the page must not claim otherwise. v1 ships no machine-wide
+installer: a per-user portable executable matches the per-user install folders (D2), needs no
+elevation (§1, §5), and registers `sixm://` under HKCU on first run (§9.3). Whether a signed
+installer is added later is an ADR-0036 question, not a launcher change. From the first run on,
+updates come only through the §7.1 chain, and the portable executable is replaced in place by
+self-update (§7.4) or by re-downloading from the release page.
+
+**Uninstall.** Removing the executable is not uninstalling. The launcher's uninstall path (in the
+launcher itself, and documented on the release page for a deleted executable): remove
+`sixm-client.dll` and `.old` from every mods folder the install record names, files provably ours
+only (§5); remove the `sixm://` handler key (M5-016); revoke the session and delete the stored
+refresh token (M8-008, M10-009 on Linux); then offer to delete `%LOCALAPPDATA%\SixM\` whole
+(config, CEF bundle, cache, logs, exports, launch files). Layer files, layer settings and the game
+are never removed. If the executable is already gone, the release page lists the same steps by
+hand, folder by folder.
+
+**Language and accessibility (v1 basics).** One language ships in v1 (English); every user-visible
+string lives in the Slint sources behind one catalog, so a translation is a `.slint` change, not a
+code change. The basics that are requirements, not polish: full keyboard operation (every action
+reachable without a pointer, visible focus, no keyboard trap), status never carried by colour
+alone (each state also has text and, where Slint allows, an accessibility label), text that
+survives the OS text-scaling setting without clipping, and error text that states one cause and
+one next step (§11). Localization beyond English and full screen-reader testing are open questions
+for the milestone that first ships a second language.
 
 ## Implementation plan
 
@@ -648,14 +822,20 @@ pub struct Shadowing { pub path: PathBuf, pub version: Option<Version>, pub wins
 pub fn scan(folders: &ModsFolders) -> Result<Vec<Shadowing>, ScanError>;
 
 // sixm-layers::manifest
-pub struct Manifest { pub schema: u32, pub channel: Channel, pub key_id: String, pub client: Artifact,
-                       pub cef: Option<Artifact>, pub launcher: LauncherRelease }
+pub struct Manifest { pub schema: u32, pub channel: Channel, pub sequence: u64,
+                      pub published: String, pub expires_at: String, pub key_id: String,
+                      pub release_key: ReleaseKeyCert, pub client: Artifact,
+                      pub cef: Option<Artifact>, pub launcher: LauncherRelease }
+pub struct ReleaseKeyCert { pub key_id: String, pub key: [u8; 32],
+                            pub not_before: String, pub not_after: String,
+                            pub root_signature: [u8; 64] }   // chain check: M8-018, §7.1 steps 1-2
 pub struct Artifact { pub version: Version, pub file: String, pub sha256: Digest, pub size: u64,
                       pub min_layer: Option<String> }
 pub enum Channel { Stable, Beta }
+// TRUST_ANCHORS pins ROOT keys only (ADR-0027); release keys arrive by certificate, never pinned.
 pub struct TrustAnchor { pub key_id: &'static str, pub key: [u8; 32], pub retires_after: Option<Version> }
-pub fn verify(bytes: &[u8], signature: &[u8], anchors: &[TrustAnchor], wanted: Channel)
-    -> Result<Manifest, ManifestError>;
+pub fn verify(bytes: &[u8], signature: &[u8], anchors: &[TrustAnchor], wanted: Channel,
+              now: SystemTime, last_sequence: u64) -> Result<Manifest, ManifestError>;
 
 // sixm-layers::update            (feature = "install")
 pub trait UpdateSource {                        // injected: http in the app, files in tests
@@ -706,9 +886,18 @@ these exact bytes):
 ```toml
 schema = 1
 channel = "stable"
-key_id = "sixm-2026-1"
+sequence = 42
+key_id = "sixm-release-2026-1"
 published = "2026-02-14T09:00:00Z"
+expires_at = "2026-03-16T09:00:00Z"
 notes_url = "https://github.com/CodexisPhantom/sixm/releases/tag/v0.1.0"
+
+[release_key]
+key_id = "sixm-release-2026-1"
+public_key = "base64:…"
+not_before = "2026-01-15T00:00:00Z"
+not_after = "2026-04-15T00:00:00Z"
+root_signature = "base64:…"   # root signs these fields; the manifest [release_key] block is inside manifest.toml, so the manifest signature also covers it
 
 [client]
 version = "0.1.0"
@@ -775,6 +964,8 @@ servers = ["play.example.net:30120", "192.0.2.10:30120"]
 [updates]
 auto_check_on_start = true
 last_check = "2026-02-14T09:03:11Z"
+last_sequence = 42              # per channel; the anti-rollback floor of §7.1 (stable shown)
+# last_sequence_stable / last_sequence_beta once both channels have been checked
 
 [report]
 include_dumps = true
@@ -902,7 +1093,9 @@ or to export a report. No install is attempted, no DLL is copied anywhere, no in
 report the layer (the diagnostics zip includes the tree).
 
 **Direct connect.** 1) `sixm://play.example.net:30120` arrives (URL handler or field or M8 browser)
-→ parse with the default port from `sixm-proto`. 2) Layer ready and DLL installed and not shadowed.
+→ parse strictly with the default port from `sixm-proto` (§9.3); for a URI, show the target on the
+Connect screen and wait for the user's Connect press — no ticket request before that. 2) Layer
+ready and DLL installed and not shadowed.
 3) Request the join ticket from the services, write `pending.json` (address + ticket), set
 `SIXM_LAUNCH`, spawn the layer. 4) Watch the status file; show
 `phase` moving through `loading → image_found → game_api_ready → in_game`, with `server_state`
@@ -936,8 +1129,8 @@ Each step is one or two issues of size S or M, mapped to its milestone.
 | 5 | `install.rs`: `.part` staging, hash verify, `ReplaceFileW`/`MoveFileExW`, `.old` rollback, uninstall | M5 | M | integration on a temp dir: install, reinstall, rollback, uninstall; locked target simulated by an open handle |
 | 6 | `process.rs`: `ProcessProbe`, layer-running gate, `Local\sixm-launcher` single instance | M5 | S | unit with a fake probe; manual: install blocked while the game runs |
 | 7 | `shadow.rs`: three-folder scan, identity check, `wins` decision | M5 | S | unit: fixture with copies in each folder; renamed copy not matched by name |
-| 8 | `manifest.rs` + `sixm-security::signature`: schema, channel rules, trust anchors, anti-downgrade | M5 | M | unit: valid, bad signature, unknown `key_id`, wrong channel, older version; fixtures generated in `tests/` |
-| 9 | `update.rs`: `UpdateSource`, HTTP implementation, download, size and hash checks, staging | M5 | M | integration against a local file source; truncated body; wrong hash |
+| 8 | `manifest.rs` + `sixm-security::signature`: schema, channel rules, root trust anchors, anti-rollback (`sequence`, `expires_at`); the root → release-key chain itself is M8-018 | M5 | M | unit: valid, bad signature, unknown root `key_id`, wrong channel, lower `sequence`, expired manifest; fixtures generated in `tests/` |
+| 9 | `update.rs`: `UpdateSource`, HTTP implementation, download, size and hash checks, staging, CEF bundle download/verify/unpack (§8) | M5 | M | integration against a local file source; truncated body; wrong hash; hostile archive paths; swapped staged file |
 | 10 | `handoff.rs` + `status.rs`: launch write/consume, status read/watch, nonce correlation | M5 | M | unit: freshness window, consumed file, mismatch nonce; integration with a fixture status writer |
 | 11 | Start the game: profile argv, cwd, env, spawn, exit watch, "did not load" diagnostics | M5 | M | unit: argv assembly per profile; manual: larp, larp-amd, ReVictory start and load the DLL |
 | 12 | `update_apply.rs`: `--apply-update` helper, wait-pid, replace, restart, error file | M5 | M | integration: two throwaway binaries in a temp dir replace each other |
@@ -1002,7 +1195,8 @@ No hot-path benchmark: the launcher has no per-frame work. Its measurable budget
 6. **Where `%LOCALAPPDATA%` points inside the Proton prefix** for the larp release, and whether a
    per-prefix `SixM` folder is correct or the launcher should use a host-side folder. Spike 12.
 7. Update signing key: resolved by [ADR-0027](decisions/0027-release-signing.md) (offline root key, CI release
-   key behind a protected environment, launcher pins the root).
+   key behind a protected environment, launcher pins only the root; §7.1 states the chain,
+   anti-rollback and certificate-expiry behaviour, M8-018 implements the chain).
 8. Removing a shadowing copy: resolved, allowed only on explicit confirmation and only for a proven SixM DLL (the single documented exception to D2, listed under R5 in [risks.md](risks.md)).
 9. **Layer auto-detection from the registry.** No evidence any layer registers an uninstall key; the
     design does not read the registry. Confirm or drop in spike 11.

@@ -35,6 +35,8 @@ flowchart LR
   - [M0-008](issues/M0-008-metrics-registry-and-export.md) Metrics registry, histograms, snapshot, log-line export (M)
   - [M0-009](issues/M0-009-log-rotation-and-retention.md) Log daily rotation, retention sweep, size safety net (S)
   - [M0-010](issues/M0-010-crash-record-and-panic-hook.md) Crash record and panic hook in `sixm-telemetry` (S)
+  - [M0-011](issues/M0-011-supply-chain-cargo-deny-and-cargo-audit.md) Supply-chain checks: `cargo deny`, `cargo audit`, committed `Cargo.lock` (M)
+  - [M0-012](issues/M0-012-governance-contributing-and-security-policy.md) Governance, contributing conduct, and security disclosure policy (M)
 
 ## M1 — Research spikes
 
@@ -59,13 +61,15 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   - [M1-011](issues/M1-011-loader-differences-forks-and-victory.md) Spike 11: loader differences in larp forks and VIctory (M)
   - [M1-012](issues/M1-012-proton-spikes.md) Spike 12: spikes 1, 4, 6, 7 under larp Proton (M)
   - [M1-013](issues/M1-013-re-plan-after-spikes.md) Re-plan after spikes (M)
+  - [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md) Spike 14: single-player suppression and environment natives (discovery) (M)
 
 ## M2 — Game API + GTA VI adapter (1.0.2.1)
 
 - **Goal:** `sixm-game-api` implemented on 1.0.2.1 through `sixm-gta6`.
 - **Exit:** in game, a debug command spawns, moves and deletes a ped and a vehicle and prints the
   local player state each frame, within B1; unknown build refused with a log line; unit tests on
-  fake PE images pass.
+  fake PE images pass; single-player state suppression (M1-014 discovery, M2-022 implementation)
+  applies the measured slots, with unmeasured slots reporting unavailable rather than guessed.
 - **Depends on:** M1 spikes 1-5, 9.
 - **Issues:**
   - [M2-001](issues/M2-001-game-api-traits.md) `sixm-game-api` traits: Game, World, Entity, Ped, Vehicle, Player, Camera, Input, Tick, Frame (S)
@@ -89,6 +93,8 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   - [M2-019](issues/M2-019-client-timing-brackets.md) Client timing brackets: `FrameCost` for the carrier and the present path (S)
   - [M2-020](issues/M2-020-notices-rows-ported-modules.md) Notices rows for every ported module (S)
   - [M2-021](issues/M2-021-m2-in-game-acceptance-run.md) M2 in-game acceptance run: debug command trigger and recorded result (S)
+  - [M2-022](issues/M2-022-single-player-state-suppression.md) Single-player state suppression: ambient world, wanted level, story, autosave (M)
+  - [M2-023](issues/M2-023-environment-natives-time-and-weather.md) Environment natives: set time of day and weather from the server (M)
 
 ## M3 — Network core
 
@@ -128,7 +134,8 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
 - **Goal:** the D1 MVP ([ADR-0001](decisions/0001-mvp-scope.md)).
 - **Exit:** the D1 exit test passes and is recorded: 2 real clients + 6 bots, 30 min, 100 ms RTT,
   no crash, position error <= 0.5 m on foot and <= 2 m in vehicle, join/leave visible within 2 s,
-  zero leaked spawn pins, B1 and B3 held.
+  zero leaked spawn pins, B1 and B3 held; the D1 vehicles are server-created (M4-016: the shared
+  and parked cars from `[[spawn]]` config, `EntitySpawned` before first snapshot).
 - **Depends on:** M2, M3.
 - **Issues:**
   - [M4-001](issues/M4-001-ped-vehicle-snapshot-encoding.md) Ped and vehicle snapshot encoding with quantization (M)
@@ -146,6 +153,9 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   - [M4-013](issues/M4-013-world-columns-and-grid.md) `sixm-world`: replicated columns, `apply` and the spatial grid (M)
   - [M4-014](issues/M4-014-xtask-exit-test-cli.md) `cargo xtask exit-test`: CLI, table, JSON and exit codes (S)
   - [M4-015](issues/M4-015-client-frame-and-queues.md) Client frame, SPSC queues and echo reconciliation (M)
+  - [M4-016](issues/M4-016-server-entity-creation-and-spawned-message.md) Server-authoritative entity creation and the EntitySpawned message (M)
+  - [M4-017](issues/M4-017-environment-clock-and-weather-replication.md) Environment replication: server clock and weather to every client (S)
+  - [M4-018](issues/M4-018-netcode-abuse-limits.md) Netcode abuse limits: floods, replay, direction and spam budgets (M)
 
 ## M5 — Launcher v1
 
@@ -175,6 +185,8 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   - [M5-017](issues/M5-017-version-summary-home.md) Version summary and mismatch matrix on Home (S)
   - [M5-018](issues/M5-018-m5-exit-test-end-to-end.md) M5 exit test: clean-account install, connect and export (M)
   - [M5-019](issues/M5-019-client-consumes-launch-file.md) Client consumes the launch file and connects (M)
+  - [M5-020](issues/M5-020-release-pipeline-ci-signing-publishing.md) Release pipeline: build, sign, publish, runbook (M)
+  - [M5-021](issues/M5-021-windows-code-signing-antivirus-reputation.md) Windows code signing, SmartScreen and antivirus false positives (S)
 
 ## M6 — Scripting v1
 
@@ -182,11 +194,16 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
 - **Exit:** a sample resource with server and client scripts, net events with schemas, an export,
   a command, a state bag and a timer runs on server and in game; hot reload works; a schema
   violation and a CPU overrun are reported with `resource:file:line`; per-resource profiler output
-  exported; client script cost within B1.
+  exported; client script cost within B1; client packages transfer at join, verify and cache
+  (M6-027); the server-side per-resource KVP store works behind `kvp.read`/`kvp.write` (M6-028);
+  player ACEs gate restricted commands (M6-029); the resource developer guide covers the above
+  (M6-030).
 - **Depends on:** M4, M1 spike 10.
 - **Issues:** (detail in [scripting.md](scripting.md))
   Provisional (`status/provisional`) until M1-013 re-plans them from the spike results.
   Former items 16 (headless tests) and 17 (DAP debugger) moved to M7-011 and Later (ADR-0018).
+  M6-016 and M6-017 are an intentional gap: no issue files carry those numbers, by design, so that
+  links written against the numbering stay stable.
   - [M6-001](issues/M6-001-wit-layout-and-first-interfaces.md) `wit/` layout and first interfaces (M)
   - [M6-002](issues/M6-002-xtask-codegen-pipeline-and-check.md) `xtask codegen`: parse, validate, emit traits, `--check` in CI (M)
   - [M6-003](issues/M6-003-resource-manifest-package-digest.md) `resource.toml` schema, package digest and path rules (M)
@@ -211,6 +228,10 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   - [M6-024](issues/M6-024-scriptbackend-seam-record-backend.md) `ScriptBackend` seam and the `RecordBackend` test (S)
   - [M6-025](issues/M6-025-exit-sample-resource-end-to-end.md) Exit: sample resource end to end, server and in game (M)
   - [M6-026](issues/M6-026-resource-signature-and-trust.md) `sixm-resources`: package signature and operator trust store (M)
+  - [M6-027](issues/M6-027-resource-transfer-at-join-client-cache.md) Resource transfer at join: advertisement, fetch, verify and the client cache (M)
+  - [M6-028](issues/M6-028-resource-kvp-store.md) Server-side per-resource KVP store (`SetResourceKvp` and friends) (M)
+  - [M6-029](issues/M6-029-player-ace-permissions.md) Player permissions: minimal ACE model (`add_ace`, `IsPlayerAceAllowed`) (M)
+  - [M6-030](issues/M6-030-resource-developer-guide.md) Resource developer guide (M)
 
 ## M7 — UI v1
 
@@ -244,7 +265,9 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
 - **Goal:** accounts, licensing and the server browser.
 - **Exit:** a player registers, logs in from the launcher, sees a licensed server in the browser
   and joins it with a join ticket; an unlicensed server is capped at 8 and absent from the list; a
-  revoked license delists within one heartbeat interval.
+  revoked license stops new join tickets and removes the listing from the browser immediately, and
+  the server itself delists and drops to developer mode for new joins at its next heartbeat
+  (services.md §5 effects a–c; already-connected players stay).
 - **Depends on:** M3, M5.
 - **Issues:** (detail in [services.md](services.md))
   Provisional (`status/provisional`) until M1-013 re-plans them from the spike results.
@@ -267,6 +290,10 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   - [M8-017](issues/M8-017-launch-from-browser-row-with-ticket.md) Launch from a browser row with a join ticket (M)
   - [M8-018](issues/M8-018-release-key-chain-verification.md) Release-key chain verification of the update manifest (S)
   - [M8-019](issues/M8-019-m8-exit-test.md) M8 exit test: register, browse, join, revoke (M)
+  - [M8-020](issues/M8-020-per-server-ban-list.md) Per-server ban list (M)
+  - [M8-021](issues/M8-021-diagnostics-report-upload.md) Diagnostics report upload endpoint (M)
+  - [M8-022](issues/M8-022-services-operations-and-runbooks.md) Services operations: monitoring, backup/restore drill, runbooks (M)
+  - [M8-023](issues/M8-023-listing-moderation-and-server-reports.md) Listing moderation: reserved names, report-a-server, takedown ladder (M)
 
 ## M9 — Scale
 
@@ -287,6 +314,7 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   - [M9-009](issues/M9-009-fix-top-cost-3.md) Fix top cost #3 (M)
   - [M9-010](issues/M9-010-transport-decision-point.md) Transport decision point: keep `quinn` or replace it (S)
   - [M9-011](issues/M9-011-hot-path-allocations-and-ci-gates.md) Hot-path allocations: removal and CI regression gates (M)
+  - [M9-012](issues/M9-012-multi-instance-trigger-check.md) Multi-instance services: trigger check against measured capacity (S)
 
 ## M10 — Platforms
 
@@ -304,6 +332,9 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   - [M10-006](issues/M10-006-sixm-uri-handler-linux.md) `sixm://` handler on Linux through an XDG desktop entry (S)
   - [M10-007](issues/M10-007-cef-under-proton-spike.md) Spike 12 extension: CEF under larp Proton (M)
   - [M10-008](issues/M10-008-launcher-packaging-linux.md) Launcher packaging and self-update on Linux (S)
+  - [M10-009](issues/M10-009-linux-refresh-token-storage.md) Refresh-token storage on Linux (M)
+  - [M10-010](issues/M10-010-services-production-packaging.md) Central services production packaging (M)
+  - [M10-011](issues/M10-011-operator-guide.md) Operator guide: hosting a game server and the central services (S)
 
 ## Later (placeholders, no issues)
 
@@ -317,3 +348,7 @@ From [ADR-0014](decisions/0014-later-scope.md):
 - L6 wasmtime host and more languages
 - L7 Native PC build adapter
 - L8 One world across several processes
+- L9 Combat sync (weapons, damage, death) ([ADR-0030](decisions/0030-no-combat-sync-v1.md))
+- L10 HTTP from scripts behind a capability (no `http.request` capability in v1, request carried in ADR-0014)
+- L11 Multi-instance central services: shared rate-limit store and listing/heartbeat sharding, entered only on an M9-012 trigger ([ADR-0035](decisions/0035-single-instance-services-v1.md))
+- L12 Object/prop replication ([ADR-0031](decisions/0031-server-authoritative-entity-creation.md))

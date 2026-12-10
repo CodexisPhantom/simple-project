@@ -31,7 +31,7 @@ are still requirements and a regression fails review. Measured in
 
 | Budget | Benchmark (CI) | In-game / in-process counter | Load test |
 |---|---|---|---|
-| B1 | criterion benches for each step on the fake game in `sixm-bot` (interpolation, state read mapping, script resume) | `QueryPerformanceCounter` around the client tick; p50/p99/max over 1 s windows, shown in the dev overlay and logged every 10 s | D1 exit test logs the histogram |
+| B1 | criterion benches for each step on the fake game in `sixm-bot` (interpolation, state read mapping, script resume) | `QueryPerformanceCounter` around the client tick; p50/p99/max over 1 s windows, shown in the dev overlay and logged in the metrics line every 5 s by default (`SIXM_METRICS_INTERVAL_MS`, [observability.md](observability.md#54-export); set to 10 000 for a 10 s window) | D1 exit test logs the histogram |
 | B2 | - | timer around our draw in the present hook | PresentMon frame-time p50/p99 with and without SixM (spike 7, M7) |
 | B3 | - | process private bytes at menu, after connect, after 30 min; delta vs the same layer without SixM | D1 exit test |
 | B4 | - | sum of private bytes of CEF processes (job object or process tree walk) | M7 UI test with 4 UI pages |
