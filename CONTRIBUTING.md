@@ -27,8 +27,8 @@ Open an issue before a large change, using the `feature`, `bug`, or `spike` temp
 
 - **Context**: what the change is for, and which area or crate it lands in.
 - **Acceptance criteria**: how a reviewer tells it is done, in checkable terms.
-- **Risk and decision refs**: the risks (`R1`–`R9`) and locked decisions (`D1`–`D18`) it touches,
-  from `docs/bootstrap/00-context.md`.
+- **Risk and decision refs**: the risks `R1-R14` in `docs/plan/risks.md` and
+  locked decisions `D1-D18` in `docs/bootstrap/00-context.md` it touches.
 
 Size the work so that one person plus an AI agent finishes it in 1–3 days. No issue carries a
 milestone tag until its milestone exists.

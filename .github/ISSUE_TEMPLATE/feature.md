@@ -26,6 +26,6 @@ changed.
 
 ## Risk and decision refs
 
-Risks `R1-R12` and locked decisions `D1-D18` this touches, from
-`docs/bootstrap/00-context.md` (risks are listed in `docs/plan/risks.md`).
+Risks `R1-R14` in `docs/plan/risks.md` and locked decisions `D1-D18` in
+`docs/bootstrap/00-context.md` this touches.
 Write `none` if it touches neither, and say why.
