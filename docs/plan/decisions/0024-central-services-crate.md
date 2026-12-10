@@ -15,6 +15,10 @@ certificate formats stay in `sixm-security`, which the game server also uses.
 
 ## Consequences
 - The crate map gains one row; the layering check needs no change (the crate lives in `crates/core/`).
+- Later additions to the same crate, bounded contexts unchanged: diagnostics report upload
+  (services.md §8.1) and listing moderation (§6.4 item 8) are modules inside the existing contexts,
+  not new contexts. Per-player bans are *not* in this crate: they are server-local state
+  ([ADR-0034](0034-per-server-bans.md)).
 - `sixm-central` is game-agnostic and has `#![forbid(unsafe_code)]` like every core crate.
 
 ## Alternatives rejected

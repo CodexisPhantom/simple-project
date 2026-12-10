@@ -14,7 +14,7 @@ Support larp and its forks first, VIctory second. For larp, install the client D
 layers come from M1 spike 11.
 
 ## Consequences
-- `sixm-host` has one profile per layer ([ADR-0003](0003-rust-only.md), layering rule 3).
+- `sixm-host` has one profile per layer (layering rule 3 as amended by [ADR-0026](0026-layer-data.md)).
 - The launcher detects layers and knows their mods folders ([launcher.md](../launcher.md)).
 
 ## Alternatives rejected
