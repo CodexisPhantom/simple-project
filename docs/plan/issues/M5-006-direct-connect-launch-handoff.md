@@ -26,11 +26,15 @@ launcher never hard-codes a port ([launcher.md §9.3](../launcher.md#93-direct-c
 
 - `crates/adapters/layers/src/handoff.rs`: `LaunchRequest` (`nonce`, `created_at`, `target`,
   `channel`, `launcher`, `origin`), `write_pending`, `consume(dir, now)` with the freshness window and
-  the single-use rename.
+  the single-use rename. `write_pending` creates the launch folder per-user only, writes to a temp
+  name and renames into place (launcher.md §9.2); once M8 adds the join ticket field, the file
+  keeps an owner-only ACL and the ticket is the only credential it ever carries.
 - `crates/adapters/layers/src/status.rs`: `read(path)` and `watch(path, sink)` — the plumbing the
   comparison in M5-007 and the progress screen in M5-009 consume.
-- `ConnectTarget` parsing for the four address shapes, `sixm://` URL parsing, refusal of a malformed
-  address before anything is spawned, and a `ConnectOrigin` of `uri | field | browser | last`.
+- `ConnectTarget` parsing for the four address shapes, `sixm://` URL parsing (strict shape,
+  length cap, port range; userinfo/query/fragment/escapes refused — launcher.md §9.3), refusal of
+  a malformed address before anything is spawned, and a `ConnectOrigin` of
+  `uri | field | browser | last`. Origin `uri` never bypasses the Connect confirmation (M5-016).
 - `crates/core/telemetry/src/paths.rs`: one `launch_dir()` next to `status_dir()`, as
   [launcher.md §9.2](../launcher.md#92-handing-the-target-server-to-the-dll) requires; no second path
   convention.

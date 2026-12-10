@@ -18,8 +18,11 @@ no dump is an unactionable bug report for the whole of M4.
 
 ## Scope
 
-- `crates/adapters/host/src/fault.rs`: arming, the handler, the dump write, the free-space guard, and
-  the "then crash" policy.
+- `crates/adapters/host/src/crash.rs` (arm policy and crash-thread wiring) with
+  `crash/vectored.rs` (the handler), `crates/adapters/host/src/crash/dump.rs` (the dump write and the
+  free-space guard) and `crates/adapters/host/src/crash/loader_window.rs` (the `DllMain` window), per
+  [observability.md P1](../observability.md#p1-crates-and-modules); the "then crash" policy lives in
+  `crash.rs`.
 - `crates/adapters/host/src/attach.rs`: arm the handler on the worker before any detour is installed.
 - `crates/adapters/host/src/config.rs`: `dump dir` and the `SIXM_DUMP=0` switch.
 - `sixm-telemetry`: reuse the crash record and paths the M0 issues provide; no new file here.
@@ -29,7 +32,7 @@ no dump is an unactionable bug report for the whole of M4.
 - The crash record format and the panic hook: M0-010.
 - A separate crash-writer process: only if M1-001 says `MiniDumpWriteDump` deadlocks, which is an
   [observability.md P7](../observability.md#p7-spike-dependencies) branch and would be a follow-up.
-- Server-side dumps: [observability.md open question 9](../observability.md#open-questions), M6.
+- Server-side dumps: none in v1 ([ADR-0028](../decisions/0028-server-crash-record.md)); the server writes a panic crash record (M0-010) and a Linux core dump is the operator's choice.
 
 ## Acceptance criteria
 
@@ -54,10 +57,8 @@ no dump is an unactionable bug report for the whole of M4.
 - Open question ([observability.md OQ2](../observability.md#open-questions)): the real dump size with
   `Normal | WithThreadInfo | WithUnloadedModules`. B3 is ≤ 150 MB, so a large dump is transient but the
   free-space floor is set from the measurement.
-- Path discrepancy to settle in the docs: [game-adapter.md §1](../game-adapter.md#1-crates-and-modules)
-  names one file `src/fault.rs` for this, while
-  [observability.md P1](../observability.md#p1-crates-and-modules) splits it into
-  `src/crash.rs`, `src/crash/vectored.rs`, `src/crash/dump.rs`, `src/crash/loader_window.rs`. This
-  issue follows the finer split and `fault.rs` becomes a module root; the PR states the choice so one
-  of the two documents is corrected.
+- Resolved: [game-adapter.md §1](../game-adapter.md#1-crates-and-modules) now names the same split as
+  [observability.md P1](../observability.md#p1-crates-and-modules) —
+  `src/crash.rs`, `src/crash/vectored.rs`, `src/crash/dump.rs`, `src/crash/loader_window.rs` —
+  and this issue follows it. There is no `fault.rs`.
 - Decision refs: [ADR-0020](../decisions/0020-fault-policy.md), D15, R1.

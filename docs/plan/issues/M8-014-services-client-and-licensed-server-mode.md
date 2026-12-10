@@ -35,6 +35,13 @@ ticket verification is M3-013, and the app builds and calls them.
   with the defaults of [services.md §3](../services.md#3-accounts-and-sessions).
 - `apps/server/src/license.rs`: the `--issue-license` subcommand — generate the identity keypair, call
   `POST /v1/licenses/certificates`, write `sixm-license.toml` through M8-012's `LicenseFile::save`.
+- `apps/server/src/license.rs` + `apps/server/src/main.rs`: the server console fingerprint line
+  (M3-018 deferred this to "M8, the console line arrives with the licensed-mode work"). At licensed-mode
+  start and after `--issue-license` succeeds, print one line: `server fingerprint: sha256:<hex>` —
+  SHA-256 of the identity key's SubjectPublicKeyInfo via `sixm-net::identity`'s helper (M3-018), the
+  same key that signs the QUIC certificate ([security.md §7.3](../security.md#73-transport), decided:
+  one keypair). Also write `fingerprint` into `server.toml`'s `[server]` section when the file is
+  managed by the server, so a direct-connect user can copy it without starting anything.
 - `apps/server/src/admission.rs`: build the `Admission` from config (licensed with a verified
   certificate, or developer with a logged `DeveloperReason`), call it on every join, and surface the
   refusal message verbatim to the client.
@@ -72,6 +79,10 @@ ticket verification is M3-013, and the app builds and calls them.
 - `cargo test -p sixm-server` covers the config parsing and the `--issue-license` path against a stub
   services endpoint, including the file it writes (mode 0600) and the refusal it prints when the license
   key is rejected.
+- `license::tests::issue_prints_fingerprint` runs `--issue-license` against the stub and asserts the
+  printed line matches `sha256:<64 hex>` and equals `sixm_net::identity::fingerprint()` of the
+  generated public key (the M3-018 known-vector helper), and that a licensed-mode start prints the
+  same line from the loaded file — the console line M3-018 deferred, with its test.
 - `cargo clippy --workspace --all-targets -- -D warnings` green.
 
 ## Notes / references

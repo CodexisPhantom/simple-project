@@ -3,7 +3,7 @@
 - Milestone: M4 — Sync v1 = MVP
 - Labels: owner/dev-a, owner/dev-b, area/xtask, area/bot, type/test, platform/windows
 - Size: M
-- Depends on: M4-001, M4-002, M4-003, M4-004, M4-005, M4-006, M4-007, M4-008, M4-009, M4-010, M4-011, M4-013, M4-014, M4-015
+- Depends on: M4-001, M4-002, M4-003, M4-004, M4-005, M4-006, M4-007, M4-008, M4-009, M4-010, M4-011, M4-013, M4-014, M4-015, M4-016
 - Budget: B1 (<= 1 ms per frame), B3 (<= 150 MB without UI), B5 (<= 16.6 ms CPU per tick), B6 (3950 B/s downstream per client)
 
 ## Context
@@ -26,6 +26,11 @@ with both ends of the log compared.
   ([M4-010](M4-010-bot-recording-and-replay.md)) on the simulated 100 ms RTT / 1 % loss link (M3-009), a
   dev server (developer mode, 8-player cap, M3-005), and the two real clients following
   a documented 5-step procedure (join, walk together, drive together, passenger swap, quit and rejoin).
+  Step 0 is new and load-bearing: the dev server starts from the
+  [M4-016](M4-016-server-entity-creation-and-spawned-message.md) seed config, which creates the shared
+  car and the parked car server-side before anyone connects ([networking.md §7.6](../networking.md#76-entity-creation-server-authoritative-spawn));
+  the run starts only after a bot confirms both seeded vehicles are visible in its interest set.
+  No client-created vehicle may substitute for the seed: client creation is default-deny in v1.
 - Position logging on for all eight participants, recording on for the server and the two clients, and
   `SIXM_METRICS_INTERVAL_MS=10000` so the B1 window is the one [performance.md](../performance.md#how-each-budget-is-measured)
   names.

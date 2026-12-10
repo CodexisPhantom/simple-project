@@ -12,7 +12,7 @@ A developer edits a resource file and the resource restarts, without a server re
 server going dark on a typo: a 200 ms debounce, a failed reload that keeps the previous instance running,
 a manifest change re-validated before the restart, and one reload per resource per 500 ms
 ([scripting.md](../scripting.md#73-hot-reload),
-[scripting.md](../scripting.md#43-hot-reload)). It is D18 item 3 ([ADR-0018](../decisions/0018-scripting-experience.md))
+[scripting.md](../scripting.md#4-flows)). It is D18 item 3 ([ADR-0018](../decisions/0018-scripting-experience.md))
 and the M6 exit criterion's "hot reload works". This is work-order step 19.
 
 ## Scope

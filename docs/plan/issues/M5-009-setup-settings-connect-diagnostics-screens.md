@@ -29,7 +29,8 @@ rule 6). Journaling and side effects belong in `wiring.rs`.
 - `apps/launcher/src/wiring.rs`: the callbacks that call `sixm-layers` (detect, install, channel
   switch, address parse, status watch, report preview) and marshal results into screen state.
 - The confirmations the plan requires: channel switch is explicit, ambiguous layer choice is explicit,
-  shadow removal is explicit, and the report shows contents and size before writing a byte.
+  shadow removal is explicit, a `sixm://` target waits for the user's Connect press with the host
+  and port shown (launcher.md §9.3), and the report shows contents and size before writing a byte.
 - Progress states for download and install, with cancel that leaves the installed DLL untouched.
 
 ## Out of scope
@@ -64,7 +65,8 @@ rule 6). Journaling and side effects belong in `wiring.rs`.
 - The Connect screen holds no port default: it displays the value from `sixm_proto::DEFAULT_PORT` and
   never a literal ([launcher.md §9.3](../launcher.md#93-direct-connect)).
 - Recent servers come from the config's `[connect] last` and `[favorites]` entries (M5-011).
-- The CEF row in Settings is read-only in M5; installing or removing the bundle is M7's
-  ([launcher.md §8](../launcher.md#8-cef-bundle)).
+- The CEF row in Settings shows the installed bundle version from the launcher's own check
+  (launcher.md §8); reinstall/repair and remove actions call M5-012's path. "Installing CEF is
+  M7's" was an earlier draft and is withdrawn — M7-002 owns the layout contract only.
 - Slint has no error-dialog file in the plan's UI list; the error surface is `app.slint` today
   (see M5-001).

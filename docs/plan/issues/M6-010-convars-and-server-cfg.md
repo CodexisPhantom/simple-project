@@ -9,8 +9,9 @@
 ## Context
 
 `server.cfg` is line-oriented and parsed once: `ensure`, `start`, `stop`, `restart`, `set`, `setr`,
-`grant`, `revoke`, `sv_*` settings and comments, with an unknown directive failing the boot instead of
-being ignored ([scripting.md](../scripting.md#106-convars-and-server-cfg),
+`grant`, `revoke`, `add_ace`, `add_principal` (§10.8, evaluation is M6-029), `sv_*` settings and
+comments, with an unknown directive failing the boot instead of
+being ignored ([scripting.md](../scripting.md#106-convars-and-servercfg),
 [scripting.md](../scripting.md#6-fivem-concepts-kept)). Convars are the operator's surface: `set` never
 leaves the process, `setr` is replicated and needs `convar.write`, and a convar marked secret is readable
 by no client script. This issue has no row of its own in the scripting work order — it is milestone-list
@@ -29,7 +30,8 @@ lifecycle both depend on.
   `SetConvarReplicated`, and the `*_secret` / `secret` refusal that never replicates.
 - The `sv_trusted_key` trust-store lines are parsed here and consumed by M6-026.
 - `crates/core/resources/tests/`: cfg fixtures — a valid file, one unknown directive, one bad line
-  number case, one grant/revoke pair.
+  number case, one grant/revoke pair, one `add_ace`/`add_principal` pair (grammar and principal/ACE
+  string shape only; resolution is M6-029).
 
 ## Out of scope
 
@@ -66,5 +68,5 @@ lifecycle both depend on.
   grammar in `config.rs`, meaning in `trust.rs`.
 - Open question: the plan says a convar whose name matches `*_secret` is never replicated and that
   `server.cfg` can also mark one with `secret`; the `secret` line is not in the directive list of
-  [scripting.md](../scripting.md#106-convars-and-server-cfg) step 1. Treated as a directive here, flagged
+  [scripting.md](../scripting.md#106-convars-and-servercfg) step 1. Treated as a directive here, flagged
   for the owner.

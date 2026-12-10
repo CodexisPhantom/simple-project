@@ -41,7 +41,10 @@ It is a `type/test` issue: the deliverable is a repeatable run and the numbers i
   `apps/bot/src/` owns it (the tree lists `run.rs`, `scenario.rs`, `replay.rs`, `capture.rs`,
   `report.rs`), it is dev-a's crate, and an in-process driver through the router measures what this
   issue needs. See Notes.
-- Multi-instance behaviour, sharding and the shared rate-limit store: M9.
+- Multi-instance behaviour, sharding and the shared rate-limit store: Later
+  ([ADR-0035](../decisions/0035-single-instance-services-v1.md)); this issue's 20,000-server run is
+  the measurement M9-012 checks its triggers against. Browse CPU at 20,000 listings is in scope
+  here only as the recorded second run, because ADR-0035 names browse p99 as a trigger.
 - TLS, ACME and the network stack: the run is through the router, so a TCP/rustls bottleneck would be
   invisible here and is out of scope by design.
 

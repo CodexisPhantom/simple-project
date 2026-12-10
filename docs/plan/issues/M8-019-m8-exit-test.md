@@ -25,8 +25,11 @@ one script, one recorded run, numbers in the plan
   licensed server, admit the ticket on a stub game server, revoke, observe the delist.
 - The launcher half, run by hand in one sitting and recorded: register and log in, open the browser,
   choose the licensed server, join, reach the game.
-- One manual stopwatch measurement of revocation-to-delisting, because the criterion says "within one
-  heartbeat interval" and a test with an injected clock cannot show that.
+- One manual stopwatch measurement each of revocation-to-browser-disappearance and
+  revocation-to-server-fallback, because the milestone criterion's "within one heartbeat interval"
+  conflates two effects (services.md §5): browse visibility ends at once (and ticket minting with
+  it), while the server's own delist-and-fallback lands at its next heartbeat (≤ 30 s). Both numbers
+  are recorded; milestones.md states the criterion the same way.
 - `../services.md` §6: an "M8 exit run" paragraph with the date, the versions, the numbers and the three
   criterion outcomes, so the milestone exit note has a source.
 
@@ -52,7 +55,9 @@ one script, one recorded run, numbers in the plan
   `GET /v1/servers` (`browser::tests::unlicensed_absent`, M8-013) and refuses a ninth player
   (`cargo test -p sixm-security` admission test from M3-005, re-run here by name in the transcript).
 - The manual run is recorded with: the launcher log excerpt showing the phases, the services log excerpt
-  showing six requests, a stopwatch time from revoke to the row leaving the browser (≤ 30 s), and the
+  showing six requests, stopwatch times from revoke to browser-disappearance (immediate; ≤ 30 s
+  asserted) and to server-side developer-mode fallback (≤ one heartbeat interval after a successful
+  heartbeat), and the
   in-game screenshot of the joined session with the ticket's account id. All four attached to the pull
   request, and the numbers copied into [services.md §6](../services.md#6-tests).
 - The run leaves no credential behind: `grep` for the password, the access token and the refresh token over

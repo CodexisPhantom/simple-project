@@ -3,7 +3,7 @@
 - Milestone: M6 — Scripting v1
 - Labels: owner/dev-b, area/scripting, area/bot, type/test, status/provisional
 - Size: M
-- Depends on: M6-007, M6-008, M6-009, M6-010, M6-011, M6-012, M6-013, M6-014
+- Depends on: M6-007, M6-008, M6-009, M6-010, M6-011, M6-012, M6-013, M6-014, M6-027, M6-028, M6-029
 - Budget: B1 (<= 1 ms per frame)
 
 ## Context
@@ -22,6 +22,12 @@ produces. It is the proof the milestone is over, and the reference resource late
   declared `client_to_server` and `server_to_client` event with fields; an export called from a second
   resource; a command with typed arguments; a replicated state bag on an entity; a `CreateThread` timer loop;
   and a `[limits]` block.
+- The in-game half of that run reaches the client the way a real join does: the server advertises the
+  sample, the client fetches and verifies it through M6-027 (§4.6 of scripting.md), and only then does
+  the client script run. The CI half may use a local package; the recorded in-game half may not.
+- Small proofs of the two server-side additions in the same run: the sample writes a KVP key, the server
+  restarts, the key reads back (M6-028); and a restricted sample command runs from a bot whose dev
+  identifier holds the ACE and is refused without it (M6-029).
 - The recorded run: server console transcript plus the in-game recording, with build id and layer, for each
   of the four in-game checks of [scripting.md](../scripting.md#6-tests-and-benchmarks).
 - The exit report: a short section under `docs/plan/` recording each criterion with its evidence (command,
@@ -46,7 +52,9 @@ produces. It is the proof the milestone is over, and the reference resource late
   fires the declared events, calls the export from a second resource, runs the command and reads the state
   bag, all green in CI.
 - In game, recorded in the exit report with build id and layer: the client script of the sample spawns and
-  moves a ped (M6-011's check) within the same run.
+  moves a ped (M6-011's check) within the same run — with the sample package itself delivered by
+  M6-027's fetch-and-verify path (first join transfers, recorded byte count; rejoin transfers none),
+  not copied onto the client by hand.
 - Recorded: a schema violation is reported with the event name and the offending field, and a CPU overrun
   with `resource:file:line` and a trace, in the server console and in the in-game dev console, identical in
   both.

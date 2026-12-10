@@ -28,7 +28,12 @@ expressions across handlers.
   deleted, plus rows consumed more than an hour ago.
 - `crates/core/central/src/session.rs`: client IP truncated to `/24` or `/64` at write, nulled 30 days
   after `last_used_at`; refresh hash cleared when a session row is revoked and aged out.
-- `crates/core/central/src/listing.rs`: heartbeat source IP truncated at write, nulled after 7 days.
+- `crates/core/central/src/listing.rs`: heartbeat source IP truncated at write (last-observed value
+  only, overwritten each heartbeat); cleared 7 days after the server delists (services.md §10 — a
+  live row's IP is current data, not history).
+- `crates/core/central/src/license.rs`: `operator_email` nulled 30 days after revocation (§10 row).
+- `crates/core/central/src/report.rs` (M8-021): diagnostics metadata rows deleted with their files
+  at 30 days; server reports (M8-023) deleted at 90 days. This issue's periodic pass runs them.
 - `crates/core/central/src/app.rs`: one periodic task started at boot, one pass per hour, one log line per
   pass with the row counts, using the injected `Clock`.
 - `crates/core/central/src/config.rs`: the retention durations as named constants with their source
@@ -39,8 +44,8 @@ expressions across handlers.
 - Every handler that writes the data: M8-002, M8-003, M8-004, M8-006.
 - Operational retention (server metrics and logs, 30 days): the deployment's job, not the code.
 - The provider's own retention for sent mail: the provider's setting, named on the privacy page.
-- A shared ban list and any operator access to account data
-  ([services.md](../services.md) open question 8, undesigned).
+- Ban lists: none here — bans are per-server files on operator machines, and the services hold no
+  ban data to retain ([ADR-0034](../decisions/0034-per-server-bans.md); open question 8 resolved).
 - Data export and the privacy page themselves, which the plan calls release-blocking paperwork.
 
 ## Acceptance criteria
@@ -74,7 +79,7 @@ expressions across handlers.
   answered, that tree needs a row for it.
 - The table in [services.md §10](../services.md#10-data-retention-and-privacy) is the specification; a
   duration change is an edit there first, this code second.
-- `operator_email` on `license.license` has no retention rule at all (see M8-004's open question); if it
-  stays, it needs a line here.
+- `operator_email` retention is resolved in services.md §10 (nulled 30 days post-revocation) and
+  scoped above; the earlier "no rule at all" note is withdrawn.
 - Related: [security.md §9](../security.md#9-compromised-central-service) (what a stored IP could leak),
   [observability.md §3](../observability.md) (the crash-and-log side of retention).

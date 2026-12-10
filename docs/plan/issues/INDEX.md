@@ -17,6 +17,8 @@ Sizes: S = 1 day or less, M = 2-3 days (counted as 3 for critical paths). Owners
 | [M0-008](M0-008-metrics-registry-and-export.md) | Metrics registry, histograms, snapshot, log-line export | M0 | M | dev-b | M0-007 |
 | [M0-009](M0-009-log-rotation-and-retention.md) | Log daily rotation, retention sweep, size safety net | M0 | S | dev-b | M0-001 |
 | [M0-010](M0-010-crash-record-and-panic-hook.md) | Crash record and panic hook in `sixm-telemetry` | M0 | S | dev-a | M0-007 |
+| [M0-011](M0-011-supply-chain-cargo-deny-and-cargo-audit.md) | Supply-chain checks: `cargo deny`, `cargo audit`, committed `Cargo.lock` | M0 | M | dev-b | M0-006 |
+| [M0-012](M0-012-governance-contributing-and-security-policy.md) | Governance, contributing conduct, and security disclosure policy | M0 | M | dev-a, dev-b | M0-005 |
 | [M1-001](M1-001-dll-loaded-by-larp-minidump.md) | Spike 1: DLL loaded by larp, worker thread, log, minidump | M1 | M | dev-a | M0-001, M0-010 |
 | [M1-002](M1-002-image-discovery-build-id-and-scan.md) | Spike 2: image discovery, build id and native scan | M1 | M | dev-a | M1-001 |
 | [M1-003](M1-003-tick-carrier-and-election.md) | Spike 3: tick carrier detour and script-thread election | M1 | M | dev-a | M1-001, M1-002 |
@@ -30,6 +32,7 @@ Sizes: S = 1 day or less, M = 2-3 days (counted as 3 for critical paths). Owners
 | [M1-011](M1-011-loader-differences-forks-and-victory.md) | Spike 11: loader differences in larp forks and VIctory | M1 | M | dev-a | M1-001 |
 | [M1-012](M1-012-proton-spikes.md) | Spike 12: spikes 1, 4, 6, 7 under larp Proton | M1 | M | dev-a | M1-001, M1-004, M1-006, M1-007, M1-008 |
 | [M1-013](M1-013-re-plan-after-spikes.md) | Re-plan after spikes | M1 | M | dev-a, dev-b | M1-001, M1-002, M1-003, M1-004, M1-005, M1-006, M1-007, M1-008, M1-009, M1-010, M1-011, M1-012 |
+| [M1-014](M1-014-suppression-and-environment-natives-discovery.md) | Spike 14: single-player suppression and environment natives (discovery) | M1 | M | dev-a | M1-004 |
 | [M2-001](M2-001-game-api-traits.md) | `sixm-game-api` traits: Game, World, Entity, Ped, Vehicle, Player, Camera, Input, Tick, Frame | M2 | S | dev-a | M0-003 |
 | [M2-002](M2-002-build-data-loader-and-1021-file.md) | Build data TOML schema, loader and the 1.0.2.1 file | M2 | S | dev-a | M1-002, M0-002 |
 | [M2-003](M2-003-image-discovery-and-build-id.md) | Image discovery and build id in `sixm-host` | M2 | M | dev-a | M1-001, M1-002, M0-001 |
@@ -51,6 +54,8 @@ Sizes: S = 1 day or less, M = 2-3 days (counted as 3 for critical paths). Owners
 | [M2-019](M2-019-client-timing-brackets.md) | Client timing brackets: `FrameCost` for the carrier and the present path | M2 | S | dev-a | M0-008, M1-003, M2-009 |
 | [M2-020](M2-020-notices-rows-ported-modules.md) | Notices rows for every ported module | M2 | S | dev-a | M2-003, M2-006, M2-007, M2-009, M2-012 |
 | [M2-021](M2-021-m2-in-game-acceptance-run.md) | M2 in-game acceptance run: debug command trigger and recorded result | M2 | S | dev-a | M2-011, M2-012, M2-013, M2-017, M2-018 |
+| [M2-022](M2-022-single-player-state-suppression.md) | Single-player state suppression: ambient world, wanted level, story, autosave | M2 | M | dev-a | M1-014, M2-002, M2-007, M2-009 |
+| [M2-023](M2-023-environment-natives-time-and-weather.md) | Environment natives: set time of day and weather from the server | M2 | M | dev-a | M1-014, M2-002, M2-007, M2-009 |
 | [M3-001](M3-001-proto-version-limits-control-messages.md) | `sixm-proto`: protocol version, limits and control messages | M3 | M | dev-b | M0-003 |
 | [M3-002](M3-002-proto-bitbuf-quantization.md) | `sixm-proto`: bit writer/reader and quantization primitives | M3 | M | dev-b | M0-004, M3-001 |
 | [M3-003](M3-003-net-transport-trait-quinn.md) | `sixm-net`: transport trait and quinn implementation | M3 | M | dev-b | M0-004, M3-001 |
@@ -90,6 +95,9 @@ Sizes: S = 1 day or less, M = 2-3 days (counted as 3 for critical paths). Owners
 | [M4-013](M4-013-world-columns-and-grid.md) | `sixm-world`: replicated columns, `apply` and the spatial grid | M4 | M | dev-b | M3-007 |
 | [M4-014](M4-014-xtask-exit-test-cli.md) | `cargo xtask exit-test`: CLI, table, JSON and exit codes | M4 | S | dev-b | M4-009 |
 | [M4-015](M4-015-client-frame-and-queues.md) | Client frame, SPSC queues and echo reconciliation | M4 | M | dev-a | M4-006, M4-007, M3-001 |
+| [M4-016](M4-016-server-entity-creation-and-spawned-message.md) | Server-authoritative entity creation and the EntitySpawned message | M4 | M | dev-b | M3-001, M3-007, M4-005, M4-013 |
+| [M4-017](M4-017-environment-clock-and-weather-replication.md) | Environment replication: server clock and weather to every client | M4 | S | dev-b | M3-001, M2-023, M4-007 |
+| [M4-018](M4-018-netcode-abuse-limits.md) | Netcode abuse limits: floods, replay, direction and spam budgets | M4 | M | dev-b | M3-003, M3-004, M4-003, M4-004 |
 | [M5-001](M5-001-launcher-app-skeleton-slint-shell.md) | Launcher app skeleton and Slint shell | M5 | M | dev-a | none |
 | [M5-002](M5-002-layer-detection-fingerprint.md) | Layer detection: fingerprint scoring and the ambiguity rule | M5 | M | dev-a | M1-011, M5-010 |
 | [M5-003](M5-003-atomic-dll-install-update.md) | Atomic DLL install, update and uninstall | M5 | M | dev-a | M5-010, M5-015 |
@@ -109,6 +117,8 @@ Sizes: S = 1 day or less, M = 2-3 days (counted as 3 for critical paths). Owners
 | [M5-017](M5-017-version-summary-home.md) | Version summary and mismatch matrix on Home | M5 | S | dev-a | M5-001, M5-005, M5-007 |
 | [M5-018](M5-018-m5-exit-test-end-to-end.md) | M5 exit test: clean-account install, connect and export | M5 | M | dev-a | M4-012, M5-001, M5-002, M5-003, M5-004, M5-005, M5-006, M5-007, M5-008, M5-009, M5-011, M5-012, M5-014, M5-016, M5-017, M5-019 |
 | [M5-019](M5-019-client-consumes-launch-file.md) | Client consumes the launch file and connects | M5 | M | dev-a | M5-006, M2-017, M4-007 |
+| [M5-020](M5-020-release-pipeline-ci-signing-publishing.md) | Release pipeline: build, sign, publish, runbook | M5 | M | dev-a | M5-005, M5-012, M5-013 |
+| [M5-021](M5-021-windows-code-signing-antivirus-reputation.md) | Windows code signing, SmartScreen and antivirus false positives | M5 | S | dev-a | M5-020 |
 | [M6-001](M6-001-wit-layout-and-first-interfaces.md) | `wit/` layout and first interfaces | M6 | M | dev-b | none |
 | [M6-002](M6-002-xtask-codegen-pipeline-and-check.md) | `xtask codegen`: parse, validate, emit traits, `--check` in CI | M6 | M | dev-b | M6-001 |
 | [M6-003](M6-003-resource-manifest-package-digest.md) | `resource.toml` schema, package digest and path rules | M6 | M | dev-b | M6-001 |
@@ -133,6 +143,10 @@ Sizes: S = 1 day or less, M = 2-3 days (counted as 3 for critical paths). Owners
 | [M6-024](M6-024-scriptbackend-seam-record-backend.md) | `ScriptBackend` seam and the `RecordBackend` test | M6 | S | dev-b | M6-004 |
 | [M6-025](M6-025-exit-sample-resource-end-to-end.md) | Exit: sample resource end to end, server and in game | M6 | M | dev-b | M6-007, M6-008, M6-009, M6-010, M6-011, M6-012, M6-013, M6-014 |
 | [M6-026](M6-026-resource-signature-and-trust.md) | `sixm-resources`: package signature and operator trust store | M6 | M | dev-b | M6-003, M3-013 |
+| [M6-027](M6-027-resource-transfer-at-join-client-cache.md) | Resource transfer at join: advertisement, fetch, verify and the client cache | M6 | M | dev-b | M6-003, M6-026, M3-003 |
+| [M6-028](M6-028-resource-kvp-store.md) | Server-side per-resource KVP store (`SetResourceKvp` and friends) | M6 | M | dev-b | M6-001, M6-019, M6-020, M6-004 |
+| [M6-029](M6-029-player-ace-permissions.md) | Player permissions: minimal ACE model (`add_ace`, `IsPlayerAceAllowed`) | M6 | M | dev-b | M6-019, M6-010, M6-008 |
+| [M6-030](M6-030-resource-developer-guide.md) | Resource developer guide | M6 | M | dev-b | M6-015, M6-020, M6-026, M6-027, M6-028, M6-029 |
 | [M7-001](M7-001-sixm-ui-skeleton-and-trait.md) | `sixm-ui` skeleton: config, page and frame types, `UiBackend` trait | M7 | S | dev-a | M0-002 |
 | [M7-002](M7-002-ui-helper-subprocess-and-cef-install.md) | `sixm-ui-helper` subprocess and CEF install layout | M7 | M | dev-a | M1-008, M0-001, M7-001 |
 | [M7-003](M7-003-cef-accelerated-paint-shared-textures.md) | `sixm-ui-cef`: accelerated paint and shared texture tokens | M7 | M | dev-a | M1-008, M7-002, M7-012 |
@@ -169,6 +183,10 @@ Sizes: S = 1 day or less, M = 2-3 days (counted as 3 for critical paths). Owners
 | [M8-017](M8-017-launch-from-browser-row-with-ticket.md) | Launch from a browser row with a join ticket | M8 | M | dev-a | M5-006, M8-005, M8-007, M8-014 |
 | [M8-018](M8-018-release-key-chain-verification.md) | Release-key chain verification of the update manifest | M8 | S | dev-a | M5-005 |
 | [M8-019](M8-019-m8-exit-test.md) | M8 exit test: register, browse, join, revoke | M8 | M | dev-b | M8-007, M8-008, M8-013, M8-014, M8-017 |
+| [M8-020](M8-020-per-server-ban-list.md) | Per-server ban list | M8 | M | dev-b | M3-004, M3-005, M8-012 |
+| [M8-021](M8-021-diagnostics-report-upload.md) | Diagnostics report upload endpoint | M8 | M | dev-b | M8-003, M8-009, M8-016 |
+| [M8-022](M8-022-services-operations-and-runbooks.md) | Services operations: monitoring, backup/restore drill, runbooks | M8 | M | dev-b | M8-001, M8-016, M8-019 |
+| [M8-023](M8-023-listing-moderation-and-server-reports.md) | Listing moderation: reserved names, report-a-server, takedown ladder | M8 | M | dev-b | M8-006, M8-013 |
 | [M9-001](M9-001-spatial-index-for-interest-management.md) | Spatial index for interest management | M9 | M | dev-b | M4-005, M0-004 |
 | [M9-002](M9-002-bandwidth-budget-per-client.md) | Bandwidth budget per client: accounting and ceiling enforcement | M9 | S | dev-b | M4-001, M4-002, M0-008 |
 | [M9-003](M9-003-step-up-load-test-driver.md) | Step-up load test driver in `sixm-bot` | M9 | M | dev-b | M9-002, M4-005, M4-010, M0-008 |
@@ -180,6 +198,7 @@ Sizes: S = 1 day or less, M = 2-3 days (counted as 3 for critical paths). Owners
 | [M9-009](M9-009-fix-top-cost-3.md) | Fix top cost #3 | M9 | M | dev-b | M9-003, M9-004, M9-008 |
 | [M9-010](M9-010-transport-decision-point.md) | Transport decision point: keep `quinn` or replace it | M9 | S | dev-b | M9-006, M9-003, M1-006 |
 | [M9-011](M9-011-hot-path-allocations-and-ci-gates.md) | Hot-path allocations: removal and CI regression gates | M9 | M | dev-b | M0-004, M4-002, M9-003 |
+| [M9-012](M9-012-multi-instance-trigger-check.md) | Multi-instance services: trigger check against measured capacity | M9 | S | dev-b | M8-010 |
 | [M10-001](M10-001-linux-server-packaging.md) | Linux server packaging (tarball, systemd unit) | M10 | M | dev-b | M3-006, M6-010 |
 | [M10-002](M10-002-linux-launcher-larp-proton.md) | Launcher on Linux: detect and start larp Proton | M10 | M | dev-a | M1-012, M5-002, M5-003 |
 | [M10-003](M10-003-proton-client-fixes.md) | Client fixes under Proton from spike 12 | M10 | M | dev-a | M1-012, M2-004 |
@@ -188,6 +207,14 @@ Sizes: S = 1 day or less, M = 2-3 days (counted as 3 for critical paths). Owners
 | [M10-006](M10-006-sixm-uri-handler-linux.md) | `sixm://` handler on Linux through an XDG desktop entry | M10 | S | dev-a | M5-006, M10-002 |
 | [M10-007](M10-007-cef-under-proton-spike.md) | Spike 12 extension: CEF under larp Proton | M10 | M | dev-a | M1-012, M7-002, M7-003, M7-005 |
 | [M10-008](M10-008-launcher-packaging-linux.md) | Launcher packaging and self-update on Linux | M10 | S | dev-a | M5-005, M10-002 |
+| [M10-009](M10-009-linux-refresh-token-storage.md) | Refresh-token storage on Linux | M10 | M | dev-a | M8-008, M10-002 |
+| [M10-010](M10-010-services-production-packaging.md) | Central services production packaging | M10 | M | dev-b | M8-001, M8-019 |
+| [M10-011](M10-011-operator-guide.md) | Operator guide: hosting a game server and the central services | M10 | S | dev-b | M10-001, M10-010 |
+
+Intentional gap: there are no M6-016 or M6-017 issues and no rows or graph nodes for them. The
+numbers were retired when former items 16 (headless tests, now M7-011) and 17 (DAP debugger, now
+Later) moved out of M6 ([ADR-0018](../decisions/0018-scripting-experience.md)); the gap is kept so
+numbering stays stable. Do not reuse M6-016/M6-017 for new work without an ADR.
 
 ## Dependency graph
 
@@ -204,6 +231,8 @@ flowchart LR
     M0_008["M0-008"]
     M0_009["M0-009"]
     M0_010["M0-010"]
+    M0_011["M0-011"]
+    M0_012["M0-012"]
   end
   subgraph M1["M1 Research spikes"]
     M1_001["M1-001"]
@@ -219,6 +248,7 @@ flowchart LR
     M1_011["M1-011"]
     M1_012["M1-012"]
     M1_013["M1-013"]
+    M1_014["M1-014"]
   end
   subgraph M2["M2 Game API + GTA VI adapter"]
     M2_001["M2-001"]
@@ -242,6 +272,8 @@ flowchart LR
     M2_019["M2-019"]
     M2_020["M2-020"]
     M2_021["M2-021"]
+    M2_022["M2-022"]
+    M2_023["M2-023"]
   end
   subgraph M3["M3 Network core"]
     M3_001["M3-001"]
@@ -285,6 +317,9 @@ flowchart LR
     M4_013["M4-013"]
     M4_014["M4-014"]
     M4_015["M4-015"]
+    M4_016["M4-016"]
+    M4_017["M4-017"]
+    M4_018["M4-018"]
   end
   subgraph M5["M5 Launcher v1"]
     M5_001["M5-001"]
@@ -306,6 +341,8 @@ flowchart LR
     M5_017["M5-017"]
     M5_018["M5-018"]
     M5_019["M5-019"]
+    M5_020["M5-020"]
+    M5_021["M5-021"]
   end
   subgraph M6["M6 Scripting v1"]
     M6_001["M6-001"]
@@ -332,6 +369,10 @@ flowchart LR
     M6_024["M6-024"]
     M6_025["M6-025"]
     M6_026["M6-026"]
+    M6_027["M6-027"]
+    M6_028["M6-028"]
+    M6_029["M6-029"]
+    M6_030["M6-030"]
   end
   subgraph M7["M7 UI v1"]
     M7_001["M7-001"]
@@ -372,6 +413,10 @@ flowchart LR
     M8_017["M8-017"]
     M8_018["M8-018"]
     M8_019["M8-019"]
+    M8_020["M8-020"]
+    M8_021["M8-021"]
+    M8_022["M8-022"]
+    M8_023["M8-023"]
   end
   subgraph M9["M9 Scale"]
     M9_001["M9-001"]
@@ -385,6 +430,7 @@ flowchart LR
     M9_009["M9-009"]
     M9_010["M9-010"]
     M9_011["M9-011"]
+    M9_012["M9-012"]
   end
   subgraph M10["M10 Platforms"]
     M10_001["M10-001"]
@@ -395,6 +441,9 @@ flowchart LR
     M10_006["M10-006"]
     M10_007["M10-007"]
     M10_008["M10-008"]
+    M10_009["M10-009"]
+    M10_010["M10-010"]
+    M10_011["M10-011"]
   end
   M0_007 --> M0_001
   M0_007 --> M0_002
@@ -894,4 +943,64 @@ flowchart LR
   M7_005 --> M10_007
   M5_005 --> M10_008
   M10_002 --> M10_008
+  M0_006 --> M0_011
+  M0_005 --> M0_012
+  M1_004 --> M1_014
+  M1_014 --> M2_022
+  M2_002 --> M2_022
+  M2_007 --> M2_022
+  M2_009 --> M2_022
+  M1_014 --> M2_023
+  M2_002 --> M2_023
+  M2_007 --> M2_023
+  M2_009 --> M2_023
+  M3_001 --> M4_016
+  M3_007 --> M4_016
+  M4_005 --> M4_016
+  M4_013 --> M4_016
+  M3_001 --> M4_017
+  M2_023 --> M4_017
+  M4_007 --> M4_017
+  M3_003 --> M4_018
+  M3_004 --> M4_018
+  M4_003 --> M4_018
+  M4_004 --> M4_018
+  M5_005 --> M5_020
+  M5_012 --> M5_020
+  M5_013 --> M5_020
+  M5_020 --> M5_021
+  M6_003 --> M6_027
+  M6_026 --> M6_027
+  M3_003 --> M6_027
+  M6_001 --> M6_028
+  M6_019 --> M6_028
+  M6_020 --> M6_028
+  M6_004 --> M6_028
+  M6_019 --> M6_029
+  M6_010 --> M6_029
+  M6_008 --> M6_029
+  M6_015 --> M6_030
+  M6_020 --> M6_030
+  M6_026 --> M6_030
+  M6_027 --> M6_030
+  M6_028 --> M6_030
+  M6_029 --> M6_030
+  M3_004 --> M8_020
+  M3_005 --> M8_020
+  M8_012 --> M8_020
+  M8_003 --> M8_021
+  M8_009 --> M8_021
+  M8_016 --> M8_021
+  M8_001 --> M8_022
+  M8_016 --> M8_022
+  M8_019 --> M8_022
+  M8_006 --> M8_023
+  M8_013 --> M8_023
+  M8_010 --> M9_012
+  M8_008 --> M10_009
+  M10_002 --> M10_009
+  M8_001 --> M10_010
+  M8_019 --> M10_010
+  M10_001 --> M10_011
+  M10_010 --> M10_011
 ```

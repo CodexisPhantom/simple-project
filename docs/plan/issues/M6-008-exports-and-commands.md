@@ -10,7 +10,7 @@
 
 Exports are the only door between two resource states: a typed, validated, synchronous call whose callee
 must not yield ([scripting.md](../scripting.md#102-exports),
-[scripting.md](../scripting.md#45-an-export-call-between-resources)). Commands are the console and chat
+[scripting.md](../scripting.md#4-flows)). Commands are the console and chat
 surface, with declared argument types and a `command.<name>` grant for the restricted ones
 ([scripting.md](../scripting.md#103-commands)). This issue is work-order steps 10 and 11 merged: they are
 two views of one registry-and-grant mechanism, both size S, and the export call is the primitive the
@@ -21,8 +21,13 @@ command handlers are invoked through.
 - `crates/core/scripting/src/export.rs`: two registries, typed signature check against the target's
   manifest declaration, synchronous cross-state call, depth limit of 8, `export-yielded` on a `Wait` in a
   handler, `not-found` listing the target's declared names, `invalid-argument` on a return-type mismatch.
+  Argument/return conversion uses the bounded walker (2,048 visited values, then
+  `invalid-argument`), and budget accounting follows the executing state while the caller's tick
+  deadline still bounds the chain ([scripting.md](../scripting.md#102-exports)).
 - `crates/core/scripting/src/command.rs`: command registry, typed arguments, enum literals, the
-  `command.<name>` grant check, `ExecuteCommand`, `AddCommandSuggestion`.
+  `command.<name>` grant check, `ExecuteCommand`, `AddCommandSuggestion`. The *player* ACE check for
+  a restricted command with a player source is M6-029's; this issue's check is the resource grant,
+  and the console source path must stay callable when M6-029 lands on top.
 - `crates/core/scripting/src/host.rs`: `call_export` and `run_command`, both inside `xpcall`, both
   counted in the profiler row.
 - `crates/core/scripting/benches/export.rs`: `export/call` and `command/parse`.
@@ -43,6 +48,10 @@ command handlers are invoked through.
 - Two-state test: resource A calls B, B's handler runs inside `xpcall` on A's thread, the return value is
   validated against `returns`, and B's error reaches A with B's `resource:file:line` while A keeps its
   own trace.
+- Conversion bound: A passes a table with more than 2,048 values (or a deeply nested table) to an
+  export; the call is `invalid-argument` at A's line and the walker stops at the cap rather than
+  traversing the table (asserted by wall-time, not just the error). A→B→A reentrant calls are charged
+  to the executing state's budget inside the caller's tick deadline.
 - `cargo test -p sixm-scripting --test commands` asserts typed arguments (an `enum(dial,hangup)` literal
   accepted, a wrong one rejected), a restricted command without its grant refused, and
   `ExecuteCommand` reaching the registered handler.

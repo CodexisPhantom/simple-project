@@ -27,6 +27,11 @@ can be split across datagrams sharing one header and one baseline
 - `crates/core/net/src/lib.rs`: crate doc, mod lines, re-exports.
 - `crates/core/net/src/error.rs`: `NetError`, `Result<T>`.
 - `crates/core/net/src/config.rs`: `NetConfig` (port, ALPN, datagram caps, connection limits).
+- QUIC server limits per [networking.md §2.4](../networking.md#24-transport-abuse-limits): address
+  validation (Retry) enabled, the anti-amplification budget honoured before validation, at most one
+  control stream plus stream 0 per connection (`max_concurrent_bidi_streams` small and fixed), a
+  connection idle timeout, and the half-open stub cap `2 x capacity + 16` with at most 8 stubs per
+  source IP enforced at accept time (the registry half is M3-005).
 - `crates/core/net/src/transport.rs`: `Transport`, `ConnectionLike`, `Listener` — the replacement
   seam.
 - `crates/core/net/src/quic.rs`: `QuinnTransport`, `QuinnConnection`, certificate wiring hook (the
@@ -55,6 +60,9 @@ can be split across datagrams sharing one header and one baseline
   different ALPN string is refused at the TLS layer.
 - `cargo bench -p sixm-net --bench datagram` reports `send_datagram_1k` at or below 400 ns; the
   receive path is allocation-free, asserted by a counting-allocator test (B8).
+- Integration: a raw peer that opens a connection past the half-open cap (8 stubs from one address)
+  is refused at accept time with no session allocated; a peer that sends nothing after connect holds
+  a stub only until the handshake timeout (M3-004) and frees it.
 - No `quinn` type escapes the module: `grep -rn "quinn::" crates/core apps` returns hits only in
   `crates/core/net/src/quic.rs` and `Cargo.toml` files.
 - `cargo xtask layering` passes; `sixm-net` depends on `sixm-common` and `sixm-proto` only.

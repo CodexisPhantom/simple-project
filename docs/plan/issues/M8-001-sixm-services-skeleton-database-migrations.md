@@ -50,8 +50,9 @@ them before the first line is written (see Notes).
   `listing.rs`, `browser.rs`, `mail.rs`, `rate_limit.rs` each land in their own issue.
 - The remaining three migrations (`0002_session.sql`, `0003_license.sql`, `0004_listing.sql`): each
   issue adds its own.
-- TLS termination and ACME, deployment, systemd unit, backups, database provisioning (M10 for
-  packaging; hosting is an operator task).
+- TLS termination and ACME, deployment, systemd unit, database provisioning (M10 for packaging;
+  hosting is an operator task). Backup/restore *drill* and alerting wiring: M8-022 (services.md §13)
+  — deferred from here on purpose, but an owner now exists.
 - Any client-side code, any launcher code.
 
 ## Acceptance criteria

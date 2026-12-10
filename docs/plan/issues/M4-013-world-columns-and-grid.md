@@ -20,9 +20,11 @@ the other M4 issues stand on, and it is where the 80 B per entity figure of §3 
 ## Scope
 
 - `crates/core/world/src/store.rs`: the columns of [§3](../networking.md#3-data) — `generation`, `kind`,
-  `position`, `velocity`, `rotation`, `speed`, `movement`, `health`, `owner`, `ownership_state`, `player`,
-  `attached_to`, `seat`, `bucket`, `last_update_tick`, `violations` — with `kind`, `position`, `grid`,
-  `rebuild_grid`, `spawn`, `despawn` and `apply`.
+  `model`, `position`, `velocity`, `rotation`, `speed`, `movement`, `health`, `owner`, `ownership_state`,
+  `player`, `attached_to`, `seat`, `bucket`, `last_update_tick`, `violations` — with `kind`, `model`,
+  `position`, `grid`, `rebuild_grid`, `spawn`, `despawn` and `apply`. `model` is written only by the
+  server-authoritative spawn path ([M4-016](M4-016-server-entity-creation-and-spawned-message.md));
+  `apply` never writes it, so a client update cannot change what an entity is.
 - `crates/core/world/src/entity.rs`: the parts of generation reuse and free-list handling that M3-007 left
   to the first consumer: a bump on reuse, a stale id resolving to `None`.
 - `crates/core/world/src/grid.rs`: `SpatialGrid` with `insert`, `remove` and `nearest(center, kind, want)`

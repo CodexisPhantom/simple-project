@@ -70,12 +70,13 @@ test is the guard, not decoration.
 
 - Spikes that can change this issue: none
   ([services.md §7](../services.md#7-spike-dependencies)).
-- Open question, needs a decision before the detail endpoint: the listing carries the server's Ed25519
-  identity public key, while [security.md §7.3](../security.md#73-transport) says the master list entry
-  carries "the SHA-256 fingerprint of the SubjectPublicKeyInfo". If the QUIC certificate is self-signed
-  with that same identity key, the client derives the fingerprint locally and nothing is missing; if it is
-  a different keypair, the listing needs one more 32-byte field and the 230-byte arithmetic changes. This
-  issue assumes the first.
+- Resolved: the QUIC certificate is self-signed with the identity key itself
+  ([security.md §7.3](../security.md#73-transport), services.md §6.1). The client derives the
+  fingerprint locally from the listing's public key; no extra field, and the 230-byte arithmetic
+  stands. The console line printing that fingerprint is M8-014's, with its test.
+- Moderation: a listing flagged by M8-023 is absent from browse (services.md §6.4 item 8); this
+  issue's `listed`-and-fresh filter gains a `moderation = ok` condition when M8-023 lands its
+  column. Field whitelist unchanged (moderation state is never serialised).
 - Open question: the `info` document is written by the heartbeat handler (M8-006) but read here; the 1 KiB
   cap must be enforced at write and re-checked at read, or a row written by an older build can exceed it.
 - Pagination is offset-based because the plan says "page 50 per page (initial)"; a listing that appears

@@ -24,9 +24,12 @@ packaging question is M10.
 
 ## Scope
 
-- `apps/launcher/src/update_apply.rs`: the helper command — `--wait-pid`, `--replace`, `--target`
-  parsing, the wait loop with a 30 s ceiling, the copy, the restart with inherited arguments, the error
-  file, and the exit codes.
+- `apps/launcher/src/update_apply.rs`: the helper command — `--wait-pid`, `--replace`, `--target`,
+  `--sha256` (the expected hash of the staged file) parsing, the wait loop with a 30 s ceiling, a
+  re-hash of the staged file immediately before the copy (a mismatch refuses and keeps the old
+  launcher, launcher.md §7.4), the copy, the restart, the error file, and the exit codes.
+- Restart arguments are an allowlist decided by the spawning launcher — none, or one already
+  validated `sixm://` URL — never inherited arbitrary command-line text (launcher.md §7.4).
 - `apps/launcher/src/main.rs`: dispatch to the helper before any window is created or any logging guard
   is opened on a replaced path.
 - `apps/launcher/src/wiring.rs`: the "self-update available" path that stages the artifact, spawns the
@@ -38,7 +41,7 @@ packaging question is M10.
 
 - Choosing the artifact and verifying its signature and hash (M5-005, M5-012).
 - Linux packaging and re-exec ([launcher.md §12](../launcher.md#12-linux-m10), M10, open question 10).
-- Updating the client DLL (M5-003) or the CEF bundle (M7).
+- Updating the client DLL (M5-003) or the CEF bundle (M5-012).
 - Any automatic background update check.
 
 ## Acceptance criteria
@@ -51,6 +54,9 @@ packaging question is M10.
   with the pid and keep the staged file.
 - `cargo test -p sixm-launcher` includes `update_apply::tests::missing_staged_file_starts_the_old_launcher`
   and `update_apply::tests::already_gone_pid_copies_immediately`.
+- `cargo test -p sixm-launcher` includes `update_apply::tests::staged_file_hash_mismatch_refuses_the_copy`:
+  a staged file swapped after download fails the helper's re-hash, the old launcher restarts, and
+  `last-error.txt` names the mismatch.
 - Manual check, recorded in the M5 exit note: a locally staged newer build replaces the running
   launcher, the restarted window shows the new version, and the staged file is deleted afterwards.
 - `cargo run -p sixm-launcher -- --apply-update` with no arguments exits non-zero with one message and

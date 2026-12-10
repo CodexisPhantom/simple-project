@@ -75,9 +75,11 @@ Reuse of a rotated token revokes the whole chain — the standard theft signal, 
   overlap"). Its argon2id-parameter line is delivered by M8-002 and its rotation-operations line by
   M8-015; the split is declared in the milestone report.
 - Lifetimes are initial and tuned here: access 15 minutes, refresh 30 days, refresh at 5 minutes
-  remaining, skew allowance 60 s
-  ([security.md §7.1](../security.md#71-session-token--launcher-to-services-15-minutes)). Any change is
-  written back into that section.
+  remaining, skew allowance 60 s for the access token
+  ([security.md §7.1](../security.md#71-session-token--launcher-to-services-15-minutes)). Skew is now
+  per-artifact `min(60 s, lifetime/6)` (services.md §3.3): 60 s here, 10 s on the join ticket — the
+  earlier flat "60 s on everything" tripled the ticket's usable window and is withdrawn. Any change
+  is written back into that section.
 - The "your session was used twice" mail needs M8-011's mailer; until then the reuse path logs and
   revokes. Recorded as a comment, not a silent gap.
 - Related: [ADR-0008](../decisions/0008-identity.md), M3-013 (frozen id: keys, signatures, session

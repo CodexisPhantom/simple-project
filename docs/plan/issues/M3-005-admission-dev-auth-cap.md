@@ -28,7 +28,11 @@ development connect.
 ## Scope
 
 - `crates/core/net/src/session.rs`: `Session`, `SessionRegistry`, `try_admit(&Hello, peer)`, the
-  capacity check and the 30 s state retention on disconnect.
+  capacity check and the 30 s state retention on disconnect. Also the pre-admission stub registry of
+  [networking.md §2.4](../networking.md#24-transport-abuse-limits): half-open stubs (≤ 8 KiB each,
+  at most `2 x capacity + 16` total and 8 per source IP, 5 s expiry) and the per-IP connection bucket
+  (10/min), both enforced before `try_admit` and freed on admission, rejection or timeout. Stubs are
+  not sessions and never count toward capacity.
 - `crates/core/net/src/auth.rs`: the `TokenVerifier` trait and `DevAuth` (name accepted only in
   developer mode); the central verifier arrives in M8.
 - `crates/core/security/src/admission.rs`: `AdmissionPolicy`, `AdmissionMode` (licensed, developer,
@@ -71,6 +75,9 @@ development connect.
 - Two servers, one with a license-derived limit and one developer-mode, accept and refuse the same
   sequence of joins differently (services tests row 4); both leave the same log line with the
   effective capacity.
+- Unit test: 10 000 half-open stubs attempted from one IP never exceed 8 live stubs or the
+  `2 x capacity + 16` total; expired stubs are swept; an 11th connection from one IP inside a minute
+  is refused at the bucket, and admitted sessions are unaffected by stub pressure.
 - `cargo test -p sixm-security -p sixm-net` and `cargo xtask layering` pass; `sixm-net` still depends
   on neither `sixm-security` nor `sixm-server`.
 

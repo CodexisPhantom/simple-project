@@ -3,7 +3,7 @@
 - Milestone: M4 — Sync v1 = MVP
 - Labels: owner/dev-a, area/client, area/sync, type/feature
 - Size: M
-- Depends on: M2-013, M4-003, M4-007
+- Depends on: M2-013, M4-003, M4-007, M4-016
 - Budget: B1 (<= 1 ms CPU added to the game thread)
 
 ## Context
@@ -17,7 +17,10 @@ and no per-tick ped record, which is why the seat model is worth building before
 
 This is the client half of the seat exchange plus the build-data seat offsets; the grant rules and the
 take-back live in [M4-003](M4-003-ownership-transfer-take-back.md), and the natives
-(`SET_PED_INTO_VEHICLE` with `-1` for the driver seat) come from M2-013.
+(`SET_PED_INTO_VEHICLE` with `-1` for the driver seat) come from M2-013. The vehicles themselves are
+created server-side from config ([M4-016](M4-016-server-entity-creation-and-spawned-message.md),
+[networking.md §7.6](../networking.md#76-entity-creation-server-authoritative-spawn)): no client
+message creates the car this issue puts players into, and v1 client creation stays default-deny.
 
 Work-order coverage: [networking.md](../networking.md#5-work-order) row 20.
 
@@ -58,6 +61,8 @@ Work-order coverage: [networking.md](../networking.md#5-work-order) row 20.
   grant, still sends `movement` and `flags`, and follows the vehicle through the seat offset.
 - `cargo test -p sixm-client seat_denials` maps each `SeatDenied` reason (`TooFar`, `Occupied`,
   `WrongBucket`, `NoDriver`) to the game's own "cannot enter" feedback and keeps the ped free.
+  A request sent while the vehicle is `Transferring` is denied `Occupied` and never queued
+  ([§7.2](../networking.md#72-assignment-and-transfer-seats) as settled); the client may retry.
 - `cargo test -p sixm-client seat_timeout` shows the attempt abandoned after 1 s with the prompt hidden,
   and a grant arriving after the timeout still honoured because the ped is still in range.
 - `cargo test -p sixm-client seat_offsets` reads the four seat offsets from build data and derives a
@@ -78,11 +83,10 @@ Work-order coverage: [networking.md](../networking.md#5-work-order) row 20.
   nothing and keeps walking while it waits, so no rollback exists to test.
 - Nothing on the wire carries a seat *offset*: it is a game fact and lives in build data
   (layering rule 2, [architecture.md](../architecture.md#layering-rules)).
-- Open question, recorded: [§7.2](../networking.md#72-assignment-and-transfer-seats) says the server
-  grants a driver seat when the vehicle is `Free`, `Held(Server)`, or "its owner has been silent for 15
-  ticks", while [§7.1](../networking.md#71-state) also defines `Ownership::Transferring`. Whether a request
-  arriving during a transfer queues, wins, or is denied is not stated; decide it in
-  [M4-003](M4-003-ownership-transfer-take-back.md) and assert it here.
+- Resolved: a request arriving during a transfer is denied `Occupied`, never queued
+  ([§7.2](../networking.md#72-assignment-and-transfer-seats)); asserted in M4-003's `driver_grant` and
+  this issue's `seat_denials`. The door-distance check uses the server's last accepted ped position,
+  not a client-claimed one, so a spammy or lying requester gains nothing (§7.2, §2.4 rate bucket).
 - A passenger cannot own a vehicle, so a vehicle whose driver is silent denies the passenger seat with
   `NoDriver` rather than leaving the car unowned
   ([§4 flows](../networking.md#4-flows) "Enter a vehicle as passenger" item 5).

@@ -65,11 +65,12 @@ expiry and asks for confirmation — this issue is where that number is confirme
 
 - Spikes that can change this issue: none
   ([services.md §7](../services.md#7-spike-dependencies)).
-- Open question, needs the owner (services.md open question 11): is one day past the last artifact expiry
-  the right overlap? The argument for one day: the longest artifact that is not re-issued is the 15-minute
-  session token; the 1-year license certificate is re-signed on rotation for new issuance, and old
-  certificates stay valid until their own expiry, which is why a server offline for longer than the
-  overlap needs `GET /v1/signing-keys` rather than a longer window.
+- Resolved (services.md open question 11, §3.3): the furnishing of one shared set with a 1-day
+  overlap was wrong — it retires the key that signed 1-year certificates. The design is now two
+  purpose-separated sets: auth kids retire at last-issuance + 15 min + 1 day grace; license kids
+  retire only when every certificate they signed has expired or been re-signed, + 1 day. This issue
+  confirms those constants in code (`grep` transcript per its acceptance criteria) rather than
+  re-deciding them.
 - Two key sets, deliberately separate: the services' signing keys (this issue) and the launcher's
   release-signing root and release keys ([ADR-0027](../decisions/0027-release-signing.md), M8-018). The
   four artifacts of [services.md §3.1](../services.md#31-token-format) use the first; the update manifest

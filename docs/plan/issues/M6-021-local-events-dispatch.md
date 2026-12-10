@@ -57,5 +57,5 @@ half and would be two M-sized steps in one issue if the two were merged.
 - Step 7's "Depends on: 6" is honoured (M6-006, the scheduler, because a handler runs as a coroutine body
   and `Wait` inside a handler must reach the scheduler).
 - The plan's step 7 row does not mention the lifecycle hooks; they are added here because
-  [scripting.md](../scripting.md#41-start-a-resource-ensure-phone) step 11 requires `onResourceStart` and
+  [scripting.md](../scripting.md#4-flows) step 11 requires `onResourceStart` and
   no other issue owns it.

@@ -34,7 +34,9 @@ it on every runner and no extra install step is needed.
 - Installing the MSVC toolchain or `link.exe` on a Linux runner.
 - `cargo test --target x86_64-pc-windows-msvc`, which needs a Windows runner and belongs to the
   existing matrix leg.
-- A second linter, `cargo deny`, or dependency policy checks.
+- Dependency policy checks: `cargo deny` and `cargo audit` are
+  [M0-011](M0-011-supply-chain-cargo-deny-and-cargo-audit.md)
+  ([ADR-0029](../decisions/0029-supply-chain.md)), not this issue.
 - The benches job (M0-004).
 
 ## Acceptance criteria

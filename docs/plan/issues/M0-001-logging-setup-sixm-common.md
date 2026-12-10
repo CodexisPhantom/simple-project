@@ -80,8 +80,8 @@ gotcha 1 in [third-party.md](../research/third-party.md)).
   count; registering them in the metrics registry is M0-008.
 - Nothing here may log session tokens, keys or payloads (D7, §2.5); the types that could are in
   `sixm-security` (M3) and must implement `Debug` as `<redacted>`.
-- Inconsistency in the source doc: §2.4 prose gives logging "<= 4 events per frame, <= 1 µs per frame"
-  while the budget table in the same section allows 5 µs for logging. The bench polices per-event
-  cost; which per-frame number stands is an open question for the owner (see report).
+- Resolved inconsistency in the source doc: §2.4 now states both numbers as different things —
+  ≤ 1 µs per frame steady state (4 events × 250 ns) and a 5 µs ceiling including throttle checks.
+  The bench polices the per-event cost that both derive from.
 - Existing state: `crates/core/common/src/lib.rs` is a doc comment and `#![forbid(unsafe_code)]`
   only, `Cargo.toml` declares no dependencies, and the workspace has no `benches/` directory yet.

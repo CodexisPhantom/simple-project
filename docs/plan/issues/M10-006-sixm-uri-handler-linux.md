@@ -47,6 +47,9 @@ launcher. The module tree already reserves the place:
 - `xdg-open 'sixm://127.0.0.1:30210'` opens the launcher and reaches the connect path: the launch
   file the launcher writes carries the same target the address field produces for the same input,
   asserted by comparing the two launch files.
+- The URI-confirmation rule applies unchanged on Linux (launcher.md §9.3): the link shows the
+  target on the Connect screen and nothing spawns or requests a ticket until the user confirms;
+  a forwarded URL is re-parsed on receipt, exactly as M5-016 specifies for Windows.
 - A malformed URI (`sixm://`, a port that is not a number) starts no layer process, keeps the window
   open and shows the error; the URI parser's unit test from M5-006 covers the same inputs on the
   Linux entry.

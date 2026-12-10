@@ -3,7 +3,7 @@
 - Milestone: M4 — Sync v1 = MVP
 - Labels: owner/dev-a, area/client, type/feature, platform/windows
 - Size: M
-- Depends on: M1-005, M2-012, M3-004, M4-001, M4-006
+- Depends on: M1-005, M2-012, M3-004, M4-001, M4-006, M4-016
 - Budget: B1 (<= 1 ms CPU added to the game thread)
 
 ## Context
@@ -31,7 +31,11 @@ Work-order coverage: [networking.md](../networking.md#5-work-order) rows 18 and 
   handover of the first full snapshot.
 - `crates/core/client/src/entity.rs`: the `RemoteEntity` table, the per-session handle map, spawn and
   despawn through `sixm-game-api`, the placeholder until a spawn completes, and the mapping between a
-  snapshot handle and an entity.
+  snapshot handle and an entity. Spawn input is `EntitySpawned { entity, kind, model }`
+  ([§7.6](../networking.md#76-entity-creation-server-authoritative-spawn), [M4-016](M4-016-server-entity-creation-and-spawned-message.md)):
+  it arrives on interest entry before the first snapshot record, names the model from build data, and
+  is validated against the client's `[models]` before any spawn is requested. A snapshot record with
+  no preceding `EntitySpawned` is dropped and counted, never spawned by guessing.
 - `crates/core/client/src/ownership.rs`: the client's view of who owns what (the seat and revocation
   half is [M4-008](M4-008-vehicle-seats-driver-passenger.md)).
 - Join, leave, `EntityExit` and the 60-unseen-snapshot safety net
@@ -60,6 +64,10 @@ Work-order coverage: [networking.md](../networking.md#5-work-order) rows 18 and 
 - `cargo test -p sixm-client entity_table` covers the handle map: a remote ped is created once per
   handle, `EntityExit` despawns exactly one entity, and a handle reused by another entity after an exit
   produces a despawn then a spawn, never a silent re-point.
+- `cargo test -p sixm-client entity_spawned` covers §7.6 on the client: `EntitySpawned` for a vehicle
+  spawns that model (build-data validated) before its first snapshot record applies a transform; an
+  unknown model id and a snapshot record with no `EntitySpawned` are both refused — `SpawnFailed`
+  reported, record dropped, excluded from interest for 10 s — with no substitute model ever spawned.
 - Join visible within 2 s: `sixm-bot --scenario join_leave` writes `own_spawn_done` for the joiner and
   `join_visible` for an observer, and the ticks differ by <= 60 (2 s at 30 Hz), the check
   [observability.md §6.2](../observability.md#62-file-format) makes computable.

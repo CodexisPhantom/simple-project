@@ -29,8 +29,12 @@ revoke every session of the account, or a stolen mailbox turns into a permanent 
   [services.md §2.1](../services.md#21-framework-and-database-proposals-for-owner-review)), and a fake
   mailer for tests.
 - `crates/core/central/src/mail.rs`: the outbox worker — poll `account.mail_job`, render
-  `verify_email` / `password_reset`, send, stamp `sent_at`, increment `attempts`, retry five times with
-  backoff, log one line per state change.
+  `verify_email` / `password_reset` / `password_changed`, send, stamp `sent_at` **and clear `payload`
+  in the same transaction** (a sent job's payload holds a live secret; services.md §9), increment
+  `attempts`, retry five times with backoff, log one line per state change.
+- `crates/core/central/src/account.rs`: a successful password change enqueues a `password_changed`
+  notice to the account address (no secret in it) — a reset the owner never asked for must be
+  visible to them ([security.md §9.1](../security.md#91-account-takeover-passwords-reset-enumeration-stuffing)).
 - `crates/core/central/src/account.rs`: `POST /v1/accounts/verify` — hash the presented 32-byte secret,
   match, set `email_verified_at`, mark the row consumed; single use.
 - `crates/core/central/src/account.rs`: `POST /v1/accounts/password-resets` (always `202`) and
@@ -64,6 +68,12 @@ revoke every session of the account, or a stolen mailbox turns into a permanent 
   → the old password is rejected and every session of the account is revoked (services.md §6 row 10).
 - Mail bodies never contain the password, the password hash or a session token:
   `mail::tests::body_has_only_the_secret` inspects the rendered job payload and the sent body.
+- `mail::tests::payload_cleared_on_send` asserts the row's `payload` is empty after a successful send
+  (the secret does not sit in `mail_job` afterwards), and `--test account_flow` asserts a reset
+  enqueues exactly one `password_changed` mail carrying no secret.
+- Reset-request uniformity: `--test account_flow` asserts unknown-address and known-address reset
+  requests return byte-identical `202` bodies, and (with M8-009's buckets) an over-limit request
+  also returns `202` with no mail enqueued — no existence oracle (services.md §8).
 - An already-registered address produces the same `202` and a "this address is already registered" mail
   to the existing account, not to the requester: asserted in `--test account_flow`.
 - Provider selection and a sending domain with SPF and DKIM are done and recorded as a comment on this

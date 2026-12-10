@@ -24,7 +24,8 @@ leaves the overlay, the server console and the bot's `metrics.jsonl` to the issu
 - `crates/core/telemetry/src/metrics.rs`: `Counter`, `Gauge`, `Histogram`, `Registry`, `Sample` and the
   error type for a name registered twice; bounds sets from §5.1 (per-frame in µs
   `[50, 100, 250, 500, 750, 1000, 1500, 2000, 5000, +Inf]`, per-tick
-  `[1000, 2000, 5000, 10000, 15000, 20000, 25000, 33333, +Inf]`).
+  `[1000, 2000, 5000, 10000, 15000, 16600, 25000, 33333, +Inf]`; the 16600 bound is B5's budget
+  inside the set, as §5.1 specifies).
 - `crates/core/telemetry/src/metrics/registry.rs`: registration with a fixed name table, snapshot
   iteration in a stable order.
 - `crates/core/telemetry/src/metrics/export.rs`: `log_line(&[Sample]) -> String`, the

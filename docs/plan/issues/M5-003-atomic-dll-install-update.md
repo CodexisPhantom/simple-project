@@ -30,6 +30,12 @@ uninstall that must remove only files provably ours.
   rollback, uninstall and a locked target simulated by an open handle.
 - The install-folder creation path: create `%LOCALAPPDATA%\larp\mods` when its parent exists (a
   per-user folder, not a layer file).
+- Folder ACL rules (launcher.md §5): created folders keep the default per-user ACL and are never
+  made world-writable; an existing install folder another user can write to is refused before any
+  write, with the path named. The launcher never requests elevation to work around a refusal.
+- Re-verification at install time: the staged file's hash is recomputed from the same open handle
+  immediately before the rename, closing the window between M5-012's download check and this
+  install (launcher.md §5); `create_new` staging never follows a symlink at the `.part` path.
 
 ## Out of scope
 
@@ -38,7 +44,8 @@ uninstall that must remove only files provably ours.
 - The running-process gate that blocks an install before it starts (`ProcessProbe` is M5-015); this
   issue consumes the gate's error.
 - Shadow scan and the removal dialog (M5-004).
-- The CEF bundle placement ([launcher.md §8](../launcher.md#8-cef-bundle)); M7 owns its layout.
+- The CEF bundle placement ([launcher.md §8](../launcher.md#8-cef-bundle)); the launcher installs
+  it via M5-012, M7-002 owns its layout contract.
 - Touching anything else in the layer's install: never a layer file, never `System32`.
 
 ## Acceptance criteria
@@ -50,6 +57,10 @@ uninstall that must remove only files provably ours.
 - `cargo test -p sixm-layers --features install --test install` runs
   `hash_mismatch_leaves_target_untouched`: a corrupted artifact aborts before the rename and the
   original target is byte-identical afterwards.
+- `cargo test -p sixm-layers --features install --test install` runs
+  `staged_file_swapped_after_verification_is_refused`: bytes replaced between the download-time
+  check and `install` fail the re-hash and the target is untouched; and
+  `world_writable_install_folder_is_refused` for the ACL rule above.
 - `cargo test -p sixm-layers --features install --test install` runs
   `locked_target_retries_then_reports`: with an open handle on the target the call retries three
   times 250 ms apart (>= 750 ms measured), fails with the path and the OS error code, and leaves no

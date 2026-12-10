@@ -38,8 +38,10 @@ disagree about a boundary).
 
 - `RateLimiter` and `Bucket` themselves: M3-010.
 - Account lockout after consecutive failures: M8-003 owns the state, this issue only bounds the rate.
-- Moving counters to a shared store and the sharding threshold: M9
-  ([services.md](../services.md) open question 6).
+- Moving counters to a shared store and the sharding threshold: Later, trigger-checked in M9-012
+  ([ADR-0035](../decisions/0035-single-instance-services-v1.md) — single-instance is the v1 decision,
+  not an oversight; services.md open question 6 is resolved there). The diagnostics-upload and
+  server-report limits are M8-021/M8-023's routes, added to the table here when they land.
 - The generic per-message limits inside the game protocol: `sixm-security`'s own limits, M3-010.
 
 ## Acceptance criteria
@@ -74,10 +76,8 @@ disagree about a boundary).
   of the seven test files listed in [services.md §1](../services.md#1-crates-and-modules). Either that
   tree gains the row or the table-driven route test lives in `session_flow.rs`, which would hide the
   other routes' limits.
-- Open question: whether the per-account key comes from the access token or from the account id in the
-  refresh token on the refresh route, where the access token may already be expired. The table lists
-  "60/h per session" for refresh, so the session id must be readable *before* verification on that one
-  route — worth one line in the design note before coding, because getting it wrong makes refresh
-  unthrottleable.
+- Resolved: the refresh route keys its bucket by `sha256(presented_refresh_token)` — the token is
+  opaque (no session id to parse pre-verification), and trusting an unverified claim would make the
+  limiter rotatable at will (services.md §8). The per-account backstop applies after the row loads.
 - Related: [security.md §7](../security.md#7-identity-on-the-wire) (what a limit protects),
   [services.md §9](../services.md#9-secrets-and-client-exposure) (no token in logs).

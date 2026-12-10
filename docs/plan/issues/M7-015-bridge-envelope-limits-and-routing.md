@@ -49,6 +49,10 @@ endpoint `/__callback` that M7-004 registers.
 - Rejection allocates nothing: a table test over direction (`send` only script to page, `callback` only page
   to script), version mismatch, wrong resource, bad name pattern, depth over 32, `NaN`, and size over 64 KiB
   refuses before parse, with the allocation count asserted zero by a counting allocator.
+- Routing is never by the page: a callback whose body claims a different `resource` or a forged `seq`
+  than the URL host the handler read is `invalid_payload` (route derives resource from the
+  `<resource>.sixm` host, seq is handler-assigned), and a `postMessage` whose `event.origin` is not
+  `https://app.sixm` is dropped by the page-side listener contract ([ui.md](../ui.md#6-the-bridge-scripts-and-pages)).
 - Limits: token buckets and outstanding-callback accounting are exact at the boundary (the 61st message in a
   second is dropped, the 60th is not), and one resource cannot starve another: two resources, one flooding,
   the second still served.

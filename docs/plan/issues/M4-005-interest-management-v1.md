@@ -29,6 +29,10 @@ Work-order coverage: [networking.md](../networking.md#5-work-order) row 15.
   against the previous set.
 - Removal: an entity leaving the set gets a reliable `EntityExit`
   ([§8](../networking.md#8-interest-management-r4)), through the control message of M3-001.
+- Entry is this issue's other half of the diff: an entity entering the set gets a reliable
+  `EntitySpawned { entity, kind, model }` before its first snapshot record (§7.6,
+  [M4-016](M4-016-server-entity-creation-and-spawned-message.md)), driven by the same `InterestDiff`
+  so spawn and exit stay paired by construction.
 - Cadence: recomputed at 5 Hz, not per snapshot, with the pass spread across ticks.
 - N and the cell size read from build data through `SyncConfig`, and stated in `Welcome`.
 - A selection counter (entities in, entities out, selection duration) that
@@ -72,12 +76,12 @@ Work-order coverage: [networking.md](../networking.md#5-work-order) row 15.
 
 - R4 and spike 5 in [risks.md](../risks.md); the spike's limit is consumed here and re-measured in M2 as
   open question 2 of [networking.md](../networking.md#open-questions).
-- Open question, recorded: [§8](../networking.md#8-interest-management-r4) says N "lives in build data",
-  while [§3](../networking.md#3-data) shows `n_ped`/`n_vehicle` in `SyncConfig` with the comment "build
-  data overrides". The build data schema of
-  [game-adapter.md §7.2](../game-adapter.md#72-schema) does not currently show an interest section or a
-  field name. This issue adds the `[interest]` block and its name to that schema, or uses `SyncConfig`
-  alone if the section is rejected; the choice is recorded in the pull request.
+- Resolved: build data `[limits]` (`max_remote_peds`/`max_remote_vehicles`) is the ceiling and the
+  game fact; `SyncConfig.n_ped`/`n_vehicle` is the server operator's choice at or below that ceiling;
+  `Welcome` states the effective values ([§8](../networking.md#8-interest-management-r4),
+  [game-adapter.md §7.2](../game-adapter.md#72-schema)). No `[interest]` block is added. This issue
+  asserts the config value never exceeds the build-data ceiling when both are present, and fails
+  closed at server start if it does.
 - Selection cost is 3 ms/s per client at 5 Hz ([§8](../networking.md#8-interest-management-r4)), well
   inside the tick; the 50 µs bench is the guard against a regression, not the measured expectation.
 - Hysteresis and the 100 m cell size are "initial, tune in M9" and live in config.

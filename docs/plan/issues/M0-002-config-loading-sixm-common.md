@@ -64,7 +64,7 @@ Precedence is environment, then file, then the documented default, as with the l
   continues until the owner says otherwise.
 - Open question: whether `sixm-common` or each binary owns `--config`; this issue assumes the binary,
   because apps parse arguments (convention 6) and the crate must stay free of `clap`.
-- `docs/plan/observability.md` §P1's module tree for `sixm-common` lists `paths.rs` but not
-  `config.rs`, although §P3 calls `config.rs` `sixm-common`'s. The tree should gain the file.
+- Resolved: `docs/plan/observability.md` §P1's module tree for `sixm-common` now lists
+  `config.rs`, matching §P3.
 - Existing state: no TOML config file exists in the repository and `apps/server/src/main.rs` is an
   empty `main`.

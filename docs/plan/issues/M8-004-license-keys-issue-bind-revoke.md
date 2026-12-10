@@ -28,7 +28,11 @@ right.
   — verify the key hash, sign a `LicenseCertificate` through `signing.rs` for the presented public key,
   handle rotation by moving the current `server_key` to `previous_key` with a `previous_until`.
 - `crates/core/central/src/license.rs`: `POST /v1/licenses/{id}/revoke` (admin token) — `status = 1`,
-  `revoked_at`, `revoke_reason`.
+  `revoked_at`, `revoke_reason`, **and clear `listing.server.listed` for that license in the same
+  transaction**. Revocation has three speeds (services.md §5): ticket minting stops at the gate
+  (M8-005), the browser row vanishes at once (this issue + the §7 active-license filter), and the
+  server's own fallback lands at its next heartbeat (M8-006/M8-014). Without the `listed = false`
+  here, effect (b) depends on nobody having cached the row.
 - `crates/core/central/src/license.rs`: the admin-token guard as a `tower` layer over the three admin
   routes, token read from config/env and never logged.
 - `crates/core/central/migrations/0003_license.sql`: `license.license` as
@@ -73,13 +77,13 @@ right.
 - The doc's "1 year (initial)" certificate lifetime and the two-keys-per-license rotation window are
   numbers this issue writes and
   [services.md §5](../services.md#5-license-keys) records; a change goes back into that section.
-- Open question, needs the owner: what the admin token *is* (a static secret in config, a short-lived
-  signed token, or a CLI-only path). The plan says "a privileged token" without a shape; a static
-  secret in config is the smallest thing that works for a two-person team, but it cannot be rotated
-  per action.
-- Open question: `operator_email` is stored per license and is personal data
-  ([services.md §10](../services.md#10-data-retention-and-privacy) lists no retention for it). Either
-  it is dropped or a retention line is added there.
+- Resolved: the admin token is a 32-byte random secret from the environment
+  (`SIXM_SERVICES_ADMIN_TOKEN`), never from the config file, constant-time compared, rotated by
+  restart (services.md §5). Per-action tokens are Later; the compromise runbook is services.md §13.
+- Resolved: `operator_email` retention is now a services.md §10 row — kept while the license exists,
+  nulled 30 days after revocation (the row itself stays for audit). M8-016 enforces the nulling.
+- Rotation window value: services.md §5 now fixes `previous_until` at **7 days** (initial). This
+  issue asserts the stored deadline is `now + 7 days` on rotation; tuning goes through §5.
 - Revocation semantics follow [services.md §5](../services.md#5-license-keys): no new tickets
   immediately, delisting within one heartbeat, connected players stay (open question 5, resolved).
   This issue owns only the state transition; M8-005 and M8-006 own the two effects.
