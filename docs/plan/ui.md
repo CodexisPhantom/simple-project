@@ -81,6 +81,11 @@ the FiveM table of [scripting.md](scripting.md).
   `data:`, `blob:` and `about:blank` are allowed. This is a default-deny policy (D7) and it is
   enforced by SixM, not by the layer: the layer's sandbox filters the *title's* imports only
   (`third_party/larp/crates/larp-loader/src/windows.rs:238-250`), and Chromium does not use them.
+- Every served response carries the CSP header injected by the handler (M7-009):
+  `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'`.
+  `connect-src 'self'` is the one widening that opens no socket: it admits only this origin's own
+  `/__callback/` requests, which the handler above answers in-process. A page-supplied CSP is
+  ignored; injection here is the policy ([security.md](security.md) §11 item 5 states the same `connect-src 'self'` rule).
 
 **Materialization.** A UI page exists only while it is visible. The script side asks for it
 (`SetNuiPageVisible`), the backend creates the iframe, and on hide the page stays loaded until
@@ -214,8 +219,8 @@ Limits, all enforced in `sixm-ui` before anything is parsed or copied:
 | Limit | Initial value | Derivation |
 |---|---|---|
 | message bytes, both directions | 65,536 | ~1,000 short fields of state; a larger payload belongs in `files`, fetched over the `.sixm` origin. Lowered if the M7 bench shows a 64 KiB parse costs more than 0.2 ms of the tick budget |
-| script → page rate | 60/s, 512 KiB/s per resource | one message per paint period is the useful ceiling at `max_fps` 60; 512 KiB/s = 8 × 64 KiB |
-| page → script rate | 30/s, 256 KiB/s per resource | user-driven callbacks; a fast typist is ~10/s; each callback costs a JSON parse plus a Lua call inside the D15 tick budget |
+| script → page rate | 60/s, 512 KiB/s per resource | one message per paint period is the useful ceiling at `max_fps` 60; the byte bucket is separate and binding at 512 KiB/s, so at the full 60/s the average message is ≤ ~8.5 KiB, or eight maximum-size messages per second sustained |
+| page → script rate | 30/s, 256 KiB/s per resource | user-driven callbacks; a fast typist is ~10/s; each callback costs a JSON parse plus a Lua call inside the D15 tick budget; the byte bucket binds the same way (four maximum-size messages per second sustained) |
 | concurrent outstanding callbacks | 64 per resource | prevents a runaway page from pinning the callback queue; excess is refused with `busy` |
 
 Over-limit behaviour: the message is dropped, a per-resource counter increments, one log line per
@@ -227,6 +232,23 @@ to that state on the client's own thread during the tick, through the same event
 ([scripting.md](scripting.md)). The page's `fetch` is answered from the request handler; the response
 is `{"v":1,"seq":N,"ok":true,"payload":…}` or `{"v":1,"seq":N,"ok":false,"error":{"code":"…","message":"…"}}`
 with codes `unknown_callback`, `invalid_payload`, `busy`, `rate_limited`, `resource_stopped`.
+
+**Origin checks — the envelope is never trusted.** The `resource` and `seq` fields in the table
+above are set by SixM, not by the page, and the receiving side derives both itself:
+
+- Script → page: the host script dispatches `postMessage` with the exact target origin
+  `https://<resource>.sixm`, and the page's listener drops any event whose `event.origin` is not
+  `https://app.sixm` (the host page) or whose envelope `resource` is not its own. A page that
+  listens without the origin check accepts messages forged by any other frame in the browser.
+- Page → script: routing is by the request URL's host, which the handler reads (`<resource>.sixm`),
+  never by a `resource` field in the request body. A body that carries a `resource` (or `seq`) the
+  handler did not assign — or one that disagrees with the host — is `invalid_payload`. The `seq`
+  in the reply echoes the handler-assigned sequence, so a page cannot ride another call's reply.
+- Callback flooding is bounded three ways, all in `sixm-ui` before parsing: the 30/s and
+  256 KiB/s buckets, the 64-outstanding cap (excess answers `busy` immediately, never queues
+  unboundedly), and the 5 s timeout that frees the outstanding slot and answers `busy`. One
+  resource's flood cannot starve another resource's callbacks: buckets and outstanding slots are
+  per resource.
 
 ## 7. Focus and input
 
@@ -333,9 +355,25 @@ Install layout, outside every mods folder (R7):
   search order. Nothing is written into `%LOCALAPPDATA%\larp\mods` except `sixm-client.dll` itself,
   because the layer loads every `.dll` it finds there
   (`third_party/larp/apps/larp/src/mods.rs:391`).
-- `version.txt` is written last and checked first; a missing or mismatched file means **Dormant**
-  with a log line, and the launcher offers the repair (its own document covers the download).
-- The client DLL never downloads CEF: the launcher installs it (D11).
+- `version.txt` is the install receipt, written last by whoever installed the bundle and checked
+  first by the client: one line `cef-version`, one `sha256:<hex>` line per file, one
+  `sixm-build` line. A bundle whose `version.txt` is missing, whose version differs from the
+  client's pinned CEF version, or whose any file hash differs is not loaded. `version.txt` is
+  *evidence*, not a trust anchor: the anchor is the signed update manifest's CEF entry (digest and
+  per-file sizes), verified by the launcher before install (M5-005/M5-012, launcher side).
+- **Repair handshake (decided).** On a failed check the client writes `cef-status.toml` atomically
+  (temporary file + rename) in the install root beside `config.toml`:
+  `state = "missing" | "mismatch" | "corrupt"`, `expected`, `found`, and for `corrupt` the one
+  `bad_file` whose hash differed. The launcher reads that file at startup, before Play is enabled
+  for a session that needs UI; it downloads the bundle to a staging directory, verifies it against
+  the signed manifest, renames it into `cef\<cef-version>\`, and writes `version.txt` last. The
+  client re-checks on the next UI start — there is no polling and no in-process IPC; a session
+  already running keeps UI **Failed** until rejoin. The client DLL itself never downloads CEF
+  (D11); M7 owns this layout and the `version.txt`/`cef-status.toml` contracts, the launcher
+  (M5) owns the download, verification and repair trigger. What the launcher does with a pending
+  status file — read at startup and before Play, Play gated with the reason named, one explicit
+  warned override — is decided in [launcher.md §8](launcher.md#8-cef-bundle); this section is the
+  one contract both sides implement.
 
 Config (TOML, read from the install root; the client's config section):
 
@@ -374,12 +412,62 @@ no-op, and no CPU-copy fallback is added (D10). The client otherwise behaves ide
 
 - Default-deny network: nothing leaves a page except a `.sixm` request served from the package
   (§2). The layer's sandbox does not cover Chromium's sockets, so this is enforced here (D7).
-- Capability check: rendering a UI page needs the `ui` capability, and reading a declared callback
-  needs the same; a resource without it gets **Failed** with `ui:capability_denied` (D7).
+- Capability check: rendering a UI page needs the `ui.page` capability ([scripting.md](scripting.md) §5 —
+  the name is `ui.page` everywhere; an earlier draft of this section said `ui`), and reading a
+  declared callback needs the same; a resource without it gets **Failed** with `ui:capability_denied` (D7).
 - The signed package is the only source of page bytes; the cache is content-addressed by
-  `sixm-resources`, so a modified file fails the hash and the page fails to load.
+  `sixm-resources`, so a modified file fails the hash and the page fails to load. Pages are served
+  only from a promoted, verified package ([scripting.md](scripting.md) §4.6): a file still in
+  staging, or failed verification, is a 404, never a half-loaded page.
+- CSP is injected by the request handler on every response (§2); a page cannot widen it, and the
+  handler derives the callback's resource from the URL host and checks origins itself (§6). File
+  serving rejects `..`, absolute paths, drive letters, backslashes and percent-encoded separators
+  before the allowlist check (§2), so traversal never reaches the package store.
 - No page gets a handle to the game, a native, or another resource's origin. The bridge is the only
   channel, and it is typed, sized and rate-limited (§6).
+
+## 11. Internationalisation and accessibility
+
+The boundary is the same one as §2: the platform owns the browser, the host owns nothing about the
+page's content. Neither side translates the other's strings.
+
+**What the platform provides**
+
+- **Locale.** `[ui] locale` in config (§8), a BCP 47 tag defaulting to the OS UI language and
+  falling back to `en-US`. It sets CEF's locale, the host page's `lang`, and the `Accept-Language`
+  the request handler itself never reads (no request leaves the process). The v1 install layout
+  ships `locales\en-US.pak` only, so a non-English locale falls back to English UI strings inside
+  Chromium chrome; page content is unaffected, because translation of page text is the resource's
+  job (below). Additional locale packs ride with the CEF bundle when the launcher installs them.
+- **Text input.** IME composition and commit (§7), keyboard delivery (§7), and device-scale/DPI
+  handling (§4) so text renders at the right size on every display. `postMessage` and callbacks
+  carry UTF-8 JSON; no encoding conversion is applied to page strings.
+- **Focus basics (§7).** One page holds focus and the cursor at a time; key events go only to the
+  focused page; focus release is forced by the 3 s lease expiry and announced as `ui:focus_lost`.
+  The platform guarantees the focused page *receives* Tab, Shift+Tab, arrows, Enter and Esc — it
+  does not decide what they *do* inside the page.
+
+**What resources own**
+
+- **Strings and plurals.** A resource ships its own string tables (in its `files`, §2) and picks
+  the locale via `document.documentElement.lang` / the message payloads it is sent. Pluralisation,
+  gender and date/number formatting are the page's problem; Chromium's `Intl` APIs are available
+  in CEF, and a Lua-side formatted string must be formatted by the resource, not the host.
+- **Fonts.** A page that needs a specific script (CJK, Arabic, Devanagari) ships the font file in
+  `files` and declares `@font-face`; the platform guarantees no particular system font, because CEF
+  under the layer cannot promise the player's desktop fonts.
+- **Direction.** Right-to-left layouts are CSS (`dir="rtl"`, logical properties) in the page. The
+  host page has no chrome to mirror, so the platform does not flip page layout.
+- **Keyboard navigation.** Tab order is DOM order; the resource owns it, owns `:focus-visible`
+  styling (a keyboard user must be able to see where focus is — the platform draws no focus ring
+  of its own), owns arrow-key behaviour inside lists and menus, and owns an Esc/close affordance.
+  A page must never require the mouse: every control reachable by pointer must be reachable and
+  operable by keyboard, because capture (§7) gives the page the keyboard and takes the game away —
+  a mouse-only page traps a keyboard-only player until the lease expires.
+- **Contrast and motion.** Text/background contrast and reduced-motion handling are the page's CSS
+  (respect `prefers-reduced-motion`). The platform's one contribution is honest paint: a page that
+  animates only when its content changes costs no extra composites (§5), so a reduced-motion page
+  is also a cheaper page.
 
 ## Implementation plan
 
@@ -572,7 +660,9 @@ counted in §8.
 
 **Lazy start on connect.**
 
-1. Server sends the resource list; client scripts start; a resource with `ui_page` calls nothing yet.
+1. Server advertises its resources with digests ([scripting.md](scripting.md) §4.6); the client
+   fetches, verifies and promotes any missing package, *then* client scripts start; a resource
+   with `ui_page` calls nothing yet.
 2. The client tells `UiService` the descriptor set. If no descriptor has a page, return: **Dormant**,
    no library loaded.
 3. `UiService` → `Starting`: check install, load `libcef.dll` by full path, `CefInitialize` once,
@@ -660,7 +750,7 @@ counted in §8.
 | 3 | Spike 8 measurements: per-present cost, per-process memory, paint rate, idle retention after `Draining`, keyed-mutex or fence behaviour | M1 spike 8 | S |
 | 4 | Spike 9: input hook capture/release; enumerate the polling APIs the game uses | M1 spike 9 | M |
 | 5 | `sixm-ui`: `error.rs`, `config.rs`, `page.rs`, `frame.rs`, the `UiBackend` trait, and a mock backend; unit tests | M7 | S |
-| 6 | `sixm-ui-cef`: `install.rs`, `library.rs`, `app.rs`, `helper.rs`, `apps/ui-helper`; process starts and exits cleanly | M7 | M |
+| 6 | `sixm-ui-cef`: `install.rs` (layout, `version.txt` check, `cef-status.toml` write on failure, §8), `library.rs`, `app.rs`, `helper.rs`, `apps/ui-helper`; process starts and exits cleanly | M7 | M |
 | 7 | `sixm-ui-cef`: `handler/request.rs` with path rules, allowlist, content types, `/__callback`, default deny; unit tests against a fake package | M7 | M |
 | 8 | `sixm-ui-cef`: `browser.rs` + `frame.rs`, origin per resource, iframe lifecycle, visibility, rects | M7 | M |
 | 9 | `sixm-ui-cef`: `handler/render.rs` + `shared_texture.rs`, verified against spike 8's findings | M7 | M |

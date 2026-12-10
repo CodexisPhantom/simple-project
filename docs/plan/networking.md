@@ -19,6 +19,8 @@ Terms follow `docs/bootstrap/00-context.md` §6: *owner*, *snapshot*, *delta*, *
 4. Nothing is guessed: an unknown protocol version, build or bitcode version is a rejection, never a
    fallback (D12, [ADR-0022](decisions/0022-build-identity.md)).
 5. Every number below is derived in place, or marked "initial, tune in Mx".
+6. v1 has no combat synchronization: health is cosmetic and damage from other players is disabled
+   client-side ([ADR-0030](decisions/0030-no-combat-sync-v1.md)). Full combat sync is Later.
 
 ## 2. Transport
 
@@ -35,11 +37,58 @@ different transport can replace it if the M9 measurement says so.
 | State update (client to server, owner upload) | unreliable datagram | 30 Hz | A position is valid for one tick; reliable delivery would queue stale states |
 | Ack | piggybacked on the state update | 30 Hz | Free |
 | Handshake (`Hello`, `Welcome`, `Reject`) | reliable bidirectional stream 0 | once | Must not be lost; the only place a version can be reported readably |
-| Control (`PlayerJoined`, `PlayerLeft`, `EntityExit`, `SeatRequest`, `SeatGranted`, `SeatDenied`, `OwnershipRevoked`, `TimeSync`) | reliable stream, length-prefixed `bitcode` | event driven | Rare, small, must arrive exactly once |
-| Scripting net events, state bags, resource transfers | reliable stream | later (M6) | [ADR-0017](decisions/0017-fivem-spirit.md) |
+| Control (`PlayerJoined`, `PlayerLeft`, `EntitySpawned`, `EntityExit`, `SeatRequest`, `SeatRelease`, `SeatGranted`, `SeatDenied`, `OwnershipRevoked`, `TimeSync`, `Environment`, `SpawnFailed`, `EntityCreateRequest`, `EntityCreateDenied`, `ResourceAdvertisement`, `ResourceWantList`, `ResourceTransferFailed`) | reliable stream, length-prefixed `bitcode` | event driven | Rare, small, must arrive exactly once. Direction allowlist: §7.8 |
+| Resource files (§4.2) | reliable stream, one per file, ≤ 4 concurrent | join only | Client packages transfer at join ([ADR-0032](decisions/0032-resource-transfer-and-client-cache.md)); banks of bytes with a header, never executed from the stream |
+| Scripting net events, state bags | reliable stream | later (M6) | [ADR-0017](decisions/0017-fivem-spirit.md) |
 
 Two channels, not more: snapshot and echo share the datagram path and header, control messages share
 one stream. A third priority class is added only when a measurement asks for it.
+
+### 2.4 Transport abuse limits
+
+The client is never trusted ([ADR-0007](decisions/0007-security.md)); everything a peer sends before
+and after admission is attacker-controlled. These limits sit in `sixm-net`/`sixm-sync` and fail closed.
+All values are *initial, tune in M3/M9* unless derived here.
+
+- **Handshake amplification.** The `quinn` server enables QUIC address validation (Retry). Until an
+  address is validated the server sends at most the QUIC anti-amplification budget (3x the bytes
+  received from that address, RFC 9000 §8.1) and allocates no session, world or queue state. Volumetric
+  flooding at line rate stays a hosting-level problem ([security.md](security.md) §1); this bounds what
+  the application adds to it: a spoofed `Initial` costs one Retry, not a session.
+- **Half-open connection cap.** Connections that have not yet sent a valid admitted `Hello` each hold
+  one fixed stub (≤ 8 KiB: the capped `Hello` read buffer plus the stub record; the `Hello` itself is
+  ≤ 0.5 KiB, §3). At most `2 x capacity + 16` half-open stubs may exist (derived: two full rounds of
+  legitimate handshakes in flight, plus slack for churn; 32 in developer mode, 272 at 128 players).
+  At most 8 half-open stubs per source IP (initial). Excess connections are refused at accept time,
+  before any read. A stub expires after the handshake timeout below.
+- **Handshake timeout.** 5 s from QUIC connect to a complete `Hello` (initial): a legitimate client
+  sends `Hello` immediately after connect, and 5 s covers a loaded game process without letting a
+  slow-loris peer pin a stub. Timeout closes the connection; it counts against the per-IP bucket.
+- **Per-IP connection rate.** At most 10 new connections per minute per source IP (initial: a player
+  behind NAT reconnecting a few times; a scanner does not get 600 attempts a minute of stub churn).
+  Excess is refused at accept time. Behind the §2.3 launcher relay the peer is the relay; the bucket
+  then keys on the relay connection and the cap is per relay instead (same number, different subject).
+- **Datagram flood.** Per admitted connection, a token bucket of 150 datagrams/s sustained, burst 300
+  (derived: the legitimate rate is one `StateUpdate` per tick, 30 Hz, plus retransmitted control
+  traffic on the datagram path is zero by design, so 5x headroom absorbs jitter and client bursts
+  without admitting a flood; *initial, tune in M3*). Each datagram is also capped at
+  `MAX_DATAGRAM_PAYLOAD` (§2.2) before decode. Excess datagrams are dropped and counted, never queued:
+  the receive queue is bounded (1 024 datagrams per connection, *initial*), and when full the oldest
+  queued `StateUpdate` is dropped, because a stale state update is worthless anyway (§2.1). Sustained
+  excess is a violation and feeds the disconnect counter of §7.3.
+- **Control-stream flood.** Every control frame is length-capped at 4 KiB before decode (the largest
+  legitimate frame is a `Welcome`; names inside frames are capped at 64 bytes, §2.1 in
+  `sixm-proto::limits`). Per-connection control rate buckets: `SeatRequest`/`SeatRelease` 4/s each,
+  burst 8; `SpawnFailed` 1/s, burst 2; `EntityCreateRequest` per §7.6. A frame over its bucket is
+  dropped and counted without a reply (a reply is an oracle, [security.md](security.md) §5.1); repeated
+  excess feeds the same validation disconnect counter (§7.3).
+- **Per-connection memory after admission** is bounded by construction, not by trust:
+  baseline ring ≈ 61 KB plus 2.3 KB of encoder scratch (§3 Data), the bounded queues above, and the
+  handle table (4 096 slots, §5.3). Nothing a client sends can grow any of these: there is no
+  client-sent length that allocates. A decode that would exceed its fixed buffer is dropped whole.
+
+Implementation: M3-003 (QUIC server limits), M3-004 (handshake timeout and caps), M3-005 (half-open
+registry), M4-018 (datagram/control buckets and counters).
 
 ### 2.2 Datagram payload budget
 
@@ -122,6 +171,13 @@ a server-side change, not a client release.
 `Reject` (bitcode): `code: u16` (`0x10` protocol, `0x11` capacity, `0x12` build, `0x13` auth,
 `0x14` banned), `server_protocol: u16`, `server_bitcode: u16`, `limit: u16`, `message: String`.
 
+`Hello` validation is fail-closed and allocation-free: the fixed-layout reader checks the magic and
+every length field against the remaining bytes before reading a variable field, `ticket` is exactly
+163 bytes when present ([security.md](security.md) §7.2), `dev_name` is at most 256 bytes of UTF-8,
+and trailing bytes after the last field are a rejection. A `Hello` over 0.5 KiB is refused before the
+full read is buffered (the §2.4 stub cap). No session, world entity or queue exists before admission
+passes: a rejected or timed-out peer costs one stub until the §2.4 timeout, and nothing else.
+
 **Developer mode and the 8-player cap.** `SessionRegistry::try_admit` enforces
 `capacity = min(config.max_players, license_limit)`, where `license_limit` is `8` without a license key
 (D9, [ADR-0009](decisions/0009-server-licensing.md)) and unbounded with one. The cap is checked before
@@ -146,6 +202,7 @@ snapshot ≤ 50 ms. The 1.5 s share is the risky one: open question 3.
 | Echo | 30 Hz, minimum 12 B even when nothing changed | The upload path needs an ack and a tick reference every tick to stay in lockstep |
 | Snapshot (remote entities) | 20 Hz, on ticks where `(tick + client) % 3 != 0` | 30 / 1.5 = 20; staggering by client spreads snapshot building across the three ticks, two thirds of them per client |
 | Control | event driven, `TimeSync` at 1 Hz | One round trip per second keeps the interpolation clock inside ±5 ms |
+| Environment (`Environment` control message) | on change, at join, heartbeat every 30 s | §4.1: the in-game clock and weather are server state, changed rarely |
 
 Why 20 Hz for remote entities and not 30: the observer interpolates (§9), so its position error is the
 interpolation chord error, not the staleness error. At 20 Hz that chord error is 2 cm for a sprinting
@@ -154,6 +211,85 @@ cost 50 % more bandwidth. Revisit in M4 if the D1 log comparison says otherwise.
 
 The tick is an absolute `u32` counter from server start (wraps after 4.5 years at 30 Hz); `server_tick`
 in `Welcome` anchors the client's clock.
+
+### 4.1 Environment clock and weather
+
+`TimeSync` above is protocol clock sync for interpolation. It is not the in-game time of day. The
+in-game clock and weather are world state, and the server is their only authority: without this, every
+client renders its own single-player time and weather.
+
+- Message: `Environment { version: u32, minute_of_day: u16, weather: u16 }` on the control stream
+  (reliable), sent to every client in the bucket at join (immediately after `Welcome`), when an
+  operator or a server script changes either value, and as a heartbeat every 30 s (*initial, tune in
+  M4*) so a lost change cannot strand a client for a session. `version` is a server-monotonic counter:
+  a client applies only a strictly newer version, which makes a replayed or reordered message a no-op.
+- `minute_of_day` is 0..1439. `weather` is an opaque index into the build-data `[weather]` table
+  (names and ids *to measure*, M2-023); the wire carries no weather name and no native id.
+- Between messages the client advances the clock locally at the server-configured rate
+  (`[environment] clock_rate`, game-minutes per real second; default 1.0 *initial, tune in M4* — the
+  rate is a server-operator fact, not a game fact, and is not asserted here). The 30 s heartbeat
+  bounds the drift a wrong local rate can accumulate.
+- Applying a change to the game goes through `sixm-game-api`; the natives are *to measure* (M2-023).
+  Until they are measured the client stores the values, logs once per change, and renders nothing
+  differently. That is a measured dead end, not a silent one.
+- Cost: about a dozen bytes on the reliable stream at join, on change, and once per 30 s. Inside the
+  200 B/s control allowance of §10.
+
+Server config:
+
+```toml
+[environment]
+minute_of_day = 600        # 10:00, example only
+weather = 0                # index into build-data [weather]
+clock_rate = 1.0           # game-minutes per real second, initial
+```
+
+### 4.2 Resource transfer at join
+
+A client-side resource cannot start from the server's disk: at join the server transfers the
+verified client package (client scripts, shared scripts, `files` — never `server_scripts`) and the
+client promotes it only after every file verifies ([ADR-0032](decisions/0032-resource-transfer-and-client-cache.md);
+field lists and caps are [scripting.md §4.6](scripting.md#46-sending-client-packages-to-the-client-at-join),
+owned there; this section owns the wire classes in `sixm-proto`). The client is never trusted and
+the server is never trusted with code execution on the client (ADR-0007): bytes land in staging,
+hash-checked, and nothing partially verified runs.
+
+Four message classes, all fail closed:
+
+1. **`ResourceAdvertisement`** (server → client, control stream, after admission). One frame per
+   started resource, paginated `part`/`parts` so no frame exceeds the 4 KiB control-frame cap of
+   §2.4; the client assembles all parts of a digest before acting. Per resource: name, version,
+   package digest (SHA-256 over the canonical entry list), key-id and signature when signed
+   (M6-026), the effective client capability set for that resource, and the client file list only —
+   every file's path, size and SHA-256. `server_scripts` entries are absent by construction: the
+   list is built from the client side of the manifest only.
+2. **`ResourceWantList`** (client → server, control stream). After the cache check, the client
+   sends, per advertised digest not cached-and-verified, the missing or changed files, each with
+   `have` = bytes already staged under a matching staging header (0 for a fresh file). A package
+   whose digest is cached-and-verified sends no want and transfers zero bytes.
+3. **File stream** (server → client, one reliable stream per wanted file, at most 4 concurrent).
+   A header frame first — digest, path, size, file SHA-256, and `offset` (the byte to start from:
+   `have` on a resume, 0 otherwise) — followed by the file bytes in offset order. The server seeks
+   to `offset`; a want whose `have` exceeds the advertised size, or whose path is not in the
+   advertisement for that digest, is refused without opening a stream. A staging header whose
+   digest or size no longer matches the advertisement discards the file and restarts it from zero.
+4. **`ResourceTransferFailed`** (client → server, control stream). The client reports a failed
+   package once: resource, digest, file when applicable, and the reason — completed-file hash
+   mismatch (expected and actual digest), signature failure, over-cap advertisement (which cap),
+   or truncated stream. The server logs it and starts neither the resource nor its dependents on
+   that client; it never retries in a loop (the same digest would fail the same way). The same
+   reason is shown to the user by the launcher (launcher.md §8); the server message is for the
+   operator log, not the user surface.
+
+Caps are client-enforced protocol constants ([ADR-0032](decisions/0032-resource-transfer-and-client-cache.md),
+derived in scripting.md §4.6; stated here because the wire carries them): 32 MiB per file,
+512 files per package, 64 MiB per package, 256 MiB advertised per server, at most 4 concurrent
+package streams, 30 s no-progress timeout. All *initial, tune in M6*. Caps are checked on the
+advertisement before any byte moves: an over-cap advertisement fails that package via class 4
+with no stream opened. The server enforces the same caps as a backstop when building the
+advertisement. Admission comes first: no advertisement is sent to a connection that has not
+passed §3, and a second advertisement for a session is a protocol violation (dropped, counted,
+§7.8).
 
 ## 5. Wire format and quantization
 
@@ -195,7 +331,7 @@ An entity is written only if at least one field differs from its acked baseline,
 | `yaw` | 12 | `2π/4096` = 1.53 mrad = 0.088° | 0.044° |
 | `movement` | 5 | enum: idle, walk, run, sprint, jump, fall, land, climb, swim, enter vehicle, in vehicle, dead, 20 free | |
 | `speed` | 6 | 0–8 m/s, step 0.125 m/s | 0.06 m/s |
-| `health` | 8 | 0–255, scaled by `sixm-gta6` | cosmetic |
+| `health` | 8 | 0–255, scaled by `sixm-gta6` | cosmetic only: no combat sync in v1 ([ADR-0030](decisions/0030-no-combat-sync-v1.md)); the server stores and forwards it and nothing gameplay-facing may consume it |
 | `flags` | 4 | on foot, attached, frozen, dead | |
 
 Typical moving ped record: 16 + 8 + 36 + 12 + 5 + 6 = **83 bits** (10.4 B); with an absolute position,
@@ -218,6 +354,10 @@ vehicle is not sent as a free body at all (§7.2): it is attached and costs a fl
 | `velocity` | 30 | 3 × 10-bit signed, step 0.25 m/s, range ±128 m/s (461 km/h) | 0.13 m/s |
 | `flags` | 6 | engine on, braking, rolling, airborne, siren, damaged | |
 | `occupancy` | 68 | 4-bit seat mask + up to 4 × 16-bit occupant handles, only when it changes | |
+
+No record in either table carries a model id. The model a client must spawn is carried exactly once by
+`EntitySpawned` (§7.6) when the entity first enters the client's interest set; a snapshot record for an
+entity the client has no spawn for is dropped and counted, never guessed at.
 
 Typical moving vehicle record: 16 + 8 + 42 + 30 + 30 + 6 = **132 bits** (16.5 B). ±256 m covers
 40 m/s × 1.05 s = 42 m with a 6× margin, and 120 m/s for 2 s.
@@ -258,6 +398,11 @@ Snapshot-delta history, Quake 3 and Source shaped, per client:
    the recovery path, not a special message.
 6. `EntityExit` (reliable) removes an entity from the client and from the ring, so a stale handle can
    never be reused for a different entity.
+7. Sequence replay check: `seq` is a 16-bit serial number. The client drops a snapshot whose `seq` is
+   behind the newest applied `seq` under serial-number arithmetic (RFC 1982 style, window 2^15), and
+   drops one whose `baseline_seq` it has already discarded as too old. A replayed datagram from inside
+   the connection (a modified client re-sending captured bytes in a fresh QUIC packet) therefore
+   changes nothing; the server-side twin of this check is the monotonic-tick row of §7.3.
 
 A partially received snapshot is not applied on the affected datagrams: the client keeps interpolating
 the previous states and the next snapshot refers to the same still-acked baseline. No repair packet and
@@ -283,7 +428,9 @@ pub enum Ownership {
 
 - A player's own ped is `Held(Client(that client))` for the life of the ped.
 - A vehicle is `Held(Client(driver))` while driven, `Free` when nobody is in it, `Held(Server)` while
-  parked and unowned. A server-owned entity is re-sent at 2 Hz from the server's copy and is frozen.
+  parked and unowned. A server-owned entity goes through the same interest and snapshot path as any
+  other entity (§8, §6): its record is omitted while unchanged against the baseline, sent in full on
+  interest entry, and frozen between changes. There is no separate server-entity rate.
 - Ownership is per entity, not per player: one client can own its ped and a vehicle at once.
 
 ### 7.2 Assignment and transfer, seats
@@ -294,10 +441,15 @@ first two, per D1). Seat offsets in vehicle space are **build data**
 rule 2).
 
 - **Entering as driver.** `SeatRequest { vehicle, seat: Driver }` on the control stream. The server
-  grants when the vehicle exists, is `Free`/`Held(Server)`, or its owner has been silent for 15 ticks,
-  and the requesting ped is within 3 m of a door (initial; measured in M2), and both are in the same
-  routing bucket. The grant makes the requester owner of the vehicle and sends `OwnershipRevoked` to
-  any previous owner.
+  grants when the vehicle exists, the driver seat is free, the vehicle is `Free`/`Held(Server)`, or
+  its owner has been silent for 15 ticks, and the requesting ped is within 3 m of a door (initial;
+  measured in M2), and both are in the same routing bucket. The door distance is computed from the
+  server's last accepted position of the requesting ped, never from a client-claimed position: a
+  request that teleports the *claim* gains nothing. A request arriving while the vehicle is
+  `Transferring` is denied with `Occupied` (deterministic; the client retries), never queued — one
+  in-flight transfer per vehicle. Requests are rate-limited per §2.4, and repeated denied spam counts
+  as validation violations (§7.3). The grant makes the requester owner of the vehicle and sends
+  `OwnershipRevoked` to any previous owner.
 - **Entering as passenger.** Same request with `seat: FrontRight`. The vehicle's owner does **not**
   change: the driver keeps simulating it. The passenger's ped becomes attached
   (`attached_to = vehicle`), and from then on the passenger client stops sending ped transforms and
@@ -318,10 +470,16 @@ Every `StateUpdate` record passes `validate_update` before it reaches the world:
 | Teleport | `dist(Δpos) ≤ max_speed × Δt + 2 m` | reject, count, take back on the 3rd in 30 ticks |
 | State change | `movement` and `seat` transitions are legal (no `in vehicle` without an occupancy row, no `dead` to `sprint` in one tick) | reject, count |
 | Monotonic tick | `tick > last_update_tick` and `tick ≥ server_tick − 15` | drop silently (stale or replayed) |
-| Field range | quantized values inside their codec range, `health ≤ 255` | reject, count a violation |
+| Future tick | `tick ≤ server_tick + 30` (1 s of future allowance, initial) and the `input` tick inside the update is non-decreasing per session | drop, count a violation |
+| Field range | quantized values inside their codec range; movement and seat enums inside their defined values; a handle resolves to an entity in the sender's bucket | reject, count a violation |
+| Health | any 8-bit value is in range by construction (the field cannot exceed 255 on the wire) | accepted and cosmetic only ([ADR-0030](decisions/0030-no-combat-sync-v1.md)); no gameplay effect, ever, in v1 |
 
 `max_speed` per kind and movement state comes from M2 measurements in `sixm-gta6` and lives in
-`SyncConfig` (initial: ped walk 3.0 m/s, sprint 8.0 m/s, vehicle 60 m/s; tune in M2). The 1.25 factor and
+`SyncConfig` (initial: ped walk 3.0 m/s, sprint 8.0 m/s, vehicle 60 m/s; tune in M2). Resolved
+with [security.md](security.md) §5.2: there is one validation policy, the per-tick checks above
+(ped sprint 8 m/s, vehicle 60 m/s initial), and no 1 s-window check (12/90 m/s) — security.md
+§5.2 states the same caps and mechanism; M2 measurement and the M4-004 D1 trace tune the numbers,
+they do not resurrect a second policy. The 1.25 factor and
 the 2 m teleport allowance are slack for quantization, tick jitter and simulation order, not for
 cheating: a speed hack has to exceed the limit every tick to be useful, so it is caught on the third
 tick.
@@ -343,13 +501,145 @@ keep sending conflicting state. Observers learn from the snapshot, which now car
 The server keeps the session record for 30 s (initial, tune in M4), sets every entity it owned to
 `Held(Server)` and frozen, and sends `EntityExit` for the ped so observers delete it. A vehicle the
 departed client was driving stays in the world as a frozen object with occupancy cleared, claimable by
-the next player. After 30 s, owned vehicles are despawned and the ped row is freed (generation bump).
+the next player. After 30 s the session record and the ped row are freed (generation bump); vehicles
+are **not** despawned on this timer — a vehicle leaves the world only through §7.6 despawn.
+
+### 7.6 Entity creation: server-authoritative spawn
+
+Nothing above can run without a way for non-player entities to exist in the server world: the D1 test
+needs two players sharing a car plus a parked car (§10.2), and §7.2 grants seats in vehicles that must
+have been created by someone. The server is the only creator. `World::spawn` (§2 interfaces) is called
+by the server simulation thread only, allocates the `EntityId`, and decides the owner (`Held(Server)`
+for a created vehicle; a player ped is created at admission, §3). No client message ever allocates an
+entity id.
+
+**Creation sources, in v1 order of introduction:**
+
+1. **Server config / scenario file**, at startup: a list of spawns the operator placed. This is what
+   seeds the D1 vehicles. Example (positions are operator config values, not game facts):
+
+   ```toml
+   [[spawn]]
+   kind = "vehicle"
+   model = "sultan"          # a build-data [models] name, §7.6 allowlist
+   position = [120.0, 44.0, 0.0]
+   heading_deg = 90.0
+   bucket = 0
+
+   [[spawn]]
+   kind = "vehicle"
+   model = "police"
+   position = [126.0, 44.0, 0.0]
+   heading_deg = 90.0
+   bucket = 0
+   ```
+
+2. **Server scripts** (M6): a server-side script asks the host to create an entity; the host sends the
+   same internal request the config path uses, with the resource's capability checked first
+   (the scripting-side rule is §7.7). The script receives the server `EntityId` only on success.
+3. **Client request** (`EntityCreateRequest`): **default deny.** `allow_client_create = false` in
+   `SyncConfig` for v1, so a client request gets `EntityCreateDenied { reason: Disabled }`. The
+   message exists so a later operator opt-in does not change the wire; the server path below is
+   written and tested with the flag off.
+
+**Model allowlist.** A spawn names a model by its build-data `[models]` name in config (source 1) or
+by 64-bit model id on the wire (sources 2–3, after the server resolves the name/id).
+The allowlist is the intersection of (a) the model's presence in the game build data the server was
+given (`[models]` in `data/builds/<build-id>.toml`, currently `sultan`/`police`/`player_ped`, all
+*to measure* until M2-018/M2-012) and (b) the operator's server config list when one is set.
+A client-chosen model id outside build data is denied even when client creation is enabled: the
+client can never make the server spawn a model the server's build data does not name. On the client
+side the same rule protects the game process from a malicious server: `EntitySpawned` with a model id
+absent from the client's build data is refused, logged, and reported as `SpawnFailed` (§4 flows);
+the entity is excluded from that client's interest set for 10 s, exactly as a failed async spawn.
+
+**Bounds (initial, tune in M4/M9; all fail closed, checked before `World::spawn` allocates):**
+
+| Bound | Value | Derivation |
+|---|---|---|
+| World hard cap | 2 048 entities (§3 Data) | the SoA capacity; no bucket setting may exceed it |
+| Vehicles per bucket | 256 | 128 players at capacity, two vehicles per player in the same bucket; M9 re-derives |
+| Server peds per bucket (non-player) | 128 | one scripted ped per admitted player at 128 players; M9 re-derives |
+| Client-created alive per client (when enabled) | 4 | a requesting player needs a car at hand, not a fleet |
+| Client create rate (when enabled) | 1/s sustained, burst 2, per client | spawn is a rare operator-intent action; the bucket also caps `EntityCreateDenied` spam |
+| Position | inside the absolute codec range (§5.3) and, when build data carries world bounds, inside them | an out-of-range spawn could never be encoded |
+| Kind | `ped` or `vehicle` only | objects/props are Later ([ADR-0031](decisions/0031-server-authoritative-entity-creation.md)) |
+| Bucket | config value (source 1), creator's bucket (source 3); never client-chosen across buckets | a client cannot spawn into a bucket it is not in (D17) |
+
+A denied creation allocates nothing, replies to the requester only, and is counted
+(`sixm_server_entity_create_denied_total{reason}`, named for observability in M4-016). Sources 1–2
+past a cap fail at load/call time with the same counter and a log line; they never evict another
+entity to make room.
+
+**Telling clients.** Creation is announced on the control stream with
+`EntitySpawned { entity: EntityId, kind: EntityKind, model: u64 }`, sent to a client when the entity
+first enters that client's interest set (§8) and again if it re-enters after an `EntityExit`. It is
+sent before the first snapshot record for that entity, so the client knows what to spawn before it
+must move anything; the initial transform rides that first full snapshot record (§6 item 4). The
+reliable stream gives exactly-once delivery per interest entry; a client that receives a snapshot
+record with no preceding `EntitySpawned` drops the record (§5.4 note). Interest exit and server
+despawn both use `EntityExit` (§8); after it, a re-entry sends a fresh `EntitySpawned` and the handle
+generation has moved on.
+
+**Despawn.** Server-only: config reload/removal, an admin action via the server console, a server
+script (M6), or `World` shutdown. `EntityExit` goes to every interested client and the row is freed
+with a generation bump. Clients never despawn server entities except through interest exit during
+their own session (which the server still owns).
+
+### 7.7 Replication rule for script-spawned entities
+
+Scripting exposes client `CreatePed`/`CreateVehicle` (local-only) and a distinct server-side
+creation function returning `EntityId` (scripting.md §2.3 `server-entities`); the v1 WIT
+`entity-kind` has no object arm. Whether anything replicates is a netcode rule, stated once here
+and binding on the M6 scripting work
+([ADR-0031](decisions/0031-server-authoritative-entity-creation.md)):
+
+| Created by | Ped / vehicle | Object | Replicates? |
+|---|---|---|---|
+| Client script | local-only: a game-local entity, invisible to others, no `EntityId`, no wire record | local-only, and absent in v1 (below) | **No.** |
+| Server script | server-created (§7.6 source 2): `Held(Server)`, `EntitySpawned` + snapshots | Later (below) | **Yes**, as a server-owned entity |
+| Server config / operator | §7.6 source 1 | Later | **Yes** |
+
+Consequences, all deliberate:
+
+- A client script cannot promote a local entity into a replicated one. There is no adoption message.
+  With `allow_client_create` on (never in v1 default), `EntityCreateRequest` creates a *new* server
+  entity; the local one still exists only on that client and the script must delete it itself.
+- A server-created ped is frozen at its spawn transform in v1: server scripts set position/heading at
+  creation; moving a scripted ped over time needs a server update path that does not exist yet
+  (open question 16, M6 design). Vehicles are the normal case: a driver claims one via §7.2 and the
+  vehicle then simulates on that client.
+- `DeleteEntity` from a client script deletes only the local entity. Deleting a replicated entity is
+  a server action (§7.6 despawn) — from a server script (M6) or the console.
+- **Objects/props: Later.** v1 has no object wire record, no `n_object` in `Welcome`, and no
+  replicated object spawn ([ADR-0031](decisions/0031-server-authoritative-entity-creation.md)).
+  Build data keeps `[limits] max_remote_objects` as *to measure* so the number exists when the
+  record does. Client-local objects from scripts remain a purely local game call, out of sync
+  scope.
+
+### 7.8 Message direction allowlist
+
+Control messages are typed; a `ControlMessage` arriving from the wrong side is dropped and counted as
+a violation, never acted on. Fail closed, no reply.
+
+- Client → server allowed: `SeatRequest`, `SeatRelease`, `SpawnFailed`, `EntityCreateRequest`
+  (§7.6, denied by default), `ResourceWantList`, `ResourceTransferFailed` (§4.2). Everything else
+  (`PlayerJoined`, `Welcome`, `Reject`, `SeatGranted`, `SeatDenied`, `OwnershipRevoked`,
+  `EntitySpawned`, `EntityExit`, `Environment`, `TimeSync`, `ResourceAdvertisement`) is
+  server → client only. Resource file streams (§4.2 class 3) are server → client only; a
+  client-opened transfer stream is closed without a reply.
+- Server → client: the complement. A server never accepts `SeatRequest` semantics from itself.
+- Datagram kinds are direction-fixed already (§5.2): the server never accepts `Snapshot`/`Echo`
+  from a client, and a client never accepts `StateUpdate` from the server. Wrong-direction kinds
+  are dropped before header decode beyond the kind byte.
 
 ## 8. Interest management (R4)
 
 The client can render only a bounded number of peds and vehicles (R4), so each client receives only the
-nearest N of each kind. N lives in build data, is measured in M2, and is sent to the client in
-`Welcome`:
+nearest N of each kind. The *ceiling* for N is a game fact and lives in build data (`[limits]`,
+measured in M2); the server chooses the actual N at or below that ceiling in `SyncConfig` (§3 Data)
+and sends it to the client in `Welcome`. One source per number: build data caps, config chooses,
+`Welcome` states:
 
 | Setting | Initial value | Where the number comes from |
 |---|---|---|
@@ -371,7 +661,10 @@ Selection rules, in order:
 
 Removal: an entity leaving the set gets a reliable `EntityExit` so the client deletes the remote ped
 deterministically; a client also drops an entity it has not seen in 60 snapshots (3 s) as a safety net
-for a lost `EntityExit`.
+for a lost `EntityExit`. Entry is the mirror image: an entity entering the set first gets a reliable
+`EntitySpawned { entity, kind, model }` (§7.6) so the client knows what to spawn, then its first full
+snapshot record. The interest diff therefore drives both messages; snapshot building never invents a
+spawn.
 
 Cost and cadence: `SpatialGrid::nearest` over 2 048 entities visits ≤ 9 cells and sorts a bounded
 candidate list. The **set is recomputed at 5 Hz**, not per snapshot: interest changes slowly at walking
@@ -438,6 +731,11 @@ Upstream per client                                   ≈ 1 434 B/s ≈ 11.5 kbi
 Server at 8 players: egress 31.6 KB/s, ingress 11.5 KB/s,
 8 clients × 10 records × 20 Hz = 1.6 k records/s encoded
 ```
+
+The ≤ 200 B/s control allowance covers `TimeSync` (1 Hz), `Environment` (§4.1: join, changes, 30 s
+heartbeat), joins/leaves, seats and `EntitySpawned`/`EntityExit`, amortized over a second. A join
+burst (eight spawns at roughly 30 B each) transiently exceeds it; the allowance is a sustained-rate
+budget (*initial, tune in M9*), not a per-second hard cap, and the reliable stream absorbs the burst.
 
 That fits any home link, so the D1 test runs over a simulated 100 ms / 1 % loss link without ever
 touching the loss path.
@@ -726,7 +1024,33 @@ pub enum ControlMessage {
     SeatDenied { vehicle: EntityId, seat: Seat, reason: DenyReason },
     OwnershipRevoked { entity: EntityId, reason: TakebackReason },
     TimeSync { server_tick: Tick, client_tick: Tick },
+    EntitySpawned { entity: EntityId, kind: EntityKind, model: u64 },  // §7.6, on interest entry
+    EntityCreateRequest { kind: EntityKind, model: u64, position: [f32; 3], heading: f32 }, // client -> server, default deny
+    EntityCreateDenied { reason: CreateDenyReason },                    // Disabled | CapReached | ModelNotAllowed | OutOfBounds | RateLimited
+    SpawnFailed { entity: EntityId },                                   // client -> server (§4 flows)
+    Environment { version: u32, minute_of_day: u16, weather: u16 },     // §4.1, server -> client only
+    ResourceAdvertisement(AdvertisedResource),                          // §4.2 class 1, server -> client only
+    ResourceWantList { wants: Vec<ResourceWant> },                      // §4.2 class 2, client -> server only
+    ResourceTransferFailed { resource: String, digest: [u8; 32],         // §4.2 class 4, client -> server only
+                             file: Option<String>, reason: TransferFailReason },
 }
+pub struct AdvertisedResource { // §4.2: one resource, one or more paginated frames (part of parts)
+    pub name: String, pub version: String, pub package_digest: [u8; 32],
+    pub key_id: Option<String>, pub signature: Option<Vec<u8>>,
+    pub capabilities: Vec<String>, pub files: Vec<AdvertisedFile>,
+    pub part: u32, pub parts: u32,
+}
+pub struct AdvertisedFile { pub path: String, pub size: u64, pub sha256: [u8; 32] }
+pub struct ResourceWant { pub package_digest: [u8; 32], pub files: Vec<WantFile> }  // §4.2 class 2
+pub struct WantFile { pub path: String, pub have: u64 }  // have = staged bytes under a matching header; 0 = fresh
+pub enum TransferFailReason {  // §4.2 class 4
+    HashMismatch { expected: [u8; 32], actual: [u8; 32] }, SignatureFailed,
+    OverCap(CapKind), Truncated,
+}
+pub enum CapKind { File, PackageFiles, PackageBytes, ServerTotal }
+// §4.2 class 3: header frame on the per-file reliable stream, then raw bytes in offset order.
+pub struct ResourceFileHeader { pub package_digest: [u8; 32], pub path: String,
+                                pub size: u64, pub sha256: [u8; 32], pub offset: u64 }
 pub fn frame_control(msg: &ControlMessage, out: &mut [u8]) -> Result<usize>;
 pub fn read_control(bytes: &[u8]) -> Result<ControlMessage>;
 
@@ -814,7 +1138,10 @@ impl BandwidthBudget {
 // sixm-world::store and grid
 pub struct World;                                 // SoA columns, see part 3
 impl World {
-    pub fn spawn(&mut self, kind: EntityKind, pos: [f32; 3]) -> EntityId;
+    /// Server-authoritative creation (§7.6): caps and the model allowlist are
+    /// checked by the caller before this allocates; a cap hit is an error, never an eviction.
+    pub fn spawn(&mut self, kind: EntityKind, model: u64, pos: [f32; 3],
+                 heading: f32, bucket: u16) -> Result<EntityId, SpawnError>;
     pub fn despawn(&mut self, id: EntityId) -> bool;
     pub fn kind(&self, id: EntityId) -> Option<EntityKind>;
     pub fn position(&self, id: EntityId) -> Option<[f32; 3]>;
@@ -854,6 +1181,7 @@ impl ClientFrame {
 |---|---|---|
 | `generation` | `Vec<u16>` | 2 |
 | `kind` | `Vec<EntityKind>` (`repr(u8)`) | 1 |
+| `model` | `Vec<u64>` | 8 |
 | `position` | `Vec<[f32; 3]>` | 12 |
 | `velocity` | `Vec<[f32; 3]>` | 12 |
 | `rotation` | `Vec<[f32; 3]>` (yaw, pitch, roll) | 12 |
@@ -868,9 +1196,9 @@ impl ClientFrame {
 | `bucket` | `Vec<u16>` | 2 |
 | `last_update_tick` | `Vec<Tick>` | 4 |
 | `violations` | `Vec<u8>` | 1 |
-| **total** | | **74 B**, 80 B with padding |
+| **total** | | **82 B**, 88 B with padding |
 
-2 048 entities ≈ 164 KB at the padded 80 B (152 KB at the bare 74 B). That number, against a per-entity
+2 048 entities ≈ 176 KB at the padded 88 B (168 KB at the bare 82 B). That number, against a per-entity
 struct with pointers plus an ECS archetype set, is the concrete reason for SoA in D15.
 
 **Per-client encoder state:** 2 × `MAX_DATAGRAM_PAYLOAD` scratch = 2 304 B, plus a `BaselineRing` of 32
@@ -893,16 +1221,19 @@ DC 7A F7 6A                   game build timestamp 1794606036
 
 ```toml
 [net]
-bind = "0.0.0.0:27015"
+bind = "0.0.0.0:30210"     # DEFAULT_PORT, §11
 max_players = 8            # developer-mode cap; 0 means the licence limit
 tick_hz = 30               # fixed by D15
 snapshot_hz = 20           # §4
 interp_delay_ms = 100      # §9, two snapshot periods
-n_ped = 64                 # build data overrides; §8
+n_ped = 64                 # server choice, capped by build-data [limits]; §8
 n_vehicle = 16
 interest_hz = 5            # §8
 require_same_build = true  # §11
 budget_bytes_per_s = 20480 # §10.3
+allow_client_create = false       # §7.6: client entity creation, default deny
+max_vehicles_per_bucket = 256     # §7.6, initial
+max_server_peds_per_bucket = 128  # §7.6, initial
 ```
 
 ### 4. Flows
@@ -974,6 +1305,26 @@ sequenceDiagram
    then reports `SpawnFailed` on the control stream; the server removes the entity from that client's
    interest set and does not retry for 10 s.
 
+**Server spawns a vehicle (config, server script, or client request).**
+
+1. Source: startup config (`[[spawn]]`, §7.6), a server script host call (M6), or a client
+   `EntityCreateRequest`. The server resolves the model name/id against the build-data allowlist.
+2. Checks, before any allocation: kind is `ped`/`vehicle`; model allowed; position in bounds; bucket
+   (config, or the requester's own); per-bucket and world caps not reached; for a client request,
+   `allow_client_create` is on and its rate bucket has a token. Any failure: no entity,
+   `EntityCreateDenied` to the requester only (client source only), counted, done.
+3. `World::spawn` allocates the `EntityId`, writes the `model` column, owner `Held(Server)`, inserts
+   into the grid. The D1 test's shared car and parked car enter the world here, before any client
+   connects.
+4. On the next 5 Hz interest pass, each client whose set gains the vehicle gets
+   `EntitySpawned { entity, kind: Vehicle, model }` on the control stream, then a full snapshot
+   record (absolute transform) on its next snapshot tick.
+5. The client spawns the display vehicle through the async create path (R2) with that model, then
+   interpolates. An unknown model id is `SpawnFailed` (§4 "Spawn a remote player" item 6), never a
+   guessed spawn.
+6. A driver claim is then an ordinary `SeatRequest` (§7.2). A client-created vehicle (flag on) is
+   born `Free`/`Held(Server)` like any other: creation grants no ownership by itself.
+
 **Enter a vehicle as driver.**
 
 1. The client predicts nothing: it sends `SeatRequest { vehicle, seat: Driver }` and keeps walking,
@@ -1019,8 +1370,8 @@ sequenceDiagram
 4. After 60 ticks the entity is `Held(Server)`; ownership is offered back only after three consecutive
    updates that agree within the teleport allowance. A repeat offender stays `Held(Server)` for the
    session and is counted in the metrics ([observability.md](observability.md) owns the counters).
-5. Failure: the revoked client is already gone → the entity stays `Held(Server)` and is despawned
-   through the disconnect path (§7.5). A legal respawn teleport (a `dead` to `idle` transition within
+5. Failure: the revoked client is already gone → a ped is despawned through the disconnect path
+   (§7.5); a vehicle stays `Held(Server)` and claimable (§7.5, §7.6 despawn only). A legal respawn teleport (a `dead` to `idle` transition within
    2 s) is classified as legal, so a false positive needs a second signal.
 
 **Disconnect and rejoin.**
@@ -1071,6 +1422,10 @@ Sizes: S = one issue, M = one or two issues for one person plus AI within 1–3 
 | 24 | Step-up until a budget breaks: logic in `sixm-telemetry::loadtest`, `apps/bot/src/loadtest.rs` wires the connections; publish the curve | M9 | M |
 | 25 | Transport decision point: keep `quinn` or replace it on the M9 numbers | M9 | S |
 | 26 | Hot-path allocation removal, criterion regression gates in CI | M9 | M |
+| 27 | Server-authoritative entity creation: config spawns (the D1 vehicles), model allowlist, per-bucket caps, `EntitySpawned` on interest entry, client create request default-deny ([M4-016](issues/M4-016-server-entity-creation-and-spawned-message.md)) | M4 | M |
+| 28 | Environment replication: `Environment` control message, server clock/weather config, client apply through game-api ([M4-017](issues/M4-017-environment-clock-and-weather-replication.md)) | M4 | S |
+| 29 | Netcode abuse hardening: QUIC address validation, half-open and per-IP caps, datagram/control rate buckets, future-tick and direction checks ([M4-018](issues/M4-018-netcode-abuse-limits.md)) | M4 | M |
+| 30 | Resource-transfer wire classes (§4.2): `ResourceAdvertisement` pagination, `ResourceWantList`, per-file stream header with offset resume, `ResourceTransferFailed`; client caps enforced before allocation ([M6-027](issues/M6-027-resource-transfer-at-join-client-cache.md) consumes; serving side lands there) | M3/M6 | M |
 
 ### 6. Tests
 
@@ -1102,6 +1457,10 @@ Sizes: S = one issue, M = one or two issues for one person plus AI within 1–3 
 | 24 | step-up arithmetic | publishes players against tick time, bandwidth and RAM | the load test | — |
 | 25 | — | the same scenarios on the replacement transport, if any | — | — |
 | 26 | — | allocation counter is zero in every hot loop | 128 bots for 10 min | every bench above becomes a CI gate |
+| 27 | cap and allowlist math, denied-create reasons | bot sees the seeded D1 vehicles; client create request denied by default | `vehicle_roundtrip` starts from a server-seeded car | — |
+| 28 | `Environment` version monotonicity (stale replay is a no-op) | two bots agree on minute and weather after a server change | delayed heartbeat converges both clients | — |
+| 29 | rate-bucket arithmetic at burst boundaries; future-tick and wrong-direction drops | flood bot is dropped and counted, tick stays in budget; seat-request spam denied | cheating-bot scenario extended with floods and replays | — |
+| 30 | advertisement pagination under the 4 KiB frame cap; want-list and offset-resume bounds; over-cap advertisement refused before any stream opens | bot joins twice: first join transfers, second transfers zero bytes; truncated file resumes at `have` | transfer bot (§4.2, M6-027) | — |
 
 Bench budgets derive from D15 ([ADR-0015](decisions/0015-performance-budgets.md)): the server encodes
 ≤ 205 k records/s at 128 players, so 100 ns per record is 2 % of a core; the client decodes 80 records
@@ -1121,6 +1480,8 @@ in M9" and a regression fails review.
 | M4, position-error measurement | error above the D1 threshold | first 30 Hz remote snapshots (§4), then one extra bit per ped axis (§5.5) |
 | M9, transport measurement | `quinn` overhead dominates a budget | step 25 replaces the transport behind `sixm-net`; the wire format is transport-independent by design |
 | M9, bandwidth at 128 | over budget | lower `n_ped`, then 15 Hz remote snapshots, then 11-bit ped offsets (§10.3) |
+| M1-014 (discovery), then M2-022/M2-023, suppression and environment natives | a native set or frequency differs | build-data slots are filled with the measured names/ids; the wire (`Environment`, §7.6) does not change |
+| M4, D1 run with server-seeded vehicles | a seeded vehicle is not visible within the join budget | the spawn path shares the §3 budget; a failure is a spawn-machine item (M2-012), not a wire change |
 
 ## Open questions
 
@@ -1140,3 +1501,6 @@ in M9" and a regression fails review.
 | 12 | Must developer-mode names be unique per server? (Join ticket format and lifetime: [services.md](services.md).) | M3 dev auth, M8 central services | dev mode gains a name reservation; nothing on the wire changes |
 | 13 | Is `bitcode`'s output byte-stable across patch releases, or must the pin be exact down to the patch? | M3 step 4 test, re-checked on every `bitcode` upgrade | if unstable, control messages move to the hand-written encoder too |
 | 14 | Is one simulation thread plus one tokio thread enough at 128 players, or does snapshot building need its own thread? | M9 measurement | add a second snapshot thread sharded by client id; `WorldTick` already groups work per client |
+| 15 | Resolved: one validation policy — the per-tick checks of §7.3 (ped sprint 8 m/s, vehicle 60 m/s initial), matching [security.md](security.md) §5.2; no 1 s-window check (12/90 m/s) exists in either document | tuning only: M2 speed measurement, then M4-004 on the D1 trace (see question 4) | `SyncConfig` limit values change; the mechanism does not |
+| 16 | How does a server script move a server-created ped after spawn (a server update path), given v1 freezes server peds at their spawn transform? | M6 scripting design | a server-side `set_transform` host call feeding `World::apply` as owner `Server`; nothing on the client wire changes |
+| 17 | What are the weather ids and clock natives on 1.0.2.1, and can weather be set by index? | M2-023 measurement | build-data `[weather]` and `[environment]` slots are filled; `Environment` wire fields do not change |

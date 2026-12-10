@@ -20,6 +20,8 @@ In scope, all of it M6 unless marked:
 - the FiveM concepts of D17: resources and their lifecycle, `resource.toml`, net events, exports,
   commands, state bags, routing buckets, convars and `server.cfg`, `CreateThread`/`Wait`, the server
   console, and the typed game API on the client (§6);
+- sending verified client packages from server to client at join (§4.6, [ADR-0032](decisions/0032-resource-transfer-and-client-cache.md));
+- server-side per-resource persistence (KVP, §10.7) and who may run a restricted command (§10.8, [ADR-0033](decisions/0033-player-permissions-ace.md));
 - the eight D18 developer-experience features (§7);
 - the seam the later wasmtime host plugs into (§11).
 
@@ -47,8 +49,10 @@ wit/
     commands.wit           interface commands   register and execute console/chat commands
     players.wit            interface players    the player list, names, routing buckets
     entities.wit           interface entities   the typed game API (client) and entity state
+    server-entities.wit    interface server-entities  server-only replicated creation (§2.2, §7.7 rule in networking.md)
     timers.wit             interface timers     threads, waits, timeouts
     state-bags.wit         interface state-bags entity, player and global state
+    kvp.wit                interface kvp        server-side per-resource persistent key-value store (§10.7)
     convars.wit            interface convars    read and (server) write convars
     ui.wit                 interface ui         the script <-> UI bridge (client, M7)
     log.wit                interface log        `print` and structured logging
@@ -96,8 +100,10 @@ world server {
   import commands;
   import players;
   import entities;
+  import server-entities;
   import timers;
   import state-bags;
+  import kvp;
   import convars;
   export handlers;
 }
@@ -133,11 +139,13 @@ Implementation plan, part 2.
 | `resources` | `GetCurrentResourceName`, `GetResourceState`, `ListResources`, `LoadResourceFile`, `Ensure`, `Start`, `Stop`, `Restart` | both; the mutating four server only | `resources.manage` for the mutating four |
 | `events` | `AddEventHandler`, `RemoveEventHandler`, `TriggerEvent`, `RegisterNetEvent`, `TriggerServerEvent`, `TriggerClientEvent` | both | none for local events; net events must be declared in the manifest |
 | `exports` | `exports("name", fn)`, `exports.res:fn(...)`, `CallExport` | both | none inside a resource; cross-resource calls are typed by the target's manifest |
-| `commands` | `RegisterCommand`, `ExecuteCommand`, `AddCommandSuggestion` | both; a restricted command needs `command.<name>` | none |
-| `players` | `GetPlayers`, `GetPlayerName`, `GetPlayerPing`, `GetPlayerRoutingBucket`, `SetPlayerRoutingBucket`, `KickPlayer` | server | `players.read`, `routing.bucket`, `players.admin` |
-| `entities` | `GetPlayerPed`, `GetEntityCoords`, `SetEntityCoords`, `GetEntityHeading`, `SetEntityHeading`, `GetEntityVelocity`, `GetEntityHealth`, `SetEntityHealth`, `GetPlayerVehicle`, `SetPedIntoVehicle`, `CreatePed`, `CreateVehicle`, `DeleteEntity`, `InvokeNative` | client | `game.read`, `game.write`, `game.spawn`, `game.native` |
+| `commands` | `RegisterCommand`, `ExecuteCommand`, `AddCommandSuggestion` | both; a restricted command needs the resource grant `command.<name>` and, for a player source, the player ACE of §10.8 | none unrestricted; `command.<name>` restricted |
+| `players` | `GetPlayers`, `GetPlayerName`, `GetPlayerPing`, `GetPlayerRoutingBucket`, `SetPlayerRoutingBucket`, `KickPlayer`, `IsPlayerAceAllowed`, `BanPlayer`, `UnbanPlayer` (M8) | server | `players.read`, `routing.bucket`, `players.admin`, `players.ban` |
+| `entities` | `GetPlayerPosition`, `GetPlayerPed`, `GetEntityCoords`, `SetEntityCoords`, `GetEntityHeading`, `SetEntityHeading`, `GetEntityVelocity`, `GetEntityHealth`, `SetEntityHealth`, `GetPlayerVehicle`, `SetPedIntoVehicle`, `CreatePed`, `CreateVehicle`, `DeleteEntity`, `InvokeNative` (15 WIT functions: `CreatePed`/`CreateVehicle` are Lua wrappers over the one client `spawn`, §4.5 — **local-only**: a game-local entity, no `EntityId`, never replicated, [networking.md §7.7](networking.md#77-replication-rule-for-script-spawned-entities), [ADR-0031](decisions/0031-server-authoritative-entity-creation.md); client `SetEntityHealth` is local cosmetic only, no combat sync in v1, [ADR-0030](decisions/0030-no-combat-sync-v1.md)) | client | `game.read`, `game.write`, `game.spawn`, `game.native` |
+| `server-entities` | `CreatePed`, `CreateVehicle`, `DeleteEntity` (server-side names; generated server function `create`/`delete` returning the server `EntityId`, no spawn ticket, no yield) | server only | `game.spawn` |
 | `timers` | `CreateThread`, `Wait`, `SetTimeout`, `ClearTimeout`, `GetGameTimer` | both | none |
 | `state-bags` | `Entity(id).state`, `Player(id).state`, `GlobalState`, `GetStateBagValue`, `SetStateBagValue` | both | `statebag.read`, `statebag.write` |
+| `kvp` | `GetResourceKvp`, `SetResourceKvp`, `DeleteResourceKvp` | server only (§10.7) | `kvp.read` get; `kvp.write` set/delete |
 | `convars` | `GetConvar`, `GetConvarInt`, `SetConvar`, `SetConvarReplicated` | both; setters server only | `convar.read`, `convar.write` |
 | `ui` | `SendNUIMessage`, `RegisterNUICallback`, `SetNuiFocus`, `SetNuiPageVisible` | client, M7 | `ui.page` |
 | `handlers` | the six guest entry points | guest exports | none |
@@ -218,7 +226,7 @@ spelling of every capability name, checked once.
 The glue modules are thin on purpose. Per function they emit one Rust function with three parts: a
 capability check (`capabilities.grants(CAP)` else `Error::CapabilityDenied`), the argument conversion from
 `lua::Value` to the WIT type, and the call plus result conversion. Nothing else, so a reviewer reading
-one generated function knows all sixty others.
+one generated function knows all the others.
 
 `sixm-api.lua` is one `---@meta` file with one class per interface (`---@class SixM.Events`,
 `SixM.Events.TriggerServerEvent`). A second, per-resource stub file types the events, exports and
@@ -255,6 +263,10 @@ coords = "game.read"
 set-coords = "game.write"
 spawn = "game.spawn"
 invoke-native = "game.native"
+
+[interface.server-entities]
+create = "game.spawn"   # server-only, distinct generated function; returns EntityId (networking.md §7.6/§7.7)
+delete = "game.spawn"
 ```
 
 ## 4. The Lua host
@@ -288,15 +300,15 @@ wrappers. Kept and removed, exhaustively:
 | Library | State | Detail |
 |---|---|---|
 | `base` | partial | function list below |
-| `coroutine` | kept, whole | `Wait` is built on it ([ADR-0021](decisions/0021-tick-without-fibers.md)) |
-| `table` | kept, whole | |
-| `string` | kept minus `dump` | `string.dump` emits bytecode that `load` refuses; removed to close the pair |
+| `coroutine` | kept, creation wrapped | `Wait` is built on it ([ADR-0021](decisions/0021-tick-without-fibers.md)). `create`/`wrap` go through a host counter: at most 64 live coroutines per state (§4.4 threads row), so `coroutine.create` cannot bypass the thread cap the scheduler enforces. `resume`/`yield`/`close`/`status`/`running`/`isyieldable` unchanged |
+| `table` | kept, whole | the memory cap is the backstop for `table.concat`; a single C call cannot be preempted (§4.2, last paragraph) |
+| `string` | kept minus `dump`, three functions wrapped | `string.dump` emits bytecode that `load` refuses; removed to close the pair. `rep` and `format` are pre-checked against a 1 MiB per-call result cap, and pattern arguments to `find`/`match`/`gmatch`/`gsub` are capped at 256 bytes (initial, tune in M6; derivation: the largest legitimate single string is a state-bag or KVP value, orders below 1 MiB, and no shipped pattern needs 256 bytes) |
 | `math` | kept, whole | `math.random` reseeded per state from the host RNG |
 | `utf8` | kept, whole | |
 | `os` | partial | kept: `time`, `date`, `clock`, `difftime`. Removed: `exit`, `execute`, `getenv`, `remove`, `rename`, `tmpname`, `setlocale` |
 | `io` | removed | no file access in v1; a resource reads its declared files with `LoadResourceFile` |
 | `package` | removed | no `require`, `loadlib`, `searchers`, `path`, `cpath`; scripts are declared in the manifest |
-| `debug` | partial | kept: `traceback`, a filtered `getinfo`. Removed: `sethook`, `gethook`, `getlocal`, `setlocal`, `setupvalue`, `getupvalue`, `upvalueid`, `upvaluejoin`, `setuservalue`, `getuservalue`, `getregistry`, `setmetatable`, `getmetatable` |
+| `debug` | partial | kept: `traceback`, a filtered `getinfo`. Removed: `sethook`, `gethook`, `getlocal`, `setlocal`, `setupvalue`, `getupvalue`, `upvalueid`, `upvaluejoin`, `setuservalue`, `getuservalue`, `getregistry`, `debug.setmetatable`, `debug.getmetatable` (the `base` `setmetatable`/`getmetatable` stay, for the resource's own tables only; see the metatable rule below) |
 | `ffi` | absent | not part of Lua 5.4 nor of mlua's std libraries; nothing to remove |
 
 `base`, function by function:
@@ -304,7 +316,8 @@ wrappers. Kept and removed, exhaustively:
 - **Removed:** `dofile`, `loadfile` (no filesystem), `require` (no `package`), `load` (replaced),
   `collectgarbage` (replaced), `print` (replaced).
 - **Replaced:**
-  - `load(chunk, name?, mode?)` — accepts a string chunk only, forces `mode = "t"`, refuses a chunk
+  - `load(chunk, name?, mode?)` — accepts a string chunk only, forces `mode = "t"`, caps the chunk at
+    1 MiB (initial; a declared script file is loaded by the host, not by `load`), refuses a chunk
     whose first byte is `\x1b` with `bytecode chunks are refused`, always loads with `_ENV` set to the
     resource's global table, and refuses a function or table as `chunk`. A refusal is counted as a
     sandbox violation.
@@ -335,6 +348,40 @@ Two rules keep the sandbox honest:
 `load` refuses bytecode because bytecode is the standard way to feed a VM bytes that violate its
 invariants; D5 makes this explicit. The refusal is a logged, counted event rather than a silent
 `nil`, so a developer who ships a precompiled chunk sees why it fails.
+
+**Resource-exhaustion guards beyond the VM caps.** The memory cap (§4.3) and the instruction hook
+(§4.4) bound steady-state work, but four single calls can spend a resource's whole budget before
+either fires, so the sandbox re-add pass wraps them and checks *before* the C function runs:
+
+- `string.rep(s, n)`: the wrapper computes `len(s) * n` and refuses a result over 1 MiB;
+  `string.format` with a width or precision that would produce a field over 1 MiB is refused the
+  same way. A refusal is a counted sandbox violation.
+- Pattern functions (`find`, `match`, `gmatch`, `gsub`): a pattern argument over 256 bytes is
+  refused. Lua patterns have no alternation and no repeated captures, so the classic exponential
+  regex blowup does not arise, but a long subject against a heavily starred pattern is still
+  quadratic-plus C time the instruction hook cannot interrupt.
+- `coroutine.create`/`coroutine.wrap`: counted live per state against the same 64 cap as scheduler
+  threads (§4.4); the count falls when a coroutine is closed, finishes, or errors. Nested
+  `coroutine.resume` depth is capped at 32 (initial; the scheduler resumes at depth 1, an export
+  chain adds at most its 8, and anything past 32 is a resume bomb, not a program).
+- Payload conversion at every host boundary (§10.1, §10.2): the Lua-to-`Payload` walker is
+  iterative and stops after 2,048 visited values (initial; derivation: 32 fields × a 64-element
+  list is the largest legal payload, so a conversion that visits more is oversized by construction
+  and must fail before it walks a million-entry table).
+
+Residual risk, stated plainly: one C call already running (a pattern match on a large in-memory
+string, a `table.concat` of an existing huge table) cannot be preempted by the instruction hook.
+The deadline is checked at the next hook firing and at every host boundary, so the overrun is
+bounded to that one call, and M6-005 benches the worst cases. The wrappers above keep the common
+bombs (`string.rep` to the memory cap in one call, format-width allocation) from reaching C at all.
+
+**Metatables and `__gc`.** A script may set metatables on its own tables. Host userdata (state-bag
+handles) carries a locked metatable (`__metatable` set): `setmetatable` on it fails and
+`getmetatable` returns the lock marker, so a script cannot replace the host's `__index` or `__gc`.
+Script `__gc` finalizers run under the same budget hook; at resource stop the host closes
+coroutines, forces one collection under a teardown deadline, logs a failing finalizer once per
+resource, and drops the state regardless — a finalizer that resurrects its table cannot resurrect
+the state, because the registry is dropped with it.
 
 ### 4.3 Memory cap
 
@@ -411,7 +458,91 @@ section exists: a thread is a queue entry, not a kernel stack.
 `Wait` is also how the client hides the async spawn (R2): the Lua `CreatePed` wrapper yields the
 calling coroutine until the spawn ticket reports ready or failed. The author writes the FiveM idiom,
 the host keeps its polled state machine, and only the coroutine is suspended, never a frame. That is a
-deliberate difference from FiveM, where the modder polls too, and it is listed in §6.
+deliberate difference from FiveM, where the modder polls too, and it is listed in §6. The client
+spawn is **local-only**: the ticket resolves to a game-local handle, never an `EntityId`, and the
+entity is never replicated and cannot be promoted ([networking.md §7.7](networking.md#77-replication-rule-for-script-spawned-entities),
+[ADR-0031](decisions/0031-server-authoritative-entity-creation.md)). Replicated creation is the
+server-side `server-entities.create` (§2.3): a distinct generated server function needing
+`game.spawn`, returning the server `EntityId` synchronously, with no ticket and no yield.
+
+### 4.6 Sending client packages to the client at join
+
+A server-side resource starts from the server's local store. A client-side resource cannot: the
+client receives the package over the wire at join, before any client script of that resource runs.
+This is M6 work ([ADR-0032](decisions/0032-resource-transfer-and-client-cache.md), issue M6-027);
+`sixm-resources::fetch` downloads over `sixm-net` reliable streams, as [security.md](security.md)
+names the module. The server never starts a client resource from bytes the client has not verified,
+and never sends `server_scripts` to a client.
+
+**Advertisement.** After admission (security.md flow A step 8), the server sends one resource
+list message on the reliable control stream. Per started resource it carries: name, version,
+package digest (SHA-256 over the canonical entry list, §3 Data), key-id and signature when the
+package is signed (M6-026), the effective client capability set the operator granted (§5), and the
+client file list: every `shared_scripts` and `client_scripts` entry and every `files` entry, each
+with its size and `sha256`. `server_scripts` entries are absent by construction — the list is built
+from the client side of the manifest only, so a server bug cannot leak server code through it.
+
+**Fetch.** The client checks its cache index (§4.6, Cache). For each advertised package whose
+digest is not cached-and-verified it sends a want list of missing or changed files, then receives
+each file on a reliable `sixm-net` stream: a header (resource, digest, path, size, file sha256)
+followed by chunks in offset order. At most 4 package streams run at once (initial, tune in M6
+with M3 transport; enough to fill a round trip, few enough that one server cannot force the client
+to hold 100 half-written files). Streams carry no code execution: bytes land in a staging directory
+`cache/staging/<package-digest>.<session-id>/`, never in a runnable location.
+
+**Verify, then promote.** A file is complete only when its received length equals the advertised
+size and its recomputed `sha256` equals the advertised hash. The package is promoted — staged
+directory renamed to `cache/packages/<package-digest>/` in one atomic rename — only when every
+file verified, the manifest re-validates (§8 path rules), and the signature check passes at its
+tier. A publisher key is trusted for this join when it comes from either: the client's local trust
+store (`%LOCALAPPDATA%\SixM\trust\publishers.toml`, written by the user or the launcher, never by
+the server), or the operator trust policy the server sends signed with its identity key (the same
+key the QUIC handshake pinned, security.md flow A) naming that key-id — the client then verifies
+the operator's statement and the publisher's signature separately, trusting neither alone
+(security.md §10). An advertised key-id trusted by neither source fails the package in licensed
+mode; a package with no signature at all fails in licensed mode when a trust source exists for
+that resource name, and otherwise is accepted on the authenticated server channel (the operator's
+server-side trust check of M6-026 ran before advertisement) with the accepted tier logged.
+Developer mode accepts unsigned packages with one warning, matching M6-026. A partially verified
+package is never promoted and never run; staging bytes are deleted on failure.
+
+**Caps** (protocol constants enforced by the client before allocating, not manifest fields — a
+resource cannot raise its own download cap; all initial, tune in M6):
+
+| Cap | Value | Derivation |
+|---|---|---|
+| per file | 32 MiB | covers a UI bundle or a data file; past this the resource splits the file |
+| files per package | 512 | the §3 Data manifest cap for one script section; the same order of magnitude |
+| per package | 64 MiB | 512 files × a small average, and it bounds join time at low bandwidth |
+| advertised total per server | 256 MiB | a server whose client payload exceeds this is told to trim or split resources; the client refuses the excess resources, last in list order first |
+| client cache, all servers | 512 MiB | two full servers' payloads on disk; eviction below |
+
+A stream that makes no progress for 30 s is abandoned and its file restarts (below). Caps are
+checked on the advertisement, before any byte moves: an over-cap advertisement fails that package
+without a transfer.
+
+**Resume and restart.** A dropped stream resumes at file granularity with a byte offset: the
+staging file keeps its received length beside a header naming the expected size and sha256, and on
+reconnect the client reports `have = length` for that file; the server seeks and continues. A
+staging header whose digest or size no longer matches the advertisement discards the file and
+restarts it from zero. A *completed* file whose hash mismatches is never resumed — a size-matching
+but wrong file is corruption or tampering, so it is deleted and the package fails (below); a
+truncated transfer (short length, dropped stream) is the only case that retries, once per file.
+
+**Mismatch.** On any completed-file hash mismatch, signature failure, or over-cap advertisement:
+the staged package is deleted, the resource and its dependents do not start on that client, the
+reason (resource, file, expected and actual digest) is shown in the launcher's server profile and
+the client log, and other resources continue ([security.md](security.md) §4 flow D). No retry loop:
+the same digest would fail the same way.
+
+**Cache.** Content-addressed by package digest, so two servers running the same package share one
+copy. The index (`cache/index.toml`) records digest → resource name, size, last-used time. Before
+a cached package's client scripts start, every file's `sha256` is recomputed against the index;
+a mismatch deletes the package and treats it as a mismatch above (one refetch of the *hostile or
+corrupt cache* case is allowed, because the server did nothing wrong — the refetch either
+verifies and promotes, or fails as a completed-file mismatch). When the cache exceeds 512 MiB,
+whole packages are evicted least-recently-used first, never one named in the current session's
+advertisement; the sweep runs at join and at client start.
 
 ## 5. Capabilities
 
@@ -423,21 +554,27 @@ cannot be skipped by adding a function.
 |---|---|---|---|
 | `game.read` | position, heading, velocity, health, vehicle, input through the typed API | not applicable | dev-mode grant when declared |
 | `game.write` | move entities, set health, put a ped in a vehicle | not applicable | dev-mode grant when declared |
-| `game.spawn` | `CreatePed`, `CreateVehicle`, `DeleteEntity` (R2) | not applicable | dev-mode grant when declared |
+| `game.spawn` | client `CreatePed`, `CreateVehicle`, `DeleteEntity` (local-only, R2); **server** `server-entities.create`/`delete` (replicated, returns `EntityId`) | **denied**; explicit grant needed | dev-mode grant when declared |
 | `game.native` | `InvokeNative(id, cells)`; the id must exist in build data | not applicable | **denied**, needs an explicit grant |
 | `statebag.read`, `statebag.write` | bags of entities and players the resource does not own, and `GlobalState` | granted | granted |
 | `players.read` | the player list and names | granted | not applicable |
 | `players.admin` | kick, and the routing bucket of another player | denied | not applicable |
+| `players.ban` | add or remove an entry in the server's ban list ([services.md §4.1](services.md), [ADR-0034](decisions/0034-per-server-bans.md)); arrives with M8-020 | denied | not applicable |
 | `routing.bucket` | move any player to another bucket | denied | not applicable |
 | `convar.read`, `convar.write` | read every convar; write a replicated one | partial without the grant (§10.6) | never |
 | `resources.manage` | `Ensure`, `Start`, `Stop`, `Restart` from a script | denied | denied |
+| `kvp.read`, `kvp.write` | read / set or delete the resource's own server-side KVP store (§10.7) | granted when declared | not applicable: no client KVP in v1 |
 | `ui.page` | implied by `ui_page` in the manifest | not applicable | granted |
 | `command.<name>` | run one restricted command | per command in `server.cfg` | per command |
 | `net.trigger` | emit this resource's own declared net events | not requested: it follows from declaring the event | not requested |
 
 Grant sources, in priority order: `server.cfg` (`grant <resource> <capability>`,
 `revoke <resource> <capability>`), a developer-mode auto-grant of the capabilities a manifest
-declares (D9 dev mode, logged loudly at start), then the built-in defaults above. A requested
+declares (D9 dev mode, logged loudly at start), then the built-in defaults above. On the client
+the effective set is what the server advertised for that resource at join (§4.6) intersected with
+what the manifest declares: a client script never self-grants a capability the server did not
+advertise, and in a licensed session the developer-mode auto-grant does not apply on the client at
+all. A requested
 capability with no grant fails the start with the missing list, and the console prints the exact
 `grant` line to paste, so the fix is a copy-paste rather than a hunt. `game.native` additionally
 requires the native id to exist in `data/builds/<build-id>.toml`
@@ -461,7 +598,9 @@ shape and the semantics are identical.
 | `exports("name", fn)`, `exports.res:fn(...)` | same | Cross-resource calls are validated against the target's declared export signature, and the callee must not yield (§10.2) |
 | `RegisterCommand(name, cb, restricted)` | same | `restricted = true` needs a `command.<name>` grant; arguments are declared with types, so the console completes and the handler gets typed values |
 | `CreateThread(fn)`, `Wait(ms)`, `SetTimeout` | same | Lua coroutines driven by the server tick or the game frame; no OS fibers ([ADR-0021](decisions/0021-tick-without-fibers.md)). `Wait` inside an export handler is an error |
-| `CreatePed`, `CreateVehicle` | `CreatePed`, `CreateVehicle` | Return a ticket immediately; the Lua wrapper yields the coroutine until the async game spawn finishes (R2), so the script reads like a blocking call without blocking a frame |
+| `CreatePed`, `CreateVehicle` | `CreatePed`, `CreateVehicle` | Client side: return a ticket immediately; the Lua wrapper yields the coroutine until the async game spawn finishes (R2), so the script reads like a blocking call without blocking a frame. The client result is **local-only** — a game-local handle, no `EntityId`, never replicated, no promotion path ([networking.md §7.7](networking.md#77-replication-rule-for-script-spawned-entities), [ADR-0031](decisions/0031-server-authoritative-entity-creation.md)). Server side: the same Lua names call the distinct generated `server-entities.create` (§2.3), which needs `game.spawn` and returns the server `EntityId` synchronously; only that entity replicates |
+| `SetEntityHealth` | `SetEntityHealth` | Client side: local cosmetic only — v1 has no combat sync ([ADR-0030](decisions/0030-no-combat-sync-v1.md)), so a client-set health value is never damage authority and no other player's damage is applied locally |
+| `CreateObject` | absent in v1 | No `object` arm in the v1 WIT `entity-kind`, and no `CreateObject` Lua wrapper: replicated objects/props are Later (L12, [ADR-0014](decisions/0014-later-scope.md), [ADR-0031](decisions/0031-server-authoritative-entity-creation.md)) |
 | `Entity(id).state`, `Player(id).state`, `GlobalState` | same | Same access syntax; a replicated bag is capped at 8 KiB per entity (§10.4), so one resource cannot push a megabyte through a delta |
 | `SetPlayerRoutingBucket` | same | Same meaning, `u32` bucket id; buckets are enforced in interest management, so two buckets never see each other |
 | `GetConvar`, `SetConvar`, `SetConvarReplicated` | same | Reads are limited to public convars plus the resource's own `setr` values unless `convar.read` is granted; a convar marked secret is never replicated |
@@ -474,8 +613,10 @@ shape and the semantics are identical.
 | `SetNuiFocus(hasFocus, hasCursor)` | `SetNuiFocus(has_focus, has_cursor)` | Same two booleans; the lease is renewed by the host page and force-released after 3 s, so a hung page cannot trap the player ([ui.md](ui.md) §7) |
 | (none; the page is loaded for as long as the resource runs) | `SetNuiPageVisible(visible)` | SixM-only. A visible page costs one renderer, so a page exists only while visible and is destroyed after `idle_page_secs` ([ui.md](ui.md) §2) |
 | natives called directly, `Citizen.InvokeNative` | typed game API; `InvokeNative(id, cells)` behind `game.native` | D17: client game access goes through a typed, game-agnostic API (`sixm-game-api`); raw natives are a declared capability checked against build data |
-| `PerformHttpRequest`, `SetHttpHandler` | absent in v1 | No `http.request` capability: the client network path is unverified under a layer (R3) and a fetch primitive multiplies the R9 surface. Later, behind a capability with an allowlist |
+| `PerformHttpRequest`, `SetHttpHandler` | absent in v1 | No `http.request` capability: the client network path is unverified under a layer (R3) and a fetch primitive multiplies the R9 surface. Later (L10, [ADR-0014](decisions/0014-later-scope.md)), behind an `http.request` capability with an operator allowlist |
+| (client download of the package is implicit in FiveM) | fetch at join (§4.6) | The server advertises name, digest and per-file sha256; the client fetches only missing/changed client files over a reliable stream, verifies, and promotes atomically. `server_scripts` are never sent |
 | `LoadResourceFile` | `LoadResourceFile` | Reads only the files listed in the manifest `files`; a path outside the list is an error, not a `nil` |
+| `SetResourceKvp`, `GetResourceKvp`, `DeleteResourceKvp` | same names, server only (§10.7) | The resource's own namespace only (no other resource's argument — FiveM's cross-resource form is not kept), quota-capped, behind `kvp.read`/`kvp.write` |
 | one global table per side | one state per resource | Resources cannot see each other's globals. Buys isolation, costs the "put a helper in a shared script and read it everywhere" trick; the replacement is `exports` |
 | Lua 5.4 | Lua 5.4 | Same version, same semantics, same scripts; only the sandbox and the typed layer differ |
 | `require` | absent | Scripts are declared in the manifest; a directory of files is a script list, not a module loader. Added later if it is missed (§Open questions) |
@@ -785,14 +926,24 @@ match, which is what makes the caller's stubs correct. A cross-resource call run
 caller's coroutine on the same thread; the callee's handler must not yield, and a `Wait` inside it is
 an error (`export-yielded`) rather than a deadlock. Calls nest at most 8 deep, so mutual recursion
 errors instead of exhausting the stack; a call into a stopped resource is an error carrying its state.
+Arguments and returns cross as `Payload`s under the §8 caps, converted by the bounded walker of
+§4.2 — an oversized Lua table from the caller is `invalid-argument` at the call site, never a
+partial conversion. Budget accounting follows the executing state: while the callee runs, its
+instruction hook and memory cap apply and its slices are charged, but the caller's tick deadline
+still bounds the whole chain, so A→B→A cannot spend more wall time than one tick allows.
 
 ### 10.3 Commands
 
 `RegisterCommand(name, handler, restricted)`. A command can be registered on the server, on the
 client, or both; the console sends the server form. `restricted = true` requires the grant
-`command.<name>`, given in `server.cfg` with `grant <resource> command.kick`. Arguments are declared,
+`command.<name>`, given in `server.cfg` with `grant <resource> command.kick`. That grant is the
+*resource's* permission to handle a restricted command. Whether the *player* who typed it may run
+it is a separate, per-player decision: the ACE check of §10.8. For a player source both must pass;
+for the console source the ACE check is bypassed (§10.8). Arguments are declared,
 so the handler receives typed values (`sub = "enum(dial,hangup)"`) and the console and chat can
-complete them. `AddCommandSuggestion` keeps the FiveM shape.
+complete them. `AddCommandSuggestion` keeps the FiveM shape. The source player is attributed by
+the server's session layer, never by the client's payload, so a client cannot type a command "as"
+another player.
 
 ### 10.4 State bags
 
@@ -829,6 +980,87 @@ directive fails the boot with a line number, because a typo in an operator's cfg
 not a silently ignored line. Convars: `set` is server-only and never leaves the process; `setr` is
 replicated and needs `convar.write`; a convar whose name matches `*_secret`, or that `server.cfg`
 lists with `secret`, is readable by no client script.
+
+### 10.7 Per-resource persistence: KVP (server side only)
+
+Resources need durable storage across restarts (a ban list, a user setting) and v1 gives them
+exactly one: a server-side key-value store scoped to the calling resource. FiveM's names and shape,
+with the cross-resource form dropped (§6).
+
+```lua
+SetResourceKvp("owner", "42")          -- string values only in v1
+local owner = GetResourceKvp("owner")  -- string or nil
+DeleteResourceKvp("owner")
+```
+
+- **Scope is implicit.** The namespace is the calling resource; there is no resource argument, so a
+  script cannot read or write another resource's store. Sharing stays possible through `exports`
+  (§10.2), which is typed and counted.
+- **Capability.** Reads need `kvp.read`, writes and deletes `kvp.write` (§5; granted when declared,
+  revocable by the operator). A denied call is a host error (security.md flow E), never a silent
+  no-op.
+- **Quotas** (initial, tune in M6; derivations in the M6-028 issue): key ≤ 128 bytes UTF-8;
+  value ≤ 64 KiB; 1,024 keys per resource; 16 MiB total per resource; 256 MiB total across all
+  resources on one server; 60 writes/s per resource (a write is a rename, §10.7 storage — the cap
+  keeps a hot loop from turning into a rename storm). Over-quota and over-rate calls are host
+  errors naming the cap.
+- **Storage.** `<server-data-dir>/kvp/<resource>/`, one file per key named by the key's SHA-256 hex,
+  so any key string is a safe filename. A write goes to a temporary file in the same directory,
+  is flushed, then renamed over the target: after a crash the key holds the old or the new value,
+  never a torn one. The resource name is validated (§8) before it becomes a directory name, so no
+  traversal out of the KVP root. Reads are served from an in-memory map loaded lazily at first
+  access; writes are write-through, so a stop or crash loses nothing acknowledged.
+- **Lifetime.** Keyed by resource *name*, not digest: a resource update keeps its data (the new
+  version is the same publisher's code — the trust decision of M6-026 already covers it). Uninstall
+  leaves the directory in place; `sixm kvp delete <resource>` (M6-028) removes it on operator
+  request. There is no TTL in v1.
+- **No client KVP in v1.** Decided, not deferred by omission: a client-side store would be keyed by
+  (server, resource) on the player's disk, would need its own cross-server quota and eviction story
+  on top of §4.6's cache, and serves no M6 exit criterion. Server-side state that must reach a
+  player travels as state bags or events, where the server is the authority. Revisit Later if a
+  resource needs offline client settings.
+
+### 10.8 Player permissions: a minimal ACE model
+
+Capabilities (§5) are per *resource*. Nothing in §5 decides which *player* may run a restricted
+command (§10.3). That decision is an ACE check, in FiveM's shape and deliberately smaller:
+
+```text
+# server.cfg
+add_ace identifier:account:123456789012345678901234567890 group.admin allow
+add_principal identifier:account:123456789012345678901234567890 group.mod
+add_ace group.mod command.kick allow
+add_ace group.admin command.kick allow
+add_ace identifier:account:999999999999999999999999999999 command.kick deny
+```
+
+- **Principals** are `identifier:<type>:<value>` strings and `group:<name>` strings. An
+  `add_principal <subject> <group>` line makes the subject a member of the group, transitively
+  (a group may be a principal of another group). `add_ace <principal> <ace> allow|deny` grants or
+  refuses one ACE string. ACE strings are opaque (`command.kick`, or a resource's own
+  `bank.withdraw`); the one namespace the platform reserves is `command.<name>`, read by §10.3.
+- **Evaluation.** Default deny. A `deny` line for any principal the player holds wins over every
+  `allow`, regardless of order (pinned before allowed, so a later broad allow cannot resurrect a
+  refused player). Group membership is resolved once, at admission, into the session's effective
+  ACE set; `server.cfg` is read at boot, so changing ACE lines needs a restart in v1.
+- **Identifiers.** In a licensed session the identifier is `identifier:account:<u128>` from the
+  verified session token (security.md §3), so it cannot be forged by the client. In developer
+  mode (D9) there is no account: the identifier is `identifier:dev:<name>` from dev auth, which
+  any local client can claim — ACE lines for dev identifiers are a convenience for a local server,
+  never a security boundary, and the boot log says so once. Offline mode uses `identifier:dev:`
+  the same way. No automatic group membership exists in any mode: an operator who wants a dev-mode
+  admin adds the `add_principal` line above.
+- **The check.** `IsPlayerAceAllowed(player, ace)` (server only, `players.read`) answers for any
+  connected player from that player's effective set. A restricted command typed by a player runs
+  only when the resource holds `command.<name>` (§10.3) **and** `IsPlayerAceAllowed(source, "command.<name>")`
+  is true; a refusal is dropped, counted, and answered in chat with a plain "not allowed" (the
+  player is the one asking, so this is no oracle). The **console always passes**: command source
+  `none` (the operator at the server) skips the ACE check, because the console is already the
+  trusted boundary — a resource still needs its `command.<name>` grant to have registered the
+  handler at all.
+- **Where it lives.** Grammar in `sixm-resources::config` (M6-010's file, extended by M6-029);
+  evaluation in `sixm-security::ace`, beside `capability` (M6-029). Player ACEs are not
+  capabilities and never enter `CapabilitySet` or `capabilities.toml`.
 
 ## 11. The later wasmtime host
 
@@ -888,6 +1120,7 @@ src/
   export.rs                   export registry, typed call, depth limit, yield rejection
   command.rs                  command registry, typed arguments, command grants
   state_bag.rs                entity, player and global bags, dirty tracking, caps, metatables
+  kvp.rs                      Get/Set/DeleteResourceKvp glue over ServerApi (§10.7; store is in sixm-resources)
   convar.rs                   the convar view a script sees, read rules, replicated writes
   profiler.rs                 counters, EWMA, snapshots, NDJSON export
   diagnostics.rs              ScriptError construction, chunk-name mapping, trace rewriting
@@ -916,7 +1149,9 @@ src/
   store.rs                    the installed set, name to package, version selection
   order.rs                    dependency graph, topological order, cycle detection
   lifecycle.rs                ensure/start/stop/restart state machine and its events
-  config.rs                   server.cfg parsing: directives, convars, grants, secrets
+  config.rs                   server.cfg parsing: directives, convars, grants, secrets, add_ace/add_principal (§10.8)
+  kvp.rs                      server-side KVP store: per-resource dir, tmp+rename writes, quotas (§10.7)
+  fetch.rs                    client side of §4.6: want list, stream receive, staging, promote, cache index/eviction
   signature.rs                ed25519 sign and verify, trust store
   bundle.rs                   the .sixm archive: canonical layout, digest, read and write
   lint.rs                     manifest, package and capability findings
@@ -1066,8 +1301,8 @@ pub fn scaffold(template: Template, name: &ResourceName, dir: &Path) -> Result<(
 // [security.md](security.md) §4; these members are what the scripting side reads.
 pub enum Capability {
     GameRead, GameWrite, GameSpawn, GameNative, StateBagRead, StateBagWrite,
-    PlayersRead, PlayersAdmin, RoutingBucket, ConvarRead, ConvarWrite,
-    ResourcesManage, UiPage, NetTrigger,
+    PlayersRead, PlayersAdmin, PlayersBan, RoutingBucket, ConvarRead, ConvarWrite,
+    ResourcesManage, KvpRead, KvpWrite, UiPage, NetTrigger,
 }
 impl Capability {
     pub fn parse(s: &str) -> Result<Self, UnknownCapability>;
@@ -1138,12 +1373,22 @@ pub trait ServerApi: Send + Sync {
     fn players_name(&self, player: PlayerId) -> Result<String>;
     fn players_set_routing_bucket(&self, player: PlayerId, bucket: u32) -> Result<()>;
     fn players_kick(&self, player: PlayerId, reason: &str) -> Result<()>;
+    fn players_ban(&self, player: PlayerId, duration: BanDuration, reason: &str) -> Result<()>; // M8
+    fn players_unban(&self, player: PlayerId) -> Result<()>;                                   // M8
+    fn players_is_ace_allowed(&self, player: PlayerId, ace: &str) -> bool;
+    fn kvp_get(&self, key: &str) -> Result<Option<String>>;
+    fn kvp_set(&self, key: &str, value: &str) -> Result<()>;
+    fn kvp_delete(&self, key: &str) -> Result<()>;
     fn events_trigger_client(&self, event: &str, target: Option<PlayerId>, payload: Payload)
         -> Result<Receipt>;
     fn events_schema(&self, event: &str) -> Result<EventSchema>;
     fn state_bags_set(&self, bag: BagKey, key: &str, value: Option<Scalar>, replicated: bool)
         -> Result<()>;
     fn convars_set_replicated(&self, name: &str, value: &str) -> Result<()>;
+    // server-entities (server world only, §2.3): distinct from the client spawn below — needs
+    // game.spawn, allocates the server EntityId via World::spawn (networking.md §7.6), no ticket.
+    fn server_entities_create(&self, request: SpawnRequest) -> Result<EntityId>;
+    fn server_entities_delete(&self, entity: EntityId) -> Result<()>;
     /* one method per function of the server world */
 }
 
@@ -1151,6 +1396,8 @@ pub trait ClientApi: Send + Sync {
     fn entities_player_position(&self) -> Result<Vector3>;
     fn entities_coords(&self, entity: EntityId) -> Result<Vector3>;
     fn entities_set_coords(&self, entity: EntityId, at: Vector3) -> Result<()>;
+    // client spawn (§4.5): local-only — the ticket resolves to a game-local handle, never an
+    // EntityId, and the entity never replicates (networking.md §7.7, ADR-0031).
     fn entities_spawn(&self, request: SpawnRequest) -> Result<SpawnTicket>;
     fn entities_spawn_status(&self, ticket: SpawnTicket) -> SpawnStatus;
     fn entities_invoke_native(&self, native: u64, cells: &[i64]) -> Result<Vec<i64>>;
@@ -1179,8 +1426,10 @@ interface types {
     /// A position or direction in world space, in metres.
     record vector3 { x: f32, y: f32, z: f32 }
 
-    /// What kind of thing an entity is.
-    enum entity-kind { ped, vehicle, object }
+    /// What kind of thing an entity is. No `object` arm in v1: replicated
+    /// objects/props are Later (L12, ADR-0014; ADR-0031), so there is no
+    /// `CreateObject` in the v1 WIT surface.
+    enum entity-kind { ped, vehicle }
 
     /// The side a resource runs on.
     enum side { server, client }
@@ -1344,6 +1593,14 @@ interface players {
     set-routing-bucket: func(player: player-id, bucket: u32) -> result<(), host-error>;
     /// Disconnects a player. Needs players.admin.
     kick: func(player: player-id, reason: string) -> result<(), host-error>;
+    /// Ban durations are a closed set, never raw seconds from Lua (M8-020).
+    enum ban-duration { hour, day, week, month, permanent }
+    /// Adds a ban-list entry and kicks the player. Needs players.ban (M8).
+    ban: func(player: player-id, duration: ban-duration, reason: string) -> result<(), host-error>;
+    /// Removes a ban-list entry. Needs players.ban (M8).
+    unban: func(player: player-id) -> result<(), host-error>;
+    /// Whether a player holds an ACE (§10.8), from the session's effective set. Needs players.read.
+    is-player-ace-allowed: func(player: player-id, ace: string) -> bool;
 }
 
 // wit/api/entities.wit
@@ -1364,7 +1621,8 @@ interface entities {
     velocity: func(entity: entity-id) -> result<vector3, host-error>;
     /// An entity's health.
     health: func(entity: entity-id) -> result<f32, host-error>;
-    /// Sets an entity's health.
+    /// Sets an entity's health. Client side: local cosmetic only — v1 has no
+    /// combat sync (ADR-0030), so this is never damage authority.
     set-health: func(entity: entity-id, health: f32) -> result<(), host-error>;
     /// The ped the local player controls.
     player-ped: func() -> result<entity-id, host-error>;
@@ -1373,11 +1631,13 @@ interface entities {
     /// Puts a ped into a vehicle seat. Needs game.write.
     put-in-vehicle: func(entity: entity-id, vehicle: entity-id, seat: u8)
         -> result<(), host-error>;
-    /// Asks the game to spawn something. Returns a ticket immediately.
+    /// Asks the game to spawn something locally. Returns a ticket immediately.
+    /// Local-only: the result is a game-local handle, never an entity-id, and
+    /// the entity never replicates (networking.md §7.7, ADR-0031).
     spawn: func(request: spawn-request) -> result<spawn-ticket, host-error>;
     /// Polls a spawn request.
     spawn-status: func(ticket: spawn-ticket) -> spawn-status;
-    /// Deletes an entity.
+    /// Deletes a local entity. Deleting a replicated entity is a server action.
     delete: func(entity: entity-id) -> result<(), host-error>;
     /// Calls a raw native by id. Needs game.native and a build-data entry.
     invoke-native: func(native: u64, cells: list<s64>) -> result<list<s64>, host-error>;
@@ -1390,11 +1650,31 @@ interface entities {
     }
     /// A handle to a spawn in flight.
     type spawn-ticket = u32;
-    /// The state of a spawn in flight.
+    /// The state of a spawn in flight. `ready` carries a game-local handle
+    /// (u32), not an entity-id: a client spawn is local-only (§4.5).
     variant spawn-status {
         pending,
-        ready(entity-id),
+        ready(u32),
         failed(string),
+    }
+}
+
+// wit/api/server-entities.wit
+/// Server-only replicated entity creation (networking.md §7.6/§7.7, ADR-0031).
+/// A distinct generated server function, not the client `spawn` above: needs
+/// `game.spawn`, returns the server entity-id synchronously, no ticket.
+interface server-entities {
+    use types.{entity-id, entity-kind, vector3, host-error};
+    /// Creates a replicated ped or vehicle in the server world. Needs game.spawn.
+    create: func(request: spawn-request) -> result<entity-id, host-error>;
+    /// Despawns a replicated entity. Needs game.spawn; server action only.
+    delete: func(entity: entity-id) -> result<(), host-error>;
+    /// What to create. Same shape as the client spawn request; kind is ped or vehicle only.
+    record spawn-request {
+        kind: entity-kind,
+        model: u64,
+        at: vector3,
+        heading: f32,
     }
 }
 
@@ -1429,6 +1709,18 @@ interface state-bags {
     /// Writes or clears one key. A replicated write is capped and authority-checked.
     set: func(bag: bag-key, key: string, value: option<scalar>, replicated: bool)
         -> result<(), host-error>;
+}
+
+// wit/api/kvp.wit
+/// The calling resource's own server-side persistent key-value store (§10.7). Server only.
+interface kvp {
+    use types.{host-error};
+    /// Reads one key of the calling resource's store. Needs kvp.read.
+    get: func(key: string) -> result<option<string>, host-error>;
+    /// Writes one key, atomically and quota-checked. Needs kvp.write.
+    set: func(key: string, value: string) -> result<(), host-error>;
+    /// Removes one key. Needs kvp.write.
+    delete: func(key: string) -> result<(), host-error>;
 }
 
 // wit/api/convars.wit
@@ -1527,7 +1819,7 @@ ui/index.html
 stopped resource is rejected rather than aliased onto a restarted one.
 
 **Generated code size**: one Rust module per interface, at most 400 lines by construction (`entities`
-is the largest at 14 functions); `globals.rs` at most 200. Codegen fails if a file would exceed that,
+is the largest at 15 functions); `globals.rs` at most 200. Codegen fails if a file would exceed that,
 which forces a domain to be split rather than a file to grow.
 
 ### 4. Flows
@@ -1536,8 +1828,10 @@ which forces a domain to be split rather than a file to grow.
 
 1. The console, a `server.cfg` `ensure` line, or `resources.manage` from another script calls
    `Lifecycle::ensure("phone")`.
-2. `Store::get` resolves the package: local directory in development, installed archive on a server,
-   and from M8 a download from the content source. Missing gives `Failed(not-found)`.
+2. `Store::get` resolves the package: local directory in development, installed archive on a server.
+   Missing gives `Failed(not-found)`. (The client side is §4.6: a client resource starts only from
+   a promoted, verified cache package fetched at join — M6-027, `sixm-resources::fetch`. The server
+   flow here never downloads.)
 3. If signatures are required, `verify` checks the digest against the trust store. A bad or missing
    signature gives `Failed(signature)` with the expected and the actual digest in the message.
 4. `validate` checks the manifest: `manifest_version`, name syntax, every script and file path
@@ -1662,6 +1956,11 @@ sequenceDiagram
 Each step is one or two issues of size S (a day or less) or M (one to three days). M6 is the milestone
 unless stated. Steps 1 to 4 unblock the rest.
 
+Issue numbering: M6-016 and M6-017 do not exist and the gap is intentional. The M6 issue numbers were
+frozen before those two were withdrawn, and renumbering M6-018 and later would break every cross-reference
+to them in milestone and work-order tables. New issues continue at M6-027; treat the gap as reserved,
+never as a missing file.
+
 | # | Step | Size | Milestone | Depends on |
 |---|---|---|---|---|
 | 1 | `wit/api` package skeleton (every interface with docs, `lua-names.toml`, `capabilities.toml`) and `cargo xtask codegen` v1: parse, validate, emit `version.rs` and `api.rs`, `--check` in CI | M | M6 | — |
@@ -1687,6 +1986,10 @@ unless stated. Steps 1 to 4 unblock the rest.
 | 21 | headless resource tests: `sixm.test` module, `sixm-bot` fake-game `ClientApi`, `sixm test` runner, TAP output | M | M7 (moved from M6, [ADR-0018](decisions/0018-scripting-experience.md)) | 15, 18 |
 | 22 | DAP debugger: line hook, breakpoints, stepping, variables, loopback listener, world-pause warning | M | Later (moved; after M7) | 16 |
 | 23 | Fuzz targets for the host boundary, as the R9 mitigation: Lua argument conversion, state-bag keys and values, event payload decode, `load` refusal | S | M6 | 4, 8 |
+| 24 | Resource transfer at join (§4.6): advertisement, want list, reliable-stream fetch, per-file verify, content-addressed cache with LRU eviction; `fetch.rs` in `sixm-resources` | M | M6 (M6-027) | 3, 12; M3 transport |
+| 25 | Server-side KVP store (§10.7): `kvp.rs` in `sixm-resources`, `kvp.wit` glue, `kvp.read`/`kvp.write`, quotas, tmp+rename writes | M | M6 (M6-028) | 2, 5, 12 |
+| 26 | Player ACE (§10.8): `add_ace`/`add_principal` grammar, `sixm-security::ace`, `IsPlayerAceAllowed`, restricted-command player check | M | M6 (M6-029) | 2, 11, 12 |
+| 27 | Resource developer guide in `docs/guide/` (§7.8 commands as the spine; generated `docs/api/` linked, not copied) | M | M6 (M6-030) | 18, 24, 25, 26 |
 
 ### 6. Tests and benchmarks
 
@@ -1700,7 +2003,7 @@ a regression fails a test instead of sitting unread in a report
 | 1 | the model over fixture WIT; a missing doc, a missing capability tag and a missing Lua name each fail with file and line | `codegen --check` fails after a hand edit; two renders are byte-identical | — | codegen ≤ 2 s for the package (developer loop) |
 | 2 | `Capability::parse` round trip, deny by default, unknown name | a `grant` line applies to a started resource | — | — |
 | 3 | one test per validation rule, each asserting the error names the key | fixtures: minimal, full, and ten invalid manifests | — | `manifest/parse` ≤ 1 ms for the full example |
-| 4 | every removed global is absent; `load` refuses bytecode and `b` mode; `collectgarbage("stop")` refused; the cap errors at the cap; the hook trips on a `while true` loop | a state that allocates past its cap reports `memory-exceeded` and the host survives | — | `lua/host_call` ≤ 1 µs; `lua/state_create` ≤ 1 ms; idle state memory measured and recorded |
+| 4 | every removed global is absent; `load` refuses bytecode and `b` mode; `collectgarbage("stop")` refused; the cap errors at the cap; the hook trips on a `while true` loop; `string.rep`/`string.format` past 1 MiB refused before allocation; pattern over 256 bytes refused; the 65th live coroutine refused; `setmetatable` on host userdata refused | a state that allocates past its cap reports `memory-exceeded` and the host survives | — | `lua/host_call` ≤ 1 µs; `lua/state_create` ≤ 1 ms; idle state memory measured and recorded; worst-case pattern match on a 1 MiB subject timed and recorded (residual risk, §4.2) |
 | 5 | a `types` coercion per row of the §2.4 table, including integer range and UTF-8 refusal | hello-world resource prints and returns values on both sides | — | `lua/globals_install` ≤ 200 µs per state |
 | 6 | due-queue order, ties by creation, `Wait(0)` is the next tick, teardown closes threads | 100 threads at 30 Hz for one second keep their order and deadlines | — | `scheduler/resume_wait` ≤ 2 µs per switch; 64 threads resumed ≤ 128 µs |
 | 7 | add and remove, two handlers both fire, a failing handler does not stop the next | 1,000 local events do not leak handlers | — | `event/dispatch_local` ≤ 5 µs |
@@ -1720,6 +2023,9 @@ a regression fails a test instead of sitting unread in a report
 | 21 | the runner finds and orders spec files; a failing spec sets the exit code | a server spec asserts state; a client spec drives the fake game | `sixm test` for the example resource in CI | — |
 | 22 | breakpoint set, hit, resume, step | a paused server resumes on `continue` and the tick catches up | — | — |
 | 23 | the fuzz corpus runs clean for 10 minutes per target in CI | a fuzzed payload never produces a Lua call, and a fuzzed chunk name never escapes the resource prefix | — | — |
+| 24 | caps checked on the advertisement before any byte; hash mismatch deletes staging and starts nothing; tampered cache rehashes and refetches once | server advertises, bot client fetches only missing files, promotes, starts its client script; second join fetches nothing | bot joins twice: first join transfers, second transfers zero bytes | fetch of a 1 MiB package over loopback inside the join timeout; no allocation on the tick thread (transfer runs off-tick) |
+| 25 | quota boundaries per key, per resource and total; write survives a simulated crash (tmp+rename); another resource cannot name this store | script sets a key, server restarts, script reads it back | — | — |
+| 26 | deny wins over allow regardless of order; transitive groups; cycle in `add_principal` resolves without hanging; console source bypasses ACE, player source does not | bot with `identifier:dev:` principal + `command.kick` allow runs the restricted command; without it, refused and counted | bot scenario for both halves | `ace/check` is set membership over the resolved set; asserted ≤ 1 µs alongside `lua/host_call` |
 
 **In-game checks.** Four steps cannot be closed without a real game session, and each is recorded in
 the M6 exit report with the build id and the layer:

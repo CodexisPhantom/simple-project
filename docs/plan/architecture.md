@@ -31,6 +31,13 @@ sixm/
 Session A created every untagged entry (`Cargo.toml` members `apps/*`, `crates/core/*`,
 `crates/adapters/*`, `xtask`). Tagged entries are created by the first issue that needs them.
 
+**`<server-data-dir>`** is the dedicated server's one writable, durable root directory: set by the
+operator in server config (`[server] data_dir`), defaulting to `data/` under the server's working
+directory, created at boot if absent. Every server-side store lives under it and nowhere else —
+the per-resource KVP store at `<server-data-dir>/kvp/<resource>/` ([scripting.md §10.7](scripting.md#107-per-resource-persistence-kvp-server-side-only)),
+the local resource store, logs and crash records. Nothing outside it is written except paths the
+operator names explicitly in config; a resource can never name a path outside it.
+
 ## Crates
 
 | Package | Layer | Owns | Milestone |
@@ -87,10 +94,12 @@ flowchart BT
   clientcore --> gameapi
   clientcore --> scripting
   clientcore --> ui
+  clientcore --> proto
   central[sixm-central] --> security
-  layers[sixm-layers]
+  layers[sixm-layers] --> security
   host[sixm-host] --> common
   host --> layers
+  host --> telemetry
   gta6[sixm-gta6] --> gameapi
   uicef[sixm-ui-cef] --> ui
   client[app: sixm-client] --> host
@@ -98,13 +107,29 @@ flowchart BT
   client --> uicef
   client --> clientcore
   launcher[app: sixm-launcher] --> layers
+  launcher --> proto
+  launcher --> common
+  launcher --> security
+  launcher --> telemetry
   server[app: sixm-server] --> net
   server --> sync
   server --> scripting
   server --> security
+  server --> world
+  cli[app: sixm-cli] --> resources
+  cli --> scripting
+  cli --> bot
+  uihelper[app: sixm-ui-helper] --> uicef
   services[app: sixm-services] --> central
   bot[app: sixm-bot] --> clientcore
 ```
+
+Not crates, although names for them appear in subsystem docs: `sixm-fake-game` (rejected in
+[networking.md](networking.md); `FakeGame` lives behind a feature of `sixm-game-api`),
+`sixm-crash-writer` (a separate process only if M1 spike 1 forces it, see
+[observability.md](observability.md)), and `sixm-api.lua` / `sixm-report-<date>.zip` (generated
+files, not packages). `sixm-server` also exposes a thin library target so `sixm-cli dev` can start
+a developer-mode server ([scripting.md](scripting.md)); the logic stays in the crates above.
 
 The exact edges are set by the issues; the graph must stay acyclic and obey the rules below.
 
@@ -181,7 +206,9 @@ Numbers are the initial split of the D15 1 ms game-thread budget; tuned in M4 an
    then move each remote entity to its interpolated state. Cost scales with the number of
    remote entities, capped by the per-build entity limit (R4).
 5. **Scripts** (0.30 ms): resume due Lua coroutines and dispatch events and UI callbacks, each
-   resource within its instruction budget ([scripting.md](scripting.md)).
+   resource within its instruction budget ([scripting.md](scripting.md)). The scripting slice may
+   grow to 0.40 ms by spending the reserve in step 7; 0.40 ms is the number
+   [scripting.md](scripting.md) budgets against.
 6. **Outbound UI** (0.05 ms): queue UI messages for the browser.
 7. Call the original handler. Reserve: 0.10 ms.
 
@@ -202,11 +229,12 @@ sequenceDiagram
   Sim->>Sim: 1. validate updates (speed, teleport, owner) and apply to world
   Sim->>Sim: 2. dispatch net events (schema-checked, rate-limited)
   Sim->>Sim: 3. run scripts: timers, coroutines, handlers
-  Sim->>Sim: 4. ownership decisions (assign, transfer, take back)
-  Sim->>Sim: 5. interest management per client
-  Sim->>Sim: 6. build per-client deltas against acked baselines
+  Sim->>Sim: 4. creation/spawn dispatch: queued creates validated (caps, allowlist) and spawned, EntitySpawned queued for interest entry (networking.md §7.6)
+  Sim->>Sim: 5. ownership decisions (assign, transfer, take back)
+  Sim->>Sim: 6. interest management per client
+  Sim->>Sim: 7. build per-client deltas against acked baselines
   Sim->>IO: outbound queue (encoded snapshots, reliable messages)
-  Sim->>Sim: 7. sleep until next tick deadline
+  Sim->>Sim: 8. sleep until next tick deadline
 ```
 
 No step allocates in steady state: buffers are pooled per session (D15).
@@ -235,7 +263,7 @@ I/O on the game, present or simulation thread.
 | Client CPU on game thread | <= 1 ms per frame | steps 1-7 of the client frame above | in-game counter, [performance.md](performance.md) |
 | Client RAM without UI | <= 150 MB | code and build data (initial 20 MB), net buffers (10 MB), world mirror and interpolation (20 MB), Lua states (initial 32 MB total), logs and reserve (68 MB) | private bytes delta |
 | CEF processes | <= 250 MB initial | browser + renderer + GPU processes | spike 8, M7 |
-| Server tick CPU | 16 600 µs initial at 30 Hz | steps 1-6 of the tick | per-tick histogram |
+| Server tick CPU | 16 600 µs initial at 30 Hz | steps 1-7 of the tick | per-tick histogram |
 | Bandwidth per client | see [networking.md](networking.md) | snapshots, reliable messages | `sixm-bot` load test |
 
 All splits are initial and are tuned in the milestone that implements the part.
