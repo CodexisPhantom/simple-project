@@ -22,8 +22,8 @@ One commit per coherent group of a few related files, never one commit for every
 
 ## Issues
 
-Open an issue before a large change, using the template in `.github/ISSUE_TEMPLATE/` (to be
-added). It asks for:
+Open an issue before a large change, using the `feature`, `bug`, or `spike` template in
+`.github/ISSUE_TEMPLATE/`. It asks for:
 
 - **Context**: what the change is for, and which area or crate it lands in.
 - **Acceptance criteria**: how a reviewer tells it is done, in checkable terms.
@@ -32,6 +32,9 @@ added). It asks for:
 
 Size the work so that one person plus an AI agent finishes it in 1–3 days. No issue carries a
 milestone tag until its milestone exists.
+
+Record a decision as a new ADR: copy `docs/plan/decisions/TEMPLATE.md` to
+`docs/plan/decisions/NNNN-<slug>.md`, taking the next free number.
 
 ## Rules the CI enforces
 
