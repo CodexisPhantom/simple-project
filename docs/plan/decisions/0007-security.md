@@ -14,7 +14,10 @@ signed. Scripts get only the capabilities they are granted (deny by default). Se
 short-lived. Secrets never reach the client.
 
 ## Consequences
-- Threat model and controls in [security.md](../security.md).
+- Threat model and controls in [security.md](../security.md), including the STRIDE completeness
+  table (§3.1) and the account-takeover controls (§9.1).
+- Per-server bans are operator state checked at admission, never a central list
+  ([ADR-0034](0034-per-server-bans.md)).
 - Every host function checks a capability; every net event has a schema in the manifest ([ADR-0018](0018-scripting-experience.md)).
 
 ## Alternatives rejected

@@ -14,6 +14,9 @@ servers appear on the master list and can validate central-account session token
 
 ## Consequences
 - A fork can run uncapped, unlisted, and without central accounts. This is documented in [services.md](../services.md).
+- License revocation acts in three speeds: ticket minting and browser visibility stop at once; the
+  server's own delist-and-fallback lands at its next heartbeat (services.md §5). Player bans are a
+  separate, per-server mechanism ([ADR-0034](0034-per-server-bans.md)), not license state.
 
 ## Alternatives rejected
 - Obfuscated or signed-binary enforcement: incompatible with GPL freedoms and defeated by forks.

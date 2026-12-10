@@ -14,6 +14,11 @@ GPL-3 option, no webview).
 
 ## Consequences
 - See [launcher.md](../launcher.md). The launcher never redistributes a layer or game files (R5).
+- First install is a per-user portable executable (no machine-wide installer, no elevation);
+  updates after that come only through the signed manifest chain
+  ([ADR-0027](0027-release-signing.md), launcher.md §14). Windows builds are Authenticode-signed
+  ([ADR-0036](0036-windows-code-signing.md)).
+- Linux packaging format is decided by M10-008 amending this ADR.
 
 ## Alternatives rejected
 - Tauri/Electron: webview memory cost, against D15's spirit.
