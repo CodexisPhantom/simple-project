@@ -32,6 +32,13 @@ whose code it measures.
   the plan names no path for it).
 - `.github/workflows/ci.yml`: cache the baseline so a pull request compares against the default
   branch's numbers, not against its own previous run.
+- Bench file location convention (decided here, so later issues need not ask): every bench lives
+  in the crate that owns the hot path, at `crates/**/benches/<bench>.rs`, registered in that
+  crate's `Cargo.toml` as `[[bench]] name = "<bench>", harness = false`; the bench name is the
+  file stem and is unique within the crate. No workspace-level `benches/` directory. The stored
+  baseline is a committed JSON file per target triple at `benches/baseline/<target-triple>.json`,
+  refreshed on the default branch (see Notes); the CI cache only speeds up criterion's raw data,
+  it is not the baseline source of truth.
 
 ## Out of scope
 
@@ -54,15 +61,21 @@ whose code it measures.
   benchmark, and its job log shows the target triple and the threshold it applied.
 - A single benchmark regression of 15% is caught: verified once by slowing one bench body on a
   throwaway branch and reading the red job.
+- The convention holds on the first real bench: `crates/core/common/benches/log_hot_path.rs`
+  exists with `[[bench]] harness = false`, and a later crate bench
+  (for example `crates/core/resources/benches/manifest_parse.rs`, bench id `manifest/parse`,
+  wanted by [M6-003](../issues/M6-003-resource-manifest-package-digest.md)) needs no new decision —
+  only its own file in its own crate.
 - `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` stay green with
   criterion in the workspace.
 
 ## Notes / references
 
-- Open question, needs the owner before the job is written: where the baseline lives. The plan says
-  "CI with a stored baseline" without naming a store ([performance.md](../performance.md)); the
-  candidates are a committed file refreshed on the default branch, a workflow cache, or an uploaded
-  artifact. A committed file makes the threshold reviewable in a diff; a cache avoids churn.
+- Resolved here: the baseline lives in a committed file,
+  `benches/baseline/<target-triple>.json`, refreshed on the default branch (by
+  `cargo xtask bench --update-baseline` in the merge flow), so a baseline change is a reviewable
+  diff. The workflow cache carries criterion's raw output between runs only; it is never what a
+  pull request compares against.
 - Open question: the comparator. `cargo xtask bench` (a new `xtask/src/bench.rs`, which no module tree
   in the plan lists) or `critcmp` invoked from the workflow. The `xtask` route is preferred because
   the threshold and the exit codes stay in code we test; the plan's `xtask` description ("layering

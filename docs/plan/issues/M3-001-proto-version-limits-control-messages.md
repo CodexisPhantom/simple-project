@@ -31,9 +31,15 @@ gates exist on purpose: ALPN fails at the TLS layer, `Hello` fails at the applic
 - `crates/core/proto/src/error.rs`: one `Error` enum and `Result<T>`, following M0-003.
 - `crates/core/proto/src/version.rs`: `PROTOCOL`, `alpn()`, `PINNED_BITCODE`, `check_compatible`.
 - `crates/core/proto/src/limits.rs`: `MAX_DATAGRAM_PAYLOAD = 1152`, `TARGET_DATAGRAM_PAYLOAD = 640`,
-  `MAX_RECORDS_PER_DATAGRAM` ([networking.md §2.2](../networking.md#22-datagram-payload-budget)).
+  `MAX_RECORDS_PER_DATAGRAM` ([networking.md §2.2](../networking.md#22-datagram-payload-budget)),
+  `MAX_CONTROL_FRAME = 4096` and `MAX_NAME_BYTES = 64` (the §2.4 control caps; a `PlayerJoined` name
+  is a `String` on the wire and must be bounded before decode, not after).
 - `crates/core/proto/src/control.rs`: `Hello`, `Welcome`, `Reject`, `ControlMessage`, `frame_control`,
-  `read_control`; the fixed-layout `Hello` reader and the five reject codes `0x10`-`0x14`.
+  `read_control`; the fixed-layout `Hello` reader and the five reject codes `0x10`-`0x14`. Includes
+  the entity-creation and environment variants `EntitySpawned`, `EntityCreateRequest`,
+  `EntityCreateDenied`, `SpawnFailed` and `Environment`
+  ([networking.md §7.6, §4.1](../networking.md#41-environment-clock-and-weather)); the direction
+  allowlist of §7.8 is enforced by the receiver, not by the codec.
 - `crates/core/proto/src/generated/`: the `bitcode`-derived control code, header "generated, do not
   edit", committed as required by `00-context.md` §5.3 rule 8.
 - `Cargo.toml` (workspace): the `bitcode` pin as `= x.y.z` in `[workspace.dependencies]`, mirrored by
@@ -59,6 +65,9 @@ gates exist on purpose: ALPN fails at the TLS layer, `Hello` fails at the applic
   code, and no combination of partial matches admits.
 - Unit test: `Hello` with a 256-byte `dev_name` and a 163-byte `ticket` round-trips field for field;
   a `Hello` truncated by one byte and one with a bad magic both return `ProtoError` and never panic.
+- Unit test: `EntitySpawned`, `EntityCreateRequest`, `EntityCreateDenied`, `SpawnFailed` and
+  `Environment` round-trip field for field; a frame claiming a name over `MAX_NAME_BYTES` or a frame
+  over `MAX_CONTROL_FRAME` is rejected at decode before allocation.
 - Unit test: every reject code `0x10`-`0x14` round-trips, and the rendered message matches the
   template in [networking.md §11](../networking.md#11-protocol-version-and-compatibility) including
   both version pairs and the limit field.

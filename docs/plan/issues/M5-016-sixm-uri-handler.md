@@ -25,8 +25,17 @@ M5-015. A malformed address is refused before anything is spawned, with the wind
   removal, including the command line that carries the URL, using the launcher's own executable path.
 - `apps/launcher/src/main.rs`: URL argument recognition before the window is built, feeding M5-006's
   parser; a malformed address produces the error surface instead of a spawn.
+- Strict URI shape (launcher.md §9.3): one `sixm://host[:port]` authority, length-capped, port in
+  range; userinfo, query, fragment, percent-escapes in the host, extra arguments and control
+  characters are refused. The URI carries no options — nothing in it can reach `--apply-update`,
+  a channel switch or a file path.
+- Confirmation: a valid URI fills the Connect screen showing host and port (and a known server
+  fingerprint) and waits for the user's Connect press. No join ticket is requested and no process
+  is spawned on the URI alone; the browser's external-protocol prompt is not this confirmation.
 - Single-instance hand-over of the URL to the running launcher (the receiving side of M5-015's held
-  name), with the fallback of showing the existing window.
+  name), with the fallback of showing the existing window. The pipe is owner-ACL only and
+  length-capped, and the receiving side re-runs the same parser and confirmation — the sending
+  process is never trusted to have parsed it.
 - Uninstall wiring so the key disappears with the rest of the install (M5-003's uninstall path).
 - Unit tests for the argument shapes; the registry write is checked by hand and by reading the key.
 
@@ -49,6 +58,11 @@ M5-015. A malformed address is refused before anything is spawned, with the wind
 - Manual check: `HKCU\Software\Classes\sixm` exists after first run with the launcher's own path as the
   command, and is gone after uninstall; nothing is written under `HKLM`.
 - Manual check: a malformed link (`sixm://`) shows one cause and one next step and starts no process.
+- Manual check: a well-formed link opens the Connect screen with the target shown and starts
+  nothing until Connect is pressed; a link with a query (`sixm://host?x=1`), userinfo or a
+  smuggled `--apply-update` argument is refused before any spawn.
+- `cargo test -p sixm-launcher` includes `args::tests::uri_with_query_or_userinfo_is_refused` and
+  `args::tests::forwarded_url_is_reparsed_on_receipt`.
 - Review check: the registration uses `HKCU` only and needs no elevation.
 
 ## Notes / references

@@ -67,9 +67,9 @@ Without this, a Linux player can only run the launcher from a build tree, which 
 
 - Spikes that can change this issue: none of M1-011 or M1-012. This is desktop packaging and the
   Proton answer does not move it.
-- Contradiction found while writing: launcher.md §7.4 points at "§14" for the packaging question, and
-  the document has thirteen numbered sections plus the implementation plan; the question is open
-  question 10. Reported, not edited.
+- Resolved: launcher.md §14 now exists (first install, uninstall, language/accessibility) and
+  states the per-user shape this issue's format decision must fit; §7.4 points there and at open
+  question 10.
 - Open question: no planned path for packaging assets. architecture.md gives `xtask` the word
   "packaging" without a module tree, and this issue needs a real home for a package recipe.
 - Open question: whether self-update is allowed at all for the chosen format. If the decision is "no,

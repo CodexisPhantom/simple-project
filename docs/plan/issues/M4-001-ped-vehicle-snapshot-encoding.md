@@ -86,6 +86,9 @@ Work-order coverage: this is the record half of [networking.md](../networking.md
   come from game data in M2; until then a value outside the range is an error, never a silent wrap.
 - Record the ordering with [M4-013](M4-013-world-columns-and-grid.md): the encoder reads the columns
   that issue adds, so its mapping test uses a `World` built by the store tests.
+- The snapshot record carries no model (by design, §5.4): the model arrives once on `EntitySpawned`
+  ([M4-016](M4-016-server-entity-creation-and-spawned-message.md), §7.6), so this encoder never reads
+  or writes the `model` column added to the §3 Data table.
 - Per-build entity limits (R4, spike 5 = M1-005) affect the interest N of
   [M4-005](M4-005-interest-management-v1.md), not this encoder: a lower N makes the snapshot smaller and
   changes nothing on the wire.

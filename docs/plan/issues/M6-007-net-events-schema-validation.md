@@ -11,7 +11,7 @@
 A net event is declared in the manifest with a direction, a rate and a field schema; the server validates
 before a handler sees it, a violation is dropped and counted, and 64 rate or 16 schema violations in 60 s
 disconnect the client ([scripting.md](../scripting.md#101-net-events),
-[scripting.md](../scripting.md#42-net-event-round-trip-with-a-schema-violation),
+[scripting.md](../scripting.md#4-flows),
 [security.md](../security.md#51-events)). The direction is declared precisely so a spoofed direction is
 impossible. This is work-order step 9, the first M6 traffic on the wire; it is also the deliverable the M6
 exit criterion names first ("net events with schemas").

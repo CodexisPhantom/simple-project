@@ -10,7 +10,7 @@
 
 The client half of scripting: a `ClientApi` implemented over `sixm-game-api`, the `entities` functions, the
 spawn tickets, the yielding `CreatePed`/`CreateVehicle` wrappers, and the script tick driven by the tick
-carrier ([scripting.md](../scripting.md#45-the-scheduler), [scripting.md](../scripting.md#411),
+carrier ([scripting.md](../scripting.md#45-the-scheduler), [scripting.md](../scripting.md#2-public-interfaces),
 [ADR-0021](../decisions/0021-tick-without-fibers.md),
 [game-adapter.md](../game-adapter.md)). The wrapper is the one place M6 changes the FiveM feel on purpose:
 the Lua call yields its coroutine until the polled spawn state machine reports ready, so the author writes

@@ -29,7 +29,9 @@ Work-order coverage: this is the ownership half of [networking.md](../networking
   `Grant`, `Denial`, `Released`, `Takeback`.
 - Seat requests on the server side: the `SeatRequest` / `SeatRelease` handlers producing `SeatGranted`
   and `SeatDenied` ([§7.2](../networking.md#72-assignment-and-transfer-seats)), including the 3 m
-  door distance, the same-bucket rule, and the rule that a passenger never changes the vehicle's owner.
+  door distance computed from the server's last accepted ped position (never a client-claimed one),
+  the same-bucket rule, the per-seat-free requirement, the rule that a passenger never changes the
+  vehicle's owner, and denial (`Occupied`, never queued) of a request arriving during `Transferring`.
 - Silence and lease: an owner silent for 15 ticks loses the entity to a freeze, then to
   `Held(Server)` ([§7.2](../networking.md#72-assignment-and-transfer-seats),
   [§7.4](../networking.md#74-take-back)).
@@ -58,8 +60,10 @@ Work-order coverage: this is the ownership half of [networking.md](../networking
   [security.md](../security.md#5-work-order) row 11.
 - `cargo test -p sixm-sync driver_grant` covers the four grant conditions of
   [§7.2](../networking.md#72-assignment-and-transfer-seats): exists, is `Free`/`Held(Server)` or its
-  owner is silent, ped within 3 m of a door, same bucket. Each failure yields the matching `SeatDenied`
-  reason (`TooFar`, `Occupied`, `WrongBucket`, `NoDriver`).
+  owner is silent, ped within 3 m of a door (from the server's last accepted ped position; a request
+  whose claimed proximity disagrees is `TooFar`), same bucket. Each failure yields the matching
+  `SeatDenied` reason (`TooFar`, `Occupied`, `WrongBucket`, `NoDriver`), and a request during
+  `Transferring` yields `Occupied` with no queue entry.
 - `cargo test -p sixm-sync passenger_keeps_owner` shows a `FrontRight` grant leaves the vehicle's owner
   unchanged and marks the ped `attached_to = vehicle` with `seat = FrontRight`.
 - `cargo test -p sixm-sync silence_and_freeze` shows a 15-tick silence freezing the entity and a
@@ -92,9 +96,10 @@ Work-order coverage: this is the ownership half of [networking.md](../networking
   while `sixm-security::capability` and the generated capability enum are M6 (row 12). This issue
   ships the distance, lease and bucket checks and leaves the capability argument for M6; record the
   decision in the issue before starting.
-- Open question: does a `Transferring` state need a timeout shorter than the 15-tick silence rule, or
-  does the silence rule cover a lost `SeatGranted`? The plan lists both states without saying which
-  wins ([§7.1](../networking.md#71-state)).
+- Resolved: a seat request during `Transferring` is denied `Occupied` and may be retried by the
+  client ([§7.2](../networking.md#72-assignment-and-transfer-seats)); the 15-tick silence rule remains
+  the path for a lost grant (the vehicle becomes claimable again once the silent owner is frozen).
+  Seat-request spam is rate-limited in [M4-018](M4-018-netcode-abuse-limits.md) (§2.4 buckets).
 - Gap in the plan, recorded rather than invented: [networking.md](../networking.md#6-tests) lists no
   criterion bench for `sixm-sync::ownership`, although the pass is inside the 30 Hz tick. If the tick
   histogram shows the ownership pass as a cost, this issue adds

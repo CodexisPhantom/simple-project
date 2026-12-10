@@ -16,7 +16,10 @@ different jobs:
 - daily rotation, one file per process with the pid in the prefix so two servers or two bots on one
   machine never interleave;
 - a retention sweep at startup and on demand: delete files older than `retention_days` (7), then, if the
-  directory still exceeds `max_dir_mb` (200), the oldest first;
+  directory still exceeds `max_dir_mb` (200), the oldest first; the same sweep deletes a
+  `sessions/<id>` directory whose newest file is older than 30 days (initial, tune in M3), never
+  the current session (§2.3, §2.6 — recordings hold other players' data, so they do not live
+  forever by default);
 - a size safety net: a file that reaches `max_file_mb` (64) is split into `.2`, `.3` by the same writer.
 
 The arithmetic behind the defaults is in §2.3: ~0.3 MB/h at info level, ~7 MB a day, ~50 MB a week, so
@@ -37,8 +40,8 @@ The arithmetic behind the defaults is in §2.3: ~0.3 MB/h at info level, ~7 MB a
 - The launcher's "export logs" flow and its size cap (M5).
 - Compressing rotated files, a syslog or journald sink, remote log shipping.
 - The metrics line and its interval (M0-008) and the crash record (M0-010).
-- Retention for dumps and recordings: §2.3 covers `logs/<role>` only; dumps have their own caps in M1
-  and M3.
+- Retention counts for dumps beyond the 5-newest cap of §3.3: M1 owns the dump cap; this sweep
+  owns only the 30-day session-directory rule above.
 
 ## Acceptance criteria
 
@@ -49,6 +52,9 @@ The arithmetic behind the defaults is in §2.3: ~0.3 MB/h at info level, ~7 MB a
   then removes the oldest survivors until the total fits `max_dir_mb`.
 - `cargo test -p sixm-common` includes `logging::rotation::tests::sweep_never_deletes_the_current_file`,
   so a running process keeps its own file even when the directory is over the cap.
+- `cargo test -p sixm-common` includes `logging::rotation::tests::sweep_deletes_stale_sessions_only`:
+  a session directory whose newest file is older than 30 days is removed, a newer one and the
+  current session are kept.
 - `cargo test -p sixm-common` includes `logging::rotation::tests::file_at_max_file_mb_is_split_into_second_part`,
   writing past a small `max_file_mb` and asserting the `.2` file exists and the first stops at the cap.
 - Manual check: with a 30-day-old file dropped into `logs/server/`, `cargo run -p sixm-server` removes it

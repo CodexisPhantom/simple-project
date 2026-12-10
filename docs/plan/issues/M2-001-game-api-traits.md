@@ -32,7 +32,10 @@ documents, because `sixm-sync` sizes its snapshot from it.
   [game-adapter.md §2](../game-adapter.md#2-public-interfaces) plus `ModelKey`, `SpawnId`,
   `SpawnStatus`, `PedRequest`, `VehicleRequest`, `EntityHandle`, `EntityKind`, `MovementState`,
   `AnimationState`, `Seat`, `PlayerState`, `Key`, `MouseButton`, `InputEvent`, `FrameId`, `Vec3`,
-  `Heading`.
+  `Heading`. Also `World::suppress_single_player_state`, `set_time_of_day(minute_of_day: u16)` and
+  `set_weather(weather_index: u16)`
+  ([game-adapter.md §11, §14.1](../game-adapter.md#141-single-player-state-suppression-and-environment-application));
+  implementations return `NotInBuild` until M2-022/M2-023 measure the slots.
 - `crates/core/game-api/Cargo.toml`: depends on `sixm-common` only.
 
 ## Out of scope

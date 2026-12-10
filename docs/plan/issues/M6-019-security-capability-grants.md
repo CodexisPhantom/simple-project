@@ -64,6 +64,12 @@ issue owns the module, the set arithmetic and the parsing.
   generated from `wit/capabilities.toml` by the generator
   ([scripting.md](../scripting.md#32-outputs)), so this issue depends on M6-002. Nothing else in the order
   moves, since steps 1-4 are the batch that unblocks the rest.
-- The name `GrantSet` in [security.md](../security.md#53-capabilities) and `CapabilitySet` in
-  [scripting.md](../scripting.md#2-public-interfaces) are the same type. `CapabilitySet` is used here
-  because the scripting side, the manifest and `resource.toml` all say "capability".
+- The type is `CapabilitySet` in both [security.md](../security.md#53-capabilities) and
+  [scripting.md](../scripting.md#2-public-interfaces), because the manifest and `resource.toml` say "capability".
+- Capability count: seventeen resource capabilities. `kvp.read` and `kvp.write` join the original
+  fourteen for the KVP store ([scripting.md](../scripting.md#107-per-resource-persistence-kvp-server-side-only),
+  M6-028), and `players.ban` joins in M8 ([M8-020](M8-020-per-server-ban-list.md)); all are generated from
+  `wit/capabilities.toml`, so codegen is unaffected. This issue implements the M6 sixteen; M8-020 adds
+  the enum member. security.md uses the same name (`CapabilitySet`) and count.
+- Player ACEs (§10.8) are not capabilities: no ACE name enters `Capability`, `capabilities.toml` or
+  `CapabilitySet`. M6-029 adds `sixm-security::ace` beside this module.

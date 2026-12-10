@@ -27,7 +27,10 @@ calls `sixm-common`'s config loader, while every decision about the stored file 
 
 - `apps/launcher/src/config.rs`: the launcher's sections (`channel`, `[layer]`, `[install]`, `[cef]`,
   `[connect]`, `[favorites]`, `[updates]`, `[report]`) as one serde struct, and load and save through
-  `sixm-common`'s config loader. No policy.
+  `sixm-common`'s config loader. No policy. `[updates]` carries `last_sequence` per channel (the
+  anti-rollback floor, launcher.md §7.1) and the last accepted manifest hash; migration from a
+  config without them starts the floor at 0 for that channel and records it on the next accepted
+  manifest.
 - `crates/adapters/layers/src/config.rs`: the `schema` field and the migration from `schema = 0` to
   `schema = 1`, preserving the user's channel and last server.
 - `crates/adapters/layers/src/detect.rs`: revalidation — recompute the stored fingerprint through
@@ -75,5 +78,5 @@ calls `sixm-common`'s config loader, while every decision about the stored file 
   fingerprint revalidation to `crates/adapters/layers/src/detect.rs`.
 - Whether the config file is per-user or per-machine is fixed by the path: `%LOCALAPPDATA%`, per user,
   the same rule as the mods folder (D2).
-- Windows uses DPAPI and Linux a `0600` file for secrets ([security.md](../security.md#open-questions)
-  open question 5); nothing in this issue is secret, so neither applies yet.
+- Windows uses DPAPI; Linux refresh-token storage (Secret Service, `0600` fallback, decision
+  rules) is M10-009. Nothing in this issue is secret, so neither applies yet.

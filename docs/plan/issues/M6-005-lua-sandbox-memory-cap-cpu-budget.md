@@ -22,8 +22,12 @@ sandbox list itself is not provisional.
   and `Config` with the documented defaults of [scripting.md](../scripting.md#2-public-interfaces).
 - `crates/core/scripting/src/vm.rs`: state creation, stdlib selection, registry keys, drop.
 - `crates/core/scripting/src/sandbox.rs`: the strip and re-add passes, the `load` wrapper (text chunks
-  only, `\x1b` refused with `bytecode chunks are refused`, `_ENV` forced), the `collectgarbage` wrapper,
-  the `print` replacement, the filtered `debug.getinfo`, the `string.dump` and `math.random` handling.
+  only, `\x1b` refused with `bytecode chunks are refused`, `_ENV` forced, 1 MiB chunk cap), the
+  `collectgarbage` wrapper, the `print` replacement, the filtered `debug.getinfo`, the `string.dump`
+  and `math.random` handling, and the exhaustion wrappers of [scripting.md](../scripting.md#42-sandbox-the-exact-list):
+  `string.rep`/`string.format` 1 MiB per-call result cap, 256-byte pattern cap on
+  `find`/`match`/`gmatch`/`gsub`, `coroutine.create`/`wrap` counted against the 64-live cap, locked
+  metatables on host userdata, and `__gc` finalisers run under the budget hook at teardown.
 - `crates/core/scripting/src/budget.rs`: the instruction hook at `hook_stride`, the deadline check,
   per-resource accounting, the overrun sequence of
   [scripting.md](../scripting.md#44-cpu-budget) steps 1-5 and `TickReport::shortfall`.
@@ -50,6 +54,12 @@ sandbox list itself is not provisional.
 - `cargo test -p sixm-scripting --test sandbox_debug` proves `debug.sethook` and `debug.getlocal` are
   absent while `debug.traceback()` still returns the resource's own trace, and that `getinfo` returns
   only the seven allowed fields.
+- `cargo test -p sixm-scripting --test sandbox` also asserts the exhaustion guards: `string.rep("x", 2_000_000)`
+  and a format width past 1 MiB are refused *before* allocation (counted as sandbox violations, host
+  memory unchanged), a pattern argument over 256 bytes is refused, the 65th live `coroutine.create`
+  errors while a closed coroutine frees its slot, nested `coroutine.resume` past 32 errors,
+  `setmetatable` on a host userdata (state-bag handle) fails, and a script `__gc` that errors or
+  resurrects its table still lets the state drop at stop.
 - `cargo test -p sixm-scripting --test memory_cap` allocates past a 4 MiB cap and asserts the coroutine
   dies with a `memory limit exceeded (4 MiB)` `ScriptError` carrying a trace, and that the host survives
   and can start another state.
@@ -60,6 +70,10 @@ sandbox list itself is not provisional.
   <= 1 µs and that a state is created in <= 1 ms; a failure is a test failure
   ([scripting.md](../scripting.md#6-tests-and-benchmarks) step 4). The idle-state memory figure is
   printed and recorded in the issue, since it decides whether the 4 MiB client cap is sane.
+- Worst-case C-call timing is measured, not assumed: a bench or recorded test runs the most
+  expensive retained pattern match (`string.find` with a heavily starred pattern) on a 1 MiB subject
+  and records its wall time in the pull request, since no instruction hook can preempt it
+  ([scripting.md](../scripting.md#42-sandbox-the-exact-list), residual risk).
 - The scripting slice respects the budgets it is handed: a test drives `TickReport::shortfall` by
   spending the client slice (0.4 ms) on synthetic work and asserts the tick returns with
   `shortfall: Some(..)` rather than running late.

@@ -26,13 +26,20 @@ contract ([scripting.md](../scripting.md#24-wit-types-to-lua-values)).
 - `wit/api/types.wit`: `player-id`, `entity-id`, `resource-id`, `vector3`, `entity-kind`, `side`,
   `resource-state`, `host-error`, `payload`, `scalar`.
 - `wit/api/resources.wit`, `events.wit`, `exports.wit`, `commands.wit`, `players.wit`,
-  `entities.wit`, `timers.wit`, `state-bags.wit`, `convars.wit`, `log.wit`, `ui.wit`.
+  `entities.wit`, `server-entities.wit` (server world only: `create` returning `entity-id` and
+  `delete`, `game.spawn`; distinct from the client-local `entities.spawn`, per
+  [networking.md §7.7](../networking.md#77-replication-rule-for-script-spawned-entities) and
+  [ADR-0031](../decisions/0031-server-authoritative-entity-creation.md)),
+  `timers.wit`, `state-bags.wit`, `kvp.wit` (server world only, three functions,
+  `kvp.read`/`kvp.write`), `convars.wit`, `log.wit`, `ui.wit`. `players.wit` also declares
+  `is-player-ace-allowed` (`players.read`, §10.8). `entity-kind` is `ped`/`vehicle` only in v1
+  (no `object` arm, no `CreateObject`): objects are Later L12 (ADR-0014).
 - `wit/api/` `handlers` interface: the six host-to-guest entry points (`on-start`, `on-stop`,
   `on-tick`, `on-event`, `on-command`, `on-export`).
 - `wit/lua-names.toml`: WIT name to Lua name, hand-curated, every function present.
 - `wit/capabilities.toml`: WIT function to required capability, every function present.
 - `wit/schema-version`: the package version the generated code will be built from.
-- `ui.wit` carries the three client functions of [scripting.md](../scripting.md#23-interfaces-at-a-glance)
+- `ui.wit` carries the four client functions of [scripting.md](../scripting.md#23-interfaces-at-a-glance)
   with `ui.page` as their capability; only the interface is in scope, not its implementation (M7).
 
 ## Out of scope
@@ -57,8 +64,10 @@ contract ([scripting.md](../scripting.md#24-wit-types-to-lua-values)).
   a plain integer will do. Asserted by the same test.
 - `cargo xtask codegen --check` (delivered by M6-002) reports zero findings for the package; until it
   lands, the pull request quotes the four checks above run through the test binary.
-- `entities.wit` declares the 14 functions of [scripting.md](../scripting.md#23-interfaces-at-a-glance)
-  and no generated file would exceed the 400-line budget of
+- `entities.wit` declares the 15 client functions of [scripting.md](../scripting.md#23-interfaces-at-a-glance)
+  (its `spawn-status.ready` carries a game-local `u32` handle, not an `entity-id`), and
+  `server-entities.wit` (server world only) declares `create`/`delete` returning the server
+  `entity-id`; no generated file would exceed the 400-line budget of
   [scripting.md](../scripting.md#3-data) once M6-020 renders it; checked by M6-002's size validator.
 
 ## Notes / references

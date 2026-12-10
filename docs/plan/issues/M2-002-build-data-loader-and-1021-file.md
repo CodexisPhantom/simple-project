@@ -25,7 +25,8 @@ degrade to "try the newest build".
   [§7.1](../game-adapter.md#71-confidence) and the identity pair check.
 - `data/builds/<timestamp>-<hash16>.toml`: the 1.0.2.1 file from
   [§7.3](../game-adapter.md#73-filled-example-for-1021), with `[identity]` filled from M1 spike 2
-  and every remaining `to measure` limited to `[limits]`, `[models]` and `[identity]`.
+  and every remaining `to measure` limited to `[limits]`, `[models]`, `[identity]`, `[suppression]`
+  and `[environment]` (the capability slots of [§14.1](../game-adapter.md#141-single-player-state-suppression-and-environment-application)).
 - `data/builds/README.md`: replace "The file format is defined in milestone M2" with a pointer to
   the committed file and the two tools (`build-id`, `build-diff`).
 - `crates/adapters/gta6/src/config.rs`: `Gta6Config`'s developer override directory (embedded files
@@ -44,7 +45,8 @@ degrade to "try the newest build".
   (timestamp matches, hash differs), `rejects_unknown_schema` (`schema = 2`), `rejects_missing_carrier`
   (`[tick] carrier` absent) and `rejects_id_stem_mismatch` (`id` not equal to the filename stem).
 - `cargo test -p sixm-gta6` includes `to_measure_is_allowed_in_limits_models_identity`, so a file
-  that is honest about what is unmeasured still loads.
+  that is honest about what is unmeasured still loads; the same test asserts `to measure` is allowed
+  in `[suppression]`/`[environment]` slots and rejected in a `[natives]` entry that a slot resolves to.
 - `load_embedded(identity_of_1021)` returns the file and `load_embedded(<other id>)` returns
   `Error::UnknownBuild`, logged once with the computed identity.
 - The committed 1.0.2.1 file's `[identity]` matches the values M1-002 records in

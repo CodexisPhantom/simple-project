@@ -52,7 +52,10 @@ Work-order coverage: the validation half of [networking.md](../networking.md#5-w
 - `cargo test -p sixm-sync validate_checks` has one test per row of
   [§7.3](../networking.md#73-validation): a foreign owner is dropped, an 8 m/s ped at 12 m/s is
   rejected, a 30 m jump is a teleport, `in vehicle` without an occupancy row is rejected, a stale or
-  replayed tick is dropped silently, and a health value above 255 is rejected.
+  replayed tick is dropped silently, and a tick more than 30 ahead of the server is dropped as a
+  future tick (the §7.3 row added for replay resistance). Health has no rejection test: the 8-bit
+  field cannot exceed 255 on the wire, and every value is accepted as cosmetic with no gameplay
+  effect ([ADR-0030](../decisions/0030-no-combat-sync-v1.md)).
 - `cargo test -p sixm-sync third_violation_freezes` shows three speed violations inside 30 ticks
   producing a freeze, and a legal respawn teleport (`dead` to `idle` within 2 s) classified as legal.
 - `cargo test -p sixm-sync disconnect_threshold` shows 20 rejections inside 60 s disconnecting the
@@ -77,6 +80,12 @@ Work-order coverage: the validation half of [networking.md](../networking.md#5-w
 - Open question 8 of [security.md](../security.md#open-questions): the 90 m/s vehicle assumption. The
   fastest vehicle on 1.0.2.1 is measured in M2 and the D1 trace checks whether a legitimate car breaks
   the one-second window cap during a network hitch. This issue is where that trace is read.
+- Recorded contradiction (networking open question 15): this issue implements the per-tick checks of
+  [§7.3](../networking.md#73-validation) (ped sprint 8 m/s, vehicle 60 m/s initial), while
+  [security.md §5.2](../security.md#52-ownership-and-movement-validation) describes a 1 s-window check
+  with ped 12 m/s and vehicle 90 m/s. The M2 measurement and this issue's D1 trace decide which caps
+  (and which mechanism) ship; the losing document is corrected. Until then the per-tick values above
+  are what the code builds against.
 - Open question 4 of [networking.md](../networking.md#open-questions): the real `max_speed` per
   movement state. A wrong value causes false take-backs, not corruption, which is why the initial
   values are conservative (ped walk 3.0 m/s, sprint 8.0 m/s, vehicle 60 m/s) and live in config.

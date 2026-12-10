@@ -24,7 +24,10 @@ by adding the vehicle half and pinning the model-key width down with a test.
 - `crates/adapters/gta6/src/models.rs`: `ModelKey` as a 64-bit value with request and release, and the
   `[models]` lookup.
 - `crates/adapters/gta6/src/world.rs`: `World::spawn_vehicle`.
-- `data/builds/<id>.toml`: `[models] sultan` and `police` measured instead of `to measure`.
+- `data/builds/<id>.toml`: `[models] sultan` and `police` measured instead of `to measure`. These
+  measured keys are the client side of the spawn allowlist: `EntitySpawned` model ids are validated
+  against build data by client-core (M4-007/M4-016), so a measured-but-wrong key is a spawn failure,
+  which is why this issue records the in-game confirmation, not just the value.
 
 ## Out of scope
 

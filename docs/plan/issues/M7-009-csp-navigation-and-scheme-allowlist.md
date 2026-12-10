@@ -22,7 +22,13 @@ builds, and the scheme allowlist asserted end to end.
   `tracing`, crash reporting, navigation blocked to anything but the page's own origin, new windows and
   downloads refused.
 - `crates/adapters/ui-cef/src/handler/request.rs`: the CSP header on every served page:
-  `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'`.
+  `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'`.
+  `connect-src 'self'` (not `'none'`) is required for the page's own callback `fetch` to
+  `/__callback/<name>` to work at all, and it opens no socket: `'self'` here is this resource's
+  `.sixm` origin, which the handler serves in-process (§2 of [ui.md](../ui.md#2-ui-pages-origins-and-file-serving)).
+  [security.md](../security.md#11-cef-hardening) item 5 states the same rule. This issue implements
+  `'self'`, byte for byte as above, and the acceptance test below pins the string so the difference
+  is a deliberate, visible decision, not drift.
 - `crates/adapters/ui-cef/src/app.rs`: the scheme allowlist (only `https` for `.sixm` hosts plus `data:`,
   `blob:`, `about:blank`), and dev tools compiled out of release builds.
 - `CefConfig::no_sandbox`: one place, set from spike 8's result, with the reason recorded next to it.
@@ -39,7 +45,9 @@ builds, and the scheme allowlist asserted end to end.
 ## Acceptance criteria
 
 - A unit test asserts the exact CSP header string on `/index.html`, on a `.css` and on a `.json` response,
-  byte for byte, so a loosened policy fails a test.
+  byte for byte, including `connect-src 'self'`, so a loosened (or tightened-to-broken) policy fails a test.
+  The same-origin callback fetch still succeeds with that header in place (asserted with the bridge
+  round trip, M7-015), and a fetch to any other host is blocked before the socket layer.
 - Integration, the row's "done when": a page that calls `fetch('https://example.com/x')` is blocked by CSP
   and the request never leaves the process; a `hud` page that requests `https://other.sixm/x` receives no
   data from another resource's package; a page that sets `location = 'https://example.com'` gets a

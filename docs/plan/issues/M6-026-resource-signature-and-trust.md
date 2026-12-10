@@ -34,7 +34,11 @@ home among the M6 titles is the CLI's `sign` command's other half.
 - Generating the key, and where the publisher keeps it: the developer's own tooling; `sixm sign -k key` takes
   a path.
 - Launcher update-manifest verification against pinned anchors: M5-005.
-- Downloading a package and its signature from the content source: M8.
+- Downloading a package and its signature from the server at join: M6-027. The signature this
+  issue writes beside the manifest is the one the advertisement of
+  [scripting.md](../scripting.md#46-sending-client-packages-to-the-client-at-join) carries; the
+  client-side trust tiers (local trust store, authenticated server channel, developer mode) are
+  M6-027's, and this issue's operator trust store stays server-side.
 - Deciding whether signing is required: the operator's policy, expressed in the trust store here.
 
 ## Acceptance criteria

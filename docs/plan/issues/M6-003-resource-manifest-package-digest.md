@@ -40,7 +40,9 @@ digest's entry list is built from the manifest's file list and the two cannot be
 - `server.cfg` parsing and the convar set: M6-010.
 - The dependency graph and the lifecycle state machine: M6-004.
 - `lint`, `pack`, `scaffold`: M6-015.
-- Downloading a package over `sixm-net`: M8.
+- Downloading a package over `sixm-net` (advertisement, fetch, verify, client cache): M6-027
+  ([ADR-0032](../decisions/0032-resource-transfer-and-client-cache.md)). This issue's per-file
+  sha256 + size entry list is the digest that transfer verifies against.
 
 ## Acceptance criteria
 
@@ -63,9 +65,10 @@ digest's entry list is built from the manifest's file list and the two cannot be
 ## Notes / references
 
 - Spikes that can change this issue: none.
-- Budget: the plan names no `benches/` file for `sixm-resources` and no criterion bench for
-  `manifest/parse`, only the 1 ms figure in the step 3 row. The figure is asserted in the unit test as
-  written; if M0-004's harness wants a bench file, the path has to be decided first — open question.
+- Budget/bench: decided by [M0-004](M0-004-criterion-bench-harness-ci-baseline.md) — the bench file is
+  `crates/core/resources/benches/manifest_parse.rs`, bench id `manifest/parse`, registered in the crate's
+  `Cargo.toml` as `[[bench]] name = "manifest_parse", harness = false`. The 1 ms figure stays asserted in
+  the unit test as written; the criterion bench measures the same parse for the CI baseline.
 - Open question: `signature.rs` and `trust.rs` are listed under `sixm-resources` in
   [security.md](../security.md#1-crates-and-modules) while
   [scripting.md](../scripting.md#1-crates-and-modules) names `signature.rs`, `bundle.rs`, `lint.rs` and

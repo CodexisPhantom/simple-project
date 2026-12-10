@@ -40,7 +40,8 @@ the hook; the vectored handler and the dump are M1 spike 1 work in `sixm-host`
   loader-lock window: `sixm-host`, M1 spike 1.
 - The register dump, `log_tail`, `metrics_tail` and `position_tail` sections of the record: the fields
   exist in the layout, but the paths that fill them arrive in M1, M0-008 and M3.
-- A server minidump: §3.6 says no in v1, and open question 9 names M6 as the decision point.
+- A server minidump: decided no in v1 by [ADR-0028](../decisions/0028-server-crash-record.md)
+  (crash record always; Linux core dumps are the operator's choice); §3.6 implements it.
 - Wiring the launcher and the services binary: those apps do not exist yet (M5, M8); see Notes.
 
 ## Acceptance criteria

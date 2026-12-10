@@ -47,8 +47,10 @@ cannot stay listed.
 - Issuing the certificate the registration presents: M8-004.
 - The operator-side registration and heartbeat task, retry schedule and dev fallback: M8-014.
 - The `listing.server.observed_ip` retention window (7 days) and the IP truncation rules: M8-016.
-- Sharding, multi-instance counters, the 20 000-server capacity conclusion: M9 (open question 6) and
-  the load test M8-010.
+- Sharding, multi-instance counters: Later ([ADR-0035](../decisions/0035-single-instance-services-v1.md),
+  trigger-checked in M9-012); the 20,000-server capacity measurement is M8-010.
+- Listing name/tag validation beyond shape (reserved names) and the moderation columns: M8-023
+  (services.md §6.1, §6.4 items 7–8); this issue's migration is amended by M8-023's, not rewritten.
 
 ## Acceptance criteria
 
@@ -83,9 +85,12 @@ cannot stay listed.
 - Open question: `signing_keys: Option<KeyList>` in the ack duplicates `GET /v1/signing-keys` (M8-015).
   Keep both — the ack saves a round trip for a server that has been offline across a rotation — but the
   encoding of the two must be one function, not two.
-- Open question: the observed-IP mismatch rule ("delisted after three sightings", §6.4 item 3) needs a
-  counter column that the schema in [services.md §3](../services.md#3-accounts-and-sessions) does not
-  have. Either add it to `listing.server` in this issue's migration or drop the rule to a metric only.
+- Resolved: the observed-IP mismatch stays a metric only. The counter column was never added and
+  the rule's value (delisting on NAT/proxy-shaped traffic) does not justify it; services.md §6.4
+  item 3 now says so.
+- Resolved (M8-013's open question): the QUIC certificate key **is** the identity key
+  ([security.md §7.3](../security.md#73-transport)); the fingerprint derives locally from the
+  listing's public key, so no schema field is added here. The console line that prints it is M8-014.
 - Related: [ADR-0009](../decisions/0009-server-licensing.md),
   [services.md §12](../services.md#12-what-a-fork-can-and-cannot-bypass) (why a fork cannot appear on
   the list).

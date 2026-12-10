@@ -30,7 +30,9 @@ The rejection text is user-visible: the launcher shows it and the client log rec
 
 - `crates/core/net/src/handshake.rs`: the `Hello`/`Welcome`/`Reject` state machine over stream 0, the
   gate order (ALPN, protocol, bitcode, build, auth, capacity), the reject codes and the readable
-  message construction.
+  message construction. Adds the §2.4 handshake bounds: a 5 s timeout from connect to complete
+  `Hello` (slow-loris peers lose their stub), `Hello` read capped at 0.5 KiB before buffering, exact
+  field consumption (trailing bytes reject), and no allocation beyond the fixed stub before admission.
 - `crates/core/net/src/session.rs`: the `Session` fields the lifecycle needs (`token_hash`,
   `last_seen_tick`) as used by the handshake, plus the 30 s world-state retention on disconnect; the
   registry and cap decision stay in M3-005.
@@ -62,6 +64,9 @@ The rejection text is user-visible: the launcher shows it and the client log rec
 - A `Welcome` carries `session`, `server_tick`, `tick_hz`, `snapshot_hz`, `n_ped`, `n_vehicle`,
   `interp_delay_ms`, `datagram_cap` and `routing_bucket`, and a client honours the values it receives
   rather than its own defaults (asserted by a test that sets a non-default rate server-side).
+- A peer that connects and sends a partial `Hello` then stalls is closed at the 5 s timeout, its stub
+  freed, and its per-IP bucket charged (networking §2.4); a `Hello` with trailing bytes after the
+  ticket field is rejected `0x10` without entering any later gate.
 - Handshake completes within 100 ms at 100 ms RTT, measured in the M3 exit run (M3-024) from the bot
   log: `connect_start` to `welcome_received` minus the modelled one-way delay.
 - `cargo test -p sixm-net` and `cargo xtask layering` pass.

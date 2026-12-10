@@ -18,7 +18,10 @@ machine summary (OS build, GPU and driver, layer id and version, launcher versio
 and hash, game build from the status file, resolved mods folders with any shadowing copy marked).
 
 Privacy matters because the zip leaves the machine (D7): every text entry passes §8's privacy pass,
-and the launcher reports the per-file redaction count instead of inventing its own rules. A minidump
+and the launcher reports the per-file redaction count instead of inventing its own rules. Two
+entries carry secrets by construction and are named in launcher.md §10: the used launch file's
+`ticket` field must be `<redacted>` in the zip, and the config entry passes the field-by-field
+pass. A minidump
 contains process memory including the session token, which is why the dump checkbox defaults on only
 after a crash and why the UI warns before writing.
 
@@ -39,8 +42,8 @@ after a crash and why the UI warns before writing.
 
 - Producing any of the sources: logs (M0-001), paths (M0-007), crash records and dumps
   (M0-010, `M2-015`), the status file (`M2-017`).
-- Uploading the zip; v1 uploads nothing, and M8's report endpoint is a separate explicit action on the
-  same file.
+- Uploading the zip: [M8-021](M8-021-diagnostics-report-upload.md) adds the explicit, consented
+  **Send to SixM** action on the same zip ([launcher.md §10](../launcher.md)); v1 of this issue uploads nothing.
 - The screen that previews the contents and the size (M5-009).
 - Redacting binary entries: they cannot be scrubbed, and the UI states that instead.
 
@@ -59,6 +62,10 @@ after a crash and why the UI warns before writing.
   values of [observability.md §8](../observability.md#8-launcher-export).
 - `cargo test -p sixm-layers --features install --test report` runs
   `capped_settings_file_is_redacted_field_by_field` for the config entry.
+- `cargo test -p sixm-layers --features install --test report` runs
+  `launch_file_ticket_is_redacted`: the used launch file enters the zip with its `ticket` field
+  replaced by `<redacted>` (counted), and no other field changed; a fixture containing a ticket
+  string anywhere else in a text entry is refused or redacted the same way, never copied raw.
 - Manual check, recorded in the M5 exit note: a zip built from a crashed session opens, contains the
   launcher log, the layer's `play.log`, the crash record and one dump, and the size matches what the
   UI showed before writing.

@@ -10,7 +10,7 @@
 
 A resource is a state machine with a rollback: a failed start leaves nothing half-running, and a stop
 order that is the reverse of the start order ([scripting.md](../scripting.md#9-resource-lifecycle),
-[scripting.md](../scripting.md#41-start-a-resource-ensure-phone)). This is work-order step 12, the first
+[scripting.md](../scripting.md#4-flows)). This is work-order step 12, the first
 step that joins the manifest, the Lua host, the registries and the console, so it is where the M6 exit
 criteria around `ensure`/`start`/`stop`/`restart` become real. It is also where the operator's console
 commands of [ADR-0017](../decisions/0017-fivem-spirit.md) are wired to the same code the `sixm` CLI and
@@ -29,7 +29,7 @@ commands of [ADR-0017](../decisions/0017-fivem-spirit.md) are wired to the same 
   rollback on a chunk error.
 - `sixm-server`'s console (M3-011's skeleton): `ensure`, `start`, `stop`, `restart` and `--force`
   dispatch into `Lifecycle`, with the one-line version-plus-digest record of
-  [scripting.md](../scripting.md#41-start-a-resource-ensure-phone) step 11.
+  [scripting.md](../scripting.md#4-flows) step 11.
 
 ## Out of scope
 
@@ -37,7 +37,9 @@ commands of [ADR-0017](../decisions/0017-fivem-spirit.md) are wired to the same 
 - Hot reload and its fallback: M6-014.
 - `resmon`, the profiler counters the lifecycle feeds: M6-013.
 - The `sixm` CLI's `dev` command: M6-015.
-- Downloading a missing package (M8).
+- Downloading a missing package to the client at join, and starting client resources only from a
+  promoted verified package: M6-027. This issue's lifecycle is the server-side machine; the client
+  start consumes the cache M6-027 promotes.
 
 ## Acceptance criteria
 
