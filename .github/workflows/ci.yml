@@ -46,3 +46,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Layering check
         run: cargo xtask layering
+
+  windows-clippy:
+    name: windows-clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Show installed targets
+        run: rustup target list --installed
+      - name: Clippy (windows-msvc)
+        run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
