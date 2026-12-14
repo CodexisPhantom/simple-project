@@ -83,6 +83,9 @@ dependencies = [
 [[package]]
 name = "sixm-bot"
 version = "0.1.0"
+dependencies = [
+ "sixm-telemetry",
+]
 
 [[package]]
 name = "sixm-client"
@@ -119,6 +122,9 @@ version = "0.1.0"
 [[package]]
 name = "sixm-server"
 version = "0.1.0"
+dependencies = [
+ "sixm-telemetry",
+]
 
 [[package]]
 name = "sixm-sync"

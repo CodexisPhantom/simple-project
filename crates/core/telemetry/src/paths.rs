@@ -77,10 +77,16 @@ pub fn log_dir(role: Role) -> PathBuf {
 /// (`dumps\<role>-<pid>-<start-unix>.txt`): M0-010 consumes
 /// `dump_dir(role)`, so the directory itself is role-scoped here and the
 /// exact result is `<root>/dumps/<role>/`. Crash records and minidumps
-/// written under it may keep or drop the now-redundant `<role>-`
-/// file-name prefix.
+/// written under it keep the `<role>-` file-name prefix.
 pub fn dump_dir(role: Role) -> PathBuf {
     data_dir(role).join("dumps").join(role.as_str())
+}
+
+/// `<role>-<pid>-<start-unix>.txt` under [`dump_dir`]: the crash record
+/// file of observability.md §2.3. The role-scoped directory keeps the
+/// §2.3 file naming.
+pub fn crash_record_path(role: Role, pid: u32, start_unix: i64) -> PathBuf {
+    dump_dir(role).join(format!("{}-{}-{}.txt", role.as_str(), pid, start_unix))
 }
 
 /// `<root>/status/`, holding the client status file. Takes no role: the
@@ -136,7 +142,10 @@ fn non_empty(value: Option<&OsStr>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Role, data_dir, dump_dir, log_dir, session_dir, state_root_from, status_dir};
+    use super::{
+        Role, crash_record_path, data_dir, dump_dir, log_dir, session_dir, state_root_from,
+        status_dir,
+    };
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
 
@@ -213,5 +222,14 @@ mod tests {
         );
         assert_eq!(status_dir(), root.join("status"));
         assert_eq!(session_dir(42), root.join("sessions").join("42"));
+    }
+
+    #[test]
+    fn crash_record_keeps_role_scoped_name() {
+        let path = crash_record_path(Role::Server, 15152, 1_767_225_600);
+        assert_eq!(
+            path,
+            dump_dir(Role::Server).join("server-15152-1767225600.txt")
+        );
     }
 }

@@ -17,12 +17,16 @@
 //!
 //! # Entry points
 //! `Clock`, `SystemClock`, `VirtualClock`, `MonotonicUs` (module `clock`),
-//! `data_dir(role)`, `log_dir(role)`, `dump_dir(role)`, `status_dir()`,
+//! `data_dir(role)`, `log_dir(role)`, `dump_dir(role)`,
+//! `crash_record_path(role, pid, start_unix)`, `status_dir()`,
 //! `session_dir(session_id)` and `Role`
-//! (module `paths`), and `Error` / `Result` (module `error`).
+//! (module `paths`), `crash::record`, `crash::panic_hook::install`,
+//! `crash::write_now` (module `crash`),
+//! and `Error` / `Result` (module `error`).
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod crash;
 pub mod error;
 pub mod paths;
 
