@@ -1,5 +1,14 @@
 # Contributing
 
+## Project documents
+
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): expected behaviour. Report conduct issues
+  to a maintainer privately, never in a public issue.
+- [SECURITY.md](SECURITY.md): how to report a suspected vulnerability privately, never in
+  a public issue, pull request, or chat message.
+- [GOVERNANCE.md](GOVERNANCE.md): who the maintainers are and how the release root key
+  is held.
+
 ## Branches
 
 `dev` is the main branch; `main` only ever holds a release. Work on a feature branch cut from
@@ -41,6 +50,13 @@ Record a decision as a new ADR: copy `docs/plan/decisions/TEMPLATE.md` to
 Read `docs/bootstrap/00-context.md` §5.3 and §5.4 before your first change: the crate doc with four
 headings, `#![forbid(unsafe_code)]` in core crates, `// SAFETY:` on every `unsafe` block, and the
 dependency direction `apps -> adapters -> core`. Never depend on a path under `third_party/`.
+
+### Dependencies
+
+A new dependency names what it replaces, its license, its maintenance state, and why the
+standard library or an existing workspace dependency does not cover it. `deny.toml` is
+where an exception is recorded, and a `deny.toml` change is reviewed like code (policy
+decided in [ADR-0029](docs/plan/decisions/0029-supply-chain.md)).
 
 ## Run the CI locally
 
