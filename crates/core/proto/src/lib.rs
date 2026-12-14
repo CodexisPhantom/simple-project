@@ -9,8 +9,13 @@
 //! Use `unsafe`.
 //!
 //! # Depends on
-//! Planned: `sixm-common`. None yet.
+//! `sixm-common` only: the shared ids the wire names.
 //!
 //! # Entry points
-//! None yet.
+//! `EntityHandle`, `HandleTable`, `HandleError` and `MAX_LIVE_HANDLES`
+//! (module `handle`).
 #![forbid(unsafe_code)]
+
+pub mod handle;
+
+pub use handle::{EntityHandle, HandleError, HandleTable, MAX_LIVE_HANDLES};

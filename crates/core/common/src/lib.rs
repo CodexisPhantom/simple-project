@@ -12,5 +12,9 @@
 //! Nothing inside the workspace: this crate sits at the bottom of `crates/core/`. None yet.
 //!
 //! # Entry points
-//! None yet.
+//! `EntityId`, `ClientId`, `SessionId` and `Tick` (module `id`).
 #![forbid(unsafe_code)]
+
+pub mod id;
+
+pub use id::{ClientId, EntityId, SessionId, Tick};
