@@ -13,4 +13,15 @@
 //!
 //! # Entry points
 //! None yet; the exported DLL entry arrives with the first host issue.
+//! `present::texture::TextureCache` is the shared-texture cache (#154).
 #![cfg(windows)]
+pub(crate) mod present {
+    //! Present-hook modules. Detours land in M7-013 (#146); the shared texture cache lands here first (#154).
+    pub mod texture;
+}
+
+#[doc(hidden)]
+pub use present::texture::{
+    PaintSync, PixelSize, Result as TextureResult, SharedTextureDevice, Slot, TextureCache,
+    TextureCounters, TextureError, TextureToken,
+};

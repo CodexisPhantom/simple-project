@@ -9,3 +9,7 @@ publish = false
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "texture_cache"
+harness = false
