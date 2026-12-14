@@ -1,0 +1,102 @@
+# wit/capabilities.toml — WIT function to required capability; input of the generator,
+# and of the Capability enum. One line per function; "none" means no grant is needed.
+
+[interface.log]
+print = "none"
+write = "none"
+
+[interface.resources]
+get-current-name = "none"
+get-state = "none"
+list = "none"
+load-file = "none"
+ensure = "resources.manage"
+start = "resources.manage"
+stop = "resources.manage"
+restart = "resources.manage"
+
+[interface.events]
+register-net-event = "none"
+add-handler = "none"
+remove-handler = "none"
+trigger-local = "none"
+trigger-server-event = "net.trigger"
+trigger-client-event = "net.trigger"
+
+[interface.exports]
+register = "none"
+call = "none"
+
+[interface.commands]
+register = "none"
+execute = "none"
+suggest = "none"
+
+[interface.players]
+list = "players.read"
+name = "players.read"
+ping = "players.read"
+routing-bucket = "players.read"
+set-routing-bucket = "routing.bucket"
+kick = "players.admin"
+ban = "players.ban"
+unban = "players.ban"
+is-player-ace-allowed = "players.read"
+
+[interface.entities]
+player-position = "game.read"
+coords = "game.read"
+set-coords = "game.write"
+heading = "game.read"
+set-heading = "game.write"
+velocity = "game.read"
+health = "game.read"
+set-health = "game.write"
+player-ped = "game.read"
+player-vehicle = "game.read"
+put-in-vehicle = "game.write"
+spawn = "game.spawn"
+spawn-status = "game.spawn"
+delete = "game.spawn"
+invoke-native = "game.native"
+
+[interface.server-entities]
+create = "game.spawn"
+delete = "game.spawn"
+
+[interface.timers]
+create-thread = "none"
+wait = "none"
+set-timeout = "none"
+clear-timeout = "none"
+now = "none"
+
+[interface.state-bags]
+get = "statebag.read"
+keys = "statebag.read"
+set = "statebag.write"
+
+[interface.kvp]
+get = "kvp.read"
+set = "kvp.write"
+delete = "kvp.write"
+
+[interface.convars]
+get = "convar.read"
+get-int = "convar.read"
+set = "convar.write"
+set-replicated = "convar.write"
+
+[interface.ui]
+send = "ui.page"
+register-callback = "ui.page"
+set-focus = "ui.page"
+set-page-visible = "ui.page"
+
+[interface.handlers]
+on-start = "none"
+on-stop = "none"
+on-tick = "none"
+on-event = "none"
+on-command = "none"
+on-export = "none"

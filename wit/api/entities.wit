@@ -1,0 +1,56 @@
+// wit/api/entities.wit
+
+/// The typed game API, the only way a client script reaches the game.
+interface entities {
+    use types.{entity-id, entity-kind, vector3, host-error};
+    /// The position of the ped the local player controls.
+    player-position: func() -> result<vector3, host-error>;
+    /// An entity's position.
+    coords: func(entity: entity-id) -> result<vector3, host-error>;
+    /// Moves an entity.
+    set-coords: func(entity: entity-id, at: vector3) -> result<(), host-error>;
+    /// An entity's heading in degrees.
+    heading: func(entity: entity-id) -> result<f32, host-error>;
+    /// Sets an entity's heading in degrees.
+    set-heading: func(entity: entity-id, degrees: f32) -> result<(), host-error>;
+    /// An entity's velocity in metres per second.
+    velocity: func(entity: entity-id) -> result<vector3, host-error>;
+    /// An entity's health.
+    health: func(entity: entity-id) -> result<f32, host-error>;
+    /// Sets an entity's health. Client side: local cosmetic only — v1 has no
+    /// combat sync (ADR-0030), so this is never damage authority.
+    set-health: func(entity: entity-id, health: f32) -> result<(), host-error>;
+    /// The ped the local player controls.
+    player-ped: func() -> result<entity-id, host-error>;
+    /// The vehicle the local player is in, if any.
+    player-vehicle: func() -> result<option<entity-id>, host-error>;
+    /// Puts a ped into a vehicle seat. Needs game.write.
+    put-in-vehicle: func(entity: entity-id, vehicle: entity-id, seat: u8)
+        -> result<(), host-error>;
+    /// Asks the game to spawn something locally. Returns a ticket immediately.
+    /// Local-only: the result is a game-local handle, never an entity-id, and
+    /// the entity never replicates (networking.md §7.7, ADR-0031).
+    spawn: func(request: spawn-request) -> result<spawn-ticket, host-error>;
+    /// Polls a spawn request.
+    spawn-status: func(ticket: spawn-ticket) -> spawn-status;
+    /// Deletes a local entity. Deleting a replicated entity is a server action.
+    delete: func(entity: entity-id) -> result<(), host-error>;
+    /// Calls a raw native by id. Needs game.native and a build-data entry.
+    invoke-native: func(native: u64, cells: list<s64>) -> result<list<s64>, host-error>;
+    /// What to spawn.
+    record spawn-request {
+        kind: entity-kind,
+        model: u64,
+        at: vector3,
+        heading: f32,
+    }
+    /// A handle to a spawn in flight.
+    type spawn-ticket = u32;
+    /// The state of a spawn in flight. `ready` carries a game-local handle
+    /// (u32), not an entity-id: a client spawn is local-only (§4.5).
+    variant spawn-status {
+        pending,
+        ready(u32),
+        failed(string),
+    }
+}

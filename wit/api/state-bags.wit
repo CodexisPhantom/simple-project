@@ -1,0 +1,13 @@
+// wit/api/state-bags.wit
+
+/// Replicated key and value state on entities, players and the world.
+interface state-bags {
+    use types.{bag-key, scalar, host-error};
+    /// Reads one key, if set.
+    get: func(bag: bag-key, key: string) -> option<scalar>;
+    /// Every key of one bag.
+    keys: func(bag: bag-key) -> list<string>;
+    /// Writes or clears one key. A replicated write is capped and authority-checked.
+    set: func(bag: bag-key, key: string, value: option<scalar>, replicated: bool)
+        -> result<(), host-error>;
+}

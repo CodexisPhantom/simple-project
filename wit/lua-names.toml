@@ -1,0 +1,105 @@
+# wit/lua-names.toml — WIT name to Lua name mapping; input of the generator, hand-edited.
+# WIT identifiers are kebab-case; Lua names are FiveM's. One entry per function.
+# Placeholder convention: a kebab-case identity value (the handlers on-* entry
+# points, spawn-status) means "no Lua global"; M6-002 must not generate one.
+
+[interface.log]
+print = "print"
+write = "write"
+
+[interface.resources]
+get-current-name = "GetCurrentResourceName"
+get-state = "GetResourceState"
+list = "ListResources"
+load-file = "LoadResourceFile"
+ensure = "Ensure"
+start = "Start"
+stop = "Stop"
+restart = "Restart"
+
+[interface.events]
+register-net-event = "RegisterNetEvent"
+add-handler = "AddEventHandler"
+remove-handler = "RemoveEventHandler"
+trigger-local = "TriggerEvent"
+trigger-server-event = "TriggerServerEvent"
+trigger-client-event = "TriggerClientEvent"
+
+[interface.exports]
+register = "exports"
+call = "CallExport"
+
+[interface.commands]
+register = "RegisterCommand"
+execute = "ExecuteCommand"
+suggest = "AddCommandSuggestion"
+
+[interface.players]
+list = "GetPlayers"
+name = "GetPlayerName"
+ping = "GetPlayerPing"
+routing-bucket = "GetPlayerRoutingBucket"
+set-routing-bucket = "SetPlayerRoutingBucket"
+kick = "KickPlayer"
+ban = "BanPlayer"
+unban = "UnbanPlayer"
+is-player-ace-allowed = "IsPlayerAceAllowed"
+
+[interface.entities]
+player-position = "GetPlayerPosition"
+coords = "GetEntityCoords"
+set-coords = "SetEntityCoords"
+heading = "GetEntityHeading"
+set-heading = "SetEntityHeading"
+velocity = "GetEntityVelocity"
+health = "GetEntityHealth"
+set-health = "SetEntityHealth"
+player-ped = "GetPlayerPed"
+player-vehicle = "GetPlayerVehicle"
+put-in-vehicle = "SetPedIntoVehicle"
+spawn = "CreatePed"
+spawn-status = "spawn-status"
+delete = "DeleteEntity"
+invoke-native = "InvokeNative"
+
+[interface.server-entities]
+create = "CreatePed"
+delete = "DeleteEntity"
+
+[interface.timers]
+create-thread = "CreateThread"
+wait = "Wait"
+set-timeout = "SetTimeout"
+clear-timeout = "ClearTimeout"
+now = "GetGameTimer"
+
+[interface.state-bags]
+# A function exposed as a method on a table instead of a global:
+get = "Entity.state.get"
+keys = "GetStateBagValue"
+set = "SetStateBagValue"
+
+[interface.kvp]
+get = "GetResourceKvp"
+set = "SetResourceKvp"
+delete = "DeleteResourceKvp"
+
+[interface.convars]
+get = "GetConvar"
+get-int = "GetConvarInt"
+set = "SetConvar"
+set-replicated = "SetConvarReplicated"
+
+[interface.ui]
+send = "SendNUIMessage"
+register-callback = "RegisterNUICallback"
+set-focus = "SetNuiFocus"
+set-page-visible = "SetNuiPageVisible"
+
+[interface.handlers]
+on-start = "on-start"
+on-stop = "on-stop"
+on-tick = "on-tick"
+on-event = "on-event"
+on-command = "on-command"
+on-export = "on-export"

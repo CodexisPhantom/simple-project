@@ -1,0 +1,23 @@
+// wit/api/events.wit
+
+/// Local events and network events.
+interface events {
+    use types.{payload, player-id, host-error};
+    /// Registers this resource as a receiver of a declared network event.
+    register-net-event: func(event: string) -> result<(), host-error>;
+    /// Subscribes a handler to a local or registered event.
+    add-handler: func(event: string, handler: func(payload: payload)) -> handler-id;
+    /// Removes a handler.
+    remove-handler: func(handler: handler-id);
+    /// Fires an event inside this resource only.
+    trigger-local: func(event: string, payload: payload);
+    /// Sends an event to the server. Client side only.
+    trigger-server-event: func(event: string, payload: payload) -> result<(), host-error>;
+    /// Sends an event to one client, or to every client the sender's bucket holds.
+    trigger-client-event: func(event: string, target: option<player-id>, payload: payload)
+        -> result<receipt, host-error>;
+    /// An opaque handler identifier.
+    type handler-id = u32;
+    /// Which clients accepted an event.
+    record receipt { accepted: u32, refused: u32 }
+}
