@@ -76,6 +76,10 @@ pub fn check() -> anyhow::Result<()> {
     }
 
     let problems = violations(&members);
+    println!(
+        "anyhow rule: crates/core/ and crates/adapters/ must not depend on anyhow ({} violation(s))",
+        anyhow_violations(&members).len()
+    );
     if problems.is_empty() {
         println!("\nlayering ok: {} crates checked", members.len());
         return Ok(());
@@ -107,6 +111,10 @@ pub fn violations(members: &[Member]) -> Vec<String> {
             continue;
         };
         for dep in &member.deps {
+            if let Some(problem) = anyhow_problem(member, dep) {
+                problems.push(problem);
+                continue;
+            }
             if let Some(path) = &dep.path
                 && is_third_party(path)
             {
@@ -136,6 +144,35 @@ pub fn violations(members: &[Member]) -> Vec<String> {
         }
     }
     problems
+}
+
+fn anyhow_problem(member: &Member, dep: &Dep) -> Option<String> {
+    if matches!(
+        Layer::classify(&member.rel_path),
+        Some(Layer::Core | Layer::Adapter)
+    ) && dep.name == "anyhow"
+    {
+        Some(format!(
+            "{} ({}) depends on anyhow; core and adapter crates must not depend on anyhow - \
+             anyhow is for apps and xtask only, libraries use thiserror (error conventions)",
+            member.name,
+            member.rel_path.display()
+        ))
+    } else {
+        None
+    }
+}
+
+fn anyhow_violations(members: &[Member]) -> Vec<String> {
+    members
+        .iter()
+        .flat_map(|member| {
+            member
+                .deps
+                .iter()
+                .filter_map(|dep| anyhow_problem(member, dep))
+        })
+        .collect()
 }
 
 fn is_forbidden(from: Layer, to: Layer) -> bool {
@@ -277,7 +314,11 @@ mod tests {
             member(
                 "sixm-client",
                 "apps/client",
-                &[("sixm-host", None), ("sixm-client-core", None)],
+                &[
+                    ("sixm-host", None),
+                    ("sixm-client-core", None),
+                    ("anyhow", None),
+                ],
             ),
             member(
                 "sixm-host",
@@ -290,10 +331,23 @@ mod tests {
                 "crates/core/client",
                 &[("sixm-common", None)],
             ),
-            member("xtask", "xtask", &[]),
+            member("xtask", "xtask", &[("anyhow", None)]),
         ];
         let problems = violations(&graph);
         assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn core_may_not_depend_on_anyhow() {
+        let graph = [member(
+            "sixm-common",
+            "crates/core/common",
+            &[("anyhow", None)],
+        )];
+        let problems = violations(&graph);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("sixm-common"), "{problems:?}");
+        assert!(problems[0].contains("anyhow"), "{problems:?}");
     }
 
     #[test]
