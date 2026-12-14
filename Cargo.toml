@@ -19,6 +19,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 tracing-appender = "0.2.5"
 sixm-telemetry = { path = "crates/core/telemetry" }
 sixm-common = { path = "crates/core/common" }
+criterion = "0.8.2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
