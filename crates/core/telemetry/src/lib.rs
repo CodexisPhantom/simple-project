@@ -12,8 +12,9 @@
 //! functions are pure functions of the role and the environment.
 //!
 //! # Depends on
-//! Nothing. This crate sits at the bottom of `crates/core/`; `sixm-common`
-//! depends on it (ADR-0025).
+//! Nothing inside the workspace. This crate sits at the bottom of
+//! `crates/core/`; `sixm-common` depends on it (ADR-0025). External:
+//! `thiserror` only (error template).
 //!
 //! # Entry points
 //! `Clock`, `SystemClock`, `VirtualClock`, `MonotonicUs` (module `clock`),
