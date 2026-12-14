@@ -150,6 +150,24 @@ From `docs/bootstrap/00-context.md` §5.3, with the reason for each.
 | 9 | Split files over ~500 lines, functions over ~60 | review cost grows faster than size |
 | 10 | Unit tests at the end of the file; cross-crate tests in `tests/`; every bug fix adds a regression test | tests document behaviour at the level they check |
 
+### Error handling
+
+Every crate has `error.rs` with exactly one `pub enum Error` and one
+`pub type Result<T>` (`std::result::Result<T, Error>`), re-exported from `lib.rs`.
+Libraries (`crates/core/`, `crates/adapters/`) derive their error with `thiserror`;
+`anyhow` is only for `apps/` and `xtask`. An `anyhow::Error` in a public API hides
+the concrete error type from callers, cannot be matched on, and forces the
+dependency on every consumer. `cargo xtask layering` enforces the no-`anyhow`
+rule for `crates/core/` and `crates/adapters/`.
+Variants carry context (the operation, the path, the offending value) plus the
+source error; there are no bare-string variants. `#[from]` is only for errors the
+crate re-wraps (for example `std::io::Error` in `sixm-telemetry` and `sixm-common`);
+other failures are explicit variants holding the cause with `#[source]`.
+Public APIs never use `Box<dyn Error>`; a concrete variant payload is boxed only
+where clippy `result_large_err` requires it. `unwrap` and `expect` appear only in
+tests. Until a crate ships, its variant set grows freely with no `non_exhaustive`
+policy.
+
 ## Layering rules
 
 Enforced by `cargo xtask layering` (rule 1) and review (rules 2-6).
