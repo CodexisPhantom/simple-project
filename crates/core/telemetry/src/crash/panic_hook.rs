@@ -22,6 +22,9 @@ pub fn install(role: Role) {
 
 /// Open `path`, arm it, and install the hook that writes the record.
 pub(crate) fn install_at(role: Role, path: PathBuf) -> io::Result<()> {
+    if super::is_armed() {
+        return Ok(());
+    }
     let file = super::open_record_file(&path)?;
     super::arm(path.clone(), file.clone());
     let prev = panic::take_hook();
@@ -64,6 +67,7 @@ mod tests {
                 .unwrap_or(0)
         ));
         let path = dir.join("server-999-1.txt");
+        let prev_hook = std::panic::take_hook();
         install_at(Role::Server, path.clone()).unwrap();
 
         let result = std::panic::catch_unwind(|| {
@@ -81,6 +85,7 @@ mod tests {
         }
         assert!(text.contains("role=server"));
 
+        std::panic::set_hook(prev_hook);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

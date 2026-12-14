@@ -32,6 +32,11 @@ pub fn record() -> record::Record<'static> {
     }
 }
 
+/// Whether a crash record file is armed.
+pub(crate) fn is_armed() -> bool {
+    OPEN.get().is_some()
+}
+
 /// Create (or truncate) the crash record file and its parent directories.
 pub(crate) fn open_record_file(path: &Path) -> io::Result<Arc<File>> {
     if let Some(parent) = path.parent()
@@ -68,8 +73,11 @@ pub(crate) fn write_to(file: &File, record: &record::Record<'_>) -> io::Result<u
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let len = record.format_into(&mut buffer[..]);
+    use std::io::Seek as _;
     use std::io::Write as _;
+    file.set_len(0)?;
     let mut target: &File = file;
+    target.seek(std::io::SeekFrom::Start(0))?;
     target.write_all(&buffer[..len])?;
     Ok(len)
 }
