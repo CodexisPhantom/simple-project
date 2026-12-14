@@ -1,0 +1,67 @@
+# Supply-chain policy for SixM (ADR-0029, issue #11, M0-011).
+#
+# This file is the only place the license allow-list lives. A license
+# exception for one crate is recorded here as an entry under
+# `[licenses] exceptions`, with the reason and a link to the decision
+# that allowed it in the comment directly above the entry (cargo-deny
+# entries carry no reason field of their own), and a `deny.toml` change
+# is reviewed like code (see CONTRIBUTING.md).
+
+[advisories]
+# The RUSTSEC database. A vulnerability advisory denies the build by
+# default in cargo-deny, so a known vulnerability fails closed instead of
+# passing with a warning; the CI job also passes it as a denied lint.
+# Unmaintained, unsound and yanked crates are reported loudly and triaged;
+# they do not silently pass.
+unmaintained = "all"
+unsound = "all"
+yanked = "warn"
+
+[licenses]
+# Every license expression outside `allow` (and outside a per-crate
+# exception below) is denied, not warned: denying unallowed and
+# unlicensed crates is the cargo-deny default, and the CI job also passes
+# those lints as denied.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    # Some crates spell the LLVM exception as part of the expression.
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    # Older spelling of Unicode-3.0 used by crates pinned to older releases.
+    "Unicode-DFS-2016",
+    # MPL-2.0 is allowed with its file-level copyleft exception: MPL's
+    # secondary-licenses grant permits combining MPL files into a
+    # GPL-3.0-or-later work, so MPL-2.0 code can ship in SixM under GPL
+    # while remaining MPL in its original files.
+    "MPL-2.0",
+    # For a crate that is itself GPL (including the workspace crates).
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+]
+
+[bans]
+# No wildcard version requirements, and no crate in two versions at once,
+# unless the duplicate is listed in `skip` with a reason.
+multiple-versions = "deny"
+wildcards = "deny"
+highlight = "all"
+skip = [
+]
+
+[sources]
+# crates.io only. A git source is denied unless it is listed in
+# `allow-git` as a full URL with a full commit revision (`?rev=<sha>`)
+# and a reason in the pull request that adds it, stated in the comment
+# above the entry. `required-git-spec = "rev"` makes cargo-deny reject
+# every git dependency that is not pinned to a revision, so a branch or
+# tag name never passes even if a loose URL is listed here.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+required-git-spec = "rev"
