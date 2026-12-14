@@ -13,7 +13,9 @@ repository = "https://github.com/CodexisPhantom/sixm"
 # External crates. Every dependency of a workspace crate is declared here and
 # used as `dep = { workspace = true }` (rule 7). Only tooling needs any so far.
 anyhow = "1.0.100"
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.145"
+toml = "0.9"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

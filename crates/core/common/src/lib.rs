@@ -9,8 +9,15 @@
 //! Use `unsafe`.
 //!
 //! # Depends on
-//! Nothing inside the workspace: this crate sits at the bottom of `crates/core/`. None yet.
+//! `sixm-telemetry` for role-scoped paths (ADR-0025).
 //!
 //! # Entry points
-//! None yet.
+//! [`Config`] and [`config::default_path`] for TOML config;
+//! [`logging::init`] and [`LogSettings`] for logging setup.
 #![forbid(unsafe_code)]
+
+pub mod config;
+pub mod logging;
+
+pub use config::{Config, ConfigError};
+pub use logging::{LogSettings, LoggingGuard};
