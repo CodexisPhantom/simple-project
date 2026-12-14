@@ -9,8 +9,12 @@
 //! Use `unsafe`.
 //!
 //! # Depends on
-//! Nothing inside the workspace: this crate sits at the bottom of `crates/core/`. None yet.
+//! Nothing inside the workspace: this crate sits at the bottom of `crates/core/`. External: `thiserror` only (error template).
 //!
 //! # Entry points
-//! None yet.
+//! `Error` / `Result` (module `error`).
 #![forbid(unsafe_code)]
+
+pub mod error;
+
+pub use error::{Error, Result};

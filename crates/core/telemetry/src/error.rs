@@ -1,42 +1,38 @@
 //! The one error type of `sixm-telemetry`.
 //!
-//! Hand-written `Display` / `std::error::Error` / `From` impls reproduce the
-//! M0-003 template shape without adding a dependency: this skeleton declares
-//! none, and `thiserror` is not in `[workspace.dependencies]` yet. Switching to
-//! `#[derive(Error)]` when M0-003 lands is a mechanical change in this file.
+//! One `Error` enum and one `Result<T>` alias per crate (architecture.md,
+//! "Conventions inside every crate"). Libraries use `thiserror`; `anyhow`
+//! stays in apps and `xtask` only.
 
-use std::fmt;
+use thiserror::Error;
 
 /// Errors returned by fallible `sixm-telemetry` operations.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum Error {
     /// An underlying I/O operation failed. Writers added by the later M0
     /// issues (crash record, position log) report failures through this
     /// variant instead of failing the host process.
-    Io(std::io::Error),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 /// The result type used by fallible `sixm-telemetry` operations.
 pub type Result<T> = std::result::Result<T, Error>;
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(source) => write!(f, "io error: {source}"),
-        }
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::Error;
 
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io(source) => Some(source),
-        }
+    #[test]
+    fn io_converts_and_displays() {
+        let err = Error::from(std::io::Error::other("boom"));
+        assert_eq!(err.to_string(), "io error: boom");
     }
-}
 
-impl From<std::io::Error> for Error {
-    fn from(source: std::io::Error) -> Self {
-        Self::Io(source)
+    #[test]
+    fn io_source_is_the_io_error() {
+        let err = Error::from(std::io::Error::other("boom"));
+        let source = std::error::Error::source(&err).expect("io error has a source");
+        assert!(source.to_string().contains("boom"), "{source:?}");
     }
 }
