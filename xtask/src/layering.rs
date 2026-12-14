@@ -351,6 +351,19 @@ mod tests {
     }
 
     #[test]
+    fn adapter_may_not_depend_on_anyhow() {
+        let graph = [member(
+            "sixm-host",
+            "crates/adapters/host",
+            &[("anyhow", None)],
+        )];
+        let problems = violations(&graph);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("sixm-host"), "{problems:?}");
+        assert!(problems[0].contains("anyhow"), "{problems:?}");
+    }
+
+    #[test]
     fn third_party_path_dependency_fails() {
         let graph = [member(
             "sixm-common",
