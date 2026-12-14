@@ -9,9 +9,25 @@
 //!
 //! # Depends on
 //! Planned: `sixm-net`, `sixm-sync`, `sixm-world`, `sixm-proto`, `sixm-common` (apps -> core).
-//! None yet.
+//! `sixm-common` for logging setup.
 //!
 //! # Entry points
 //! `main`.
 
-fn main() {}
+use sixm_common::logging::{self, LogSettings};
+use sixm_common::paths::Role;
+
+fn main() {
+    let settings = LogSettings::default();
+    let _guard = logging::init(Role::Server, &settings).expect("failed to initialise logging");
+    let log_file = _guard
+        .log_file()
+        .map_or_else(String::new, |path| path.display().to_string());
+    tracing::info!(
+        role = Role::Server.as_str(),
+        pid = std::process::id(),
+        log_file = %log_file,
+        "sixm-server starting"
+    );
+    tracing::info!("sixm-server startup complete");
+}

@@ -9,3 +9,7 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+sixm-common = { workspace = true }
+tracing = { workspace = true }

@@ -1,16 +1,22 @@
-//! Shared foundations: logging setup, config loading and the ids the other crates agree on.
+//! Shared foundations: logging setup, paths and the ids the other crates agree on.
 //!
 //! # Owns
-//! `tracing` setup, TOML config loading and shared ids. Nothing else (D16).
+//! Logging setup + paths for binaries (modules `logging`, `paths`).
 //!
 //! # Must not
-//! Grow into a grab bag: no `utils`, `helpers`, `manager` or `misc` module (rule 3).
-//! Know the game, a layer or an adapter.
+//! Build subscribers in binaries (call [`logging::init`] instead).
 //! Use `unsafe`.
+//! Know the game, a layer or an adapter.
 //!
 //! # Depends on
-//! Nothing inside the workspace: this crate sits at the bottom of `crates/core/`. None yet.
+//! `sixm-telemetry` only.
 //!
 //! # Entry points
-//! None yet.
+//! [`logging::init`], [`LogSettings`], [`LoggingGuard`], [`logging::Throttle`], [`paths`].
 #![forbid(unsafe_code)]
+
+pub mod logging;
+pub mod paths;
+
+pub use logging::{LogSettings, LoggingGuard};
+pub use paths::Role;
