@@ -30,9 +30,30 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Build
-        run: cargo build --workspace
+        run: cargo build --workspace --locked
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
+
+  deny:
+    name: deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      # Policy lives in deny.toml (ADR-0029). The denied lints are repeated
+      # here so the job fails closed even if a cargo-deny default changes.
+      # -A license-not-encountered silences only the warning for allow-list
+      # entries no crate in the current graph uses yet.
+      - name: cargo deny
+        run: cargo deny --locked check -A license-not-encountered -D vulnerability -D unlicensed -D rejected licenses advisories bans sources
 
   layering:
     name: layering

@@ -1,0 +1,30 @@
+name: Audit
+
+on:
+  # Weekly, so an advisory published after merge is caught even when no
+  # code changed (ADR-0029). A vulnerability fails this run instead of
+  # passing silently; unmaintained, unsound and yanked warnings are
+  # printed for triage.
+  schedule:
+    - cron: "23 4 * * 1"
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.22.2
+      # cargo-audit has no --locked flag; --file pins the committed lockfile
+      # it audits, so the run checks exactly the versions CI builds.
+      - name: cargo audit
+        run: cargo audit --file Cargo.lock
