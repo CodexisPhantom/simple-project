@@ -9,3 +9,7 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+sixm-common = { path = "../../crates/core/common" }
+sixm-telemetry = { path = "../../crates/core/telemetry" }
