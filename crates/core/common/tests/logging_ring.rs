@@ -26,13 +26,19 @@ impl Write for StalledWriter {
 
 #[test]
 fn stalled_writer_drops_and_counts() {
+    // Save the previous value so this test does not leak environment state.
+    let previous = std::env::var_os("SIXM_LOG");
     // SAFETY: only test in this binary; nextest runs each test in its own
     // process, so no other thread observes the environment.
     unsafe {
         std::env::set_var("SIXM_LOG", "trace");
     }
     let released = Arc::new(AtomicBool::new(false));
-    let settings = sixm_common::LogSettings::default();
+    // Console off: isolate the ring from blocking stderr writes.
+    let settings = sixm_common::LogSettings {
+        console: false,
+        ..sixm_common::LogSettings::default()
+    };
     let guard = sixm_common::logging::init_with_writer(
         sixm_common::Role::Server,
         &settings,
@@ -50,4 +56,12 @@ fn stalled_writer_drops_and_counts() {
     assert!(guard.dropped_lines() > 0);
     released.store(true, Ordering::Relaxed);
     drop(guard);
+    // SAFETY: restoring the value saved above; same single-test-binary
+    // reasoning as the `set_var` at the top of this test.
+    unsafe {
+        match previous {
+            Some(value) => std::env::set_var("SIXM_LOG", value),
+            None => std::env::remove_var("SIXM_LOG"),
+        }
+    }
 }

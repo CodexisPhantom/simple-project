@@ -69,18 +69,26 @@ pub(crate) fn open_file_writer(
         .filename_suffix("log")
         .build(&dir)
         .map_err(io::Error::other)?;
-    let mut found: Option<PathBuf> = None;
+    let mut newest: Option<(PathBuf, std::time::SystemTime)> = None;
     for entry in std::fs::read_dir(&dir)? {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name.starts_with(&format!("{prefix}.")) && name.ends_with(".log") {
-            found = Some(entry.path());
-            break;
+            // Pid reuse across days can leave several `<prefix>.*.log` files;
+            // the build just created (or rotated) one of them, so keep the
+            // newest by modification time.
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            if newest.as_ref().is_none_or(|(_, best)| modified >= *best) {
+                newest = Some((entry.path(), modified));
+            }
         }
     }
-    match found {
-        Some(path) => Ok((appender, path)),
+    match newest {
+        Some((path, _)) => Ok((appender, path)),
         None => Err(io::Error::other("created log file not found")),
     }
 }
@@ -97,6 +105,11 @@ where
 /// The console layer over stderr. Stderr: stdout is
 /// reserved for future server console commands. ANSI escapes are off (see
 /// [`file_layer`]).
+///
+/// Known M0-001 limitation: console writes go to blocking stderr on the
+/// caller thread; only the file path is lossy/non-blocking. Exposure is
+/// limited because per-frame logging is forbidden by observability §2.4; a
+/// lossy console is future work.
 pub(crate) fn console_layer<S>() -> impl tracing_subscriber::Layer<S>
 where
     S: tracing::Subscriber + for<'span> LookupSpan<'span>,

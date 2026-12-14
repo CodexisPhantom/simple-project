@@ -1,4 +1,10 @@
 //! Hot-path cost of a disabled callsite vs an enabled `info!` event.
+//!
+//! This bench measures the single fmt layer steady state (console layer off):
+//! the production server formats through both the file and the console layer,
+//! so the real per-event cost is higher. Numbers are environment-dependent
+//! (`--quick` mode, loaded machine) and are read against the §2.4 budget,
+//! not as absolute guarantees.
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use std::io;
