@@ -10,9 +10,11 @@
 //!
 //! # Depends on
 //! Planned: `sixm-client-core`, `sixm-game-api`, `sixm-sync`, `sixm-net`, `sixm-proto`,
-//! `sixm-common`. None yet.
+//! `sixm-common`. `sixm-telemetry` (crash panic hook). None else yet.
 //!
 //! # Entry points
 //! `main`.
 
-fn main() {}
+fn main() {
+    sixm_telemetry::crash::panic_hook::install(sixm_telemetry::Role::Bot);
+}

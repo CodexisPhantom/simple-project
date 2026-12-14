@@ -9,9 +9,11 @@
 //!
 //! # Depends on
 //! Planned: `sixm-net`, `sixm-sync`, `sixm-world`, `sixm-proto`, `sixm-common` (apps -> core).
-//! None yet.
+//! `sixm-telemetry` (crash panic hook). None else yet.
 //!
 //! # Entry points
 //! `main`.
 
-fn main() {}
+fn main() {
+    sixm_telemetry::crash::panic_hook::install(sixm_telemetry::Role::Server);
+}
