@@ -23,16 +23,28 @@
 // warning.
 use sixm_common as _;
 
+pub mod camera;
 pub mod entity;
 pub mod error;
+pub mod frame;
+pub mod game;
 pub mod geometry;
+pub mod input;
 pub mod ped;
 pub mod player;
+pub mod tick;
 pub mod vehicle;
+pub mod world;
 
+pub use camera::Camera;
 pub use entity::{Entity, EntityHandle, EntityKind};
 pub use error::{Error, Result};
+pub use frame::Frame;
+pub use game::Game;
 pub use geometry::{Heading, Vec3};
+pub use input::{Input, InputEvent, Key, MouseButton};
 pub use ped::{AnimationState, MovementState, Ped, Seat};
 pub use player::{Player, PlayerState};
+pub use tick::{FrameId, Tick};
 pub use vehicle::Vehicle;
+pub use world::{ModelKey, PedRequest, SpawnId, SpawnStatus, VehicleRequest, World};
