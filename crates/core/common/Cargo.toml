@@ -18,3 +18,7 @@ sixm-telemetry = { path = "../telemetry" }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-appender = { workspace = true }
+
+[[bench]]
+name = "log_hot_path"
+harness = false
