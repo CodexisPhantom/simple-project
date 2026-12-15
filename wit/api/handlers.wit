@@ -1,0 +1,18 @@
+/// What the guest implements. The host calls these; nothing else crosses the boundary inward.
+interface handlers {
+    use types.{payload, host-error};
+    /// Called once, after the resource's chunks have run.
+    on-start: func();
+    /// Called once, before the state is dropped.
+    on-stop: func();
+    /// Called every script tick, before threads are resumed.
+    on-tick: func(delta-milliseconds: u32);
+    /// Called for a subscribed event.
+    on-event: func(handler: u32, payload: payload);
+    /// Called for a command this guest registered.
+    on-command: func(handler: u32, ctx: payload);
+    /// Called for an export this guest registered.
+    on-export: func(handler: u32, args: payload) -> result<payload, host-error>;
+    /// Dispatches a registered event, command, UI, thread, or timeout callback.
+    on-callback: func(handler: u32, args: payload) -> result<payload, host-error>;
+}

@@ -1,0 +1,20 @@
+/// The resource a script runs in, and the others on this side.
+interface resources {
+    use types.{resource-state, host-error};
+    /// The running resource's own name.
+    get-current-name: func() -> string;
+    /// The state of a named resource on this side.
+    get-state: func(name: string) -> result<resource-state, host-error>;
+    /// Every resource known on this side with its state.
+    get-all: func() -> list<tuple<string, resource-state>>;
+    /// Reads one file listed in the manifest's files array.
+    load-file: func(path: string) -> result<list<u8>, host-error>;
+    /// Starts a resource that is not started. Needs resources.manage.
+    ensure: func(name: string) -> result<_, host-error>;
+    /// Starts or restarts a resource. Needs resources.manage.
+    start: func(name: string) -> result<_, host-error>;
+    /// Stops a resource. Needs resources.manage.
+    stop: func(name: string) -> result<_, host-error>;
+    /// Restarts a started resource. Needs resources.manage.
+    restart: func(name: string) -> result<_, host-error>;
+}
