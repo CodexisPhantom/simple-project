@@ -6,6 +6,9 @@ on:
   push:
     branches: [dev]
   pull_request:
+  schedule:
+    # Weekly: catch RUSTSEC advisories published after a merge (ADR-0029).
+    - cron: "0 6 * * 1"
 
 # A new push to a branch or PR cancels its superseded run. Runs on `dev` always finish so the cache
 # save below is not lost.
@@ -24,6 +27,7 @@ env:
 jobs:
   check:
     name: check (${{ matrix.os }})
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -54,6 +58,7 @@ jobs:
 
   layering:
     name: layering
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -71,6 +76,7 @@ jobs:
 
   windows-clippy:
     name: windows-clippy
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -87,3 +93,44 @@ jobs:
         run: rustup target list --installed
       - name: Clippy (windows-msvc)
         run: cargo clippy --workspace --all-targets --profile ci --locked --target x86_64-pc-windows-msvc -- -D warnings
+
+  deny:
+    name: deny
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      # cargo-deny reads the crate graph through `cargo metadata`; cache the registry.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - name: Deny licenses, advisories, bans and sources
+        run: cargo deny --locked check licenses advisories bans sources
+
+  audit:
+    name: audit
+    if: github.event_name == 'schedule' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.23.0
+      # cargo-audit reads the committed Cargo.lock directly; it has no --locked flag.
+      - name: Audit Cargo.lock against RUSTSEC
+        run: cargo audit
