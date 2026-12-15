@@ -1,17 +1,38 @@
-//! The game-facing traits, in game terms.
+//! The game-facing traits, in game terms: the only contract between
+//! game-agnostic client logic and the game (game-adapter.md §11).
 //!
 //! # Owns
-//! The traits `Game`, `World`, `Entity`, `Ped`, `Vehicle`, `Player`, `Camera`, `Input`, `Tick` and
-//! `Frame`: the only game vocabulary a core crate may use.
+//! The traits `Game`, `World`, `Entity`, `Ped`, `Vehicle`, `Player`, `Camera`,
+//! `Input`, `Tick` and `Frame` and the plain data they exchange: handles,
+//! requests, statuses, input events, geometry and the 64-byte `PlayerState`.
 //!
 //! # Must not
-//! Contain native ids, addresses, offsets or third-party types (layering rule 2).
-//! Know an adapter.
-//! Use `unsafe`.
+//! Contain native ids, addresses, offsets or third-party types (layering rule
+//! 2). Know an adapter. Use `unsafe`.
 //!
 //! # Depends on
-//! Planned: `sixm-common`. None yet.
+//! `sixm-common` only (00-context.md §5.2).
 //!
 //! # Entry points
-//! None yet.
+//! `Game`, `World`, `Entity`, `Ped`, `Vehicle`, `Player`, `Camera`, `Input`,
+//! `Tick`, `Frame`, their data types, and `Error` / `Result`.
 #![forbid(unsafe_code)]
+
+// The edge is part of the crate contract (00-context.md §5.2); nothing from
+// sixm-common is consumed yet, so anchor it against Cargo's unused-dependency
+// warning.
+use sixm_common as _;
+
+pub mod entity;
+pub mod error;
+pub mod geometry;
+pub mod ped;
+pub mod player;
+pub mod vehicle;
+
+pub use entity::{Entity, EntityHandle, EntityKind};
+pub use error::{Error, Result};
+pub use geometry::{Heading, Vec3};
+pub use ped::{AnimationState, MovementState, Ped, Seat};
+pub use player::{Player, PlayerState};
+pub use vehicle::Vehicle;

@@ -99,6 +99,9 @@ version = "0.1.0"
 [[package]]
 name = "sixm-game-api"
 version = "0.1.0"
+dependencies = [
+ "sixm-common",
+]
 
 [[package]]
 name = "sixm-gta6"
