@@ -42,6 +42,17 @@ Read `docs/bootstrap/00-context.md` §5.3 and §5.4 before your first change: th
 headings, `#![forbid(unsafe_code)]` in core crates, `// SAFETY:` on every `unsafe` block, and the
 dependency direction `apps -> adapters -> core`. Never depend on a path under `third_party/`.
 
+## Dependencies
+
+A new dependency needs a reason in the pull request: name what it replaces, its license, its
+maintenance state, and why the standard library or an existing workspace dependency does not cover
+it (rule 7 in [docs/plan/architecture.md](docs/plan/architecture.md#conventions-inside-every-crate),
+[ADR-0029](docs/plan/decisions/0029-supply-chain.md)). Declare it in `[workspace.dependencies]`.
+`cargo deny` gates every pull request against `deny.toml`, and `cargo audit` runs weekly; a
+lockfile change is reviewed like a code change. An exception (a duplicate version, a pinned git
+source, a license outside the allow-list) is recorded in `deny.toml` with a reason and a link to
+the decision that allowed it, and a `deny.toml` change is reviewed like code.
+
 ## Run the CI locally
 
 The toolchain comes from `rust-toolchain.toml`. From the repository root:
