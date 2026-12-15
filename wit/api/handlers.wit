@@ -13,4 +13,6 @@ interface handlers {
     on-command: func(handler: u32, ctx: payload);
     /// Called for an export this guest registered.
     on-export: func(handler: u32, args: payload) -> result<payload, host-error>;
+    /// Dispatches a registered event, command, UI, thread, or timeout callback.
+    on-callback: func(handler: u32, args: payload) -> result<payload, host-error>;
 }

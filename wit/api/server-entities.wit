@@ -6,7 +6,7 @@ interface server-entities {
     /// Creates a replicated ped or vehicle in the server world. Needs game.spawn.
     create: func(request: spawn-request) -> result<entity-id, host-error>;
     /// Despawns a replicated entity. Needs game.spawn; server action only.
-    delete: func(entity: entity-id) -> result<(), host-error>;
+    delete: func(entity: entity-id) -> result<_, host-error>;
     /// What to create. Same shape as the client spawn request; kind is ped or vehicle only.
     record spawn-request {
         kind: entity-kind,

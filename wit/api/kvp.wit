@@ -4,7 +4,7 @@ interface kvp {
     /// Reads one key of the calling resource's store. Needs kvp.read.
     get: func(key: string) -> result<option<string>, host-error>;
     /// Writes one key, atomically and quota-checked. Needs kvp.write.
-    set: func(key: string, value: string) -> result<(), host-error>;
+    set: func(key: string, value: string) -> result<_, host-error>;
     /// Removes one key. Needs kvp.write.
-    delete: func(key: string) -> result<(), host-error>;
+    delete: func(key: string) -> result<_, host-error>;
 }

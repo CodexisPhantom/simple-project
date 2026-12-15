@@ -16,7 +16,7 @@ pub(crate) const EXPECTED_INTERFACES: &[(&str, &[&str])] = &[
         &[
             "get-current-name",
             "get-state",
-            "list",
+            "get-all",
             "load-file",
             "ensure",
             "start",
@@ -40,7 +40,7 @@ pub(crate) const EXPECTED_INTERFACES: &[(&str, &[&str])] = &[
     (
         "players",
         &[
-            "list",
+            "get-all",
             "name",
             "ping",
             "routing-bucket",
@@ -66,7 +66,7 @@ pub(crate) const EXPECTED_INTERFACES: &[(&str, &[&str])] = &[
             "player-vehicle",
             "put-in-vehicle",
             "spawn",
-            "spawn-status",
+            "get-spawn-status",
             "delete",
             "invoke-native",
         ],
@@ -98,6 +98,7 @@ pub(crate) const EXPECTED_INTERFACES: &[(&str, &[&str])] = &[
             "on-event",
             "on-command",
             "on-export",
+            "on-callback",
         ],
     ),
 ];

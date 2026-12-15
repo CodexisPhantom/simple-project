@@ -2,11 +2,11 @@
 interface timers {
     use types.{host-error};
     /// Starts a coroutine that first runs on the next tick.
-    create-thread: func(body: func()) -> thread-id;
+    create-thread: func(handler: handler-id) -> thread-id;
     /// Suspends the calling coroutine for at least the given delay.
-    wait: func(milliseconds: u32) -> result<(), host-error>;
-    /// Runs a function once after a delay.
-    set-timeout: func(milliseconds: u32, body: func()) -> timer-id;
+    wait: func(milliseconds: u32) -> result<_, host-error>;
+    /// Runs a registered guest handler once after a delay.
+    set-timeout: func(milliseconds: u32, handler: handler-id) -> timer-id;
     /// Cancels a timeout.
     clear-timeout: func(timer: timer-id);
     /// Milliseconds since this side's process started.
@@ -15,4 +15,6 @@ interface timers {
     type thread-id = u32;
     /// An opaque timeout identifier.
     type timer-id = u32;
+    /// The guest handler registered for a thread or timeout.
+    type handler-id = u32;
 }

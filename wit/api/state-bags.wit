@@ -7,5 +7,5 @@ interface state-bags {
     keys: func(bag: bag-key) -> list<string>;
     /// Writes or clears one key. A replicated write is capped and authority-checked.
     set: func(bag: bag-key, key: string, value: option<scalar>, replicated: bool)
-        -> result<(), host-error>;
+        -> result<_, host-error>;
 }

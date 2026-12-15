@@ -6,15 +6,15 @@ interface resources {
     /// The state of a named resource on this side.
     get-state: func(name: string) -> result<resource-state, host-error>;
     /// Every resource known on this side with its state.
-    list: func() -> list<tuple<string, resource-state>>;
+    get-all: func() -> list<tuple<string, resource-state>>;
     /// Reads one file listed in the manifest's files array.
     load-file: func(path: string) -> result<list<u8>, host-error>;
     /// Starts a resource that is not started. Needs resources.manage.
-    ensure: func(name: string) -> result<(), host-error>;
+    ensure: func(name: string) -> result<_, host-error>;
     /// Starts or restarts a resource. Needs resources.manage.
-    start: func(name: string) -> result<(), host-error>;
+    start: func(name: string) -> result<_, host-error>;
     /// Stops a resource. Needs resources.manage.
-    stop: func(name: string) -> result<(), host-error>;
+    stop: func(name: string) -> result<_, host-error>;
     /// Restarts a started resource. Needs resources.manage.
-    restart: func(name: string) -> result<(), host-error>;
+    restart: func(name: string) -> result<_, host-error>;
 }

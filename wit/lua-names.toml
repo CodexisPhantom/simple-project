@@ -27,7 +27,7 @@ put-in-vehicle = "SetPedIntoVehicle"
 # CreatePed and CreateVehicle are Lua wrappers over this spawn; CreateVehicle
 # shares the same WIT call with its kind set to vehicle (scripting.md §2.3).
 spawn = "CreatePed"
-spawn-status = "GetSpawnStatus"
+get-spawn-status = "GetSpawnStatus"
 delete = "DeleteEntity"
 invoke-native = "InvokeNative"
 
@@ -50,6 +50,7 @@ on-tick = "none"
 on-event = "none"
 on-command = "none"
 on-export = "none"
+on-callback = "none"
 
 [interface.kvp]
 get = "GetResourceKvp"
@@ -61,7 +62,7 @@ print = "print"
 write = "write"
 
 [interface.players]
-list = "GetPlayers"
+get-all = "GetPlayers"
 name = "GetPlayerName"
 ping = "GetPlayerPing"
 routing-bucket = "GetPlayerRoutingBucket"
@@ -74,7 +75,7 @@ is-player-ace-allowed = "IsPlayerAceAllowed"
 [interface.resources]
 get-current-name = "GetCurrentResourceName"
 get-state = "GetResourceState"
-list = "ListResources"
+get-all = "ListResources"
 load-file = "LoadResourceFile"
 ensure = "Ensure"
 start = "Start"

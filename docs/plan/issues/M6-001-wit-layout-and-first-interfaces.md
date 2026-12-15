@@ -34,8 +34,8 @@ contract ([scripting.md](../scripting.md#24-wit-types-to-lua-values)).
   `kvp.read`/`kvp.write`), `convars.wit`, `log.wit`, `ui.wit`. `players.wit` also declares
   `is-player-ace-allowed` (`players.read`, §10.8). `entity-kind` is `ped`/`vehicle` only in v1
   (no `object` arm, no `CreateObject`): objects are Later L12 (ADR-0014).
-- `wit/api/` `handlers` interface: the six host-to-guest entry points (`on-start`, `on-stop`,
-  `on-tick`, `on-event`, `on-command`, `on-export`).
+- `wit/api/` `handlers` interface: the six lifecycle/event/command/export entry points plus
+  `on-callback`, which dispatches registered event, command, UI, thread, or timeout handlers.
 - `wit/lua-names.toml`: WIT name to Lua name, hand-curated, every function present.
 - `wit/capabilities.toml`: WIT function to required capability, every function present.
 - `wit/schema-version`: the package version the generated code will be built from.
@@ -55,8 +55,8 @@ contract ([scripting.md](../scripting.md#24-wit-types-to-lua-values)).
 - `wit/api/world.wit` is the only file under `wit/api/` containing a `package` line: a test
   `cargo test -p sixm-scripting --test wit_layout` asserts it over the directory listing.
 - The same test asserts every interface of [scripting.md](../scripting.md#21-wit-layout) exists as a
-  file, every world imports only interfaces of the package, and `handlers` declares exactly the six
-  entry points.
+  file, every world imports only interfaces of the package, and `handlers` declares all documented
+  entry points including the registered-callback dispatcher.
 - Every function has a `///` doc comment, a line in `wit/capabilities.toml` and a line in
   `wit/lua-names.toml`; the test fails with the file and the function name when one is missing. This
   is the check M6-002 turns into a codegen failure, so the two must agree.
@@ -65,7 +65,7 @@ contract ([scripting.md](../scripting.md#24-wit-types-to-lua-values)).
 - `cargo xtask codegen --check` (delivered by M6-002) reports zero findings for the package; until it
   lands, the pull request quotes the four checks above run through the test binary.
 - `entities.wit` declares the 15 client functions of [scripting.md](../scripting.md#23-interfaces-at-a-glance)
-  (its `spawn-status.ready` carries a game-local `u32` handle, not an `entity-id`), and
+  (its `get-spawn-status` result's `ready` case carries a game-local `u32` handle, not an `entity-id`), and
   `server-entities.wit` (server world only) declares `create`/`delete` returning the server
   `entity-id`; no generated file would exceed the 400-line budget of
   [scripting.md](../scripting.md#3-data) once M6-020 renders it; checked by M6-002's size validator.
@@ -75,10 +75,10 @@ contract ([scripting.md](../scripting.md#24-wit-types-to-lua-values)).
 - Spikes that can change this issue: M1-010 (mlua in the DLL with the D5 sandbox). If `timers.wait`
   cannot be a coroutine yield, or the sandbox cannot keep `debug.traceback`, the `timers` and
   `handlers` shapes change. M1-003 and M1-005 do not affect the package.
-- Open question, owned by M6-002: whether the candidate `wit-parser` accepts one package spread over
-  a directory with a single `package` declaration, function types as parameters and the
-  `use types.{…}` form ([scripting.md](../scripting.md#open-questions) question 6). If it does not,
-  the package layout changes here, not in the generator.
+- The candidate `wit-parser` must accept one package spread over a directory with a single
+  `package` declaration and the `use types.{…}` form ([scripting.md](../scripting.md#open-questions)
+  question 6). Callbacks cross the WIT boundary as registered handler ids and dispatch through
+  `handlers.on-callback`; WIT function-valued parameters are not part of the interface.
 - `log.wit` is the one interface beyond the brief's list, and the reason is recorded in
   [scripting.md](../scripting.md#21-wit-layout): D18 needs a levelled, structured logging entry point
   that `print` cannot be.

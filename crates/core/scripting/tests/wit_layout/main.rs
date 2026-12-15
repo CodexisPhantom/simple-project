@@ -151,7 +151,7 @@ fn interfaces_and_worlds_match_layout() {
 }
 
 #[test]
-fn handlers_declares_exactly_six_entry_points() {
+fn handlers_declares_entry_points_and_callback_dispatch() {
     let root = repo_root();
     let files = load_wit_files(&root);
     let interfaces = interface_map(&files);
@@ -170,10 +170,11 @@ fn handlers_declares_exactly_six_entry_points() {
         "on-event",
         "on-command",
         "on-export",
+        "on-callback",
     ]);
     assert_eq!(
         actual, expected,
-        "{}: `handlers` must declare exactly the six guest entry points",
+        "{}: `handlers` must declare the lifecycle entry points and callback dispatcher",
         path.path
     );
 }
@@ -378,7 +379,7 @@ fn entities_and_server_entities_shapes() {
         server_path.path
     );
     assert!(
-        server_code.contains("delete: func(entity: entity-id) -> result<(), host-error>;"),
+        server_code.contains("delete: func(entity: entity-id) -> result<_, host-error>;"),
         "{}: server-entities.delete must take an entity-id",
         server_path.path
     );
