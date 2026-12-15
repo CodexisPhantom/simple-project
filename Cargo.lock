@@ -391,6 +391,9 @@ dependencies = [
 [[package]]
 name = "sixm-bot"
 version = "0.1.0"
+dependencies = [
+ "sixm-telemetry",
+]
 
 [[package]]
 name = "sixm-client"

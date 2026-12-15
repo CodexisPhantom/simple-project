@@ -9,7 +9,7 @@
 //!
 //! # Depends on
 //! `sixm-common` for config loading and logging setup, `sixm-telemetry` for
-//! roles. Planned: `sixm-net`, `sixm-sync`, `sixm-world`, `sixm-proto`
+//! crash reporting. Planned: `sixm-net`, `sixm-sync`, `sixm-world`, `sixm-proto`
 //! (apps -> core).
 //!
 //! # Entry points
@@ -23,6 +23,7 @@ use sixm_common::{Config, Error, Role};
 const USAGE: &str = "usage: sixm-server [--config <path>]";
 
 fn main() -> ExitCode {
+    sixm_telemetry::crash::panic_hook::install(Role::Server);
     let mut config_arg: Option<PathBuf> = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {

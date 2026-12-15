@@ -7,6 +7,9 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[dependencies]
+sixm-telemetry = { path = "../../crates/core/telemetry" }
+
 [lints]
 workspace = true
 
