@@ -15,7 +15,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracing::field::{Field, Visit};
@@ -188,11 +188,15 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// One filter sits below this layer and is evaluated once per event (observability.md §2.2).
 pub(crate) struct FormatLayer {
     writer: NonBlocking,
+    enqueue_lock: Arc<RwLock<()>>,
 }
 
 impl FormatLayer {
-    pub(crate) fn new(writer: NonBlocking) -> Self {
-        Self { writer }
+    pub(crate) fn new(writer: NonBlocking, enqueue_lock: Arc<RwLock<()>>) -> Self {
+        Self {
+            writer,
+            enqueue_lock,
+        }
     }
 }
 
@@ -226,6 +230,10 @@ where
             };
             event.record(&mut visitor);
             state.line.push('\n');
+            let _enqueue = self
+                .enqueue_lock
+                .read()
+                .unwrap_or_else(|error| error.into_inner());
             let _ = state.writer.write_all(state.line.as_bytes());
         });
     }

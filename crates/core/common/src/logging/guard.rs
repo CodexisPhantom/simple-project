@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
@@ -84,6 +84,8 @@ pub struct LoggingGuard {
     write_errors: Arc<AtomicU64>,
     log_file: Option<PathBuf>,
     flush_signal: Arc<FlushSignal>,
+    enqueue_lock: Arc<RwLock<()>>,
+    internal_drops: AtomicU64,
 }
 
 impl LoggingGuard {
@@ -93,6 +95,7 @@ impl LoggingGuard {
         write_errors: Arc<AtomicU64>,
         log_file: Option<PathBuf>,
         flush_signal: Arc<FlushSignal>,
+        enqueue_lock: Arc<RwLock<()>>,
     ) -> Self {
         Self {
             _worker_guard: worker_guard,
@@ -100,6 +103,8 @@ impl LoggingGuard {
             write_errors,
             log_file,
             flush_signal,
+            enqueue_lock,
+            internal_drops: AtomicU64::new(0),
         }
     }
 
@@ -114,8 +119,20 @@ impl LoggingGuard {
         let marker = FlushSignal::marker(token);
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            let mut writer = handle.clone();
-            let _ = std::io::Write::write_all(&mut writer, marker.as_bytes());
+            {
+                // Serialize this one queue attempt against event enqueues so a change in the
+                // appender's drop counter can be attributed precisely to this control marker.
+                let _enqueue = self
+                    .enqueue_lock
+                    .write()
+                    .unwrap_or_else(|error| error.into_inner());
+                let before = handle.error_counter().dropped_lines();
+                let mut writer = handle.clone();
+                let _ = std::io::Write::write_all(&mut writer, marker.as_bytes());
+                let after = handle.error_counter().dropped_lines();
+                self.internal_drops
+                    .fetch_add(after.saturating_sub(before) as u64, Ordering::Relaxed);
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
@@ -132,9 +149,14 @@ impl LoggingGuard {
 
     /// Lines dropped because the ring was full (lossy mode).
     pub fn dropped_lines(&self) -> u64 {
-        self.non_blocking
-            .as_ref()
-            .map_or(0, |handle| handle.error_counter().dropped_lines() as u64)
+        let _enqueue = self
+            .enqueue_lock
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        self.non_blocking.as_ref().map_or(0, |handle| {
+            (handle.error_counter().dropped_lines() as u64)
+                .saturating_sub(self.internal_drops.load(Ordering::Relaxed))
+        })
     }
 
     /// Failed writes to the underlying file or console sinks.

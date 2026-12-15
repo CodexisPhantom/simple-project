@@ -18,8 +18,8 @@ pub use throttle::Throttle;
 
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, RwLock};
 
 use tracing_appender::non_blocking::NonBlockingBuilder;
 use tracing_subscriber::EnvFilter;
@@ -105,6 +105,7 @@ fn install(
 
     let write_errors = Arc::new(AtomicU64::new(0));
     let flush_signal = Arc::new(FlushSignal::new());
+    let enqueue_lock = Arc::new(RwLock::new(()));
     let mut log_file: Option<PathBuf> = None;
     let mut file_error: Option<String> = None;
     let mut file = None;
@@ -140,7 +141,7 @@ fn install(
         .lossy(true)
         .thread_name("sixm-log-writer")
         .finish(LogWriter::new(config));
-    let layer = FormatLayer::new(non_blocking.clone());
+    let layer = FormatLayer::new(non_blocking.clone(), Arc::clone(&enqueue_lock));
 
     let subscriber = Registry::default().with(env_filter).with(layer);
     tracing::subscriber::set_global_default(subscriber).map_err(|_| {
@@ -175,6 +176,7 @@ fn install(
         write_errors,
         log_file,
         flush_signal,
+        enqueue_lock,
     ))
 }
 

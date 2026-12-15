@@ -201,7 +201,7 @@ dependencies = [
  "thiserror",
  "tracing",
  "tracing-appender",
- "tracing-subscriber"
+ "tracing-subscriber",
 ]
 
 [[package]]

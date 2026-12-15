@@ -26,6 +26,7 @@ fn child_body() -> ! {
     let settings = sixm_common::LogSettings {
         console: true,
         file: false,
+        queue_lines: 1,
         ..sixm_common::LogSettings::default()
     };
     let Ok(guard) = sixm_common::logging::init(sixm_common::Role::Server, &settings) else {
@@ -38,9 +39,13 @@ fn child_body() -> ! {
     }
     let elapsed_us = start.elapsed().as_micros();
     let dropped = guard.dropped_lines();
+    guard.flush();
+    let dropped_after_flush = guard.dropped_lines();
     let _ = std::fs::write(
         &result_path,
-        format!("dropped={dropped} elapsed_us={elapsed_us}\n"),
+        format!(
+            "dropped={dropped} dropped_after_flush={dropped_after_flush} elapsed_us={elapsed_us}\n"
+        ),
     );
     // Do not drop the guard: the writer thread is blocked writing to the full pipe.
     std::process::exit(0);
@@ -105,6 +110,15 @@ fn parent_check() {
         .and_then(|value| value.parse::<u128>().ok())
         .unwrap_or(u128::MAX);
     assert!(dropped > 0, "expected dropped lines > 0, result: {text:?}");
+    let dropped_after_flush = text
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("dropped_after_flush="))
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(u64::MAX);
+    assert_eq!(
+        dropped_after_flush, dropped,
+        "flush control markers must not count as dropped log lines: {text:?}"
+    );
     assert!(
         elapsed_us < 5_000_000,
         "caller was not responsive: {elapsed_us} us, result: {text:?}"
