@@ -48,11 +48,14 @@ The toolchain comes from `rust-toolchain.toml`. From the repository root:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo build --workspace
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build --workspace --locked
+cargo test --workspace --locked
 cargo xtask layering
 ```
 
-All five pass before a pull request. Do not check out the `third_party/` submodules for a build;
+All five pass before a pull request. CI runs the same commands with `--profile ci` (no incremental
+state, line tables only; see `Cargo.toml`) so a fresh runner does less work. Locally keep the default
+`dev` profile: its incremental cache makes the edit-and-recheck loop faster. While iterating, run
+`cargo clippy` alone: it already type-checks, so `cargo check` and `cargo build` add nothing. Do not check out the `third_party/` submodules for a build;
 nothing compiles against them.

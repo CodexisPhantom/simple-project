@@ -1,16 +1,31 @@
 name: CI
 
+# Push runs only for the default branch; every other branch is covered by its pull request, so a PR
+# branch no longer runs the whole workflow twice.
 on:
   push:
+    branches: [dev]
   pull_request:
+
+# A new push to a branch or PR cancels its superseded run. Runs on `dev` always finish so the cache
+# save below is not lost.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # Every cargo step below uses the `ci` profile (Cargo.toml: no incremental, line tables only) and
+  # `--locked`, so CI never re-resolves dependencies. Locally, keep the default `dev` profile.
 
 jobs:
   check:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -21,43 +36,54 @@ jobs:
         with:
           submodules: false
       # rustup reads rust-toolchain.toml and installs the pinned toolchain with its components and
-      # targets, so the local run and the CI run use the same compiler.
+      # targets (profile `minimal`, no rust-docs), so the local run and the CI run use the same compiler.
       - name: Install toolchain
         run: rustup show
+      # Only `dev` saves the cache; pull requests restore it. This keeps PR branches from evicting it.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --profile ci --locked -- -D warnings
       - name: Build
-        run: cargo build --workspace
+        run: cargo build --workspace --profile ci --locked
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --profile ci --locked
 
   layering:
     name: layering
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: false
       - name: Install toolchain
         run: rustup show
+      # Only `dev` saves the cache; pull requests restore it. This keeps PR branches from evicting it.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Layering check
-        run: cargo xtask layering
+        run: cargo run --package xtask --profile ci --locked -- layering
 
   windows-clippy:
     name: windows-clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: false
       - name: Install toolchain
         run: rustup show
+      # Only `dev` saves the cache; pull requests restore it. This keeps PR branches from evicting it.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Show installed targets
         run: rustup target list --installed
       - name: Clippy (windows-msvc)
-        run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+        run: cargo clippy --workspace --all-targets --profile ci --locked --target x86_64-pc-windows-msvc -- -D warnings
