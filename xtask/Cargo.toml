@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 anyhow = { workspace = true }
+newtype-ops = "0.1.5"
 serde_json = { workspace = true }
 
 [lints]
