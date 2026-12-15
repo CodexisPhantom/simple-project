@@ -12,8 +12,8 @@ mod guard;
 mod layer;
 pub mod throttle;
 
-use guard::FlushSignal;
 pub use guard::LoggingGuard;
+use guard::{FlushSignal, GuardMetrics};
 pub use throttle::Throttle;
 
 use std::io::{self, IsTerminal};
@@ -23,8 +23,10 @@ use std::sync::{Arc, RwLock};
 
 use tracing_appender::non_blocking::NonBlockingBuilder;
 use tracing_subscriber::EnvFilter;
-use tracing_subscriber::Registry;
+use tracing_subscriber::Registry as SubscriberRegistry;
 use tracing_subscriber::layer::SubscriberExt;
+
+use sixm_telemetry::metrics::{Registry as MetricsRegistry, names};
 
 use crate::paths::Role;
 use filter::{DEFAULT_FILTER, default_filter, resolve_directives};
@@ -103,6 +105,9 @@ fn install(
         }
     };
 
+    let metrics_registry = MetricsRegistry::new();
+    let dropped_lines_metric = metrics_registry.counter(names::CLIENT_LOG_LINES_DROPPED_TOTAL)?;
+    let write_errors_metric = metrics_registry.counter(names::CLIENT_LOG_WRITE_ERRORS_TOTAL)?;
     let write_errors = Arc::new(AtomicU64::new(0));
     let flush_signal = Arc::new(FlushSignal::new());
     let enqueue_lock = Arc::new(RwLock::new(()));
@@ -143,7 +148,7 @@ fn install(
         .finish(LogWriter::new(config));
     let layer = FormatLayer::new(non_blocking.clone(), Arc::clone(&enqueue_lock));
 
-    let subscriber = Registry::default().with(env_filter).with(layer);
+    let subscriber = SubscriberRegistry::default().with(env_filter).with(layer);
     tracing::subscriber::set_global_default(subscriber).map_err(|_| {
         sixm_telemetry::Error::Io(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -177,6 +182,11 @@ fn install(
         log_file,
         flush_signal,
         enqueue_lock,
+        GuardMetrics {
+            registry: metrics_registry,
+            dropped_lines: dropped_lines_metric,
+            write_errors: write_errors_metric,
+        },
     ))
 }
 
@@ -242,6 +252,7 @@ mod tests {
             lines[0].contains(&expected_error),
             "warning must carry the OS error {expected_error:?}: {captured:?}"
         );
+
         drop(guard);
         std::fs::remove_dir_all(&root).ok();
     }

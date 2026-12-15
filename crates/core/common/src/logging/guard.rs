@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
+
+use sixm_telemetry::metrics::{Counter, Registry, Sample};
 use std::time::{Duration, Instant};
 
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
@@ -76,6 +78,12 @@ impl FlushSignal {
     }
 }
 
+pub(crate) struct GuardMetrics {
+    pub(crate) registry: Registry,
+    pub(crate) dropped_lines: Counter,
+    pub(crate) write_errors: Counter,
+}
+
 /// Keeps logging alive: dropping it flushes the ring and shuts the writer thread down.
 pub struct LoggingGuard {
     /// Held for its `Drop`: drains the ring and stops the writer thread.
@@ -86,6 +94,8 @@ pub struct LoggingGuard {
     flush_signal: Arc<FlushSignal>,
     enqueue_lock: Arc<RwLock<()>>,
     internal_drops: AtomicU64,
+    metrics: GuardMetrics,
+    metrics_publish_lock: Mutex<()>,
 }
 
 impl LoggingGuard {
@@ -96,6 +106,7 @@ impl LoggingGuard {
         log_file: Option<PathBuf>,
         flush_signal: Arc<FlushSignal>,
         enqueue_lock: Arc<RwLock<()>>,
+        metrics: GuardMetrics,
     ) -> Self {
         Self {
             _worker_guard: worker_guard,
@@ -105,6 +116,8 @@ impl LoggingGuard {
             flush_signal,
             enqueue_lock,
             internal_drops: AtomicU64::new(0),
+            metrics,
+            metrics_publish_lock: Mutex::new(()),
         }
     }
 
@@ -162,6 +175,26 @@ impl LoggingGuard {
     /// Failed writes to the underlying file or console sinks.
     pub fn write_errors(&self) -> u64 {
         self.write_errors.load(Ordering::Relaxed)
+    }
+
+    /// Copy the logging counters into the registry and snapshot them.
+    ///
+    /// Counts are synchronized at snapshot time, away from the enqueue path. This keeps
+    /// publishing from adding work or locks to individual log calls.
+    pub fn metrics_snapshot(&self, out: &mut Vec<Sample>) {
+        let _publish = self
+            .metrics_publish_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let dropped = self.dropped_lines();
+        let write_errors = self.write_errors();
+        self.metrics
+            .dropped_lines
+            .add(dropped.saturating_sub(self.metrics.dropped_lines.get()));
+        self.metrics
+            .write_errors
+            .add(write_errors.saturating_sub(self.metrics.write_errors.get()));
+        self.metrics.registry.snapshot(out);
     }
 
     /// The log file in use, if file logging is active.

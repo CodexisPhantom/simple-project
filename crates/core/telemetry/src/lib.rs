@@ -2,9 +2,10 @@
 //!
 //! # Owns
 //! The metrics registry, the crash record, the position log, the log paths and the
-//! clock abstraction (ADR-0025). This skeleton (M0-007) provides `Role`, the path
-//! tree and `Clock`; the registry, crash record and position log land in later
-//! M0 issues. Nothing here sends anything anywhere (observability.md §2.6).
+//! clock abstraction (ADR-0025). M0-007 provides `Role`, the path tree and `Clock`;
+//! M0-008 adds the metrics registry, histograms, snapshots and the log-line,
+//! table and JSON renderers (`metrics`). The crash record and position log land in
+//! later M0 issues. Nothing here sends anything anywhere (observability.md §2.6).
 //!
 //! # Must not
 //! Know the game, a layer or an adapter.
@@ -18,16 +19,20 @@
 //! # Entry points
 //! `Clock`, `SystemClock`, `VirtualClock`, `MonotonicUs` (module `clock`),
 //! `data_dir(role)`, `log_dir(role)`, `dump_dir(role)`, `status_dir()`,
-//! `session_dir(session_id)` and `Role`
-//! (module `paths`), and `Error` / `Result` (module `error`).
+//! `session_dir(session_id)` and `Role` (module `paths`), `Counter`, `Gauge`,
+//! `Histogram`, `Registry`, `Sample`, `MetricKind`, `MetricSpec`, `METRIC_TABLE`
+//! and `names` (module `metrics`, renderers in `metrics::export`), and `Error` /
+//! `Result` (module `error`).
 #![forbid(unsafe_code)]
 
 pub mod clock;
 pub mod error;
+pub mod metrics;
 pub mod paths;
 
 pub use clock::{Clock, MonotonicUs, SystemClock, VirtualClock};
 pub use error::{Error, Result};
+pub use metrics::{Counter, Gauge, Histogram, Registry, Sample};
 pub use paths::Role;
 
 #[cfg(test)]
