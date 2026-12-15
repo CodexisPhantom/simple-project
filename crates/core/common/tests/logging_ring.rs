@@ -41,10 +41,36 @@ fn child_body() -> ! {
     let dropped = guard.dropped_lines();
     guard.flush();
     let dropped_after_flush = guard.dropped_lines();
+    let mut samples = Vec::new();
+    guard.metrics_snapshot(&mut samples);
+    let metric_dropped = samples
+        .iter()
+        .find_map(|sample| match sample {
+            sixm_telemetry::metrics::Sample::Counter { name, value }
+                if *name == sixm_telemetry::metrics::names::CLIENT_LOG_LINES_DROPPED_TOTAL =>
+            {
+                Some(*value)
+            }
+            _ => None,
+        })
+        .unwrap_or(u64::MAX);
+    let metric_write_errors = samples
+        .iter()
+        .find_map(|sample| match sample {
+            sixm_telemetry::metrics::Sample::Counter { name, value }
+                if *name == sixm_telemetry::metrics::names::CLIENT_LOG_WRITE_ERRORS_TOTAL =>
+            {
+                Some(*value)
+            }
+            _ => None,
+        })
+        .unwrap_or(u64::MAX);
     let _ = std::fs::write(
         &result_path,
         format!(
-            "dropped={dropped} dropped_after_flush={dropped_after_flush} elapsed_us={elapsed_us}\n"
+            "dropped={dropped} dropped_after_flush={dropped_after_flush} \
+             metric_dropped={metric_dropped} metric_write_errors={metric_write_errors} \
+             elapsed_us={elapsed_us}\n"
         ),
     );
     // Do not drop the guard: the writer thread is blocked writing to the full pipe.
@@ -118,6 +144,24 @@ fn parent_check() {
     assert_eq!(
         dropped_after_flush, dropped,
         "flush control markers must not count as dropped log lines: {text:?}"
+    );
+    let metric_dropped = text
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("metric_dropped="))
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(u64::MAX);
+    assert_eq!(
+        metric_dropped, dropped,
+        "registry snapshot must publish the ring drop count: {text:?}"
+    );
+    let metric_write_errors = text
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("metric_write_errors="))
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(u64::MAX);
+    assert_eq!(
+        metric_write_errors, 0,
+        "registry snapshot must publish the write-error counter: {text:?}"
     );
     assert!(
         elapsed_us < 5_000_000,

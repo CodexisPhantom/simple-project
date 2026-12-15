@@ -1,0 +1,458 @@
+//! Registration and snapshot iteration for the metrics registry.
+//!
+//! Every metric name in observability.md §5.2 and §5.3 has a constant in
+//! [`names`] and a row in [`METRIC_TABLE`]. Registration is dynamic (each
+//! writer registers its own handles at startup), but the snapshot iterates in
+//! the fixed table order, with any table-unknown name after it in name order,
+//! so the output does not depend on registration order.
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, AtomicU64};
+
+use super::{BUCKET_SLOTS, Counter, Gauge, Histogram, HistogramInner, Sample};
+use crate::error::{Error, Result};
+
+/// The kind of a registered metric.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetricKind {
+    /// A monotonic unsigned counter.
+    Counter,
+    /// A signed gauge.
+    Gauge,
+    /// A fixed-bucket histogram.
+    Histogram,
+}
+
+/// The canonical name constants of observability.md §5.2 and §5.3.
+///
+/// A name is an API: renaming one breaks dashboards and the D1 analysis, so
+/// the console and the writers use these constants instead of literals.
+pub mod names {
+    /// Client frame cost in µs (`sixm-host`, per-frame bounds).
+    pub const CLIENT_FRAME_COST_US: &str = "sixm_client_frame_cost_us";
+    /// Client tick body cost in µs.
+    pub const CLIENT_TICK_COST_US: &str = "sixm_client_tick_cost_us";
+    /// Carrier fast-path cost in ns.
+    pub const CLIENT_CARRIER_COST_NS: &str = "sixm_client_carrier_cost_ns";
+    /// Present detour cost in µs.
+    pub const CLIENT_PRESENT_COST_US: &str = "sixm_client_present_cost_us";
+    /// Logging cost in ns.
+    pub const CLIENT_LOG_COST_NS: &str = "sixm_client_log_cost_ns";
+    /// Log lines dropped by the bounded ring.
+    pub const CLIENT_LOG_LINES_DROPPED_TOTAL: &str = "sixm_client_log_lines_dropped_total";
+    /// Failed log writes.
+    pub const CLIENT_LOG_WRITE_ERRORS_TOTAL: &str = "sixm_client_log_write_errors_total";
+    /// Process private bytes in MiB.
+    pub const CLIENT_RAM_PRIVATE_MB: &str = "sixm_client_ram_private_mb";
+    /// Received bytes per second.
+    pub const CLIENT_NET_RX_BYTES_PER_S: &str = "sixm_client_net_rx_bytes_per_s";
+    /// Sent bytes per second.
+    pub const CLIENT_NET_TX_BYTES_PER_S: &str = "sixm_client_net_tx_bytes_per_s";
+    /// Snapshot payload size in bytes.
+    pub const CLIENT_SNAPSHOT_BYTES: &str = "sixm_client_snapshot_bytes";
+    /// Remote entities in the interest set.
+    pub const CLIENT_ENTITIES_REMOTE: &str = "sixm_client_entities_remote";
+    /// Entities drawn.
+    pub const CLIENT_ENTITIES_DRAWN: &str = "sixm_client_entities_drawn";
+    /// Spawn pins currently in flight.
+    pub const CLIENT_SPAWN_PINS_IN_FLIGHT: &str = "sixm_client_spawn_pins_in_flight";
+    /// Spawn pins leaked over the session.
+    pub const CLIENT_SPAWN_PINS_LEAKED_TOTAL: &str = "sixm_client_spawn_pins_leaked_total";
+    /// Spawn latency in ms.
+    pub const CLIENT_SPAWN_LATENCY_MS: &str = "sixm_client_spawn_latency_ms";
+    /// Script CPU time in µs.
+    pub const CLIENT_SCRIPT_CPU_US: &str = "sixm_client_script_cpu_us";
+    /// Position-log write errors.
+    pub const CLIENT_POSITION_LOG_ERRORS_TOTAL: &str = "sixm_client_position_log_errors_total";
+    /// Recorder dropped records.
+    pub const CLIENT_RECORD_DROPPED_TOTAL: &str = "sixm_client_record_dropped_total";
+    /// Overlay pass cost in µs.
+    pub const CLIENT_OVERLAY_COST_US: &str = "sixm_client_overlay_cost_us";
+
+    /// Server tick duration in µs (per-tick bounds).
+    pub const SERVER_TICK_US: &str = "sixm_server_tick_us";
+    /// Server ticks over the B5 budget.
+    pub const SERVER_TICK_OVERRUNS_TOTAL: &str = "sixm_server_tick_overruns_total";
+    /// Observed server tick rate in Hz.
+    pub const SERVER_TICK_RATE_HZ: &str = "sixm_server_tick_rate_hz";
+    /// Connected server players.
+    pub const SERVER_PLAYERS: &str = "sixm_server_players";
+    /// Entities in the server world.
+    pub const SERVER_ENTITIES: &str = "sixm_server_entities";
+    /// Server received bytes per second.
+    pub const SERVER_NET_RX_BYTES_PER_S: &str = "sixm_server_net_rx_bytes_per_s";
+    /// Server sent bytes per second.
+    pub const SERVER_NET_TX_BYTES_PER_S: &str = "sixm_server_net_tx_bytes_per_s";
+    /// Server net queue depth in messages.
+    pub const SERVER_NET_QUEUE_DEPTH: &str = "sixm_server_net_queue_depth";
+    /// Server resident set size in MiB.
+    pub const SERVER_RAM_RSS_MB: &str = "sixm_server_ram_rss_mb";
+    /// Server script CPU time per tick in µs.
+    pub const SERVER_SCRIPT_CPU_US_PER_TICK: &str = "sixm_server_script_cpu_us_per_tick";
+    /// Server recorder dropped records.
+    pub const SERVER_RECORD_DROPPED_TOTAL: &str = "sixm_server_record_dropped_total";
+    /// Server validation rejects.
+    pub const SERVER_VALIDATION_REJECTS_TOTAL: &str = "sixm_server_validation_rejects_total";
+    /// Entity creations denied by policy (labelled by `reason`).
+    pub const SERVER_ENTITY_CREATE_DENIED_TOTAL: &str = "sixm_server_entity_create_denied_total";
+    /// Entities spawned by the server.
+    pub const SERVER_ENTITIES_SPAWNED_TOTAL: &str = "sixm_server_entities_spawned_total";
+    /// Datagrams dropped on the server.
+    pub const SERVER_DATAGRAMS_DROPPED_TOTAL: &str = "sixm_server_datagrams_dropped_total";
+}
+
+/// One row of the fixed metric name table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MetricSpec {
+    /// The canonical metric name.
+    pub name: &'static str,
+    /// The metric kind.
+    pub kind: MetricKind,
+    /// The unit shown in the console table.
+    pub unit: &'static str,
+    /// The bounds set for the metric when the plan fixes one.
+    pub bounds: Option<&'static [u64]>,
+}
+
+const fn spec(
+    name: &'static str,
+    kind: MetricKind,
+    unit: &'static str,
+    bounds: Option<&'static [u64]>,
+) -> MetricSpec {
+    MetricSpec {
+        name,
+        kind,
+        unit,
+        bounds,
+    }
+}
+
+/// The fixed name table of observability.md §5.2 and §5.3, in plan order.
+pub const METRIC_TABLE: &[MetricSpec] = &[
+    spec(
+        names::CLIENT_FRAME_COST_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_FRAME_BOUNDS_US),
+    ),
+    spec(
+        names::CLIENT_TICK_COST_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_FRAME_BOUNDS_US),
+    ),
+    spec(
+        names::CLIENT_CARRIER_COST_NS,
+        MetricKind::Histogram,
+        "ns",
+        None,
+    ),
+    spec(
+        names::CLIENT_PRESENT_COST_US,
+        MetricKind::Histogram,
+        "us",
+        None,
+    ),
+    spec(names::CLIENT_LOG_COST_NS, MetricKind::Histogram, "ns", None),
+    spec(
+        names::CLIENT_LOG_LINES_DROPPED_TOTAL,
+        MetricKind::Counter,
+        "lines",
+        None,
+    ),
+    spec(
+        names::CLIENT_LOG_WRITE_ERRORS_TOTAL,
+        MetricKind::Counter,
+        "writes",
+        None,
+    ),
+    spec(names::CLIENT_RAM_PRIVATE_MB, MetricKind::Gauge, "MiB", None),
+    spec(
+        names::CLIENT_NET_RX_BYTES_PER_S,
+        MetricKind::Gauge,
+        "B/s",
+        None,
+    ),
+    spec(
+        names::CLIENT_NET_TX_BYTES_PER_S,
+        MetricKind::Gauge,
+        "B/s",
+        None,
+    ),
+    spec(
+        names::CLIENT_SNAPSHOT_BYTES,
+        MetricKind::Histogram,
+        "B",
+        None,
+    ),
+    spec(
+        names::CLIENT_ENTITIES_REMOTE,
+        MetricKind::Gauge,
+        "count",
+        None,
+    ),
+    spec(
+        names::CLIENT_ENTITIES_DRAWN,
+        MetricKind::Gauge,
+        "count",
+        None,
+    ),
+    spec(
+        names::CLIENT_SPAWN_PINS_IN_FLIGHT,
+        MetricKind::Gauge,
+        "count",
+        None,
+    ),
+    spec(
+        names::CLIENT_SPAWN_PINS_LEAKED_TOTAL,
+        MetricKind::Counter,
+        "count",
+        None,
+    ),
+    spec(
+        names::CLIENT_SPAWN_LATENCY_MS,
+        MetricKind::Histogram,
+        "ms",
+        None,
+    ),
+    spec(
+        names::CLIENT_SCRIPT_CPU_US,
+        MetricKind::Histogram,
+        "us",
+        None,
+    ),
+    spec(
+        names::CLIENT_POSITION_LOG_ERRORS_TOTAL,
+        MetricKind::Counter,
+        "writes",
+        None,
+    ),
+    spec(
+        names::CLIENT_RECORD_DROPPED_TOTAL,
+        MetricKind::Counter,
+        "records",
+        None,
+    ),
+    spec(
+        names::CLIENT_OVERLAY_COST_US,
+        MetricKind::Histogram,
+        "us",
+        None,
+    ),
+    spec(
+        names::SERVER_TICK_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_TICK_BOUNDS_US),
+    ),
+    spec(
+        names::SERVER_TICK_OVERRUNS_TOTAL,
+        MetricKind::Counter,
+        "ticks",
+        None,
+    ),
+    spec(names::SERVER_TICK_RATE_HZ, MetricKind::Gauge, "Hz", None),
+    spec(names::SERVER_PLAYERS, MetricKind::Gauge, "count", None),
+    spec(names::SERVER_ENTITIES, MetricKind::Gauge, "count", None),
+    spec(
+        names::SERVER_NET_RX_BYTES_PER_S,
+        MetricKind::Gauge,
+        "B/s",
+        None,
+    ),
+    spec(
+        names::SERVER_NET_TX_BYTES_PER_S,
+        MetricKind::Gauge,
+        "B/s",
+        None,
+    ),
+    spec(
+        names::SERVER_NET_QUEUE_DEPTH,
+        MetricKind::Gauge,
+        "msgs",
+        None,
+    ),
+    spec(names::SERVER_RAM_RSS_MB, MetricKind::Gauge, "MiB", None),
+    spec(
+        names::SERVER_SCRIPT_CPU_US_PER_TICK,
+        MetricKind::Histogram,
+        "us",
+        None,
+    ),
+    spec(
+        names::SERVER_RECORD_DROPPED_TOTAL,
+        MetricKind::Counter,
+        "records",
+        None,
+    ),
+    spec(
+        names::SERVER_VALIDATION_REJECTS_TOTAL,
+        MetricKind::Counter,
+        "updates",
+        None,
+    ),
+    spec(
+        names::SERVER_ENTITY_CREATE_DENIED_TOTAL,
+        MetricKind::Counter,
+        "creations",
+        None,
+    ),
+    spec(
+        names::SERVER_ENTITIES_SPAWNED_TOTAL,
+        MetricKind::Counter,
+        "entities",
+        None,
+    ),
+    spec(
+        names::SERVER_DATAGRAMS_DROPPED_TOTAL,
+        MetricKind::Counter,
+        "datagrams",
+        None,
+    ),
+];
+
+enum EntryValue {
+    Counter(Counter),
+    Gauge(Gauge),
+    Histogram(Histogram),
+}
+
+struct Entry {
+    name: &'static str,
+    value: EntryValue,
+}
+
+impl Entry {
+    fn sample(&self) -> Sample {
+        match self.value {
+            EntryValue::Counter(counter) => Sample::Counter {
+                name: self.name,
+                value: counter.get(),
+            },
+            EntryValue::Gauge(gauge) => Sample::Gauge {
+                name: self.name,
+                value: gauge.get(),
+            },
+            EntryValue::Histogram(histogram) => Sample::Histogram {
+                name: self.name,
+                histogram: histogram.snapshot(),
+            },
+        }
+    }
+}
+
+/// The process metrics registry.
+///
+/// Registration allocates the atomic cell and leaks it so handles can be
+/// `Copy` and `'static`; recording never locks or allocates. Registration and
+/// snapshots take a short mutex that no writer ever touches.
+pub struct Registry {
+    entries: Mutex<Vec<Entry>>,
+}
+
+impl Registry {
+    /// Create an empty registry.
+    pub fn new() -> Self {
+        Self {
+            entries: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Register a counter named `name`, or return [`Error::DuplicateMetric`]
+    /// when the name is already registered.
+    pub fn counter(&self, name: &'static str) -> Result<Counter> {
+        let mut entries = self.lock();
+        let position = self.find_position(&entries, name)?;
+        let cell: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(0)));
+        let counter = Counter { cell };
+        entries.insert(
+            position,
+            Entry {
+                name,
+                value: EntryValue::Counter(counter),
+            },
+        );
+        Ok(counter)
+    }
+
+    /// Register a gauge named `name`, or return [`Error::DuplicateMetric`].
+    pub fn gauge(&self, name: &'static str) -> Result<Gauge> {
+        let mut entries = self.lock();
+        let position = self.find_position(&entries, name)?;
+        let cell: &'static AtomicI64 = Box::leak(Box::new(AtomicI64::new(0)));
+        let gauge = Gauge { cell };
+        entries.insert(
+            position,
+            Entry {
+                name,
+                value: EntryValue::Gauge(gauge),
+            },
+        );
+        Ok(gauge)
+    }
+
+    /// Register a histogram named `name` with sorted finite `bounds`, or
+    /// return [`Error::DuplicateMetric`] / [`Error::InvalidMetricBounds`].
+    pub fn histogram(&self, name: &'static str, bounds: &'static [u64]) -> Result<Histogram> {
+        let mut entries = self.lock();
+        let position = self.find_position(&entries, name)?;
+        if bounds.len() > BUCKET_SLOTS - 1 || bounds.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(Error::InvalidMetricBounds(name));
+        }
+        let buckets = [const { AtomicU64::new(0) }; BUCKET_SLOTS];
+        let inner: &'static HistogramInner = Box::leak(Box::new(HistogramInner {
+            bounds,
+            buckets,
+            sum: AtomicU64::new(0),
+            count: AtomicU64::new(0),
+            max: AtomicU64::new(0),
+        }));
+        let histogram = Histogram { inner };
+        entries.insert(
+            position,
+            Entry {
+                name,
+                value: EntryValue::Histogram(histogram),
+            },
+        );
+        Ok(histogram)
+    }
+
+    /// Copy every registered metric into `out` (replacing its contents) in the
+    /// fixed table order, with any other name after it in name order.
+    pub fn snapshot(&self, out: &mut Vec<Sample>) {
+        let entries = self.lock();
+        out.clear();
+        out.reserve(entries.len());
+        out.extend(entries.iter().map(Entry::sample));
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Entry>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn find_position(&self, entries: &[Entry], name: &'static str) -> Result<usize> {
+        let key = order_key(name);
+        match entries.binary_search_by(|entry| order_key(entry.name).cmp(&key)) {
+            Ok(_) => Err(Error::DuplicateMetric(name)),
+            Err(position) => Ok(position),
+        }
+    }
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn order_key(name: &str) -> (usize, &str) {
+    let index = METRIC_TABLE
+        .iter()
+        .position(|spec| spec.name == name)
+        .unwrap_or(usize::MAX);
+    (index, name)
+}
