@@ -75,67 +75,133 @@ pub fn check() -> anyhow::Result<()> {
         );
     }
 
-    let problems = violations(&members);
-    if problems.is_empty() {
+    let findings = check_rules(&members);
+    println!("\nviolation counts:");
+    for rule in Rule::ALL {
+        let count = findings
+            .iter()
+            .filter(|finding| finding.rule == rule)
+            .count();
+        println!("  {}: {count}", rule.label());
+    }
+    if findings.is_empty() {
         println!("\nlayering ok: {} crates checked", members.len());
         return Ok(());
     }
     eprintln!();
-    for problem in &problems {
-        eprintln!("error: {problem}");
+    for finding in &findings {
+        eprintln!("error: {} [{}]", finding.message, finding.rule.label());
     }
-    anyhow::bail!("{} layering violation(s)", problems.len())
+    anyhow::bail!("{} layering violation(s)", findings.len())
+}
+
+/// One rule the layering check applies.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    Layer,
+    ThirdParty,
+    Anyhow,
+}
+
+impl Rule {
+    const ALL: [Self; 3] = [Self::Layer, Self::ThirdParty, Self::Anyhow];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Layer => "layering (rule 1)",
+            Self::ThirdParty => "third_party path dependency (rule 6)",
+            Self::Anyhow => "anyhow in crates/core and crates/adapters (D16)",
+        }
+    }
+}
+
+struct Finding {
+    rule: Rule,
+    message: String,
 }
 
 /// The layering rules, as a pure function over a member graph. Empty result means the graph is
 /// legal.
+#[cfg(test)]
 pub fn violations(members: &[Member]) -> Vec<String> {
+    check_rules(members)
+        .into_iter()
+        .map(|finding| finding.message)
+        .collect()
+}
+
+fn check_rules(members: &[Member]) -> Vec<Finding> {
     let layers: HashMap<&str, Layer> = members
         .iter()
         .filter_map(|member| Some((member.name.as_str(), Layer::classify(&member.rel_path)?)))
         .collect();
 
-    let mut problems = Vec::new();
+    let mut findings = Vec::new();
     for member in members {
         let Some(layer) = Layer::classify(&member.rel_path) else {
-            problems.push(format!(
-                "crate outside known folders (apps/, crates/core/, crates/adapters/, xtask/): \
-                 {} at {}",
-                member.name,
-                member.rel_path.display()
-            ));
+            findings.push(Finding {
+                rule: Rule::Layer,
+                message: format!(
+                    "crate outside known folders (apps/, crates/core/, crates/adapters/, xtask/): \
+                     {} at {}",
+                    member.name,
+                    member.rel_path.display()
+                ),
+            });
             continue;
         };
         for dep in &member.deps {
             if let Some(path) = &dep.path
                 && is_third_party(path)
             {
-                problems.push(format!(
-                    "{} ({}) depends on {} under third_party/; third-party code is reached \
-                     through an adapter, never a path dependency (rule 6)",
-                    member.name,
-                    member.rel_path.display(),
-                    dep.name
-                ));
+                findings.push(Finding {
+                    rule: Rule::ThirdParty,
+                    message: format!(
+                        "{} ({}) depends on {} under third_party/; third-party code is reached \
+                         through an adapter, never a path dependency (rule 6)",
+                        member.name,
+                        member.rel_path.display(),
+                        dep.name
+                    ),
+                });
+                continue;
+            }
+            if is_library(layer) && dep.name == "anyhow" {
+                findings.push(Finding {
+                    rule: Rule::Anyhow,
+                    message: format!(
+                        "{} ({}) depends on anyhow; crates in crates/core/ and crates/adapters/ \
+                         use thiserror, and anyhow is only for apps and xtask (D16)",
+                        member.name,
+                        member.rel_path.display(),
+                    ),
+                });
                 continue;
             }
             let Some(&dep_layer) = layers.get(dep.name.as_str()) else {
                 continue;
             };
             if is_forbidden(layer, dep_layer) {
-                problems.push(format!(
-                    "{} ({}) depends on {} ({}); {} must not depend on {} (rule 1)",
-                    member.name,
-                    member.rel_path.display(),
-                    dep.name,
-                    dep_layer.name(),
-                    layer.name(),
-                    dep_layer.name()
-                ));
+                findings.push(Finding {
+                    rule: Rule::Layer,
+                    message: format!(
+                        "{} ({}) depends on {} ({}); {} must not depend on {} (rule 1)",
+                        member.name,
+                        member.rel_path.display(),
+                        dep.name,
+                        dep_layer.name(),
+                        layer.name(),
+                        dep_layer.name()
+                    ),
+                });
             }
         }
     }
-    problems
+    findings
+}
+
+fn is_library(layer: Layer) -> bool {
+    matches!(layer, Layer::Core | Layer::Adapter)
 }
 
 fn is_forbidden(from: Layer, to: Layer) -> bool {
@@ -246,6 +312,19 @@ mod tests {
     }
 
     #[test]
+    fn core_may_not_depend_on_anyhow() {
+        let graph = [member(
+            "sixm-common",
+            "crates/core/common",
+            &[("anyhow", None)],
+        )];
+        let problems = violations(&graph);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("sixm-common"), "{problems:?}");
+        assert!(problems[0].contains("anyhow"), "{problems:?}");
+    }
+
+    #[test]
     fn core_may_not_depend_on_an_app() {
         let graph = [
             member("sixm-world", "crates/core/world", &[("sixm-server", None)]),
@@ -277,7 +356,11 @@ mod tests {
             member(
                 "sixm-client",
                 "apps/client",
-                &[("sixm-host", None), ("sixm-client-core", None)],
+                &[
+                    ("anyhow", None),
+                    ("sixm-host", None),
+                    ("sixm-client-core", None),
+                ],
             ),
             member(
                 "sixm-host",
@@ -290,7 +373,7 @@ mod tests {
                 "crates/core/client",
                 &[("sixm-common", None)],
             ),
-            member("xtask", "xtask", &[]),
+            member("xtask", "xtask", &[("anyhow", None)]),
         ];
         let problems = violations(&graph);
         assert!(problems.is_empty(), "{problems:?}");
