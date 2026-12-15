@@ -9,3 +9,7 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+sixm-common = { path = "../../crates/core/common" }
+tracing = { workspace = true }
