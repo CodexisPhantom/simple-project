@@ -172,9 +172,9 @@ impl Config {
 
 fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
     let prefix = &text[..offset.min(text.len())];
-    let line = prefix.bytes().filter(|byte| *byte == b'\\n').count() + 1;
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
     let column = prefix
-        .rsplit_once('\\n')
+        .rsplit_once('\n')
         .map_or(prefix.len() + 1, |(_, tail)| tail.len() + 1);
     (line, column)
 }
@@ -209,6 +209,7 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.log, log);
         assert_eq!(config.schema, SCHEMA_VERSION);
+        assert_eq!(config.metrics_interval_ms, 5000);
         assert_eq!(SCHEMA_VERSION, 1);
     }
 
@@ -248,6 +249,13 @@ mod tests {
         });
         assert_eq!(config.log.filter.as_deref(), Some("debug"));
         assert!(config.log.console);
+
+        let mut config = Config::from_toml_str(text, path).unwrap();
+        config.apply_env_overrides_from(|name| match name {
+            "SIXM_METRICS_INTERVAL_MS" => Some("10000".to_string()),
+            _ => None,
+        });
+        assert_eq!(config.metrics_interval_ms, 10000);
     }
 
     #[test]
@@ -324,8 +332,8 @@ id = "larp"
             Config::from_toml_str("[log\nconsole = true\n", Path::new("broken.toml")).unwrap_err();
         let message = error.to_string();
         assert!(message.contains("broken.toml"), "{message}");
-        assert!(message.contains("line"), "{message}");
-        assert!(message.contains("column"), "{message}");
+        assert!(message.contains("line 1"), "{message}");
+        assert!(message.contains("column 5"), "{message}");
     }
 
     #[test]
