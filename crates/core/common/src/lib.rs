@@ -21,10 +21,12 @@
 //! [`logging::Throttle`] and [`paths`].
 #![forbid(unsafe_code)]
 
+pub mod config;
 pub mod error;
 pub mod logging;
 pub mod paths;
 
+pub use config::{Config, ConfigError};
 pub use error::{Error, Result};
 pub use logging::{LogSettings, LoggingGuard};
 pub use paths::Role;
