@@ -355,6 +355,7 @@ mod tests {
         let content = fs::read_to_string(record.path()).expect("read crash record");
         assert!(content.contains("role=server"));
         assert!(content.contains("pid=123"));
+        drop(record);
         let _ = fs::remove_dir_all(&dump_dir);
     }
 

@@ -190,6 +190,7 @@ mod tests {
         );
 
         let content = fs::read_to_string(&path).expect("read crash record");
+        drop(std::panic::take_hook());
         let _ = fs::remove_dir_all(&dump_dir);
 
         assert!(content.is_ascii());
