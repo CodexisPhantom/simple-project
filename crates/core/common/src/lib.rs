@@ -12,5 +12,9 @@
 //! Nothing inside the workspace: this crate sits at the bottom of `crates/core/`. None yet.
 //!
 //! # Entry points
-//! None yet.
+//! `Error` and `Result` (module `error`).
 #![forbid(unsafe_code)]
+
+pub mod error;
+
+pub use error::{Error, Result};

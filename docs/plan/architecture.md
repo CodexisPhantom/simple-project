@@ -150,9 +150,49 @@ From `docs/bootstrap/00-context.md` §5.3, with the reason for each.
 | 9 | Split files over ~500 lines, functions over ~60 | review cost grows faster than size |
 | 10 | Unit tests at the end of the file; cross-crate tests in `tests/`; every bug fix adds a regression test | tests document behaviour at the level they check |
 
+### The `error.rs` template
+
+Every crate that has fallible operations puts one `Error` enum and one `Result<T>` alias in
+`src/error.rs`; `lib.rs` re-exports both. `thiserror` derives `Display` and `std::error::Error`, so
+the template needs no hand-written impls:
+
+```rust
+//! The one error type of `sixm-<crate>`.
+
+use thiserror::Error;
+
+/// Errors returned by fallible `sixm-<crate>` operations.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// An underlying I/O operation failed.
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// The result type used by fallible `sixm-<crate>` operations.
+pub type Result<T> = std::result::Result<T, Error>;
+```
+
+- One `Error` enum per crate, with one `pub type Result<T> = std::result::Result<T, Error>`.
+- Variants carry context: the path, name or value that failed goes in the variant fields and in the
+  `#[error("...")]` message. A bare `Other(String)` makes callers parse strings.
+- `#[from]` only for errors this crate re-wraps. An unwrapped dependency error in the public API
+  forces every caller to match on that dependency; a crate variant keeps the surface small.
+- No `Box<dyn Error>` in a public signature: it erases the type, so callers cannot match on what
+  failed and the error cannot implement `std::error::Error` itself.
+- `unwrap` and `expect` only in tests. Libraries return `Error`; a panic in a library takes the
+  process down instead of letting the binary decide what to do.
+- Box only the variant that trips clippy's `result_large_err`; do not box the whole enum.
+
+**`anyhow` rule.** Only apps (`apps/`) and `xtask` may depend on `anyhow`; crates under
+`crates/core/` and `crates/adapters/` may not. `anyhow::Error` erases the error type and is built
+for error reporting at the top of a binary; a library that returns it cannot offer typed error
+handling to its callers (D16). `cargo xtask layering` enforces the dependency mechanically because
+no clippy lint forbids it.
+
 ## Layering rules
 
-Enforced by `cargo xtask layering` (rule 1) and review (rules 2-6).
+Enforced by `cargo xtask layering` (rule 1 and the `anyhow` rule above) and review (rules 2-6).
 
 | # | Rule | Why |
 |---|---|---|
