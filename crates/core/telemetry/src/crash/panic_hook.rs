@@ -10,6 +10,7 @@ use std::fmt::{self, Write as _};
 use std::io::Write as _;
 use std::panic::PanicHookInfo;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use crate::clock::{Clock, SystemClock};
 use crate::paths::{self, Role};
@@ -19,15 +20,18 @@ use super::{CrashRecord, unix_seconds_now};
 /// Install the crash-record panic hook for `role`.
 ///
 /// Call this as the first statement of `main`, before config and logging.
-/// The record file is created under [`paths::dump_dir`] as
-/// `dumps/<role>-<pid>-<start-unix>.txt` only when a panic actually happens.
+/// The record storage and file handle are prepared under [`paths::dump_dir`]
+/// as `dumps/<role>-<pid>-<start-unix>.txt` before the hook is installed.
+/// This leaves an empty record file after a clean run.
 pub fn install(role: Role) {
     install_at(role, paths::dump_dir(role));
 }
 
 fn install_at(role: Role, dump_dir: PathBuf) {
-    let pid = std::process::id();
-    let start_unix = unix_seconds_now();
+    let mut record =
+        CrashRecord::with_identity(role, dump_dir, std::process::id(), unix_seconds_now());
+    let preopen_error = record.preopen().err();
+    let record = Mutex::new(record);
     let previous = std::panic::take_hook();
     let hook = move |info: &PanicHookInfo<'_>| {
         let message = panic_message(info.payload());
@@ -37,20 +41,18 @@ fn install_at(role: Role, dump_dir: PathBuf) {
             formatted
         });
 
-        let mut record = CrashRecord::with_identity(role, dump_dir.clone(), pid, start_unix);
-        {
-            let mut accessor = record.record();
-            accessor
-                .time_unix_ms(SystemClock.unix_ms())
-                .aborted(cfg!(panic = "abort"))
-                .message(message);
-            if let Some(location) = &location {
-                accessor.location(location.as_str());
-            }
-        }
+        let mut record = record
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = record.write_panic(
+            SystemClock.unix_ms(),
+            message,
+            location.as_ref().map(FixedText::as_str),
+            cfg!(panic = "abort"),
+        );
 
         let mut stderr = std::io::stderr();
-        match record.write_now() {
+        match result {
             Ok(()) => {
                 let _ = writeln!(
                     stderr,
@@ -66,7 +68,10 @@ fn install_at(role: Role, dump_dir: PathBuf) {
                 );
             }
         }
-
+        if let Some(err) = &preopen_error {
+            let _ = writeln!(stderr, "sixm: crash record could not be pre-opened: {err}");
+        }
+        drop(record);
         previous(info);
     };
     std::panic::set_hook(Box::new(hook));
@@ -141,6 +146,23 @@ mod tests {
         let _ = fs::remove_dir_all(&dump_dir);
         fs::create_dir_all(&dump_dir).expect("create temp dump dir");
         install_at(Role::Server, dump_dir.clone());
+
+        let prepared_entries: Vec<_> = fs::read_dir(&dump_dir)
+            .expect("read prepared dump dir")
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(
+            prepared_entries.len(),
+            1,
+            "hook should pre-create one record"
+        );
+        assert_eq!(
+            fs::metadata(prepared_entries[0].path())
+                .expect("metadata for prepared record")
+                .len(),
+            0,
+            "record is empty before a panic"
+        );
 
         let expected_file = file!();
         let result = std::panic::catch_unwind(|| {

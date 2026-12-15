@@ -165,9 +165,8 @@ impl RecordHandle {
 
 /// Create the record file and write one formatted record to it.
 ///
-/// Used by the panic hook, which does not pre-open the file so a clean run
-/// leaves no empty crash record behind. The M1 fault handler uses
-/// [`RecordHandle`] instead.
+/// Used by callers that intentionally do not keep a [`RecordHandle`] open.
+/// The panic hook and M1 fault handler use [`RecordHandle`] instead.
 pub fn write_record_to_path(path: &Path, record: &[u8]) -> io::Result<()> {
     ensure_parent(path)?;
     let mut file = File::create(path)?;

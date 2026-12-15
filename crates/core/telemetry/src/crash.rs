@@ -33,8 +33,8 @@ pub const RECORD_CAP: usize = record::RECORD_CAP;
 /// `dumps/<role>-<pid>-<start-unix>.txt` file name. The buffer is reused on
 /// every write; formatting and writing allocate nothing once the field
 /// values are prepared. Call [`CrashRecord::preopen`] at startup to keep a
-/// handle to the record file open before a crash (the M1 fault handler's
-/// path); the panic hook writes lazily so a clean run leaves no record file.
+/// handle to the record file open before a crash; the panic hook uses this
+/// path so its write does not create a file or allocate record storage.
 pub struct CrashRecord {
     role: Role,
     dump_dir: PathBuf,
@@ -89,8 +89,9 @@ impl CrashRecord {
 
     /// Open the record file at startup and keep the handle for [`Self::write_now`].
     ///
-    /// This creates the file; the panic hook does not call it so a clean run
-    /// leaves no empty crash record behind.
+    /// This creates the file, so an empty record remains if the process exits
+    /// cleanly. Preparing the file before a panic avoids path-based creation in
+    /// the hook.
     pub fn preopen(&mut self) -> Result<()> {
         self.handle = Some(record::RecordHandle::create(&self.path)?);
         Ok(())
@@ -107,13 +108,28 @@ impl CrashRecord {
     /// handle was opened.
     pub fn write_now(&mut self) -> Result<()> {
         let fields = self.fields.view();
-        let len = record::format_record(&fields, &mut self.buffer);
-        let bytes = &self.buffer[..len];
-        match self.handle.as_mut() {
-            Some(handle) => handle.write_record(bytes)?,
-            None => record::write_record_to_path(&self.path, bytes)?,
-        }
-        Ok(())
+        write_fields(&fields, &mut self.buffer, &self.path, self.handle.as_mut())
+    }
+
+    /// Fill panic-specific fields by borrowing the panic data, then write using
+    /// the storage prepared before the hook was installed. No field strings or
+    /// record storage are allocated here; long messages are truncated by the
+    /// fixed-capacity formatter.
+    pub(crate) fn write_panic(
+        &mut self,
+        time_unix_ms: i64,
+        message: &str,
+        location: Option<&str>,
+        aborted: bool,
+    ) -> Result<()> {
+        let fields = record::Fields {
+            time_unix_ms: Some(time_unix_ms),
+            message: Some(message),
+            location,
+            aborted: Some(aborted),
+            ..self.fields.view()
+        };
+        write_fields(&fields, &mut self.buffer, &self.path, self.handle.as_mut())
     }
 
     fn refresh_path(&mut self) {
@@ -161,17 +177,27 @@ impl RecordAccessor<'_> {
         self
     }
 
-    /// Set `role` and update the record path for the next write.
+    /// Set `role` and update the record path when its identity changes.
+    /// A changed identity invalidates any pre-opened handle; call
+    /// [`CrashRecord::preopen`] again before writing if a pre-opened handle is
+    /// required.
     pub fn role(&mut self, role: Role) -> &mut Self {
-        self.record.fields.role = Some(role);
-        self.record.refresh_path();
+        if self.record.fields.role != Some(role) {
+            self.record.fields.role = Some(role);
+            self.record.refresh_path();
+        }
         self
     }
 
-    /// Set `pid` and update the record path for the next write.
+    /// Set `pid` and update the record path when its identity changes. A
+    /// changed identity invalidates any pre-opened handle; call
+    /// [`CrashRecord::preopen`] again before writing if a pre-opened handle is
+    /// required.
     pub fn pid(&mut self, pid: u32) -> &mut Self {
-        self.record.fields.pid = Some(pid);
-        self.record.refresh_path();
+        if self.record.fields.pid != Some(pid) {
+            self.record.fields.pid = Some(pid);
+            self.record.refresh_path();
+        }
         self
     }
 
@@ -259,6 +285,21 @@ impl OwnedFields {
     }
 }
 
+fn write_fields(
+    fields: &record::Fields<'_>,
+    buffer: &mut [u8; RECORD_CAP],
+    path: &Path,
+    handle: Option<&mut record::RecordHandle>,
+) -> Result<()> {
+    let len = record::format_record(fields, buffer);
+    let bytes = &buffer[..len];
+    match handle {
+        Some(handle) => handle.write_record(bytes)?,
+        None => record::write_record_to_path(path, bytes)?,
+    }
+    Ok(())
+}
+
 fn record_path(dump_dir: &Path, role: Role, pid: u32, start_unix: u64) -> PathBuf {
     dump_dir.join(paths::dump_file_name(role, pid, start_unix, "txt"))
 }
@@ -271,6 +312,7 @@ pub(crate) fn unix_seconds_now() -> u64 {
 mod tests {
     use super::{CrashRecord, RECORD_CAP};
     use crate::paths::Role;
+    use std::fs;
     use std::path::Path;
 
     #[test]
@@ -287,6 +329,33 @@ mod tests {
                 .join("dumps")
                 .join("server-123-1767225600.txt")
         );
+    }
+
+    #[test]
+    fn setting_unchanged_identity_preserves_preopened_handle() {
+        let dump_dir = std::env::temp_dir().join(format!(
+            "sixm-telemetry-preopened-record-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dump_dir);
+        fs::create_dir_all(&dump_dir).expect("create temp dump dir");
+        let mut record = CrashRecord::with_identity(Role::Server, dump_dir.clone(), 123, 456);
+        record.preopen().expect("preopen crash record");
+
+        {
+            let mut fields = record.record();
+            fields.role(Role::Server).pid(123);
+        }
+        assert!(
+            record.handle.is_some(),
+            "same identity must keep its handle"
+        );
+        record.write_now().expect("write through pre-opened handle");
+
+        let content = fs::read_to_string(record.path()).expect("read crash record");
+        assert!(content.contains("role=server"));
+        assert!(content.contains("pid=123"));
+        let _ = fs::remove_dir_all(&dump_dir);
     }
 
     #[test]
