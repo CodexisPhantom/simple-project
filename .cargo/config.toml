@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --package xtask --"
+
+# Windows MSVC links with the `rust-lld` bundled in the toolchain instead of `link.exe`: faster link,
+# no extra install. Visual Studio Build Tools are still needed for the MSVC libraries.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
