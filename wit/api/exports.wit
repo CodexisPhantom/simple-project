@@ -1,0 +1,11 @@
+/// Functions another resource can call.
+interface exports {
+    use types.{payload, host-error};
+    /// Registers a function under a name declared in the manifest.
+    register: func(name: string, handler: func(payload: payload) -> result<payload, host-error>)
+        -> export-id;
+    /// Calls a function registered by another resource on this side.
+    call: func(resource: string, name: string, args: payload) -> result<payload, host-error>;
+    /// An opaque export identifier.
+    type export-id = u32;
+}

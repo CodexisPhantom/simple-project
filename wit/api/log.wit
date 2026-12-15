@@ -1,0 +1,9 @@
+/// The resource log and the console.
+interface log {
+    /// Writes one message at info level, prefixed with the resource name.
+    print: func(message: string);
+    /// Writes one message at the given level.
+    write: func(level: log-level, message: string);
+    /// The levels a script may log at.
+    enum log-level { trace, debug, info, warn, error }
+}

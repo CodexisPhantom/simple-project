@@ -1,0 +1,24 @@
+/// The players connected to this server.
+interface players {
+    use types.{player-id, host-error};
+    /// Every connected player id.
+    list: func() -> list<player-id>;
+    /// A player's display name.
+    name: func(player: player-id) -> result<string, host-error>;
+    /// Round-trip time in milliseconds as the server measured it.
+    ping: func(player: player-id) -> result<u32, host-error>;
+    /// The routing bucket a player is in.
+    routing-bucket: func(player: player-id) -> result<u32, host-error>;
+    /// Moves a player to another bucket, forcing a resync. Needs routing.bucket.
+    set-routing-bucket: func(player: player-id, bucket: u32) -> result<(), host-error>;
+    /// Disconnects a player. Needs players.admin.
+    kick: func(player: player-id, reason: string) -> result<(), host-error>;
+    /// Ban durations are a closed set, never raw seconds from Lua (M8-020).
+    enum ban-duration { hour, day, week, month, permanent }
+    /// Adds a ban-list entry and kicks the player. Needs players.ban (M8).
+    ban: func(player: player-id, duration: ban-duration, reason: string) -> result<(), host-error>;
+    /// Removes a ban-list entry. Needs players.ban (M8).
+    unban: func(player: player-id) -> result<(), host-error>;
+    /// Whether a player holds an ACE (§10.8), from the session's effective set. Needs players.read.
+    is-player-ace-allowed: func(player: player-id, ace: string) -> bool;
+}

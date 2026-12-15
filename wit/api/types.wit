@@ -1,0 +1,69 @@
+/// Shared value types. This interface has no function; the others `use` its items.
+interface types {
+    /// A player's server-assigned id, stable for the session.
+    type player-id = u32;
+    /// A generational entity handle owned by the server.
+    type entity-id = u64;
+    /// A resource's handle, stable while the resource is started.
+    type resource-id = u32;
+
+    /// A position or direction in world space, in metres.
+    record vector3 { x: f32, y: f32, z: f32 }
+
+    /// What kind of thing an entity is. No `object` arm in v1: replicated
+    /// objects/props are Later (L12, ADR-0014; ADR-0031), so there is no
+    /// `CreateObject` in the v1 WIT surface.
+    enum entity-kind { ped, vehicle }
+
+    /// The side a resource runs on.
+    enum side { server, client }
+
+    /// A resource's lifecycle state.
+    enum resource-state { absent, starting, started, stopping, stopped, failed }
+
+    /// How a host function failed.
+    record host-error {
+        /// The machine-readable kind.
+        kind: error-kind,
+        /// The message shown to the developer.
+        message: string,
+    }
+
+    /// The kinds of host failure a script can see.
+    enum error-kind {
+        capability-denied,
+        not-found,
+        not-started,
+        invalid-argument,
+        budget-exceeded,
+        memory-exceeded,
+        game-unavailable,
+        unknown-native,
+        export-yielded,
+        rate-limited,
+    }
+
+    /// One value inside a payload.
+    variant scalar {
+        bool(bool),
+        int(s64),
+        float(f64),
+        text(string),
+        position(vector3),
+        entity(entity-id),
+        player(player-id),
+        texts(list<string>),
+        ints(list<s64>),
+        entities(list<entity-id>),
+    }
+
+    /// A flat record of named scalars. Nesting uses dotted names.
+    record payload { fields: list<tuple<string, scalar>> }
+
+    /// Which state bag a key belongs to.
+    variant bag-key {
+        entity(entity-id),
+        player(player-id),
+        global,
+    }
+}

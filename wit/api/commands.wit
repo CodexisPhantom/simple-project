@@ -1,0 +1,22 @@
+/// Console and chat commands.
+interface commands {
+    use types.{payload, player-id, host-error};
+    /// Registers a command declared in the manifest.
+    register: func(name: string, handler: func(ctx: command-context))
+        -> result<command-id, host-error>;
+    /// Runs a command line as if the given source typed it.
+    execute: func(source: option<player-id>, line: string) -> result<(), host-error>;
+    /// Adds completion suggestions to a command.
+    suggest: func(name: string, values: list<string>);
+    /// Where a command came from and what it was given.
+    record command-context {
+        /// The player who typed it, or none for the console.
+        source: option<player-id>,
+        /// The line as typed.
+        raw: string,
+        /// The declared arguments, already typed.
+        args: payload,
+    }
+    /// An opaque command identifier.
+    type command-id = u32;
+}

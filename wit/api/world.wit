@@ -1,0 +1,36 @@
+package sixm:api@0.1.0;
+
+/// The API a server-side script sees.
+world server {
+  import types;
+  import log;
+  import resources;
+  import events;
+  import exports;
+  import commands;
+  import players;
+  import entities;
+  import server-entities;
+  import timers;
+  import state-bags;
+  import kvp;
+  import convars;
+  export handlers;
+}
+
+/// The API a client-side script sees.
+world client {
+  import types;
+  import log;
+  import resources;
+  import events;
+  import exports;
+  import commands;
+  import players;
+  import entities;
+  import timers;
+  import state-bags;
+  import convars;
+  import ui;
+  export handlers;
+}

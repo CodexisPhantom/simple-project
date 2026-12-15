@@ -1,0 +1,15 @@
+/// The script side of a resource's UI page. Client only, M7.
+interface ui {
+    use types.{payload, host-error};
+    /// Posts a message to this resource's own UI page.
+    send: func(message: payload) -> result<(), host-error>;
+    /// Handles one callback the page calls, by declared name.
+    register-callback: func(name: string, handler: func(payload: payload) -> result<payload, host-error>)
+        -> callback-id;
+    /// Takes or releases keyboard focus and the cursor. Needs ui.page.
+    set-focus: func(has-focus: bool, has-cursor: bool);
+    /// Shows or hides this resource's page; showing materializes it. Needs ui.page.
+    set-page-visible: func(visible: bool) -> result<(), host-error>;
+    /// An opaque callback identifier.
+    type callback-id = u32;
+}

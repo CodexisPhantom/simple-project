@@ -1,0 +1,10 @@
+/// The calling resource's own server-side persistent key-value store (§10.7). Server only.
+interface kvp {
+    use types.{host-error};
+    /// Reads one key of the calling resource's store. Needs kvp.read.
+    get: func(key: string) -> result<option<string>, host-error>;
+    /// Writes one key, atomically and quota-checked. Needs kvp.write.
+    set: func(key: string, value: string) -> result<(), host-error>;
+    /// Removes one key. Needs kvp.write.
+    delete: func(key: string) -> result<(), host-error>;
+}

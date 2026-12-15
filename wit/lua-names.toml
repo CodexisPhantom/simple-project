@@ -1,0 +1,106 @@
+# WIT function -> Lua name. Hand-curated, never inferred from the WIT name.
+# "none" marks the guest-only handlers, which have no Lua global.
+
+[interface.commands]
+register = "RegisterCommand"
+execute = "ExecuteCommand"
+suggest = "AddCommandSuggestion"
+
+[interface.convars]
+get = "GetConvar"
+get-int = "GetConvarInt"
+set = "SetConvar"
+set-replicated = "SetConvarReplicated"
+
+[interface.entities]
+player-position = "GetPlayerPosition"
+coords = "GetEntityCoords"
+set-coords = "SetEntityCoords"
+heading = "GetEntityHeading"
+set-heading = "SetEntityHeading"
+velocity = "GetEntityVelocity"
+health = "GetEntityHealth"
+set-health = "SetEntityHealth"
+player-ped = "GetPlayerPed"
+player-vehicle = "GetPlayerVehicle"
+put-in-vehicle = "SetPedIntoVehicle"
+# CreatePed and CreateVehicle are Lua wrappers over this spawn; CreateVehicle
+# shares the same WIT call with its kind set to vehicle (scripting.md §2.3).
+spawn = "CreatePed"
+spawn-status = "GetSpawnStatus"
+delete = "DeleteEntity"
+invoke-native = "InvokeNative"
+
+[interface.events]
+register-net-event = "RegisterNetEvent"
+add-handler = "AddEventHandler"
+remove-handler = "RemoveEventHandler"
+trigger-local = "TriggerEvent"
+trigger-server-event = "TriggerServerEvent"
+trigger-client-event = "TriggerClientEvent"
+
+[interface.exports]
+register = "exports"
+call = "CallExport"
+
+[interface.handlers]
+on-start = "none"
+on-stop = "none"
+on-tick = "none"
+on-event = "none"
+on-command = "none"
+on-export = "none"
+
+[interface.kvp]
+get = "GetResourceKvp"
+set = "SetResourceKvp"
+delete = "DeleteResourceKvp"
+
+[interface.log]
+print = "print"
+write = "write"
+
+[interface.players]
+list = "GetPlayers"
+name = "GetPlayerName"
+ping = "GetPlayerPing"
+routing-bucket = "GetPlayerRoutingBucket"
+set-routing-bucket = "SetPlayerRoutingBucket"
+kick = "KickPlayer"
+ban = "BanPlayer"
+unban = "UnbanPlayer"
+is-player-ace-allowed = "IsPlayerAceAllowed"
+
+[interface.resources]
+get-current-name = "GetCurrentResourceName"
+get-state = "GetResourceState"
+list = "ListResources"
+load-file = "LoadResourceFile"
+ensure = "Ensure"
+start = "Start"
+stop = "Stop"
+restart = "Restart"
+
+[interface.server-entities]
+# CreatePed and CreateVehicle are Lua wrappers over this create; CreateVehicle
+# shares the same WIT call with its kind set to vehicle (scripting.md §2.3).
+create = "CreatePed"
+delete = "DeleteEntity"
+
+[interface.state-bags]
+get = "Entity.state.get"
+keys = "Entity.state.keys"
+set = "Entity.state.set"
+
+[interface.timers]
+create-thread = "CreateThread"
+wait = "Wait"
+set-timeout = "SetTimeout"
+clear-timeout = "ClearTimeout"
+now = "GetGameTimer"
+
+[interface.ui]
+send = "SendNUIMessage"
+register-callback = "RegisterNUICallback"
+set-focus = "SetNuiFocus"
+set-page-visible = "SetNuiPageVisible"
