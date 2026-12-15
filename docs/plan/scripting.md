@@ -126,9 +126,11 @@ world client {
 }
 ```
 
-`handlers` is the only exported interface and the only host-to-guest entry point: `on-start`,
-`on-stop`, `on-tick`, `on-event`, `on-command`, `on-export`. The full bodies are in the
-Implementation plan, part 2.
+`handlers` is the only exported interface and the only host-to-guest entry point. It exposes the
+lifecycle/event/command/export entry points and `on-callback`, which dispatches an opaque registered
+handler id with a payload. Callback registration passes that id instead of a function value; this
+keeps the WIT surface valid while Lua's host glue retains the closure in its registry. The full
+bodies are in the Implementation plan, part 2.
 
 ### 2.3 Interfaces at a glance
 
@@ -148,7 +150,7 @@ Implementation plan, part 2.
 | `kvp` | `GetResourceKvp`, `SetResourceKvp`, `DeleteResourceKvp` | server only (§10.7) | `kvp.read` get; `kvp.write` set/delete |
 | `convars` | `GetConvar`, `GetConvarInt`, `SetConvar`, `SetConvarReplicated` | both; setters server only | `convar.read`, `convar.write` |
 | `ui` | `SendNUIMessage`, `RegisterNUICallback`, `SetNuiFocus`, `SetNuiPageVisible` | client, M7 | `ui.page` |
-| `handlers` | the six guest entry points | guest exports | none |
+| `handlers` | lifecycle/event/command/export entry points plus `on-callback` | guest exports | none |
 
 ### 2.4 WIT types to Lua values
 
@@ -172,7 +174,7 @@ diffs cheaply on the wire.
 | `flags` | `integer` bitset | the stub declares one `---@alias` constant per flag |
 | `variant` | table `{ kind = "...", ... }` | one optional payload field per arm, named after the arm |
 | `tuple<A, B>` | two return values | only for `result`-free, two-result functions |
-| `scalar` variant (payloads) | plain Lua value | arms are `bool`, `int`, `float`, `text`, `position`, `entity`, `player`, `texts`, `ints`, `entities` |
+| `scalar` variant (payloads) | plain Lua value | arms are `boolean` (carrying WIT `bool`), `int`, `float`, `text`, `position`, `entity`, `player`, `texts`, `ints`, `entities` |
 | `payload` record | table of named values | `{ fields: list<tuple<string, scalar>> }` in WIT, a key/value table in Lua |
 | a WIT `resource` handle | userdata with a metatable | only for state bags (`StateBag`), dropped with `__gc` |
 
@@ -1461,7 +1463,7 @@ interface types {
 
     /// One value inside a payload.
     variant scalar {
-        bool(bool),
+        boolean(bool),
         int(s64),
         float(f64),
         text(string),
@@ -1504,7 +1506,7 @@ interface resources {
     /// The state of a named resource on this side.
     get-state: func(name: string) -> result<resource-state, host-error>;
     /// Every resource known on this side with its state.
-    list: func() -> list<tuple<string, resource-state>>;
+    get-all: func() -> list<tuple<string, resource-state>>;
     /// Reads one file listed in the manifest's files array.
     load-file: func(path: string) -> result<list<u8>, host-error>;
     /// Starts a resource that is not started. Needs resources.manage.
@@ -1524,7 +1526,7 @@ interface events {
     /// Registers this resource as a receiver of a declared network event.
     register-net-event: func(event: string) -> result<(), host-error>;
     /// Subscribes a handler to a local or registered event.
-    add-handler: func(event: string, handler: func(payload: payload)) -> handler-id;
+    add-handler: func(event: string, handler: handler-id) -> handler-id;
     /// Removes a handler.
     remove-handler: func(handler: handler-id);
     /// Fires an event inside this resource only.
@@ -1545,8 +1547,7 @@ interface events {
 interface exports {
     use types.{payload, host-error};
     /// Registers a function under a name declared in the manifest.
-    register: func(name: string, handler: func(payload: payload) -> result<payload, host-error>)
-        -> export-id;
+    register: func(name: string, handler: handler-id) -> export-id;
     /// Calls a function registered by another resource on this side.
     call: func(resource: string, name: string, args: payload) -> result<payload, host-error>;
     /// An opaque export identifier.
@@ -1558,7 +1559,7 @@ interface exports {
 interface commands {
     use types.{payload, player-id, host-error};
     /// Registers a command declared in the manifest.
-    register: func(name: string, handler: func(ctx: command-context))
+    register: func(name: string, handler: handler-id)
         -> result<command-id, host-error>;
     /// Runs a command line as if the given source typed it.
     execute: func(source: option<player-id>, line: string) -> result<(), host-error>;
@@ -1582,7 +1583,7 @@ interface commands {
 interface players {
     use types.{player-id, host-error};
     /// Every connected player id.
-    list: func() -> list<player-id>;
+    get-all: func() -> list<player-id>;
     /// A player's display name.
     name: func(player: player-id) -> result<string, host-error>;
     /// Round-trip time in milliseconds as the server measured it.
@@ -1636,7 +1637,7 @@ interface entities {
     /// the entity never replicates (networking.md §7.7, ADR-0031).
     spawn: func(request: spawn-request) -> result<spawn-ticket, host-error>;
     /// Polls a spawn request.
-    spawn-status: func(ticket: spawn-ticket) -> spawn-status;
+    get-spawn-status: func(ticket: spawn-ticket) -> spawn-status;
     /// Deletes a local entity. Deleting a replicated entity is a server action.
     delete: func(entity: entity-id) -> result<(), host-error>;
     /// Calls a raw native by id. Needs game.native and a build-data entry.
@@ -1683,11 +1684,11 @@ interface server-entities {
 interface timers {
     use types.{host-error};
     /// Starts a coroutine that first runs on the next tick.
-    create-thread: func(body: func()) -> thread-id;
+    create-thread: func(handler: handler-id) -> thread-id;
     /// Suspends the calling coroutine for at least the given delay.
     wait: func(milliseconds: u32) -> result<(), host-error>;
     /// Runs a function once after a delay.
-    set-timeout: func(milliseconds: u32, body: func()) -> timer-id;
+    set-timeout: func(milliseconds: u32, handler: handler-id) -> timer-id;
     /// Cancels a timeout.
     clear-timeout: func(timer: timer-id);
     /// Milliseconds since this side's process started.
@@ -1744,8 +1745,7 @@ interface ui {
     /// Posts a message to this resource's own UI page.
     send: func(message: payload) -> result<(), host-error>;
     /// Handles one callback the page calls, by declared name.
-    register-callback: func(name: string, handler: func(payload: payload) -> result<payload, host-error>)
-        -> callback-id;
+    register-callback: func(name: string, handler: handler-id) -> callback-id;
     /// Takes or releases keyboard focus and the cursor. Needs ui.page.
     set-focus: func(has-focus: bool, has-cursor: bool);
     /// Shows or hides this resource's page; showing materializes it. Needs ui.page.

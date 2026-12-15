@@ -120,6 +120,10 @@ name = "sixm-proto"
 version = "0.1.0"
 
 [[package]]
+name = "sixm-scripting"
+version = "0.1.0"
+
+[[package]]
 name = "sixm-server"
 version = "0.1.0"
 

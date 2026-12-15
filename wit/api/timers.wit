@@ -1,0 +1,20 @@
+/// Coroutine threads and wall-clock helpers.
+interface timers {
+    use types.{host-error};
+    /// Starts a coroutine that first runs on the next tick.
+    create-thread: func(handler: handler-id) -> thread-id;
+    /// Suspends the calling coroutine for at least the given delay.
+    wait: func(milliseconds: u32) -> result<_, host-error>;
+    /// Runs a registered guest handler once after a delay.
+    set-timeout: func(milliseconds: u32, handler: handler-id) -> timer-id;
+    /// Cancels a timeout.
+    clear-timeout: func(timer: timer-id);
+    /// Milliseconds since this side's process started.
+    now: func() -> u64;
+    /// An opaque thread identifier.
+    type thread-id = u32;
+    /// An opaque timeout identifier.
+    type timer-id = u32;
+    /// The guest handler registered for a thread or timeout.
+    type handler-id = u32;
+}

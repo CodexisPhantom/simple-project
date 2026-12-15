@@ -1,0 +1,17 @@
+/// Server-only replicated entity creation (networking.md §7.6/§7.7, ADR-0031).
+/// A distinct generated server function, not the client `spawn` above: needs
+/// `game.spawn`, returns the server entity-id synchronously, no ticket.
+interface server-entities {
+    use types.{entity-id, entity-kind, vector3, host-error};
+    /// Creates a replicated ped or vehicle in the server world. Needs game.spawn.
+    create: func(request: spawn-request) -> result<entity-id, host-error>;
+    /// Despawns a replicated entity. Needs game.spawn; server action only.
+    delete: func(entity: entity-id) -> result<_, host-error>;
+    /// What to create. Same shape as the client spawn request; kind is ped or vehicle only.
+    record spawn-request {
+        kind: entity-kind,
+        model: u64,
+        at: vector3,
+        heading: f32,
+    }
+}
