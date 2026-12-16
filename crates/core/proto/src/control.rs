@@ -10,7 +10,8 @@ pub use crate::generated::control::{
     TransferFailReason, WantFile, Welcome,
 };
 use crate::generated::control::{
-    AdvertisedFileWire, AdvertisedResourceWire, ControlMessageWire, ResourceWantWire, WantFileWire,
+    AdvertisedFileWire, AdvertisedResourceWire, ControlMessageWire, RejectWire, ResourceWantWire,
+    WantFileWire,
 };
 
 mod hello;
@@ -186,40 +187,140 @@ fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_names(message: &ControlMessage) -> Result<()> {
-    match message {
-        ControlMessage::PlayerJoined { name, .. } => check_name(name),
-        ControlMessage::ResourceAdvertisement(resource) => {
-            check_name(&resource.name)?;
-            check_name(&resource.version)?;
-            if let Some(key_id) = &resource.key_id {
-                check_name(key_id)?;
-            }
-            for capability in &resource.capabilities {
-                check_name(capability)?;
-            }
-            for file in &resource.files {
-                check_name(&file.path)?;
-            }
-            Ok(())
-        }
-        ControlMessage::ResourceWantList { wants } => {
-            for want in wants {
-                for file in &want.files {
-                    check_name(&file.path)?;
-                }
-            }
-            Ok(())
-        }
-        ControlMessage::ResourceTransferFailed { resource, file, .. } => {
-            check_name(resource)?;
-            if let Some(path) = file {
-                check_name(path)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
+/// Borrowed view of the name fields of an advertised resource, implemented by
+/// both the owned type and its wire mirror so the checks cannot drift.
+trait AdvertisedNameFields {
+    fn name(&self) -> &str;
+    fn version(&self) -> &str;
+    fn key_id(&self) -> Option<&str>;
+    fn capabilities(&self) -> impl Iterator<Item = &str>;
+}
+
+impl AdvertisedNameFields for AdvertisedResource {
+    fn name(&self) -> &str {
+        self.name.as_str()
     }
+
+    fn version(&self) -> &str {
+        self.version.as_str()
+    }
+
+    fn key_id(&self) -> Option<&str> {
+        self.key_id.as_deref()
+    }
+
+    fn capabilities(&self) -> impl Iterator<Item = &str> {
+        self.capabilities.iter().map(String::as_str)
+    }
+}
+
+impl AdvertisedNameFields for AdvertisedResourceWire<'_> {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn version(&self) -> &str {
+        self.version
+    }
+
+    fn key_id(&self) -> Option<&str> {
+        self.key_id
+    }
+
+    fn capabilities(&self) -> impl Iterator<Item = &str> {
+        self.capabilities.iter().copied()
+    }
+}
+
+/// The name-bearing fields of either [`ControlMessage`] or its wire mirror.
+trait ControlNameFields {
+    type Advertised<'a>: AdvertisedNameFields
+    where
+        Self: 'a;
+
+    fn joined_name(&self) -> Option<&str>;
+    fn advertised_resource(&self) -> Option<&Self::Advertised<'_>>;
+    fn failed_resource(&self) -> Option<&str>;
+}
+
+impl ControlNameFields for ControlMessage {
+    type Advertised<'a>
+        = AdvertisedResource
+    where
+        Self: 'a;
+
+    fn joined_name(&self) -> Option<&str> {
+        match self {
+            Self::PlayerJoined { name, .. } => Some(name.as_str()),
+            _ => None,
+        }
+    }
+
+    fn advertised_resource(&self) -> Option<&Self::Advertised<'_>> {
+        match self {
+            Self::ResourceAdvertisement(resource) => Some(resource),
+            _ => None,
+        }
+    }
+
+    fn failed_resource(&self) -> Option<&str> {
+        match self {
+            Self::ResourceTransferFailed { resource, .. } => Some(resource.as_str()),
+            _ => None,
+        }
+    }
+}
+
+impl<'wire> ControlNameFields for ControlMessageWire<'wire> {
+    type Advertised<'a>
+        = AdvertisedResourceWire<'wire>
+    where
+        Self: 'a;
+
+    fn joined_name(&self) -> Option<&str> {
+        match self {
+            Self::PlayerJoined { name, .. } => Some(*name),
+            _ => None,
+        }
+    }
+
+    fn advertised_resource(&self) -> Option<&Self::Advertised<'_>> {
+        match self {
+            Self::ResourceAdvertisement(resource) => Some(resource),
+            _ => None,
+        }
+    }
+
+    fn failed_resource(&self) -> Option<&str> {
+        match self {
+            Self::ResourceTransferFailed { resource, .. } => Some(*resource),
+            _ => None,
+        }
+    }
+}
+
+/// Checks every name field of either form of a control message against
+/// [`MAX_NAME_BYTES`]. File paths are not names: they are bounded by
+/// [`MAX_CONTROL_FRAME`], not the 64-byte name cap (networking.md §2.4, §4.2;
+/// scripting.md §8).
+fn validate_names<M: ControlNameFields>(message: &M) -> Result<()> {
+    if let Some(name) = message.joined_name() {
+        check_name(name)?;
+    }
+    if let Some(resource) = message.advertised_resource() {
+        check_name(resource.name())?;
+        check_name(resource.version())?;
+        if let Some(key_id) = resource.key_id() {
+            check_name(key_id)?;
+        }
+        for capability in resource.capabilities() {
+            check_name(capability)?;
+        }
+    }
+    if let Some(resource) = message.failed_resource() {
+        check_name(resource)?;
+    }
+    Ok(())
 }
 
 /// Frames one control message as length-prefixed-`bitcode` payload bytes into
@@ -248,10 +349,16 @@ pub fn frame_control(message: &ControlMessage, out: &mut [u8]) -> Result<usize> 
 
 /// Reads one control frame from its `bitcode` payload bytes.
 ///
-/// The frame length is capped at [`MAX_CONTROL_FRAME`] before decode. Names
-/// are decoded as borrowed slices and checked against [`MAX_NAME_BYTES`]
-/// before any owned `String` or `Vec` is allocated, so an oversized claim is
-/// rejected before allocation.
+/// The frame is capped at [`MAX_CONTROL_FRAME`] before decode, which bounds
+/// the decoder's work and every allocation it can make by a constant factor
+/// of the frame length (never an attacker-chosen size). The pinned `bitcode`
+/// decoder itself still allocates packed-integer/length scratch and the wire
+/// `Vec` containers, and the signature field is decoded as owned bytes.
+///
+/// Name fields are decoded as borrowed `&str` slices and checked against
+/// [`MAX_NAME_BYTES`] before the wire value is converted into the owned
+/// [`ControlMessage`], so an oversized name is rejected before it is copied
+/// into an owned string or reaches the caller.
 pub fn read_control(bytes: &[u8]) -> Result<ControlMessage> {
     if bytes.len() > MAX_CONTROL_FRAME {
         return Err(Error::ControlFrameTooLarge {
@@ -262,53 +369,15 @@ pub fn read_control(bytes: &[u8]) -> Result<ControlMessage> {
     let wire: ControlMessageWire<'_> = bitcode::decode(bytes).map_err(|source| Error::Bitcode {
         reason: source.to_string(),
     })?;
-    validate_wire_names(&wire)?;
+    validate_names(&wire)?;
     Ok(wire.into_owned())
-}
-
-fn validate_wire_names(wire: &ControlMessageWire<'_>) -> Result<()> {
-    match wire {
-        ControlMessageWire::PlayerJoined { name, .. } => check_name(name),
-        ControlMessageWire::ResourceAdvertisement(resource) => check_wire_resource(resource),
-        ControlMessageWire::ResourceWantList { wants } => {
-            for want in wants {
-                for file in &want.files {
-                    check_name(file.path)?;
-                }
-            }
-            Ok(())
-        }
-        ControlMessageWire::ResourceTransferFailed { resource, file, .. } => {
-            check_name(resource)?;
-            if let Some(path) = file {
-                check_name(path)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-fn check_wire_resource(resource: &AdvertisedResourceWire<'_>) -> Result<()> {
-    check_name(resource.name)?;
-    check_name(resource.version)?;
-    if let Some(key_id) = resource.key_id {
-        check_name(key_id)?;
-    }
-    for capability in &resource.capabilities {
-        check_name(capability)?;
-    }
-    for file in &resource.files {
-        check_name(file.path)?;
-    }
-    Ok(())
 }
 
 impl ControlMessageWire<'_> {
     fn into_owned(self) -> ControlMessage {
         match self {
             Self::Welcome(welcome) => ControlMessage::Welcome(welcome),
-            Self::Reject(reject) => ControlMessage::Reject(reject),
+            Self::Reject(reject) => ControlMessage::Reject(reject.into_owned()),
             Self::PlayerJoined { session, name } => ControlMessage::PlayerJoined {
                 session,
                 name: name.to_owned(),
@@ -396,6 +465,18 @@ impl ControlMessageWire<'_> {
                 file: file.map(str::to_owned),
                 reason,
             },
+        }
+    }
+}
+
+impl RejectWire<'_> {
+    fn into_owned(self) -> Reject {
+        Reject {
+            code: self.code,
+            server_protocol: self.server_protocol,
+            server_bitcode: self.server_bitcode,
+            limit: self.limit,
+            message: self.message.to_owned(),
         }
     }
 }

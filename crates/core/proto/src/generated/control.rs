@@ -3,7 +3,7 @@
 //! `bitcode`-derived control-stream message types. Variant order and field
 //! order are the wire contract: changing either is a protocol version bump
 //! (networking.md §11, ADR-0016). The pinned encoder version lives in the
-//! workspace `Cargo.toml` (`bitcode = "=0.6.9"`) and in
+//! workspace `Cargo.toml` (`bitcode` pin `=0.6.9`) and in
 //! [`crate::PINNED_BITCODE`].
 
 use bitcode::{Decode, Encode};
@@ -370,12 +370,14 @@ pub enum ControlMessage {
     },
 }
 
-/// Borrowed mirror of [`ControlMessage`] used by the decoder to validate
-/// every name length before any owned `String`/`Vec` is allocated.
+/// Borrowed-string mirror of [`ControlMessage`] used by the decoder to
+/// validate name lengths before converting into the owned message. `bitcode`
+/// still allocates the `Vec` containers and the signature bytes while
+/// decoding this wire value; the frame cap bounds those allocations.
 #[derive(Decode)]
 pub(crate) enum ControlMessageWire<'a> {
     Welcome(Welcome),
-    Reject(Reject),
+    Reject(RejectWire<'a>),
     PlayerJoined {
         session: u32,
         name: &'a str,
@@ -445,6 +447,15 @@ pub(crate) enum ControlMessageWire<'a> {
         file: Option<&'a str>,
         reason: TransferFailReason,
     },
+}
+
+#[derive(Decode)]
+pub(crate) struct RejectWire<'a> {
+    pub code: u16,
+    pub server_protocol: u16,
+    pub server_bitcode: u16,
+    pub limit: u16,
+    pub message: &'a str,
 }
 
 #[derive(Decode)]

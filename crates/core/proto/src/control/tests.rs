@@ -1,7 +1,8 @@
 use super::{
     ControlMessage, CreateDenyReason, EntityKind, HELLO_MAGIC, HELLO_MAX_BYTES, Hello,
-    JOIN_TICKET_BYTES, LeaveReason, MAX_DEV_NAME_BYTES, MAX_NAME_BYTES, Owner, REJECT_PROTOCOL,
-    Reject, RejectCode, Seat, TransferFailReason, read_control, read_hello,
+    JOIN_TICKET_BYTES, LeaveReason, MAX_DEV_NAME_BYTES, MAX_NAME_BYTES, Owner, REJECT_AUTH,
+    REJECT_BANNED, REJECT_BUILD, REJECT_CAPACITY, REJECT_PROTOCOL, Reject, RejectCode,
+    ResourceFileHeader, Seat, TransferFailReason, read_control, read_hello,
 };
 use crate::error::Error;
 use crate::limits::MAX_CONTROL_FRAME;
@@ -508,4 +509,171 @@ fn malformed_control_bytes_return_error_and_never_panic() {
     for bytes in [&[][..], &[0xFF][..], &[0; 16][..]] {
         assert!(read_control(bytes).is_err());
     }
+}
+
+#[test]
+fn reject_render_and_new_cover_capacity_build_auth_and_banned() {
+    let server = ProtocolVersion { major: 0, minor: 2 };
+    let client = ProtocolVersion { major: 0, minor: 1 };
+    let server_protocol = encode_version(server);
+    let client_protocol = encode_version(client);
+    let server_bitcode = encode_version(ProtocolVersion { major: 0, minor: 6 });
+    let client_bitcode = encode_version(ProtocolVersion { major: 0, minor: 6 });
+    let cases = [
+        (
+            REJECT_CAPACITY,
+            RejectCode::Capacity,
+            "SixM server is full. Server limit: {limit}.",
+        ),
+        (
+            REJECT_BUILD,
+            RejectCode::Build,
+            "SixM game build mismatch. Update the client with the SixM Launcher. \
+             Server limit: {limit}.",
+        ),
+        (
+            REJECT_AUTH,
+            RejectCode::Auth,
+            "SixM authentication rejected. Server limit: {limit}.",
+        ),
+        (
+            REJECT_BANNED,
+            RejectCode::Banned,
+            "SixM access denied: this client is banned from this server. \
+             Server limit: {limit}.",
+        ),
+    ];
+    for (code, code_kind, template) in cases {
+        for (limit, limit_text) in [(0, "none"), (8, "8")] {
+            let expected = template.replace("{limit}", limit_text);
+            assert_eq!(
+                Reject::render(
+                    code,
+                    server_protocol,
+                    server_bitcode,
+                    limit,
+                    client_protocol,
+                    client_bitcode,
+                ),
+                expected
+            );
+            let reject = Reject::new(
+                code_kind,
+                server,
+                server_bitcode,
+                limit,
+                client,
+                client_bitcode,
+            );
+            assert_eq!(reject.message, expected);
+            assert_eq!(reject.code, code);
+            assert_eq!(reject.server_protocol, server_protocol);
+            assert_eq!(reject.server_bitcode, server_bitcode);
+            assert_eq!(reject.limit, limit);
+        }
+    }
+}
+
+#[test]
+fn resource_file_header_round_trips_field_for_field() {
+    let header = ResourceFileHeader {
+        package_digest: [0x11; 32],
+        path: "ui/index.html".to_owned(),
+        size: 0x1122_3344_5566_7788,
+        sha256: [0x22; 32],
+        offset: 0x0102_0304_0506_0708,
+    };
+    let bytes = bitcode::encode(&header);
+    let decoded: ResourceFileHeader = bitcode::decode(&bytes).expect("decode header");
+    assert_eq!(decoded, header);
+}
+
+#[test]
+fn resource_file_paths_are_not_capped_at_the_name_limit() {
+    let long_path = format!("ui/{}/index.html", "segment/".repeat(12));
+    assert!(long_path.len() > MAX_NAME_BYTES);
+    let messages = [
+        ControlMessage::ResourceAdvertisement(super::AdvertisedResource {
+            name: "core".to_owned(),
+            version: "1.0.0".to_owned(),
+            package_digest: [1; 32],
+            key_id: None,
+            signature: None,
+            capabilities: vec!["game.read".to_owned()],
+            files: vec![super::AdvertisedFile {
+                path: long_path.clone(),
+                size: 10,
+                sha256: [2; 32],
+            }],
+            part: 1,
+            parts: 1,
+        }),
+        ControlMessage::ResourceWantList {
+            wants: vec![super::ResourceWant {
+                package_digest: [3; 32],
+                files: vec![super::WantFile {
+                    path: long_path.clone(),
+                    have: 4,
+                }],
+            }],
+        },
+        ControlMessage::ResourceTransferFailed {
+            resource: "core".to_owned(),
+            digest: [4; 32],
+            file: Some(long_path),
+            reason: TransferFailReason::SignatureFailed,
+        },
+    ];
+    for message in messages {
+        assert_eq!(round_trip(message.clone()), message);
+    }
+}
+
+#[test]
+fn resource_name_over_cap_is_rejected_for_owned_and_wire_messages() {
+    let long_name = "r".repeat(MAX_NAME_BYTES + 1);
+    let advertisement = ControlMessage::ResourceAdvertisement(super::AdvertisedResource {
+        name: long_name.clone(),
+        version: "1.0.0".to_owned(),
+        package_digest: [1; 32],
+        key_id: None,
+        signature: None,
+        capabilities: Vec::new(),
+        files: Vec::new(),
+        part: 1,
+        parts: 1,
+    });
+    let expected = Err(Error::NameTooLong {
+        len: MAX_NAME_BYTES + 1,
+        max: MAX_NAME_BYTES,
+    });
+    assert_eq!(
+        super::frame_control(&advertisement, &mut [0u8; MAX_CONTROL_FRAME]),
+        expected
+    );
+    assert_eq!(
+        read_control(&bitcode::encode(&advertisement)),
+        Err(Error::NameTooLong {
+            len: MAX_NAME_BYTES + 1,
+            max: MAX_NAME_BYTES,
+        })
+    );
+
+    let failed = ControlMessage::ResourceTransferFailed {
+        resource: long_name,
+        digest: [2; 32],
+        file: Some("x".repeat(200)),
+        reason: TransferFailReason::Truncated,
+    };
+    assert_eq!(
+        super::frame_control(&failed, &mut [0u8; MAX_CONTROL_FRAME]),
+        expected
+    );
+    assert_eq!(
+        read_control(&bitcode::encode(&failed)),
+        Err(Error::NameTooLong {
+            len: MAX_NAME_BYTES + 1,
+            max: MAX_NAME_BYTES,
+        })
+    );
 }
