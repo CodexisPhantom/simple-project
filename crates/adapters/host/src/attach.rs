@@ -9,7 +9,7 @@ use std::ffi::c_void;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 
 use sixm_common::{Config, Role, logging, paths};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
@@ -29,6 +29,12 @@ pub const FAULT_ENV: &str = "SIXM_SPIKE_FAULT";
 
 static INSTANCE: AtomicIsize = AtomicIsize::new(0);
 static MUTEX_HANDLE: OnceLock<usize> = OnceLock::new();
+
+const FAULT_MODE_UNSET: u8 = 0;
+const FAULT_MODE_GAME: u8 = 1;
+const FAULT_MODE_DLLMAIN: u8 = 2;
+const FAULT_ENV_BUF_UNITS: usize = 32;
+static CACHED_FAULT_MODE: AtomicU8 = AtomicU8::new(FAULT_MODE_UNSET);
 
 /// How the spike raises a deliberate `EXCEPTION_ACCESS_VIOLATION`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,9 +66,27 @@ pub fn store_instance(module: windows_sys::Win32::Foundation::HMODULE) {
     INSTANCE.store(module, Ordering::Release);
 }
 
-/// Read `SIXM_SPIKE_FAULT` without allocating, safe to call from `DllMain`.
-pub fn fault_mode() -> FaultMode {
-    let mut buffer = [0u16; 32];
+/// Parse `SIXM_SPIKE_FAULT` UTF-16 units into a [`FaultMode`].
+fn parse_fault_mode(units: &[u16]) -> FaultMode {
+    if units.is_empty() || units.len() >= FAULT_ENV_BUF_UNITS {
+        return FaultMode::None;
+    }
+    let mut ascii = [0u8; FAULT_ENV_BUF_UNITS];
+    for (index, &unit) in units.iter().enumerate() {
+        if unit > 0x7f {
+            return FaultMode::None;
+        }
+        ascii[index] = unit as u8;
+    }
+    match &ascii[..units.len()] {
+        b"dllmain" => FaultMode::DllMain,
+        b"game" | b"1" | b"on_demand" => FaultMode::Game,
+        _ => FaultMode::None,
+    }
+}
+
+fn read_fault_mode_from_env() -> FaultMode {
+    let mut buffer = [0u16; FAULT_ENV_BUF_UNITS];
     // SAFETY: the name and buffer are valid for their lengths; GetEnvironmentVariableW writes at
     // most buffer.len() UTF-16 units and returns the length without a NUL (0 on missing/empty).
     let len = unsafe {
@@ -76,16 +100,26 @@ pub fn fault_mode() -> FaultMode {
     if len == 0 || len >= buffer.len() {
         return FaultMode::None;
     }
-    let mut ascii = [0u8; 32];
-    for (index, &unit) in buffer[..len].iter().enumerate() {
-        if unit > 0x7f {
-            return FaultMode::None;
-        }
-        ascii[index] = unit as u8;
-    }
-    match &ascii[..len] {
-        b"dllmain" => FaultMode::DllMain,
-        b"game" | b"1" | b"on_demand" => FaultMode::Game,
+    parse_fault_mode(&buffer[..len])
+}
+
+fn cache_fault_mode() {
+    let code = match read_fault_mode_from_env() {
+        FaultMode::None => FAULT_MODE_UNSET,
+        FaultMode::Game => FAULT_MODE_GAME,
+        FaultMode::DllMain => FAULT_MODE_DLLMAIN,
+    };
+    CACHED_FAULT_MODE.store(code, Ordering::Release);
+}
+
+/// The cached `SIXM_SPIKE_FAULT` mode; unset counts as [`FaultMode::None`].
+///
+/// The worker caches the environment value before arming crash handling, so `DllMain` can read
+/// it on every thread-attach notification without touching the environment or loader lock.
+pub fn fault_mode() -> FaultMode {
+    match CACHED_FAULT_MODE.load(Ordering::Acquire) {
+        FAULT_MODE_GAME => FaultMode::Game,
+        FAULT_MODE_DLLMAIN => FaultMode::DllMain,
         _ => FaultMode::None,
     }
 }
@@ -93,6 +127,22 @@ pub fn fault_mode() -> FaultMode {
 /// Whether `DllMain` should trigger the loader-window fault.
 pub fn fault_in_dllmain() -> bool {
     fault_mode() == FaultMode::DllMain
+}
+
+fn configured_log_dir(config: &Config) -> PathBuf {
+    config
+        .log
+        .dir
+        .clone()
+        .unwrap_or_else(|| paths::log_dir(Role::Client))
+}
+
+fn effective_log_dir(config: &Config, log_file: Option<&Path>) -> PathBuf {
+    log_file
+        .and_then(Path::parent)
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| configured_log_dir(config))
 }
 
 /// Thread entry passed to `CreateThread` by `DllMain`.
@@ -115,22 +165,24 @@ pub unsafe extern "system" fn worker_thread(parameter: *mut c_void) -> u32 {
 }
 
 fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
+    cache_fault_mode();
     let pid = std::process::id();
-    let log_dir = paths::log_dir(Role::Client);
-
-    match acquire_instance()? {
-        true => {}
-        false => {
-            append_inert_log_line(&log_dir, pid);
-            return Ok(());
-        }
-    }
-
     let config = match Config::load(Config::default_path(Role::Client)) {
         Ok(config) => config,
         Err(_) => Config::default().with_env_overrides(),
     };
+    let fallback_log_dir = configured_log_dir(&config);
+
+    match acquire_instance()? {
+        true => {}
+        false => {
+            append_inert_log_line(&fallback_log_dir, pid);
+            return Ok(());
+        }
+    }
+
     let guard = logging::init(Role::Client, &config.log)?;
+    let log_dir = effective_log_dir(&config, guard.log_file());
     let dll_path = ffi::module_path(module);
     tracing::info!(
         dll_path = %dll_path,
@@ -160,6 +212,15 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
             None
         }
     };
+    if fault_mode() == FaultMode::DllMain {
+        // The crash thread's DllMain(DLL_THREAD_ATTACH) faults while the loader lock is held.
+        // Stay in the loading phase so the crash record reports `phase=loading` deterministically
+        // instead of racing the phase advances and detour probe below.
+        let _keep = (&guard, &arm);
+        loop {
+            std::thread::park();
+        }
+    }
     status.set_loader_state(LoaderState::Initialised);
 
     match detour::install_probe() {
@@ -300,9 +361,15 @@ fn create_instance_mutex_for_test(name: &str) -> Result<(HANDLE, bool)> {
 mod tests {
     use super::{
         FaultMode, append_inert_log_line, client_log_path, create_instance_mutex_for_test,
-        fault_mode, utc_date_from_unix_seconds,
+        parse_fault_mode, utc_date_from_unix_seconds,
     };
+    use sixm_common::Config;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn utf16(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
 
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -345,14 +412,40 @@ mod tests {
     }
 
     #[test]
-    fn fault_flags_parse_and_default_to_none() {
-        // The environment is read from the OS; in tests the variable is usually unset, so this
-        // checks the no-fault default and that the parser never panics for other values.
-        let _ = FaultMode::DllMain;
-        let mode = fault_mode();
-        assert!(matches!(
-            mode,
-            FaultMode::None | FaultMode::Game | FaultMode::DllMain
-        ));
+    fn fault_mode_parser_accepts_the_documented_values() {
+        assert_eq!(parse_fault_mode(&utf16("dllmain")), FaultMode::DllMain);
+        assert_eq!(parse_fault_mode(&utf16("game")), FaultMode::Game);
+        assert_eq!(parse_fault_mode(&utf16("1")), FaultMode::Game);
+        assert_eq!(parse_fault_mode(&utf16("on_demand")), FaultMode::Game);
+    }
+
+    #[test]
+    fn fault_mode_parser_rejects_invalid_values() {
+        assert_eq!(parse_fault_mode(&utf16("")), FaultMode::None);
+        assert_eq!(parse_fault_mode(&utf16("none")), FaultMode::None);
+        assert_eq!(parse_fault_mode(&utf16("GAME")), FaultMode::None);
+        assert_eq!(parse_fault_mode(&utf16("dllmain ")), FaultMode::None);
+        assert_eq!(parse_fault_mode(&[b'1' as u16; 32]), FaultMode::None);
+        assert_eq!(parse_fault_mode(&utf16("dllm\u{03b1}in")), FaultMode::None);
+        assert_eq!(parse_fault_mode(&utf16("dllm\u{00e9}in")), FaultMode::None);
+    }
+
+    #[test]
+    fn log_dir_prefers_the_actual_log_file_then_the_config_override() {
+        let mut config = Config::default();
+        config.log.dir = Some(PathBuf::from("configured-logs"));
+        assert_eq!(
+            super::configured_log_dir(&config),
+            PathBuf::from("configured-logs")
+        );
+        let actual = Path::new("actual-logs").join("client-1.2026-12-16.log");
+        assert_eq!(
+            super::effective_log_dir(&config, Some(&actual)),
+            PathBuf::from("actual-logs")
+        );
+        assert_eq!(
+            super::effective_log_dir(&config, None),
+            PathBuf::from("configured-logs")
+        );
     }
 }
