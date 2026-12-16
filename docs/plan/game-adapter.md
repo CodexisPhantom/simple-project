@@ -49,6 +49,18 @@ passes it as `ElectionConfig`.
 
 ## 3. Entering the process
 
+**Spike 1 result (local Windows harness, 2026-12-16; in-game larp run pending):** the DLL loads
+and its worker logs the full path and version, the status file reaches `in_game`, and a renamed
+second copy stays inert with one appended log line and no second log file. A deliberate
+`EXCEPTION_ACCESS_VIOLATION` in our code produced a crash record and a **663,924-byte (0.63 MiB)**
+minidump written by the pre-created crash thread through `MiniDumpWriteDump` (which completed
+without deadlock in the hosted process; open question 1 of observability.md answered for the
+harness, game process pending). A fault inside the `DllMain` loader-lock window produced
+`loader_lock_window=1` and `dump=skipped_loader_lock` with no `.dmp`. `retour::RawDetour` built
+and fired on the pinned stable toolchain (the detour half of Q14; carrier under larp and Proton
+are spikes 3 and 12). WinDbg symbolication and the game-process dump size are pending (no game or
+WinDbg in this environment).
+
 Three facts fix the whole entry sequence (`research/third-party.md`, gotchas 1 and 5):
 
 - the layer loads every `.dll` in its mods folders with `LoadLibraryW`

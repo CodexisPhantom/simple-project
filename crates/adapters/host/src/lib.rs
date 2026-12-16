@@ -1,16 +1,38 @@
 //! The adapter that enters the game process through a compatibility layer.
 //!
 //! # Owns
-//! `DllMain`, image discovery, the tick, the present and input hooks; one profile per layer
-//! (layering rule 3).
+//! `DllMain` plumbing, the worker thread, host profiles per layer, image discovery, the detour
+//! engine, the tick carrier and thread election, the present hook, the input hook, the vectored
+//! exception handler and the client status file (layering rule 3).
 //!
 //! # Must not
 //! Be depended on by a crate under `crates/core/` (layering rule 1).
 //! Know GTA VI natives, ids or offsets; that is `sixm-gta6` (layering rule 2).
 //!
 //! # Depends on
-//! Planned: `sixm-common`, then `sixm-game-api` once the tick can drive client logic. None yet.
+//! `sixm-common` (logging setup), `sixm-telemetry` (paths and the crash-record formatter),
+//! `retour` for the `RawDetour` probe and `windows-sys` for the Win32 calls.
 //!
 //! # Entry points
-//! None yet; the exported DLL entry arrives with the first host issue.
+//! `attach::worker_thread` (spawned by `sixm-client`'s `DllMain`), `attach::fault_mode`,
+//! `crash::arm_crash_handling`, `crash::loader_window::{enter, exit, is_inside}`,
+//! `crash::raise_access_violation`, `detour::{install_probe, probe_calls, call_target}` and
+//! `status::{ClientStatus, Phase, LoaderState}`. All of this M1 spike code is behind the
+//! default-on `spike` cargo feature and is deleted at M1 exit (M1-013).
 #![cfg(windows)]
+
+#[cfg(feature = "spike")]
+pub mod attach;
+#[cfg(feature = "spike")]
+pub mod crash;
+#[cfg(feature = "spike")]
+pub mod detour;
+#[cfg(feature = "spike")]
+pub mod error;
+#[cfg(feature = "spike")]
+mod ffi;
+#[cfg(feature = "spike")]
+pub mod status;
+
+#[cfg(feature = "spike")]
+pub use error::{Error, Result};

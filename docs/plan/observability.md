@@ -240,6 +240,19 @@ buffer, `WriteFile`, `FlushFileBuffers` on the pre-opened crash-record handle, `
 panic, no tracing macro. The module is `#![allow(unsafe_code)]` with a `// SAFETY:` per block and
 is reviewed as unsafe code, not skimmed as diagnostics.
 
+#### Spike 1 result
+
+Implemented in `sixm-host::crash::vectored` and exercised in a local Windows harness
+(2026-12-16) by loading `sixm-client.dll` in a host process and raising
+`EXCEPTION_ACCESS_VIOLATION` in our own `raise_access_violation` function. The handler wrote the
+record with `exception=0xC0000005`, `module=sixm_client.dll+rva=0x3b77`, the register set and
+`loader_lock_window=0`, then signalled the pre-created crash thread and waited for it. The handler
+path uses only the whitelisted calls above; module and RVA come from the module range captured at
+arm time. The on-demand developer flag is `SIXM_SPIKE_FAULT=game` (also `1`/`on_demand`); the
+loader-window flag is `SIXM_SPIKE_FAULT=dllmain` in §3.5. The in-game larp run is pending (the
+game and layer are not available in this environment), which is the missing measurement for the
+acceptance criteria that name it.
+
 ### 3.3 The dump
 
 | Item | Choice | Reason / derivation |
@@ -256,6 +269,21 @@ is reviewed as unsafe code, not skimmed as diagnostics.
 
 The `dbghelp.dll` we bind is the system one; a matching `dbghelp` from the Debugging Tools
 (WinDbgSrv) is what the developer uses to *read* the dump, not what we link.
+
+#### Spike 1 result
+
+`MiniDumpWriteDump` resolved at arm time from `LoadLibraryW("dbghelp.dll")` and
+`GetProcAddress` completed from the non-faulting crash thread in the local Windows harness
+(2026-12-16), answering open question 1 for the hosted process: the crash thread flushed the
+pre-opened handle and updated the record to
+`dump=written path=...\SixM\dumps\client-<pid>-<start>.dmp bytes=663924` before the 5 s wait
+returned. The measured dump size for a process hosting `sixm-client.dll` with
+`MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules` was **663,924 bytes
+(0.63 MiB)**, well under the 30 MB budget; the budget stays 30 MB. The WinDbg symbolication check
+and the real game-process size are pending (no game or debugger in this environment); the local
+dump contains our module list and frame, but only the in-game larp run can size the 40–80 game
+threads the budget covers. The dump file carries `FILE_FLAG_DELETE_ON_CLOSE` until a successful
+write clears the disposition, so a skipped or failed dump leaves no `.dmp`.
 
 ### 3.4 The crash record
 
@@ -296,6 +324,20 @@ the crash record with `loader_lock_window=1`, skips the dump
 (`dump=skipped_loader_lock`), and returns `EXCEPTION_CONTINUE_SEARCH`. The launcher reads the
 record and tells the user what it means ("SixM crashed while the layer loaded it; this is not a
 game crash — re-run with `SIXM_LOG=debug`").
+
+#### Spike 1 result
+
+Detected in the local Windows harness (2026-12-16) with `SIXM_SPIKE_FAULT=dllmain`: crash handling
+is armed before the crash thread is created, so the `DllMain(DLL_THREAD_ATTACH)` notification for
+that thread raises `EXCEPTION_ACCESS_VIOLATION` while `loader_lock_window` is set. The record had
+`phase=loading loader_lock_window=1` and `dump=skipped_loader_lock`, the handler did not signal
+the crash thread, and no `.dmp` file remained (the pre-opened dump handle's delete-on-close
+removed it). A fault on the initial `LoadLibraryW` `DLL_PROCESS_ATTACH` before the worker can arm
+cannot be caught without loading `dbghelp.dll` under the loader lock, which is the reason the
+developer flag exercises the first `DllMain` thread-attach call after arming. The record wording
+matches the §3.5 contract; checking it against the launcher's actual message is pending M5-007
+(there is no launcher yet). In-game larp verification is pending the same missing game/layer as
+§3.3.
 
 ### 3.6 The other binaries
 
@@ -353,6 +395,21 @@ DLL to hash itself, so no extra I/O happens in the game process. Three outcomes:
 | path and version match | proceed |
 | `dll_path` is one of the three layer folders but not the one installed | stale copy shadowing ours (gotcha 3): show path + version, offer to remove, block Play |
 | no file, or a file whose `pid` was never started | loading failed before initialisation: point at the log and the crash record |
+
+#### Spike 1 result
+
+In the local Windows harness (2026-12-16; in-game larp run pending because the game and layer are
+not available in this environment), loading `sixm-client.dll` produced
+`logs\client\client-<pid>.<date>.log` whose first line was
+`INFO sixm_host::attach: sixm client worker started dll_path=<full path> dll_version="0.1.0"
+host_profile="larp"`, and the atomically replaced `status\sixm-client.json` reached
+`"phase": "in_game"` with `"loader_state": "initialised"`, the pid-specific `log_file`, `log_dir`
+and `dump_dir`. Loading a renamed second copy in the same process added exactly one line,
+`INFO sixm_host::attach: inert second instance pid=<pid> loader_state=inert_second_instance`, to
+the same log file and left the first copy's status untouched: one log file, and one worker thread
+(the second copy's worker returns before initialising logging, crash handling or status). The
+phase writes were `loading` -> `image_found` -> `game_api_ready` -> `in_game`; image discovery
+itself is M1-002, so the spike advances the phases as the write-half proof.
 
 ## 5. Metrics and counters
 
