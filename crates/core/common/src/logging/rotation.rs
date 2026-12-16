@@ -200,6 +200,28 @@ fn sessions_root(role: Role, settings: &LogSettings) -> Option<PathBuf> {
     }
 }
 
+fn is_current_or_part(path: &Path, current: &Path) -> bool {
+    if path == current {
+        return true;
+    }
+    if path.parent() != current.parent() {
+        return false;
+    }
+    let (Some(name), Some(current_name)) = (
+        path.file_name().and_then(|name| name.to_str()),
+        current.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return false;
+    };
+    let Some(part) = name
+        .strip_prefix(current_name)
+        .and_then(|rest| rest.strip_prefix('.'))
+    else {
+        return false;
+    };
+    part.parse::<u32>().is_ok_and(|part| part >= 2)
+}
+
 struct LogFile {
     path: PathBuf,
     modified: SystemTime,
@@ -256,7 +278,7 @@ fn collect_log_files(
             }
         };
         let path = entry.path();
-        let is_current = current_file.is_some_and(|current| path == current);
+        let is_current = current_file.is_some_and(|current| is_current_or_part(&path, current));
         files.push(LogFile {
             path,
             modified,
@@ -568,7 +590,10 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{SESSION_RETENTION_DAYS, SweepOptions, log_file_name, open_log_file, sweep};
+    use super::{
+        RollingWriter, SECONDS_PER_DAY, SESSION_RETENTION_DAYS, SweepOptions, is_current_or_part,
+        log_file_name, open_log_file, sessions_root, sweep, sweep_for_role, unix_seconds_now,
+    };
     use crate::logging::LogSettings;
     use crate::paths::Role;
     use std::fs::{self, OpenOptions};
@@ -729,6 +754,141 @@ mod tests {
     }
 
     #[test]
+    fn sweep_keeps_split_parts_of_the_current_file_above_cap() {
+        let dir = TempDir::new("current-parts");
+        let log_dir = dir.path().join("logs");
+        let current = log_dir.join("server-1.2026-12-14.log");
+        let second = log_dir.join("server-1.2026-12-14.log.2");
+        write_aged(&current, 600 * KIB, DAY);
+        write_aged(&second, 600 * KIB, DAY);
+
+        let report = sweep(&options(&log_dir, None, Some(&current), None, 1, false));
+
+        assert!(current.exists(), "current base file must survive");
+        assert!(
+            second.exists(),
+            "current split part .2 must survive the size pass"
+        );
+        assert_eq!(report.removed_logs, 0);
+        assert_eq!(report.removed_bytes, 0);
+        assert_eq!(report.failed, 0);
+    }
+
+    #[test]
+    fn current_part_detection_matches_only_split_parts() {
+        let current = Path::new("logs/server-1.2026-12-14.log");
+        assert!(is_current_or_part(current, current));
+        assert!(is_current_or_part(
+            Path::new("logs/server-1.2026-12-14.log.2"),
+            current
+        ));
+        assert!(is_current_or_part(
+            Path::new("logs/server-1.2026-12-14.log.10"),
+            current
+        ));
+        assert!(!is_current_or_part(
+            Path::new("logs/server-1.2026-12-14.log.1"),
+            current
+        ));
+        assert!(!is_current_or_part(
+            Path::new("logs/server-1.2026-12-14.log.2x"),
+            current
+        ));
+        assert!(!is_current_or_part(
+            Path::new("other/server-1.2026-12-14.log.2"),
+            current
+        ));
+    }
+
+    #[test]
+    fn sessions_root_matches_layout_only() {
+        let default = LogSettings::default();
+        assert_eq!(
+            sessions_root(Role::Server, &default),
+            crate::paths::session_dir(0).parent().map(Path::to_path_buf)
+        );
+
+        let dir = TempDir::new("sessions-root");
+        let layout = LogSettings {
+            dir: Some(dir.path().join("logs").join("server")),
+            ..LogSettings::default()
+        };
+        assert_eq!(
+            sessions_root(Role::Server, &layout),
+            Some(dir.path().join("sessions"))
+        );
+        assert_eq!(sessions_root(Role::Client, &layout), None);
+        let custom = LogSettings {
+            dir: Some(dir.path().join("custom")),
+            ..LogSettings::default()
+        };
+        assert_eq!(sessions_root(Role::Server, &custom), None);
+    }
+
+    #[test]
+    fn sweep_for_role_sweeps_sessions_for_layout_dir() {
+        let dir = TempDir::new("sweep-role-layout");
+        let log_dir = dir.path().join("logs").join("server");
+        fs::create_dir_all(&log_dir).expect("create log dir");
+        let stale_log = log_dir.join("expired.log");
+        write_aged(&stale_log, 8, 10 * DAY);
+        let sessions = dir.path().join("sessions");
+        let stale = sessions.join("1");
+        let current = sessions.join("2");
+        write_aged(&stale.join("old.plog"), 8, 40 * DAY);
+        write_aged(&current.join("old.plog"), 8, 40 * DAY);
+        let settings = LogSettings {
+            dir: Some(log_dir),
+            file: true,
+            console: false,
+            ..LogSettings::default()
+        };
+
+        let report = sweep_for_role(Role::Server, &settings, None, Some(2));
+
+        assert!(
+            !stale_log.exists(),
+            "expired log in layout dir must be removed"
+        );
+        assert!(
+            !stale.exists(),
+            "stale session under shared root must be removed"
+        );
+        assert!(current.exists(), "current session must be kept");
+        assert_eq!(report.removed_logs, 1);
+        assert_eq!(report.removed_sessions, 1);
+        assert_eq!(report.failed, 0);
+    }
+
+    #[test]
+    fn sweep_for_role_ignores_sessions_for_custom_dir() {
+        let dir = TempDir::new("sweep-role-custom");
+        let log_dir = dir.path().join("custom");
+        fs::create_dir_all(&log_dir).expect("create log dir");
+        let stale_log = log_dir.join("expired.log");
+        write_aged(&stale_log, 8, 10 * DAY);
+        let stale_session = dir.path().join("sessions").join("1");
+        write_aged(&stale_session.join("old.plog"), 8, 40 * DAY);
+        let settings = LogSettings {
+            dir: Some(log_dir),
+            file: true,
+            console: false,
+            ..LogSettings::default()
+        };
+
+        let report = sweep_for_role(Role::Server, &settings, None, None);
+
+        assert!(!stale_log.exists(), "custom log dir must still be swept");
+        assert!(
+            stale_session.exists(),
+            "non-layout custom dir must not touch sessions"
+        );
+        assert_eq!(report.removed_logs, 1);
+        assert_eq!(report.removed_sessions, 0);
+        assert_eq!(report.failed, 0);
+    }
+
+    #[test]
     fn sweep_deletes_stale_sessions_only() {
         let dir = TempDir::new("sessions");
         let log_dir = dir.path().join("logs");
@@ -787,6 +947,74 @@ mod tests {
         assert_eq!(report.removed_sessions, 1);
         assert!(report.dry_run);
         assert_eq!(report.failed, 0);
+    }
+
+    #[test]
+    fn roll_day_if_needed_resets_state_on_utc_day_change() {
+        let dir = TempDir::new("roll-day-reset");
+        let pid = 4242;
+        let now = unix_seconds_now();
+        let yesterday = now - SECONDS_PER_DAY;
+        let yesterday_name = log_file_name(Role::Server, pid, yesterday);
+        let yesterday_second = dir.path().join(format!("{yesterday_name}.2"));
+        fs::write(&yesterday_second, b"12345").expect("write yesterday second part");
+        let mut writer =
+            RollingWriter::new(Role::Server, pid, dir.path().to_path_buf(), 1, yesterday)
+                .expect("open writer");
+        writer
+            .advance_part(yesterday)
+            .expect("advance yesterday part");
+        assert_eq!(writer.part, 2);
+        assert!(writer.overflow.is_some());
+        assert_eq!(writer.written, 5);
+
+        writer.roll_day_if_needed(now);
+
+        assert_eq!(writer.day, now / SECONDS_PER_DAY);
+        assert_eq!(writer.part, 1);
+        assert!(writer.overflow.is_none());
+        assert_eq!(writer.written, 0);
+    }
+
+    #[test]
+    fn roll_day_if_needed_reopens_already_full_first_part() {
+        let dir = TempDir::new("roll-day-full");
+        let pid = 4242;
+        let cap = 1024 * KIB;
+        let now = unix_seconds_now();
+        let yesterday = now - SECONDS_PER_DAY;
+        let today_name = log_file_name(Role::Server, pid, now);
+        let today_base = dir.path().join(&today_name);
+        fs::write(&today_base, vec![b'x'; cap]).expect("write full today file");
+        let yesterday_name = log_file_name(Role::Server, pid, yesterday);
+        let yesterday_second = dir.path().join(format!("{yesterday_name}.2"));
+        fs::write(&yesterday_second, b"old").expect("write yesterday second part");
+        let mut writer =
+            RollingWriter::new(Role::Server, pid, dir.path().to_path_buf(), 1, yesterday)
+                .expect("open writer");
+        writer
+            .advance_part(yesterday)
+            .expect("advance yesterday part");
+        assert_eq!(writer.part, 2);
+        assert_eq!(writer.written, 3);
+
+        writer.roll_day_if_needed(now);
+
+        assert_eq!(writer.day, now / SECONDS_PER_DAY);
+        assert_eq!(writer.part, 1);
+        assert!(writer.overflow.is_none());
+        assert_eq!(writer.written, cap as u64);
+
+        writer.write_all(b"tail").expect("write after day roll");
+        writer.flush().expect("flush after day roll");
+        let today_second = dir.path().join(format!("{today_name}.2"));
+        assert_eq!(
+            fs::metadata(&today_base)
+                .expect("first part metadata")
+                .len(),
+            cap as u64
+        );
+        assert_eq!(fs::read(&today_second).expect("read second part"), b"tail");
     }
 
     #[test]
