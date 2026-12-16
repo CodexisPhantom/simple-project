@@ -1,0 +1,19 @@
+[package]
+name = "sixm-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+axum = { workspace = true }
+sixm-central = { path = "../../crates/core/central", version = "0.1.0" }
+sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
+sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true
