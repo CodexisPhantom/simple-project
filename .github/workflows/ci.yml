@@ -188,3 +188,24 @@ jobs:
       # cargo-audit reads the committed Cargo.lock directly; it has no --locked flag.
       - name: Audit Cargo.lock against RUSTSEC
         run: cargo audit
+
+  fuzz:
+    name: fuzz (manifest_parse)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      - name: Install nightly toolchain
+        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Fuzz manifest_parse for 5 minutes
+        working-directory: crates/core/resources
+        env:
+          RUSTUP_TOOLCHAIN: nightly
+        run: cargo fuzz run manifest_parse -- -max_total_time=300 -rss_limit_mb=2048 -print_final_stats=1
