@@ -20,6 +20,9 @@ toml = { workspace = true }
 [lints]
 workspace = true
 
+[dev-dependencies]
+criterion = { workspace = true }
+
 [[bench]]
 name = "log_hot_path"
 harness = false
