@@ -94,6 +94,45 @@ jobs:
       - name: Clippy (windows-msvc)
         run: cargo clippy --workspace --all-targets --profile ci --locked --target x86_64-pc-windows-msvc -- -D warnings
 
+  bench:
+    name: bench (${{ matrix.os }})
+    if: github.event_name != 'schedule'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      # Criterion's raw output only speeds up its own reports between dev runs; the gate below
+      # compares against the committed benches/baseline/<target-triple>.json. Pull requests
+      # restore the default branch's data and never save their own.
+      - name: Restore criterion raw results
+        uses: actions/cache/restore@v4
+        with:
+          path: target/criterion
+          key: criterion-${{ runner.os }}-${{ hashFiles('benches/baseline/*.json') }}
+          restore-keys: |
+            criterion-${{ runner.os }}-
+      - name: Run benchmarks
+        run: cargo bench --workspace --locked
+      - name: Compare against stored baseline
+        run: cargo run --package xtask --profile ci --locked -- bench
+      - name: Save criterion raw results
+        if: github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v4
+        with:
+          path: target/criterion
+          key: criterion-${{ runner.os }}-${{ hashFiles('benches/baseline/*.json') }}
+
   deny:
     name: deny
     if: github.event_name != 'schedule'
