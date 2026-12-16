@@ -198,14 +198,15 @@ pub fn build_router(state: AppState) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Once};
     use std::time::Duration;
 
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode};
     use sixm_telemetry::clock::VirtualClock;
     use sqlx_postgres::PgPoolOptions;
+    use tokio::sync::Mutex;
     use tower::ServiceExt;
 
     use super::{AppState, build_router};
@@ -245,9 +246,14 @@ mod tests {
         (status, body)
     }
 
-    struct ErrorCounter {
-        events: Arc<AtomicUsize>,
-    }
+    // The log-dedup assertion runs under a process-global subscriber because
+    // `cargo test` runs tests on shared threads and the callsite interest cache
+    // is global; the lock keeps the other failing-probe tests out of the count.
+    static HEALTH_ERROR_TEST_LOCK: Mutex<()> = Mutex::const_new(());
+    static INSTALL_ERROR_COUNTER: Once = Once::new();
+    static ERROR_EVENTS: AtomicUsize = AtomicUsize::new(0);
+
+    struct ErrorCounter;
 
     impl tracing::Subscriber for ErrorCounter {
         fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
@@ -263,7 +269,7 @@ mod tests {
         fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
 
         fn event(&self, _event: &tracing::Event<'_>) {
-            self.events.fetch_add(1, Ordering::Relaxed);
+            ERROR_EVENTS.fetch_add(1, Ordering::Relaxed);
         }
 
         fn enter(&self, _span: &tracing::span::Id) {}
@@ -271,8 +277,16 @@ mod tests {
         fn exit(&self, _span: &tracing::span::Id) {}
     }
 
+    fn install_error_counter() {
+        INSTALL_ERROR_COUNTER.call_once(|| {
+            tracing::subscriber::set_global_default(ErrorCounter)
+                .expect("install error counter subscriber");
+        });
+    }
+
     #[tokio::test]
     async fn healthz_route_reports_503_without_database() {
+        let _guard = HEALTH_ERROR_TEST_LOCK.lock().await;
         let app = build_router(test_state(dead_pool()));
         let (status, body) = get_healthz(app).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -284,6 +298,7 @@ mod tests {
 
     #[tokio::test]
     async fn healthz_route_reports_migration_state_unavailable() {
+        let _guard = HEALTH_ERROR_TEST_LOCK.lock().await;
         let state = test_state(dead_pool());
         state.migrations_applied.store(false, Ordering::Relaxed);
         let app = build_router(state);
@@ -295,10 +310,9 @@ mod tests {
 
     #[tokio::test]
     async fn healthz_repeated_failing_probes_log_only_one_error() {
-        let events = Arc::new(AtomicUsize::new(0));
-        let _guard = tracing::subscriber::set_default(ErrorCounter {
-            events: Arc::clone(&events),
-        });
+        let _guard = HEALTH_ERROR_TEST_LOCK.lock().await;
+        install_error_counter();
+        ERROR_EVENTS.store(0, Ordering::Relaxed);
         let app = build_router(test_state(dead_pool()));
         for _ in 0..3 {
             let (status, body) = get_healthz(app.clone()).await;
@@ -306,7 +320,7 @@ mod tests {
             assert_eq!(body["status"], "unavailable");
             assert_eq!(body["migrations"], "unavailable");
         }
-        assert_eq!(events.load(Ordering::Relaxed), 1);
+        assert_eq!(ERROR_EVENTS.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]
