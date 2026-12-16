@@ -1,6 +1,6 @@
 {
-  "log_hot_path/disabled_callsite": 0.32,
+  "log_hot_path/disabled_callsite": 0.34,
   "log_hot_path/enabled_info": 193.34,
-  "metrics_record/counter/add": 2.25,
-  "metrics_record/histogram/record": 10.02
+  "metrics_record/counter/add": 10.02,
+  "metrics_record/histogram/record": 26.31
 }
