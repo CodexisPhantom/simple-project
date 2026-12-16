@@ -147,18 +147,16 @@ fn parse_args(args: &[String]) -> anyhow::Result<Options> {
 
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
+        if let Some(value) = arg.strip_prefix("--max-regression=") {
+            options.max_regression_percent = parse_percent(value)?;
+            continue;
+        }
         match arg.as_str() {
             "-h" | "--help" => options.help = true,
             "--update-baseline" => options.update_baseline = true,
             "--max-regression" => {
                 let value = iter
                     .next()
-                    .context("`--max-regression` needs a percentage value")?;
-                options.max_regression_percent = parse_percent(value)?;
-            }
-            arg if arg.starts_with("--max-regression=") => {
-                let value = arg
-                    .strip_prefix("--max-regression=")
                     .context("`--max-regression` needs a percentage value")?;
                 options.max_regression_percent = parse_percent(value)?;
             }
@@ -193,6 +191,7 @@ fn workspace_root() -> PathBuf {
 
 fn criterion_directory(root: &Path) -> PathBuf {
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("target"));
     target_dir.join("criterion")
@@ -265,10 +264,13 @@ fn collect_estimates(
                 let estimate = read_estimate(&estimates_path)?;
                 let benchmark = benchmark_id(&path, root)?;
                 ensure!(
-                    estimates.insert(benchmark.clone(), estimate).is_none(),
+                    !estimates.contains_key(&benchmark),
                     "duplicate criterion benchmark id `{benchmark}` under {}",
                     root.display()
                 );
+                estimates.insert(benchmark, estimate);
+            } else {
+                collect_estimates(root, &path, estimates)?;
             }
         } else if matches!(name.as_ref(), "base" | "report" | "change") {
             continue;
@@ -467,8 +469,8 @@ fn display_relative(root: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_MAX_REGRESSION_PERCENT, HELP, Options, compare, parse_args, parse_host_triple,
-        read_baseline, read_estimates, write_baseline,
+        DEFAULT_MAX_REGRESSION_PERCENT, HELP, Options, benchmark_id, compare, parse_args,
+        parse_host_triple, read_baseline, read_estimate, read_estimates, write_baseline,
     };
     use std::collections::BTreeMap;
     use std::fs;
@@ -507,6 +509,13 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    fn write_file(path: &Path, contents: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent directory");
+        }
+        fs::write(path, contents).expect("write file");
     }
 
     #[test]
@@ -666,5 +675,199 @@ mod tests {
         let baseline = read_baseline(&path).expect("read baseline");
         assert_eq!(baseline["metrics_record/counter/add"], 10.1235);
         assert_eq!(baseline["metrics_record/histogram/record"], 34.5);
+    }
+
+    #[test]
+    fn benchmark_id_falls_back_when_benchmark_json_is_missing() {
+        let temp = TempDir::new("fallback-id");
+        let criterion = temp.path().join("criterion");
+        let new = criterion.join("group").join("bench").join("new");
+        write_file(
+            &new.join("estimates.json"),
+            r#"{"mean":{"point_estimate":1}}"#,
+        );
+
+        let id = benchmark_id(&new, &criterion).expect("fallback benchmark id");
+        assert_eq!(id, "group/bench");
+    }
+
+    #[test]
+    fn benchmark_id_falls_back_when_full_id_is_missing() {
+        let temp = TempDir::new("fallback-full-id");
+        let criterion = temp.path().join("criterion");
+        let new = criterion.join("group").join("bench").join("new");
+        write_file(&new.join("benchmark.json"), r#"{"group_id":"group"}"#);
+
+        let id = benchmark_id(&new, &criterion).expect("fallback benchmark id");
+        assert_eq!(id, "group/bench");
+    }
+
+    #[test]
+    fn read_estimates_recurses_into_group_named_new() {
+        let temp = TempDir::new("group-named-new");
+        let criterion = temp.path().join("criterion");
+        let new = criterion.join("group").join("new").join("new");
+        write_file(&new.join("benchmark.json"), r#"{"full_id":"group/new"}"#);
+        write_file(
+            &new.join("estimates.json"),
+            r#"{"mean":{"point_estimate":7.5}}"#,
+        );
+
+        let estimates = read_estimates(&criterion).expect("read estimates for new benchmark");
+        assert_eq!(estimates.len(), 1);
+        assert_eq!(estimates["group/new"], 7.5);
+    }
+
+    #[test]
+    fn read_estimates_rejects_missing_criterion_directory() {
+        let temp = TempDir::new("missing-criterion");
+        let missing = temp.path().join("criterion");
+        let error = read_estimates(&missing).expect_err("missing criterion directory");
+        assert!(error.to_string().contains("not found"), "{error}");
+    }
+
+    #[test]
+    fn read_estimates_rejects_empty_criterion_directory() {
+        let temp = TempDir::new("empty-criterion");
+        let criterion = temp.path().join("criterion");
+        fs::create_dir_all(&criterion).expect("create criterion dir");
+        let error = read_estimates(&criterion).expect_err("empty criterion directory");
+        assert!(
+            error
+                .to_string()
+                .contains("no criterion benchmark estimates"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn read_estimates_rejects_missing_mean_point_estimate() {
+        let temp = TempDir::new("missing-estimate");
+        let criterion = temp.path().join("criterion");
+        let new = criterion.join("group").join("bench").join("new");
+        write_file(&new.join("estimates.json"), r#"{"mean":{}}"#);
+
+        let error = read_estimates(&criterion).expect_err("missing point estimate");
+        assert!(error.to_string().contains("mean.point_estimate"), "{error}");
+    }
+
+    #[test]
+    fn read_estimate_rejects_non_positive_values() {
+        let temp = TempDir::new("non-positive-estimate");
+        for (label, value) in [("zero", "0"), ("negative", "-1.5")] {
+            let path = temp.path().join(format!("{label}.json"));
+            write_file(
+                &path,
+                &format!(r#"{{"mean":{{"point_estimate":{value}}}}}"#),
+            );
+            let error = read_estimate(&path).expect_err("non-positive point estimate");
+            assert!(
+                error.to_string().contains("invalid mean point estimate"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_estimate_rejects_non_finite_values() {
+        let temp = TempDir::new("non-finite-estimate");
+        for (label, raw) in [("overflow", "1e999"), ("nan", "NaN")] {
+            let path = temp.path().join(format!("{label}.json"));
+            write_file(&path, &format!(r#"{{"mean":{{"point_estimate":{raw}}}}}"#));
+            let error = read_estimate(&path).expect_err("non-finite point estimate");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("parsing") || message.contains("invalid mean point estimate"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_estimates_rejects_duplicate_benchmark_ids() {
+        let temp = TempDir::new("duplicate-id");
+        let criterion = temp.path().join("criterion");
+        for directory in ["first", "second"] {
+            let new = criterion.join("group").join(directory).join("new");
+            write_file(
+                &new.join("benchmark.json"),
+                r#"{"full_id":"duplicate/bench"}"#,
+            );
+            write_file(
+                &new.join("estimates.json"),
+                r#"{"mean":{"point_estimate":1}}"#,
+            );
+        }
+
+        let error = read_estimates(&criterion).expect_err("duplicate benchmark id");
+        assert!(
+            error
+                .to_string()
+                .contains("duplicate criterion benchmark id `duplicate/bench`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn read_baseline_rejects_empty_object() {
+        let temp = TempDir::new("empty-baseline");
+        let path = temp.path().join("baseline.json");
+        write_file(&path, "{}");
+        let error = read_baseline(&path).expect_err("empty baseline");
+        assert!(error.to_string().contains("has no benchmarks"), "{error}");
+    }
+
+    #[test]
+    fn read_baseline_rejects_invalid_json() {
+        let temp = TempDir::new("invalid-baseline");
+        let path = temp.path().join("baseline.json");
+        write_file(&path, "{");
+        let error = read_baseline(&path).expect_err("invalid baseline json");
+        assert!(error.to_string().contains("parsing"), "{error}");
+    }
+
+    #[test]
+    fn parse_args_rejects_missing_max_regression_value() {
+        let error =
+            parse_args(&strings(&["--max-regression"])).expect_err("missing threshold value");
+        assert!(
+            error.to_string().contains("needs a percentage value"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn parse_args_rejects_non_finite_max_regression() {
+        for value in ["NaN", "inf", "-inf"] {
+            let error = parse_args(&strings(&["--max-regression", value]))
+                .expect_err("non-finite threshold");
+            assert!(
+                error.to_string().contains("finite, non-negative"),
+                "{error}"
+            );
+            let error = parse_args(&strings(&[&format!("--max-regression={value}")]))
+                .expect_err("non-finite threshold with equals");
+            assert!(
+                error.to_string().contains("finite, non-negative"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_args_rejects_empty_max_regression_equals_value() {
+        let error =
+            parse_args(&strings(&["--max-regression="])).expect_err("empty equals threshold");
+        assert!(
+            error.to_string().contains("not a valid percentage"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn parse_host_triple_returns_none_without_host_line() {
+        let output = "rustc 1.98.1\nbinary: rustc\ncommit-hash: abc\n";
+        assert_eq!(parse_host_triple(output), None);
+        assert_eq!(parse_host_triple(""), None);
     }
 }
