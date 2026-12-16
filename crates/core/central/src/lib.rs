@@ -16,8 +16,9 @@
 //!
 //! # Entry points
 //! [`AppState`] and [`build_router`] (module `app`), [`Config`] (module
-//! `config`), [`Error`] and [`Result`] (module `error`), and internally
-//! `db`, `signing` and the four context router modules.
+//! `config`), [`Error`] and [`Result`] (module `error`), [`SigningKeys`] and
+//! [`Signed`] (module `signing`), and internally `db` and the four context
+//! router modules.
 #![forbid(unsafe_code)]
 
 mod account;
@@ -33,4 +34,4 @@ mod signing;
 pub use app::{AppState, build_router};
 pub use config::{ADMIN_TOKEN_BYTES, Config, SigningKeyEntry};
 pub use error::{Error, Result};
-pub use signing::SigningKeys;
+pub use signing::{Signed, SigningKeys};

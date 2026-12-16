@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey};
 
 use crate::config::{ED25519_KEY_BYTES, SigningKeyEntry};
 use crate::{Error, Result};
@@ -39,20 +39,20 @@ impl SigningKeys {
     pub fn from_entries(entries: &[SigningKeyEntry]) -> Result<Self> {
         let mut keys = Self::empty();
         for entry in entries {
-            keys.insert(entry.kid, entry.secret)?;
+            keys.insert(entry.kid, &entry.secret)?;
         }
         Ok(keys)
     }
 
     /// Insert one 32-byte Ed25519 secret under `kid`.
-    pub fn insert(&mut self, kid: u16, secret: [u8; ED25519_KEY_BYTES]) -> Result<()> {
+    pub fn insert(&mut self, kid: u16, secret: &[u8; ED25519_KEY_BYTES]) -> Result<()> {
         if self.keys.contains_key(&kid) {
             return Err(Error::SigningKey {
                 kid,
                 reason: "duplicate kid".to_owned(),
             });
         }
-        self.keys.insert(kid, SigningKey::from_bytes(&secret));
+        self.keys.insert(kid, SigningKey::from_bytes(secret));
         Ok(())
     }
 
@@ -77,7 +77,9 @@ impl SigningKeys {
     pub fn verify(&self, kid: u16, payload: &[u8], signature: &[u8; 64]) -> Result<()> {
         let key = self.keys.get(&kid).ok_or(Error::UnknownKeyId(kid))?;
         let signature = Signature::from_bytes(signature);
-        key.verifying_key().verify_strict(payload, &signature)?;
+        key.verifying_key()
+            .verify_strict(payload, &signature)
+            .map_err(|error| Error::Signature(error.to_string()))?;
         Ok(())
     }
 
@@ -86,11 +88,6 @@ impl SigningKeys {
         self.keys
             .get(&kid)
             .map(|key| key.verifying_key().to_bytes())
-    }
-
-    /// Verify that `public_key` is a valid Ed25519 point, returning it decoded.
-    pub fn verifying_key(public_key: [u8; ED25519_KEY_BYTES]) -> Result<VerifyingKey> {
-        Ok(VerifyingKey::from_bytes(&public_key)?)
     }
 
     /// Iterate over the loaded `kid`s in ascending order.
@@ -122,11 +119,12 @@ impl fmt::Debug for SigningKeys {
 mod tests {
     use super::SigningKeys;
     use crate::config::SigningKeyEntry;
+    use zeroize::Zeroizing;
 
     fn entry(kid: u16, seed: u8) -> SigningKeyEntry {
         SigningKeyEntry {
             kid,
-            secret: [seed; 32],
+            secret: Zeroizing::new([seed; 32]),
         }
     }
 

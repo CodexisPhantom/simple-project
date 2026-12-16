@@ -11,6 +11,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use sixm_telemetry::Role;
+use zeroize::Zeroizing;
 
 use crate::{Error, Result};
 
@@ -42,8 +43,8 @@ pub const ED25519_KEY_BYTES: usize = 32;
 pub struct SigningKeyEntry {
     /// The 16-bit key id (`kid`) carried by signed artifacts.
     pub kid: u16,
-    /// The 32-byte Ed25519 secret seed.
-    pub secret: [u8; ED25519_KEY_BYTES],
+    /// The 32-byte Ed25519 secret seed, zeroized on drop.
+    pub secret: Zeroizing<[u8; ED25519_KEY_BYTES]>,
 }
 
 impl fmt::Debug for SigningKeyEntry {
@@ -357,7 +358,7 @@ fn parse_signing_key(raw: FileSigningKey) -> Result<SigningKeyEntry> {
     })
 }
 
-fn decode_hex_key(value: &str) -> std::result::Result<[u8; ED25519_KEY_BYTES], String> {
+fn decode_hex_key(value: &str) -> std::result::Result<Zeroizing<[u8; ED25519_KEY_BYTES]>, String> {
     let bytes = value.trim().as_bytes();
     if bytes.len() != ED25519_KEY_BYTES * 2 {
         return Err(format!(
@@ -366,7 +367,7 @@ fn decode_hex_key(value: &str) -> std::result::Result<[u8; ED25519_KEY_BYTES], S
             ED25519_KEY_BYTES
         ));
     }
-    let mut out = [0u8; ED25519_KEY_BYTES];
+    let mut out = Zeroizing::new([0u8; ED25519_KEY_BYTES]);
     let (pairs, _) = bytes.as_chunks::<2>();
     for (index, pair) in pairs.iter().enumerate() {
         let high = hex_nibble(pair[0]).ok_or_else(|| "secret is not valid hex".to_owned())?;
@@ -386,14 +387,7 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 }
 
 fn database_url_from_env(get: &impl Fn(&str) -> Option<String>) -> Option<String> {
-    [
-        "SIXM_SERVICES_DATABASE_URL",
-        "DATABASE_URL",
-        "SIXM_DATABASE_URL",
-        "SIXM_TEST_DATABASE_URL",
-    ]
-    .into_iter()
-    .find_map(|name| non_empty(get(name)))
+    non_empty(get("SIXM_SERVICES_DATABASE_URL"))
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -419,6 +413,7 @@ mod tests {
     };
     use sixm_telemetry::Role;
     use std::path::{Path, PathBuf};
+    use zeroize::Zeroizing;
 
     #[test]
     fn defaults_parse() {
@@ -503,11 +498,11 @@ mod tests {
             config.signing_keys,
             vec![SigningKeyEntry {
                 kid: 1,
-                secret: [
+                secret: Zeroizing::new([
                     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
                     0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
                     0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
-                ],
+                ]),
             }]
         );
         // Secrets are redacted from Debug output.
@@ -553,6 +548,19 @@ mod tests {
             })
             .unwrap_err();
         assert!(error.to_string().contains("database_url"), "{error}");
+
+        // Only the services-scoped variable configures the production database;
+        // the throwaway test database and generic names are ignored.
+        let mut config = Config::default();
+        config
+            .apply_env_overrides_from(|name| match name {
+                "DATABASE_URL" | "SIXM_DATABASE_URL" | "SIXM_TEST_DATABASE_URL" => {
+                    Some("postgres://wrong/db".to_owned())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(config.database_url, DEFAULT_DATABASE_URL);
     }
 
     #[test]
