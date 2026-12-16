@@ -1,7 +1,8 @@
 //! Wire protocol: message types, the protocol version and bit-packing.
 //!
 //! # Owns
-//! Wire messages, the protocol version, and quantized bit-packed encoding (D16).
+//! Wire messages, the protocol version, quantized bit-packed encoding (D16), and the
+//! per-client entity handle table ([`EntityHandle`], [`HandleTable`]).
 //!
 //! # Must not
 //! Perform I/O or own a transport; that is `sixm-net`.
@@ -9,8 +10,12 @@
 //! Use `unsafe`.
 //!
 //! # Depends on
-//! Planned: `sixm-common`. None yet.
+//! `sixm-common` (shared ids: [`sixm_common::EntityId`] keys the handle table).
 //!
 //! # Entry points
-//! None yet.
+//! [`EntityHandle`], [`HandleTable`], [`HandleTableError`] and [`MAX_HANDLES`] (module `handle`).
 #![forbid(unsafe_code)]
+
+pub mod handle;
+
+pub use handle::{EntityHandle, HandleTable, HandleTableError, MAX_HANDLES};
