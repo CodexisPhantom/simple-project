@@ -7,5 +7,21 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
-[lints]
-workspace = true
+[dependencies]
+sixm-common = { path = "../common", version = "0.1.0" }
+thiserror = { workspace = true }
+
+# The workspace lint table cannot be inherited alongside the cargo lint that
+# allows the planned `sixm-common` dependency (architecture.md dependency graph)
+# while no implementation consumes it yet, so the rust and clippy workspace
+# lints are repeated here.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+
+[lints.cargo]
+unused_dependencies = "allow"
