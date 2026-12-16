@@ -55,6 +55,8 @@ pub trait Input: Send + Sync {
     fn release(&self) -> Result<()>;
     /// Whether input is currently captured.
     fn captured(&self) -> bool;
-    /// Moves up to `out.capacity()` pending events into `out`, returning the count.
+    /// Appends at most `out.capacity() - out.len()` pending events to `out`,
+    /// without clearing its existing contents or reallocating, and returns the
+    /// number appended.
     fn drain(&self, out: &mut Vec<InputEvent>) -> usize;
 }

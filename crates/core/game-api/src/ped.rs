@@ -21,7 +21,7 @@ pub struct AnimationState {
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Seat {
-    /// The driver seat, which the game's natives spell as `-1`.
+    /// The driver seat.
     Driver,
     /// The front passenger seat.
     FrontRight,
