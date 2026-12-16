@@ -15,7 +15,9 @@ repository = "https://github.com/CodexisPhantom/sixm"
 anyhow = "1.0.100"
 # Exact pin: a bitcode upgrade is a protocol version bump (networking.md §11, ADR-0016).
 # Mirrored by `sixm_proto::PINNED_BITCODE` and checked by `tests/pinned_bitcode.rs`.
-bitcode = "=0.6.9"
+# Default features off (00-context.md §5.3 rule 7); `derive` generates the
+# control types and `std` keeps the decoder's scratch buffers reusable.
+bitcode = { version = "=0.6.9", default-features = false, features = ["derive", "std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.145"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }

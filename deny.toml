@@ -51,7 +51,12 @@ multiple-versions = "deny"
 wildcards = "deny"
 # Duplicate versions are denied unless a crate is listed here with a reason,
 # e.g. { crate = "foo@1.2.3", reason = "bar requires 1.x while the rest uses 2.x" }.
-skip = []
+skip = [
+  # bitcode_derive 0.6.9 (the exact protocol pin, networking.md §11, ADR-0016)
+  # generates with syn 2 while the rest of the workspace uses syn 3. Remove
+  # this once the bitcode pin and PROTOCOL move together.
+  { crate = "syn@2.0.119", reason = "bitcode_derive =0.6.9 requires syn 2; the rest of the workspace uses syn 3 (networking.md §11, ADR-0016)" },
+]
 
 [sources]
 # crates.io only. A git dependency is denied unless its URL is listed in
