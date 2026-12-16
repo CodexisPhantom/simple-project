@@ -41,8 +41,12 @@ are still requirements and a regression fails review. Measured in
 | B8 | counting allocator in a test build of the server tick | - | - |
 
 Benchmarks run on CI with a stored baseline (`benches/baseline/<target-triple>.json`, compared by
-`cargo xtask bench`); a regression over 10% (initial threshold, tune in M3) fails the job and needs
-an explicit review note.
+`cargo xtask bench`). A reported regression must clear both the 10% threshold (initial, tune in M3)
+and a 2 ns absolute noise floor (`--min-regression-ns`): shared runners jitter by roughly a
+nanosecond on sub-nanosecond benchmarks, so a percentage-only gate turns that noise red. A
+benchmark that clears both limits is a candidate; only the failing benchmarks are re-run once and
+the job fails only when the regression reproduces. A confirmed regression needs an explicit review
+note.
 
 ## M9 method: max players per process
 
