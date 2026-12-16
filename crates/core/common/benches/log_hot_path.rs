@@ -2,8 +2,9 @@
 //! P6 benches table).
 //!
 //! Run with `cargo bench -p sixm-common --bench log_hot_path`. It prints p50 and p99 per event
-//! over fixed-size batches and exits non-zero when a budget is exceeded. If `SIXM_LOG` is set in
-//! the environment, the benchmark re-runs itself with that variable removed so the configured
+//! over fixed-size batches and exits non-zero when a budget is exceeded, and records criterion
+//! estimates for the CI baseline comparison. If `SIXM_LOG` is set in the
+//! environment, the benchmark re-runs itself with that variable removed so the configured
 //! filter decides what is enabled.
 //!
 //! The benchmark installs logging with the production file writer behind the ring (in a
@@ -14,7 +15,10 @@
 //! reported `ring_dropped` count is expected; every event still formats the line and attempts
 //! the bounded push on the caller thread.
 
+use std::hint::black_box;
 use std::time::Instant;
+
+use criterion::Criterion;
 
 const DISABLED_BATCH: usize = 1_000;
 const ENABLED_BATCH: usize = 1_000;
@@ -121,8 +125,6 @@ fn main() {
     );
 
     let dropped = guard.dropped_lines();
-    drop(guard);
-    std::fs::remove_dir_all(&dir).ok();
 
     println!(
         "disabled_callsite: p50={:.2} ns, p99={:.2} ns (budget: <= {DISABLED_BUDGET_NS} ns)",
@@ -138,6 +140,30 @@ fn main() {
     let enabled_ok = enabled.p50 <= ENABLED_P50_BUDGET_NS && enabled.p99 <= ENABLED_P99_BUDGET_NS;
     if !disabled_ok || !enabled_ok {
         eprintln!("log_hot_path budget exceeded");
+        drop(guard);
+        std::fs::remove_dir_all(&dir).ok();
         std::process::exit(1);
     }
+
+    let mut criterion = Criterion::default().configure_from_args();
+    let mut group = criterion.benchmark_group("log_hot_path");
+    group.bench_function("disabled_callsite", |b| {
+        b.iter(|| {
+            tracing::trace!(target: "bench_disabled", "disabled");
+        });
+    });
+    group.bench_function("enabled_info", |b| {
+        b.iter(|| {
+            tracing::info!(
+                target: "bench_enabled",
+                value = black_box(1u64),
+                "enabled"
+            );
+        });
+    });
+    group.finish();
+    criterion.final_summary();
+
+    drop(guard);
+    std::fs::remove_dir_all(&dir).ok();
 }

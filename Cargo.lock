@@ -407,6 +407,7 @@ version = "0.1.0"
 name = "sixm-common"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "serde",
  "sixm-telemetry",
  "thiserror",
