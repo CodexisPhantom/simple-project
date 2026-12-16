@@ -1,0 +1,45 @@
+//! The single error type of the M1 host spike.
+
+use thiserror::Error;
+
+/// Errors returned by `sixm-host` startup, status and crash-handling setup.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// A Win32 call failed and returned the given error code.
+    #[error("{operation} failed with Win32 error {code}")]
+    Windows {
+        /// The API whose failure is reported.
+        operation: &'static str,
+        /// The Win32 error code from `GetLastError`.
+        code: u32,
+    },
+    /// An underlying I/O operation failed.
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    /// Serializing or parsing the client status file failed.
+    #[error("status json error: {0}")]
+    Json(#[from] serde_json::Error),
+    /// A `retour` detour operation failed.
+    #[error("detour error: {0}")]
+    Detour(#[from] retour::Error),
+    /// `sixm-telemetry` or `sixm-common` returned an error.
+    #[error("telemetry error: {0}")]
+    Telemetry(#[from] sixm_telemetry::Error),
+    /// Crash handling is already armed in this process.
+    #[error("crash handling is already armed")]
+    AlreadyArmed,
+    /// A required feature is not available in this process.
+    #[error("{0}")]
+    Unavailable(&'static str),
+}
+
+/// The result type used by `sixm-host`.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Build a [`Error::Windows`] from the calling thread's last Win32 error.
+pub(crate) fn last_error(operation: &'static str) -> Error {
+    Error::Windows {
+        operation,
+        code: crate::ffi::last_error_code(),
+    }
+}

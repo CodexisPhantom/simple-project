@@ -19,6 +19,18 @@ use crate::paths::Role;
 /// Maximum size of a formatted crash record: 16 KiB.
 pub const RECORD_CAP: usize = 16 * 1024;
 
+/// Client crash-record `phase` values written by the M1 spike
+/// (observability.md §4).
+pub const PHASE_LOADING: &str = "loading";
+/// Client is past `loading`; placeholder for image discovery in the spike.
+pub const PHASE_IMAGE_FOUND: &str = "image_found";
+/// Client is past `image_found`; placeholder for the game API in the spike.
+pub const PHASE_GAME_API_READY: &str = "game_api_ready";
+/// Client reached the in-game phase.
+pub const PHASE_IN_GAME: &str = "in_game";
+/// Client is shutting down cleanly.
+pub const PHASE_SHUTTING_DOWN: &str = "shutting_down";
+
 /// The register set of observability.md §3.4.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Registers {
@@ -509,7 +521,10 @@ fn write_clipped_tail<S: Sink>(sink: &mut S, tail: &str, budget: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fields, RECORD_CAP, Registers, format_record};
+    use super::{
+        Fields, PHASE_GAME_API_READY, PHASE_IMAGE_FOUND, PHASE_IN_GAME, PHASE_LOADING,
+        PHASE_SHUTTING_DOWN, RECORD_CAP, Registers, format_record,
+    };
     use crate::paths::Role;
     use std::collections::BTreeMap;
 
@@ -740,6 +755,24 @@ mod tests {
         assert!(text.contains("log line 3999 "));
         assert!(!text.contains("log line 0 "));
         assert!(text.contains("dump=written path=dumps/server-1-1.dmp bytes=1"));
+    }
+
+    #[test]
+    fn client_role_and_phase_values_are_documented_strings() {
+        let fields = Fields {
+            role: Some(Role::Client),
+            phase: Some(PHASE_IN_GAME),
+            ..Fields::default()
+        };
+        let mut buffer = [0u8; RECORD_CAP];
+        let len = format_record(&fields, &mut buffer);
+        let text = std::str::from_utf8(&buffer[..len]).expect("record is ASCII");
+        assert!(text.contains("role=client"));
+        assert!(text.contains("phase=in_game"));
+        assert_eq!(PHASE_LOADING, "loading");
+        assert_eq!(PHASE_IMAGE_FOUND, "image_found");
+        assert_eq!(PHASE_GAME_API_READY, "game_api_ready");
+        assert_eq!(PHASE_SHUTTING_DOWN, "shutting_down");
     }
 
     #[test]

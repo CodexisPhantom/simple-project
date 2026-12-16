@@ -10,5 +10,16 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+default = ["spike"]
+# Throwaway M1 spike code; deleted at M1 exit (M1-013).
+spike = ["dep:sixm-host", "sixm-host/spike", "dep:windows-sys"]
+
+[dependencies]
+sixm-host = { path = "../../crates/adapters/host", version = "0.1.0", optional = true, default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, optional = true }
+
 [lints]
 workspace = true

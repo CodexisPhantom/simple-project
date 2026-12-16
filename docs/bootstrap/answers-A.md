@@ -141,6 +141,9 @@ checks the hash is identical across them.
 `OnceLock`); no `static_detour!` macro, so no nightly features. We do not need ViceHook's kernelbase
 `GetModuleFileName` detour (it served `.asi` plugin loading, which SixM does not do). Spike 1/3 build
 on the pinned stable toolchain and detour the carrier under larp; spike 12 repeats it under Proton.
+Spike 1 (local Windows harness, 2026-12-16) confirmed `RawDetour` builds and fires on the pinned
+stable toolchain against a harmless imported function; the carrier under larp and the Proton run
+remain spikes 3 and 12.
 **If `retour` fails:** a small in-house x64 detour in `sixm-host` using `iced-x86` for instruction
 decoding (pure Rust), behind the same `detour` module API.
 
