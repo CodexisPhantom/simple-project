@@ -20,7 +20,11 @@ fn metrics_record(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("metrics_record");
     group.bench_function("counter/add", |b| {
-        b.iter(|| counter.add(black_box(1)));
+        b.iter(|| {
+            for _ in 0..20 {
+                counter.add(black_box(1));
+            }
+        });
     });
     group.bench_function("histogram/record", |b| {
         b.iter(|| histogram.record(black_box(750)));
