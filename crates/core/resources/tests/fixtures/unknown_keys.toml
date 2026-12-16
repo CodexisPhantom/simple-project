@@ -1,0 +1,28 @@
+# One unknown key in every manifest table, including inside [[events]].
+manifest_version = 1
+name = "phone"
+version = "1.0.0"
+ui_pages = ["should-not-be-ignored"]
+
+[limits]
+memory_mb = 4
+extra_limit_key = true
+
+[[ui_callbacks]]
+name = "close"
+direction = "page_to_script"
+extra_callback_key = 1
+
+[[events]]
+name = "phone:send"
+direction = "client_to_server"
+extra_event_key = "nope"
+
+[[exports]]
+name = "count"
+side = "server"
+extra_export_key = 1
+
+[[commands]]
+name = "phone"
+extra_command_key = 1

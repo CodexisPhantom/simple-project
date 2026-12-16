@@ -1,0 +1,97 @@
+//! Store roots, size caps and the trust policy path for the resource store.
+//!
+//! Every limit this crate applies during manifest loading has its documented default in this file
+//! (`FileTooLarge`, `PackageTooLarge`, `TooManyFiles` and the manifest cap). The values are initial
+//! and deliberately conservative: a resource cannot raise them from `resource.toml`.
+
+use std::path::PathBuf;
+
+use crate::manifest::MAX_MANIFEST_BYTES;
+
+/// Maximum bytes for a single packaged file (32 MiB, scripting.md §4.6).
+pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum bytes for one package (64 MiB, scripting.md §4.6).
+pub const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum files in one package (512, scripting.md §4.6).
+pub const MAX_PACKAGE_FILES: usize = 512;
+
+/// Where the local resource store, cache and trust policy live, and the caps loading enforces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// Root of the server's local resource store (one package directory per child).
+    pub store_root: PathBuf,
+    /// Root of the client-side content-addressed package cache (`cache/packages/<digest>/`).
+    pub cache_root: PathBuf,
+    /// Path to the operator trust policy (`trust.toml`, next to `server.cfg`).
+    pub trust_policy_path: PathBuf,
+    /// Maximum `resource.toml` size in bytes.
+    pub max_manifest_bytes: usize,
+    /// Maximum size of one package file in bytes.
+    pub max_file_bytes: u64,
+    /// Maximum total size of one package in bytes.
+    pub max_package_bytes: u64,
+    /// Maximum number of files in one package.
+    pub max_package_files: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            store_root: PathBuf::from("resources"),
+            cache_root: PathBuf::from("cache").join("packages"),
+            trust_policy_path: PathBuf::from("trust.toml"),
+            max_manifest_bytes: MAX_MANIFEST_BYTES,
+            max_file_bytes: MAX_FILE_BYTES,
+            max_package_bytes: MAX_PACKAGE_BYTES,
+            max_package_files: MAX_PACKAGE_FILES,
+        }
+    }
+}
+
+impl Config {
+    /// A config rooted at `root`: resource store is `root/resources`, the client cache is
+    /// `root/cache/packages`, and the trust policy is `root/trust.toml`.
+    pub fn for_root(root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        Self {
+            store_root: root.join("resources"),
+            cache_root: root.join("cache").join("packages"),
+            trust_policy_path: root.join("trust.toml"),
+            ..Self::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Config, MAX_FILE_BYTES, MAX_MANIFEST_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES};
+
+    #[test]
+    fn defaults_match_the_documented_caps() {
+        let config = Config::default();
+        assert_eq!(config.max_manifest_bytes, MAX_MANIFEST_BYTES);
+        assert_eq!(config.max_file_bytes, MAX_FILE_BYTES);
+        assert_eq!(config.max_package_bytes, MAX_PACKAGE_BYTES);
+        assert_eq!(config.max_package_files, MAX_PACKAGE_FILES);
+        assert_eq!(MAX_FILE_BYTES, 32 * 1024 * 1024);
+        assert_eq!(MAX_PACKAGE_BYTES, 64 * 1024 * 1024);
+        assert_eq!(MAX_PACKAGE_FILES, 512);
+    }
+
+    #[test]
+    fn root_config_places_store_cache_and_trust_policy() {
+        let config = Config::for_root("data");
+        assert_eq!(
+            config.store_root,
+            std::path::Path::new("data").join("resources")
+        );
+        assert_eq!(
+            config.cache_root,
+            std::path::Path::new("data").join("cache").join("packages")
+        );
+        assert_eq!(
+            config.trust_policy_path,
+            std::path::Path::new("data").join("trust.toml")
+        );
+    }
+}

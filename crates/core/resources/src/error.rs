@@ -1,0 +1,107 @@
+//! The one error type of `sixm-resources`.
+
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+/// Errors returned by fallible `sixm-resources` operations.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// An underlying I/O operation failed.
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    /// Reading a package file failed.
+    #[error("failed to read {path}: {source}")]
+    ReadFile {
+        /// The file that could not be read.
+        path: PathBuf,
+        /// The underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// `resource.toml` is not valid TOML.
+    #[error("invalid manifest syntax (key manifest): {message}")]
+    ManifestSyntax {
+        /// The TOML parser's message.
+        message: String,
+    },
+    /// `resource.toml` is larger than the manifest cap.
+    #[error("manifest is {size} bytes, over the {max}-byte cap (key manifest)")]
+    ManifestTooLarge {
+        /// Actual size in bytes.
+        size: usize,
+        /// Maximum allowed size in bytes.
+        max: usize,
+    },
+    /// A table contains a key the schema does not define.
+    #[error("unknown key {key}: {reason}")]
+    UnknownKey {
+        /// The offending key.
+        key: String,
+        /// Where the key was found.
+        reason: String,
+    },
+    /// A manifest field failed validation.
+    #[error("invalid manifest key {key}: {reason}")]
+    Manifest {
+        /// The offending key.
+        key: String,
+        /// Why the field is invalid.
+        reason: String,
+    },
+    /// A package path is not a canonical relative path inside the package.
+    #[error("invalid package path {path}: {reason}")]
+    InvalidPath {
+        /// The offending path.
+        path: String,
+        /// Why the path is invalid.
+        reason: String,
+    },
+    /// The canonical entry list names the same path twice.
+    #[error("duplicate package entry {path}")]
+    DuplicateEntry {
+        /// The duplicated path.
+        path: String,
+    },
+    /// A package entry is a symbolic link or other link.
+    #[error("package entry {path} is a link, links are not allowed")]
+    LinkNotAllowed {
+        /// The offending path.
+        path: String,
+    },
+    /// A package entry is not a regular file.
+    #[error("package entry {path} is not a regular file")]
+    NotAFile {
+        /// The offending path.
+        path: String,
+    },
+    /// A package file is larger than the configured file cap.
+    #[error("file {path} is {size} bytes, over the {max}-byte cap")]
+    FileTooLarge {
+        /// The offending path.
+        path: String,
+        /// Actual size in bytes.
+        size: u64,
+        /// Maximum allowed size in bytes.
+        max: u64,
+    },
+    /// The package is larger than the configured package cap.
+    #[error("package is {size} bytes, over the {max}-byte cap")]
+    PackageTooLarge {
+        /// Actual total size in bytes.
+        size: u64,
+        /// Maximum allowed size in bytes.
+        max: u64,
+    },
+    /// The package contains more files than the configured cap.
+    #[error("package has {count} files, over the {max}-file cap")]
+    TooManyFiles {
+        /// Actual file count.
+        count: usize,
+        /// Maximum allowed file count.
+        max: usize,
+    },
+}
+
+/// The result type used by fallible `sixm-resources` operations.
+pub type Result<T> = std::result::Result<T, Error>;
