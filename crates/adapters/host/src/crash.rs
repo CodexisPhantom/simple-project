@@ -1,0 +1,719 @@
+//! Client crash handling: pre-created record buffer, vectored handler, crash thread and dump
+//! (observability.md §3). The spike root [`loader_window`] is also here.
+//!
+//! `arm_crash_handling` prepares every resource before a fault exists: the crash-record file
+//! handle, the pre-opened dump file handle, the `MiniDumpWriteDump` function pointer, the crash
+//! thread and the vectored exception handler. The handler then only reads atomics and
+//! preallocated buffers and calls the Win32 functions whitelisted in §3.2.
+
+pub mod dump;
+pub mod loader_window;
+pub mod vectored;
+
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+
+use sixm_telemetry::crash::record::{self, Fields, RECORD_CAP, Registers};
+use sixm_telemetry::paths::{self, Role};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+use windows_sys::Win32::Storage::FileSystem::{
+    CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FlushFileBuffers, SetEndOfFile, SetFilePointerEx, WriteFile,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    AddVectoredExceptionHandler, EXCEPTION_POINTERS, RemoveVectoredExceptionHandler,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleHandleExW,
+};
+use windows_sys::Win32::System::ProcessStatus::{K32GetModuleInformation, MODULEINFO};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, CreateThread, GetCurrentProcess, INFINITE, SetEvent, WaitForSingleObject,
+};
+
+use crate::error::{Error, Result, last_error};
+use crate::ffi;
+use crate::status;
+
+static STATE: AtomicUsize = AtomicUsize::new(0);
+static CRASHED: AtomicBool = AtomicBool::new(false);
+static ARMED: AtomicBool = AtomicBool::new(false);
+
+/// Crash-handling policy (observability.md §3.3 and P2 of the implementation plan).
+#[derive(Clone, Debug)]
+pub struct CrashPolicy {
+    /// Directory receiving the crash record and the `.dmp` file.
+    pub dump_dir: PathBuf,
+    /// Dump size budget in bytes (30 MB initial; recorded against in the spike result).
+    pub max_dump_bytes: u64,
+    /// Maximum wait for the crash thread in the handler, in milliseconds (5 s).
+    pub wait_ms: u32,
+    /// Minimum free space on the dump volume, in MiB (100 MiB).
+    pub free_space_floor_mb: u64,
+}
+
+impl Default for CrashPolicy {
+    fn default() -> Self {
+        Self {
+            dump_dir: paths::dump_dir(Role::Client),
+            max_dump_bytes: 30 * 1024 * 1024,
+            wait_ms: 5_000,
+            free_space_floor_mb: 100,
+        }
+    }
+}
+
+/// Preallocated per-fault fields filled by the handler before signalling the crash thread.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CrashData {
+    pub(crate) time_unix_ms: i64,
+    pub(crate) exception: u64,
+    pub(crate) address: u64,
+    pub(crate) thread: u32,
+    pub(crate) registers: Registers,
+    pub(crate) loader_lock_window: bool,
+}
+
+/// Everything the handler and the crash thread need, prepared at arm time.
+pub(crate) struct CrashState {
+    pub(crate) policy: CrashPolicy,
+    pub(crate) pid: u32,
+    pub(crate) dll_version: String,
+    pub(crate) module_base: u64,
+    pub(crate) module_size: u64,
+    pub(crate) module_name: String,
+    pub(crate) dump_path_display: String,
+    pub(crate) dump_dir_wide: Vec<u16>,
+    pub(crate) record_handle: HANDLE,
+    pub(crate) dump_handle: HANDLE,
+    pub(crate) dbghelp_module: HMODULE,
+    pub(crate) mini_dump: dump::MiniDumpWriteDumpFn,
+    pub(crate) start_event: HANDLE,
+    pub(crate) done_event: HANDLE,
+    pub(crate) crash_thread: HANDLE,
+    pub(crate) shutdown: AtomicBool,
+    pub(crate) exception_pointers: AtomicUsize,
+    pub(crate) fault_thread_id: AtomicU32,
+    pub(crate) data: std::cell::UnsafeCell<CrashData>,
+    pub(crate) record_buffer: std::cell::UnsafeCell<[u8; RECORD_CAP]>,
+}
+
+/// Keeps the crash handler and crash thread alive until dropped.
+pub struct ArmGuard {
+    veh_handle: *mut c_void,
+}
+
+impl Drop for ArmGuard {
+    fn drop(&mut self) {
+        ARMED.store(false, Ordering::Release);
+        // SAFETY: veh_handle is the non-null handle returned by AddVectoredExceptionHandler.
+        unsafe {
+            RemoveVectoredExceptionHandler(self.veh_handle);
+        }
+        let state_ptr = STATE.swap(0, Ordering::AcqRel) as *mut CrashState;
+        if state_ptr.is_null() {
+            return;
+        }
+        // SAFETY: the pointer came from Box::into_raw in arm_crash_handling and is uniquely
+        // owned again here after the handler has been removed.
+        let state = unsafe { Box::from_raw(state_ptr) };
+        state.shutdown.store(true, Ordering::Release);
+        // SAFETY: start_event is a valid event handle for the state's lifetime.
+        unsafe {
+            SetEvent(state.start_event);
+        }
+        // SAFETY: crash_thread is a valid thread handle and the event wakes it.
+        unsafe {
+            WaitForSingleObject(state.crash_thread, 5_000);
+        }
+        close_handle(state.crash_thread);
+        close_handle(state.start_event);
+        close_handle(state.done_event);
+        close_handle(state.record_handle);
+        // dump_handle uses FILE_FLAG_DELETE_ON_CLOSE and was never cleared without a crash;
+        // closing it removes the empty `.dmp`.
+        close_handle(state.dump_handle);
+        if state.dbghelp_module != 0 {
+            // SAFETY: dbghelp_module was loaded by resolve_mini_dump_write_dump at arm.
+            unsafe {
+                windows_sys::Win32::Foundation::FreeLibrary(state.dbghelp_module);
+            }
+        }
+    }
+}
+
+/// Arm the vectored exception handler, crash thread and pre-opened crash record and dump.
+pub fn arm_crash_handling(policy: CrashPolicy) -> Result<ArmGuard> {
+    if STATE.load(Ordering::Acquire) != 0 {
+        return Err(Error::AlreadyArmed);
+    }
+    std::fs::create_dir_all(&policy.dump_dir)?;
+
+    let pid = std::process::id();
+    let start_unix = unix_seconds_now();
+    let record_path =
+        policy
+            .dump_dir
+            .join(paths::dump_file_name(Role::Client, pid, start_unix, "txt"));
+    let dump_path =
+        policy
+            .dump_dir
+            .join(paths::dump_file_name(Role::Client, pid, start_unix, "dmp"));
+    let record_path_wide = ffi::wide_path(&record_path);
+    let dump_path_display = dump_path.to_string_lossy().into_owned();
+    let dump_path_wide = ffi::wide_path(&dump_path);
+    let dump_dir_wide = ffi::wide_path(&policy.dump_dir);
+
+    let record_handle = create_record_file(&record_path_wide)?;
+    let dump_handle = match dump::prepare_dump_file(&dump_path_wide) {
+        Ok(handle) => handle,
+        Err(error) => {
+            close_handle(record_handle);
+            return Err(error);
+        }
+    };
+    let (dbghelp_module, mini_dump) = match dump::resolve_mini_dump_write_dump() {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            close_handle(record_handle);
+            close_handle(dump_handle);
+            return Err(error);
+        }
+    };
+    let start_event = match create_event() {
+        Ok(handle) => handle,
+        Err(error) => {
+            close_handle(record_handle);
+            close_handle(dump_handle);
+            // SAFETY: dbghelp_module was loaded by resolve_mini_dump_write_dump.
+            unsafe {
+                windows_sys::Win32::Foundation::FreeLibrary(dbghelp_module);
+            }
+            return Err(error);
+        }
+    };
+    let done_event = match create_event() {
+        Ok(handle) => handle,
+        Err(error) => {
+            close_handle(record_handle);
+            close_handle(dump_handle);
+            close_handle(start_event);
+            // SAFETY: dbghelp_module was loaded by resolve_mini_dump_write_dump.
+            unsafe {
+                windows_sys::Win32::Foundation::FreeLibrary(dbghelp_module);
+            }
+            return Err(error);
+        }
+    };
+    let (module_base, module_size, module_name) = match self_module_range() {
+        Ok(range) => range,
+        Err(error) => {
+            close_handle(record_handle);
+            close_handle(dump_handle);
+            close_handle(start_event);
+            close_handle(done_event);
+            // SAFETY: dbghelp_module was loaded by resolve_mini_dump_write_dump.
+            unsafe {
+                windows_sys::Win32::Foundation::FreeLibrary(dbghelp_module);
+            }
+            return Err(error);
+        }
+    };
+
+    let state = Box::new(CrashState {
+        policy,
+        pid,
+        dll_version: env!("CARGO_PKG_VERSION").to_owned(),
+        module_base,
+        module_size,
+        module_name,
+        dump_path_display,
+        dump_dir_wide,
+        record_handle,
+        dump_handle,
+        dbghelp_module,
+        mini_dump,
+        start_event,
+        done_event,
+        crash_thread: 0,
+        shutdown: AtomicBool::new(false),
+        exception_pointers: AtomicUsize::new(0),
+        fault_thread_id: AtomicU32::new(0),
+        data: std::cell::UnsafeCell::new(CrashData::default()),
+        record_buffer: std::cell::UnsafeCell::new([0u8; RECORD_CAP]),
+    });
+    let state_ptr = Box::into_raw(state);
+    CRASHED.store(false, Ordering::SeqCst);
+    STATE.store(state_ptr as usize, Ordering::Release);
+    // SAFETY: the handler function is a valid extern "system" callback for AddVectoredExceptionHandler.
+    let veh = unsafe { AddVectoredExceptionHandler(1, Some(vectored::handler)) };
+    if veh.is_null() {
+        let error = last_error("AddVectoredExceptionHandler");
+        STATE.store(0, Ordering::Release);
+        // SAFETY: state_ptr came from Box::into_raw just above and was not published.
+        let state = unsafe { Box::from_raw(state_ptr) };
+        close_handle(state.record_handle);
+        close_handle(state.dump_handle);
+        close_handle(state.start_event);
+        close_handle(state.done_event);
+        // SAFETY: dbghelp_module was loaded for this state.
+        unsafe {
+            windows_sys::Win32::Foundation::FreeLibrary(state.dbghelp_module);
+        }
+        return Err(error);
+    }
+    ARMED.store(true, Ordering::Release);
+    // SAFETY: state_ptr is a valid leaked Box pointer and crash_thread_entry only dereferences it
+    // while the arm guard (or this cleanup path) owns it. The handler is already installed so a
+    // DllMain thread-attach fault raised by CreateThread is caught with loader_lock_window=1.
+    let thread = unsafe {
+        CreateThread(
+            null_mut(),
+            0,
+            Some(crash_thread_entry),
+            state_ptr.cast::<c_void>(),
+            0,
+            null_mut(),
+        )
+    };
+    if thread == 0 {
+        let error = last_error("CreateThread(crash)");
+        ARMED.store(false, Ordering::Release);
+        STATE.store(0, Ordering::Release);
+        // SAFETY: veh is the handle just returned by AddVectoredExceptionHandler.
+        unsafe {
+            RemoveVectoredExceptionHandler(veh);
+        }
+        // SAFETY: state_ptr came from Box::into_raw and was not shared with a live thread.
+        let state = unsafe { Box::from_raw(state_ptr) };
+        close_handle(state.record_handle);
+        close_handle(state.dump_handle);
+        close_handle(state.start_event);
+        close_handle(state.done_event);
+        // SAFETY: dbghelp_module was loaded for this state.
+        unsafe {
+            windows_sys::Win32::Foundation::FreeLibrary(state.dbghelp_module);
+        }
+        return Err(error);
+    }
+    // SAFETY: state_ptr is still uniquely owned and the crash thread has not been signalled.
+    unsafe {
+        (*state_ptr).crash_thread = thread;
+    }
+    Ok(ArmGuard { veh_handle: veh })
+}
+
+/// Whether the vectored handler and crash thread are armed.
+pub fn is_armed() -> bool {
+    ARMED.load(Ordering::Acquire)
+}
+
+/// The on-demand developer fault: raises `EXCEPTION_ACCESS_VIOLATION` in our own code.
+#[inline(never)]
+pub fn raise_access_violation() -> ! {
+    // SAFETY: deliberate null write so the OS raises EXCEPTION_ACCESS_VIOLATION at this
+    // address inside SixM code; the spike handler owns this exception and lets the process die.
+    unsafe {
+        std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 0xA5);
+    }
+    std::process::abort()
+}
+
+/// Records `fields` into the preallocated buffer and writes it through the pre-opened handle.
+///
+/// Called by the handler (rewind = false, initial buffered contents at offset 0) and by the
+/// crash thread (rewind = true, to replace the initial record with the dump outcome).
+pub(crate) fn write_state_record(
+    state: &CrashState,
+    data: &CrashData,
+    dump_value: Option<&str>,
+    rewind: bool,
+) -> usize {
+    let (module, rva) = if data.address >= state.module_base
+        && data.address < state.module_base.saturating_add(state.module_size)
+    {
+        (
+            Some(state.module_name.as_str()),
+            Some(data.address - state.module_base),
+        )
+    } else {
+        (None, None)
+    };
+    let fields = Fields {
+        time_unix_ms: Some(data.time_unix_ms),
+        role: Some(Role::Client),
+        pid: Some(state.pid),
+        dll_version: Some(state.dll_version.as_str()),
+        host_profile: Some(status::HOST_PROFILE),
+        phase: Some(status::current_phase_str()),
+        loader_lock_window: Some(data.loader_lock_window),
+        exception: Some(data.exception),
+        address: Some(data.address),
+        module,
+        rva,
+        thread: Some(data.thread),
+        registers: Some(data.registers),
+        dump: dump_value,
+        ..Fields::default()
+    };
+    // SAFETY: the buffer is preallocated in the crash state; the handler and crash thread
+    // touch it sequentially (the handler finishes writing before signalling the crash thread).
+    let len = {
+        // SAFETY: no other reference to the record buffer exists while this mutable borrow is live.
+        let buffer = unsafe { &mut *state.record_buffer.get() };
+        record::format_record(&fields, buffer)
+    };
+    // SAFETY: the buffer was just filled with `len` valid bytes and no mutable reference remains.
+    let buffer = unsafe { &*state.record_buffer.get() };
+    write_record_handle(state.record_handle, &buffer[..len], rewind);
+    len
+}
+
+fn write_record_handle(handle: HANDLE, bytes: &[u8], rewind: bool) {
+    if rewind {
+        // SAFETY: handle is the open crash-record handle; the file pointer is moved to 0.
+        unsafe {
+            SetFilePointerEx(handle, 0, null_mut(), FILE_BEGIN);
+        }
+    }
+    let mut written = 0u32;
+    // SAFETY: handle is valid, `bytes` is readable for its length, and `written` is valid.
+    let ok = unsafe {
+        WriteFile(
+            handle,
+            bytes.as_ptr(),
+            bytes.len() as u32,
+            &mut written,
+            null_mut(),
+        )
+    };
+    if ok != 0 {
+        if rewind {
+            // SAFETY: the handle is writable and rewind truncates any stale suffix.
+            unsafe {
+                SetEndOfFile(handle);
+            }
+        }
+        // SAFETY: handle is a valid file handle opened for writing.
+        unsafe {
+            FlushFileBuffers(handle);
+        }
+    }
+}
+
+fn create_record_file(path_wide: &[u16]) -> Result<HANDLE> {
+    // SAFETY: path_wide is NUL-terminated; null security attributes and template handle;
+    // CREATE_ALWAYS creates or truncates the record file.
+    let handle = unsafe {
+        CreateFileW(
+            path_wide.as_ptr(),
+            windows_sys::Win32::Foundation::GENERIC_READ
+                | windows_sys::Win32::Foundation::GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null_mut(),
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            0,
+        )
+    };
+    if !ffi::is_valid_handle(handle) {
+        return Err(last_error("CreateFileW(record)"));
+    }
+    Ok(handle)
+}
+
+fn create_event() -> Result<HANDLE> {
+    // SAFETY: auto-reset event with no name; both pointer arguments are null.
+    let handle = unsafe { CreateEventW(null_mut(), 0, 0, null_mut()) };
+    if handle == 0 {
+        return Err(last_error("CreateEventW"));
+    }
+    Ok(handle)
+}
+
+fn close_handle(handle: HANDLE) {
+    if ffi::is_valid_handle(handle) {
+        // SAFETY: the caller transfers ownership of a valid handle to this close.
+        unsafe {
+            CloseHandle(handle);
+        }
+    }
+}
+
+fn self_module_anchor() {}
+
+fn self_module_range() -> Result<(u64, u64, String)> {
+    let mut module: HMODULE = 0;
+    let anchor = self_module_anchor as *const () as *const u16;
+    // SAFETY: FROM_ADDRESS asks for the module containing our own function address; the
+    // UNCHANGED_REFCOUNT flag means no reference count changes; `module` is a valid out pointer.
+    let ok = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            anchor,
+            &mut module,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error("GetModuleHandleExW(self)"));
+    }
+    let mut info = MODULEINFO {
+        lpBaseOfDll: null_mut(),
+        SizeOfImage: 0,
+        EntryPoint: null_mut(),
+    };
+    // SAFETY: module is our loaded module, info is a valid MODULEINFO out pointer of the
+    // documented size, and GetCurrentProcess returns the current process pseudo-handle.
+    let ok = unsafe {
+        K32GetModuleInformation(
+            GetCurrentProcess(),
+            module,
+            &mut info,
+            std::mem::size_of::<MODULEINFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error("K32GetModuleInformation(self)"));
+    }
+    let path = ffi::module_path(module);
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or(path);
+    Ok((
+        info.lpBaseOfDll as usize as u64,
+        u64::from(info.SizeOfImage),
+        name,
+    ))
+}
+
+fn unix_seconds_now() -> u64 {
+    use sixm_telemetry::{Clock, SystemClock};
+    u64::try_from(SystemClock.unix_ms() / 1_000).unwrap_or(0)
+}
+
+unsafe extern "system" fn crash_thread_entry(parameter: *mut c_void) -> u32 {
+    // SAFETY: `parameter` is the leaked CrashState pointer passed to CreateThread at arm and
+    // kept alive until this thread has exited.
+    let state = unsafe { &*(parameter as *const CrashState) };
+    // SAFETY: start_event is a valid auto-reset event handle created at arm.
+    let wait = unsafe { WaitForSingleObject(state.start_event, INFINITE) };
+    if wait != 0 {
+        return 1;
+    }
+    if state.shutdown.load(Ordering::Acquire) {
+        return 0;
+    }
+    let exception_pointers =
+        state.exception_pointers.load(Ordering::Acquire) as *mut EXCEPTION_POINTERS;
+    let thread_id = state.fault_thread_id.load(Ordering::Acquire);
+    // SAFETY: the handler wrote CrashData before SetEvent and is waiting on done_event.
+    let data = unsafe { *state.data.get() };
+    // SAFETY: dump_handle is the handle pre-opened at arm; exception_pointers is the live
+    // EXCEPTION_POINTERS of the faulting thread, which is waiting on done_event until this returns.
+    let result = unsafe {
+        dump::write_dump(
+            state.mini_dump,
+            state.dump_handle,
+            state.pid,
+            thread_id,
+            exception_pointers,
+            &state.dump_dir_wide,
+            state.policy.free_space_floor_mb,
+        )
+    };
+    let mut outcome_buffer = [0u8; 1024];
+    let len = result.format(&state.dump_path_display, &mut outcome_buffer);
+    let outcome = std::str::from_utf8(&outcome_buffer[..len]).unwrap_or("failed:0");
+    write_state_record(state, &data, Some(outcome), true);
+    // SAFETY: done_event is a valid event handle created at arm.
+    unsafe {
+        SetEvent(state.done_event);
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CrashPolicy, arm_crash_handling, dump, loader_window, raise_access_violation};
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, ExitStatus};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("sixm-host-crash-{tag}-{}-{id}", std::process::id()))
+    }
+
+    fn only_file_with_extension(dir: &Path, extension: &str) -> PathBuf {
+        let entries: Vec<_> = std::fs::read_dir(dir)
+            .expect("read dump dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some(extension))
+            .collect();
+        assert_eq!(
+            entries.len(),
+            1,
+            "expected one .{extension} file: {entries:?}"
+        );
+        entries[0].clone()
+    }
+
+    #[test]
+    fn dump_result_formats_the_documented_wording() {
+        let mut out = [0u8; 128];
+        let len =
+            dump::DumpResult::Written { bytes: 12_345 }.format("C:\\dumps\\client-1.dmp", &mut out);
+        assert_eq!(
+            std::str::from_utf8(&out[..len]).expect("utf8"),
+            "written path=C:\\dumps\\client-1.dmp bytes=12345"
+        );
+        let len = dump::DumpResult::SkippedNoSpace.format("", &mut out);
+        assert_eq!(
+            std::str::from_utf8(&out[..len]).expect("utf8"),
+            "skipped_no_space"
+        );
+        let len = dump::DumpResult::Failed(112).format("", &mut out);
+        assert_eq!(
+            std::str::from_utf8(&out[..len]).expect("utf8"),
+            "failed:112"
+        );
+    }
+
+    #[test]
+    fn dump_free_space_guard_respects_the_floor() {
+        let dir = temp_dir("space");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let wide: Vec<u16> = dir
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        assert!(dump::has_free_space(&wide, 0));
+        assert!(!dump::has_free_space(&wide, u64::MAX / 1024));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arm_and_drop_leaves_no_dump_file() {
+        let dir = temp_dir("armdrop");
+        let arm = arm_crash_handling(CrashPolicy {
+            dump_dir: dir.clone(),
+            ..CrashPolicy::default()
+        })
+        .expect("arm crash handling");
+        drop(arm);
+        let dumps: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("dmp"))
+            .collect();
+        assert!(dumps.is_empty(), "empty dump must be deleted: {dumps:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn child_crash_writes_record_and_dump() {
+        if let Ok(dir) = std::env::var("SIXM_SPIKE_CHILD_CRASH_DIR") {
+            let arm = arm_crash_handling(CrashPolicy {
+                dump_dir: PathBuf::from(dir),
+                ..CrashPolicy::default()
+            })
+            .expect("child arm crash handling");
+            std::mem::forget(arm);
+            raise_access_violation();
+        }
+        run_crash_child("dump", |dir| {
+            let record_path = only_file_with_extension(dir, "txt");
+            let text = std::fs::read_to_string(&record_path).expect("read crash record");
+            assert!(text.contains("role=client"), "{text}");
+            assert!(text.contains("loader_lock_window=0"), "{text}");
+            assert!(text.contains("exception=0xC0000005"), "{text}");
+            assert!(text.contains("module="), "{text}");
+            assert!(text.contains("rva=0x"), "{text}");
+            assert!(text.contains("dump=written path="), "{text}");
+            assert!(text.contains(" bytes="), "{text}");
+            let dump_path = only_file_with_extension(dir, "dmp");
+            let metadata = std::fs::metadata(&dump_path).expect("dump metadata");
+            assert!(metadata.len() > 0, "dump must be non-empty");
+            assert!(
+                text.contains(&format!("bytes={}", metadata.len())),
+                "record size should match dump: {text}"
+            );
+        });
+    }
+
+    #[test]
+    fn child_loader_window_crash_skips_dump_and_leaves_no_dmp() {
+        if let Ok(dir) = std::env::var("SIXM_SPIKE_CHILD_CRASH_DIR") {
+            let arm = arm_crash_handling(CrashPolicy {
+                dump_dir: PathBuf::from(dir),
+                ..CrashPolicy::default()
+            })
+            .expect("child arm crash handling");
+            std::mem::forget(arm);
+            loader_window::enter();
+            raise_access_violation();
+        }
+        run_crash_child("loader_window", |dir| {
+            let record_path = only_file_with_extension(dir, "txt");
+            let text = std::fs::read_to_string(&record_path).expect("read crash record");
+            assert!(text.contains("loader_lock_window=1"), "{text}");
+            assert!(text.contains("dump=skipped_loader_lock"), "{text}");
+            assert!(text.contains("exception=0xC0000005"), "{text}");
+            let dumps: Vec<_> = std::fs::read_dir(dir)
+                .expect("read dir")
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry.path().extension().and_then(|ext| ext.to_str()) == Some("dmp")
+                })
+                .collect();
+            assert!(
+                dumps.is_empty(),
+                "loader-window crash must leave no .dmp: {dumps:?}"
+            );
+        });
+    }
+
+    fn run_crash_child(mode: &str, verify: impl FnOnce(&Path)) {
+        let dir = temp_dir(&format!("child-{mode}"));
+        std::fs::create_dir_all(&dir).expect("create child dir");
+        let exe = std::env::current_exe().expect("current test exe");
+        let test_name = match mode {
+            "dump" => "crash::tests::child_crash_writes_record_and_dump",
+            "loader_window" => {
+                "crash::tests::child_loader_window_crash_skips_dump_and_leaves_no_dmp"
+            }
+            _ => panic!("unknown mode"),
+        };
+        let status = Command::new(exe)
+            .arg("--exact")
+            .arg(test_name)
+            .arg("--nocapture")
+            .env("SIXM_SPIKE_CHILD_CRASH_DIR", &dir)
+            .env("SIXM_SPIKE_FAULT", "none")
+            .status()
+            .expect("spawn crash child");
+        assert!(
+            !status.success(),
+            "child must die with the exception: {status:?}"
+        );
+        assert_eq!(
+            status_code(status),
+            Some(0xC000_0005),
+            "child exit code should be EXCEPTION_ACCESS_VIOLATION"
+        );
+        verify(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn status_code(status: ExitStatus) -> Option<u32> {
+        status.code().map(|code| code as u32)
+    }
+}
