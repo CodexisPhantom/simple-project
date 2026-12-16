@@ -1,0 +1,48 @@
+//! UI configuration, page model, composite frames and the backend trait.
+//!
+//! # Owns
+//! The game-agnostic UI model shared with scripting and the present hook:
+//! [`UiConfig`] and its documented defaults, the page model (`PageId`,
+//! `CallbackName`, `PageDescriptor`, `Origin`, `UiPage`), the composite frame
+//! types (`TextureToken`, `FrameQuad`, `CompositeFrame`, `FrameSource`), the
+//! `UiBackend` trait and the public mock backend used by integration tests.
+//!
+//! # Must not
+//! Know the game, a layer or an adapter; depend on `sixm-host` or
+//! `sixm-ui-cef`; load CEF or use the `windows` crate; use `unsafe`.
+//!
+//! # Depends on
+//! `sixm-common` for the shared config loader. Nothing else in the workspace.
+//!
+//! # Entry points
+//! `Error` and `Result` (module `error`), `UiConfig`, `CursorMode` and
+//! `MAX_PAGES` (module `config`), `PageId`, `CallbackName`, `Origin`,
+//! `PageDescriptor`, `Visibility`, `Materialization`, `UiPage` and
+//! `is_valid_resource_name` (module `page`), `TextureToken`, `FrameQuad`,
+//! `AlphaMode`, `PixelSize`, `PixelRect`, `UvRect`, `CompositeFrame`,
+//! `FrameSource` and `MAX_QUADS` (module `frame`), `UiBackend`, `UiEvent`,
+//! `PageFailure`, `Payload`, `CefInstallInfo`, `CssSize` and `CssRect`
+//! (module `backend`), and `MockBackend` / `RecordedCall`
+//! (module `backend::mock`).
+#![forbid(unsafe_code)]
+
+pub mod backend;
+pub mod config;
+pub mod error;
+pub mod frame;
+pub mod page;
+
+pub use backend::{
+    CefInstallInfo, CssRect, CssSize, MockBackend, PageFailure, Payload, RecordedCall, UiBackend,
+    UiEvent,
+};
+pub use config::{CursorMode, MAX_PAGES, UiConfig};
+pub use error::{Error, Result};
+pub use frame::{
+    AlphaMode, CompositeFrame, FrameQuad, FrameSource, MAX_QUADS, PixelRect, PixelSize,
+    TextureToken, UvRect,
+};
+pub use page::{
+    CallbackName, Materialization, Origin, PageDescriptor, PageId, UiPage, Visibility,
+    is_valid_resource_name,
+};
