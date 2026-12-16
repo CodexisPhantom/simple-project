@@ -2,8 +2,10 @@
 //!
 //! Criterion writes the latest run to `<target>/criterion/**/new/estimates.json`.
 //! This module reads the mean point estimate (nanoseconds) from each benchmark,
-//! compares it with `benches/baseline/<target-triple>.json`, and fails when any
-//! benchmark regresses by more than the configured threshold.
+//! compares it with `benches/baseline/<target-triple>.json`, and flags a regression
+//! only when it exceeds both the configured percentage limit and the absolute
+//! noise floor. Candidate regressions are re-run once and must reproduce before
+//! the gate fails.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -17,13 +19,25 @@ use serde_json::Value;
 /// Default maximum allowed regression, in percent.
 pub const DEFAULT_MAX_REGRESSION_PERCENT: f64 = 10.0;
 
+/// Default absolute noise floor, in nanoseconds.
+///
+/// Shared runners jitter by roughly a nanosecond on sub-nanosecond benchmarks, so a
+/// percentage change there is meaningless. A regression must clear both the percentage
+/// limit and this floor: 2 ns stays below the 3 ns change of a 15% regression on a
+/// 20 ns benchmark, so real regressions on normal-sized benchmarks still fail.
+pub const DEFAULT_MIN_REGRESSION_NS: f64 = 2.0;
+
 const HELP: &str = "usage: cargo xtask bench [options]\n\n\
 Compare criterion benchmark results against the stored baseline.\n\
 The baseline is benches/baseline/<target-triple>.json; criterion writes\n\
-its latest estimates under target/criterion.\n\n\
+its latest estimates under target/criterion. A benchmark is a regression\n\
+only when it exceeds both the percentage limit and the absolute noise\n\
+floor; candidate regressions are re-run once and must reproduce.\n\n\
 options:\n\
   --max-regression <PERCENT>  fail when a benchmark's mean point estimate grows by more\n\
                               than PERCENT over the baseline (default: 10 percent)\n\
+  --min-regression-ns <NS>    also require the mean to grow by at least NS nanoseconds\n\
+                              (default: 2 ns, the runner noise floor)\n\
   --update-baseline           write the current estimates to the baseline file\n\
   -h, --help                  print this help";
 
@@ -35,6 +49,7 @@ const THRESHOLD_EPSILON_PERCENT: f64 = 1e-9;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
     pub max_regression_percent: f64,
+    pub min_regression_ns: f64,
     pub update_baseline: bool,
     pub help: bool,
 }
@@ -46,7 +61,9 @@ pub struct BenchmarkComparison {
     pub baseline_ns: f64,
     pub current_ns: f64,
     pub change_percent: f64,
+    pub delta_ns: f64,
     pub regressed: bool,
+    pub rerun_ns: Option<f64>,
 }
 
 /// Result of comparing the current criterion estimates with a baseline.
@@ -56,6 +73,7 @@ pub struct Report {
     pub new_benchmarks: Vec<String>,
     pub missing_benchmarks: Vec<String>,
     pub max_regression_percent: f64,
+    pub min_regression_ns: f64,
 }
 
 impl Report {
@@ -102,6 +120,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         "max regression: {}",
         format_percent(options.max_regression_percent)
     );
+    println!("min regression: {:.2} ns", options.min_regression_ns);
     println!("baseline: {baseline_label}");
     println!("criterion results: {}", criterion_dir.display());
 
@@ -112,7 +131,33 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
          after `cargo bench --workspace`"
     );
     let baseline = read_baseline(&baseline_path)?;
-    let report = compare(&estimates, &baseline, options.max_regression_percent);
+    let mut report = compare(
+        &estimates,
+        &baseline,
+        options.max_regression_percent,
+        options.min_regression_ns,
+    );
+
+    if report.has_regressions() {
+        let candidates = report
+            .regressions()
+            .map(|benchmark| benchmark.benchmark.clone())
+            .collect::<Vec<_>>();
+        println!(
+            "re-running {} candidate regression(s) once: {}",
+            candidates.len(),
+            candidates.join(", ")
+        );
+        let rerun_estimates = rerun_benchmarks(&root, &criterion_dir, &candidates)?;
+        let rerun_report = compare(
+            &rerun_estimates,
+            &baseline,
+            options.max_regression_percent,
+            options.min_regression_ns,
+        );
+        confirm_regressions(&mut report, &rerun_report);
+    }
+
     print_report(&report);
 
     if report.has_regressions() {
@@ -129,9 +174,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             .collect::<Vec<_>>()
             .join(", ");
         bail!(
-            "{} benchmark(s) regressed by more than {}: {regressions}",
+            "{} benchmark(s) regressed by more than {} and at least {:.2} ns: {regressions}",
             report.regressions().count(),
-            format_percent(report.max_regression_percent)
+            format_percent(report.max_regression_percent),
+            report.min_regression_ns
         );
     }
 
@@ -141,6 +187,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 fn parse_args(args: &[String]) -> anyhow::Result<Options> {
     let mut options = Options {
         max_regression_percent: DEFAULT_MAX_REGRESSION_PERCENT,
+        min_regression_ns: DEFAULT_MIN_REGRESSION_NS,
         update_baseline: false,
         help: false,
     };
@@ -151,6 +198,10 @@ fn parse_args(args: &[String]) -> anyhow::Result<Options> {
             options.max_regression_percent = parse_percent(value)?;
             continue;
         }
+        if let Some(value) = arg.strip_prefix("--min-regression-ns=") {
+            options.min_regression_ns = parse_nanoseconds(value)?;
+            continue;
+        }
         match arg.as_str() {
             "-h" | "--help" => options.help = true,
             "--update-baseline" => options.update_baseline = true,
@@ -159,6 +210,12 @@ fn parse_args(args: &[String]) -> anyhow::Result<Options> {
                     .next()
                     .context("`--max-regression` needs a percentage value")?;
                 options.max_regression_percent = parse_percent(value)?;
+            }
+            "--min-regression-ns" => {
+                let value = iter
+                    .next()
+                    .context("`--min-regression-ns` needs a nanosecond value")?;
+                options.min_regression_ns = parse_nanoseconds(value)?;
             }
             other => bail!("unknown option `{other}`; run `cargo xtask bench --help`"),
         }
@@ -176,6 +233,17 @@ fn parse_percent(value: &str) -> anyhow::Result<f64> {
         "max regression must be a finite, non-negative percentage, got `{value}`"
     );
     Ok(percent)
+}
+
+fn parse_nanoseconds(value: &str) -> anyhow::Result<f64> {
+    let nanoseconds: f64 = value
+        .parse()
+        .with_context(|| format!("`{value}` is not a valid nanosecond value"))?;
+    ensure!(
+        nanoseconds.is_finite() && nanoseconds >= 0.0,
+        "min regression must be a finite, non-negative nanosecond value, got `{value}`"
+    );
+    Ok(nanoseconds)
 }
 
 fn print_help() {
@@ -224,26 +292,36 @@ fn parse_host_triple(rustc_verbose_version: &str) -> Option<&str> {
 
 /// Reads all criterion estimates under `criterion_dir`, keyed by benchmark full id.
 fn read_estimates(criterion_dir: &Path) -> anyhow::Result<BTreeMap<String, f64>> {
+    let files = read_estimate_files(criterion_dir)?;
+    let mut estimates = BTreeMap::new();
+    for (benchmark, path) in files {
+        estimates.insert(benchmark, read_estimate(&path)?);
+    }
+    Ok(estimates)
+}
+
+/// Maps each benchmark full id to its `new/estimates.json` file.
+fn read_estimate_files(criterion_dir: &Path) -> anyhow::Result<BTreeMap<String, PathBuf>> {
     ensure!(
         criterion_dir.is_dir(),
         "criterion results directory not found at {}; run `cargo bench --workspace` first",
         criterion_dir.display()
     );
 
-    let mut estimates = BTreeMap::new();
-    collect_estimates(criterion_dir, criterion_dir, &mut estimates)?;
+    let mut files = BTreeMap::new();
+    collect_estimate_files(criterion_dir, criterion_dir, &mut files)?;
     ensure!(
-        !estimates.is_empty(),
+        !files.is_empty(),
         "no criterion benchmark estimates found under {}; run `cargo bench --workspace` first",
         criterion_dir.display()
     );
-    Ok(estimates)
+    Ok(files)
 }
 
-fn collect_estimates(
+fn collect_estimate_files(
     root: &Path,
     dir: &Path,
-    estimates: &mut BTreeMap<String, f64>,
+    files: &mut BTreeMap<String, PathBuf>,
 ) -> anyhow::Result<()> {
     let mut entries = fs::read_dir(dir)
         .with_context(|| format!("reading criterion directory {}", dir.display()))?
@@ -261,24 +339,93 @@ fn collect_estimates(
         if name == "new" {
             let estimates_path = path.join("estimates.json");
             if estimates_path.is_file() {
-                let estimate = read_estimate(&estimates_path)?;
                 let benchmark = benchmark_id(&path, root)?;
                 ensure!(
-                    !estimates.contains_key(&benchmark),
+                    !files.contains_key(&benchmark),
                     "duplicate criterion benchmark id `{benchmark}` under {}",
                     root.display()
                 );
-                estimates.insert(benchmark, estimate);
+                files.insert(benchmark, estimates_path);
             } else {
-                collect_estimates(root, &path, estimates)?;
+                collect_estimate_files(root, &path, files)?;
             }
         } else if matches!(name.as_ref(), "base" | "report" | "change") {
             continue;
         } else {
-            collect_estimates(root, &path, estimates)?;
+            collect_estimate_files(root, &path, files)?;
         }
     }
     Ok(())
+}
+
+/// Re-runs only the candidate benchmarks once, after removing their old estimates so
+/// a missing result cannot look like a reproduced regression.
+fn rerun_benchmarks(
+    root: &Path,
+    criterion_dir: &Path,
+    candidates: &[String],
+) -> anyhow::Result<BTreeMap<String, f64>> {
+    let estimate_files = read_estimate_files(criterion_dir)?;
+    for benchmark in candidates {
+        let path = estimate_files.get(benchmark).with_context(|| {
+            format!("no estimate file for candidate `{benchmark}` before re-run")
+        })?;
+        fs::remove_file(path)
+            .with_context(|| format!("removing stale estimate {}", path.display()))?;
+    }
+
+    let filter = candidate_filter(candidates);
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let status = Command::new(&cargo)
+        .current_dir(root)
+        .arg("bench")
+        .arg("--workspace")
+        .arg("--locked")
+        .arg("--")
+        .arg(&filter)
+        .status()
+        .with_context(|| {
+            format!(
+                "running `{} bench` to re-check candidates",
+                cargo.to_string_lossy()
+            )
+        })?;
+    ensure!(
+        status.success(),
+        "re-running candidate benchmarks failed with {status}"
+    );
+
+    let estimates = read_estimates(criterion_dir)?;
+    for benchmark in candidates {
+        ensure!(
+            estimates.contains_key(benchmark),
+            "re-run did not produce an estimate for `{benchmark}`"
+        );
+    }
+    Ok(estimates)
+}
+
+fn candidate_filter(candidates: &[String]) -> String {
+    let alternatives = candidates
+        .iter()
+        .map(|benchmark| escape_regex(benchmark))
+        .collect::<Vec<_>>()
+        .join("|");
+    format!("^({alternatives})$")
+}
+
+fn escape_regex(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if matches!(
+            character,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 fn benchmark_id(new_dir: &Path, criterion_root: &Path) -> anyhow::Result<String> {
@@ -386,6 +533,7 @@ fn compare(
     current: &BTreeMap<String, f64>,
     baseline: &BTreeMap<String, f64>,
     max_regression_percent: f64,
+    min_regression_ns: f64,
 ) -> Report {
     let mut compared = Vec::new();
     let mut new_benchmarks = Vec::new();
@@ -395,14 +543,18 @@ fn compare(
             new_benchmarks.push(benchmark.clone());
             continue;
         };
-        let change_percent = (current_ns - baseline_ns) / baseline_ns * 100.0;
-        let regressed = change_percent > max_regression_percent + THRESHOLD_EPSILON_PERCENT;
+        let delta_ns = current_ns - baseline_ns;
+        let change_percent = delta_ns / baseline_ns * 100.0;
+        let regressed = change_percent > max_regression_percent + THRESHOLD_EPSILON_PERCENT
+            && delta_ns >= min_regression_ns;
         compared.push(BenchmarkComparison {
             benchmark: benchmark.clone(),
             baseline_ns,
             current_ns,
             change_percent,
+            delta_ns,
             regressed,
+            rerun_ns: None,
         });
     }
 
@@ -417,6 +569,28 @@ fn compare(
         new_benchmarks,
         missing_benchmarks,
         max_regression_percent,
+        min_regression_ns,
+    }
+}
+
+/// A candidate must regress again on the re-run to fail the gate. A candidate
+/// missing from the re-run stays regressed (fail closed).
+fn confirm_regressions(initial: &mut Report, rerun: &Report) {
+    for benchmark in &mut initial.compared {
+        if !benchmark.regressed {
+            continue;
+        }
+        let Some(rerun_comparison) = rerun
+            .compared
+            .iter()
+            .find(|candidate| candidate.benchmark == benchmark.benchmark)
+        else {
+            continue;
+        };
+        benchmark.rerun_ns = Some(rerun_comparison.current_ns);
+        if !rerun_comparison.regressed {
+            benchmark.regressed = false;
+        }
     }
 }
 
@@ -424,15 +598,18 @@ fn print_report(report: &Report) {
     for benchmark in &report.compared {
         let status = if benchmark.regressed {
             "REGRESSED"
+        } else if benchmark.rerun_ns.is_some() {
+            "ok (not reproduced on re-run)"
         } else {
             "ok"
         };
         println!(
-            "{}: {:.2} ns -> {:.2} ns ({:+.2}%) {status}",
+            "{}: {:.2} ns -> {:.2} ns ({:+.2}%, delta {:+.2} ns) {status}",
             benchmark.benchmark,
             benchmark.baseline_ns,
             benchmark.current_ns,
-            benchmark.change_percent
+            benchmark.change_percent,
+            benchmark.delta_ns
         );
     }
     for benchmark in &report.new_benchmarks {
@@ -442,9 +619,10 @@ fn print_report(report: &Report) {
         println!("{benchmark}: baseline entry not found in current results");
     }
     println!(
-        "compared {} benchmark(s), max regression {}: {} regressed",
+        "compared {} benchmark(s), max regression {}, min regression {:.2} ns: {} regressed",
         report.compared.len(),
         format_percent(report.max_regression_percent),
+        report.min_regression_ns,
         report.regressions().count()
     );
 }
@@ -469,8 +647,9 @@ fn display_relative(root: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_MAX_REGRESSION_PERCENT, HELP, Options, benchmark_id, compare, parse_args,
-        parse_host_triple, read_baseline, read_estimate, read_estimates, write_baseline,
+        DEFAULT_MAX_REGRESSION_PERCENT, DEFAULT_MIN_REGRESSION_NS, HELP, Options, benchmark_id,
+        candidate_filter, compare, confirm_regressions, parse_args, parse_host_triple,
+        read_baseline, read_estimate, read_estimates, write_baseline,
     };
     use std::collections::BTreeMap;
     use std::fs;
@@ -519,12 +698,13 @@ mod tests {
     }
 
     #[test]
-    fn parse_args_defaults_to_ten_percent() {
+    fn parse_args_defaults_to_ten_percent_and_noise_floor() {
         let options = parse_args(&[]).expect("parse defaults");
         assert_eq!(
             options,
             Options {
                 max_regression_percent: DEFAULT_MAX_REGRESSION_PERCENT,
+                min_regression_ns: DEFAULT_MIN_REGRESSION_NS,
                 update_baseline: false,
                 help: false,
             }
@@ -542,6 +722,40 @@ mod tests {
         let options =
             parse_args(&strings(&["--max-regression=15.5"])).expect("parse threshold with equals");
         assert_eq!(options.max_regression_percent, 15.5);
+    }
+
+    #[test]
+    fn parse_args_accepts_min_regression_ns() {
+        let options =
+            parse_args(&strings(&["--min-regression-ns", "0.5"])).expect("parse noise floor");
+        assert_eq!(options.min_regression_ns, 0.5);
+    }
+
+    #[test]
+    fn parse_args_accepts_min_regression_ns_equals_form() {
+        let options = parse_args(&strings(&["--min-regression-ns=0"]))
+            .expect("parse noise floor with equals");
+        assert_eq!(options.min_regression_ns, 0.0);
+    }
+
+    #[test]
+    fn parse_args_rejects_invalid_min_regression_ns() {
+        for value in ["-1", "NaN", "inf", "-inf", ""] {
+            let error = parse_args(&strings(&["--min-regression-ns", value]))
+                .expect_err("reject invalid noise floor");
+            let message = error.to_string();
+            assert!(
+                message.contains("not a valid nanosecond value")
+                    || message.contains("finite, non-negative nanosecond"),
+                "{message}"
+            );
+        }
+        let error =
+            parse_args(&strings(&["--min-regression-ns"])).expect_err("missing noise floor value");
+        assert!(
+            error.to_string().contains("needs a nanosecond value"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -567,6 +781,8 @@ mod tests {
     fn help_text_documents_threshold_and_ten_percent_default() {
         assert!(HELP.contains("--max-regression"));
         assert!(HELP.contains("default: 10 percent"));
+        assert!(HELP.contains("--min-regression-ns"));
+        assert!(HELP.contains("default: 2 ns"));
     }
 
     #[test]
@@ -579,7 +795,7 @@ mod tests {
     fn regression_over_threshold_is_flagged() {
         let current = BTreeMap::from([("bench".to_owned(), 115.0)]);
         let baseline = BTreeMap::from([("bench".to_owned(), 100.0)]);
-        let report = compare(&current, &baseline, 10.0);
+        let report = compare(&current, &baseline, 10.0, DEFAULT_MIN_REGRESSION_NS);
         assert_eq!(report.compared.len(), 1);
         assert!(report.compared[0].regressed);
         assert!((report.compared[0].change_percent - 15.0).abs() < 1e-9);
@@ -590,7 +806,7 @@ mod tests {
     fn increase_at_threshold_passes() {
         let current = BTreeMap::from([("bench".to_owned(), 110.0)]);
         let baseline = BTreeMap::from([("bench".to_owned(), 100.0)]);
-        let report = compare(&current, &baseline, 10.0);
+        let report = compare(&current, &baseline, 10.0, DEFAULT_MIN_REGRESSION_NS);
         assert!(!report.compared[0].regressed);
         assert!(!report.has_regressions());
     }
@@ -599,7 +815,7 @@ mod tests {
     fn threshold_zero_flags_any_increase() {
         let current = BTreeMap::from([("bench".to_owned(), 100.01)]);
         let baseline = BTreeMap::from([("bench".to_owned(), 100.0)]);
-        let report = compare(&current, &baseline, 0.0);
+        let report = compare(&current, &baseline, 0.0, 0.0);
         assert!(report.compared[0].regressed);
     }
 
@@ -607,15 +823,149 @@ mod tests {
     fn threshold_zero_allows_equal_and_faster() {
         let current = BTreeMap::from([("equal".to_owned(), 100.0), ("faster".to_owned(), 99.0)]);
         let baseline = BTreeMap::from([("equal".to_owned(), 100.0), ("faster".to_owned(), 100.0)]);
-        let report = compare(&current, &baseline, 0.0);
+        let report = compare(&current, &baseline, 0.0, 0.0);
         assert!(!report.has_regressions());
+    }
+
+    #[test]
+    fn regression_needs_both_percentage_and_noise_floor() {
+        let baseline = BTreeMap::from([
+            ("small/noisy".to_owned(), 10.0),
+            ("large/small_percent".to_owned(), 1000.0),
+        ]);
+        let current = BTreeMap::from([
+            ("small/noisy".to_owned(), 11.5),
+            ("large/small_percent".to_owned(), 1005.0),
+        ]);
+        let report = compare(
+            &current,
+            &baseline,
+            DEFAULT_MAX_REGRESSION_PERCENT,
+            DEFAULT_MIN_REGRESSION_NS,
+        );
+        assert!(!report.has_regressions());
+    }
+
+    #[test]
+    fn historical_sub_nanosecond_noise_samples_pass() {
+        for (baseline_ns, current_ns) in [
+            (0.57, 1.57),
+            (0.34, 0.63),
+            (0.57, 0.71),
+            (0.57, 0.68),
+            (0.57, 1.28),
+        ] {
+            let benchmark = "log_hot_path/disabled_callsite";
+            let baseline = BTreeMap::from([(benchmark.to_owned(), baseline_ns)]);
+            let current = BTreeMap::from([(benchmark.to_owned(), current_ns)]);
+            let report = compare(
+                &current,
+                &baseline,
+                DEFAULT_MAX_REGRESSION_PERCENT,
+                DEFAULT_MIN_REGRESSION_NS,
+            );
+            assert!(
+                !report.has_regressions(),
+                "{baseline_ns} -> {current_ns} ns is runner noise below the floor"
+            );
+        }
+    }
+
+    #[test]
+    fn historical_enabled_info_noise_sample_is_cleared_when_it_does_not_reproduce() {
+        let benchmark = "log_hot_path/enabled_info";
+        let baseline = BTreeMap::from([(benchmark.to_owned(), 357.48)]);
+        let first_current = BTreeMap::from([(benchmark.to_owned(), 482.86)]);
+        let mut report = compare(
+            &first_current,
+            &baseline,
+            DEFAULT_MAX_REGRESSION_PERCENT,
+            DEFAULT_MIN_REGRESSION_NS,
+        );
+        assert!(
+            report.has_regressions(),
+            "first run is a candidate for re-run"
+        );
+
+        let rerun_current = BTreeMap::from([(benchmark.to_owned(), 357.48)]);
+        let rerun_report = compare(
+            &rerun_current,
+            &baseline,
+            DEFAULT_MAX_REGRESSION_PERCENT,
+            DEFAULT_MIN_REGRESSION_NS,
+        );
+        confirm_regressions(&mut report, &rerun_report);
+        assert!(!report.has_regressions());
+        assert_eq!(report.compared[0].rerun_ns, Some(357.48));
+    }
+
+    #[test]
+    fn real_regression_samples_still_fail_when_reproduced() {
+        for (benchmark, baseline_ns, current_ns) in [
+            ("metrics_record/counter/add", 10.02, 97.48),
+            ("metrics_record/histogram/record", 25.98, 25.98 * 1.15),
+            ("bench/twenty_ns", 20.0, 23.0),
+        ] {
+            let baseline = BTreeMap::from([(benchmark.to_owned(), baseline_ns)]);
+            let current = BTreeMap::from([(benchmark.to_owned(), current_ns)]);
+            let mut report = compare(
+                &current,
+                &baseline,
+                DEFAULT_MAX_REGRESSION_PERCENT,
+                DEFAULT_MIN_REGRESSION_NS,
+            );
+            assert!(
+                report.has_regressions(),
+                "{benchmark} should be a candidate"
+            );
+            let rerun_report = compare(
+                &current,
+                &baseline,
+                DEFAULT_MAX_REGRESSION_PERCENT,
+                DEFAULT_MIN_REGRESSION_NS,
+            );
+            confirm_regressions(&mut report, &rerun_report);
+            assert!(
+                report.has_regressions(),
+                "{benchmark} reproduced and must still fail"
+            );
+        }
+    }
+
+    #[test]
+    fn confirmed_regression_missing_from_rerun_stays_regressed() {
+        let baseline = BTreeMap::from([("bench".to_owned(), 20.0)]);
+        let current = BTreeMap::from([("bench".to_owned(), 40.0)]);
+        let mut report = compare(
+            &current,
+            &baseline,
+            DEFAULT_MAX_REGRESSION_PERCENT,
+            DEFAULT_MIN_REGRESSION_NS,
+        );
+        let rerun = compare(
+            &BTreeMap::new(),
+            &baseline,
+            DEFAULT_MAX_REGRESSION_PERCENT,
+            DEFAULT_MIN_REGRESSION_NS,
+        );
+        confirm_regressions(&mut report, &rerun);
+        assert!(report.has_regressions());
+    }
+
+    #[test]
+    fn candidate_filter_anchors_and_escapes_benchmark_ids() {
+        let filter = candidate_filter(&[
+            "metrics_record/counter/add".to_owned(),
+            "group/bench+name".to_owned(),
+        ]);
+        assert_eq!(filter, "^(metrics_record/counter/add|group/bench\\+name)$");
     }
 
     #[test]
     fn new_benchmark_is_reported_without_failing() {
         let current = BTreeMap::from([("new/bench".to_owned(), 10.0)]);
         let baseline = BTreeMap::new();
-        let report = compare(&current, &baseline, 10.0);
+        let report = compare(&current, &baseline, 10.0, DEFAULT_MIN_REGRESSION_NS);
         assert_eq!(report.new_benchmarks, vec!["new/bench".to_owned()]);
         assert!(report.compared.is_empty());
         assert!(!report.has_regressions());
@@ -625,7 +975,7 @@ mod tests {
     fn baseline_entry_missing_from_current_is_reported() {
         let current = BTreeMap::new();
         let baseline = BTreeMap::from([("removed/bench".to_owned(), 10.0)]);
-        let report = compare(&current, &baseline, 10.0);
+        let report = compare(&current, &baseline, 10.0, DEFAULT_MIN_REGRESSION_NS);
         assert_eq!(report.missing_benchmarks, vec!["removed/bench".to_owned()]);
     }
 
