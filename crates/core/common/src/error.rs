@@ -38,6 +38,17 @@ pub enum Error {
         #[source]
         source: Box<toml::de::Error>,
     },
+    /// A typed config section could not be deserialized.
+    #[error("invalid config section [{section}] in {}: {source}", path.display())]
+    ConfigSection {
+        /// The path the text was read from.
+        path: PathBuf,
+        /// The section name requested.
+        section: String,
+        /// The TOML deserialization error for the section.
+        #[source]
+        source: Box<toml::de::Error>,
+    },
 }
 
 /// The result type used by fallible `sixm-common` operations.
