@@ -24,7 +24,7 @@ pub fn load_dir_with_config(root: &Path, config: &Config) -> Result<ResourcePack
         source,
     })?;
     if !metadata.is_dir() {
-        return Err(Error::NotAFile {
+        return Err(Error::NotADirectory {
             path: root.display().to_string(),
         });
     }
@@ -87,11 +87,18 @@ pub fn load_dir_with_config(root: &Path, config: &Config) -> Result<ResourcePack
     let mut files: Vec<Entry> = Vec::with_capacity(declared.len());
     let mut total_size: u64 = 0;
     for (path, key) in declared {
-        let entry =
-            read_declared_file(root_path, path, config).map_err(|error| Error::Manifest {
-                key: key.to_owned(),
-                reason: format!("path `{path}`: {error}"),
-            })?;
+        let entry = match read_declared_file(root_path, path, config) {
+            Ok(entry) => entry,
+            Err(Error::ReadFile { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                return Err(Error::Manifest {
+                    key: key.to_owned(),
+                    reason: format!("path `{path}`: {source}"),
+                });
+            }
+            Err(error) => return Err(error),
+        };
         total_size = total_size.saturating_add(entry.size);
         if total_size > config.max_package_bytes {
             return Err(Error::PackageTooLarge {
@@ -226,6 +233,86 @@ ui_page = \"ui/index.html\"\n";
         assert_eq!(package.file_paths().len(), 6);
     }
 
+    #[cfg(windows)]
+    fn symlink_dir(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+        std::os::windows::fs::symlink_dir(target, link)
+    }
+
+    #[cfg(not(windows))]
+    fn symlink_dir(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    #[test]
+    fn root_that_is_not_a_directory_is_rejected() {
+        let dir = TempDir::new("not-dir");
+        let file = dir.path.join("package.toml");
+        std::fs::write(&file, b"not a directory").unwrap();
+        let err = load_dir(&file).unwrap_err();
+        assert!(matches!(err, Error::NotADirectory { .. }), "{err}");
+        assert!(err.to_string().contains("not a directory"), "{err}");
+    }
+
+    #[test]
+    fn declared_file_errors_keep_their_variant() {
+        let dir = TempDir::new("variants");
+
+        std::fs::write(
+            dir.path.join("resource.toml"),
+            "manifest_version = 1\nname = \"phone\"\nversion = \"1.0.0\"\nfiles = [\"data\"]\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path.join("data")).unwrap();
+        let err = load_dir(&dir.path).unwrap_err();
+        assert!(matches!(err, Error::NotAFile { .. }), "{err}");
+
+        std::fs::write(
+            dir.path.join("resource.toml"),
+            "manifest_version = 1\nname = \"phone\"\nversion = \"1.0.0\"\nfiles = [\"big.bin\"]\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path.join("big.bin"), b"1234").unwrap();
+        let config = Config {
+            max_file_bytes: 3,
+            ..Config::default()
+        };
+        let err = super::load_dir_with_config(&dir.path, &config).unwrap_err();
+        assert!(matches!(err, Error::FileTooLarge { .. }), "{err}");
+        assert!(err.to_string().contains("big.bin"), "{err}");
+
+        std::fs::write(
+            dir.path.join("resource.toml"),
+            "manifest_version = 1\nname = \"phone\"\nversion = \"1.0.0\"\nfiles = [\"linked/main.lua\"]\n",
+        )
+        .unwrap();
+        let real = dir.path.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("main.lua"), b"print('ok')").unwrap();
+        let link = dir.path.join("linked");
+        if let Err(error) = symlink_dir(&real, &link) {
+            if cfg!(windows) {
+                let status = std::process::Command::new("cmd")
+                    .args([
+                        "/C",
+                        "mklink",
+                        "/J",
+                        &link.display().to_string(),
+                        &real.display().to_string(),
+                    ])
+                    .status()
+                    .expect("run mklink /J");
+                assert!(
+                    status.success(),
+                    "could not create junction fixture after {error}"
+                );
+            } else {
+                panic!("could not create symlink fixture: {error}");
+            }
+        }
+        let err = load_dir(&dir.path).unwrap_err();
+        assert!(matches!(err, Error::LinkNotAllowed { .. }), "{err}");
+    }
+
     #[test]
     fn missing_declared_file_names_the_manifest_key() {
         let dir = TempDir::new("missing");
@@ -257,6 +344,7 @@ client_scripts = [\"client/missing.lua\"]\n",
             ..Config::default()
         };
         let err = super::load_dir_with_config(&dir.path, &config).unwrap_err();
+        assert!(matches!(err, Error::FileTooLarge { .. }), "{err}");
         assert!(err.to_string().contains("a.bin"), "{err}");
         assert!(err.to_string().contains("cap"), "{err}");
 

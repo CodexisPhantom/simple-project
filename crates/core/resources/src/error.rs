@@ -75,6 +75,12 @@ pub enum Error {
         /// The offending path.
         path: String,
     },
+    /// A package root is not a directory.
+    #[error("package root {path} is not a directory")]
+    NotADirectory {
+        /// The offending path.
+        path: String,
+    },
     /// A package file is larger than the configured file cap.
     #[error("file {path} is {size} bytes, over the {max}-byte cap")]
     FileTooLarge {
