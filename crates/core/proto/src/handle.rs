@@ -1,0 +1,272 @@
+//! Client-local entity handles and the per-client handle table.
+//!
+//! The wire carries an [`EntityHandle`]: a 12-bit index into the client's tracked set plus a
+//! 4-bit generation (networking.md §5.3). [`HandleTable`] maps a server [`EntityId`] to that
+//! handle and back, allocates a slot on first sight, frees it on exit, and bumps the 4-bit
+//! generation when the slot is reused so a stale handle resolves to nothing rather than a
+//! different entity (networking.md §6 item 6).
+
+use std::fmt;
+
+use sixm_common::EntityId;
+
+/// Maximum number of live handles one client can track (12-bit index, 4 096 slots).
+pub const MAX_HANDLES: usize = 1 << EntityHandle::INDEX_BITS;
+
+/// A client-local wire handle: a 12-bit slot index plus a 4-bit generation.
+///
+/// The 16-bit wire value keeps the index in the low 12 bits and the generation in the high 4
+/// bits. The handle is only meaningful to the client it was allocated for; it is never a global
+/// id, and resolving it must go through that client's [`HandleTable`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EntityHandle(u16);
+
+impl EntityHandle {
+    /// Bits in the client-local slot index (12): 4 096 tracked entities per client.
+    pub const INDEX_BITS: u32 = 12;
+
+    /// Bits in the handle generation (4).
+    pub const GENERATION_BITS: u32 = 4;
+
+    /// Largest valid slot index (4 095).
+    pub const MAX_INDEX: u16 = (1u16 << Self::INDEX_BITS) - 1;
+
+    /// Largest valid generation (15).
+    pub const MAX_GENERATION: u8 = (1u8 << Self::GENERATION_BITS) - 1;
+
+    /// Creates a handle from a 12-bit index and a 4-bit generation.
+    ///
+    /// Returns `None` when either field is out of range.
+    pub const fn new(index: u16, generation: u8) -> Option<Self> {
+        if index > Self::MAX_INDEX || generation > Self::MAX_GENERATION {
+            return None;
+        }
+        Some(Self(index | ((generation as u16) << Self::INDEX_BITS)))
+    }
+
+    /// Creates a handle from its 16-bit wire representation (all bit patterns are valid).
+    pub const fn from_bits(bits: u16) -> Self {
+        Self(bits)
+    }
+
+    /// The 16-bit wire representation: 12-bit index low, 4-bit generation high.
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// The 12-bit slot index into the owning client's handle table.
+    pub const fn index(self) -> u16 {
+        self.0 & Self::MAX_INDEX
+    }
+
+    /// The 4-bit generation guard against stale references.
+    pub const fn generation(self) -> u8 {
+        (self.0 >> Self::INDEX_BITS) as u8
+    }
+}
+
+/// Why a handle allocation failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandleTableError {
+    /// All 4 096 live handles are in use. Interest management acts on this by shrinking the
+    /// client's tracked set before the next allocation.
+    Full,
+}
+
+impl fmt::Display for HandleTableError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Full => formatter.write_str("handle table is full (4 096 live handles)"),
+        }
+    }
+}
+
+impl std::error::Error for HandleTableError {}
+
+const NONE: u16 = u16::MAX;
+const BUCKET_COUNT: usize = MAX_HANDLES;
+
+#[derive(Clone, Copy, Debug)]
+struct Slot {
+    entity: EntityId,
+    next: u16,
+    generation: u8,
+    occupied: bool,
+}
+
+const EMPTY_ENTITY: EntityId = match EntityId::new(0, 0) {
+    Some(entity) => entity,
+    None => panic!("zero is a valid EntityId"),
+};
+
+const EMPTY_SLOT: Slot = Slot {
+    entity: EMPTY_ENTITY,
+    next: NONE,
+    generation: 0,
+    occupied: false,
+};
+
+/// Per-client wire handles: allocate on first sight, free on exit, bump the generation on reuse.
+///
+/// All 4 096 slots are owned up front, so a lookup, allocation or free allocates nothing. A freed
+/// slot stays reserved and its 4-bit generation increments, so the released handle is stale and
+/// the next allocation of that slot carries a different generation. The 4-bit generation wraps
+/// after 16 reuses; open question 9 of networking.md tracks whether M4 needs to revisit that.
+#[derive(Debug)]
+pub struct HandleTable {
+    slots: Box<[Slot]>,
+    buckets: Box<[u16]>,
+    free_head: u16,
+    live: usize,
+}
+
+impl HandleTable {
+    /// Number of handles one client can track at once (4 096).
+    pub const CAPACITY: usize = MAX_HANDLES;
+
+    /// Creates an empty table with all 4 096 slots on the free list.
+    pub fn new() -> Self {
+        let mut slots = vec![EMPTY_SLOT; MAX_HANDLES];
+        for (index, slot) in slots.iter_mut().enumerate() {
+            slot.next = if index + 1 < MAX_HANDLES {
+                (index + 1) as u16
+            } else {
+                NONE
+            };
+        }
+        Self {
+            slots: slots.into_boxed_slice(),
+            buckets: vec![NONE; BUCKET_COUNT].into_boxed_slice(),
+            free_head: 0,
+            live: 0,
+        }
+    }
+
+    /// Returns the handle for `entity`, allocating a free slot on first sight.
+    ///
+    /// A second sighting of the same entity returns the same handle. When all 4 096 slots are
+    /// live this returns [`HandleTableError::Full`] without evicting anything.
+    pub fn handle_for(&mut self, entity: EntityId) -> Result<EntityHandle, HandleTableError> {
+        if let Some(index) = self.find_slot(entity) {
+            let slot = self.slots[index];
+            return Ok(EntityHandle::from_bits(handle_bits(index, slot.generation)));
+        }
+        if self.live == MAX_HANDLES || self.free_head == NONE {
+            return Err(HandleTableError::Full);
+        }
+
+        let index = usize::from(self.free_head);
+        let next_free = self.slots[index].next;
+        let generation = self.slots[index].generation;
+        self.free_head = next_free;
+
+        let bucket = bucket_of(entity);
+        let slot = &mut self.slots[index];
+        slot.entity = entity;
+        slot.occupied = true;
+        slot.next = self.buckets[bucket];
+        self.buckets[bucket] = index as u16;
+        self.live += 1;
+
+        Ok(EntityHandle::from_bits(handle_bits(index, generation)))
+    }
+
+    /// Looks up the handle already assigned to `entity` without allocating.
+    pub fn lookup(&self, entity: EntityId) -> Option<EntityHandle> {
+        let index = self.find_slot(entity)?;
+        let slot = self.slots[index];
+        Some(EntityHandle::from_bits(handle_bits(index, slot.generation)))
+    }
+
+    /// Resolves a wire handle to its live entity.
+    ///
+    /// Returns `None` when the handle was released or its generation does not match the entity
+    /// now occupying the slot.
+    pub fn resolve(&self, handle: EntityHandle) -> Option<EntityId> {
+        let index = usize::from(handle.index());
+        let slot = self.slots.get(index)?;
+        (slot.occupied && slot.generation == handle.generation()).then_some(slot.entity)
+    }
+
+    /// Frees the slot held by `entity` on exit and returns the invalidated handle.
+    ///
+    /// The slot's generation increments before it is returned to the free list, so the released
+    /// handle can never resolve to a later entity in the same slot. Returns `None` when `entity`
+    /// has no handle.
+    pub fn free(&mut self, entity: EntityId) -> Option<EntityHandle> {
+        let bucket = bucket_of(entity);
+        let mut previous = NONE;
+        let mut cursor = self.buckets[bucket];
+
+        while cursor != NONE {
+            let index = usize::from(cursor);
+            let slot = self.slots[index];
+            if slot.occupied && slot.entity == entity {
+                let released = EntityHandle::from_bits(handle_bits(index, slot.generation));
+                if previous == NONE {
+                    self.buckets[bucket] = slot.next;
+                } else {
+                    self.slots[usize::from(previous)].next = slot.next;
+                }
+                let freed = &mut self.slots[index];
+                freed.occupied = false;
+                freed.generation = next_generation(freed.generation);
+                freed.next = self.free_head;
+                self.free_head = index as u16;
+                self.live -= 1;
+                return Some(released);
+            }
+            previous = cursor;
+            cursor = slot.next;
+        }
+
+        None
+    }
+
+    /// Number of live handles currently allocated.
+    pub fn len(&self) -> usize {
+        self.live
+    }
+
+    /// Whether no handles are allocated.
+    pub fn is_empty(&self) -> bool {
+        self.live == 0
+    }
+
+    fn find_slot(&self, entity: EntityId) -> Option<usize> {
+        let mut cursor = self.buckets[bucket_of(entity)];
+        while cursor != NONE {
+            let index = usize::from(cursor);
+            let slot = self.slots[index];
+            if slot.occupied && slot.entity == entity {
+                return Some(index);
+            }
+            cursor = slot.next;
+        }
+        None
+    }
+}
+
+impl Default for HandleTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn handle_bits(index: usize, generation: u8) -> u16 {
+    (index as u16) | (u16::from(generation) << EntityHandle::INDEX_BITS)
+}
+
+fn next_generation(generation: u8) -> u8 {
+    (generation + 1) & EntityHandle::MAX_GENERATION
+}
+
+fn bucket_of(entity: EntityId) -> usize {
+    let mut hash = entity.index() | (u32::from(entity.generation()) << EntityId::INDEX_BITS);
+    hash ^= hash >> 16;
+    hash = hash.wrapping_mul(0x7feb_352d);
+    hash ^= hash >> 15;
+    hash = hash.wrapping_mul(0x846c_a68b);
+    hash ^= hash >> 16;
+    (hash as usize) & (BUCKET_COUNT - 1)
+}

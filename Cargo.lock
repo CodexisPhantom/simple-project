@@ -435,6 +435,9 @@ version = "0.1.0"
 [[package]]
 name = "sixm-proto"
 version = "0.1.0"
+dependencies = [
+ "sixm-common",
+]
 
 [[package]]
 name = "sixm-scripting"
