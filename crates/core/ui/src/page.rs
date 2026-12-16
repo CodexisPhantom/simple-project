@@ -263,7 +263,7 @@ pub enum Materialization {
 
 /// A UI page: identity, descriptor, origin and runtime visibility and
 /// materialization state.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiPage {
     id: PageId,
     descriptor: PageDescriptor,
