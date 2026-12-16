@@ -15,7 +15,7 @@ use axum::response::Json;
 use axum::routing::get;
 use serde::Serialize;
 use sixm_telemetry::clock::{Clock, SystemClock};
-use sqlx::PgPool;
+use sqlx_postgres::PgPool;
 
 use crate::config::Config;
 use crate::signing::SigningKeys;
@@ -63,7 +63,7 @@ pub struct AppState {
     pub(crate) limiters: Limiters,
     #[expect(dead_code, reason = "the mail worker lands with M8-011")]
     pub(crate) mailer: Mailer,
-    migrations: MigrationState,
+    migrations_applied: Arc<AtomicBool>,
     health_error_logged: Arc<AtomicBool>,
 }
 
@@ -72,7 +72,9 @@ impl AppState {
     /// migrations on boot.
     ///
     /// A database outage or migration failure is logged once and leaves the
-    /// process serving `/v1/healthz` with `503` rather than failing boot.
+    /// process serving `/v1/healthz` with `503` rather than failing boot. The
+    /// health probe retries the migrations and recovers once the database is
+    /// reachable.
     pub async fn connect(config: &Config) -> crate::Result<Self> {
         let keys = SigningKeys::from_entries(&config.signing_keys)?;
         let boot = async {
@@ -81,15 +83,15 @@ impl AppState {
             Ok::<_, crate::Error>(pool)
         }
         .await;
-        let (pool, migrations, logged) = match boot {
-            Ok(pool) => (pool, MigrationState::Applied, false),
+        let (pool, migrations_applied, logged) = match boot {
+            Ok(pool) => (pool, true, false),
             Err(error) => {
                 tracing::error!(
                     event = "database_error",
                     error = %error,
                     "database unavailable or migrations failed; health checks report 503"
                 );
-                (db::lazy_pool(config)?, MigrationState::Unavailable, true)
+                (db::lazy_pool(config)?, false, true)
             }
         };
         Ok(Self {
@@ -98,7 +100,7 @@ impl AppState {
             clock: Arc::new(SystemClock),
             limiters: Limiters,
             mailer: Mailer,
-            migrations,
+            migrations_applied: Arc::new(AtomicBool::new(migrations_applied)),
             health_error_logged: Arc::new(AtomicBool::new(logged)),
         })
     }
@@ -111,8 +113,22 @@ impl AppState {
             clock,
             limiters: Limiters,
             mailer: Mailer,
-            migrations: MigrationState::Applied,
+            migrations_applied: Arc::new(AtomicBool::new(true)),
             health_error_logged: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn migrations_state(&self) -> MigrationState {
+        if self.migrations_applied.load(Ordering::Acquire) {
+            MigrationState::Applied
+        } else {
+            MigrationState::Unavailable
+        }
+    }
+
+    fn log_health_error(&self, error: &crate::Error, message: &'static str) {
+        if !self.health_error_logged.swap(true, Ordering::Relaxed) {
+            tracing::error!(event = "health_error", error = %error, "{message}");
         }
     }
 }
@@ -125,14 +141,25 @@ struct HealthResponse {
 
 /// `GET /v1/healthz`: liveness plus migration state, with no version detail.
 async fn healthz(State(state): State<AppState>) -> (StatusCode, Json<HealthResponse>) {
-    if state.migrations != MigrationState::Applied {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(HealthResponse {
-                status: "unavailable",
-                migrations: state.migrations.as_str(),
-            }),
-        );
+    if state.migrations_state() != MigrationState::Applied {
+        match db::migrate(&state.pool).await {
+            Ok(()) => {
+                state.migrations_applied.store(true, Ordering::Release);
+            }
+            Err(error) => {
+                state.log_health_error(
+                    &error,
+                    "health check failed: database unreachable or migrations failed",
+                );
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(HealthResponse {
+                        status: "unavailable",
+                        migrations: MigrationState::Unavailable.as_str(),
+                    }),
+                );
+            }
+        }
     }
     match db::ping(&state.pool).await {
         Ok(()) => {
@@ -141,18 +168,12 @@ async fn healthz(State(state): State<AppState>) -> (StatusCode, Json<HealthRespo
                 StatusCode::OK,
                 Json(HealthResponse {
                     status: "ok",
-                    migrations: state.migrations.as_str(),
+                    migrations: MigrationState::Applied.as_str(),
                 }),
             )
         }
         Err(error) => {
-            if !state.health_error_logged.swap(true, Ordering::Relaxed) {
-                tracing::error!(
-                    event = "health_error",
-                    error = %error,
-                    "health check failed: database unreachable"
-                );
-            }
+            state.log_health_error(&error, "health check failed: database unreachable");
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(HealthResponse {
@@ -178,47 +199,144 @@ pub fn build_router(state: AppState) -> Router {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use axum::extract::State;
-    use axum::http::StatusCode;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Method, Request, StatusCode};
     use sixm_telemetry::clock::VirtualClock;
-    use sqlx::postgres::PgPoolOptions;
+    use sqlx_postgres::PgPoolOptions;
+    use tower::ServiceExt;
 
-    use super::{AppState, healthz};
+    use super::{AppState, build_router};
+    use crate::config::Config;
     use crate::signing::SigningKeys;
 
-    #[tokio::test]
-    async fn healthz_reports_503_without_database() {
-        let pool = PgPoolOptions::new()
+    fn dead_pool() -> sqlx_postgres::PgPool {
+        PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_millis(50))
             .connect_lazy("postgres://sixm:sixm@127.0.0.1:1/sixm_services")
-            .unwrap();
-        let state = AppState::new(
+            .unwrap()
+    }
+
+    fn test_state(pool: sqlx_postgres::PgPool) -> AppState {
+        AppState::new(
             pool,
             SigningKeys::empty(),
             Arc::new(VirtualClock::new(0, 0)),
-        );
-        let (status, body) = healthz(State(state)).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body.0.status, "unavailable");
-        assert_eq!(body.0.migrations, "unavailable");
+        )
+    }
+
+    async fn get_healthz(app: axum::Router) -> (StatusCode, serde_json::Value) {
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/v1/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+        let body = serde_json::from_slice(&bytes).unwrap();
+        (status, body)
+    }
+
+    struct ErrorCounter {
+        events: Arc<AtomicUsize>,
+    }
+
+    impl tracing::Subscriber for ErrorCounter {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() == tracing::Level::ERROR
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, _event: &tracing::Event<'_>) {
+            self.events.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
     }
 
     #[tokio::test]
-    async fn healthz_reports_migration_state_unavailable() {
-        let pool = PgPoolOptions::new()
-            .connect_lazy("postgres://sixm:sixm@127.0.0.1:1/sixm_services")
-            .unwrap();
-        let mut state = AppState::new(
-            pool,
-            SigningKeys::empty(),
-            Arc::new(VirtualClock::new(0, 0)),
-        );
-        state.migrations = super::MigrationState::Unavailable;
-        let (status, body) = healthz(State(state)).await;
+    async fn healthz_route_reports_503_without_database() {
+        let app = build_router(test_state(dead_pool()));
+        let (status, body) = get_healthz(app).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body.0.migrations, "unavailable");
+        assert_eq!(body["status"], "unavailable");
+        assert_eq!(body["migrations"], "unavailable");
+        assert!(body.get("version").is_none(), "{body}");
+        assert_eq!(body.as_object().unwrap().len(), 2, "{body}");
+    }
+
+    #[tokio::test]
+    async fn healthz_route_reports_migration_state_unavailable() {
+        let state = test_state(dead_pool());
+        state.migrations_applied.store(false, Ordering::Relaxed);
+        let app = build_router(state);
+        let (status, body) = get_healthz(app).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["status"], "unavailable");
+        assert_eq!(body["migrations"], "unavailable");
+    }
+
+    #[tokio::test]
+    async fn healthz_repeated_failing_probes_log_only_one_error() {
+        let events = Arc::new(AtomicUsize::new(0));
+        let _guard = tracing::subscriber::set_default(ErrorCounter {
+            events: Arc::clone(&events),
+        });
+        let app = build_router(test_state(dead_pool()));
+        for _ in 0..3 {
+            let (status, body) = get_healthz(app.clone()).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(body["status"], "unavailable");
+            assert_eq!(body["migrations"], "unavailable");
+        }
+        assert_eq!(events.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn healthz_retries_migrations_and_recovers() {
+        let Ok(database_url) = std::env::var("SIXM_TEST_DATABASE_URL") else {
+            eprintln!(
+                "SIXM_TEST_DATABASE_URL is not set; skipping healthz_retries_migrations_and_recovers"
+            );
+            return;
+        };
+        let config = Config {
+            database_url,
+            pool_size: 2,
+            ..Config::default()
+        };
+        let pool = crate::db::lazy_pool(&config).expect("build test pool");
+        let state = test_state(pool);
+        state.migrations_applied.store(false, Ordering::Relaxed);
+        let observer = state.clone();
+        let app = build_router(state);
+
+        let (status, body) = get_healthz(app.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["migrations"], "applied");
+        assert!(body.get("version").is_none(), "{body}");
+        assert!(observer.migrations_applied.load(Ordering::Acquire));
+
+        let (status, body) = get_healthz(app).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["migrations"], "applied");
     }
 }
