@@ -13,12 +13,14 @@
 //! # Entry points
 //! `cargo xtask <command>` (the alias lives in `.cargo/config.toml`).
 
+mod bench;
 mod layering;
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    match std::env::args().nth(1).as_deref() {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
         Some("layering") => match layering::check() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -26,6 +28,16 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("bench") => {
+            let remaining = args.collect::<Vec<_>>();
+            match bench::run(&remaining) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some(command) => {
             eprintln!("error: unknown command `{command}`");
             usage();
@@ -42,4 +54,5 @@ fn usage() {
     eprintln!("usage: cargo xtask <command>\n");
     eprintln!("commands:");
     eprintln!("  layering    check the layering rules from docs/plan/architecture.md");
+    eprintln!("  bench       compare criterion benchmarks against the stored baseline");
 }

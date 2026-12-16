@@ -40,8 +40,9 @@ are still requirements and a regression fails review. Measured in
 | B7 | criterion bench of the fast-path logic | carrier calls per frame counter (spike 3) | - |
 | B8 | counting allocator in a test build of the server tick | - | - |
 
-Benchmarks run on CI with a stored baseline; a regression over 10% (initial threshold, tune in M3)
-fails the job and needs an explicit review note.
+Benchmarks run on CI with a stored baseline (`benches/baseline/<target-triple>.json`, compared by
+`cargo xtask bench`); a regression over 10% (initial threshold, tune in M3) fails the job and needs
+an explicit review note.
 
 ## M9 method: max players per process
 

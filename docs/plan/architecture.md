@@ -23,7 +23,7 @@ sixm/
       host/ gta6/ layers/  ui-cef/ (M7)
   wit/                  scripting API, defined once (M6)
   data/builds/          build data (D12)
-  xtask/                layering check, codegen, packaging, build diff
+  xtask/                layering check, bench comparison, codegen, packaging, build diff
   docs/                 plan, ADRs, bootstrap prompts
   third_party/          submodules, reference only
 ```
