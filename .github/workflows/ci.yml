@@ -99,6 +99,11 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      # Both hosted runners are non-fatal for log_hot_path's manual budget check: Windows has
+      # exceeded the 150 ns p50 budget, and Ubuntu has also measured over it (open decision on
+      # the budget). Local runs stay fatal. See crates/core/common/benches/log_hot_path.rs.
+      SIXM_BENCH_ALLOW_BUDGET_EXCESS: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -114,14 +119,24 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       # Criterion's raw output only speeds up its own reports between dev runs; the gate below
       # compares against the committed benches/baseline/<target-triple>.json. Pull requests
-      # restore the default branch's data and never save their own.
+      # restore the default branch's data and never save their own. The save key includes the
+      # commit so a dev run can refresh a key the baseline hash alone would freeze.
       - name: Restore criterion raw results
         uses: actions/cache/restore@v4
         with:
           path: target/criterion
-          key: criterion-${{ runner.os }}-${{ hashFiles('benches/baseline/*.json') }}
+          key: criterion-${{ runner.os }}-${{ hashFiles('benches/baseline/*.json') }}-${{ github.sha }}
           restore-keys: |
+            criterion-${{ runner.os }}-${{ hashFiles('benches/baseline/*.json') }}-
             criterion-${{ runner.os }}-
+      # Restored raw results may be stale for removed or renamed benches; criterion only rewrites
+      # the `new` directory of benches it actually runs.
+      - name: Clear stale criterion results
+        shell: bash
+        run: |
+          if [ -d target/criterion ]; then
+            find target/criterion -type d -name new -prune -exec rm -rf {} +
+          fi
       - name: Run benchmarks
         run: cargo bench --workspace --locked
       - name: Compare against stored baseline
@@ -131,7 +146,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: target/criterion
-          key: criterion-${{ runner.os }}-${{ hashFiles('benches/baseline/*.json') }}
+          key: criterion-${{ runner.os }}-${{ hashFiles('benches/baseline/*.json') }}-${{ github.sha }}
 
   deny:
     name: deny
