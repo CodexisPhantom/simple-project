@@ -1,7 +1,7 @@
 # ADR-0023: Function detours with retour RawDetour
 
 ## Status
-Accepted (pending M1 spikes 1, 3, 12)
+Accepted (spike 1 confirmed `RawDetour` builds and fires on the pinned stable toolchain; spikes 3 and 12 pending)
 
 ## Context
 D3 requires a pure-Rust detour crate on stable; `retour` is the candidate. Answers Q14.
