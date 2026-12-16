@@ -68,11 +68,17 @@ pub enum RecordedCall {
 }
 
 /// Mock [`UiBackend`] that records calls and replays queued events.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct MockBackend {
     calls: Vec<RecordedCall>,
     events: VecDeque<UiEvent>,
     next_seq: u32,
+}
+
+impl Default for MockBackend {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MockBackend {

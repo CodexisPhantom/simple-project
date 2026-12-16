@@ -90,6 +90,13 @@ fn mock_backend_drains_every_ui_event_payload() {
 }
 
 #[test]
+fn mock_backend_default_starts_send_sequence_at_one() {
+    let mut backend = MockBackend::default();
+    let page = PageId::new(1);
+    assert_eq!(backend.send_message(page, b"first").unwrap(), 1);
+}
+
+#[test]
 fn mock_backend_records_remaining_commands_and_sequences() {
     let mut backend = MockBackend::new();
     let page = PageId::new(2);
