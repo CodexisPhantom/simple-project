@@ -1,0 +1,11 @@
+# cargo-audit does not read deny.toml, so advisory exceptions are mirrored here.
+# `deny.toml` remains the policy home; keep both entries in step (ADR-0029).
+#
+# RUSTSEC-2026-0620 (curve25519-dalek 4.1.3): scalar-multiplication bug in the
+# AVX-512 backend only. For 4.0-4.1.3 that backend is selected only on nightly
+# Rust with AVX-512 host features; the workspace pins stable 1.98.1. Fixed in
+# curve25519-dalek 5.1.0, which ed25519-dalek 2.2.0's ^4 requirement cannot use
+# (ed25519-dalek 3.0 would also duplicate sha2/digest versions). Revisit when
+# ed25519-dalek moves to curve25519-dalek 5.1.
+[advisories]
+ignore = ["RUSTSEC-2026-0620"]
