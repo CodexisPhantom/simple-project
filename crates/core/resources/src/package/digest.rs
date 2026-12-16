@@ -81,6 +81,9 @@ pub fn canonicalize_path(path: &str) -> std::result::Result<Utf8PathBuf, String>
     if path.is_empty() {
         return Err("path is empty".to_owned());
     }
+    if u32::try_from(path.len()).is_err() {
+        return Err("path is longer than u32::MAX bytes".to_owned());
+    }
     if path.contains('\0') {
         return Err("path contains a NUL byte".to_owned());
     }
@@ -147,7 +150,7 @@ pub fn canonical_entry_list(manifest_raw: &[u8], files: &[Entry]) -> Result<Vec<
 /// Compute the package digest from the manifest raw bytes and the package file entries.
 pub fn digest_package(manifest_raw: &[u8], files: &[Entry]) -> Result<Digest> {
     let entries = canonical_entry_list(manifest_raw, files)?;
-    Ok(hash_canonical_entries(&entries))
+    hash_canonical_entries(&entries)
 }
 
 /// Compute the digest from an already assembled entry list, validating paths and rejecting
@@ -159,7 +162,7 @@ pub fn digest_entries(entries: &[Entry]) -> Result<Digest> {
     }
     entries.sort_by(|left, right| left.path.as_str().cmp(right.path.as_str()));
     reject_duplicates(&entries)?;
-    Ok(hash_canonical_entries(&entries))
+    hash_canonical_entries(&entries)
 }
 
 fn reject_duplicates(entries: &[Entry]) -> Result<()> {
@@ -173,16 +176,23 @@ fn reject_duplicates(entries: &[Entry]) -> Result<()> {
     Ok(())
 }
 
-fn hash_canonical_entries(entries: &[Entry]) -> Digest {
+fn hash_canonical_entries(entries: &[Entry]) -> Result<Digest> {
     let mut hasher = Sha256::new();
     for entry in entries {
-        let path = entry.path.as_str().as_bytes();
-        hasher.update((path.len() as u32).to_le_bytes());
-        hasher.update(path);
+        let path = entry.path.as_str();
+        let path_len = u32::try_from(path.len()).map_err(|_| Error::InvalidPath {
+            path: path.to_owned(),
+            reason: format!(
+                "path is {} bytes, longer than the u32 digest encoding limit",
+                path.len()
+            ),
+        })?;
+        hasher.update(path_len.to_le_bytes());
+        hasher.update(path.as_bytes());
         hasher.update(entry.sha256);
         hasher.update(entry.size.to_le_bytes());
     }
-    hasher.finalize().into()
+    Ok(hasher.finalize().into())
 }
 
 /// Resolve a validated package-relative path against `root`, rejecting links in any component and
