@@ -8,7 +8,15 @@
 
 [advisories]
 db-urls = ["https://github.com/rustsec/advisory-db"]
-ignore = []
+# Exceptions (ADR-0029). Each ignored advisory is a recorded reason, mirrored in
+# `.cargo/audit.toml` because `cargo audit` does not read this file.
+#
+# | Advisory | Crate | Reason | Decision |
+# |---|---|---|---|
+# | `RUSTSEC-2026-0620` | `curve25519-dalek 4.1.3` (via `ed25519-dalek 2.2.0`) | Scalar-multiplication bug in the AVX-512 backend only. For 4.0–4.1.3 that backend is selected only on nightly Rust with AVX-512 host features; the workspace pins stable 1.98.1. Fixed in `curve25519-dalek 5.1.0`, which `ed25519-dalek 2.2.0`'s `^4` requirement cannot use (`ed25519-dalek 3.0` would also duplicate `sha2`/`digest` versions). Revisit when `ed25519-dalek` moves to `curve25519-dalek` 5.1. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
+ignore = [
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512-only bug in curve25519-dalek 4.x, reachable only on nightly Rust; workspace pins stable 1.98.1. Fixed in 5.1.0, which ed25519-dalek 2.2.0's ^4 requirement cannot use" },
+]
 # A vulnerability advisory is an error (cargo-deny has no warn level for them).
 # Unmaintained advisories fail for workspace dependencies; yanked crates are
 # reported as warnings and triaged, never silently ignored (ADR-0029).
@@ -49,13 +57,20 @@ allow = [
 # build time and binary size stay visible).
 multiple-versions = "deny"
 wildcards = "deny"
-# Duplicate versions are denied unless a crate is listed here with a reason,
-# e.g. { crate = "foo@1.2.3", reason = "bar requires 1.x while the rest uses 2.x" }.
+# Duplicate versions are denied unless a crate is listed here with a reason.
+# Exceptions (ADR-0029), one row per skipped version:
+#
+# | Crate | Reason | Decision |
+# |---|---|---|
+# | `hashbrown@0.15.5` | `sqlx-core 0.8.6` pins `hashbrown 0.15` directly and through `hashlink 0.10`, while `indexmap 2.x` uses `hashbrown 0.17`; no sqlx 0.8 release aligns them. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
+# | `redox_syscall@0.5.18` | Redox-only target dependency: `parking_lot_core 0.9` (via sqlx-core/futures-intrusive) needs 0.5 while `libredox`/`whoami` (sqlx-postgres) needs 0.9; neither is compiled on Linux or Windows targets. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
+# | `syn@2.0.119` | `bitcode_derive 0.6.9` (the exact protocol pin, networking.md §11, ADR-0016) and `curve25519-dalek-derive 0.1.1` (via `ed25519-dalek 2.2.0`) require syn 2 while the rest of the workspace uses syn 3; neither derive crate has a syn 3 release. | [ADR-0016](docs/plan/decisions/0016-base-stack.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
+# | `windows-sys@0.48.0` | `sqlx-postgres 0.8.6`'s Windows-only `etcetera 0.8` needs windows-sys 0.48 while tokio/mio/socket2/errno use 0.61; no sqlx 0.8 release updates `etcetera`. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 skip = [
-  # bitcode_derive 0.6.9 (the exact protocol pin, networking.md §11, ADR-0016)
-  # generates with syn 2 while the rest of the workspace uses syn 3. Remove
-  # this once the bitcode pin and PROTOCOL move together.
-  { crate = "syn@2.0.119", reason = "bitcode_derive =0.6.9 requires syn 2; the rest of the workspace uses syn 3 (networking.md §11, ADR-0016)" },
+  { crate = "hashbrown@0.15.5", reason = "sqlx-core 0.8 pins hashbrown 0.15 (directly and via hashlink 0.10) while indexmap 2.x uses 0.17" },
+  { crate = "redox_syscall@0.5.18", reason = "Redox-only target dep: parking_lot_core 0.9 needs 0.5 while libredox/whoami uses 0.9; neither is built on Linux or Windows" },
+  { crate = "syn@2.0.119", reason = "bitcode_derive =0.6.9 (networking.md §11, ADR-0016) and curve25519-dalek-derive 0.1.1 require syn 2 while workspace proc-macros use syn 3" },
+  { crate = "windows-sys@0.48.0", reason = "sqlx-postgres 0.8's Windows-only etcetera 0.8 needs windows-sys 0.48 while tokio/mio/socket2 use 0.61" },
 ]
 
 [sources]

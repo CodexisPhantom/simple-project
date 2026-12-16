@@ -22,7 +22,13 @@ bitcode = { version = "=0.6.9", default-features = false, features = ["derive", 
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["fast", "std", "zeroize"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.145"
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "macros"] }
+# The `sqlx` facade declares sqlx-mysql and sqlx-sqlite as optional dependencies, which Cargo.lock
+# records even when the features are off; cargo audit then flags their rsa and libsqlite3-sys
+# dependencies. Depend on the PostgreSQL driver and core directly instead. No TLS feature yet:
+# TLS termination is deferred to M10-010, and rustls/ring adds a C compiler dependency to the
+# cross-compiled windows-clippy job.
+sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "migrate"] }
+sqlx-postgres = { version = "0.8.6", default-features = false, features = ["migrate"] }
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
@@ -47,11 +53,10 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 tracing-appender = "0.2.5"
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v4", "serde"] }
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+zeroize = "1.9.2"
 
 # The services stack is declared up front by M8-001; later M8 issues consume bitcode, time and uuid.
-[workspace.lints.cargo]
-unused_workspace_dependencies = "allow"
-
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"

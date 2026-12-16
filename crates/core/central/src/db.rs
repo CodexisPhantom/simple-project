@@ -1,13 +1,16 @@
 //! PostgreSQL pool construction and embedded migrations.
 //!
-//! Migrations run once on boot through `sqlx::migrate!`. If the database is
-//! down at boot, the failure is logged once, a lazy pool is kept for later
-//! requests, and `/v1/healthz` reports `503` instead of aborting the process.
+//! Migrations are embedded at compile time and run through the sqlx migrator.
+//! If the database is down at boot, the failure is logged once, a lazy pool is
+//! kept for later requests, and `/v1/healthz` reports `503` instead of aborting
+//! the process; the health probe retries the migrations until they succeed.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
-use sqlx::postgres::{PgConnection, PgPoolOptions};
-use sqlx::{Connection, PgPool};
+use sqlx_core::connection::Connection;
+use sqlx_core::migrate::{Migration, MigrationType, Migrator};
+use sqlx_postgres::{PgConnection, PgPool, PgPoolOptions};
 
 use crate::config::Config;
 use crate::error::Result;
@@ -43,13 +46,32 @@ pub(crate) async fn connect(config: &Config) -> Result<PgPool> {
 
 /// Apply every embedded migration in `migrations/` to `pool`.
 pub(crate) async fn migrate(pool: &PgPool) -> Result<()> {
-    sqlx::migrate!("./migrations").run(pool).await?;
+    migrator().run(pool).await?;
     Ok(())
+}
+
+/// Build the migrator from the migration scripts embedded in the binary.
+///
+/// This is the `sqlx::migrate!` result without the `sqlx` facade or proc-macro
+/// crate: the facade's `migrate` feature pulls the MySQL and SQLite drivers into
+/// `Cargo.lock`, and `sqlx-macros` is only a build-time convenience. Keep this
+/// list in step with `migrations/` (`<version>_<description>.sql`).
+fn migrator() -> Migrator {
+    Migrator {
+        migrations: Cow::Owned(vec![Migration::new(
+            1,
+            Cow::Borrowed("account"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0001_account.sql")),
+            false,
+        )]),
+        ..Migrator::DEFAULT
+    }
 }
 
 /// Check that the pool can answer a trivial query.
 pub(crate) async fn ping(pool: &PgPool) -> Result<()> {
-    sqlx::query("SELECT 1").execute(pool).await?;
+    sqlx_core::query::query("SELECT 1").execute(pool).await?;
     Ok(())
 }
 
@@ -77,11 +99,11 @@ mod tests {
 
         // The account schema itself is idempotent if applied directly twice.
         let sql = include_str!("../migrations/0001_account.sql");
-        sqlx::raw_sql(sql)
+        sqlx_core::raw_sql::raw_sql(sql)
             .execute(&pool)
             .await
             .expect("first direct 0001_account.sql apply");
-        sqlx::raw_sql(sql)
+        sqlx_core::raw_sql::raw_sql(sql)
             .execute(&pool)
             .await
             .expect("second direct 0001_account.sql apply");

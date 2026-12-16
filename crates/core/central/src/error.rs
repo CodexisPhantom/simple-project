@@ -62,10 +62,10 @@ pub enum Error {
     NoSigningKey,
     /// An Ed25519 key or signature failed verification.
     #[error("signature verification failed: {0}")]
-    Signature(#[from] ed25519_dalek::SignatureError),
+    Signature(String),
     /// A PostgreSQL operation failed.
     #[error("database error: {0}")]
-    Database(#[from] sqlx::Error),
+    Database(#[from] sqlx_core::Error),
     /// Opening the initial PostgreSQL connection exceeded the request timeout.
     #[error("database connection timed out after {timeout_ms} ms")]
     DatabaseTimeout {
@@ -74,7 +74,7 @@ pub enum Error {
     },
     /// Applying embedded migrations failed.
     #[error("database migration failed: {0}")]
-    Migrate(#[from] sqlx::migrate::MigrateError),
+    Migrate(#[from] sqlx_core::migrate::MigrateError),
 }
 
 /// The result type used by fallible `sixm-central` operations.
