@@ -46,6 +46,55 @@ pub fn default_path(role: Role) -> PathBuf {
     sixm_telemetry::paths::data_dir(role).join("config.toml")
 }
 
+/// Loads one typed table (for example `[ui]`) from the shared config file at
+/// `path`.
+///
+/// Reading and TOML error locations match [`Config::load`]. Unknown sections
+/// and keys are ignored by the caller's serde type; an absent table yields
+/// `T::default()` and a missing file is [`Error::ConfigNotFound`].
+pub fn load_section<T>(path: impl AsRef<Path>, section: &str) -> Result<T>
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    let path = path.as_ref();
+    let text = read_file(path)?;
+    let mut table: toml::Table = toml::from_str(&text).map_err(|source| {
+        let (line, column) = source
+            .span()
+            .map(|span| line_and_column(&text, span.start))
+            .unwrap_or((1, 1));
+        Error::ConfigParse {
+            path: path.to_path_buf(),
+            line,
+            column,
+            source: Box::new(source),
+        }
+    })?;
+    let Some(value) = table.remove(section) else {
+        return Ok(T::default());
+    };
+    value.try_into().map_err(|source| Error::ConfigSection {
+        path: path.to_path_buf(),
+        section: section.to_owned(),
+        source: Box::new(source),
+    })
+}
+
+fn read_file(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path).map_err(|source| {
+        if source.kind() == std::io::ErrorKind::NotFound {
+            Error::ConfigNotFound {
+                path: path.to_path_buf(),
+            }
+        } else {
+            Error::ConfigRead {
+                path: path.to_path_buf(),
+                source,
+            }
+        }
+    })
+}
+
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
 struct FileConfig {
@@ -94,18 +143,7 @@ impl Config {
     /// environment.
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let text = std::fs::read_to_string(path).map_err(|source| {
-            if source.kind() == std::io::ErrorKind::NotFound {
-                Error::ConfigNotFound {
-                    path: path.to_path_buf(),
-                }
-            } else {
-                Error::ConfigRead {
-                    path: path.to_path_buf(),
-                    source,
-                }
-            }
-        })?;
+        let text = read_file(path)?;
         let config = Self::from_toml_str(&text, path)?;
         Ok(config.with_env_overrides())
     }
@@ -340,5 +378,62 @@ id = "larp"
     fn unknown_schema_warns_and_continues() {
         let config = Config::from_toml_str("schema = 99\n", Path::new("test.toml")).unwrap();
         assert_eq!(config.schema, 99);
+    }
+
+    #[derive(Debug, Default, PartialEq, serde::Deserialize)]
+    #[serde(default)]
+    struct TestUiSection {
+        max_fps: u32,
+        dev_tools: bool,
+    }
+
+    #[test]
+    fn load_section_reads_table_and_defaults_absent_section() {
+        let dir = std::env::temp_dir();
+        let file = dir.join(format!(
+            "sixm-config-section-test-{}-read.toml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &file,
+            "schema = 1\n[ui]\nmax_fps = 30\ndev_tools = true\n[log]\nconsole = false\n",
+        )
+        .unwrap();
+        let section: TestUiSection = super::load_section(&file, "ui").unwrap();
+        assert_eq!(
+            section,
+            TestUiSection {
+                max_fps: 30,
+                dev_tools: true,
+            }
+        );
+        let absent: TestUiSection = super::load_section(&file, "launcher").unwrap();
+        assert_eq!(absent, TestUiSection::default());
+        std::fs::remove_file(&file).ok();
+    }
+
+    #[test]
+    fn load_section_reports_missing_file_and_invalid_section() {
+        let dir = std::env::temp_dir();
+        let missing = dir.join(format!(
+            "sixm-config-section-test-{}-missing.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&missing);
+        match super::load_section::<TestUiSection>(&missing, "ui") {
+            Err(crate::Error::ConfigNotFound { path }) => assert_eq!(path, missing),
+            other => panic!("expected ConfigNotFound, got {other:?}"),
+        }
+
+        let invalid = dir.join(format!(
+            "sixm-config-section-test-{}-invalid.toml",
+            std::process::id()
+        ));
+        std::fs::write(&invalid, "[ui]\nmax_fps = \"fast\"\n").unwrap();
+        match super::load_section::<TestUiSection>(&invalid, "ui") {
+            Err(crate::Error::ConfigSection { section, .. }) => assert_eq!(section, "ui"),
+            other => panic!("expected ConfigSection, got {other:?}"),
+        }
+        std::fs::remove_file(&invalid).ok();
     }
 }

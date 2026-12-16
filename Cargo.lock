@@ -465,6 +465,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sixm-ui"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sixm-common",
+ "thiserror",
+]
+
+[[package]]
 name = "sixm-world"
 version = "0.1.0"
 
