@@ -187,7 +187,11 @@ fn install(
         );
     }
 
-    let _sweep = sweep(role, settings, None);
+    // Sweep only when file logging opened cleanly: a failed open means the log dir is
+    // unusable (or not ours to touch), and sweeping would emit a second warning.
+    if settings.file && file_error.is_none() {
+        sweep(role, settings, None);
+    }
 
     Ok(LoggingGuard::new(
         Some(worker_guard),
