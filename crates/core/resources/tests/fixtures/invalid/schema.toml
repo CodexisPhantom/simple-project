@@ -1,0 +1,8 @@
+manifest_version = 1
+name = "phone"
+version = "1.0.0"
+
+[[events]]
+name = "phone:send"
+direction = "client_to_server"
+fields = { amount = "mystery" }
