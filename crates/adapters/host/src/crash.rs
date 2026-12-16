@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use sixm_telemetry::crash::record::{self, Fields, RECORD_CAP, Registers};
 use sixm_telemetry::paths::{self, Role};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FlushFileBuffers, SetEndOfFile, SetFilePointerEx, WriteFile,
@@ -31,7 +31,8 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 use windows_sys::Win32::System::ProcessStatus::{K32GetModuleInformation, MODULEINFO};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, CreateThread, GetCurrentProcess, INFINITE, SetEvent, WaitForSingleObject,
+    CREATE_SUSPENDED, CreateEventW, CreateThread, GetCurrentProcess, INFINITE, ResumeThread,
+    SetEvent, TerminateThread, WaitForSingleObject,
 };
 
 use crate::error::{Error, Result, last_error};
@@ -117,18 +118,32 @@ impl Drop for ArmGuard {
         if state_ptr.is_null() {
             return;
         }
-        // SAFETY: the pointer came from Box::into_raw in arm_crash_handling and is uniquely
-        // owned again here after the handler has been removed.
+        // SAFETY: state_ptr came from Box::into_raw in arm_crash_handling and the handler is
+        // removed, but the crash thread may still hold a shared reference to CrashState. Read
+        // only through raw pointers until that thread has exited.
+        let (start_event, crash_thread, shutdown) = unsafe {
+            (
+                std::ptr::addr_of!((*state_ptr).start_event).read(),
+                std::ptr::addr_of!((*state_ptr).crash_thread).read(),
+                std::ptr::addr_of!((*state_ptr).shutdown),
+            )
+        };
+        // SAFETY: all three fields live in the state while the crash thread may still run; the
+        // shutdown flag and start event wake it and the wait is bounded.
+        let wait = unsafe {
+            (*shutdown).store(true, Ordering::Release);
+            SetEvent(start_event);
+            WaitForSingleObject(crash_thread, 5_000)
+        };
+        if wait != WAIT_OBJECT_0 {
+            // The crash thread may still be inside MiniDumpWriteDump and using the state, its
+            // handles and dbghelp.dll. Leak the state and handles instead of freeing them under
+            // a live thread; the process is exiting and the OS reclaims them.
+            return;
+        }
+        // SAFETY: the crash thread has exited and was the last user of CrashState, so the leaked
+        // Box is uniquely owned again.
         let state = unsafe { Box::from_raw(state_ptr) };
-        state.shutdown.store(true, Ordering::Release);
-        // SAFETY: start_event is a valid event handle for the state's lifetime.
-        unsafe {
-            SetEvent(state.start_event);
-        }
-        // SAFETY: crash_thread is a valid thread handle and the event wakes it.
-        unsafe {
-            WaitForSingleObject(state.crash_thread, 5_000);
-        }
         close_handle(state.crash_thread);
         close_handle(state.start_event);
         close_handle(state.done_event);
@@ -139,8 +154,105 @@ impl Drop for ArmGuard {
         if state.dbghelp_module != 0 {
             // SAFETY: dbghelp_module was loaded by resolve_mini_dump_write_dump at arm.
             unsafe {
-                windows_sys::Win32::Foundation::FreeLibrary(state.dbghelp_module);
+                FreeLibrary(state.dbghelp_module);
             }
+        }
+    }
+}
+
+/// Cleans up resources while `arm_crash_handling` is still building the crash state.
+struct ArmCleanup {
+    record_handle: HANDLE,
+    dump_handle: HANDLE,
+    dbghelp_module: HMODULE,
+    start_event: HANDLE,
+    done_event: HANDLE,
+    state: *mut CrashState,
+    veh: *mut c_void,
+    thread: HANDLE,
+}
+
+impl ArmCleanup {
+    fn new() -> Self {
+        Self {
+            record_handle: 0,
+            dump_handle: 0,
+            dbghelp_module: 0,
+            start_event: 0,
+            done_event: 0,
+            state: null_mut(),
+            veh: null_mut(),
+            thread: 0,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.record_handle = 0;
+        self.dump_handle = 0;
+        self.dbghelp_module = 0;
+        self.start_event = 0;
+        self.done_event = 0;
+        self.state = null_mut();
+        self.veh = null_mut();
+        self.thread = 0;
+    }
+}
+
+impl Drop for ArmCleanup {
+    fn drop(&mut self) {
+        if !self.veh.is_null() {
+            // SAFETY: veh is the handle returned by AddVectoredExceptionHandler for this build.
+            unsafe {
+                RemoveVectoredExceptionHandler(self.veh);
+            }
+        }
+        if self.thread != 0 {
+            // SAFETY: the thread was created suspended and never resumed on this failure path,
+            // so it never ran its entry point or referenced the state. Terminating it prevents a
+            // dormant thread from outliving the freed state.
+            unsafe {
+                let _ = TerminateThread(self.thread, 1);
+            }
+            close_handle(self.thread);
+        }
+        if self.state.is_null() {
+            release_resources(
+                self.record_handle,
+                self.dump_handle,
+                self.start_event,
+                self.done_event,
+                self.dbghelp_module,
+            );
+            return;
+        }
+        // SAFETY: state came from Box::into_raw and the handler is removed; the crash thread was
+        // never resumed or is terminated above, so no other user remains.
+        let state = unsafe { Box::from_raw(self.state) };
+        release_resources(
+            state.record_handle,
+            state.dump_handle,
+            state.start_event,
+            state.done_event,
+            state.dbghelp_module,
+        );
+    }
+}
+
+fn release_resources(
+    record_handle: HANDLE,
+    dump_handle: HANDLE,
+    start_event: HANDLE,
+    done_event: HANDLE,
+    dbghelp_module: HMODULE,
+) {
+    close_handle(record_handle);
+    close_handle(dump_handle);
+    close_handle(start_event);
+    close_handle(done_event);
+    if dbghelp_module != 0 {
+        // SAFETY: dbghelp_module was loaded by resolve_mini_dump_write_dump for this arm.
+        unsafe {
+            FreeLibrary(dbghelp_module);
         }
     }
 }
@@ -167,61 +279,14 @@ pub fn arm_crash_handling(policy: CrashPolicy) -> Result<ArmGuard> {
     let dump_path_wide = ffi::wide_path(&dump_path);
     let dump_dir_wide = ffi::wide_path(&policy.dump_dir);
 
-    let record_handle = create_record_file(&record_path_wide)?;
-    let dump_handle = match dump::prepare_dump_file(&dump_path_wide) {
-        Ok(handle) => handle,
-        Err(error) => {
-            close_handle(record_handle);
-            return Err(error);
-        }
-    };
-    let (dbghelp_module, mini_dump) = match dump::resolve_mini_dump_write_dump() {
-        Ok(resolved) => resolved,
-        Err(error) => {
-            close_handle(record_handle);
-            close_handle(dump_handle);
-            return Err(error);
-        }
-    };
-    let start_event = match create_event() {
-        Ok(handle) => handle,
-        Err(error) => {
-            close_handle(record_handle);
-            close_handle(dump_handle);
-            // SAFETY: dbghelp_module was loaded by resolve_mini_dump_write_dump.
-            unsafe {
-                windows_sys::Win32::Foundation::FreeLibrary(dbghelp_module);
-            }
-            return Err(error);
-        }
-    };
-    let done_event = match create_event() {
-        Ok(handle) => handle,
-        Err(error) => {
-            close_handle(record_handle);
-            close_handle(dump_handle);
-            close_handle(start_event);
-            // SAFETY: dbghelp_module was loaded by resolve_mini_dump_write_dump.
-            unsafe {
-                windows_sys::Win32::Foundation::FreeLibrary(dbghelp_module);
-            }
-            return Err(error);
-        }
-    };
-    let (module_base, module_size, module_name) = match self_module_range() {
-        Ok(range) => range,
-        Err(error) => {
-            close_handle(record_handle);
-            close_handle(dump_handle);
-            close_handle(start_event);
-            close_handle(done_event);
-            // SAFETY: dbghelp_module was loaded by resolve_mini_dump_write_dump.
-            unsafe {
-                windows_sys::Win32::Foundation::FreeLibrary(dbghelp_module);
-            }
-            return Err(error);
-        }
-    };
+    let mut cleanup = ArmCleanup::new();
+    cleanup.record_handle = create_record_file(&record_path_wide)?;
+    cleanup.dump_handle = dump::prepare_dump_file(&dump_path_wide)?;
+    let (dbghelp_module, mini_dump) = dump::resolve_mini_dump_write_dump()?;
+    cleanup.dbghelp_module = dbghelp_module;
+    cleanup.start_event = create_event()?;
+    cleanup.done_event = create_event()?;
+    let (module_base, module_size, module_name) = self_module_range()?;
 
     let state = Box::new(CrashState {
         policy,
@@ -232,12 +297,12 @@ pub fn arm_crash_handling(policy: CrashPolicy) -> Result<ArmGuard> {
         module_name,
         dump_path_display,
         dump_dir_wide,
-        record_handle,
-        dump_handle,
-        dbghelp_module,
+        record_handle: cleanup.record_handle,
+        dump_handle: cleanup.dump_handle,
+        dbghelp_module: cleanup.dbghelp_module,
         mini_dump,
-        start_event,
-        done_event,
+        start_event: cleanup.start_event,
+        done_event: cleanup.done_event,
         crash_thread: 0,
         shutdown: AtomicBool::new(false),
         exception_pointers: AtomicUsize::new(0),
@@ -246,6 +311,32 @@ pub fn arm_crash_handling(policy: CrashPolicy) -> Result<ArmGuard> {
         record_buffer: std::cell::UnsafeCell::new([0u8; RECORD_CAP]),
     });
     let state_ptr = Box::into_raw(state);
+    cleanup.state = state_ptr;
+
+    // Create the crash thread suspended so crash_thread is written with exclusive access to
+    // the state before any handler or thread can observe it. CreateThread(CREATE_SUSPENDED)
+    // does not deliver DLL_THREAD_ATTACH until ResumeThread, after the handler is installed.
+    // SAFETY: the handler function is a valid extern "system" callback for
+    // AddVectoredExceptionHandler; state_ptr is valid and no other thread uses it yet.
+    let thread = unsafe {
+        CreateThread(
+            null_mut(),
+            0,
+            Some(crash_thread_entry),
+            state_ptr.cast::<c_void>(),
+            CREATE_SUSPENDED,
+            null_mut(),
+        )
+    };
+    if thread == 0 {
+        return Err(last_error("CreateThread(crash)"));
+    }
+    cleanup.thread = thread;
+    // SAFETY: the thread is suspended and no handler is installed yet, so state_ptr is
+    // uniquely owned and no other thread holds a reference to the state.
+    unsafe {
+        std::ptr::addr_of_mut!((*state_ptr).crash_thread).write(thread);
+    }
     CRASHED.store(false, Ordering::SeqCst);
     STATE.store(state_ptr as usize, Ordering::Release);
     // SAFETY: the handler function is a valid extern "system" callback for AddVectoredExceptionHandler.
@@ -253,56 +344,21 @@ pub fn arm_crash_handling(policy: CrashPolicy) -> Result<ArmGuard> {
     if veh.is_null() {
         let error = last_error("AddVectoredExceptionHandler");
         STATE.store(0, Ordering::Release);
-        // SAFETY: state_ptr came from Box::into_raw just above and was not published.
-        let state = unsafe { Box::from_raw(state_ptr) };
-        close_handle(state.record_handle);
-        close_handle(state.dump_handle);
-        close_handle(state.start_event);
-        close_handle(state.done_event);
-        // SAFETY: dbghelp_module was loaded for this state.
-        unsafe {
-            windows_sys::Win32::Foundation::FreeLibrary(state.dbghelp_module);
-        }
         return Err(error);
     }
+    cleanup.veh = veh;
     ARMED.store(true, Ordering::Release);
-    // SAFETY: state_ptr is a valid leaked Box pointer and crash_thread_entry only dereferences it
-    // while the arm guard (or this cleanup path) owns it. The handler is already installed so a
-    // DllMain thread-attach fault raised by CreateThread is caught with loader_lock_window=1.
-    let thread = unsafe {
-        CreateThread(
-            null_mut(),
-            0,
-            Some(crash_thread_entry),
-            state_ptr.cast::<c_void>(),
-            0,
-            null_mut(),
-        )
-    };
-    if thread == 0 {
-        let error = last_error("CreateThread(crash)");
+    // SAFETY: thread is the suspended crash thread handle from CreateThread and its entry
+    // argument is the fully initialised state. Resuming it delivers DLL_THREAD_ATTACH under
+    // the installed handler, which catches a DllMain fault with loader_lock_window=1.
+    let previous = unsafe { ResumeThread(thread) };
+    if previous == u32::MAX {
+        let error = last_error("ResumeThread(crash)");
         ARMED.store(false, Ordering::Release);
         STATE.store(0, Ordering::Release);
-        // SAFETY: veh is the handle just returned by AddVectoredExceptionHandler.
-        unsafe {
-            RemoveVectoredExceptionHandler(veh);
-        }
-        // SAFETY: state_ptr came from Box::into_raw and was not shared with a live thread.
-        let state = unsafe { Box::from_raw(state_ptr) };
-        close_handle(state.record_handle);
-        close_handle(state.dump_handle);
-        close_handle(state.start_event);
-        close_handle(state.done_event);
-        // SAFETY: dbghelp_module was loaded for this state.
-        unsafe {
-            windows_sys::Win32::Foundation::FreeLibrary(state.dbghelp_module);
-        }
         return Err(error);
     }
-    // SAFETY: state_ptr is still uniquely owned and the crash thread has not been signalled.
-    unsafe {
-        (*state_ptr).crash_thread = thread;
-    }
+    cleanup.disarm();
     Ok(ArmGuard { veh_handle: veh })
 }
 
@@ -584,6 +640,17 @@ mod tests {
             std::str::from_utf8(&out[..len]).expect("utf8"),
             "failed:112"
         );
+    }
+
+    #[test]
+    fn dump_result_truncates_a_long_non_ascii_path_at_a_char_boundary() {
+        let mut out = [0u8; 32];
+        let path = format!("C:\\dumps\\{}", "\u{00e9}".repeat(64));
+        let len = dump::DumpResult::Written { bytes: 1 }.format(&path, &mut out);
+        assert!(len <= out.len());
+        let text = std::str::from_utf8(&out[..len])
+            .expect("truncated dump outcome must remain valid UTF-8");
+        assert!(text.starts_with("written path=C:\\dumps\\"), "{text}");
     }
 
     #[test]

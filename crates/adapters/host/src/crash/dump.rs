@@ -64,7 +64,7 @@ impl DumpResult {
         match self {
             Self::Written { bytes } => {
                 let len = copy_into(out, 0, b"written path=");
-                let len = len + copy_into(out, len, path.as_bytes());
+                let len = len + copy_utf8_into(out, len, path);
                 let len = len + copy_into(out, len, b" bytes=");
                 len + decimal_into(out, len, bytes)
             }
@@ -82,6 +82,16 @@ fn copy_into(out: &mut [u8], offset: usize, bytes: &[u8]) -> usize {
     let available = out.len().saturating_sub(offset);
     let count = bytes.len().min(available);
     out[offset..offset + count].copy_from_slice(&bytes[..count]);
+    count
+}
+
+fn copy_utf8_into(out: &mut [u8], offset: usize, text: &str) -> usize {
+    let available = out.len().saturating_sub(offset);
+    let mut count = text.len().min(available);
+    while count > 0 && !text.is_char_boundary(count) {
+        count -= 1;
+    }
+    out[offset..offset + count].copy_from_slice(&text.as_bytes()[..count]);
     count
 }
 
