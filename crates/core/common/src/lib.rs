@@ -4,7 +4,8 @@
 //! The one `tracing` setup for every binary: the `SIXM_LOG` / config / role-default filter,
 //! file and console layers, and a bounded non-blocking ring (4096 lines by default) with a
 //! writer thread behind it. Lines dropped when the ring is full are counted, never blocked on
-//! (observability.md §2.4). Also re-exports the diagnostic path tree for binary authors.
+//! (observability.md §2.4). Also re-exports the diagnostic path tree for binary authors and owns
+//! the shared ids: [`EntityId`], [`ClientId`], [`SessionId`] and the wrapping [`Tick`] counter.
 //!
 //! # Must not
 //! Let a binary build its own subscriber: call [`logging::init`] instead.
@@ -18,15 +19,18 @@
 //!
 //! # Entry points
 //! `Error` and `Result` (module `error`), [`logging::init`], [`LogSettings`], [`LoggingGuard`],
-//! [`logging::Throttle`] and [`paths`].
+//! [`logging::Throttle`], [`paths`], [`EntityId`], [`ClientId`], [`SessionId`] and [`Tick`]
+//! (module `id`).
 #![forbid(unsafe_code)]
 
 pub mod config;
 pub mod error;
+pub mod id;
 pub mod logging;
 pub mod paths;
 
 pub use config::{Config, ConfigError};
 pub use error::{Error, Result};
+pub use id::{ClientId, EntityId, SessionId, Tick};
 pub use logging::{LogSettings, LoggingGuard};
 pub use paths::Role;
