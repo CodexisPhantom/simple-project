@@ -9,10 +9,14 @@
 //! Hold logic worth a test; that lives in the core crates.
 //!
 //! # Depends on
-//! Planned: `sixm-client-core`, `sixm-game-api`, `sixm-sync`, `sixm-net`, `sixm-proto`,
-//! `sixm-common`. None yet.
+//! `sixm-telemetry`; planned: `sixm-client-core`, `sixm-game-api`, `sixm-sync`, `sixm-net`,
+//! `sixm-proto`, `sixm-common`.
 //!
 //! # Entry points
 //! `main`.
 
-fn main() {}
+use sixm_telemetry::Role;
+
+fn main() {
+    sixm_telemetry::crash::panic_hook::install(Role::Bot);
+}

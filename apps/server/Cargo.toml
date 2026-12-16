@@ -7,10 +7,10 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
-[lints]
-workspace = true
-
 [dependencies]
 sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
 sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 tracing = { workspace = true }
+
+[lints]
+workspace = true

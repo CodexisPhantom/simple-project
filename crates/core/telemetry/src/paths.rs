@@ -3,16 +3,15 @@
 //! ```text
 //! <root>\                       (Windows: %LOCALAPPDATA%\SixM)
 //!   logs\<role>\                (Linux: $XDG_STATE_HOME/sixm, fallback ~/.local/state/sixm)
-//!   dumps\<role>\
+//!   dumps\<role>-<pid>-<start-unix>.{txt,dmp}
 //!   status\
 //!   sessions\<session-id>\
 //! ```
 //!
 //! Signatures follow the issue specs (`data_dir(role)` per M0-002,
 //! `dump_dir(role)` per M0-010, `status_dir()` per launcher.md §9.2);
-//! resulting paths follow the §2.3 tree, with one deviation: the tree's
-//! `dumps\` is flat with the role in the file name, while [`dump_dir`]
-//! scopes the directory itself.
+//! resulting paths follow the §2.3 tree: `dumps\` is flat with the role in
+//! the file name, like the launcher's export root.
 //!
 //! Pure functions of the role and the environment: nothing here creates a
 //! directory. Rust std has no directories API, so the root is read from
@@ -69,18 +68,27 @@ pub fn log_dir(role: Role) -> PathBuf {
     data_dir(role).join("logs").join(role.as_str())
 }
 
-/// `<root>/dumps/<role>/`, one directory per binary role, parallel to
-/// `logs/<role>/`.
+/// `<root>/dumps/`, the flat directory shared by every binary role
+/// (observability.md §2.3). The role is carried by the artefact file name
+/// (`dumps/<role>-<pid>-<start-unix>.txt`) via [`crash_record_path`].
 ///
-/// Deviation from observability.md §2.3, whose `dumps\` directory is flat
-/// with the role carried by the file name
-/// (`dumps\<role>-<pid>-<start-unix>.txt`): M0-010 consumes
-/// `dump_dir(role)`, so the directory itself is role-scoped here and the
-/// exact result is `<root>/dumps/<role>/`. Crash records and minidumps
-/// written under it may keep or drop the now-redundant `<role>-`
-/// file-name prefix.
-pub fn dump_dir(role: Role) -> PathBuf {
-    data_dir(role).join("dumps").join(role.as_str())
+/// The signature keeps the `role` parameter for callers and future
+/// role-specific overrides, but every role returns the same directory: the
+/// launcher's export reads one flat `dumps\` folder for the newest records
+/// and dumps, and the role in the directory name would nest them one level
+/// away from the documented tree.
+pub fn dump_dir(_role: Role) -> PathBuf {
+    state_root().join("dumps")
+}
+
+/// The §2.3 artefact name inside [`dump_dir`]: `<role>-<pid>-<start-unix>.<ext>`.
+pub fn dump_file_name(role: Role, pid: u32, start_unix: u64, extension: &str) -> String {
+    format!("{}-{}-{}.{}", role.as_str(), pid, start_unix, extension)
+}
+
+/// `<root>/dumps/<role>-<pid>-<start-unix>.txt`, the panic/crash record path.
+pub fn crash_record_path(role: Role, pid: u32, start_unix: u64) -> PathBuf {
+    dump_dir(role).join(dump_file_name(role, pid, start_unix, "txt"))
 }
 
 /// `<root>/status/`, holding the client status file. Takes no role: the
@@ -136,7 +144,10 @@ fn non_empty(value: Option<&OsStr>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Role, data_dir, dump_dir, log_dir, session_dir, state_root_from, status_dir};
+    use super::{
+        Role, crash_record_path, data_dir, dump_dir, dump_file_name, log_dir, session_dir,
+        state_root_from, status_dir,
+    };
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
 
@@ -200,16 +211,18 @@ mod tests {
         assert_eq!(log_dir(Role::Bot), root.join("logs").join("bot"));
         assert_eq!(log_dir(Role::Launcher), root.join("logs").join("launcher"));
         assert_eq!(log_dir(Role::Services), root.join("logs").join("services"));
-        assert_eq!(dump_dir(Role::Client), root.join("dumps").join("client"));
-        assert_eq!(dump_dir(Role::Server), root.join("dumps").join("server"));
-        assert_eq!(dump_dir(Role::Bot), root.join("dumps").join("bot"));
+        assert_eq!(dump_dir(Role::Client), root.join("dumps"));
+        assert_eq!(dump_dir(Role::Server), root.join("dumps"));
+        assert_eq!(dump_dir(Role::Bot), root.join("dumps"));
+        assert_eq!(dump_dir(Role::Launcher), root.join("dumps"));
+        assert_eq!(dump_dir(Role::Services), root.join("dumps"));
         assert_eq!(
-            dump_dir(Role::Launcher),
-            root.join("dumps").join("launcher")
+            dump_file_name(Role::Server, 123, 1_767_225_600, "txt"),
+            "server-123-1767225600.txt"
         );
         assert_eq!(
-            dump_dir(Role::Services),
-            root.join("dumps").join("services")
+            crash_record_path(Role::Server, 123, 1_767_225_600),
+            root.join("dumps").join("server-123-1767225600.txt")
         );
         assert_eq!(status_dir(), root.join("status"));
         assert_eq!(session_dir(42), root.join("sessions").join("42"));
