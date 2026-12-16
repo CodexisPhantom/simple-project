@@ -3,7 +3,9 @@
 //!
 //! Run with `cargo bench -p sixm-common --bench log_hot_path`. It prints p50 and p99 per event
 //! over fixed-size batches against the documented budgets and records criterion estimates for the
-//! CI baseline comparison. If `SIXM_LOG` is set in the
+//! CI baseline comparison. A budget excess exits non-zero unless
+//! `SIXM_BENCH_ALLOW_BUDGET_EXCESS=1` is set; the CI bench job sets it because hosted Windows and
+//! Ubuntu runners have both observed over the 150 ns p50 budget. If `SIXM_LOG` is set in the
 //! environment, the benchmark re-runs itself with that variable removed so the configured
 //! filter decides what is enabled.
 //!
@@ -15,6 +17,7 @@
 //! reported `ring_dropped` count is expected; every event still formats the line and attempts
 //! the bounded push on the caller thread.
 
+use std::ffi::OsString;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -28,6 +31,53 @@ const TRIALS: usize = 5;
 const DISABLED_BUDGET_NS: f64 = 5.0;
 const ENABLED_P50_BUDGET_NS: f64 = 150.0;
 const ENABLED_P99_BUDGET_NS: f64 = 250.0;
+const ALLOW_BUDGET_EXCESS_ENV: &str = "SIXM_BENCH_ALLOW_BUDGET_EXCESS";
+
+fn budget_excess_is_fatal() -> bool {
+    std::env::var(ALLOW_BUDGET_EXCESS_ENV).map_or(true, |value| value != "1")
+}
+
+fn should_run_manual_measurement(args: impl IntoIterator<Item = OsString>) -> bool {
+    let mut args = args.into_iter();
+    let _program = args.next();
+    let mut has_bench_flag = false;
+    let mut expects_value = false;
+    for arg in args {
+        if expects_value {
+            expects_value = false;
+            continue;
+        }
+        let Some(arg) = arg.to_str() else {
+            return false;
+        };
+        match arg {
+            "--bench" => has_bench_flag = true,
+            "--list" | "--help" | "-h" | "--version" | "-V" | "--test" | "--profile-time"
+            | "--" => return false,
+            "-c"
+            | "--color"
+            | "--colour"
+            | "-s"
+            | "--save-baseline"
+            | "-b"
+            | "--baseline"
+            | "--format"
+            | "--load-baseline"
+            | "--sample-size"
+            | "--warm-up-time"
+            | "--measurement-time"
+            | "--nresamples"
+            | "--noise-threshold"
+            | "--confidence-level"
+            | "--significance-level"
+            | "--plotting-backend"
+            | "--output-format" => expects_value = true,
+            flag if flag.starts_with('-') => {}
+            _filter => return false,
+        }
+    }
+    has_bench_flag && !expects_value
+}
 
 struct Stats {
     p50: f64,
@@ -74,10 +124,11 @@ fn measure(mut event: impl FnMut(usize), batch: usize) -> Stats {
 }
 
 fn main() {
+    let args = std::env::args_os().collect::<Vec<_>>();
     if std::env::var_os("SIXM_LOG").is_some() {
         let exe = std::env::current_exe().expect("current bench executable");
         let status = std::process::Command::new(exe)
-            .args(std::env::args_os().skip(1))
+            .args(args.iter().skip(1))
             .env_remove("SIXM_LOG")
             .status()
             .expect("re-run bench without SIXM_LOG");
@@ -101,45 +152,54 @@ fn main() {
     let guard = sixm_common::logging::init(sixm_common::Role::Server, &settings)
         .expect("initialise benchmark logging");
 
-    // Warm up both callsites (first evaluation can register callsites and take a slow path).
-    for _ in 0..1_000 {
-        tracing::trace!(target: "bench_disabled", "disabled");
-        tracing::info!(target: "bench_enabled", value = 1u64, "enabled");
-    }
-
-    let disabled = measure(
-        |_| {
+    if should_run_manual_measurement(args.iter().cloned()) {
+        // Warm up both callsites (first evaluation can register callsites and take a slow path).
+        for _ in 0..1_000 {
             tracing::trace!(target: "bench_disabled", "disabled");
-        },
-        DISABLED_BATCH,
-    );
-    let enabled = measure(
-        |index| {
-            tracing::info!(
-                target: "bench_enabled",
-                value = std::hint::black_box(index as u64),
-                "enabled"
-            );
-        },
-        ENABLED_BATCH,
-    );
+            tracing::info!(target: "bench_enabled", value = 1u64, "enabled");
+        }
 
-    let dropped = guard.dropped_lines();
+        let disabled = measure(
+            |_| {
+                tracing::trace!(target: "bench_disabled", "disabled");
+            },
+            DISABLED_BATCH,
+        );
+        let enabled = measure(
+            |index| {
+                tracing::info!(
+                    target: "bench_enabled",
+                    value = std::hint::black_box(index as u64),
+                    "enabled"
+                );
+            },
+            ENABLED_BATCH,
+        );
 
-    println!(
-        "disabled_callsite: p50={:.2} ns, p99={:.2} ns (budget: <= {DISABLED_BUDGET_NS} ns)",
-        disabled.p50, disabled.p99
-    );
-    println!(
-        "enabled_info: p50={:.2} ns, p99={:.2} ns (budget: p50 <= {ENABLED_P50_BUDGET_NS} ns, \
-         p99 <= {ENABLED_P99_BUDGET_NS} ns), ring_dropped={dropped}",
-        enabled.p50, enabled.p99
-    );
+        let dropped = guard.dropped_lines();
 
-    let disabled_ok = disabled.p50 <= DISABLED_BUDGET_NS && disabled.p99 <= DISABLED_BUDGET_NS;
-    let enabled_ok = enabled.p50 <= ENABLED_P50_BUDGET_NS && enabled.p99 <= ENABLED_P99_BUDGET_NS;
-    if !disabled_ok || !enabled_ok {
-        eprintln!("log_hot_path budget exceeded");
+        println!(
+            "disabled_callsite: p50={:.2} ns, p99={:.2} ns (budget: <= {DISABLED_BUDGET_NS} ns)",
+            disabled.p50, disabled.p99
+        );
+        println!(
+            "enabled_info: p50={:.2} ns, p99={:.2} ns (budget: p50 <= {ENABLED_P50_BUDGET_NS} ns, \
+             p99 <= {ENABLED_P99_BUDGET_NS} ns), ring_dropped={dropped}",
+            enabled.p50, enabled.p99
+        );
+
+        let disabled_ok = disabled.p50 <= DISABLED_BUDGET_NS && disabled.p99 <= DISABLED_BUDGET_NS;
+        let enabled_ok =
+            enabled.p50 <= ENABLED_P50_BUDGET_NS && enabled.p99 <= ENABLED_P99_BUDGET_NS;
+        if !disabled_ok || !enabled_ok {
+            eprintln!("log_hot_path budget exceeded");
+            if budget_excess_is_fatal() {
+                drop(guard);
+                std::fs::remove_dir_all(&dir).ok();
+                std::process::exit(1);
+            }
+            eprintln!("continuing without failing because {ALLOW_BUDGET_EXCESS_ENV}=1");
+        }
     }
 
     let mut criterion = Criterion::default().configure_from_args();
