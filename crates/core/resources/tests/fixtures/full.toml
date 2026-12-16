@@ -1,0 +1,59 @@
+manifest_version = 1
+name = "phone"
+version = "1.2.0"
+author = "Example"
+description = "In-game phone with typed events"
+license = "MIT"
+
+shared_scripts = ["shared/config.lua"]
+client_scripts = ["client/main.lua", "client/ui.lua"]
+server_scripts = ["server/main.lua"]
+
+files   = ["data/contacts.json", "ui/index.html", "ui/app.js", "ui/style.css"]
+ui_page = "ui/index.html"
+
+dependencies = ["core@^0.3", "sixm-db@>=1.0,<2"]
+
+capabilities = ["game.read", "game.write", "statebag.read"]
+
+[limits]
+# At or below the §4 defaults; a raise needs an operator grant in server.cfg.
+memory_mb       = 4
+cpu_ms_per_tick = 0.5
+threads         = 32
+
+[[ui_callbacks]]
+name      = "close"
+direction = "page_to_script"
+returns   = "bool"
+
+[[ui_callbacks]]
+name      = "contacts"
+direction = "script_to_page"
+fields    = { contacts = "list<string:1..64>" }
+
+[[events]]
+name        = "phone:send"
+direction   = "client_to_server"
+rate        = 8
+burst       = 16
+max_payload = 512
+fields      = { to = "player", text = "string:1..280" }
+
+[[events]]
+name        = "phone:receive"
+direction   = "server_to_client"
+rate        = 16
+burst       = 32
+fields      = { from = "player", text = "string:1..280", at = "i64:0..9999999999" }
+
+[[exports]]
+name    = "getContactCount"
+side    = "server"
+params  = { player = "player" }
+returns = "u32:0..100000"
+
+[[commands]]
+name       = "phone"
+restricted = false
+args       = { sub = "enum(dial,hangup)" }

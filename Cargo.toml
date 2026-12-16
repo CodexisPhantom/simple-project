@@ -18,8 +18,11 @@ anyhow = "1.0.100"
 # Default features off (00-context.md §5.3 rule 7); `derive` generates the
 # control types and `std` keeps the decoder's scratch buffers reusable.
 bitcode = { version = "=0.6.9", default-features = false, features = ["derive", "std"] }
+camino = "1.2.6"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.145"
+semver = "1.0.28"
+sha2 = "0.10.9"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 retour = "0.4.0-alpha.4"
 windows-sys = { version = "0.52.0", features = [
