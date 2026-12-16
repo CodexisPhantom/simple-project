@@ -116,6 +116,56 @@ fn rejects_parent_absolute_and_windows_paths() {
 }
 
 #[test]
+fn rejects_manifest_entry_path_in_declared_sections() {
+    for section in [
+        "shared_scripts",
+        "client_scripts",
+        "server_scripts",
+        "files",
+    ] {
+        for value in ["resource.toml", "Resource.toml"] {
+            let err = Manifest::parse(&base(&format!("{section} = [\"{value}\"]\n"))).unwrap_err();
+            let message = err.to_string();
+            assert!(message.contains(section), "{message}");
+            assert!(message.contains("manifest entry"), "{message}");
+        }
+    }
+    let err = Manifest::parse(&base("ui_page = \"resource.toml\"\n")).unwrap_err();
+    assert!(err.to_string().contains("ui_page"), "{err}");
+    assert!(err.to_string().contains("manifest entry"), "{err}");
+}
+
+#[test]
+fn rejects_case_variant_duplicate_paths() {
+    let err = Manifest::parse(&base(
+        "client_scripts = [\"client/main.lua\"]\nfiles = [\"Client/Main.lua\"]\n",
+    ))
+    .unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("client/main.lua"), "{message}");
+    assert!(message.contains("Client/Main.lua"), "{message}");
+    assert!(message.contains("client_scripts"), "{message}");
+    assert!(message.contains("case-insensitive"), "{message}");
+
+    let err =
+        Manifest::parse(&base("files = [\"ui/index.html\", \"UI/Index.html\"]\n")).unwrap_err();
+    assert!(err.to_string().contains("case-insensitive"), "{err}");
+
+    let err = Manifest::parse(&base(
+        "files = [\"ui/index.html\"]\nui_page = \"UI/index.html\"\n",
+    ))
+    .unwrap_err();
+    assert!(err.to_string().contains("ui_page"), "{err}");
+    assert!(err.to_string().contains("case-insensitive"), "{err}");
+
+    let manifest = Manifest::parse(&base(
+        "files = [\"ui/index.html\"]\nui_page = \"ui/index.html\"\n",
+    ))
+    .unwrap();
+    assert_eq!(manifest.declared_paths().len(), 1);
+}
+
+#[test]
 fn rejects_bad_dependencies_and_unknown_capability() {
     let err = Manifest::parse(&base("dependencies = [\"core\"]\n")).unwrap_err();
     assert!(err.to_string().contains("dependencies"), "{err}");

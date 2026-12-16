@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Error, Result};
+use crate::manifest::ResourceName;
 use crate::manifest::schema::{MAX_PAYLOAD_BYTES, SchemaType};
-use crate::manifest::{
-    ResourceName, optional_fields, optional_u32, reject_unknown_keys, required_string,
+use crate::manifest::table::{
+    optional_array_tables, optional_fields, optional_u32, reject_unknown_keys, required_string,
 };
 
 /// Default per-event inbound rate (8 per second, scripting.md §10.1).
@@ -64,7 +65,7 @@ pub(super) fn parse_events(
     table: &toml::Table,
     resource_name: &ResourceName,
 ) -> Result<Vec<EventDecl>> {
-    let raw_events = super::optional_array_tables(table, "events")?;
+    let raw_events = optional_array_tables(table, "events")?;
     if raw_events.len() > super::MAX_EVENTS {
         return Err(Error::Manifest {
             key: "events".to_owned(),
@@ -108,10 +109,10 @@ fn parse_event(
         ],
         context,
     )?;
-    let name = required_string(table, "name")?;
+    let name = required_string(table, "name")?.to_owned();
     validate_event_name(&name, resource_name, context)?;
     let direction_text = required_string(table, "direction")?;
-    let direction = Direction::parse(&direction_text).map_err(|reason| Error::Manifest {
+    let direction = Direction::parse(direction_text).map_err(|reason| Error::Manifest {
         key: "events".to_owned(),
         reason: format!("{context} `{name}`: {reason}"),
     })?;

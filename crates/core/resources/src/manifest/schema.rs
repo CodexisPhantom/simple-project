@@ -185,15 +185,14 @@ fn parse_type(input: &str, depth: usize) -> std::result::Result<SchemaType, Stri
 }
 
 fn strip_container<'a>(input: &'a str, name: &str) -> Option<&'a str> {
+    let (open, close) = match name {
+        "list" | "optional" => ('<', '>'),
+        "enum" => ('(', ')'),
+        _ => return None,
+    };
     let rest = input.strip_prefix(name)?;
-    let rest = rest.strip_prefix('<').or_else(|| {
-        if name == "enum" {
-            rest.strip_prefix('(')
-        } else {
-            None
-        }
-    })?;
-    let inner = rest.strip_suffix(if name == "enum" { ")" } else { ">" })?;
+    let rest = rest.strip_prefix(open)?;
+    let inner = rest.strip_suffix(close)?;
     if inner.trim().is_empty() {
         return Some("");
     }
@@ -212,36 +211,36 @@ fn reject_refinement(
 }
 
 fn parse_int(kind: IntKind, refinement: Option<&str>) -> std::result::Result<SchemaType, String> {
-    let (min, max) = parse_range(refinement, kind.name())?;
+    let Some((min_raw, max_raw)) = parse_range(refinement, kind.name())? else {
+        return Ok(SchemaType::Int {
+            kind,
+            min: None,
+            max: None,
+        });
+    };
     let (low, high) = kind.bounds();
-    let mut parsed_min = None;
-    let mut parsed_max = None;
-    if let Some((min_raw, max_raw)) = min.zip(max) {
-        let min = min_raw
-            .parse::<i128>()
-            .map_err(|_| format!("invalid integer bound `{min_raw}` for `{}`", kind.name()))?;
-        let max = max_raw
-            .parse::<i128>()
-            .map_err(|_| format!("invalid integer bound `{max_raw}` for `{}`", kind.name()))?;
-        if min > max {
-            return Err(format!(
-                "range {min}..{max} for `{}` has minimum above maximum",
-                kind.name()
-            ));
-        }
-        if min < low || max > high {
-            return Err(format!(
-                "range {min}..{max} for `{}` is outside the type's range",
-                kind.name()
-            ));
-        }
-        parsed_min = Some(min);
-        parsed_max = Some(max);
+    let min = min_raw
+        .parse::<i128>()
+        .map_err(|_| format!("invalid integer bound `{min_raw}` for `{}`", kind.name()))?;
+    let max = max_raw
+        .parse::<i128>()
+        .map_err(|_| format!("invalid integer bound `{max_raw}` for `{}`", kind.name()))?;
+    if min > max {
+        return Err(format!(
+            "range {min}..{max} for `{}` has minimum above maximum",
+            kind.name()
+        ));
+    }
+    if min < low || max > high {
+        return Err(format!(
+            "range {min}..{max} for `{}` is outside the type's range",
+            kind.name()
+        ));
     }
     Ok(SchemaType::Int {
         kind,
-        min: parsed_min,
-        max: parsed_max,
+        min: Some(min),
+        max: Some(max),
     })
 }
 
@@ -249,86 +248,88 @@ fn parse_float(
     kind: FloatKind,
     refinement: Option<&str>,
 ) -> std::result::Result<SchemaType, String> {
-    let (min, max) = parse_range(refinement, kind.name())?;
-    let mut parsed_min = None;
-    let mut parsed_max = None;
-    if let Some((min_raw, max_raw)) = min.zip(max) {
-        let min = min_raw
-            .parse::<f64>()
-            .map_err(|_| format!("invalid float bound `{min_raw}` for `{}`", kind.name()))?;
-        let max = max_raw
-            .parse::<f64>()
-            .map_err(|_| format!("invalid float bound `{max_raw}` for `{}`", kind.name()))?;
-        if !min.is_finite() || !max.is_finite() {
-            return Err(format!("float bounds for `{}` must be finite", kind.name()));
-        }
-        if min > max {
-            return Err(format!(
-                "range {min}..{max} for `{}` has minimum above maximum",
-                kind.name()
-            ));
-        }
-        parsed_min = Some(min);
-        parsed_max = Some(max);
+    let Some((min_raw, max_raw)) = parse_range(refinement, kind.name())? else {
+        return Ok(SchemaType::Float {
+            kind,
+            min: None,
+            max: None,
+        });
+    };
+    let min = min_raw
+        .parse::<f64>()
+        .map_err(|_| format!("invalid float bound `{min_raw}` for `{}`", kind.name()))?;
+    let max = max_raw
+        .parse::<f64>()
+        .map_err(|_| format!("invalid float bound `{max_raw}` for `{}`", kind.name()))?;
+    if !min.is_finite() || !max.is_finite() {
+        return Err(format!("float bounds for `{}` must be finite", kind.name()));
+    }
+    if kind == FloatKind::F32 && (!(min as f32).is_finite() || !(max as f32).is_finite()) {
+        return Err(format!(
+            "float bounds {min}..{max} for `f32` exceed the finite f32 range"
+        ));
+    }
+    if min > max {
+        return Err(format!(
+            "range {min}..{max} for `{}` has minimum above maximum",
+            kind.name()
+        ));
     }
     Ok(SchemaType::Float {
         kind,
-        min: parsed_min,
-        max: parsed_max,
+        min: Some(min),
+        max: Some(max),
     })
 }
 
 fn parse_string(refinement: Option<&str>) -> std::result::Result<SchemaType, String> {
-    let (min, max) = parse_range(refinement, "string")?;
-    let mut parsed_min = None;
-    let mut parsed_max = None;
-    if let Some((min_raw, max_raw)) = min.zip(max) {
-        let min = min_raw
-            .parse::<usize>()
-            .map_err(|_| format!("invalid string length bound `{min_raw}`"))?;
-        let max = max_raw
-            .parse::<usize>()
-            .map_err(|_| format!("invalid string length bound `{max_raw}`"))?;
-        if min > max {
-            return Err(format!(
-                "range {min}..{max} for `string` has minimum above maximum"
-            ));
-        }
-        if max > MAX_PAYLOAD_BYTES {
-            return Err(format!(
-                "string maximum {max} exceeds the {MAX_PAYLOAD_BYTES}-byte payload cap"
-            ));
-        }
-        parsed_min = Some(min);
-        parsed_max = Some(max);
+    let Some((min_raw, max_raw)) = parse_range(refinement, "string")? else {
+        return Ok(SchemaType::String {
+            min: None,
+            max: None,
+        });
+    };
+    let min = min_raw
+        .parse::<usize>()
+        .map_err(|_| format!("invalid string length bound `{min_raw}`"))?;
+    let max = max_raw
+        .parse::<usize>()
+        .map_err(|_| format!("invalid string length bound `{max_raw}`"))?;
+    if min > max {
+        return Err(format!(
+            "range {min}..{max} for `string` has minimum above maximum"
+        ));
+    }
+    if max > MAX_PAYLOAD_BYTES {
+        return Err(format!(
+            "string maximum {max} exceeds the {MAX_PAYLOAD_BYTES}-byte payload cap"
+        ));
     }
     Ok(SchemaType::String {
-        min: parsed_min,
-        max: parsed_max,
+        min: Some(min),
+        max: Some(max),
     })
 }
 
 fn parse_range<'a>(
     refinement: Option<&'a str>,
     base: &str,
-) -> std::result::Result<(Option<&'a str>, Option<&'a str>), String> {
-    match refinement {
-        None => Ok((None, None)),
-        Some(refinement) => {
-            let (min, max) = refinement
-                .split_once("..")
-                .ok_or_else(|| format!("range for `{base}` must be `min..max`"))?;
-            let min = min.trim();
-            let max = max.trim();
-            if min.is_empty() || max.is_empty() {
-                return Err(format!("range for `{base}` must have both bounds"));
-            }
-            if max.contains("..") {
-                return Err(format!("range for `{base}` has more than one `..`"));
-            }
-            Ok((Some(min), Some(max)))
-        }
+) -> std::result::Result<Option<(&'a str, &'a str)>, String> {
+    let Some(refinement) = refinement else {
+        return Ok(None);
+    };
+    let (min, max) = refinement
+        .split_once("..")
+        .ok_or_else(|| format!("range for `{base}` must be `min..max`"))?;
+    let min = min.trim();
+    let max = max.trim();
+    if min.is_empty() || max.is_empty() {
+        return Err(format!("range for `{base}` must have both bounds"));
     }
+    if max.contains("..") {
+        return Err(format!("range for `{base}` has more than one `..`"));
+    }
+    Ok(Some((min, max)))
 }
 
 fn parse_enum(inner: &str) -> std::result::Result<SchemaType, String> {
@@ -491,6 +492,34 @@ mod tests {
         assert!(
             err_reason(&format!("{}u32{}", "list<".repeat(20), ">".repeat(20))).contains("nesting")
         );
+    }
+
+    #[test]
+    fn rejects_mismatched_container_delimiters() {
+        for input in [
+            "enum<a,b)",
+            "enum(a,b>",
+            "list(a,b>",
+            "list<u32]",
+            "optional[u32]",
+            "optional<u32]",
+        ] {
+            assert!(
+                err_reason(input).contains("unknown schema type"),
+                "{input}: {}",
+                err_reason(input)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_f32_bounds_that_overflow_f32() {
+        let err = err_reason("f32:0..1e100");
+        assert!(err.contains("f32"), "{err}");
+        assert!(err.contains("finite f32 range"), "{err}");
+        let err = err_reason("f32:-1e100..0");
+        assert!(err.contains("finite f32 range"), "{err}");
+        assert!(SchemaType::parse("f64:0..1e100").is_ok());
     }
 
     #[test]

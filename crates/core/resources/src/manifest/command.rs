@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::{Error, Result};
 use crate::manifest::export::validate_decl_name;
 use crate::manifest::schema::SchemaType;
-use crate::manifest::{optional_bool, optional_fields, reject_unknown_keys, required_string};
+use crate::manifest::table::{
+    optional_array_tables, optional_bool, optional_fields, reject_unknown_keys, required_string,
+};
 
 /// One declared console/chat command.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,7 +21,7 @@ pub struct CommandDecl {
 }
 
 pub(super) fn parse_commands(table: &toml::Table) -> Result<Vec<CommandDecl>> {
-    let raw_commands = super::optional_array_tables(table, "commands")?;
+    let raw_commands = optional_array_tables(table, "commands")?;
     if raw_commands.len() > super::MAX_COMMANDS {
         return Err(Error::Manifest {
             key: "commands".to_owned(),
@@ -48,7 +50,7 @@ pub(super) fn parse_commands(table: &toml::Table) -> Result<Vec<CommandDecl>> {
 
 fn parse_command(table: &toml::Table, context: &str) -> Result<CommandDecl> {
     reject_unknown_keys(table, &["name", "args", "restricted"], context)?;
-    let name = required_string(table, "name")?;
+    let name = required_string(table, "name")?.to_owned();
     validate_decl_name(&name, "command", context)?;
     let args = optional_fields(table, "args", &format!("{context} `{name}`"))?;
     let restricted = optional_bool(table, "restricted", false)?;

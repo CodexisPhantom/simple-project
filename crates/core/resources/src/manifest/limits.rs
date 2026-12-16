@@ -4,6 +4,7 @@
 //! operator grant in `server.cfg`; that policy check belongs to M6-010, which can inspect
 //! [`Limits::above_defaults`]. This module only rejects values that cannot be limits at all.
 
+use super::table::{optional_float, optional_u32, reject_unknown_keys};
 use crate::error::{Error, Result};
 
 /// Default server memory cap in MiB (scripting.md §4.3).
@@ -52,56 +53,32 @@ impl Limits {
 }
 
 pub(super) fn parse_limits(table: &toml::Table) -> Result<Limits> {
-    super::reject_unknown_keys(
+    reject_unknown_keys(
         table,
         &["memory_mb", "cpu_ms_per_tick", "threads"],
         "limits",
     )?;
     let defaults = Limits::default();
-    let memory_mb = super::optional_u32(table, "memory_mb")?.unwrap_or(defaults.memory_mb);
+    let memory_mb = optional_u32(table, "memory_mb")?.unwrap_or(defaults.memory_mb);
     if memory_mb == 0 {
         return Err(Error::Manifest {
             key: "limits".to_owned(),
             reason: "memory_mb must be at least 1".to_owned(),
         });
     }
-    if memory_mb > DEFAULT_MEMORY_MB {
-        return Err(Error::Manifest {
-            key: "limits".to_owned(),
-            reason: format!(
-                "memory_mb {memory_mb} exceeds the default cap {DEFAULT_MEMORY_MB}; a raise needs an operator grant in server.cfg"
-            ),
-        });
-    }
     let cpu_ms_per_tick =
-        super::optional_float(table, "cpu_ms_per_tick")?.unwrap_or(defaults.cpu_ms_per_tick);
+        optional_float(table, "cpu_ms_per_tick")?.unwrap_or(defaults.cpu_ms_per_tick);
     if !cpu_ms_per_tick.is_finite() || cpu_ms_per_tick <= 0.0 {
         return Err(Error::Manifest {
             key: "limits".to_owned(),
             reason: "cpu_ms_per_tick must be a finite number greater than 0".to_owned(),
         });
     }
-    if cpu_ms_per_tick > DEFAULT_CPU_MS_PER_TICK {
-        return Err(Error::Manifest {
-            key: "limits".to_owned(),
-            reason: format!(
-                "cpu_ms_per_tick {cpu_ms_per_tick} exceeds the default cap {DEFAULT_CPU_MS_PER_TICK}; a raise needs an operator grant in server.cfg"
-            ),
-        });
-    }
-    let threads = super::optional_u32(table, "threads")?.unwrap_or(defaults.threads);
+    let threads = optional_u32(table, "threads")?.unwrap_or(defaults.threads);
     if threads == 0 {
         return Err(Error::Manifest {
             key: "limits".to_owned(),
             reason: "threads must be at least 1".to_owned(),
-        });
-    }
-    if threads > DEFAULT_THREADS {
-        return Err(Error::Manifest {
-            key: "limits".to_owned(),
-            reason: format!(
-                "threads {threads} exceeds the default cap {DEFAULT_THREADS}; a raise needs an operator grant in server.cfg"
-            ),
         });
     }
     Ok(Limits {
@@ -130,7 +107,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_lowered_limits_and_rejects_raises_without_a_grant() {
+    fn parses_lowered_and_raised_limits_and_reports_raises() {
         let manifest = Manifest::parse(&base(
             "[limits]\nmemory_mb = 4\ncpu_ms_per_tick = 0.25\nthreads = 32\n",
         ))
@@ -140,16 +117,26 @@ mod tests {
         assert_eq!(manifest.limits.threads, 32);
         assert!(manifest.limits.above_defaults().is_empty());
 
-        for (line, needle) in [
+        for (line, field) in [
             ("memory_mb = 64", "memory_mb"),
             ("cpu_ms_per_tick = 0.75", "cpu_ms_per_tick"),
             ("threads = 128", "threads"),
         ] {
-            let err = Manifest::parse(&base(&format!("[limits]\n{line}\n"))).unwrap_err();
-            assert!(err.to_string().contains("limits"), "{err}");
-            assert!(err.to_string().contains(needle), "{err}");
-            assert!(err.to_string().contains("operator grant"), "{err}");
+            let manifest = Manifest::parse(&base(&format!("[limits]\n{line}\n"))).unwrap();
+            assert_eq!(manifest.limits.above_defaults(), vec![field]);
         }
+
+        let manifest = Manifest::parse(&base(
+            "[limits]\nmemory_mb = 64\ncpu_ms_per_tick = 0.75\nthreads = 128\n",
+        ))
+        .unwrap();
+        assert_eq!(manifest.limits.memory_mb, 64);
+        assert_eq!(manifest.limits.cpu_ms_per_tick, 0.75);
+        assert_eq!(manifest.limits.threads, 128);
+        assert_eq!(
+            manifest.limits.above_defaults(),
+            vec!["memory_mb", "cpu_ms_per_tick", "threads"]
+        );
     }
 
     #[test]
@@ -158,6 +145,8 @@ mod tests {
             "memory_mb = 0",
             "cpu_ms_per_tick = 0.0",
             "cpu_ms_per_tick = -0.5",
+            "cpu_ms_per_tick = nan",
+            "cpu_ms_per_tick = inf",
             "threads = 0",
         ] {
             let err = Manifest::parse(&base(&format!("[limits]\n{line}\n"))).unwrap_err();

@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Error, Result};
 use crate::manifest::schema::SchemaType;
-use crate::manifest::{
-    optional_fields, optional_schema_type, reject_unknown_keys, required_string,
+use crate::manifest::table::{
+    optional_array_tables, optional_fields, optional_schema_type, reject_unknown_keys,
+    required_string,
 };
 
 /// Which side an export is registered on.
@@ -52,7 +53,7 @@ pub struct ExportDecl {
 }
 
 pub(super) fn parse_exports(table: &toml::Table) -> Result<Vec<ExportDecl>> {
-    let raw_exports = super::optional_array_tables(table, "exports")?;
+    let raw_exports = optional_array_tables(table, "exports")?;
     if raw_exports.len() > super::MAX_EXPORTS {
         return Err(Error::Manifest {
             key: "exports".to_owned(),
@@ -85,10 +86,10 @@ pub(super) fn parse_exports(table: &toml::Table) -> Result<Vec<ExportDecl>> {
 
 fn parse_export(table: &toml::Table, context: &str) -> Result<ExportDecl> {
     reject_unknown_keys(table, &["name", "side", "params", "returns"], context)?;
-    let name = required_string(table, "name")?;
+    let name = required_string(table, "name")?.to_owned();
     validate_decl_name(&name, "export", context)?;
     let side_text = required_string(table, "side")?;
-    let side = Side::parse(&side_text).map_err(|reason| Error::Manifest {
+    let side = Side::parse(side_text).map_err(|reason| Error::Manifest {
         key: "exports".to_owned(),
         reason: format!("{context} `{name}`: {reason}"),
     })?;
@@ -124,6 +125,12 @@ pub(super) fn validate_decl_name(name: &str, kind: &str, context: &str) -> Resul
         return Err(Error::Manifest {
             key: format!("{kind}s"),
             reason: format!("{context}: {kind} name `{name}` contains whitespace"),
+        });
+    }
+    if name.chars().any(char::is_control) {
+        return Err(Error::Manifest {
+            key: format!("{kind}s"),
+            reason: format!("{context}: {kind} name `{name}` contains a control character"),
         });
     }
     Ok(())
@@ -163,6 +170,19 @@ mod tests {
             Manifest::parse(&base("[[exports]]\nname = \"\"\nside = \"server\"\n")).unwrap_err();
         assert!(err.to_string().contains("exports"), "{err}");
         assert!(err.to_string().contains("name"), "{err}");
+    }
+
+    #[test]
+    fn rejects_control_characters_in_declared_names() {
+        for ch in ['\0', '\x07', '\x1b', '\x7f'] {
+            let name = format!("bad{ch}name");
+            let err = super::validate_decl_name(&name, "export", "exports[0]").unwrap_err();
+            let message = err.to_string();
+            assert!(message.contains("exports"), "{message}");
+            assert!(message.contains("control character"), "{message}");
+        }
+        let err = super::validate_decl_name("bad name", "command", "commands[0]").unwrap_err();
+        assert!(err.to_string().contains("whitespace"), "{err}");
     }
 
     #[test]
