@@ -11,12 +11,9 @@
 //! developer builds on Windows. The real transport belongs to the `sixm-host` adapter (M1).
 
 use std::cell::RefCell;
-use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
@@ -25,14 +22,13 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 
-use super::LogSettings;
 use super::guard::FlushSignal;
-use crate::paths::{Role, log_dir};
+use super::rotation::RollingWriter;
 
 /// Inputs for the fan-out writer behind the ring.
 pub(crate) struct LayerConfig {
-    /// The opened log file, if file logging is on.
-    pub file: Option<File>,
+    /// The opened log file writer, if file logging is on.
+    pub file: Option<RollingWriter>,
     /// Write lines to stderr.
     pub console: bool,
     /// Enable the debug-string sink seam (Windows developer builds, client role).
@@ -49,7 +45,7 @@ pub(crate) struct LayerConfig {
 /// fans it out to the file and console. On a file write error it stops using the file, counts
 /// the error, and writes one warning line to the console (observability.md P4 flow 4).
 pub(crate) struct LogWriter {
-    file: Option<File>,
+    file: Option<RollingWriter>,
     console: bool,
     debug: Option<DebugStringWriter>,
     capture: Option<Arc<Mutex<Vec<u8>>>>,
@@ -135,56 +131,11 @@ impl Write for LogWriter {
     }
 }
 
-/// Open `<dir>/<role>-<pid>.<YYYY-MM-DD>.log` for append, creating the directory if needed.
-///
-/// Daily rotation, the retention sweep and the size safety net are M0-009; this item only
-/// establishes the §2.3 file name and path now.
-pub(crate) fn open_log_file(role: Role, settings: &LogSettings) -> io::Result<(File, PathBuf)> {
-    let dir = settings.dir.clone().unwrap_or_else(|| log_dir(role));
-    std::fs::create_dir_all(&dir)?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let path = dir.join(log_file_name(role, std::process::id(), now.as_secs()));
-    let file = OpenOptions::new().create(true).append(true).open(&path)?;
-    Ok((file, path))
-}
-
-/// The §2.3 file name: `<role>-<pid>.<YYYY-MM-DD>.log` in UTC.
-pub(crate) fn log_file_name(role: Role, pid: u32, unix_secs: u64) -> String {
-    format!(
-        "{}-{}.{}.log",
-        role.as_str(),
-        pid,
-        utc_date_from_unix_seconds(unix_secs)
-    )
-}
-
-fn utc_date_from_unix_seconds(unix_secs: u64) -> String {
-    let days = (unix_secs / 86_400) as i64;
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}")
-}
-
-/// Howard Hinnant's `civil_from_days`: days since 1970-01-01 to a proleptic Gregorian date.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if month <= 2 { year + 1 } else { year }, month, day)
-}
-
 /// The single layer: formats one compact line per enabled event into a reused thread-local
 /// buffer and pushes it into the bounded ring as one message.
 ///
 /// The compact shape is `<LEVEL> <target>: <fields>\n`; no timestamp, keeping an enabled event
-/// inside the §2.4 per-event budget (the date is in the file name; rotation lands in M0-009).
+/// inside the §2.4 per-event budget (daily rotation lives in the file's name; see `rotation`).
 /// One filter sits below this layer and is evaluated once per event (observability.md §2.2).
 pub(crate) struct FormatLayer {
     writer: NonBlocking,
@@ -297,24 +248,5 @@ impl Write for DebugStringWriter {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Role, log_file_name, utc_date_from_unix_seconds};
-
-    #[test]
-    fn log_file_name_has_role_pid_and_utc_date() {
-        // 2026-12-14T12:00:00Z
-        assert_eq!(
-            log_file_name(Role::Server, 4242, 1_797_249_600),
-            "server-4242.2026-12-14.log"
-        );
-        assert_eq!(utc_date_from_unix_seconds(0), "1970-01-01");
-        assert_eq!(
-            log_file_name(Role::Client, 7, 1_709_164_800),
-            "client-7.2024-02-29.log"
-        );
     }
 }

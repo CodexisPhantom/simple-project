@@ -5,15 +5,18 @@
 //! fans them out to the file, the console and (on Windows developer builds) the debug-string
 //! sink. A full ring drops and counts lines instead of blocking the caller; a failed file sink
 //! stops and counts write errors while the console keeps working (observability.md §2.4,
-//! P4 flows 4 and 5).
+//! P4 flows 4 and 5). [`sweep`] runs the retention pass at startup and on demand; file naming,
+//! daily rotation and the per-file split live in [`rotation`].
 
 mod filter;
 mod guard;
 mod layer;
+pub mod rotation;
 pub mod throttle;
 
 pub use guard::LoggingGuard;
 use guard::{FlushSignal, GuardMetrics};
+pub use rotation::{SweepOptions, SweepReport};
 pub use throttle::Throttle;
 
 use std::io::{self, IsTerminal};
@@ -30,7 +33,8 @@ use sixm_telemetry::metrics::{Registry as MetricsRegistry, names};
 
 use crate::paths::Role;
 use filter::{DEFAULT_FILTER, default_filter, resolve_directives};
-use layer::{FormatLayer, LayerConfig, LogWriter, open_log_file};
+use layer::{FormatLayer, LayerConfig, LogWriter};
+use rotation::open_log_file;
 
 /// How a binary wants logging configured.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,11 +48,11 @@ pub struct LogSettings {
     pub file: bool,
     /// Whether to write to the console (stderr).
     pub console: bool,
-    /// Maximum log file size in MiB (consumed by M0-009 rotation).
+    /// Maximum log file size in MiB; a larger file is split into `.2`, `.3` parts.
     pub max_file_mb: u32,
-    /// Maximum log directory size in MiB (consumed by M0-009 retention).
+    /// Maximum log directory size in MiB; the retention sweep trims oldest first above it.
     pub max_dir_mb: u32,
-    /// Days of logs to retain (consumed by M0-009 retention).
+    /// Days of log files retained by the retention sweep.
     pub retention_days: u32,
     /// Bounded ring depth in lines; clamped to at least 1.
     pub queue_lines: usize,
@@ -77,6 +81,14 @@ impl Default for LogSettings {
 pub fn init(role: Role, settings: &LogSettings) -> sixm_telemetry::Result<LoggingGuard> {
     let env = std::env::var_os("SIXM_LOG").and_then(|value| value.into_string().ok());
     install(role, settings, env.as_deref(), None)
+}
+
+/// Run the retention sweep for `role` now, protecting this process's current log
+/// file. [`init`] calls this once at startup; the launcher calls it on demand
+/// before building a diagnostic report bundle (observability.md §2.3).
+pub fn sweep(role: Role, settings: &LogSettings, current_session: Option<u64>) -> SweepReport {
+    let current_file = rotation::current_log_path(role, settings);
+    rotation::sweep_for_role(role, settings, Some(&current_file), current_session)
 }
 
 #[cfg(test)]
@@ -173,6 +185,12 @@ fn install(
             fallback = %DEFAULT_FILTER,
             "invalid log filter; using the role default"
         );
+    }
+
+    // Sweep only when file logging opened cleanly: a failed open means the log dir is
+    // unusable (or not ours to touch), and sweeping would emit a second warning.
+    if settings.file && file_error.is_none() {
+        sweep(role, settings, None);
     }
 
     Ok(LoggingGuard::new(
