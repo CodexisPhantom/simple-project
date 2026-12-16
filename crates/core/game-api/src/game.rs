@@ -6,7 +6,7 @@ use crate::{Camera, Frame, Input, Player, Result, Tick, World};
 pub trait Game: Send + Sync {
     /// The world around the local player.
     fn world(&self) -> &dyn World;
-    /// The local player; an error when no player is available yet.
+    /// The local player; returns [`crate::Error::NotReady`] when no player is available yet.
     fn player(&self) -> Result<&dyn Player>;
     /// Keyboard and mouse as the game sees them.
     fn input(&self) -> &dyn Input;
