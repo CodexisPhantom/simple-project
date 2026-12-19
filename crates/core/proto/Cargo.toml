@@ -14,3 +14,14 @@ thiserror = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "bitbuf"
+harness = false
+
+[[bench]]
+name = "quant"
+harness = false
