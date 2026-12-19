@@ -1,0 +1,45 @@
+# larp upstream (larpcity/larp). Evidence: M1-011 spike 11, 2026-12-19.
+# Release inspected: LarpCity v1.3.0-amd (bin/larp.exe SHA-256
+# 31DC46A7A7C46732B7B8BCA0A7E2EFE91008FC9C763ECA566B15E85564D41E4B).
+schema = 1
+id = "larp"
+display_name = "larp"
+source = "https://github.com/larpcity/larp"
+
+[executables]
+names = ["larp.exe"]
+process_names = ["larp.exe"]
+dirs = ["bin"]
+
+[fingerprint]
+# Observed on the installed release folder: no .rsrc / no RT_VERSION; marker files separate it
+# from larp-amd (controls.example.ini + LICENSE.txt present, launcher.cmd absent).
+version_resource = "absent"
+files_any = ["controls.example.ini", "LICENSE.txt"]
+files_none = ["launcher.cmd"]
+dirs_any = ["bin"]
+
+[mods]
+# Same-name probe DLLs in all three folders: root\mods won over bin\mods, which won over
+# %LOCALAPPDATA%\larp\mods. sixm-client.dll loaded from the documented install folder.
+folders = [
+  { kind = "root", suffix = "mods" },
+  { kind = "exe_dir", suffix = "mods" },
+  { kind = "local_appdata", suffix = "larp/mods" },
+]
+install_folder = { kind = "local_appdata", suffix = "larp/mods" }
+disable_env = { name = "LARP_NO_MODS", value = "1" }
+loader_log = "play.log"
+
+[start]
+# Observed: larp.exe run <game_scarlett_master.exe> --execute loads mods; without --execute it
+# does not. `{game_exe}` is replaced with the full title executable path.
+args = ["run", "{game_exe}", "--execute"]
+cwd = "root"
+
+[capabilities]
+mods_loader = true
+host_name_window = true
+
+[support]
+state = "supported"

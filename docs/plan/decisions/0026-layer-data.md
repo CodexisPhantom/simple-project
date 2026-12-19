@@ -1,7 +1,9 @@
 # ADR-0026: Layer layout facts as data in `sixm-layers`
 
 ## Status
-Accepted; amends layering rule 3 of `00-context.md` §5.4
+Accepted; confirmed by M1 spike 11 (2026-12-19): the four `data/layers/*.toml` profiles parse, the
+measured executable/argv/folder/fingerprint facts are data, and `sixm-layers` stays cross-platform
+with the `install` feature off. Amends layering rule 3 of `00-context.md` §5.4
 
 ## Context
 Rule 3 says only `sixm-host` knows how a layer loads DLLs and where its folders are. The launcher

@@ -1,0 +1,39 @@
+# VIctory (victory-bogdy). Evidence: M1-011 spike 11, 2026-12-19.
+# Inspected release: victory.exe, `victory --version` -> victory 0.6.0 (ReVIctory v0.6.0), SHA-256
+# 59D62E80439061B1A7B0CFFEFBE85A118B4F87A31B73857CD6F49D5EA57C2A15: no mods loader and no
+# `mods` path in the binary; only icon resources (no RT_VERSION).
+# The issue's released V1.3/V1.4 build (victory-amd.exe) was not available/inspected: its
+# executable, file set, mods folders and loader behaviour are `to measure` (R12 carried to M10-004).
+schema = 1
+id = "victory"
+display_name = "VIctory"
+source = "https://github.com/ByBogdy/victory-bogdy"
+
+[executables]
+names = ["victory.exe"] # inspected release; V1.3/V1.4 victory-amd.exe to measure
+process_names = ["victory.exe"]
+dirs = [""]
+
+[fingerprint]
+# Observed on the inspected release: only icon resources (no RT_VERSION), no victory.toml and no
+# mods\ folder (no loader); other markers for V1.3/V1.4 are to measure.
+version_resource = "absent"
+files_any = ["victory.exe"]
+files_none = ["victory.toml"]
+dirs_any = []
+
+[mods]
+folders = []
+loader_log = "to measure"
+
+[start]
+args = []
+cwd = "to measure"
+
+[capabilities]
+mods_loader = false
+host_name_window = false
+
+[support]
+state = "unsupported"
+reason = "spike 11: no loader in the inspected victory.exe (victory 0.6.0 / ReVIctory v0.6.0); V1.3/V1.4 victory-amd.exe not inspected (to measure; R12 carried to M10-004)"
