@@ -261,8 +261,7 @@ fn encode_signed(value: f32, bits: u8, range: f32) -> i32 {
     if bits <= 16 {
         let inv_step = half as f32 / range;
         let scaled = value * inv_step;
-        let rounded = (scaled + 0.5_f32.copysign(scaled)) as i32;
-        rounded.clamp(min as i32, max as i32)
+        (scaled.round() as i32).clamp(min as i32, max as i32)
     } else {
         let inv_step = (half as f64) / f64::from(range);
         let scaled = f64::from(value) * inv_step;
@@ -344,9 +343,13 @@ mod tests {
             let samples = [-codec.range, -upper, -step, -0.0, 0.0, step, upper];
             for &value in &samples {
                 let decoded = codec.decode(codec.encode(value));
-                let bound = step / 2.0 + 0.5 * f32::EPSILON * decoded.abs();
+                let slack = if codec.bits > 16 {
+                    0.5 * f32::EPSILON * decoded.abs()
+                } else {
+                    0.0
+                };
                 assert!(
-                    (decoded - value).abs() <= bound,
+                    (decoded - value).abs() <= step / 2.0 + slack,
                     "{codec:?}: {value} -> {decoded}, step {step}"
                 );
             }
@@ -354,9 +357,13 @@ mod tests {
                 let value = -codec.range + 2.0 * codec.range * rng.unit_f32();
                 let value = value.min(upper);
                 let decoded = codec.decode(codec.encode(value));
-                let bound = step / 2.0 + 0.5 * f32::EPSILON * decoded.abs();
+                let slack = if codec.bits > 16 {
+                    0.5 * f32::EPSILON * decoded.abs()
+                } else {
+                    0.0
+                };
                 assert!(
-                    (decoded - value).abs() <= bound,
+                    (decoded - value).abs() <= step / 2.0 + slack,
                     "{codec:?}: {value} -> {decoded}, step {step}"
                 );
             }
@@ -378,18 +385,32 @@ mod tests {
         let mut rng = SplitMix64::new(0x5EED_0051_0000_0002);
         for value in [-codec.range, -step, 0.0, step, codec.range - step] {
             let decoded = codec.decode(codec.encode(value));
-            let bound = step / 2.0 + 0.5 * f32::EPSILON * decoded.abs();
-            assert!((decoded - value).abs() <= bound, "{value} -> {decoded}");
+            assert!(
+                (decoded - value).abs() <= step / 2.0,
+                "{value} -> {decoded}"
+            );
         }
         for _ in 0..20_000 {
             let value = -codec.range + 2.0 * codec.range * rng.unit_f32();
             let value = value.min(codec.range - step);
             let decoded = codec.decode(codec.encode(value));
-            let bound = step / 2.0 + 0.5 * f32::EPSILON * decoded.abs();
-            assert!((decoded - value).abs() <= bound, "{value} -> {decoded}");
+            assert!(
+                (decoded - value).abs() <= step / 2.0,
+                "{value} -> {decoded}"
+            );
         }
         assert_eq!(codec.encode(1000.0), 511);
         assert_eq!(codec.encode(-1000.0), -512);
+    }
+
+    #[test]
+    fn coord_encode_rounds_down_just_below_half_a_step() {
+        let value = 0.003_906_249_8_f32;
+        let step = CoordCodec::PED_REL.step();
+        let encoded = CoordCodec::PED_REL.encode(value);
+        assert_eq!(encoded, 0);
+        let decoded = CoordCodec::PED_REL.decode(encoded);
+        assert!((decoded - value).abs() <= step / 2.0);
     }
 
     #[test]
