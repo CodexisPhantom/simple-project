@@ -1474,6 +1474,18 @@ name = "sixm-scripting"
 version = "0.1.0"
 
 [[package]]
+name = "sixm-security"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "serde",
+ "sixm-common",
+ "sixm-proto",
+ "sixm-telemetry",
+ "thiserror",
+]
+
+[[package]]
 name = "sixm-server"
 version = "0.1.0"
 dependencies = [
