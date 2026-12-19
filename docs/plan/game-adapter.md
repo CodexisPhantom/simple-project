@@ -127,7 +127,7 @@ hints, and which swap chain the present hook targets.
 | `larp` | `<larp-root>\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\larp\mods` (`mods.rs:370-382`); argv `run <game_exe> --execute` observed | Mods load on the main thread before `run::run`; may stack Streamline or larp FG on the swap chain; `.asi` handover irrelevant to us | innermost | MVP |
 | `larp-amd` | same three (`larp-amd/apps/larp/src/mods.rs:91-149`); argv `run <game_exe> --execute` observed | Loader runs only for `run --execute`; no `LARP_HOST_NAME` (observed ignored), no shipped `winmm.dll` proxy in the inspected release; swap chain may be the XeSS-FG or FSR-FG proxy (`larp-amd/crates/larp-gpu/src/host.rs:13764-13781`) | innermost, fallback outermost per backend | MVP |
 | `revictory` | `<exe-dir>\..\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\larp\mods` (observed; source `ReVictory-RDNA3/apps/larp/src/mods.rs:286-293`); argv `run <game_exe> --execute` observed | Its own state is under `%LOCALAPPDATA%\revictory`, mods and cache under `%LOCALAPPDATA%\larp`; overlay already in the back buffer when `Present` runs (`overlay.rs:1-15`); D3D12 from its bundled Agility SDK | innermost | MVP |
-| `victory` | none: the inspected release (`victory.exe`, `victory 0.6.0`) has no mods loader and no `mods` path; source also refuses host DLLs outside System32 (`victory-hle/src/host.rs:103`, `:133`) | Not on the MVP path; detected, unsupported | innermost | Unsupported (spike 11: no loader in the release; R12 closed; M10-004 records the verdict) |
+| `victory` | none in the inspected release (`victory.exe`, `victory 0.6.0` / ReVIctory v0.6.0): no mods loader and no `mods` path; V1.3/V1.4 (`victory-amd.exe`) not inspected (`to measure`); source also refuses host DLLs outside System32 (`victory-hle/src/host.rs:103`, `:133`) | Not on the MVP path; detected, unsupported for the inspected release | innermost | Unsupported for the inspected release (spike 11: no loader in `victory 0.6.0`; V1.3/V1.4 `to measure`; R12 carried to M10-004) |
 
 Rules the profile encodes:
 
@@ -164,14 +164,18 @@ on larp and ReVictory and was ignored by larp-amd. None of the three releases sh
 `README-LINUX.txt`; larp/larp-amd ship `options.ini` (not a separator); no uninstall registry key
 was found.
 
-**VIctory verdict (inspected released `victory.exe`, CLI `victory 0.6.0` / ReVIctory v0.6.0, SHA-256
-`59D62E80…57C2A15`, 111,542,272 bytes, only icon resources and no PE version resource): no loader in
-the release; VIctory stays unsupported.** Its file set beside the title has no `victory.toml` and no
-`mods\` folder; the binary contains no `mods` loader or `mods` path, `victory.exe config` reports no
-config file and resolves cache/data under `%LOCALAPPDATA%\revictory`, and its `LoadLibrary*` imports
-bind known dependency/title DLLs with host pass-through refused outside `System32` (policy-refusal
-string present). The empty `%LOCALAPPDATA%\victory\mods` directory present on the machine is not
-referenced by this binary. No installation was attempted.
+**VIctory verdict for the inspected release (released `victory.exe`, CLI `victory 0.6.0` / ReVIctory
+v0.6.0, SHA-256 `59D62E80…57C2A15`, 111,542,272 bytes, only icon resources and no PE version
+resource): no loader in this build; it stays detected, unsupported.** Its file set beside the title
+has no `victory.toml` and no `mods\` folder; the binary contains no `mods` loader or `mods` path,
+`victory.exe config` reports no config file and resolves cache/data under
+`%LOCALAPPDATA%\revictory`, and its `LoadLibrary*` imports bind known dependency/title DLLs with
+host pass-through refused outside `System32` (policy-refusal string present). The empty
+`%LOCALAPPDATA%\victory\mods` directory present on the machine is not referenced by this binary;
+whether the uninspected V1.3/V1.4 build uses it is `to measure`. No installation was attempted. The
+issue's released V1.3/V1.4 build (`victory-amd.exe`, CHANGELOG mentions `mods\`) was not
+available/inspected: its executable, file set, config and loader/mods path remain `to measure`, and
+R12 is carried to M10-004 rather than closed.
 
 ## 5. Image discovery
 
@@ -1275,7 +1279,7 @@ Each step is one or two issues of size S or M.
 | Present detour targets (§16) | M1 spike 7 ([ui.md](ui.md)) | A backend breaks: that profile switches to the outermost swap chain, ADR-0019 updated |
 | Input detour targets (§15) | M1 spike 9 | The game reads raw input: a low-level hook or `RIDEV` handling is added to `input.rs` |
 | `retour` (§10, §16) | M1 spikes 1, 3, 12 | `retour` fails on stable or under Proton: an in-house detour on `iced-x86` behind `detour.rs`, ADR-0023 updated |
-| VIctory profile (§4) | M1 spike 11 | Resolved: no loader in the inspected release; VIctory stays unsupported, R12 closed (M10-004 records the verdict) |
+| VIctory profile (§4) | M1 spike 11 | Partially resolved: no loader in the inspected `victory 0.6.0` / ReVIctory v0.6.0 release; V1.3/V1.4 (`victory-amd.exe`) not inspected (`to measure`), R12 carried to M10-004 |
 | Entity limits (§7.2 `[limits]`) | M2 measurement, R4 | Limits are lower than assumed: interest management in [networking.md](networking.md) changes its N per client |
 | Suppression slots (§14.1) | [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md), then M2-022 | A slot has no usable native, or needs per-frame calls beyond the batch budget: suppression stays flagged unavailable for that row, and the M2 exit criteria are argued with the measurement attached |
 | Environment slots (§14.1) | [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md), then M2-023 | Weather is not index-settable: the `[weather]` table maps the wire index to whatever the native takes; the wire does not change |
@@ -1310,9 +1314,12 @@ Each step is one or two issues of size S or M.
     committed? Produced by M1 spike 2 or `cargo xtask build-id`.
 12. Do larp, larp-amd and ReVictory name the mapped image with a prefix that `image_name_hints`
     should list, or is the CodeView record the only reliable selector? Depends on M1 spike 2.
-13. Resolved by M1 spike 11 (2026-12-19): the inspected released `victory.exe` (`victory 0.6.0`)
-    has no mods loader and no `mods` path; VIctory stays unsupported (detected, unsupported), R12 is
-    closed, and M10-004 records the unsupported verdict rather than shipping a VIctory host profile.
+13. Partially resolved by M1 spike 11 (2026-12-19): the inspected released `victory.exe` (`victory
+    0.6.0` / ReVIctory v0.6.0) has no mods loader and no `mods` path, so that build stays detected
+    but unsupported. The issue's released V1.3/V1.4 build (`victory-amd.exe`) was not
+    available/inspected; its loader and mods path are `to measure`. R12 is carried to M10-004, which
+    records the inspected-release verdict and resolves the V1.3/V1.4 build rather than shipping a
+    VIctory host profile now.
 14. Which natives suppress ambient peds/traffic, wanted level, story triggers and autosave (§14.1),
     how often must each be called to hold the effect, and does the effect survive loading screens?
     All five `[suppression]` slots are `to measure`; no native is asserted. Depends on

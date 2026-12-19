@@ -62,7 +62,10 @@ displayed frame.**
 
 ## Q5 (D2): where does released victory-bogdy load mods from?
 
-**Position: no loader in the inspected release; VIctory stays unsupported (M1 spike 11, 2026-12-19).**
+**Position: no loader in the inspected `victory 0.6.0` / ReVIctory v0.6.0 release; VIctory stays
+unsupported for that build (M1 spike 11, 2026-12-19). The released V1.3/V1.4 build
+(`victory-amd.exe`) was not available/inspected: its loader and mods path are `to measure`, and R12
+is carried to M10-004.**
 The vendored source has no loader and refuses host DLLs outside System32
 (`third_party/victory-bogdy/runtime/crates/victory-hle/src/host.rs:103`, `:133`). Spike 11 inspected
 the released `victory.exe` (`victory --version` -> `victory 0.6.0` / ReVIctory v0.6.0, SHA-256
@@ -73,8 +76,9 @@ the binary contains no `mods` loader/path, `victory.exe config` resolves cache/d
 binding with host pass-through refused outside System32 (the policy-refusal string is present).
 VIctory is supported only through a loader the layer itself provides; we never plant a proxy DLL or
 inject with `CreateRemoteThread` (both defeat the layer's own anti-planting rule and look like cheat
-tooling). The launcher lists VIctory as detected but unsupported; R12 is closed and M10-004 records
-the unsupported verdict.
+tooling). The launcher lists the inspected VIctory release as detected but unsupported. M10-004
+records that verdict for `victory 0.6.0` and stays the place where the uninspected V1.3/V1.4
+(`victory-amd.exe`) build is measured and R12 is resolved.
 
 ## Q6 (R6): does it all work under Proton?
 
