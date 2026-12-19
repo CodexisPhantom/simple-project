@@ -63,6 +63,33 @@ fn join_suffix(base: &Path, suffix: &str, sep: char) -> PathBuf {
     PathBuf::from(text)
 }
 
+fn parent_dir(path: &Path, sep: char) -> Option<PathBuf> {
+    let text = path.to_string_lossy();
+    let trimmed = text.trim_end_matches(sep);
+    let (parent, _) = trimmed.rsplit_once(sep)?;
+    if parent.is_empty() {
+        return Some(PathBuf::from(sep.to_string()));
+    }
+    if parent.len() == 2 && parent.ends_with(':') {
+        return Some(PathBuf::from(format!("{parent}{sep}")));
+    }
+    Some(PathBuf::from(parent))
+}
+
+fn root_separator(root: &Path) -> char {
+    let text = root.to_string_lossy();
+    if text.starts_with('/') {
+        return '/';
+    }
+    if text.contains('\\') {
+        return '\\';
+    }
+    if text.contains('/') {
+        return '/';
+    }
+    std::path::MAIN_SEPARATOR
+}
+
 fn executable_dir(profile: &LayerProfile, root: &Path, sep: char) -> PathBuf {
     let first_dir = profile
         .executables
@@ -87,7 +114,7 @@ fn resolve_spec(
     let base = match spec.kind {
         FolderKind::Root => root.to_path_buf(),
         FolderKind::ExeDir => exe_dir,
-        FolderKind::ExeDirParent => exe_dir.parent().map(Path::to_path_buf).ok_or_else(|| {
+        FolderKind::ExeDirParent => parent_dir(&exe_dir, env.sep).ok_or_else(|| {
             LocateError::ProfileInvalid {
                 profile: profile.id.to_string(),
                 message: format!(
@@ -140,15 +167,16 @@ pub fn resolve_folders(
 
 /// Every executable candidate for `profile` under `root`, in profile order.
 pub fn exe_candidates(profile: &LayerProfile, root: &Path) -> Vec<PathBuf> {
+    let sep = root_separator(root);
     let mut candidates = Vec::new();
     for dir in &profile.executables.dirs {
         let base = if dir.is_empty() {
             root.to_path_buf()
         } else {
-            join_suffix(root, dir, std::path::MAIN_SEPARATOR)
+            join_suffix(root, dir, sep)
         };
         for name in &profile.executables.names {
-            let path = base.join(name);
+            let path = join_suffix(&base, name, sep);
             if !candidates.contains(&path) {
                 candidates.push(path);
             }
@@ -224,25 +252,57 @@ mod tests {
         )
         .expect("windows resolve");
         assert_eq!(
-            resolved.folders[1].to_string_lossy(),
-            r"C:\Games\larp\bin\mods"
+            resolved.folders,
+            vec![
+                PathBuf::from(r"C:\Games\larp\mods"),
+                PathBuf::from(r"C:\Games\larp\bin\mods"),
+                PathBuf::from(r"C:\Users\ana\AppData\Local\larp\mods"),
+            ]
         );
+        assert_eq!(resolved.install, resolved.folders[2]);
+        let resolved = resolve_folders(
+            profile(LayerId::Revictory),
+            Path::new(r"C:\Games\ReVictory"),
+            &windows,
+        )
+        .expect("windows revictory resolve");
         assert_eq!(
-            resolved.folders[2].to_string_lossy(),
-            r"C:\Users\ana\AppData\Local\larp\mods"
+            resolved.folders,
+            vec![
+                PathBuf::from(r"C:\Games\mods"),
+                PathBuf::from(r"C:\Games\ReVictory\mods"),
+                PathBuf::from(r"C:\Users\ana\AppData\Local\larp\mods"),
+            ]
         );
+        assert_eq!(resolved.install, resolved.folders[2]);
+
         let linux = Environment::new("/home/ana/.local/share", '/');
         let resolved = resolve_folders(profile(LayerId::Larp), Path::new("/home/ana/Larp"), &linux)
             .expect("linux resolve");
-        assert_eq!(resolved.folders[0].to_string_lossy(), "/home/ana/Larp/mods");
         assert_eq!(
-            resolved.folders[1].to_string_lossy(),
-            "/home/ana/Larp/bin/mods"
+            resolved.folders,
+            vec![
+                PathBuf::from("/home/ana/Larp/mods"),
+                PathBuf::from("/home/ana/Larp/bin/mods"),
+                PathBuf::from("/home/ana/.local/share/larp/mods"),
+            ]
         );
+        assert_eq!(resolved.install, resolved.folders[2]);
+        let resolved = resolve_folders(
+            profile(LayerId::Revictory),
+            Path::new("/home/ana/ReVictory"),
+            &linux,
+        )
+        .expect("linux revictory resolve");
         assert_eq!(
-            resolved.folders[2].to_string_lossy(),
-            "/home/ana/.local/share/larp/mods"
+            resolved.folders,
+            vec![
+                PathBuf::from("/home/ana/mods"),
+                PathBuf::from("/home/ana/ReVictory/mods"),
+                PathBuf::from("/home/ana/.local/share/larp/mods"),
+            ]
         );
+        assert_eq!(resolved.install, resolved.folders[2]);
     }
 
     #[test]
@@ -250,11 +310,11 @@ mod tests {
         let root = Path::new(r"C:\Games\larp");
         assert_eq!(
             exe_candidates(profile(LayerId::Larp), root),
-            vec![root.join("bin").join("larp.exe")]
+            vec![PathBuf::from(r"C:\Games\larp\bin\larp.exe")]
         );
         assert_eq!(
             exe_candidates(profile(LayerId::LarpAmd), root),
-            vec![root.join("bin").join("larp.exe")]
+            vec![PathBuf::from(r"C:\Games\larp\bin\larp.exe")]
         );
         assert_eq!(
             exe_candidates(
@@ -266,6 +326,23 @@ mod tests {
         assert_eq!(
             exe_candidates(profile(LayerId::Victory), Path::new(r"C:\Games\VIctory")),
             vec![PathBuf::from(r"C:\Games\VIctory\victory.exe")]
+        );
+
+        let linux_root = Path::new("/home/ana/Larp");
+        assert_eq!(
+            exe_candidates(profile(LayerId::Larp), linux_root),
+            vec![PathBuf::from("/home/ana/Larp/bin/larp.exe")]
+        );
+        assert_eq!(
+            exe_candidates(
+                profile(LayerId::Revictory),
+                Path::new("/home/ana/ReVictory")
+            ),
+            vec![PathBuf::from("/home/ana/ReVictory/ReVictory-RDNA3.exe")]
+        );
+        assert_eq!(
+            exe_candidates(profile(LayerId::Victory), Path::new("/home/ana/VIctory")),
+            vec![PathBuf::from("/home/ana/VIctory/victory.exe")]
         );
     }
 
