@@ -5,8 +5,8 @@
 //! clock abstraction (ADR-0025). M0-007 provides `Role`, the path tree and `Clock`;
 //! M0-008 adds the metrics registry, histograms, snapshots and the log-line,
 //! table and JSON renderers (`metrics`). The crash record and panic hook are also
-//! provided here; the position log lands in a later M0/M3 issue. Nothing here
-//! sends anything anywhere (observability.md §2.6).
+//! provided here; the position log format, writer, reader and `compare` live in
+//! `position_log`. Nothing here sends anything anywhere (observability.md §2.6).
 //!
 //! # Must not
 //! Know the game, a layer or an adapter.
@@ -24,8 +24,9 @@
 //! `Role` (module `paths`), `Counter`, `Gauge`, `Histogram`, `Registry`, `Sample`,
 //! `MetricKind`, `MetricSpec`, `METRIC_TABLE` and `names` (module `metrics`,
 //! renderers in `metrics::export`), `CrashRecord` and
-//! `crash::panic_hook::install(role)` (module `crash`), and `Error` / `Result`
-//! (module `error`).
+//! `crash::panic_hook::install(role)` (module `crash`), [`position_log::PositionLogWriter`]
+//! and [`position_log::read_position_log`] (module `position_log`), and
+//! `Error` / `Result` (module `error`).
 #![forbid(unsafe_code)]
 
 pub mod clock;
@@ -33,6 +34,7 @@ pub mod crash;
 pub mod error;
 pub mod metrics;
 pub mod paths;
+pub mod position_log;
 
 pub use clock::{Clock, MonotonicUs, SystemClock, VirtualClock};
 pub use crash::CrashRecord;
