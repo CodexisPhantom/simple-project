@@ -93,43 +93,91 @@ executable or the install folder elsewhere is refused with a log line, never sil
 
 ## 3. The layers we support
 
-Everything in the table comes from [`research/third-party.md`](research/third-party.md); no entry was
-run. "Loader" means the layer's own mods loader, which is the only mechanism SixM uses.
+The layer facts start from [`research/third-party.md`](research/third-party.md) and were checked
+against released binaries in M1 spike 11 (result below). "Loader" means the layer's own mods loader,
+which is the only mechanism SixM uses.
 
 | Layer | Executable | Mods folders (loader order) | Install folder (D2) | Loader evidence |
 |---|---|---|---|---|
-| larp | `larp.exe` | `<root>\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\larp\mods` | `%LOCALAPPDATA%\larp\mods` | `third_party/larp/apps/larp/src/mods.rs:370-382` |
-| larp-amd | `larp.exe` | same three | `%LOCALAPPDATA%\larp\mods` | `third_party/larp-amd/apps/larp/src/mods.rs:91-149` |
-| ReVictory-RDNA3 | `ReVictory-RDNA3.exe` | same three; the subfolder is still `larp` | `%LOCALAPPDATA%\larp\mods` | `third_party/ReVictory-RDNA3/apps/larp/src/mods.rs:278-315` |
-| victory-bogdy (VIctory) | `victory-amd.exe` | none in this source | none: **unsupported** | no loader; `runtime/crates/victory-hle/src/host.rs:103`, `:133` |
+| larp | `larp.exe` (`bin\larp.exe`) | `<root>\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\larp\mods` | `%LOCALAPPDATA%\larp\mods` | `third_party/larp/apps/larp/src/mods.rs:370-382`; observed in spike 11 on LarpCity v1.3.0-amd |
+| larp-amd | `larp.exe` (`bin\larp.exe`) | same three | `%LOCALAPPDATA%\larp\mods` | `third_party/larp-amd/apps/larp/src/mods.rs:91-149`; observed in spike 11 on amd-4.7.4 |
+| ReVictory-RDNA3 | `ReVictory-RDNA3.exe` (at the release root) | `<exe-dir>\..\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\larp\mods`; the local suffix is still `larp` | `%LOCALAPPDATA%\larp\mods` | `third_party/ReVictory-RDNA3/apps/larp/src/mods.rs:278-315`; observed in spike 11 |
+| victory-bogdy (VIctory) | `victory.exe` (inspected `victory 0.6.0` / ReVIctory v0.6.0 release; V1.3/V1.4 `victory-amd.exe` not inspected: `to measure`) | none in the inspected release; V1.3/V1.4 folders `to measure` | none: **unsupported** for the inspected release | spike 11 on the inspected `victory.exe` (`victory 0.6.0`): no mods loader/path; source `runtime/crates/victory-hle/src/host.rs:103`, `:133` also refuses host DLLs outside `System32` |
 
 Consequences the launcher must encode:
 
-- The mods folder set is the same for the three supported layers, so one resolver serves all three;
-  only the install folder is re-derived per profile in case a fork changes it.
+- The three supported layers share the same loader rule and the same per-user install folder, but
+  ReVictory's executable sits at the release root: its first folder is `<exe-dir>\..\mods` (the
+  parent of the release folder for the installed layout), its second is `<exe-dir>\mods`, and the
+  third is `%LOCALAPPDATA%\larp\mods`. The resolver encodes folder kinds per profile rather than
+  assuming all three bases coincide.
 - The loader skips duplicates by lowercased file name across folders and the first folder wins
-  (`mods.rs:319-320`, `:343-345`). This is why a shadowing copy is a first-class case and not a
-  rarity (§6).
+  (`mods.rs:319-320`, `:343-345`). Same-name probe DLLs in two folders confirmed this on all three
+  layers (spike 11). This is why a shadowing copy is a first-class case and not a rarity (§6).
 - `LARP_NO_MODS` disables the loader only when its trimmed value is exactly `1`
-  (`mods.rs:368`). The launcher treats a set `LARP_NO_MODS` as a diagnostic ("the layer will not
-  load SixM"), never as something it unsets in a process it starts for the user's layer, and it
-  never sets it for the user's own runs. It shows the variable, the value and the fix.
+  (`mods.rs:368`). Spike 11 observed `LARP_NO_MODS=1` skipping the loader on larp, larp-amd and
+  ReVictory while `LARP_NO_MODS=true` did not skip it. The launcher treats a set `LARP_NO_MODS` as a
+  diagnostic ("the layer will not load SixM"), never as something it unsets in a process it starts
+  for the user's layer, and it never sets it for the user's own runs. It shows the variable, the
+  value and the fix.
 - larp-amd runs its mods loader only for `run --execute`
-  (`third_party/larp-amd/apps/larp/src/main.rs:216-220`),
-  so the start arguments matter for that profile (§9).
+  (`third_party/larp-amd/apps/larp/src/main.rs:216-220`); the same argv requirement was observed on
+  larp and ReVictory: `run <game_scarlett_master.exe> --execute`. Without `--execute` none of the
+  three loads mods. ReVictory's own launcher window is not required — its CLI `run <game> --execute`
+  suffices. The start arguments therefore matter for every supported profile (§9).
 - victory-bogdy in this checkout refuses host DLLs outside `System32` and has a test enforcing
   "never from the current folder" (`runtime/crates/victory-hle/tests/no_dll_planting.rs:1-28`).
-  The launcher therefore lists VIctory as *detected, unsupported* and links to the spike. It does
-  not try the install, does not offer a manual "copy it here anyway" path, and does not use
-  `CreateRemoteThread`. The released V1.3/V1.4 build may ship a mods folder
-  (`third_party/victory-bogdy/CHANGELOG.md:16-20`, `:61`, `:63`), which is what spike 11 inspects.
+  Spike 11 inspected the released `victory.exe` (`victory 0.6.0` / ReVIctory v0.6.0) and found no
+  mods loader and no `mods` path in that binary; that release stays *detected, unsupported*. The
+  V1.3/V1.4 `victory-amd.exe` build was not available/inspected (`to measure`; R12 carried to
+  M10-004). For the inspected release the launcher does not try the install, does not offer a
+  manual "copy it here anyway" path, and does not use `CreateRemoteThread`.
+
+### Spike 11 result
+
+**Recorded local Windows runs, 2026-12-19 (released binaries; probe DLLs only in temporary staging copies and `%LOCALAPPDATA%\larp\mods`, never in a layer install folder).** Each
+released executable was run from a temporary staging copy with the title path
+`D:\Games\Cracks\Grand Theft Auto VI\game\game_scarlett_master.exe`; the instrument was a probe
+DLL placed in the candidate mods folders that logged its own full module path and returned `TRUE`,
+and the M1-001 `sixm-client.dll` (built from #13) copied into the documented per-user install folder
+`%LOCALAPPDATA%\larp\mods`. The staged runs stopped after mapping at a missing `bin\shader-replace`
+folder, after mods had loaded, so the game did not run.
+
+| Layer / release | Exact argv that runs the mods loader | Mods folders observed, first wins | `sixm-client.dll` loaded from `%LOCALAPPDATA%\larp\mods` |
+|---|---|---|---|
+| larp — LarpCity v1.3.0-amd, `bin/larp.exe` SHA-256 `31DC46A7…D41E4B` | `larp.exe run "<game_scarlett_master.exe>" --execute` | `<root>\mods` → `<exe-dir>\mods` → `%LOCALAPPDATA%\larp\mods` | yes: layer log `mod loaded mod_name=sixm-client path=C:\Users\Codexis\AppData\Local\larp\mods\sixm-client.dll`; status `dll_path` the same, `loader_state=initialised`, phase `in_game` |
+| larp-amd — amd-4.7.4, `bin/larp.exe` SHA-256 `BA15DC54…24501A` | `larp.exe run "<game_scarlett_master.exe>" --execute` | `<root>\mods` → `<exe-dir>\mods` → `%LOCALAPPDATA%\larp\mods` | yes: same layer log line and status `dll_path`, `loader_state=initialised`, phase `in_game` |
+| ReVictory-RDNA3 — `ReVictory-RDNA3.exe` SHA-256 `E5819885…6B35A9E` | `ReVictory-RDNA3.exe run "<game_scarlett_master.exe>" --execute` | `<exe-dir>\..\mods` → `<exe-dir>\mods` → `%LOCALAPPDATA%\larp\mods` | yes: layer log line and status `dll_path` the same, `loader_state=initialised`, phase `in_game` |
+
+With a copy of the probe DLL named `sixm-probe.dll` in each candidate folder, each loader logged
+only the first folder's copy; after removing it, only the second's; the local copy loaded when
+alone. ReVictory repeated this with the same name in `<exe-dir>\..\mods`, `<exe-dir>\mods` and
+`%LOCALAPPDATA%\larp\mods`: the parent copy won, then the exe-dir copy, then local. Duplicate names
+in later folders were skipped silently. `LARP_NO_MODS=1` skipped the loader on all three,
+`LARP_NO_MODS=true` did not; `LARP_HOST_NAME=hosttest.exe` renamed the main module seen by the probe
+on larp and ReVictory and was ignored by larp-amd. None of the three releases ships `winmm.dll` or
+`README-LINUX.txt`; larp/larp-amd releases ship `options.ini` (not a separator), and no uninstall
+registry key was found (see §4).
+
+**VIctory verdict for the inspected release (released `victory.exe`, CLI `victory 0.6.0` /
+ReVIctory v0.6.0, SHA-256 `59D62E80…57C2A15`, 111,542,272 bytes, only icon resources and no PE
+version resource): no loader in this build; it stays detected, unsupported.** Its file set beside
+the title has no `victory.toml` and no `mods\` folder; the binary contains no `mods` loader or `mods`
+path, `victory.exe config` reports no config file and resolves cache/data under
+`%LOCALAPPDATA%\revictory`, and its `LoadLibrary*` imports bind known dependency/title DLLs with
+host pass-through refused outside `System32` (policy-refusal string present). The empty
+`%LOCALAPPDATA%\victory\mods` directory present on the machine is not referenced by this binary;
+whether the uninspected V1.3/V1.4 build uses it is `to measure`. No installation was attempted. The
+issue's released V1.3/V1.4 build (`victory-amd.exe`, CHANGELOG mentions `mods\`) was not
+available/inspected: its executable, file set, config and loader/mods path remain `to measure`, and
+R12 is carried to M10-004 rather than closed.
 
 ## 4. Detection
 
 Two inputs, in this order: the folder the user picks, and a fingerprint of what is in it. There is
-no registry lookup: the digest shows no evidence that any layer registers itself, so reading the
-registry for detection would be a guess. If spike 11 finds an uninstall key, it becomes a
-`[fingerprint]` field in the profile, not launcher code.
+no registry lookup: spike 11 checked the HKCU/HKLM Uninstall trees for larp, victory/revictory and
+SixM names and found no uninstall key, so reading the registry for detection stays out (open question
+9 resolved).
 
 ```mermaid
 flowchart TD
@@ -150,20 +198,37 @@ flowchart TD
   and `Downloads` folders, and any root remembered in config. Each candidate is fingerprinted; a
   candidate with no profile executable is dropped from the list. The scan is bounded (initial: 4
   directory levels, 2 s wall clock, tune in M5) so a large drive never stalls the window.
-- **Fingerprint.** Fixed evidence per profile, all readable without running anything: executable
-  name, presence or absence of shipped marker files (`winmm.dll` proxy present for larp and
-  ReVictory, absent for larp-amd per `third_party/larp-amd` having no proxy, `linux/README-LINUX.txt`
-  for a Proton release), presence of the layer's state or data folder, and — if the release carries
-  a version resource — product name and file version. Whether the Rust layers embed a version
-  resource is **unknown**: the digest reads source, not release binaries. Spike 11 records it and
-  turns the `version_resource` profile field into a fact; until then detection must work without it.
+- **Fingerprint.** Fixed evidence per profile, all readable without running anything. Spike 11
+  recorded the facts on the released binaries (2026-12-19):
+  - **Version resource: absent on all four releases.** larp, larp-amd and ReVictory have no `.rsrc`
+    section; `victory.exe` has a `.rsrc` section holding only RT_ICON (3) and RT_GROUP_ICON (14),
+    no RT_VERSION (16). The profile field `version_resource = "absent"` is therefore a fact, not a
+    separator.
+  - **`winmm.dll` and `README-LINUX.txt`: absent beside the executable on all three supported
+    Windows releases.** larp and ReVictory log `winmm.dll: C:\WINDOWS\SYSTEM32\winmm.dll
+    (Windows' own, loaded now)`; larp-amd does not log a winmm line. `winmm.dll` does not separate
+    larp from larp-amd in these releases.
+  - **Marker files that do separate larp from larp-amd:** the larp release (LarpCity v1.3.0-amd) ships
+    `controls.example.ini` and `LICENSE.txt` and no `launcher.cmd`; the larp-amd releases (amd-4.7.4
+    and the older f6954fc build) ship `launcher.cmd` and `bindings.ini` and neither upstream marker.
+    `options.ini` is present in both larp and larp-amd and is not a separator. ReVictory-RDNA3 ships
+    `.revictory-bundle`; the inspected VIctory executable is `victory.exe`.
+  - **State/data folders observed:** larp uses `%LOCALAPPDATA%\larp\{cache,data}`; larp-amd's
+    launch scripts keep `cache\`, `data\` and `logs\` in the release root and `%LOCALAPPDATA%\larp`
+    exists on the machine; ReVictory's own state is under `%LOCALAPPDATA%\revictory\` (`launcher.txt`,
+    `overlay.txt`, `controls.ini`, `cache\`, `data\`, `logs\`). No uninstall registry key exists for
+    any of them.
+  - **Unique-match verdict.** On the real install folders `detect` returns `Identified(Larp)` for the
+    larp release, `Identified(LarpAmd)` for both the current and older larp-amd releases,
+    `Identified(Revictory)` for ReVictory and `Identified(Victory)` (unsupported) for the folder with
+    `victory.exe`; the file set separates larp from larp-amd uniquely, so launcher open questions 1
+    and 2 are resolved without an ambiguity rule change.
 - **Fork versus upstream larp.** larp and larp-amd share the process name `larp.exe` and the install
-  folders, so a name is not evidence. What separates them in the digest is the *file set*: larp-amd
-  has no `winmm.dll` proxy and no `.asi` handover, and its release ships `launcher.cmd` and
-  `options.ini` (`third_party/larp-amd/docs/setup-and-quickstart.md:11`). The launcher scores the
-  profiles on their declared evidence and applies one rule: **exactly one profile matches, else ask
-  the user.** Ties are never broken by a heuristic, because the wrong profile installs a DLL into a
-  folder the other layer may not load and starts the wrong executable with the wrong arguments.
+  folders, so a name is not evidence. What separates them is the *file set*: `controls.example.ini` /
+  `LICENSE.txt` for larp versus `launcher.cmd` / `bindings.ini` for larp-amd (spike 11). The launcher
+  scores the profiles on their declared evidence and applies one rule: **exactly one profile matches,
+  else ask the user.** Ties are never broken by a heuristic, because the wrong profile installs a DLL
+  into a folder the other layer may not load and starts the wrong executable with the wrong arguments.
 - **What is stored.** `layer.id`, `layer.root`, `layer.exe`, the fingerprint hash, and the resolved
   folders. On every start the fingerprint is recomputed; a mismatch (the user updated or switched
   the layer) re-runs detection and keeps the old install record visible until the new one is
@@ -449,18 +514,17 @@ requires it; the layer's own configuration stays the user's business.
 - cwd: the profile's `cwd` (usually the layer root). victory-bogdy reads `victory.toml` relative to
   the working directory (`runtime/crates/victory-core/src/config.rs:62-77`), which is why cwd is a
   profile field and not "wherever the launcher happens to be".
-- arguments: `start.args` in the profile (initial guess `["run", "--execute"]` for larp and
-  larp-amd, because larp-amd runs its mods loader only for `run --execute`; ReVictory starts the
-  game through `self run <game> --execute`,
-  `third_party/ReVictory-RDNA3/apps/larp/src/launcher.rs:488-496`). **The exact argv that makes each
-  release run its mods loader is unverified** (spike 11). If a release only runs through its own
-  launcher window, the profile gets an empty `args` and the launcher guides the user through the
-  layer's own UI once, then waits for the process.
+- arguments: `start.args` in the profile. Spike 11 observed the same exact argv on larp, larp-amd and
+  ReVictory: `run <game_scarlett_master.exe> --execute` (the profile writes
+  `["run", "{game_exe}", "--execute"]`, with `{game_exe}` replaced by the title executable path).
+  Without `--execute` none of the three loads mods. ReVictory's own launcher window is not required;
+  its CLI `run <game> --execute` suffices (`third_party/ReVictory-RDNA3/apps/larp/src/launcher.rs:488-496`).
 - environment: inherited, plus the launch variable below. The launcher does not set `LARP_*`
   variables, except the documented disable switch never being set by us. Env behaviour that matters:
-  `LARP_NO_MODS=1` disables the loader, `LARP_HOST_NAME` applies only during the load window and
-  SixM does not depend on it, and `LARP_LOG` filters `play.log`, which is the log the diagnostics zip
-  collects if it exists.
+  `LARP_NO_MODS=1` disables the loader (spike 11 observed it on all three supported layers;
+  `LARP_NO_MODS=true` does not disable), `LARP_HOST_NAME` renames the main module only during the
+  load window on larp and ReVictory and is ignored by larp-amd, and `LARP_LOG` filters `play.log`,
+  which is the log the diagnostics zip collects if it exists.
 
 ### 9.2 Handing the target server to the DLL
 
@@ -1013,7 +1077,7 @@ Launch file, `%LOCALAPPDATA%\SixM\launch\pending.json`:
 `pending.used.json` when it consumes it. The file carries an address and a join ticket — never an
 account or session token, so a leaked file costs one single-use 60 s ticket and nothing else.
 
-Layer profile, `data/layers/larp.toml`:
+Layer profile, `data/layers/larp.toml` (schema 1):
 
 ```toml
 schema = 1
@@ -1024,12 +1088,14 @@ source = "https://github.com/larpcity/larp"
 [executables]
 names = ["larp.exe"]
 process_names = ["larp.exe"]
+dirs = ["bin"]
 
 [fingerprint]
 # Evidence only; scoring needs one unique match, else the launcher asks.
-files_any = ["winmm.dll", "linux/README-LINUX.txt"]
-files_none = []
-dirs_any = ["mods"]
+version_resource = "absent"
+files_any = ["controls.example.ini", "LICENSE.txt"]
+files_none = ["launcher.cmd"]
+dirs_any = ["bin"]
 
 [mods]
 folders = [
@@ -1042,22 +1108,27 @@ disable_env = { name = "LARP_NO_MODS", value = "1" }
 loader_log = "play.log"
 
 [start]
-args = ["run", "--execute"]   # unverified until spike 11; see open question 1
+args = ["run", "{game_exe}", "--execute"]   # observed in spike 11
 cwd = "root"
-launch_env = "SIXM_LAUNCH"
 
 [capabilities]
 mods_loader = true
 host_name_window = true
-asi_handover = true
-frame_generation = ["ngx", "streamline"]
 
 [support]
 state = "supported"
 ```
 
-`victory.toml` carries `[start] args = []`, `[capabilities] mods_loader = false` and
-`[support] state = "unsupported"` with `reason = "spike 11"`.
+`[start].launch_env`, `[capabilities].asi_handover` and `frame_generation` described in the
+implementation plan §2 are M5-planned fields, not part of schema 1 yet; `parse_profile` rejects them
+until the schema adds them.
+
+`victory.toml` describes only the inspected `victory.exe` (`victory 0.6.0` / ReVIctory v0.6.0;
+V1.3/V1.4 `victory-amd.exe` is `to measure`) and carries `[start] args = []`,
+`[capabilities] mods_loader = false` and `[support] state = "unsupported"` with
+`reason = "spike 11: no loader in the inspected victory.exe (victory 0.6.0 / ReVIctory v0.6.0);
+V1.3/V1.4 victory-amd.exe not inspected (to measure; R12 carried to M10-004)"`. ReVictory's
+`folders` use `kind = "exe_dir_parent"` for its first folder (`<exe-dir>\..\mods`).
 
 ### 4. Flows
 
@@ -1085,12 +1156,14 @@ disabled. 4) A renamed duplicate is caught after start: the DLL's mutex makes it
 file shows one DLL, and the log shows the second. 5) A wrong-version DLL that still wins fails at
 handshake with the protocol error, which is loud.
 
-**Unknown layer.** 1) The user picks a folder with `victory-amd.exe`. 2) Detection returns
-`Identified(Victory)`, whose profile is `unsupported`. 3) The window explains that VIctory has no
-mods loader we can use yet, cites spike 11, links the layer source, and offers to pick another folder
-or to export a report. No install is attempted, no DLL is copied anywhere, no injection is offered.
-4) If the fingerprint matches nothing, the window lists what it looked for and asks the user to
-report the layer (the diagnostics zip includes the tree).
+**Unknown layer.** 1) The user picks a folder with the inspected `victory.exe` (`victory 0.6.0` /
+ReVIctory v0.6.0), the only VIctory executable the shipped profile names. 2) Detection returns
+`Identified(Victory)`, whose profile is `unsupported`. 3) The window explains that this VIctory
+release has no mods loader we can use, cites spike 11, links the layer source, and offers to pick
+another folder or to export a report. No install is attempted, no DLL is copied anywhere, no
+injection is offered. 4) If the fingerprint matches nothing — including the uninspected V1.3/V1.4
+`victory-amd.exe` build (`to measure`; R12 carried to M10-004) — the window lists what it looked for
+and asks the user to report the layer (the diagnostics zip includes the tree).
 
 **Direct connect.** 1) `sixm://play.example.net:30120` arrives (URL handler or field or M8 browser)
 → parse strictly with the default port from `sixm-proto` (§9.3); for a URI, show the target on the
@@ -1178,17 +1251,21 @@ No hot-path benchmark: the launcher has no per-frame work. Its measurable budget
 
 ## Open questions
 
-1. **Exact argv that makes each release run its mods loader.** larp-amd runs the loader only for
-   `run --execute`; whether plain larp and ReVictory need `run <game> --execute`, or only their own
-   launcher UI, is unverified. Spike 11, then `data/layers/*.toml` `[start].args`. Blocks step 11.
-2. **How larp and larp-amd are told apart offline.** Both ship `larp.exe` and use the same folders.
-   Do the release binaries embed a version resource, and does larp-amd's release contain `winmm.dll`
-   or not? Spike 11. Blocks the ambiguity rule in step 3.
-3. **Does the launcher have to drive ReVictory's own launcher window** to have it map the game (game
-   path in `launcher.txt`), or do the CLI arguments suffice? Spike 11. Changes step 11 and the UI
-   flow.
-4. **VIctory mods folder in V1.3/V1.4.** Unknown until spike 11; until then VIctory is detected and
-   unsupported. Blocks steps 22.
+1. **Resolved (spike 11, 2026-12-19):** the exact argv that runs the mods loader is `run
+   <game_scarlett_master.exe> --execute` on larp, larp-amd and ReVictory; without `--execute` none
+   of them loads mods. `data/layers/*.toml` `[start].args` carries
+   `["run", "{game_exe}", "--execute"]`.
+2. **Resolved (spike 11, 2026-12-19):** larp and larp-amd are told apart uniquely by the release
+   file set (`controls.example.ini`/`LICENSE.txt` versus `launcher.cmd`/`bindings.ini`). Neither
+   release embeds a version resource and neither ships `winmm.dll`; the fingerprint verdict is
+   unique match, recorded in §4.
+3. **Resolved (spike 11, 2026-12-19):** ReVictory's CLI `run <game> --execute` suffices; the
+   launcher does not need to drive its launcher window.
+4. **Partially resolved (spike 11, 2026-12-19):** the inspected released `victory.exe` (`victory
+   0.6.0` / ReVIctory v0.6.0) has no mods loader and no `mods` path; that release is detected and
+   stays unsupported. The released V1.3/V1.4 build (`victory-amd.exe`) was not available/inspected,
+   so its executable, mods folders and loader are `to measure`; R12 is carried to M10-004 rather than
+   closed for that build.
 5. **Do environment variables reach the Windows process under the Proton wrapper scripts**, and does
    the launcher know the prefix path the release uses? Spike 12. Blocks step 21 and decides whether
    `SIXM_LAUNCH` is usable on Linux.
@@ -1198,8 +1275,8 @@ No hot-path benchmark: the launcher has no per-frame work. Its measurable budget
    key behind a protected environment, launcher pins only the root; §7.1 states the chain,
    anti-rollback and certificate-expiry behaviour, M8-018 implements the chain).
 8. Removing a shadowing copy: resolved, allowed only on explicit confirmation and only for a proven SixM DLL (the single documented exception to D2, listed under R5 in [risks.md](risks.md)).
-9. **Layer auto-detection from the registry.** No evidence any layer registers an uninstall key; the
-    design does not read the registry. Confirm or drop in spike 11.
+9. **Resolved (spike 11, 2026-12-19):** no uninstall registry key exists for larp, larp-amd,
+    ReVictory, VIctory or SixM under HKCU/HKLM; the design does not read the registry.
 10. **Launcher packaging and self-update on Linux.** AppImage, `.deb` or a tarball, and whether the
     launcher may replace its own binary outside a package manager's knowledge. M10.
 11. Default server port: resolved, `sixm_proto::DEFAULT_PORT = 30210` (initial; chosen not to clash with a FiveM server on 30120 on the same host), owned by [networking.md](networking.md).
