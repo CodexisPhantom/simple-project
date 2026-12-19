@@ -1,0 +1,36 @@
+//! Layer layout facts and detection: where each supported compatibility layer keeps its files and
+//! how an install folder is recognised.
+//!
+//! # Owns
+//! The profile schema (`data/layers/*.toml`), embedded profile loading, resolution of the declared
+//! mods folders and install folder against an injected [`locate::Environment`], and fingerprint
+//! scoring with the one-unique-match rule (ADR-0026, M1-011 spike 11).
+//!
+//! # Must not
+//! Start processes, write files or load DLLs (the `install` feature is reserved for M5 and is empty
+//! here). Know how a layer loads or runs SixM; that loading contract stays in `sixm-host`. Depend on
+//! `crates/core/` adapters or apps (layering rule 1).
+//!
+//! # Depends on
+//! `serde`, `toml`, `thiserror` and `sha2`; cross-platform, with no `#![cfg(windows)]` (ADR-0026).
+//!
+//! # Entry points
+//! [`profile`], [`all_profiles`], [`LayerProfile`], [`LayerId`], [`locate::resolve_folders`],
+//! [`locate::exe_candidates`] and [`detect::detect`].
+#![forbid(unsafe_code)]
+
+pub mod detect;
+pub mod error;
+pub mod layer;
+pub mod locate;
+pub mod profile;
+
+pub use detect::{Detection, FingerprintDigest, UnknownReason};
+pub use error::{Error, Result};
+pub use layer::{
+    DisableEnv, Evidence, Executables, Fingerprint, FolderKind, FolderSpec, GAME_EXE_PLACEHOLDER,
+    LayerCapabilities, LayerId, LayerProfile, ModsSpec, PROFILE_SCHEMA, StartSpec, SupportSpec,
+    SupportState, TO_MEASURE,
+};
+pub use locate::{Environment, ModsFolders, exe_candidates, find_executable, resolve_folders};
+pub use profile::{all_profiles, parse_profile};

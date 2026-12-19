@@ -1,0 +1,44 @@
+# ReVictory-RDNA3. Evidence: M1-011 spike 11, 2026-12-19.
+# Release inspected: ReVictory-RDNA3.exe SHA-256
+# E5819885C202273AEA2F95876BCA66F31BBA1FF3901E6FF411B376A686B35A9E.
+schema = 1
+id = "revictory"
+display_name = "ReVictory-RDNA3"
+source = "https://github.com/VGLALALA/ReVictory-RDNA3"
+
+[executables]
+names = ["ReVictory-RDNA3.exe"]
+process_names = ["ReVictory-RDNA3.exe"]
+dirs = [""]
+
+[fingerprint]
+# Observed: .revictory-bundle in the release root; no .rsrc / no RT_VERSION.
+version_resource = "absent"
+files_any = [".revictory-bundle"]
+files_none = ["launcher.cmd", "controls.example.ini"]
+dirs_any = []
+
+[mods]
+# Observed order with same-name probes: <exe-dir>\..\mods (the parent of the release folder when
+# the exe sits at the root), <exe-dir>\mods, then %LOCALAPPDATA%\larp\mods.
+folders = [
+  { kind = "exe_dir_parent", suffix = "mods" },
+  { kind = "exe_dir", suffix = "mods" },
+  { kind = "local_appdata", suffix = "larp/mods" },
+]
+install_folder = { kind = "local_appdata", suffix = "larp/mods" }
+disable_env = { name = "LARP_NO_MODS", value = "1" }
+loader_log = "to measure"
+
+[start]
+# Observed: ReVictory-RDNA3.exe run <game_scarlett_master.exe> --execute runs the mods loader
+# from the CLI; without --execute it does not. The launcher window is not required.
+args = ["run", "{game_exe}", "--execute"]
+cwd = "root"
+
+[capabilities]
+mods_loader = true
+host_name_window = true
+
+[support]
+state = "supported"

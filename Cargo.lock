@@ -1445,6 +1445,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sixm-layers"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sha2",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "sixm-net"
 version = "0.1.0"
 
