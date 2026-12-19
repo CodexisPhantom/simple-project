@@ -19,7 +19,7 @@ use sqlx_postgres::PgPool;
 use tokio::sync::Semaphore;
 
 use crate::account::PasswordParams;
-use crate::config::Config;
+use crate::config::{Config, DEFAULT_MAX_AUTH_BODY_BYTES};
 use crate::signing::SigningKeys;
 use crate::{account, db, license, listing, session};
 
@@ -59,6 +59,8 @@ pub struct AppState {
     pub(crate) clock: Arc<dyn Clock>,
     /// Argon2id parameters shared by every password hash and verification.
     pub(crate) password_params: PasswordParams,
+    /// Cap on auth request bodies in bytes (services.md §8).
+    pub(crate) max_auth_body_bytes: usize,
     /// Bounds concurrent argon2 work to `2 x cores` (services.md §3).
     pub(crate) hash_semaphore: Arc<Semaphore>,
     #[expect(dead_code, reason = "the limiter table lands with M8-009")]
@@ -101,6 +103,7 @@ impl AppState {
             keys,
             clock: Arc::new(SystemClock),
             password_params: PasswordParams::from_config(config),
+            max_auth_body_bytes: config.max_auth_body_bytes,
             hash_semaphore: Arc::new(Semaphore::new(hash_semaphore_permits())),
             limiters: Limiters,
             mailer: Mailer,
@@ -116,6 +119,7 @@ impl AppState {
             keys,
             clock,
             password_params: PasswordParams::default(),
+            max_auth_body_bytes: DEFAULT_MAX_AUTH_BODY_BYTES,
             hash_semaphore: Arc::new(Semaphore::new(hash_semaphore_permits())),
             limiters: Limiters,
             mailer: Mailer,
@@ -199,9 +203,10 @@ async fn healthz(State(state): State<AppState>) -> (StatusCode, Json<HealthRespo
 
 /// Build the services router: health plus the four bounded-context routers.
 pub fn build_router(state: AppState) -> Router {
+    let max_auth_body_bytes = state.max_auth_body_bytes;
     Router::new()
         .route("/v1/healthz", get(healthz))
-        .merge(account::router())
+        .merge(account::router(max_auth_body_bytes))
         .merge(session::router())
         .merge(license::router())
         .merge(listing::router())

@@ -46,13 +46,31 @@ async fn test_app() -> Option<(Router, PgPool, String)> {
         .connect(&database_url)
         .await
         .expect("open assertion pool");
-    Some((build_router(state), pool, database_url))
+    sqlx_core::query::query("SELECT 1")
+        .execute(&pool)
+        .await
+        .expect("warm assertion pool");
+    let app = build_router(state);
+    let warm = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/v1/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("warm app pool");
+    assert_eq!(warm.status(), StatusCode::OK);
+    Some((app, pool, database_url))
 }
 
 struct ResponseData {
     status: StatusCode,
     body: Vec<u8>,
     elapsed: Duration,
+    no_store: bool,
 }
 
 async fn post_account(app: &Router, body: &serde_json::Value) -> ResponseData {
@@ -70,6 +88,11 @@ async fn post_account(app: &Router, body: &serde_json::Value) -> ResponseData {
         .await
         .unwrap();
     let status = response.status();
+    let no_store = response
+        .headers()
+        .get(axum::http::header::CACHE_CONTROL)
+        .and_then(|value| value.to_str().ok())
+        == Some("no-store");
     let body = to_bytes(response.into_body(), 16 * 1024)
         .await
         .unwrap()
@@ -78,6 +101,7 @@ async fn post_account(app: &Router, body: &serde_json::Value) -> ResponseData {
         status,
         body,
         elapsed: started.elapsed(),
+        no_store,
     }
 }
 
@@ -99,6 +123,10 @@ async fn register_new_and_duplicate_share_response() {
 
     let first = post_account(&app, &body).await;
     assert_eq!(first.status, StatusCode::ACCEPTED);
+    assert!(
+        first.no_store,
+        "auth response carries Cache-Control: no-store"
+    );
 
     let row = sqlx_core::query::query(
         "SELECT password_hash, (email_verified_at IS NULL) AS unverified \
@@ -148,6 +176,10 @@ async fn register_new_and_duplicate_share_response() {
 
     let second = post_account(&app, &body).await;
     assert_eq!(second.status, StatusCode::ACCEPTED);
+    assert!(
+        second.no_store,
+        "auth response carries Cache-Control: no-store"
+    );
     assert_eq!(second.body, first.body, "duplicate body is byte-identical");
     let second_text = String::from_utf8_lossy(&second.body);
     assert!(!second_text.contains("correct horse battery staple"));

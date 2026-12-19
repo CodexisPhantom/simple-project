@@ -9,8 +9,10 @@ use argon2::password_hash::rand_core::{OsRng, RngCore};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Version};
 use axum::Router;
-use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::map_response;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::post;
 use serde::{Deserialize, Serialize};
@@ -119,7 +121,10 @@ pub(crate) fn verify_password(
         PasswordHash::new(stored_hash).map_err(|error| Error::PasswordHash(error.to_string()))?;
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
-        .map_err(|_| Error::PasswordMismatch)?;
+        .map_err(|error| match error {
+            argon2::password_hash::Error::Password => Error::PasswordMismatch,
+            other => Error::PasswordHash(other.to_string()),
+        })?;
     if hash_matches_params(&parsed, current)? {
         Ok(PasswordCheck::Verified)
     } else {
@@ -252,12 +257,6 @@ struct RegisterRequest {
     display_name: String,
 }
 
-struct ValidRegistration {
-    email: String,
-    password: String,
-    display_name: String,
-}
-
 #[derive(Serialize)]
 struct AcceptedResponse {
     status: &'static str,
@@ -279,20 +278,37 @@ enum HashError {
     Failed(Error),
 }
 
-pub(crate) fn router() -> Router<AppState> {
-    Router::new().route("/v1/accounts", post(register))
+pub(crate) fn router(max_auth_body_bytes: usize) -> Router<AppState> {
+    Router::new()
+        .route("/v1/accounts", post(register))
+        .layer(DefaultBodyLimit::max(max_auth_body_bytes))
+        .layer(map_response(no_store))
 }
 
-async fn register(State(state): State<AppState>, Json(request): Json<RegisterRequest>) -> Response {
-    let valid = match validate_registration(request) {
-        Ok(valid) => valid,
-        Err(fields) => return invalid_fields(fields),
-    };
-    let ValidRegistration {
+async fn no_store(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn register(
+    State(state): State<AppState>,
+    request: std::result::Result<Json<RegisterRequest>, JsonRejection>,
+) -> Response {
+    let Json(RegisterRequest {
         email,
         password,
         display_name,
-    } = valid;
+    }) = match request {
+        Ok(json) => json,
+        Err(rejection) => return json_rejection_error(&rejection),
+    };
+    let password = Zeroizing::new(password);
+    let fields = invalid_registration_fields(&email, &password, &display_name);
+    if !fields.is_empty() {
+        return invalid_fields(fields);
+    }
     let password_hash = match hash_guarded(&state, password).await {
         Ok(hash) => hash,
         Err(HashError::Saturated) => return busy(),
@@ -314,33 +330,40 @@ async fn register(State(state): State<AppState>, Json(request): Json<RegisterReq
     }
 }
 
-fn validate_registration(
-    request: RegisterRequest,
-) -> std::result::Result<ValidRegistration, Vec<&'static str>> {
+fn invalid_registration_fields(
+    email: &str,
+    password: &Zeroizing<String>,
+    display_name: &str,
+) -> Vec<&'static str> {
     let mut fields = Vec::new();
-    if !email_is_valid(&request.email) {
+    if !email_is_valid(email) {
         fields.push("email");
     }
-    if !password_is_valid(&request.password) {
+    if !password_is_valid(password.as_str()) {
         fields.push("password");
     }
-    if !display_name_is_valid(&request.display_name) {
+    if !display_name_is_valid(display_name) {
         fields.push("display_name");
     }
-    if fields.is_empty() {
-        Ok(ValidRegistration {
-            email: request.email,
-            password: request.password,
-            display_name: request.display_name,
-        })
-    } else {
-        Err(fields)
-    }
+    fields
+}
+
+fn json_rejection_error(rejection: &JsonRejection) -> Response {
+    let (status, error) = match rejection.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
+        StatusCode::UNPROCESSABLE_ENTITY => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_request"),
+        _ => (StatusCode::BAD_REQUEST, "invalid_request"),
+    };
+    json_error(status, error)
+}
+
+fn json_error(status: StatusCode, error: &'static str) -> Response {
+    (status, Json(ErrorResponse { error })).into_response()
 }
 
 async fn hash_guarded(
     state: &AppState,
-    password: String,
+    password: Zeroizing<String>,
 ) -> std::result::Result<String, HashError> {
     let Ok(permit) = state.hash_semaphore.clone().try_acquire_owned() else {
         return Err(HashError::Saturated);
@@ -348,8 +371,7 @@ async fn hash_guarded(
     let params = state.password_params;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let password = Zeroizing::new(password);
-        hash_password(&password, &params).map_err(HashError::Failed)
+        hash_password(password.as_str(), &params).map_err(HashError::Failed)
     })
     .await
     .map_err(|error| HashError::Failed(Error::PasswordHash(error.to_string())))?
@@ -503,13 +525,7 @@ fn busy() -> Response {
 }
 
 fn internal_error() -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ErrorResponse {
-            error: "internal_error",
-        }),
-    )
-        .into_response()
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -611,6 +627,26 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_algorithm_or_invalid_params_are_hash_errors() {
+        let params = cheap_params();
+        let password = "correct horse battery staple";
+        let phc = hash_password(password, &params).unwrap();
+
+        let unknown_algorithm = phc.replacen("$argon2id$", "$argon2x$", 1);
+        assert!(matches!(
+            verify_password(password, &unknown_algorithm, &params),
+            Err(crate::Error::PasswordHash(_))
+        ));
+
+        let invalid_params = phc.replacen("m=1024", "m=1", 1);
+        assert_ne!(invalid_params, phc);
+        assert!(matches!(
+            verify_password(password, &invalid_params, &params),
+            Err(crate::Error::PasswordHash(_))
+        ));
+    }
+
+    #[test]
     fn parameters_are_the_configured_ones() {
         let config = Config {
             argon2_memory_kib: 2048,
@@ -701,6 +737,29 @@ mod tests {
         .unwrap()
     }
 
+    async fn post_raw_body(app: axum::Router, body: &str) -> axum::response::Response {
+        app.oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/accounts")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    }
+
+    fn assert_no_store(response: &axum::response::Response) {
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store")
+        );
+    }
+
     #[tokio::test]
     async fn semaphore_saturation_is_503() {
         let state = test_state(dead_pool());
@@ -719,6 +778,7 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_no_store(&response);
         assert_eq!(
             response
                 .headers()
@@ -811,11 +871,59 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_no_store(&response);
         let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let fields = body["fields"].as_array().expect("field list");
         assert!(fields.iter().any(|field| field == "email"), "{body}");
         assert!(fields.iter().any(|field| field == "password"), "{body}");
         assert!(!String::from_utf8_lossy(&bytes).contains("short"));
+    }
+
+    #[tokio::test]
+    async fn malformed_json_is_static_400_with_no_store() {
+        let app = build_router(test_state(dead_pool()));
+        let body = r#"{"email":"player@example.test","password":"correct horse"#;
+        let response = post_raw_body(app, body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_no_store(&response);
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(text, r#"{"error":"invalid_request"}"#);
+        assert!(!text.contains("correct horse"), "{text}");
+        assert!(!text.contains("player@example.test"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn schema_mismatch_json_is_static_422_with_no_store() {
+        let app = build_router(test_state(dead_pool()));
+        let body = r#"{"email":"player@example.test","password":"correct horse"}"#;
+        let response = post_raw_body(app, body).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_no_store(&response);
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(text, r#"{"error":"invalid_request"}"#);
+        assert!(!text.contains("correct horse"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn oversized_body_is_413_with_static_json_and_no_store() {
+        let app = build_router(test_state(dead_pool()));
+        let password = "correct horse battery staple";
+        let body = serde_json::json!({
+            "email": "player@example.test",
+            "password": password,
+            "display_name": "x".repeat(2048),
+        })
+        .to_string();
+        assert!(body.len() > 1024);
+        let response = post_raw_body(app, &body).await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_no_store(&response);
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(text, r#"{"error":"payload_too_large"}"#);
+        assert!(!text.contains(password), "{text}");
     }
 }
