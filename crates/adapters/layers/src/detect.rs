@@ -278,21 +278,36 @@ fn pe_has_version_resource(path: &Path) -> std::io::Result<bool> {
     };
     let optional = coff + 20;
     let magic = read_u16(&header, optional).unwrap_or(0);
-    let data_directories = match magic {
-        0x10b => optional + 96,
-        0x20b => optional + 112,
+    let (number_of_rva_and_sizes_offset, data_directories_offset) = match magic {
+        0x10b => (92usize, 96usize),
+        0x20b => (108usize, 112usize),
         _ => return Ok(false),
     };
-    let Some(resource_rva) = read_u32(&header, data_directories + 2 * 8) else {
+    if usize::from(optional_size) < data_directories_offset + 3 * 8 {
+        return Ok(false);
+    }
+    let dirs = optional.saturating_add(data_directories_offset);
+    let Some(number_of_rva_and_sizes) = read_u32(
+        &header,
+        optional.saturating_add(number_of_rva_and_sizes_offset),
+    ) else {
         return Ok(false);
     };
-    let Some(resource_size) = read_u32(&header, data_directories + 2 * 8 + 4) else {
+    if number_of_rva_and_sizes < 3 {
+        return Ok(false);
+    }
+    let Some(resource_rva) = read_u32(&header, dirs.saturating_add(2 * 8)) else {
+        return Ok(false);
+    };
+    let Some(resource_size) = read_u32(&header, dirs.saturating_add(2 * 8 + 4)) else {
         return Ok(false);
     };
     if resource_rva == 0 || resource_size == 0 {
         return Ok(false);
     }
-    let section_table = optional + usize::from(optional_size);
+    let Some(section_table) = optional.checked_add(usize::from(optional_size)) else {
+        return Ok(false);
+    };
     for index in 0..usize::from(sections) {
         let Some(section) = section_table.checked_add(index.saturating_mul(40)) else {
             break;
@@ -492,13 +507,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    fn synthetic_pe(resource_ids: &[u32], number_of_rva_and_sizes: u32) -> Vec<u8> {
+        const E_LFANEW: usize = 0x40;
+        const OPTIONAL_SIZE: u16 = 0xE0;
+        const RAW_OFFSET: usize = 0x200;
+        let coff = E_LFANEW + 4;
+        let optional = coff + 20;
+        let section_table = optional + usize::from(OPTIONAL_SIZE);
+        let resource_directory = optional + 96 + 2 * 8;
+
+        let mut resource = vec![0u8; 16 + 8 * resource_ids.len()];
+        resource[12..14].copy_from_slice(&0u16.to_le_bytes());
+        resource[14..16].copy_from_slice(&(resource_ids.len() as u16).to_le_bytes());
+        for (index, id) in resource_ids.iter().enumerate() {
+            let entry = 16 + index * 8;
+            resource[entry..entry + 4].copy_from_slice(&id.to_le_bytes());
+        }
+
+        let mut image = vec![0u8; RAW_OFFSET + resource.len()];
+        image[0x3c..0x40].copy_from_slice(&(E_LFANEW as u32).to_le_bytes());
+        image[E_LFANEW..E_LFANEW + 4].copy_from_slice(b"PE\0\0");
+        image[coff + 2..coff + 4].copy_from_slice(&1u16.to_le_bytes());
+        image[coff + 16..coff + 18].copy_from_slice(&OPTIONAL_SIZE.to_le_bytes());
+        image[optional..optional + 2].copy_from_slice(&0x10bu16.to_le_bytes());
+        image[optional + 92..optional + 96].copy_from_slice(&number_of_rva_and_sizes.to_le_bytes());
+        image[resource_directory..resource_directory + 4].copy_from_slice(&0x1000u32.to_le_bytes());
+        image[resource_directory + 4..resource_directory + 8]
+            .copy_from_slice(&(resource.len() as u32).to_le_bytes());
+        image[section_table..section_table + 8].copy_from_slice(b".rsrc\0\0\0");
+        image[section_table + 8..section_table + 12]
+            .copy_from_slice(&(resource.len() as u32).to_le_bytes());
+        image[section_table + 12..section_table + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        image[section_table + 16..section_table + 20]
+            .copy_from_slice(&(resource.len() as u32).to_le_bytes());
+        image[section_table + 20..section_table + 24]
+            .copy_from_slice(&(RAW_OFFSET as u32).to_le_bytes());
+        image[RAW_OFFSET..RAW_OFFSET + resource.len()].copy_from_slice(&resource);
+        image
+    }
+
+    #[test]
+    fn pe_version_resource_requires_rt_version() {
+        let root = temp_dir("pe-version");
+        std::fs::create_dir_all(&root).expect("create root");
+        let version_path = root.join("version.exe");
+        std::fs::write(&version_path, synthetic_pe(&[16], 16)).expect("write version pe");
+        assert!(pe_has_version_resource(&version_path).expect("read version pe"));
+        let icon_path = root.join("icon.exe");
+        std::fs::write(&icon_path, synthetic_pe(&[3], 16)).expect("write icon pe");
+        assert!(!pe_has_version_resource(&icon_path).expect("read icon pe"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pe_without_three_data_directories_has_no_version_resource() {
+        let root = temp_dir("pe-few-dirs");
+        std::fs::create_dir_all(&root).expect("create root");
+        let few_path = root.join("few-dirs.exe");
+        std::fs::write(&few_path, synthetic_pe(&[16], 2)).expect("write few-dirs pe");
+        assert!(!pe_has_version_resource(&few_path).expect("read few-dirs pe"));
+
+        let mut short_header = synthetic_pe(&[16], 16);
+        let coff = 0x40 + 4;
+        short_header[coff + 16..coff + 18].copy_from_slice(&(96u16 + 8).to_le_bytes());
+        let short_path = root.join("short-optional.exe");
+        std::fs::write(&short_path, short_header).expect("write short-optional pe");
+        assert!(!pe_has_version_resource(&short_path).expect("read short-optional pe"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     #[ignore = "spike 11 evidence: reads real release folders named by SIXM_SPIKE11_*_ROOT"]
     fn real_install_folders_detect_uniquely() {
         let local_appdata = std::env::var("LOCALAPPDATA").unwrap_or_default();
-        if local_appdata.is_empty() {
-            return;
-        }
         let env = Environment::new(&local_appdata, std::path::MAIN_SEPARATOR);
         let checks = [
             ("SIXM_SPIKE11_LARP_ROOT", LayerId::Larp),

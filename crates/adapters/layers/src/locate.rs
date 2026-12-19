@@ -1,7 +1,7 @@
 //! Folder resolution: injected [`Environment`] + layer root -> [`ModsFolders`] and executable
 //! candidates.
 //!
-//! Nothing here reads `std::env`; every machine path arrives in [`Environment`idy]. The prefix
+//! Nothing here reads `std::env`; every machine path arrives in [`Environment`]. The prefix
 //! launcher on Linux substitutes the Proton drive paths into the same value (launcher.md §12).
 
 use std::collections::BTreeMap;
@@ -63,7 +63,7 @@ fn join_suffix(base: &Path, suffix: &str, sep: char) -> PathBuf {
     PathBuf::from(text)
 }
 
-fn executable_dir(profile: &LayerProfile, root: &Path) -> PathBuf {
+fn executable_dir(profile: &LayerProfile, root: &Path, sep: char) -> PathBuf {
     let first_dir = profile
         .executables
         .dirs
@@ -73,7 +73,7 @@ fn executable_dir(profile: &LayerProfile, root: &Path) -> PathBuf {
     if first_dir.is_empty() {
         root.to_path_buf()
     } else {
-        join_suffix(root, first_dir, std::path::MAIN_SEPARATOR)
+        join_suffix(root, first_dir, sep)
     }
 }
 
@@ -83,7 +83,7 @@ fn resolve_spec(
     root: &Path,
     env: &Environment,
 ) -> Result<PathBuf, LocateError> {
-    let exe_dir = executable_dir(profile, root);
+    let exe_dir = executable_dir(profile, root, env.sep);
     let base = match spec.kind {
         FolderKind::Root => root.to_path_buf(),
         FolderKind::ExeDir => exe_dir,
@@ -224,6 +224,10 @@ mod tests {
         )
         .expect("windows resolve");
         assert_eq!(
+            resolved.folders[1].to_string_lossy(),
+            r"C:\Games\larp\bin\mods"
+        );
+        assert_eq!(
             resolved.folders[2].to_string_lossy(),
             r"C:\Users\ana\AppData\Local\larp\mods"
         );
@@ -231,6 +235,10 @@ mod tests {
         let resolved = resolve_folders(profile(LayerId::Larp), Path::new("/home/ana/Larp"), &linux)
             .expect("linux resolve");
         assert_eq!(resolved.folders[0].to_string_lossy(), "/home/ana/Larp/mods");
+        assert_eq!(
+            resolved.folders[1].to_string_lossy(),
+            "/home/ana/Larp/bin/mods"
+        );
         assert_eq!(
             resolved.folders[2].to_string_lossy(),
             "/home/ana/.local/share/larp/mods"

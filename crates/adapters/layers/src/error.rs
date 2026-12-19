@@ -55,8 +55,8 @@ pub enum Error {
 /// The result type used by `sixm-layers`.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Errors from folder resolution; they are part of [`Error`].
+/// Errors from folder resolution; they are part of [`enum@Error`].
 pub type LocateError = Error;
 
-/// Errors from fingerprint scoring; they are part of [`Error`].
+/// Errors from fingerprint scoring; they are part of [`enum@Error`].
 pub type DetectError = Error;
