@@ -37,6 +37,12 @@ pub const DEFAULT_MAX_AUTH_BODY_BYTES: usize = 1024;
 pub const DEFAULT_MAX_HEARTBEAT_BODY_BYTES: usize = 512;
 /// Size of an Ed25519 seed or public key in bytes (services.md §3.1).
 pub const ED25519_KEY_BYTES: usize = 32;
+/// Default Argon2id memory cost in KiB (64 MiB, services.md §3).
+pub const DEFAULT_ARGON2_MEMORY_KIB: u32 = 64 * 1024;
+/// Default Argon2id time cost in iterations (services.md §3).
+pub const DEFAULT_ARGON2_ITERATIONS: u32 = 3;
+/// Default Argon2id parallelism in lanes (services.md §3).
+pub const DEFAULT_ARGON2_PARALLELISM: u32 = 1;
 
 /// One services Ed25519 signing key entry loaded from configuration.
 #[derive(Clone, PartialEq, Eq)]
@@ -78,6 +84,12 @@ pub struct Config {
     pub max_auth_body_bytes: usize,
     /// Cap on heartbeat request bodies in bytes.
     pub max_heartbeat_body_bytes: usize,
+    /// Argon2id memory cost in KiB (services.md §3).
+    pub argon2_memory_kib: u32,
+    /// Argon2id time cost in iterations (services.md §3).
+    pub argon2_iterations: u32,
+    /// Argon2id parallelism in lanes (services.md §3).
+    pub argon2_parallelism: u32,
 }
 
 impl Default for Config {
@@ -95,6 +107,9 @@ impl Default for Config {
             request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
             max_auth_body_bytes: DEFAULT_MAX_AUTH_BODY_BYTES,
             max_heartbeat_body_bytes: DEFAULT_MAX_HEARTBEAT_BODY_BYTES,
+            argon2_memory_kib: DEFAULT_ARGON2_MEMORY_KIB,
+            argon2_iterations: DEFAULT_ARGON2_ITERATIONS,
+            argon2_parallelism: DEFAULT_ARGON2_PARALLELISM,
         }
     }
 }
@@ -112,6 +127,9 @@ impl fmt::Debug for Config {
             .field("request_timeout_ms", &self.request_timeout_ms)
             .field("max_auth_body_bytes", &self.max_auth_body_bytes)
             .field("max_heartbeat_body_bytes", &self.max_heartbeat_body_bytes)
+            .field("argon2_memory_kib", &self.argon2_memory_kib)
+            .field("argon2_iterations", &self.argon2_iterations)
+            .field("argon2_parallelism", &self.argon2_parallelism)
             .finish()
     }
 }
@@ -136,6 +154,9 @@ struct FileServicesConfig {
     request_timeout_ms: Option<u64>,
     max_auth_body_bytes: Option<usize>,
     max_heartbeat_body_bytes: Option<usize>,
+    argon2_memory_kib: Option<u32>,
+    argon2_iterations: Option<u32>,
+    argon2_parallelism: Option<u32>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -217,6 +238,24 @@ impl Config {
                 reason: format!("invalid integer `{value}`"),
             })?;
         }
+        if let Some(value) = non_empty(get("SIXM_SERVICES_ARGON2_MEMORY_KIB")) {
+            self.argon2_memory_kib = value.parse().map_err(|_| Error::InvalidConfig {
+                field: "argon2_memory_kib",
+                reason: format!("invalid integer `{value}`"),
+            })?;
+        }
+        if let Some(value) = non_empty(get("SIXM_SERVICES_ARGON2_ITERATIONS")) {
+            self.argon2_iterations = value.parse().map_err(|_| Error::InvalidConfig {
+                field: "argon2_iterations",
+                reason: format!("invalid integer `{value}`"),
+            })?;
+        }
+        if let Some(value) = non_empty(get("SIXM_SERVICES_ARGON2_PARALLELISM")) {
+            self.argon2_parallelism = value.parse().map_err(|_| Error::InvalidConfig {
+                field: "argon2_parallelism",
+                reason: format!("invalid integer `{value}`"),
+            })?;
+        }
         self.validate()
     }
 
@@ -279,6 +318,15 @@ impl Config {
             if let Some(max_heartbeat_body_bytes) = services.max_heartbeat_body_bytes {
                 config.max_heartbeat_body_bytes = max_heartbeat_body_bytes;
             }
+            if let Some(argon2_memory_kib) = services.argon2_memory_kib {
+                config.argon2_memory_kib = argon2_memory_kib;
+            }
+            if let Some(argon2_iterations) = services.argon2_iterations {
+                config.argon2_iterations = argon2_iterations;
+            }
+            if let Some(argon2_parallelism) = services.argon2_parallelism {
+                config.argon2_parallelism = argon2_parallelism;
+            }
         }
         config.validate()?;
         Ok(config)
@@ -332,6 +380,24 @@ impl Config {
             return Err(Error::InvalidConfig {
                 field: "max_heartbeat_body_bytes",
                 reason: "must be greater than zero".to_owned(),
+            });
+        }
+        if self.argon2_parallelism == 0 {
+            return Err(Error::InvalidConfig {
+                field: "argon2_parallelism",
+                reason: "must be at least 1".to_owned(),
+            });
+        }
+        if self.argon2_iterations == 0 {
+            return Err(Error::InvalidConfig {
+                field: "argon2_iterations",
+                reason: "must be at least 1".to_owned(),
+            });
+        }
+        if u64::from(self.argon2_memory_kib) < u64::from(self.argon2_parallelism) * 8 {
+            return Err(Error::InvalidConfig {
+                field: "argon2_memory_kib",
+                reason: "must be at least 8 KiB per lane".to_owned(),
             });
         }
         let mut kids = BTreeSet::new();
@@ -406,7 +472,8 @@ fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ADMIN_TOKEN_BYTES, Config, DEFAULT_ADMIN_TOKEN_ENV, DEFAULT_BIND_ADDR,
+        ADMIN_TOKEN_BYTES, Config, DEFAULT_ADMIN_TOKEN_ENV, DEFAULT_ARGON2_ITERATIONS,
+        DEFAULT_ARGON2_MEMORY_KIB, DEFAULT_ARGON2_PARALLELISM, DEFAULT_BIND_ADDR,
         DEFAULT_DATABASE_URL, DEFAULT_MAIL_PROVIDER_ENDPOINT, DEFAULT_MAX_AUTH_BODY_BYTES,
         DEFAULT_MAX_HEARTBEAT_BODY_BYTES, DEFAULT_POOL_SIZE, DEFAULT_REQUEST_TIMEOUT_MS,
         ED25519_KEY_BYTES, MAX_POOL_SIZE, SigningKeyEntry,
@@ -440,6 +507,12 @@ mod tests {
         assert_eq!(DEFAULT_MAX_AUTH_BODY_BYTES, 1024);
         assert_eq!(defaults.max_heartbeat_body_bytes, 512);
         assert_eq!(DEFAULT_MAX_HEARTBEAT_BODY_BYTES, 512);
+        assert_eq!(defaults.argon2_memory_kib, 65_536);
+        assert_eq!(DEFAULT_ARGON2_MEMORY_KIB, 65_536);
+        assert_eq!(defaults.argon2_iterations, 3);
+        assert_eq!(DEFAULT_ARGON2_ITERATIONS, 3);
+        assert_eq!(defaults.argon2_parallelism, 1);
+        assert_eq!(DEFAULT_ARGON2_PARALLELISM, 1);
 
         // An empty [services] table resolves to the same defaults.
         assert_eq!(
@@ -478,6 +551,9 @@ mod tests {
              request_timeout_ms = 2500\n\
              max_auth_body_bytes = 2048\n\
              max_heartbeat_body_bytes = 256\n\
+             argon2_memory_kib = 8192\n\
+             argon2_iterations = 2\n\
+             argon2_parallelism = 1\n\
              [[services.signing_keys]]\n\
              kid = 1\n\
              secret = \"{secret}\"\n"
@@ -494,6 +570,9 @@ mod tests {
         assert_eq!(config.request_timeout_ms, 2500);
         assert_eq!(config.max_auth_body_bytes, 2048);
         assert_eq!(config.max_heartbeat_body_bytes, 256);
+        assert_eq!(config.argon2_memory_kib, 8192);
+        assert_eq!(config.argon2_iterations, 2);
+        assert_eq!(config.argon2_parallelism, 1);
         assert_eq!(
             config.signing_keys,
             vec![SigningKeyEntry {
@@ -524,12 +603,17 @@ mod tests {
                 "SIXM_SERVICES_BIND" => Some("127.0.0.1:9000".to_owned()),
                 "SIXM_SERVICES_DATABASE_URL" => Some("postgres://env/db".to_owned()),
                 "SIXM_SERVICES_POOL_SIZE" => Some("12".to_owned()),
+                "SIXM_SERVICES_ARGON2_MEMORY_KIB" => Some("4096".to_owned()),
+                "SIXM_SERVICES_ARGON2_ITERATIONS" => Some("2".to_owned()),
+                "SIXM_SERVICES_ARGON2_PARALLELISM" => Some("1".to_owned()),
                 _ => None,
             })
             .unwrap();
         assert_eq!(config.bind, "127.0.0.1:9000".parse().unwrap());
         assert_eq!(config.database_url, "postgres://env/db");
         assert_eq!(config.pool_size, 12);
+        assert_eq!(config.argon2_memory_kib, 4096);
+        assert_eq!(config.argon2_iterations, 2);
 
         let mut config = Config::default();
         let error = config

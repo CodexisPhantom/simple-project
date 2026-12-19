@@ -75,6 +75,12 @@ pub enum Error {
     /// Applying embedded migrations failed.
     #[error("database migration failed: {0}")]
     Migrate(#[from] sqlx_core::migrate::MigrateError),
+    /// Hashing or parsing an argon2id credential failed.
+    #[error("password hash error: {0}")]
+    PasswordHash(String),
+    /// A supplied password does not match the stored argon2id hash.
+    #[error("password verification failed")]
+    PasswordMismatch,
 }
 
 /// The result type used by fallible `sixm-central` operations.
