@@ -4,7 +4,7 @@
 //! generation 0; releasing a slot puts it on the free list, and the next allocation from that
 //! slot bumps its generation before handing out the new handle. A handle whose generation no
 //! longer matches its slot therefore resolves to nothing. Once every generation of a slot has
-//! been used ([`MAX_GENERATION`]), the next reuse would make an old handle name a live entity
+//! been used (`MAX_GENERATION`), the next reuse would make an old handle name a live entity
 //! again, so that index is retired instead of returned to the free list.
 
 use sixm_common::{ClientId, EntityId};

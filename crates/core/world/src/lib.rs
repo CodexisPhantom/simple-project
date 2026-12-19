@@ -13,13 +13,13 @@
 //! Use `unsafe`.
 //!
 //! # Depends on
-//! `sixm-common` for [`EntityId`], [`ClientId`] and [`Tick`].
+//! `sixm-common` for [`sixm_common::EntityId`], [`sixm_common::ClientId`] and [`sixm_common::Tick`].
 //!
 //! # Entry points
 //! [`World`], [`StateClaim`], [`Applied`] and [`MAX_ENTITIES`] (module `store`); [`EntityKind`],
 //! [`MovementState`] and [`Owner`] (module `entity`); [`Error`] and [`Result`] (module `error`).
 //!
-//! [observability.md §7.5]: ../docs/plan/observability.md#75-replay-and-determinism
+//! [observability.md §7.5]: ../../../../docs/plan/observability.md#75-replay-and-determinism
 #![forbid(unsafe_code)]
 
 pub mod entity;
