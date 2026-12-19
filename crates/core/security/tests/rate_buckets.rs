@@ -104,6 +104,30 @@ fn refill_after_one_interval_admits_exactly_one() {
 }
 
 #[test]
+fn zero_burst_policy_never_admits_and_reports_no_retry() {
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let mut limiter = RateLimiter::new(Arc::clone(&clock) as Arc<dyn Clock>);
+    let key = client_key(4);
+    let policy = RatePolicy::new(8, 0);
+
+    assert_eq!(
+        limiter.take(key, &policy),
+        Err(Error::RateLimited {
+            key,
+            retry_after_us: i64::MAX,
+        })
+    );
+    clock.advance(US_PER_SECOND);
+    assert_eq!(
+        limiter.take(key, &policy),
+        Err(Error::RateLimited {
+            key,
+            retry_after_us: i64::MAX,
+        })
+    );
+}
+
+#[test]
 fn large_burst_admits_the_burst_and_then_refuses() {
     let clock = Arc::new(VirtualClock::new(0, 0));
     let mut limiter = RateLimiter::new(clock);
@@ -228,6 +252,40 @@ fn audit_interval_and_suppressed_count_follow_the_injected_clock() {
     clock.advance(1);
     let next = emitter.emit(record).expect("interval elapsed");
     assert_eq!(next.count, 1_001);
+}
+
+#[test]
+fn audit_sweep_removes_expired_windows_and_keeps_live_ones() {
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let mut emitter =
+        AuditEmitter::with_limits(Arc::clone(&clock) as Arc<dyn Clock>, &Limits::default());
+
+    for port in 0..10_000u16 {
+        let record = AuditRecord::new(
+            AuditKind::SchemaViolation,
+            AuditSubject::Peer(SocketAddr::from((Ipv4Addr::LOCALHOST, port))),
+            None,
+            "stale peer",
+        );
+        assert!(emitter.emit(record).is_some(), "insert peer {port}");
+    }
+
+    clock.advance(5 * US_PER_SECOND - 1);
+    assert_eq!(emitter.sweep(), 0);
+
+    clock.advance(1);
+    let live = AuditRecord::new(
+        AuditKind::RateLimit,
+        AuditSubject::Peer("127.0.0.1:40000".parse().expect("valid socket")),
+        None,
+        "live peer",
+    );
+    assert!(emitter.emit(live).is_some());
+    assert_eq!(emitter.sweep(), 10_000);
+    assert!(emitter.emit(live).is_none(), "live window was swept");
+
+    clock.advance(5 * US_PER_SECOND);
+    assert_eq!(emitter.sweep(), 1);
 }
 
 #[test]

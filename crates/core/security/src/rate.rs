@@ -118,7 +118,8 @@ impl RateLimiter {
     ///
     /// A new key starts with `policy.burst` permits. The clock is read once;
     /// the bucket refills from elapsed time and clamps at the burst. Refusal
-    /// leaves the bucket unchanged and reports the time to the next permit.
+    /// leaves the bucket unchanged and reports the time to the next permit, or
+    /// `i64::MAX` when the policy can never produce one (zero rate or burst).
     pub fn take(&mut self, key: BucketKey, policy: &RatePolicy) -> Result<()> {
         let now = self.clock.monotonic_us().0;
         let capacity = u64::from(policy.burst).saturating_mul(TOKEN_SCALE);
@@ -143,7 +144,7 @@ impl RateLimiter {
             Ok(())
         } else {
             let missing = TOKEN_SCALE - bucket.tokens;
-            let retry_after_us = if rate == 0 {
+            let retry_after_us = if rate == 0 || capacity < TOKEN_SCALE {
                 i64::MAX
             } else {
                 i64::try_from(missing.div_ceil(rate)).unwrap_or(i64::MAX)

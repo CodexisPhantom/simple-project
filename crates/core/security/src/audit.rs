@@ -136,6 +136,23 @@ impl AuditEmitter {
         record.count = record.count.saturating_add(suppressed);
         Some(record)
     }
+
+    /// Removes windows whose interval has elapsed and returns how many were
+    /// swept.
+    pub fn sweep(&mut self) -> usize {
+        let now = self.clock.monotonic_us().0;
+        let interval_us = self.interval_us;
+        let mut swept = 0;
+        self.windows.retain(|_, window| {
+            if now.saturating_sub(window.last_emitted_us) >= interval_us {
+                swept += 1;
+                false
+            } else {
+                true
+            }
+        });
+        swept
+    }
 }
 
 #[cfg(test)]
