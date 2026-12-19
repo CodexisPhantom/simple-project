@@ -25,17 +25,22 @@
 //! [`MAX_RECORDS_PER_DATAGRAM`], [`MAX_CONTROL_FRAME`] and [`MAX_NAME_BYTES`]
 //! (module `limits`); [`Hello`], [`read_hello`], [`Welcome`], [`Reject`],
 //! [`RejectCode`], [`ControlMessage`], [`frame_control`], [`read_control`] and
-//! the control payload types (module `control`); [`Error`], [`ProtoError`] and
-//! [`Result`] (module `error`).
+//! the control payload types (module `control`); [`BitWriter`] and [`BitReader`]
+//! (module `bitbuf`); [`CoordCodec`], [`AngleCodec`], [`VelocityCodec`],
+//! [`MovementState`] and [`PED_SPEED_BITS`] (module `quant`); [`Error`],
+//! [`ProtoError`] and [`Result`] (module `error`).
 #![forbid(unsafe_code)]
 
+pub mod bitbuf;
 pub mod control;
 pub mod error;
 mod generated;
 pub mod handle;
 pub mod limits;
+pub mod quant;
 pub mod version;
 
+pub use bitbuf::{BitReader, BitWriter};
 pub use control::{
     AdvertisedFile, AdvertisedResource, CapKind, ControlMessage, CreateDenyReason, DenyReason,
     EntityKind, HELLO_MAGIC, HELLO_MAX_BYTES, Hello, JOIN_TICKET_BYTES, LeaveReason,
@@ -49,6 +54,7 @@ pub use limits::{
     MAX_CONTROL_FRAME, MAX_DATAGRAM_PAYLOAD, MAX_NAME_BYTES, MAX_RECORDS_PER_DATAGRAM,
     TARGET_DATAGRAM_PAYLOAD,
 };
+pub use quant::{AngleCodec, CoordCodec, MovementState, PED_SPEED_BITS, VelocityCodec};
 pub use version::{
     BUILD_DATA_SCHEMA, DEFAULT_PORT, Incompatible, PINNED_BITCODE, PINNED_BITCODE_WIRE, PROTOCOL,
     ProtocolVersion, alpn, check_compatible, decode_version, encode_version,

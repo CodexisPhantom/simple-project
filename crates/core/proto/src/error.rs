@@ -66,13 +66,27 @@ pub enum Error {
         /// Maximum accepted name length.
         max: usize,
     },
-    /// The caller's output slice could not hold the encoded control frame.
+    /// The caller's output slice could not hold the encoded bytes.
     #[error("output buffer is {capacity} bytes; need {needed}")]
     BufferTooSmall {
         /// Required number of bytes.
         needed: usize,
         /// Available buffer length.
         capacity: usize,
+    },
+    /// A bit width outside the supported `1..=32` range was requested.
+    #[error("invalid bit width {bits}; expected 1..=32")]
+    InvalidBitWidth {
+        /// The requested width in bits.
+        bits: u8,
+    },
+    /// A bit reader ran past the end of its buffer.
+    #[error("bit reader needs {requested} bit(s), only {remaining} remain")]
+    TruncatedBits {
+        /// Bits requested by the read.
+        requested: u32,
+        /// Bits remaining in the buffer.
+        remaining: u32,
     },
     /// The `bitcode` payload was malformed or had trailing bytes.
     #[error("invalid bitcode payload: {reason}")]
