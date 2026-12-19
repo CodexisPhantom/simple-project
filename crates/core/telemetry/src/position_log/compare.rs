@@ -7,6 +7,7 @@
 //! window after an owner `own_spawn_done` or `ownership_gained` event are
 //! excluded from every metric and listed with their tick.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -189,7 +190,11 @@ pub struct JoinCheck {
     pub within: bool,
 }
 
-/// A threshold, join or clock-verdict violation found by [`compare`].
+/// A threshold or join violation found by [`compare`].
+///
+/// The clock-uncertainty refusal from observability.md §6.1 is enforced by the
+/// `cargo xtask exit-test` CLI (M4); [`compare`] only reports
+/// [`Comparison::clock_worst_us`] next to the error.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Violation {
     /// A matched sample exceeded its entity kind's horizontal threshold.
@@ -353,7 +358,7 @@ impl KindAccumulator {
         self.error_sum += sample.error_m;
         self.errors.push(sample.error_m);
         self.vertical_sum += sample.vertical_m;
-        if sample.vertical_m > self.vertical_max {
+        if sample.vertical_m.total_cmp(&self.vertical_max).is_gt() {
             self.vertical_max = sample.vertical_m;
         }
         self.worst.push(sample);
@@ -478,6 +483,7 @@ pub fn compare(
     let mut exclusions = Vec::new();
     let mut gap_details = Vec::new();
     let mut violations = Vec::new();
+    let mut seen_exclusions = BTreeSet::new();
 
     for observer in &paired {
         let observer_peer = observer.header().peer.0;
@@ -513,13 +519,15 @@ pub fn compare(
                     events.and_then(|events| grace_event(events, tick, thresholds.grace_ticks))
                     && (owner_sample.is_some() || observer_sample.is_some())
                 {
-                    exclusions.push(Exclusion {
-                        tick,
-                        entity_index: entity.0,
-                        entity_generation: entity.1,
-                        event,
-                        event_tick,
-                    });
+                    if seen_exclusions.insert((entity.0, entity.1, tick)) {
+                        exclusions.push(Exclusion {
+                            tick,
+                            entity_index: entity.0,
+                            entity_generation: entity.1,
+                            event,
+                            event_tick,
+                        });
+                    }
                     continue;
                 }
 
@@ -550,7 +558,10 @@ pub fn compare(
                             EntityKind::Foot => thresholds.foot_m,
                             EntityKind::Vehicle => thresholds.vehicle_m,
                         });
-                        if error_m > threshold_m {
+                        if error_m
+                            .partial_cmp(&threshold_m)
+                            .is_none_or(Ordering::is_gt)
+                        {
                             violations.push(Violation::Position {
                                 tick,
                                 entity_index: entity.0,

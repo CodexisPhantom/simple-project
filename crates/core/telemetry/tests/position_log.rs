@@ -825,3 +825,116 @@ fn compare_checks_join_visible_against_own_spawn_done() {
         sixm_telemetry::position_log::Violation::Join { .. }
     ));
 }
+
+#[test]
+fn compare_non_finite_position_triggers_violation() {
+    let temp = TempDir::new("compare-nan");
+    let owner = write_log(
+        &temp.join("owner.plog"),
+        header(SampleRole::Owner, 15, 1),
+        &[Record::Sample(foot_sample(
+            0,
+            1,
+            SampleFlags::OWNER_IS_SELF,
+            [0.0, 0.0, 0.0],
+        ))],
+    );
+    let observer = write_log(
+        &temp.join("observer.plog"),
+        header(SampleRole::Observer, 15, 2),
+        &[Record::Sample(foot_sample(
+            0,
+            1,
+            SampleFlags::default(),
+            [f32::NAN, 0.0, f32::NAN],
+        ))],
+    );
+
+    let comparison =
+        position_log::compare(&owner, &[observer], Thresholds::default()).expect("compare");
+    assert_eq!(comparison.matched, 1);
+    assert_eq!(comparison.violations.len(), 1);
+    match &comparison.violations[0] {
+        sixm_telemetry::position_log::Violation::Position {
+            tick,
+            observer_peer,
+            kind,
+            error_m,
+            threshold_m,
+            ..
+        } => {
+            assert_eq!(*tick, 0);
+            assert_eq!(*observer_peer, 2);
+            assert_eq!(*kind, EntityKind::Foot);
+            assert!(error_m.is_nan());
+            assert_eq!(*threshold_m, 0.5);
+        }
+        other => panic!("expected position violation, got {other:?}"),
+    }
+    assert!(comparison.per_entity[0].vertical_max.is_nan());
+}
+
+#[test]
+fn compare_deduplicates_grace_exclusions_across_observers() {
+    let temp = TempDir::new("compare-multi-observer-exclusions");
+    let mut owner_records = vec![Record::Event(EventSample {
+        event: EventKind::OwnSpawnDone,
+        tick: 100,
+        entity_index: 1,
+        entity_generation: 1,
+        other_peer: 0,
+    })];
+    let mut observer_records = Vec::new();
+    for tick in 100..160u32 {
+        owner_records.push(Record::Sample(foot_sample(
+            tick,
+            1,
+            SampleFlags::OWNER_IS_SELF,
+            [0.0, 0.0, 0.0],
+        )));
+        observer_records.push(Record::Sample(foot_sample(
+            tick,
+            1,
+            SampleFlags::default(),
+            [0.0, 0.0, 0.0],
+        )));
+    }
+
+    let owner = write_log(
+        &temp.join("owner.plog"),
+        header(SampleRole::Owner, 16, 1),
+        &owner_records,
+    );
+    let observer_a = write_log(
+        &temp.join("observer-a.plog"),
+        header(SampleRole::Observer, 16, 2),
+        &observer_records,
+    );
+    let observer_b = write_log(
+        &temp.join("observer-b.plog"),
+        header(SampleRole::Observer, 16, 3),
+        &observer_records,
+    );
+
+    let comparison =
+        position_log::compare(&owner, &[observer_a, observer_b], Thresholds::default())
+            .expect("compare");
+    assert_eq!(comparison.matched, 0);
+    assert_eq!(comparison.gaps, 0);
+    assert_eq!(comparison.exclusions.len(), 60);
+    let ticks: Vec<u32> = comparison
+        .exclusions
+        .iter()
+        .map(|exclusion| exclusion.tick)
+        .collect();
+    assert_eq!(ticks, (100..160).collect::<Vec<u32>>());
+
+    let printed = format!("{comparison}");
+    assert_eq!(
+        printed
+            .lines()
+            .filter(|line| line.starts_with("excluded "))
+            .count(),
+        60
+    );
+}
