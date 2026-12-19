@@ -400,6 +400,22 @@ impl Config {
                 reason: "must be at least 8 KiB per lane".to_owned(),
             });
         }
+        if self.argon2_parallelism > argon2::Params::MAX_P_COST {
+            return Err(Error::InvalidConfig {
+                field: "argon2_parallelism",
+                reason: format!("must be at most {}", argon2::Params::MAX_P_COST),
+            });
+        }
+        argon2::Params::new(
+            self.argon2_memory_kib,
+            self.argon2_iterations,
+            self.argon2_parallelism,
+            None,
+        )
+        .map_err(|error| Error::InvalidConfig {
+            field: "argon2",
+            reason: error.to_string(),
+        })?;
         let mut kids = BTreeSet::new();
         for key in &self.signing_keys {
             if !kids.insert(key.kid) {
@@ -664,6 +680,30 @@ mod tests {
         );
         let error = Config::from_toml_str(&text, Path::new("test.toml")).unwrap_err();
         assert!(error.to_string().contains("duplicate kid 1"), "{error}");
+    }
+
+    #[test]
+    fn argon2_parameters_beyond_argon2_limits_are_refused() {
+        let error = Config {
+            argon2_memory_kib: u32::MAX,
+            argon2_iterations: 1,
+            argon2_parallelism: argon2::Params::MAX_P_COST + 1,
+            ..Config::default()
+        }
+        .validate()
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("argon2_parallelism"), "{message}");
+
+        let error = Config {
+            argon2_memory_kib: 1024,
+            argon2_iterations: 1,
+            argon2_parallelism: 1024,
+            ..Config::default()
+        }
+        .validate()
+        .unwrap_err();
+        assert!(matches!(error, super::Error::InvalidConfig { .. }));
     }
 
     #[test]
