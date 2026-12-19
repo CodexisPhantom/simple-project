@@ -1519,6 +1519,11 @@ dependencies = [
 [[package]]
 name = "sixm-world"
 version = "0.1.0"
+dependencies = [
+ "criterion",
+ "sixm-common",
+ "thiserror",
+]
 
 [[package]]
 name = "slab"
