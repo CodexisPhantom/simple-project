@@ -46,6 +46,49 @@ fuzz_target!(|data: &[u8]| {
     let _ = writer.write_bytes(data);
     let _ = writer.finish();
 
+    // A writer/reader pair round-trips every width without panicking.
+    let mut seed = [0u8; 4];
+    let seed_len = data.len().min(seed.len());
+    seed[..seed_len].copy_from_slice(&data[..seed_len]);
+    let raw = u32::from_le_bytes(seed);
+    let mut roundtrip_buf = [0u8; 132];
+    let mut roundtrip_writer = BitWriter::new(&mut roundtrip_buf);
+    for width in 1..=32u8 {
+        roundtrip_writer
+            .write_bits(raw, width)
+            .expect("buffer holds every width");
+        roundtrip_writer
+            .write_signed(raw as i32, width)
+            .expect("buffer holds every width");
+    }
+    let encoded = roundtrip_writer.finish().expect("finish after writes");
+    let mut roundtrip_reader = BitReader::new(encoded);
+    for width in 1..=32u8 {
+        let mask = if width == 32 {
+            u32::MAX
+        } else {
+            (1u32 << width) - 1
+        };
+        assert_eq!(
+            roundtrip_reader
+                .read_bits(width)
+                .expect("written width fits"),
+            raw & mask
+        );
+        let expected_signed = if width == 32 {
+            raw as i32
+        } else {
+            let shift = 32 - u32::from(width);
+            (((raw & mask) << shift) as i32) >> shift
+        };
+        assert_eq!(
+            roundtrip_reader
+                .read_signed(width)
+                .expect("written width fits"),
+            expected_signed
+        );
+    }
+
     // Decode arbitrary raw values through every codec and every movement code.
     for chunk in data.chunks(4) {
         let mut raw_bytes = [0u8; 4];
