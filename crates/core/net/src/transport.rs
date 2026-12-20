@@ -67,6 +67,9 @@ impl<C> Listener<C> {
     /// Waits for the next accepted connection. Connections refused at accept
     /// time (unvalidated, over the half-open cap, or failing the TLS handshake)
     /// are skipped and never yielded.
+    ///
+    /// This future is cancellation safe: dropping it does not lose a connection
+    /// that was already handed to the listener.
     pub fn accept(&mut self) -> impl Future<Output = Result<C>> + Send + '_ {
         self.inner.accept()
     }

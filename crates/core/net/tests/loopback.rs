@@ -95,6 +95,89 @@ async fn listen(config: NetConfig) -> (Listener<QuinnConnection>, SocketAddr, Qu
     (listener, addr, client)
 }
 
+/// A UDP proxy between a QUIC client and the server that forwards the Retry
+/// and the server's handshake flight, then drops the client's Finished packet.
+/// The client completes its local handshake, while the server stays in a
+/// half-open handshake until its handshake timeout closes it.
+struct StallingProxy {
+    addr: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for StallingProxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn spawn_stalling_proxy(server_addr: SocketAddr) -> StallingProxy {
+    let front = tokio::net::UdpSocket::bind(loopback_addr())
+        .await
+        .expect("proxy front");
+    let back = tokio::net::UdpSocket::bind(loopback_addr())
+        .await
+        .expect("proxy back");
+    let front_addr = front.local_addr().expect("proxy front address");
+    back.connect(server_addr)
+        .await
+        .expect("connect proxy back to server");
+    let task = tokio::spawn(async move {
+        let mut from_client = vec![0u8; 65536];
+        let mut from_server = vec![0u8; 65536];
+        let mut client: Option<SocketAddr> = None;
+        let mut saw_server = false;
+        let mut client_after_retry = 0usize;
+        loop {
+            tokio::select! {
+                result = front.recv_from(&mut from_client) => {
+                    let (len, src) = result.expect("proxy front recv");
+                    client = Some(src);
+                    let forward = if !saw_server {
+                        true
+                    } else if client_after_retry == 0 {
+                        client_after_retry += 1;
+                        true
+                    } else {
+                        false
+                    };
+                    if forward {
+                        back.send(&from_client[..len])
+                            .await
+                            .expect("proxy forward to server");
+                    }
+                }
+                result = back.recv(&mut from_server) => {
+                    let len = result.expect("proxy back recv");
+                    saw_server = true;
+                    if let Some(dst) = client {
+                        front
+                            .send_to(&from_server[..len], dst)
+                            .await
+                            .expect("proxy forward to client");
+                    }
+                }
+            }
+        }
+    });
+    StallingProxy {
+        addr: front_addr,
+        task,
+    }
+}
+
+async fn stalled_client(
+    proxy: &StallingProxy,
+    client_transport: &QuinnTransport,
+) -> QuinnConnection {
+    timeout(
+        Duration::from_secs(5),
+        client_transport.connect(proxy.addr, sixm_proto::alpn()),
+    )
+    .await
+    .expect("stalled connect bounded")
+    .expect("client completes its local handshake through the proxy")
+}
+
 #[tokio::test]
 async fn loopback_exchanges_sixty_seconds_of_datagrams_at_target_payload() {
     let (mut listener, addr, client_transport) = listen(NetConfig::default()).await;
@@ -193,9 +276,77 @@ async fn peer_with_a_different_alpn_is_refused_at_the_tls_layer() {
 }
 
 #[tokio::test]
-async fn half_open_cap_refuses_the_ninth_peer_and_timeout_frees_its_stub() {
+async fn loopback_stream_exchanges_zero_length_and_multi_byte_frames() {
+    let (mut listener, addr, client_transport) = listen(NetConfig::default()).await;
+    let accept = tokio::spawn(async move { listener.accept().await.expect("server accept") });
+    let client = client_transport
+        .connect(addr, sixm_proto::alpn())
+        .await
+        .expect("client connect");
+    let server = accept.await.expect("accept task");
+
+    let payload: Vec<u8> = (0..1024).map(|index| (index % 251) as u8).collect();
+    let reply = vec![0x5Au8; 1300];
+
+    let client_open = async {
+        let mut stream = client.open_stream().await.expect("client open stream");
+        stream
+            .write_frame(&[])
+            .await
+            .expect("client write empty frame");
+        stream
+            .write_frame(&payload)
+            .await
+            .expect("client write payload frame");
+        stream
+    };
+    let (server_stream, client_stream) = tokio::join!(server.accept_stream(), client_open);
+    let mut client_stream = client_stream;
+    let mut server_stream = server_stream.expect("server accept stream");
+
+    let mut out = vec![0u8; 2048];
+    let len = server_stream
+        .read_frame(&mut out)
+        .await
+        .expect("server read empty frame");
+    assert_eq!(len, 0);
+    let len = server_stream
+        .read_frame(&mut out)
+        .await
+        .expect("server read payload frame");
+    assert_eq!(&out[..len], payload.as_slice());
+
+    let ((), ()) = tokio::join!(
+        async {
+            server_stream
+                .write_frame(&[])
+                .await
+                .expect("server write empty frame");
+            server_stream
+                .write_frame(&reply)
+                .await
+                .expect("server write reply frame");
+        },
+        async {
+            let mut out = vec![0u8; 2048];
+            let len = client_stream
+                .read_frame(&mut out)
+                .await
+                .expect("client read empty frame");
+            assert_eq!(len, 0);
+            let len = client_stream
+                .read_frame(&mut out)
+                .await
+                .expect("client read reply frame");
+            assert_eq!(&out[..len], reply.as_slice());
+        }
+    );
+}
+
+#[tokio::test]
+async fn stalled_handshake_does_not_block_another_peer() {
     let config = NetConfig {
-        handshake_timeout: Duration::from_millis(400),
+        handshake_timeout: Duration::from_secs(5),
         ..NetConfig::default()
     };
     let (mut listener, addr, client_transport) = listen(config).await;
@@ -208,26 +359,57 @@ async fn half_open_cap_refuses_the_ninth_peer_and_timeout_frees_its_stub() {
         }
     });
 
-    let mut clients = Vec::new();
-    let mut servers = Vec::new();
-    for _ in 0..8 {
-        let client = timeout(
-            Duration::from_secs(5),
-            client_transport.connect(addr, sixm_proto::alpn()),
-        )
+    let proxy = spawn_stalling_proxy(addr).await;
+    let stalled = stalled_client(&proxy, &client_transport).await;
+
+    // A second peer completes its handshake and is accepted while the stalled
+    // peer holds its half-open stub.
+    let direct = timeout(
+        Duration::from_secs(2),
+        client_transport.connect(addr, sixm_proto::alpn()),
+    )
+    .await
+    .expect("direct connect bounded")
+    .expect("direct peer accepted while another handshake is stalled");
+    let accepted = timeout(Duration::from_secs(2), accepted_rx.recv())
         .await
-        .expect("connect bounded")
-        .expect("connection within cap");
-        let server = timeout(Duration::from_secs(5), accepted_rx.recv())
-            .await
-            .expect("accept bounded")
-            .expect("accepted connection");
-        clients.push(client);
-        servers.push(server);
+        .expect("direct accept bounded")
+        .expect("accepted direct connection");
+
+    drop(accepted);
+    drop(direct);
+    drop(stalled);
+    drop(proxy);
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn half_open_cap_refuses_the_ninth_peer_and_timeout_frees_its_stub() {
+    let config = NetConfig {
+        handshake_timeout: Duration::from_secs(2),
+        ..NetConfig::default()
+    };
+    let (mut listener, addr, client_transport) = listen(config).await;
+    let (accepted_tx, mut accepted_rx) = mpsc::unbounded_channel();
+    let server_task = tokio::spawn(async move {
+        while let Ok(conn) = listener.accept().await {
+            if accepted_tx.send(conn).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut proxies = Vec::new();
+    let mut stalled = Vec::new();
+    for _ in 0..8 {
+        let proxy = spawn_stalling_proxy(addr).await;
+        let connection = stalled_client(&proxy, &client_transport).await;
+        proxies.push(proxy);
+        stalled.push(connection);
     }
 
     // Ninth peer from the same address is refused at accept time, before any
-    // session can be allocated.
+    // session can be allocated, while the eight stalled handshakes hold stubs.
     let ninth = timeout(
         Duration::from_secs(5),
         client_transport.connect(addr, sixm_proto::alpn()),
@@ -243,9 +425,21 @@ async fn half_open_cap_refuses_the_ninth_peer_and_timeout_frees_its_stub() {
         "refused peer must not produce a connection"
     );
 
-    // Once the handshake timeout passes, the idle stubs expire and a new peer
-    // is accepted again.
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // At the handshake timeout the server closes the un-promoted handshakes;
+    // the peers observe the close well before the 30 s idle timeout.
+    timeout(Duration::from_secs(3), async {
+        for connection in &stalled {
+            let result = connection.recv_datagram().await;
+            assert!(
+                result.is_err(),
+                "stalled connection must be closed at the handshake timeout"
+            );
+        }
+    })
+    .await
+    .expect("stalled connections closed at the handshake timeout");
+
+    // Once the timed-out stubs are gone, a new peer is accepted again.
     let later = timeout(
         Duration::from_secs(5),
         client_transport.connect(addr, sixm_proto::alpn()),
@@ -257,11 +451,11 @@ async fn half_open_cap_refuses_the_ninth_peer_and_timeout_frees_its_stub() {
         .await
         .expect("post-timeout accept bounded")
         .expect("server connection after timeout");
-    clients.push(later);
-    servers.push(later_server);
 
-    drop(clients);
-    drop(servers);
+    drop(later);
+    drop(later_server);
+    drop(stalled);
+    drop(proxies);
     server_task.abort();
 }
 

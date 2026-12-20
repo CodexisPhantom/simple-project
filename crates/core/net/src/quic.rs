@@ -20,6 +20,9 @@ use quinn::rustls::pki_types::{
     CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime,
 };
 use quinn::rustls::{DigitallySignedStruct, Error as RustlsError, SignatureScheme};
+use socket2::{Domain, Protocol, Socket, Type};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::config::{MAX_CONCURRENT_BIDI_STREAMS, NetConfig};
 use crate::datagram::{self, Datagram};
@@ -104,16 +107,33 @@ impl Transport for QuinnTransport {
             let server_config = server_config.ok_or_else(|| {
                 NetError::Config("transport was built without a server identity".to_owned())
             })?;
-            let endpoint = quinn::Endpoint::server(server_config, addr)?;
+            let socket = bind_udp_socket(addr)?;
+            let runtime = quinn::default_runtime().ok_or_else(|| {
+                NetError::Config("no tokio runtime available for quinn".to_owned())
+            })?;
+            let endpoint = quinn::Endpoint::new(
+                quinn::EndpointConfig::default(),
+                Some(server_config),
+                socket,
+                runtime,
+            )?;
             let gate = Arc::new(Mutex::new(HalfOpenGate::new(
                 config.max_half_open(),
                 config.max_half_open_per_ip,
                 config.handshake_timeout,
             )));
+            let (sender, receiver) = mpsc::channel(config.max_half_open());
+            let accept_task = tokio::spawn(run_accept_loop(
+                endpoint.clone(),
+                Arc::clone(&gate),
+                config.handshake_timeout,
+                config.max_datagram_payload,
+                sender,
+            ));
             let backend = QuicListener {
                 endpoint,
-                max_datagram_payload: config.max_datagram_payload,
-                gate,
+                receiver,
+                accept_task,
             };
             Ok(Listener::new(Box::new(backend)))
         }
@@ -141,7 +161,7 @@ impl Transport for QuinnTransport {
                 SocketAddr::V4(_) => SocketAddr::from(([0, 0, 0, 0], 0)),
                 SocketAddr::V6(_) => SocketAddr::from(([0u16; 8], 0)),
             };
-            let socket = UdpSocket::bind(bind_addr)?;
+            let socket = bind_udp_socket(bind_addr)?;
             let runtime = quinn::default_runtime().ok_or_else(|| {
                 NetError::Config("no tokio runtime available for quinn".to_owned())
             })?;
@@ -157,7 +177,6 @@ impl Transport for QuinnTransport {
                 conn,
                 endpoint,
                 config.max_datagram_payload,
-                None,
             ))
         }
     }
@@ -169,7 +188,6 @@ pub struct QuinnConnection {
     conn: quinn::Connection,
     _endpoint: quinn::Endpoint,
     configured_max_datagram_payload: usize,
-    _stub: Option<Arc<HalfOpenGuard>>,
 }
 
 impl QuinnConnection {
@@ -177,13 +195,11 @@ impl QuinnConnection {
         conn: quinn::Connection,
         endpoint: quinn::Endpoint,
         configured_max_datagram_payload: usize,
-        stub: Option<HalfOpenGuard>,
     ) -> Self {
         Self {
             conn,
             _endpoint: endpoint,
             configured_max_datagram_payload,
-            _stub: stub.map(Arc::new),
         }
     }
 
@@ -266,8 +282,14 @@ impl fmt::Debug for QuinnConnection {
 
 struct QuicListener {
     endpoint: quinn::Endpoint,
-    max_datagram_payload: usize,
-    gate: Arc<Mutex<HalfOpenGate>>,
+    receiver: mpsc::Receiver<QuinnConnection>,
+    accept_task: JoinHandle<()>,
+}
+
+impl Drop for QuicListener {
+    fn drop(&mut self) {
+        self.accept_task.abort();
+    }
 }
 
 impl ListenerBackend<QuinnConnection> for QuicListener {
@@ -282,53 +304,124 @@ impl ListenerBackend<QuinnConnection> for QuicListener {
 
 impl QuicListener {
     async fn accept_inner(&mut self) -> Result<QuinnConnection> {
-        loop {
-            sweep_gate(&self.gate, Instant::now());
-            let Some(incoming) = self.endpoint.accept().await else {
-                return Err(NetError::Transport("listener closed".to_owned()));
-            };
-            let ip = incoming.remote_address().ip();
-            if !incoming.remote_address_validated() {
-                // Address validation (Retry) is enabled: answer an unvalidated
-                // Initial with Retry and allocate no stub or session for it.
-                if incoming.may_retry() {
-                    let _ = incoming.retry();
-                } else {
-                    incoming.refuse();
+        self.receiver
+            .recv()
+            .await
+            .ok_or_else(|| NetError::Transport("listener closed".to_owned()))
+    }
+}
+
+async fn run_accept_loop(
+    endpoint: quinn::Endpoint,
+    gate: Arc<Mutex<HalfOpenGate>>,
+    handshake_timeout: Duration,
+    max_datagram_payload: usize,
+    sender: mpsc::Sender<QuinnConnection>,
+) {
+    let mut handshakes = JoinSet::new();
+    loop {
+        tokio::select! {
+            incoming = endpoint.accept() => {
+                let Some(incoming) = incoming else {
+                    break;
+                };
+                let ip = incoming.remote_address().ip();
+                if !incoming.remote_address_validated() {
+                    // Address validation (Retry) is enabled: answer an unvalidated
+                    // Initial with Retry and allocate no stub or session for it.
+                    if incoming.may_retry() {
+                        let _ = incoming.retry();
+                    } else {
+                        incoming.refuse();
+                    }
+                    continue;
                 }
-                continue;
+                let guard = match HalfOpenGate::try_acquire(&gate, ip, Instant::now()) {
+                    Ok(guard) => guard,
+                    Err(error) => {
+                        incoming.refuse();
+                        tracing::debug!(peer = %ip, %error, "refusing connection at accept time");
+                        continue;
+                    }
+                };
+                let connecting = match incoming.accept() {
+                    Ok(connecting) => connecting,
+                    Err(error) => {
+                        drop(guard);
+                        tracing::debug!(peer = %ip, %error, "accepting connection failed");
+                        continue;
+                    }
+                };
+                let connection_endpoint = endpoint.clone();
+                let sender = sender.clone();
+                handshakes.spawn(async move {
+                    handle_handshake(
+                        connecting,
+                        guard,
+                        handshake_timeout,
+                        max_datagram_payload,
+                        connection_endpoint,
+                        sender,
+                        ip,
+                    )
+                    .await;
+                });
             }
-            let guard = match HalfOpenGate::try_acquire(&self.gate, ip, Instant::now()) {
-                Ok(guard) => guard,
-                Err(error) => {
-                    incoming.refuse();
-                    tracing::debug!(peer = %ip, %error, "refusing connection at accept time");
-                    continue;
-                }
-            };
-            let connecting = match incoming.accept() {
-                Ok(connecting) => connecting,
-                Err(error) => {
-                    drop(guard);
-                    tracing::debug!(peer = %ip, %error, "accepting connection failed");
-                    continue;
-                }
-            };
-            match connecting.await {
-                Ok(conn) => {
-                    return Ok(QuinnConnection::new(
-                        conn,
-                        self.endpoint.clone(),
-                        self.max_datagram_payload,
-                        Some(guard),
-                    ));
-                }
-                Err(error) => {
-                    drop(guard);
-                    tracing::debug!(peer = %ip, %error, "QUIC handshake failed");
-                    continue;
+            Some(joined) = handshakes.join_next(), if !handshakes.is_empty() => {
+                if let Err(error) = joined {
+                    tracing::debug!(%error, "handshake task failed");
                 }
             }
+        }
+    }
+}
+
+enum HandshakeOutcome {
+    Ready(quinn::Connection),
+    Failed(quinn::ConnectionError),
+    TimedOut,
+    Expired,
+}
+
+async fn handle_handshake(
+    connecting: quinn::Connecting,
+    mut guard: HalfOpenGuard,
+    handshake_timeout: Duration,
+    max_datagram_payload: usize,
+    endpoint: quinn::Endpoint,
+    sender: mpsc::Sender<QuinnConnection>,
+    ip: IpAddr,
+) {
+    let outcome = tokio::select! {
+        biased;
+        () = guard.expired() => HandshakeOutcome::Expired,
+        result = tokio::time::timeout(handshake_timeout, connecting) => match result {
+            Ok(Ok(conn)) => HandshakeOutcome::Ready(conn),
+            Ok(Err(error)) => HandshakeOutcome::Failed(error),
+            Err(_) => HandshakeOutcome::TimedOut,
+        },
+    };
+    match outcome {
+        HandshakeOutcome::Ready(conn) => {
+            // Promotion releases the half-open stub before the connection is
+            // handed to the accept channel.
+            drop(guard);
+            let connection = QuinnConnection::new(conn, endpoint, max_datagram_payload);
+            if sender.send(connection).await.is_err() {
+                tracing::debug!(peer = %ip, "listener dropped a completed connection");
+            }
+        }
+        HandshakeOutcome::Failed(error) => {
+            drop(guard);
+            tracing::debug!(peer = %ip, %error, "QUIC handshake failed");
+        }
+        HandshakeOutcome::TimedOut => {
+            drop(guard);
+            tracing::debug!(peer = %ip, "QUIC handshake timed out");
+        }
+        HandshakeOutcome::Expired => {
+            drop(guard);
+            tracing::debug!(peer = %ip, "QUIC handshake stub expired");
         }
     }
 }
@@ -338,6 +431,7 @@ struct HalfOpenStub {
     id: u64,
     ip: IpAddr,
     expires_at: Instant,
+    cancel: Option<oneshot::Sender<()>>,
 }
 
 struct HalfOpenGate {
@@ -360,7 +454,15 @@ impl HalfOpenGate {
     }
 
     fn sweep(&mut self, now: Instant) {
-        self.stubs.retain(|stub| stub.expires_at > now);
+        self.stubs.retain_mut(|stub| {
+            if stub.expires_at > now {
+                return true;
+            }
+            if let Some(cancel) = stub.cancel.take() {
+                let _ = cancel.send(());
+            }
+            false
+        });
     }
 
     fn try_acquire(gate: &Arc<Mutex<Self>>, ip: IpAddr, now: Instant) -> Result<HalfOpenGuard> {
@@ -380,10 +482,17 @@ impl HalfOpenGate {
         state.next_id = state.next_id.wrapping_add(1);
         let id = state.next_id;
         let expires_at = now + state.timeout;
-        state.stubs.push(HalfOpenStub { id, ip, expires_at });
+        let (cancel, expired) = oneshot::channel();
+        state.stubs.push(HalfOpenStub {
+            id,
+            ip,
+            expires_at,
+            cancel: Some(cancel),
+        });
         Ok(HalfOpenGuard {
             gate: Arc::clone(gate),
             id,
+            expired,
         })
     }
 }
@@ -391,6 +500,13 @@ impl HalfOpenGate {
 struct HalfOpenGuard {
     gate: Arc<Mutex<HalfOpenGate>>,
     id: u64,
+    expired: oneshot::Receiver<()>,
+}
+
+impl HalfOpenGuard {
+    async fn expired(&mut self) {
+        let _ = (&mut self.expired).await;
+    }
 }
 
 impl Drop for HalfOpenGuard {
@@ -403,9 +519,18 @@ impl Drop for HalfOpenGuard {
     }
 }
 
-fn sweep_gate(gate: &Arc<Mutex<HalfOpenGate>>, now: Instant) {
-    let mut state = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    state.sweep(now);
+fn bind_udp_socket(addr: SocketAddr) -> Result<UdpSocket> {
+    let domain = if addr.is_ipv6() {
+        Domain::IPV6
+    } else {
+        Domain::IPV4
+    };
+    let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+    if addr.is_ipv6() {
+        socket.set_only_v6(true)?;
+    }
+    socket.bind(&addr.into())?;
+    Ok(socket.into())
 }
 
 fn transport_config(config: &NetConfig) -> Result<quinn::TransportConfig> {
@@ -546,7 +671,7 @@ impl ServerCertVerifier for RustlsVerifier {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -555,7 +680,8 @@ mod tests {
     use quinn::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
     use super::{
-        CertificateVerifier, HalfOpenGate, QuinnConnection, build_client_config, crypto_provider,
+        CertificateVerifier, HalfOpenGate, QuinnConnection, bind_udp_socket, build_client_config,
+        crypto_provider,
     };
     use crate::NetError;
     use crate::transport::ConnectionLike;
@@ -567,6 +693,26 @@ mod tests {
         fn verify(&self, _end_entity_der: &[u8]) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn ipv6_socket_bind_sets_only_v6() {
+        let addr = SocketAddr::from(([0u16; 8], 0));
+        let socket = match bind_udp_socket(addr) {
+            Ok(socket) => socket,
+            Err(NetError::Io(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported
+                ) =>
+            {
+                return;
+            }
+            Err(error) => panic!("bind IPv6 socket: {error}"),
+        };
+        assert!(socket.local_addr().expect("local address").is_ipv6());
+        let socket = socket2::Socket::from(socket);
+        assert!(socket.only_v6().expect("read IPV6_V6ONLY"));
     }
 
     #[test]
@@ -595,6 +741,31 @@ mod tests {
 
         drop(first);
         drop(third);
+    }
+
+    #[tokio::test]
+    async fn sweeping_an_expired_stub_cancels_its_handshake() {
+        let gate = Arc::new(Mutex::new(HalfOpenGate::new(4, 2, Duration::from_secs(5))));
+        let now = Instant::now();
+        let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+
+        let mut first = HalfOpenGate::try_acquire(&gate, ip, now).expect("first stub");
+        let mut second = HalfOpenGate::try_acquire(&gate, ip, now).expect("second stub");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), first.expired())
+                .await
+                .is_err(),
+            "a live stub must not be cancelled"
+        );
+
+        let _later =
+            HalfOpenGate::try_acquire(&gate, ip, now + Duration::from_secs(5)).expect("later stub");
+        tokio::time::timeout(Duration::from_millis(100), first.expired())
+            .await
+            .expect("first expired stub cancelled");
+        tokio::time::timeout(Duration::from_millis(100), second.expired())
+            .await
+            .expect("second expired stub cancelled");
     }
 
     #[tokio::test]
@@ -653,8 +824,7 @@ mod tests {
             "test needs a reduced peer maximum, got {negotiated}"
         );
 
-        let wrapped =
-            QuinnConnection::new(client.clone(), client_endpoint, MAX_DATAGRAM_PAYLOAD, None);
+        let wrapped = QuinnConnection::new(client.clone(), client_endpoint, MAX_DATAGRAM_PAYLOAD);
         assert_eq!(wrapped.max_datagram_payload(), negotiated);
 
         let before = client.datagram_send_buffer_space();

@@ -1868,6 +1868,7 @@ dependencies = [
  "rcgen",
  "sixm-common",
  "sixm-proto",
+ "socket2",
  "thiserror",
  "tokio",
  "tracing",
