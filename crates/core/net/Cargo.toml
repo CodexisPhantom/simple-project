@@ -7,5 +7,23 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[dependencies]
+quinn = { workspace = true }
+socket2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+sixm-common = { path = "../common", version = "0.1.0" }
+sixm-proto = { path = "../proto", version = "0.1.0" }
+
 [lints]
 workspace = true
+
+[dev-dependencies]
+criterion = { workspace = true }
+rcgen = { workspace = true }
+
+[[bench]]
+name = "datagram"
+harness = false
