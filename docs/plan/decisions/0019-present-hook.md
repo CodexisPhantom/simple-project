@@ -1,7 +1,9 @@
 # ADR-0019: Present hook on the real DXGI implementation
 
 ## Status
-Accepted (pending M1 spike 7)
+Accepted (M1 spike 7: harness implemented and local checks pass, 2026-12-20; in-game verification on
+larp, larp-amd and ReVictory with each FG backend pending because the game, layers and GPU
+frame-generation backends are unavailable in the spike environment)
 
 ## Context
 The title never calls DXGI; larp owns the swap chain, which may be wrapped by Streamline, an
@@ -26,8 +28,13 @@ Answers Q2-Q4 in `docs/bootstrap/answers-A.md`.
 ## Consequences
 - The UI is never interpolated by frame generation. It is composited 2-4x per game frame with FG
   on; the composite CPU cost must stay <= 0.05 ms per present (initial, measured in spike 7).
-- If a backend breaks with the innermost hook, that backend's host profile switches to the
-  outermost swap chain (draw on real frames before FG), recorded as an update to this ADR.
+- Spike 7 result (2026-12-20, harness only): the creation detour installs on real `dxgi.dll`
+  without creating a device, and the window predicate, registry, lock-free single-slot handoff,
+  quad pipeline and QPC bracket pass local checks (see ui.md §4 "Spike 7 result"). The in-game
+  coexistence per backend and the PresentMon/B2 numbers are still pending, so this decision and
+  the <= 0.05 ms initial budget are unchanged. The first in-game run either confirms them or
+  amends this ADR: a backend that breaks with the innermost hook switches its host profile to the
+  outermost swap chain (draw on real frames before FG), never a code branch in `present.rs`.
 
 ## Alternatives rejected
 - Patch the vtable of the swap chain larp holds: misses generated frames, differs per FG backend.

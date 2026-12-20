@@ -1,0 +1,728 @@
+//! Spike 7: DXGI present hook with the frame-generation backends.
+//!
+//! The creation detour is installed from the client worker before any device
+//! exists (ADR-0019). The `Present`/`Present1`/`ResizeBuffers`/
+//! `ResizeBuffers1` detours are installed once from the first real swap
+//! chain's vtable code. Every detour calls the original; a failed composite
+//! draws nothing and returns the original result unchanged.
+
+pub(crate) mod composite;
+pub(crate) mod pipeline;
+pub(crate) mod swap_chain;
+
+use std::cell::Cell;
+use std::num::NonZeroU64;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use sixm_ui::{
+    AlphaMode, CompositeFrame, FrameQuad, FrameSource, PageId, PixelRect, PixelSize, TextureToken,
+    UvRect,
+};
+use windows::Win32::Foundation::{E_FAIL, HWND};
+use windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS,
+    DXGI_PRESENT_TEST, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FULLSCREEN_DESC, IDXGIFactory2,
+    IDXGISwapChain1, IDXGISwapChain3,
+};
+use windows::core::{HRESULT, IUnknown, Interface};
+
+use crate::error::{Error, Result};
+use crate::metrics;
+
+use self::composite::FrameSlot;
+use self::swap_chain::{PresentState, Registry, SwapChainKey};
+
+static REGISTRY: Registry = Registry::new();
+static FRAME_SOURCE: OnceLock<Arc<dyn FrameSource>> = OnceLock::new();
+static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(true);
+static CREATE_INSTALLED: AtomicBool = AtomicBool::new(false);
+static PRESENT_INSTALLED: Mutex<bool> = Mutex::new(false);
+static CREATE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static PRESENT_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static PRESENT1_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static RESIZE_BUFFERS_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static RESIZE_BUFFERS1_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static IN_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Reentrancy guard for the present detours. A hook that re-enters on the
+/// same thread (for example `Present` calling `Present1` internally, or a
+/// layer recursing) forwards to its original without drawing or counting
+/// twice.
+struct HookGuard;
+
+impl HookGuard {
+    fn enter() -> Option<Self> {
+        IN_HOOK.with(|in_hook| {
+            if in_hook.replace(true) {
+                None
+            } else {
+                Some(Self)
+            }
+        })
+    }
+}
+
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        IN_HOOK.with(|in_hook| in_hook.set(false));
+    }
+}
+
+fn is_present_test(flags: DXGI_PRESENT) -> bool {
+    flags.0 & DXGI_PRESENT_TEST.0 != 0
+}
+
+type CreateSwapChainForHwndFn = unsafe extern "system" fn(
+    *mut std::ffi::c_void,
+    *mut std::ffi::c_void,
+    HWND,
+    *const DXGI_SWAP_CHAIN_DESC1,
+    *const DXGI_SWAP_CHAIN_FULLSCREEN_DESC,
+    *mut std::ffi::c_void,
+    *mut *mut std::ffi::c_void,
+) -> HRESULT;
+type PresentFn = unsafe extern "system" fn(*mut std::ffi::c_void, u32, DXGI_PRESENT) -> HRESULT;
+type Present1Fn = unsafe extern "system" fn(
+    *mut std::ffi::c_void,
+    u32,
+    DXGI_PRESENT,
+    *const DXGI_PRESENT_PARAMETERS,
+) -> HRESULT;
+type ResizeBuffersFn =
+    unsafe extern "system" fn(*mut std::ffi::c_void, u32, u32, u32, DXGI_FORMAT, u32) -> HRESULT;
+type ResizeBuffers1Fn = unsafe extern "system" fn(
+    *mut std::ffi::c_void,
+    u32,
+    u32,
+    u32,
+    DXGI_FORMAT,
+    u32,
+    *const u32,
+    *const *mut std::ffi::c_void,
+) -> HRESULT;
+
+/// The spike's single file-texture frame source: one quad from
+/// `data/spike7/overlay.bmp` (or `SIXM_SPIKE_TEXTURE`) published through the
+/// lock-free slot.
+pub(crate) struct SpikeFrameSource {
+    slot: FrameSlot,
+    token: TextureToken,
+}
+
+impl SpikeFrameSource {
+    pub(crate) fn new() -> Self {
+        let token = TextureToken::new(NonZeroU64::MIN);
+        let source = Self {
+            slot: FrameSlot::new(),
+            token,
+        };
+        source.publish_quad();
+        source
+    }
+
+    pub(crate) fn publish_quad(&self) {
+        let mut frame = CompositeFrame::new(PixelSize::new(1920, 1080));
+        frame.epoch = 1;
+        frame.quads[0] = Some(FrameQuad {
+            page: PageId::new(1),
+            texture: self.token,
+            dst: PixelRect::new(32, 32, 256, 256),
+            src: UvRect::new(0.0, 0.0, 1.0, 1.0),
+            alpha: AlphaMode::Straight,
+            z: 0,
+        });
+        self.slot.publish(&frame);
+    }
+}
+
+impl FrameSource for SpikeFrameSource {
+    fn take_latest(&self, out: &mut CompositeFrame) -> bool {
+        self.slot.take_latest(out)
+    }
+}
+
+/// Read and cache the active frame-generation backend label for the metrics
+/// line and load the spike file texture. Call from the worker thread.
+pub(crate) fn init_spike_overlay() -> Result<()> {
+    metrics::init_backend_label();
+    pipeline::init_texture();
+    OVERLAY_VISIBLE.store(
+        parse_overlay_visible(std::env::var("SIXM_SPIKE_OVERLAY").ok().as_deref()),
+        Ordering::Release,
+    );
+    if FRAME_SOURCE.get().is_none() {
+        attach_frame_source(Arc::new(SpikeFrameSource::new()))?;
+    }
+    Ok(())
+}
+
+fn parse_overlay_visible(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(str::trim),
+        Some(text) if matches!(text.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+    )
+}
+
+/// Toggle the visible overlay without touching the hook (measurement harness:
+/// PresentMon runs with and without our draw on the same machine and scene).
+pub fn set_overlay_visible(visible: bool) {
+    OVERLAY_VISIBLE.store(visible, Ordering::Release);
+}
+
+pub(crate) fn overlay_visible() -> bool {
+    OVERLAY_VISIBLE.load(Ordering::Acquire)
+}
+
+/// Hand the present hook its frame source. A second attach fails rather than
+/// silently replacing the first.
+pub(crate) fn attach_frame_source(source: Arc<dyn FrameSource>) -> Result<()> {
+    FRAME_SOURCE
+        .set(source)
+        .map_err(|_| Error::Unavailable("frame source already attached"))
+}
+
+fn frame_source() -> Option<&'static Arc<dyn FrameSource>> {
+    FRAME_SOURCE.get()
+}
+
+/// The active state for `swap_chain`, when it is a registered game swap chain.
+pub(crate) fn state_for(swap_chain: *mut std::ffi::c_void) -> Option<Arc<Mutex<PresentState>>> {
+    REGISTRY.state_for(swap_chain as usize)
+}
+
+/// The active state at present time, re-probing an unconfirmed candidate
+/// window until it becomes visible and sized.
+fn present_state_for(swap_chain_raw: *mut std::ffi::c_void) -> Option<Arc<Mutex<PresentState>>> {
+    REGISTRY.state_for_present(swap_chain_raw as usize, swap_chain::probe_window)
+}
+
+fn install_one(
+    target: *const (),
+    hook: *const (),
+    original: &AtomicUsize,
+    name: &'static str,
+) -> Result<()> {
+    // SAFETY: `target` is a real function address with the same signature as
+    // `hook`; RawDetour validates the prologue and allocates its trampoline
+    // before patching. The trampoline is published before the hook is enabled.
+    let detour = unsafe { retour::RawDetour::new(target, hook) }?;
+    original.store(detour.trampoline() as *const () as usize, Ordering::Release);
+    // SAFETY: the detour was constructed for this target and is enabled once.
+    if let Err(error) = unsafe { detour.enable() } {
+        original.store(0, Ordering::Release);
+        tracing::warn!(error = %error, detour = name, "present detour enable failed");
+        return Err(error.into());
+    }
+    // Keep the detour and its trampoline for the process lifetime, matching
+    // ADR-0023's OnceLock ownership rule.
+    Box::leak(Box::new(detour));
+    Ok(())
+}
+
+/// Install the `CreateSwapChainForHwnd` detour from the worker before any
+/// device exists. Never creates a device or a swap chain.
+pub(crate) fn install_create_detour() -> Result<()> {
+    if CREATE_INSTALLED.swap(true, Ordering::SeqCst) {
+        return Err(Error::Unavailable(
+            "present creation detour already installed",
+        ));
+    }
+    let result = (|| -> Result<()> {
+        // SAFETY: CreateDXGIFactory2 has no pointer preconditions and creates
+        // only a DXGI factory, never a device or swap chain.
+        let factory: IDXGIFactory2 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }
+            .map_err(|error| {
+                tracing::warn!(%error, "CreateDXGIFactory2 failed; no present hook");
+                Error::Unavailable("CreateDXGIFactory2 failed")
+            })?;
+        let target = Interface::vtable(&factory).CreateSwapChainForHwnd as *const ();
+        install_one(
+            target,
+            create_swap_chain_for_hwnd_hook as *const (),
+            &CREATE_ORIGINAL,
+            "CreateSwapChainForHwnd",
+        )
+    })();
+    if result.is_err() {
+        CREATE_ORIGINAL.store(0, Ordering::Release);
+        CREATE_INSTALLED.store(false, Ordering::SeqCst);
+    }
+    result
+}
+
+fn install_present_detours(swap_chain_raw: *mut std::ffi::c_void) -> Result<()> {
+    let mut installed_flag = PRESENT_INSTALLED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if *installed_flag {
+        return Ok(());
+    }
+    let raw = swap_chain_raw;
+    // SAFETY: DXGI just returned this live COM interface pointer; the borrow
+    // does not release it.
+    let Some(unknown) = (unsafe { IUnknown::from_raw_borrowed(&raw) }) else {
+        return Err(Error::Unavailable("null swap chain from creation detour"));
+    };
+    let chain1: IDXGISwapChain1 = unknown
+        .cast()
+        .map_err(|_| Error::Unavailable("swap chain is not IDXGISwapChain1"))?;
+    let vt1 = Interface::vtable(&chain1);
+    let vt0 = &vt1.base__;
+    let mut installed = 0_usize;
+    let mut failures = 0_usize;
+
+    let targets: [(&'static str, *const (), *const (), &AtomicUsize); 3] = [
+        (
+            "Present",
+            vt0.Present as *const (),
+            present_hook as *const (),
+            &PRESENT_ORIGINAL,
+        ),
+        (
+            "Present1",
+            vt1.Present1 as *const (),
+            present1_hook as *const (),
+            &PRESENT1_ORIGINAL,
+        ),
+        (
+            "ResizeBuffers",
+            vt0.ResizeBuffers as *const (),
+            resize_buffers_hook as *const (),
+            &RESIZE_BUFFERS_ORIGINAL,
+        ),
+    ];
+    for (name, target, hook, original) in targets {
+        match install_one(target, hook, original, name) {
+            Ok(()) => installed += 1,
+            Err(_) => failures += 1,
+        }
+    }
+    if let Ok(chain3) = unknown.cast::<IDXGISwapChain3>() {
+        let vt3 = Interface::vtable(&chain3);
+        match install_one(
+            vt3.ResizeBuffers1 as *const (),
+            resize_buffers1_hook as *const (),
+            &RESIZE_BUFFERS1_ORIGINAL,
+            "ResizeBuffers1",
+        ) {
+            Ok(()) => installed += 1,
+            Err(_) => failures += 1,
+        }
+    } else {
+        tracing::warn!("swap chain has no IDXGISwapChain3; ResizeBuffers1 not detoured");
+        failures += 1;
+    }
+    tracing::info!(
+        installed,
+        failures,
+        host_profile = crate::profile::active().name,
+        "present detours installed from first real swap chain"
+    );
+    if installed == 0 {
+        return Err(Error::Unavailable("no present detour could be installed"));
+    }
+    *installed_flag = true;
+    Ok(())
+}
+
+unsafe extern "system" fn create_swap_chain_for_hwnd_hook(
+    this: *mut std::ffi::c_void,
+    device: *mut std::ffi::c_void,
+    hwnd: HWND,
+    desc: *const DXGI_SWAP_CHAIN_DESC1,
+    fullscreen_desc: *const DXGI_SWAP_CHAIN_FULLSCREEN_DESC,
+    restrict_to_output: *mut std::ffi::c_void,
+    swap_chain: *mut *mut std::ffi::c_void,
+) -> HRESULT {
+    let original_addr = CREATE_ORIGINAL.load(Ordering::Acquire);
+    if original_addr == 0 {
+        return E_FAIL;
+    }
+    // SAFETY: the trampoline was stored for this exact DXGI method signature.
+    let original: CreateSwapChainForHwndFn = unsafe { std::mem::transmute(original_addr) };
+    let Some(_guard) = HookGuard::enter() else {
+        // SAFETY: forwarding the calling DXGI code's ABI arguments unchanged.
+        return unsafe {
+            original(
+                this,
+                device,
+                hwnd,
+                desc,
+                fullscreen_desc,
+                restrict_to_output,
+                swap_chain,
+            )
+        };
+    };
+    // SAFETY: the calling DXGI code passed through the original ABI arguments.
+    let hr = unsafe {
+        original(
+            this,
+            device,
+            hwnd,
+            desc,
+            fullscreen_desc,
+            restrict_to_output,
+            swap_chain,
+        )
+    };
+    if hr.is_ok() && !swap_chain.is_null() {
+        // SAFETY: the original wrote the new swap chain pointer on success.
+        let chain = unsafe { *swap_chain };
+        if !chain.is_null() {
+            on_swap_chain_created(chain, device, hwnd, desc);
+        }
+    }
+    hr
+}
+
+fn on_swap_chain_created(
+    swap_chain: *mut std::ffi::c_void,
+    device: *mut std::ffi::c_void,
+    hwnd: HWND,
+    desc: *const DXGI_SWAP_CHAIN_DESC1,
+) {
+    if let Err(error) = install_present_detours(swap_chain) {
+        tracing::warn!(%error, "present detours could not be installed");
+    }
+    let window = swap_chain::probe_window(hwnd);
+    if !swap_chain::is_candidate_window(window) {
+        tracing::debug!(
+            hwnd = hwnd.0 as usize,
+            visible = window.visible,
+            ex_style = window.ex_style,
+            width = window.client_width,
+            height = window.client_height,
+            "ignored foreign or auxiliary swap chain"
+        );
+        return;
+    }
+    let raw_device = device;
+    // SAFETY: DXGI passed the device/queue pointer it was given by the caller;
+    // borrowing it lets us QueryInterface without taking ownership.
+    let Some(unknown) = (unsafe { IUnknown::from_raw_borrowed(&raw_device) }) else {
+        tracing::warn!("game swap chain has a null device pointer");
+        return;
+    };
+    let Ok(queue) = unknown.cast::<ID3D12CommandQueue>() else {
+        tracing::warn!("game swap chain device is not an ID3D12CommandQueue; not registering");
+        return;
+    };
+    let (format, width, height) = if desc.is_null() {
+        (DXGI_FORMAT_R8G8B8A8_UNORM, 0, 0)
+    } else {
+        // SAFETY: the caller passed a valid DXGI_SWAP_CHAIN_DESC1 for the call.
+        let desc = unsafe { *desc };
+        (desc.Format, desc.Width, desc.Height)
+    };
+    let key = SwapChainKey::new(
+        swap_chain as usize,
+        queue.as_raw() as usize,
+        hwnd.0 as usize,
+    );
+    let state = PresentState::new(key, queue, format, width, height);
+    let retired = REGISTRY.register(key, window, Arc::new(Mutex::new(state)));
+    tracing::info!(
+        swap_chain = key.swap_chain,
+        command_queue = key.command_queue,
+        hwnd = key.hwnd,
+        width,
+        height,
+        retired = retired.len(),
+        host_profile = crate::profile::active().name,
+        "registered game swap chain"
+    );
+}
+
+fn attempt_overlay(swap_chain_raw: *mut std::ffi::c_void) -> bool {
+    if !overlay_visible() {
+        return false;
+    }
+    let Some(source) = frame_source() else {
+        metrics::record_composite_skip();
+        return false;
+    };
+    let Some(state) = present_state_for(swap_chain_raw) else {
+        metrics::record_composite_skip();
+        return false;
+    };
+    let raw = swap_chain_raw;
+    // SAFETY: the hook is called on a live swap chain interface pointer; the
+    // borrow does not release it.
+    let Some(unknown) = (unsafe { IUnknown::from_raw_borrowed(&raw) }) else {
+        return false;
+    };
+    let Ok(swap_chain) = unknown.cast::<IDXGISwapChain1>() else {
+        metrics::record_composite_failure();
+        return false;
+    };
+    let mut frame = CompositeFrame::default();
+    let start = metrics::start_bracket();
+    match composite::attempt(&state, &swap_chain, Some(source), &mut frame) {
+        composite::CompositeOutcome::Drew => {
+            metrics::finish_bracket(start);
+            metrics::record_composite_run();
+            true
+        }
+        composite::CompositeOutcome::Nothing => {
+            metrics::record_composite_skip();
+            false
+        }
+        composite::CompositeOutcome::Failed => {
+            metrics::record_composite_failure();
+            false
+        }
+    }
+}
+
+unsafe extern "system" fn present_hook(
+    this: *mut std::ffi::c_void,
+    sync_interval: u32,
+    flags: DXGI_PRESENT,
+) -> HRESULT {
+    let original_addr = PRESENT_ORIGINAL.load(Ordering::Acquire);
+    if original_addr == 0 {
+        return E_FAIL;
+    }
+    // SAFETY: the trampoline was stored for the original `Present` signature.
+    let original: PresentFn = unsafe { std::mem::transmute(original_addr) };
+    let Some(_guard) = HookGuard::enter() else {
+        // SAFETY: forwarding the original ABI arguments unchanged.
+        return unsafe { original(this, sync_interval, flags) };
+    };
+    if is_present_test(flags) {
+        // SAFETY: forwarding the original ABI arguments unchanged.
+        return unsafe { original(this, sync_interval, flags) };
+    }
+    metrics::record_present_call();
+    let _ = attempt_overlay(this);
+    // SAFETY: forwarding the original ABI arguments unchanged.
+    unsafe { original(this, sync_interval, flags) }
+}
+
+unsafe extern "system" fn present1_hook(
+    this: *mut std::ffi::c_void,
+    sync_interval: u32,
+    flags: DXGI_PRESENT,
+    parameters: *const DXGI_PRESENT_PARAMETERS,
+) -> HRESULT {
+    let original_addr = PRESENT1_ORIGINAL.load(Ordering::Acquire);
+    if original_addr == 0 {
+        return E_FAIL;
+    }
+    // SAFETY: the trampoline was stored for the original `Present1` signature.
+    let original: Present1Fn = unsafe { std::mem::transmute(original_addr) };
+    let Some(_guard) = HookGuard::enter() else {
+        // SAFETY: forwarding the original ABI arguments unchanged.
+        return unsafe { original(this, sync_interval, flags, parameters) };
+    };
+    if is_present_test(flags) {
+        // SAFETY: forwarding the original ABI arguments unchanged.
+        return unsafe { original(this, sync_interval, flags, parameters) };
+    }
+    let dirty_rect_count = if parameters.is_null() {
+        0
+    } else {
+        // SAFETY: non-null pointer passed by the caller to Present1.
+        unsafe { (*parameters).DirtyRectsCount }
+    };
+    metrics::record_present1(dirty_rect_count);
+    let drew = attempt_overlay(this);
+    if drew && !parameters.is_null() && dirty_rect_count > 0 {
+        // SAFETY: non-null pointer passed by the caller to Present1.
+        let mut adjusted = unsafe { *parameters };
+        adjusted.DirtyRectsCount = 0;
+        adjusted.pDirtyRects = null_mut();
+        // SAFETY: `adjusted` is a valid local DXGI_PRESENT_PARAMETERS for the
+        // call and we drew over the frame, so the dirty list must be cleared.
+        unsafe { original(this, sync_interval, flags, &adjusted) }
+    } else {
+        // SAFETY: forwarding the original ABI arguments unchanged.
+        unsafe { original(this, sync_interval, flags, parameters) }
+    }
+}
+
+unsafe extern "system" fn resize_buffers_hook(
+    this: *mut std::ffi::c_void,
+    buffer_count: u32,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+    flags: u32,
+) -> HRESULT {
+    if let Some(state) = state_for(this) {
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.mark_stale();
+        tracing::debug!(
+            swap_chain = state.key.swap_chain,
+            width,
+            height,
+            "ResizeBuffers: state marked stale"
+        );
+    }
+    let original_addr = RESIZE_BUFFERS_ORIGINAL.load(Ordering::Acquire);
+    if original_addr == 0 {
+        return E_FAIL;
+    }
+    // SAFETY: the trampoline was stored for the original `ResizeBuffers` signature.
+    let original: ResizeBuffersFn = unsafe { std::mem::transmute(original_addr) };
+    // SAFETY: forwarding the original ABI arguments unchanged.
+    unsafe { original(this, buffer_count, width, height, format, flags) }
+}
+
+unsafe extern "system" fn resize_buffers1_hook(
+    this: *mut std::ffi::c_void,
+    buffer_count: u32,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+    flags: u32,
+    node_mask: *const u32,
+    present_queue: *const *mut std::ffi::c_void,
+) -> HRESULT {
+    if let Some(state) = state_for(this) {
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.mark_stale();
+        tracing::debug!(
+            swap_chain = state.key.swap_chain,
+            width,
+            height,
+            "ResizeBuffers1: state marked stale"
+        );
+    }
+    let original_addr = RESIZE_BUFFERS1_ORIGINAL.load(Ordering::Acquire);
+    if original_addr == 0 {
+        return E_FAIL;
+    }
+    // SAFETY: the trampoline was stored for the original `ResizeBuffers1` signature.
+    let original: ResizeBuffers1Fn = unsafe { std::mem::transmute(original_addr) };
+    // SAFETY: forwarding the original ABI arguments unchanged.
+    unsafe {
+        original(
+            this,
+            buffer_count,
+            width,
+            height,
+            format,
+            flags,
+            node_mask,
+            present_queue,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::swap_chain::{Registry, SwapChainKey, WindowFacts};
+    use super::{SpikeFrameSource, parse_overlay_visible};
+    use sixm_ui::FrameSource;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+
+    #[test]
+    fn window_predicate_ignores_aux_swap_chains() {
+        let registry = Registry::new();
+        let game = WindowFacts::game_for_test(1920, 1080);
+        let aux_tool = WindowFacts {
+            ex_style: WS_EX_TOOLWINDOW.0,
+            ..game
+        };
+        let aux_tiny = WindowFacts {
+            client_width: 64,
+            client_height: 64,
+            ..game
+        };
+        let aux_transparent = WindowFacts {
+            ex_style: WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0,
+            ..game
+        };
+        let foreign = WindowFacts {
+            belongs_to_process: false,
+            ..game
+        };
+        let hidden = WindowFacts {
+            visible: false,
+            ..game
+        };
+        let game_key = SwapChainKey::new(10, 1, 100);
+        registry.register_fake(game_key, game);
+        registry.register_fake(SwapChainKey::new(11, 1, 101), aux_tool);
+        registry.register_fake(SwapChainKey::new(12, 1, 102), aux_tiny);
+        registry.register_fake(SwapChainKey::new(13, 1, 103), aux_transparent);
+        registry.register_fake(SwapChainKey::new(14, 1, 104), foreign);
+        registry.register_fake(SwapChainKey::new(15, 1, 105), hidden);
+        assert_eq!(registry.game_swap_chains(), vec![game_key]);
+        assert!(registry.acts_on(10));
+        for ignored in 11..=15 {
+            assert!(!registry.acts_on(ignored), "swap chain {ignored}");
+        }
+    }
+
+    #[test]
+    fn spike_source_publishes_one_visible_quad() {
+        let source = SpikeFrameSource::new();
+        let mut frame = sixm_ui::CompositeFrame::default();
+        assert!(source.take_latest(&mut frame));
+        assert_eq!(frame.quad_count(), 1);
+        let quad = frame.visible_quads().next().expect("quad");
+        assert_eq!(quad.dst.width, 256);
+        assert_eq!(quad.dst.height, 256);
+        assert_eq!(quad.alpha, sixm_ui::AlphaMode::Straight);
+    }
+
+    #[test]
+    fn create_detour_installs_on_the_real_dxgi_factory_method() {
+        super::install_create_detour().expect("dxgi CreateSwapChainForHwnd detour installs");
+        assert!(super::CREATE_INSTALLED.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(super::CREATE_ORIGINAL.load(std::sync::atomic::Ordering::Acquire) != 0);
+        assert!(matches!(
+            super::install_create_detour(),
+            Err(crate::Error::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn overlay_toggle_parses_documented_values() {
+        assert!(!parse_overlay_visible(Some("0")));
+        assert!(!parse_overlay_visible(Some("off")));
+        assert!(!parse_overlay_visible(Some("FALSE")));
+        assert!(parse_overlay_visible(Some("1")));
+        assert!(parse_overlay_visible(Some("on")));
+        assert!(parse_overlay_visible(None));
+    }
+
+    #[test]
+    fn present_test_flag_skips_composite_and_counting() {
+        use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, DXGI_PRESENT_TEST};
+        assert!(super::is_present_test(DXGI_PRESENT_TEST));
+        assert!(super::is_present_test(DXGI_PRESENT(0x41)));
+        assert!(!super::is_present_test(DXGI_PRESENT(0)));
+        assert!(!super::is_present_test(DXGI_PRESENT(0x40)));
+    }
+
+    #[test]
+    fn hook_reentrancy_guard_rejects_nested_entry_until_drop() {
+        let guard = super::HookGuard::enter().expect("first hook entry");
+        assert!(super::HookGuard::enter().is_none());
+        drop(guard);
+        assert!(super::HookGuard::enter().is_some());
+    }
+
+    #[test]
+    fn failed_present_detour_install_does_not_mark_installed() {
+        let result = super::install_present_detours(std::ptr::null_mut());
+        assert!(matches!(result, Err(crate::Error::Unavailable(_))));
+        let installed = super::PRESENT_INSTALLED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!*installed);
+    }
+}
