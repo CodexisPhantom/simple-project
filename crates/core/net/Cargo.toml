@@ -7,8 +7,14 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = []
+# Throwaway M1 spike 6 probe helpers; deleted at M1 exit (M1-013).
+spike = ["dep:rcgen"]
+
 [dependencies]
 quinn = { workspace = true }
+rcgen = { workspace = true, optional = true }
 socket2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }

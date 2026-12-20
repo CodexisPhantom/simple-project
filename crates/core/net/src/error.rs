@@ -1,5 +1,6 @@
 //! The one error type of `sixm-net`.
 
+use std::error::Error as StdError;
 use std::net::IpAddr;
 
 use thiserror::Error;
@@ -13,6 +14,15 @@ pub enum NetError {
     /// A QUIC or TLS transport operation failed.
     #[error("transport error: {0}")]
     Transport(String),
+    /// A QUIC or TLS transport operation failed with an underlying OS I/O error.
+    #[error("transport error: {message}: {source}")]
+    TransportIo {
+        /// What failed.
+        message: String,
+        /// Underlying OS I/O error, preserving `raw_os_error()`.
+        #[source]
+        source: std::io::Error,
+    },
     /// A configuration value is missing or invalid.
     #[error("invalid network configuration: {0}")]
     Config(String),
@@ -62,6 +72,20 @@ pub enum NetError {
         /// Maximum live stubs allowed across all source IPs.
         limit: usize,
     },
+}
+
+impl NetError {
+    /// Returns the underlying OS I/O error, walking the `source()` chain.
+    pub fn io_error(&self) -> Option<&std::io::Error> {
+        let mut source: Option<&(dyn StdError + 'static)> = Some(self);
+        while let Some(cause) = source {
+            if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+                return Some(io);
+            }
+            source = cause.source();
+        }
+        None
+    }
 }
 
 /// The result type used by fallible `sixm-net` operations.
