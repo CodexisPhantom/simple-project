@@ -10,6 +10,7 @@ pub(crate) mod composite;
 pub(crate) mod pipeline;
 pub(crate) mod swap_chain;
 
+use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -24,8 +25,8 @@ use windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FULLSCREEN_DESC, IDXGIFactory2, IDXGISwapChain1,
-    IDXGISwapChain3,
+    DXGI_PRESENT_TEST, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FULLSCREEN_DESC, IDXGIFactory2,
+    IDXGISwapChain1, IDXGISwapChain3,
 };
 use windows::core::{HRESULT, IUnknown, Interface};
 
@@ -39,12 +40,44 @@ static REGISTRY: Registry = Registry::new();
 static FRAME_SOURCE: OnceLock<Arc<dyn FrameSource>> = OnceLock::new();
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(true);
 static CREATE_INSTALLED: AtomicBool = AtomicBool::new(false);
-static PRESENT_INSTALLED: AtomicBool = AtomicBool::new(false);
+static PRESENT_INSTALLED: Mutex<bool> = Mutex::new(false);
 static CREATE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static PRESENT_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static PRESENT1_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static RESIZE_BUFFERS_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static RESIZE_BUFFERS1_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static IN_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Reentrancy guard for the present detours. A hook that re-enters on the
+/// same thread (for example `Present` calling `Present1` internally, or a
+/// layer recursing) forwards to its original without drawing or counting
+/// twice.
+struct HookGuard;
+
+impl HookGuard {
+    fn enter() -> Option<Self> {
+        IN_HOOK.with(|in_hook| {
+            if in_hook.replace(true) {
+                None
+            } else {
+                Some(Self)
+            }
+        })
+    }
+}
+
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        IN_HOOK.with(|in_hook| in_hook.set(false));
+    }
+}
+
+fn is_present_test(flags: DXGI_PRESENT) -> bool {
+    flags.0 & DXGI_PRESENT_TEST.0 != 0
+}
 
 type CreateSwapChainForHwndFn = unsafe extern "system" fn(
     *mut std::ffi::c_void,
@@ -164,6 +197,12 @@ pub(crate) fn state_for(swap_chain: *mut std::ffi::c_void) -> Option<Arc<Mutex<P
     REGISTRY.state_for(swap_chain as usize)
 }
 
+/// The active state at present time, re-probing an unconfirmed candidate
+/// window until it becomes visible and sized.
+fn present_state_for(swap_chain_raw: *mut std::ffi::c_void) -> Option<Arc<Mutex<PresentState>>> {
+    REGISTRY.state_for_present(swap_chain_raw as usize, swap_chain::probe_window)
+}
+
 fn install_one(
     target: *const (),
     hook: *const (),
@@ -219,7 +258,10 @@ pub(crate) fn install_create_detour() -> Result<()> {
 }
 
 fn install_present_detours(swap_chain_raw: *mut std::ffi::c_void) -> Result<()> {
-    if PRESENT_INSTALLED.swap(true, Ordering::SeqCst) {
+    let mut installed_flag = PRESENT_INSTALLED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if *installed_flag {
         return Ok(());
     }
     let raw = swap_chain_raw;
@@ -284,10 +326,10 @@ fn install_present_detours(swap_chain_raw: *mut std::ffi::c_void) -> Result<()> 
         "present detours installed from first real swap chain"
     );
     if installed == 0 {
-        Err(Error::Unavailable("no present detour could be installed"))
-    } else {
-        Ok(())
+        return Err(Error::Unavailable("no present detour could be installed"));
     }
+    *installed_flag = true;
+    Ok(())
 }
 
 unsafe extern "system" fn create_swap_chain_for_hwnd_hook(
@@ -305,6 +347,20 @@ unsafe extern "system" fn create_swap_chain_for_hwnd_hook(
     }
     // SAFETY: the trampoline was stored for this exact DXGI method signature.
     let original: CreateSwapChainForHwndFn = unsafe { std::mem::transmute(original_addr) };
+    let Some(_guard) = HookGuard::enter() else {
+        // SAFETY: forwarding the calling DXGI code's ABI arguments unchanged.
+        return unsafe {
+            original(
+                this,
+                device,
+                hwnd,
+                desc,
+                fullscreen_desc,
+                restrict_to_output,
+                swap_chain,
+            )
+        };
+    };
     // SAFETY: the calling DXGI code passed through the original ABI arguments.
     let hr = unsafe {
         original(
@@ -337,14 +393,14 @@ fn on_swap_chain_created(
         tracing::warn!(%error, "present detours could not be installed");
     }
     let window = swap_chain::probe_window(hwnd);
-    if !swap_chain::is_game_window(window) {
+    if !swap_chain::is_candidate_window(window) {
         tracing::debug!(
             hwnd = hwnd.0 as usize,
             visible = window.visible,
             ex_style = window.ex_style,
             width = window.client_width,
             height = window.client_height,
-            "ignored auxiliary or foreign swap chain"
+            "ignored foreign or auxiliary swap chain"
         );
         return;
     }
@@ -393,7 +449,7 @@ fn attempt_overlay(swap_chain_raw: *mut std::ffi::c_void) -> bool {
         metrics::record_composite_skip();
         return false;
     };
-    let Some(state) = state_for(swap_chain_raw) else {
+    let Some(state) = present_state_for(swap_chain_raw) else {
         metrics::record_composite_skip();
         return false;
     };
@@ -431,14 +487,22 @@ unsafe extern "system" fn present_hook(
     sync_interval: u32,
     flags: DXGI_PRESENT,
 ) -> HRESULT {
-    metrics::record_present_call();
-    let _ = attempt_overlay(this);
     let original_addr = PRESENT_ORIGINAL.load(Ordering::Acquire);
     if original_addr == 0 {
         return E_FAIL;
     }
     // SAFETY: the trampoline was stored for the original `Present` signature.
     let original: PresentFn = unsafe { std::mem::transmute(original_addr) };
+    let Some(_guard) = HookGuard::enter() else {
+        // SAFETY: forwarding the original ABI arguments unchanged.
+        return unsafe { original(this, sync_interval, flags) };
+    };
+    if is_present_test(flags) {
+        // SAFETY: forwarding the original ABI arguments unchanged.
+        return unsafe { original(this, sync_interval, flags) };
+    }
+    metrics::record_present_call();
+    let _ = attempt_overlay(this);
     // SAFETY: forwarding the original ABI arguments unchanged.
     unsafe { original(this, sync_interval, flags) }
 }
@@ -449,6 +513,20 @@ unsafe extern "system" fn present1_hook(
     flags: DXGI_PRESENT,
     parameters: *const DXGI_PRESENT_PARAMETERS,
 ) -> HRESULT {
+    let original_addr = PRESENT1_ORIGINAL.load(Ordering::Acquire);
+    if original_addr == 0 {
+        return E_FAIL;
+    }
+    // SAFETY: the trampoline was stored for the original `Present1` signature.
+    let original: Present1Fn = unsafe { std::mem::transmute(original_addr) };
+    let Some(_guard) = HookGuard::enter() else {
+        // SAFETY: forwarding the original ABI arguments unchanged.
+        return unsafe { original(this, sync_interval, flags, parameters) };
+    };
+    if is_present_test(flags) {
+        // SAFETY: forwarding the original ABI arguments unchanged.
+        return unsafe { original(this, sync_interval, flags, parameters) };
+    }
     let dirty_rect_count = if parameters.is_null() {
         0
     } else {
@@ -457,12 +535,6 @@ unsafe extern "system" fn present1_hook(
     };
     metrics::record_present1(dirty_rect_count);
     let drew = attempt_overlay(this);
-    let original_addr = PRESENT1_ORIGINAL.load(Ordering::Acquire);
-    if original_addr == 0 {
-        return E_FAIL;
-    }
-    // SAFETY: the trampoline was stored for the original `Present1` signature.
-    let original: Present1Fn = unsafe { std::mem::transmute(original_addr) };
     if drew && !parameters.is_null() && dirty_rect_count > 0 {
         // SAFETY: non-null pointer passed by the caller to Present1.
         let mut adjusted = unsafe { *parameters };
@@ -625,5 +697,32 @@ mod tests {
         assert!(parse_overlay_visible(Some("1")));
         assert!(parse_overlay_visible(Some("on")));
         assert!(parse_overlay_visible(None));
+    }
+
+    #[test]
+    fn present_test_flag_skips_composite_and_counting() {
+        use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, DXGI_PRESENT_TEST};
+        assert!(super::is_present_test(DXGI_PRESENT_TEST));
+        assert!(super::is_present_test(DXGI_PRESENT(0x41)));
+        assert!(!super::is_present_test(DXGI_PRESENT(0)));
+        assert!(!super::is_present_test(DXGI_PRESENT(0x40)));
+    }
+
+    #[test]
+    fn hook_reentrancy_guard_rejects_nested_entry_until_drop() {
+        let guard = super::HookGuard::enter().expect("first hook entry");
+        assert!(super::HookGuard::enter().is_none());
+        drop(guard);
+        assert!(super::HookGuard::enter().is_some());
+    }
+
+    #[test]
+    fn failed_present_detour_install_does_not_mark_installed() {
+        let result = super::install_present_detours(std::ptr::null_mut());
+        assert!(matches!(result, Err(crate::Error::Unavailable(_))));
+        let installed = super::PRESENT_INSTALLED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!*installed);
     }
 }
