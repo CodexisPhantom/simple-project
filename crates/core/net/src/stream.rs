@@ -23,6 +23,7 @@ pub struct Stream {
     reader: BoxReader,
     writer: BoxWriter,
     max_frame: usize,
+    pending_len: Option<usize>,
 }
 
 impl Stream {
@@ -38,6 +39,7 @@ impl Stream {
             reader,
             writer,
             max_frame,
+            pending_len: None,
         }
     }
 
@@ -48,6 +50,12 @@ impl Stream {
     }
 
     /// Frames and writes one message.
+    ///
+    /// # Cancel safety
+    ///
+    /// This method is not cancellation safe. Dropping the returned future can
+    /// leave a partial length prefix or payload on the stream, so later frames
+    /// cannot be parsed reliably.
     pub async fn write_frame(&mut self, payload: &[u8]) -> Result<()> {
         let len = payload.len();
         if len > self.max_frame || u32::try_from(len).is_err() {
@@ -65,22 +73,40 @@ impl Stream {
 
     /// Reads one framed message into `out`, tolerating reads split at any byte
     /// boundary. An empty message yields `0` bytes.
+    ///
+    /// If `out` is too small, the length prefix is retained and the same frame
+    /// can be read again with a larger buffer.
+    ///
+    /// # Cancel safety
+    ///
+    /// This method is not cancellation safe. Dropping the returned future
+    /// after it has consumed part of the prefix or payload loses those bytes
+    /// and desynchronises the stream. A [`NetError::BufferTooSmall`] error is
+    /// recoverable: the prefix is kept in `pending_len` for a retry.
     pub async fn read_frame(&mut self, out: &mut [u8]) -> Result<usize> {
-        let mut prefix = [0u8; LENGTH_PREFIX_BYTES];
-        read_exact_bytes(&mut self.reader, &mut prefix).await?;
-        let len = u32::from_be_bytes(prefix) as usize;
-        if len > self.max_frame {
-            return Err(NetError::FrameTooLarge {
-                len,
-                max: self.max_frame,
-            });
-        }
+        let len = match self.pending_len {
+            Some(len) => len,
+            None => {
+                let mut prefix = [0u8; LENGTH_PREFIX_BYTES];
+                read_exact_bytes(&mut self.reader, &mut prefix).await?;
+                let len = u32::from_be_bytes(prefix) as usize;
+                if len > self.max_frame {
+                    return Err(NetError::FrameTooLarge {
+                        len,
+                        max: self.max_frame,
+                    });
+                }
+                len
+            }
+        };
         if len > out.len() {
+            self.pending_len = Some(len);
             return Err(NetError::BufferTooSmall {
                 needed: len,
                 capacity: out.len(),
             });
         }
+        self.pending_len = None;
         if len > 0 {
             read_exact_bytes(&mut self.reader, &mut out[..len]).await?;
         }
@@ -297,11 +323,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_buffer_too_small_and_eof() {
-        let mut prefix = Vec::new();
-        prefix.extend_from_slice(&3u32.to_be_bytes());
-        prefix.extend_from_slice(&[1, 2, 3]);
-        let mut stream = Stream::with_max_frame(reader(prefix, 1), null_writer(), 16);
+    async fn buffer_too_small_keeps_the_prefix_so_the_retry_stays_in_sync() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&3u32.to_be_bytes());
+        bytes.extend_from_slice(&[1, 2, 3]);
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&[4, 5]);
+        let mut stream = Stream::with_max_frame(reader(bytes, 1), null_writer(), 16);
+
         let err = stream
             .read_frame(&mut [0u8; 2])
             .await
@@ -314,6 +343,24 @@ mod tests {
             }
         ));
 
+        let mut out = [0u8; 3];
+        let len = stream
+            .read_frame(&mut out)
+            .await
+            .expect("retry reads the pending frame");
+        assert_eq!(len, 3);
+        assert_eq!(&out[..len], &[1, 2, 3]);
+
+        let next = stream
+            .read_frame(&mut out)
+            .await
+            .expect("next frame stays aligned");
+        assert_eq!(next, 2);
+        assert_eq!(&out[..next], &[4, 5]);
+    }
+
+    #[tokio::test]
+    async fn rejects_eof_in_the_prefix() {
         let mut stream = Stream::with_max_frame(reader(vec![0, 0], 1), null_writer(), 16);
         let err = stream
             .read_frame(&mut [0u8; 4])
