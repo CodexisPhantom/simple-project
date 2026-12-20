@@ -18,11 +18,21 @@
 //! `attach::worker_thread` (spawned by `sixm-client`'s `DllMain`), `attach::fault_mode`,
 //! `crash::arm_crash_handling`, `crash::loader_window::{enter, exit, is_inside}`,
 //! `crash::raise_access_violation`, `detour::{install_probe, probe_calls, call_target}`,
+//! # Depends on
+//! `sixm-common` (logging setup), `sixm-telemetry` (paths and the crash-record formatter),
+//! `sixm-layers` (layer data for the host profiles), `sixm-ui` (composite frame and frame-source
+//! types for the present hook), `retour` for the `RawDetour` probe, `windows-sys` for the Win32
+//! calls and `windows` for the D3D12/DXGI COM interfaces in the present hook.
+//!
+//! # Entry points
+//! `attach::worker_thread` (spawned by `sixm-client`'s `DllMain`), `attach::fault_mode`,
+//! `crash::arm_crash_handling`, `crash::loader_window::{enter, exit, is_inside}`,
+//! `crash::raise_access_violation`, `detour::{install_probe, probe_calls, call_target}`,
 //! `image::{discover, discover_default, select_candidate}`,
 //! `input::{install, capture, release, captured, subscribe, producer}`,
-//! `profile::{HostProfile, detect, active}` and `status::{ClientStatus, Phase, LoaderState}`. The
-//! spike modules are behind the default-on `spike` cargo feature and are deleted at M1 exit
-//! (M1-013).
+//! `present::set_overlay_visible`, `profile::{HostProfile, detect, active}` and
+//! `status::{ClientStatus, Phase, LoaderState}`. The spike modules are behind the default-on
+//! `spike` cargo feature and are deleted at M1 exit (M1-013).
 #![cfg(windows)]
 
 #[cfg(feature = "spike")]
@@ -41,6 +51,10 @@ mod ffi;
 pub mod image;
 #[cfg(feature = "spike")]
 pub mod input;
+#[cfg(feature = "spike")]
+pub mod metrics;
+#[cfg(feature = "spike")]
+pub mod present;
 pub mod profile;
 #[cfg(feature = "spike")]
 pub mod status;

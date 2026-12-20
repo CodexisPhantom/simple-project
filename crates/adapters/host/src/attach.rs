@@ -22,6 +22,7 @@ use crate::crash;
 use crate::detour;
 use crate::error::{Result, last_error};
 use crate::ffi;
+use crate::present;
 use crate::profile;
 use crate::status::{ClientStatus, GameBuild, LoaderState, Phase};
 
@@ -185,6 +186,11 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         }
     }
 
+    // Spike 7: install the DXGI swap-chain creation detour as the first work
+    // after acquiring the instance, before logging setup or any device exists.
+    // Never create a device or a swap chain here (ADR-0019).
+    let present_install = present::install_create_detour();
+
     let guard = Arc::new(logging::init(Role::Client, &config.log)?);
     let log_dir = effective_log_dir(&config, guard.log_file());
     let dll_path = ffi::module_path(module);
@@ -196,6 +202,16 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         host_profile = host_profile.name,
         "sixm client worker started"
     );
+    match &present_install {
+        Ok(()) => tracing::info!(
+            host_profile = host_profile.name,
+            "present creation detour installed"
+        ),
+        Err(error) => tracing::warn!(%error, "present creation detour failed"),
+    }
+    if let Err(error) = present::init_spike_overlay() {
+        tracing::warn!(%error, "spike overlay init failed");
+    }
     guard.flush();
 
     let dump_dir = host_config.dump_dir.clone();
@@ -218,6 +234,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
             None
         }
     };
+
     if fault_mode() == FaultMode::DllMain {
         // The crash thread's DllMain(DLL_THREAD_ATTACH) faults while the loader lock is held.
         // Stay in the loading phase so the crash record reports `phase=loading` deterministically
