@@ -181,13 +181,17 @@ Implemented in `sixm-host` behind the default `spike` feature (deleted at M1 exi
   by the worker before the game image is mapped and before any device exists. It creates only a
   DXGI factory, never a device or a swap chain. `Present`, `Present1`, `ResizeBuffers` and
   `ResizeBuffers1` detours are installed once from the first real swap chain's vtable code; every
-  detour calls the original and a failed composite only logs and counts. Local test
-  `present::tests::create_detour_installs_on_the_real_dxgi_factory_method` passes against the
-  system `dxgi.dll` without creating a device or swap chain.
+  detour calls the original and a failed composite only logs and counts. A thread-local
+  reentrancy guard forwards nested hook entries straight to the original without drawing or
+  counting twice, and `DXGI_PRESENT_TEST` probes skip the composite and counters entirely. Local
+  test `present::tests::create_detour_installs_on_the_real_dxgi_factory_method` passes against
+  the system `dxgi.dll` without creating a device or swap chain.
 - `present/swap_chain.rs`: registry keyed by `(swap chain, command queue, hwnd)`, the game-window
   predicate (same process, visible, not `WS_EX_TOOLWINDOW`/`WS_EX_NOACTIVATE`/`WS_EX_TRANSPARENT`,
   client area at least 320x200), and `PresentState` with stale and retired states; a new swap
-  chain for a window retires the old state. Required test
+  chain for a window retires the old state. Only foreign processes and excluded extended styles
+  are rejected at creation; a hidden or not-yet-sized same-process candidate is re-probed
+  lazily on present until it passes. Required test
   `present::tests::window_predicate_ignores_aux_swap_chains` passes against the fake registry.
 - `present/pipeline.rs`, `present/composite.rs`: one root signature (8 root constants, one SRV
   table, one static linear sampler), one quad pipeline state per alpha mode (premultiplied and
@@ -195,8 +199,10 @@ Implemented in `sixm-host` behind the default `spike` feature (deleted at M1 exi
   `SIXM_SPIKE_TEXTURE`), a four-slot command list ring with `PRESENT -> RENDER_TARGET -> PRESENT`
   barriers and one quad, and the lock-free single-slot `FrameSlot`. An ad-hoc WARP smoke check of
   pipeline creation, texture upload and one draw passed locally; it was not committed so the spike
-  creates no device itself. `ResizeBuffers`/`ResizeBuffers1` drop views and pipeline before the
-  original call and rebuild on the next present.
+  creates no device itself. `ResizeBuffers`/`ResizeBuffers1` drain our in-flight GPU work and drop
+  the back-buffer views before the original call, keeping the pipeline unless the format changes;
+  replacing or retiring a pipeline waits for its fence first. Quads map their unclipped
+  destination to NDC and let the scissor crop them.
 - `metrics.rs`: the QPC bracket around our draw, reported as p50/p99/max per 1 s window in the
   `event="present_metrics"` log line with `host_profile`, `backend` (`ngx`, `streamline`,
   `xess-fg-proxy`, `fsr-fg-proxy` or `off`), `composite_*`, `present_calls`, `composite_runs`,

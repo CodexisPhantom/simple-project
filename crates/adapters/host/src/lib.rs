@@ -11,15 +11,6 @@
 //!
 //! # Depends on
 //! `sixm-common` (logging setup), `sixm-telemetry` (paths and the crash-record formatter),
-//! `sixm-layers` (layer data for the host profiles), `retour` for the `RawDetour` probe and
-//! `windows-sys` for the Win32 calls.
-//!
-//! # Entry points
-//! `attach::worker_thread` (spawned by `sixm-client`'s `DllMain`), `attach::fault_mode`,
-//! `crash::arm_crash_handling`, `crash::loader_window::{enter, exit, is_inside}`,
-//! `crash::raise_access_violation`, `detour::{install_probe, probe_calls, call_target}`,
-//! # Depends on
-//! `sixm-common` (logging setup), `sixm-telemetry` (paths and the crash-record formatter),
 //! `sixm-layers` (layer data for the host profiles), `sixm-ui` (composite frame and frame-source
 //! types for the present hook), `retour` for the `RawDetour` probe, `windows-sys` for the Win32
 //! calls and `windows` for the D3D12/DXGI COM interfaces in the present hook.
