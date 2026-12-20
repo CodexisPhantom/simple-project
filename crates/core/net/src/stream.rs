@@ -1,0 +1,324 @@
+//! Reliable length-prefixed stream channel.
+//!
+//! One message is a 4-byte big-endian payload length followed by that many
+//! payload bytes. The reliable stream owns the length prefix; the control
+//! message encoder in `sixm-proto` owns the payload bytes.
+
+use std::io;
+use std::pin::Pin;
+
+use sixm_proto::limits::MAX_CONTROL_FRAME;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use crate::{NetError, Result};
+
+/// Width of the big-endian length prefix in bytes.
+pub const LENGTH_PREFIX_BYTES: usize = 4;
+
+type BoxReader = Box<dyn AsyncRead + Send + Unpin>;
+type BoxWriter = Box<dyn AsyncWrite + Send + Unpin>;
+
+/// A reliable bidirectional stream with length-prefixed framing.
+pub struct Stream {
+    reader: BoxReader,
+    writer: BoxWriter,
+    max_frame: usize,
+}
+
+impl Stream {
+    /// Wraps a reader and writer with the control-frame maximum
+    /// ([`MAX_CONTROL_FRAME`]).
+    pub fn new(reader: BoxReader, writer: BoxWriter) -> Self {
+        Self::with_max_frame(reader, writer, MAX_CONTROL_FRAME)
+    }
+
+    /// Wraps a reader and writer with a custom maximum frame payload.
+    pub fn with_max_frame(reader: BoxReader, writer: BoxWriter, max_frame: usize) -> Self {
+        Self {
+            reader,
+            writer,
+            max_frame,
+        }
+    }
+
+    /// Maximum payload length accepted by [`read_frame`](Self::read_frame) and
+    /// [`write_frame`](Self::write_frame).
+    pub fn max_frame(&self) -> usize {
+        self.max_frame
+    }
+
+    /// Frames and writes one message.
+    pub async fn write_frame(&mut self, payload: &[u8]) -> Result<()> {
+        let len = payload.len();
+        if len > self.max_frame || u32::try_from(len).is_err() {
+            return Err(NetError::FrameTooLarge {
+                len,
+                max: self.max_frame,
+            });
+        }
+        write_all_bytes(&mut self.writer, &(len as u32).to_be_bytes()).await?;
+        if !payload.is_empty() {
+            write_all_bytes(&mut self.writer, payload).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads one framed message into `out`, tolerating reads split at any byte
+    /// boundary. An empty message yields `0` bytes.
+    pub async fn read_frame(&mut self, out: &mut [u8]) -> Result<usize> {
+        let mut prefix = [0u8; LENGTH_PREFIX_BYTES];
+        read_exact_bytes(&mut self.reader, &mut prefix).await?;
+        let len = u32::from_be_bytes(prefix) as usize;
+        if len > self.max_frame {
+            return Err(NetError::FrameTooLarge {
+                len,
+                max: self.max_frame,
+            });
+        }
+        if len > out.len() {
+            return Err(NetError::BufferTooSmall {
+                needed: len,
+                capacity: out.len(),
+            });
+        }
+        if len > 0 {
+            read_exact_bytes(&mut self.reader, &mut out[..len]).await?;
+        }
+        Ok(len)
+    }
+}
+
+async fn read_exact_bytes(reader: &mut BoxReader, out: &mut [u8]) -> Result<()> {
+    let mut filled = 0;
+    while filled < out.len() {
+        let mut buf = ReadBuf::new(&mut out[filled..]);
+        let poll = std::future::poll_fn(|cx| {
+            let reader = Pin::new(reader.as_mut());
+            reader.poll_read(cx, &mut buf)
+        })
+        .await;
+        match poll {
+            Ok(()) => {
+                let read = buf.filled().len();
+                if read == 0 {
+                    return Err(NetError::UnexpectedEof {
+                        needed: out.len(),
+                        got: filled,
+                    });
+                }
+                filled += read;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(NetError::Io(error)),
+        }
+    }
+    Ok(())
+}
+
+async fn write_all_bytes(writer: &mut BoxWriter, mut bytes: &[u8]) -> Result<()> {
+    while !bytes.is_empty() {
+        let written = std::future::poll_fn(|cx| {
+            let writer = Pin::new(writer.as_mut());
+            writer.poll_write(cx, bytes)
+        })
+        .await?;
+        if written == 0 {
+            return Err(NetError::Transport(
+                "stream closed while writing".to_owned(),
+            ));
+        }
+        bytes = &bytes[written..];
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
+
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+    use super::{LENGTH_PREFIX_BYTES, Stream};
+    use crate::NetError;
+
+    struct ChunkReader {
+        data: Vec<u8>,
+        position: usize,
+        max_chunk: usize,
+    }
+
+    impl AsyncRead for ChunkReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if self.position >= self.data.len() {
+                return Poll::Ready(Ok(()));
+            }
+            let remaining = self.data.len() - self.position;
+            let take = remaining.min(self.max_chunk).min(buf.remaining());
+            let end = self.position + take;
+            buf.put_slice(&self.data[self.position..end]);
+            self.position = end;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct NullWriter;
+
+    impl AsyncWrite for NullWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[derive(Clone)]
+    struct VecWriter {
+        data: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl AsyncWrite for VecWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.data
+                .lock()
+                .expect("writer lock")
+                .extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn reader(data: Vec<u8>, max_chunk: usize) -> Box<dyn AsyncRead + Send + Unpin> {
+        Box::new(ChunkReader {
+            data,
+            position: 0,
+            max_chunk,
+        })
+    }
+
+    fn null_writer() -> Box<dyn AsyncWrite + Send + Unpin> {
+        Box::new(NullWriter)
+    }
+
+    #[tokio::test]
+    async fn frames_messages_and_reassembles_split_reads_at_the_maximum() {
+        const MAX: usize = 64;
+        let max_message = vec![0xA5u8; MAX];
+        let empty: &[u8] = &[];
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let mut writer = Stream::with_max_frame(
+            reader(Vec::new(), 1),
+            Box::new(VecWriter {
+                data: Arc::clone(&captured),
+            }),
+            MAX,
+        );
+        writer.write_frame(empty).await.expect("write empty frame");
+        writer
+            .write_frame(&max_message)
+            .await
+            .expect("write max frame");
+
+        let bytes = captured.lock().expect("captured bytes").clone();
+        assert_eq!(bytes.len(), LENGTH_PREFIX_BYTES * 2 + max_message.len());
+        assert_eq!(&bytes[..LENGTH_PREFIX_BYTES], &0u32.to_be_bytes());
+        assert_eq!(
+            &bytes[LENGTH_PREFIX_BYTES..LENGTH_PREFIX_BYTES * 2],
+            &(MAX as u32).to_be_bytes()
+        );
+
+        // One byte per read splits both the prefix and the payload.
+        let mut split_reader = Stream::with_max_frame(reader(bytes, 1), null_writer(), MAX);
+        let mut out = [0u8; MAX];
+        let empty_len = split_reader
+            .read_frame(&mut out)
+            .await
+            .expect("read empty frame");
+        assert_eq!(empty_len, 0);
+        let max_len = split_reader
+            .read_frame(&mut out)
+            .await
+            .expect("read max frame");
+        assert_eq!(max_len, MAX);
+        assert_eq!(&out[..max_len], max_message.as_slice());
+    }
+
+    #[tokio::test]
+    async fn rejects_frames_over_the_configured_maximum() {
+        let mut writer = Stream::with_max_frame(
+            reader(Vec::new(), 1),
+            Box::new(VecWriter {
+                data: Arc::new(Mutex::new(Vec::new())),
+            }),
+            4,
+        );
+        let err = writer
+            .write_frame(&[0u8; 5])
+            .await
+            .expect_err("oversized frame refused");
+        assert!(matches!(err, NetError::FrameTooLarge { len: 5, max: 4 }));
+
+        let mut prefix = Vec::new();
+        prefix.extend_from_slice(&5u32.to_be_bytes());
+        let mut stream = Stream::with_max_frame(reader(prefix, 1), null_writer(), 4);
+        let err = stream
+            .read_frame(&mut [0u8; 8])
+            .await
+            .expect_err("oversized prefix refused");
+        assert!(matches!(err, NetError::FrameTooLarge { len: 5, max: 4 }));
+    }
+
+    #[tokio::test]
+    async fn rejects_buffer_too_small_and_eof() {
+        let mut prefix = Vec::new();
+        prefix.extend_from_slice(&3u32.to_be_bytes());
+        prefix.extend_from_slice(&[1, 2, 3]);
+        let mut stream = Stream::with_max_frame(reader(prefix, 1), null_writer(), 16);
+        let err = stream
+            .read_frame(&mut [0u8; 2])
+            .await
+            .expect_err("output buffer too small");
+        assert!(matches!(
+            err,
+            NetError::BufferTooSmall {
+                needed: 3,
+                capacity: 2
+            }
+        ));
+
+        let mut stream = Stream::with_max_frame(reader(vec![0, 0], 1), null_writer(), 16);
+        let err = stream
+            .read_frame(&mut [0u8; 4])
+            .await
+            .expect_err("truncated prefix");
+        assert!(matches!(err, NetError::UnexpectedEof { needed: 4, got: 2 }));
+    }
+}

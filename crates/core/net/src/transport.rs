@@ -1,0 +1,84 @@
+//! The transport replacement seam (D16): `Transport`, `ConnectionLike` and
+//! `Listener`.
+//!
+//! `quic.rs` implements these traits; no type from `quinn` appears here, so the
+//! M9 transport decision can replace the implementation without touching
+//! `sixm-proto`, `sixm-sync` or `sixm-world`.
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+
+use crate::Result;
+use crate::datagram::Datagram;
+use crate::stream::Stream;
+
+/// Factory for server listeners and client connections.
+pub trait Transport: Send + Sync + 'static {
+    /// The connection handle type this transport yields.
+    type Conn: ConnectionLike;
+
+    /// Binds a listener on `addr`.
+    fn listen(&self, addr: SocketAddr)
+    -> impl Future<Output = Result<Listener<Self::Conn>>> + Send;
+
+    /// Connects to `addr` with the given ALPN protocol identifier.
+    fn connect(
+        &self,
+        addr: SocketAddr,
+        alpn: &[u8],
+    ) -> impl Future<Output = Result<Self::Conn>> + Send;
+}
+
+/// One established connection: unreliable datagrams plus reliable streams.
+pub trait ConnectionLike: Send + Sync + Clone + 'static {
+    /// The effective datagram payload cap: the configured cap clamped to the
+    /// peer's negotiated maximum.
+    fn max_datagram_payload(&self) -> usize;
+
+    /// Sends one unreliable datagram, refusing payloads over
+    /// [`max_datagram_payload`](Self::max_datagram_payload) before they reach
+    /// the transport.
+    fn send_datagram(&self, payload: &[u8]) -> Result<()>;
+
+    /// Receives one unreliable datagram into fixed buffer storage.
+    fn recv_datagram(&self) -> impl Future<Output = Result<Datagram>> + Send;
+
+    /// Opens a new reliable bidirectional stream with length-prefixed framing.
+    fn open_stream(&self) -> impl Future<Output = Result<Stream>> + Send;
+
+    /// Accepts the next reliable bidirectional stream from the peer.
+    fn accept_stream(&self) -> impl Future<Output = Result<Stream>> + Send;
+
+    /// The peer's socket address.
+    fn remote_address(&self) -> SocketAddr;
+}
+
+/// A bound server listener yielding established connections.
+pub struct Listener<C> {
+    inner: Box<dyn ListenerBackend<C>>,
+}
+
+impl<C> Listener<C> {
+    pub(crate) fn new(inner: Box<dyn ListenerBackend<C>>) -> Self {
+        Self { inner }
+    }
+
+    /// Waits for the next accepted connection. Connections refused at accept
+    /// time (unvalidated, over the half-open cap, or failing the TLS handshake)
+    /// are skipped and never yielded.
+    pub fn accept(&mut self) -> impl Future<Output = Result<C>> + Send + '_ {
+        self.inner.accept()
+    }
+
+    /// The address the listener is bound to.
+    pub fn local_addr(&self) -> Result<SocketAddr> {
+        self.inner.local_addr()
+    }
+}
+
+pub(crate) trait ListenerBackend<C>: Send {
+    fn accept(&mut self) -> Pin<Box<dyn Future<Output = Result<C>> + Send + '_>>;
+
+    fn local_addr(&self) -> Result<SocketAddr>;
+}

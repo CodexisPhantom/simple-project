@@ -1,0 +1,676 @@
+//! The QUIC implementation of the transport seam, through `quinn`.
+//!
+//! This is the only module in the workspace that names `quinn` types
+//! (networking.md §1). Everything it returns to the rest of the crate is a
+//! `sixm-net` type from `transport.rs`, `datagram.rs` or `stream.rs`.
+
+use std::fmt;
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use quinn::rustls;
+use quinn::rustls::client::danger::{
+    HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
+};
+use quinn::rustls::pki_types::{
+    CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime,
+};
+use quinn::rustls::{DigitallySignedStruct, Error as RustlsError, SignatureScheme};
+
+use crate::config::{MAX_CONCURRENT_BIDI_STREAMS, NetConfig};
+use crate::datagram::{self, Datagram};
+use crate::error::{NetError, Result};
+use crate::stream::Stream;
+use crate::transport::{ConnectionLike, Listener, ListenerBackend, Transport};
+
+/// Trust decision hook for the server's end-entity certificate.
+///
+/// The real fingerprint pinning and trust-on-first-use policy arrives with
+/// M3-018 in `identity.rs`; this trait is the wiring seam it plugs into.
+pub trait CertificateVerifier: Send + Sync + 'static {
+    /// Returns `Ok(())` when the DER-encoded end-entity certificate is trusted.
+    fn verify(&self, end_entity_der: &[u8]) -> std::result::Result<(), String>;
+}
+
+/// The server's TLS certificate chain and private key, in DER form.
+#[derive(Clone, Debug)]
+pub struct ServerIdentity {
+    /// DER-encoded certificate chain, leaf first.
+    pub cert_chain: Vec<Vec<u8>>,
+    /// PKCS#8 DER-encoded private key.
+    pub private_key: Vec<u8>,
+}
+
+impl ServerIdentity {
+    /// Builds an identity from a chain and a PKCS#8 DER private key.
+    pub fn new(cert_chain: Vec<Vec<u8>>, private_key: Vec<u8>) -> Self {
+        Self {
+            cert_chain,
+            private_key,
+        }
+    }
+
+    /// Builds an identity from one self-signed certificate and its key.
+    pub fn from_der(cert_der: Vec<u8>, private_key: Vec<u8>) -> Self {
+        Self {
+            cert_chain: vec![cert_der],
+            private_key,
+        }
+    }
+}
+
+/// A `sixm-net` transport backed by one `quinn` endpoint per listen or connect.
+pub struct QuinnTransport {
+    config: NetConfig,
+    server_config: Option<quinn::ServerConfig>,
+    verifier: Option<Arc<dyn CertificateVerifier>>,
+}
+
+impl QuinnTransport {
+    /// Builds a server transport that authenticates with `identity`.
+    pub fn server(config: NetConfig, identity: ServerIdentity) -> Result<Self> {
+        let server_config = build_server_config(&config, &identity)?;
+        Ok(Self {
+            config,
+            server_config: Some(server_config),
+            verifier: None,
+        })
+    }
+
+    /// Builds a client transport that delegates certificate trust to `verifier`.
+    pub fn client(config: NetConfig, verifier: Arc<dyn CertificateVerifier>) -> Result<Self> {
+        Ok(Self {
+            config,
+            server_config: None,
+            verifier: Some(verifier),
+        })
+    }
+}
+
+impl Transport for QuinnTransport {
+    type Conn = QuinnConnection;
+
+    fn listen(
+        &self,
+        addr: SocketAddr,
+    ) -> impl Future<Output = Result<Listener<Self::Conn>>> + Send {
+        let server_config = self.server_config.clone();
+        let config = self.config.clone();
+        async move {
+            let server_config = server_config.ok_or_else(|| {
+                NetError::Config("transport was built without a server identity".to_owned())
+            })?;
+            let endpoint = quinn::Endpoint::server(server_config, addr)?;
+            let gate = Arc::new(Mutex::new(HalfOpenGate::new(
+                config.max_half_open(),
+                config.max_half_open_per_ip,
+                config.handshake_timeout,
+            )));
+            let backend = QuicListener {
+                endpoint,
+                max_datagram_payload: config.max_datagram_payload,
+                gate,
+            };
+            Ok(Listener::new(Box::new(backend)))
+        }
+    }
+
+    fn connect(
+        &self,
+        addr: SocketAddr,
+        alpn: &[u8],
+    ) -> impl Future<Output = Result<Self::Conn>> + Send {
+        let config = self.config.clone();
+        let verifier = self.verifier.clone();
+        let alpn = alpn.to_vec();
+        async move {
+            let verifier = verifier.ok_or_else(|| {
+                NetError::Config("transport was built without a certificate verifier".to_owned())
+            })?;
+            if alpn.is_empty() {
+                return Err(NetError::Config("ALPN must not be empty".to_owned()));
+            }
+            let client_config = build_client_config(&config, &alpn, verifier)?;
+            // Bind explicitly to the target's address family; never a wildcard
+            // dual-stack bind (networking.md §2.3, third-party.md gotcha 10).
+            let bind_addr = match addr {
+                SocketAddr::V4(_) => SocketAddr::from(([0, 0, 0, 0], 0)),
+                SocketAddr::V6(_) => SocketAddr::from(([0u16; 8], 0)),
+            };
+            let socket = UdpSocket::bind(bind_addr)?;
+            let runtime = quinn::default_runtime().ok_or_else(|| {
+                NetError::Config("no tokio runtime available for quinn".to_owned())
+            })?;
+            let endpoint =
+                quinn::Endpoint::new(quinn::EndpointConfig::default(), None, socket, runtime)?;
+            let connecting = endpoint
+                .connect_with(client_config, addr, "sixm")
+                .map_err(|error| NetError::Transport(error.to_string()))?;
+            let conn = connecting
+                .await
+                .map_err(|error| NetError::Transport(error.to_string()))?;
+            Ok(QuinnConnection::new(
+                conn,
+                endpoint,
+                config.max_datagram_payload,
+                None,
+            ))
+        }
+    }
+}
+
+/// One established QUIC connection.
+#[derive(Clone)]
+pub struct QuinnConnection {
+    conn: quinn::Connection,
+    _endpoint: quinn::Endpoint,
+    configured_max_datagram_payload: usize,
+    _stub: Option<Arc<HalfOpenGuard>>,
+}
+
+impl QuinnConnection {
+    fn new(
+        conn: quinn::Connection,
+        endpoint: quinn::Endpoint,
+        configured_max_datagram_payload: usize,
+        stub: Option<HalfOpenGuard>,
+    ) -> Self {
+        Self {
+            conn,
+            _endpoint: endpoint,
+            configured_max_datagram_payload,
+            _stub: stub.map(Arc::new),
+        }
+    }
+
+    /// The peer's socket address.
+    pub fn peer_addr(&self) -> SocketAddr {
+        self.conn.remote_address()
+    }
+}
+
+impl ConnectionLike for QuinnConnection {
+    fn max_datagram_payload(&self) -> usize {
+        datagram::clamp_datagram_payload(
+            self.configured_max_datagram_payload,
+            self.conn.max_datagram_size(),
+        )
+    }
+
+    fn send_datagram(&self, payload: &[u8]) -> Result<()> {
+        let conn = &self.conn;
+        datagram::send_datagram_checked(
+            self.configured_max_datagram_payload,
+            conn.max_datagram_size(),
+            payload,
+            |bytes| {
+                conn.send_datagram(bytes.to_vec().into())
+                    .map_err(|error| NetError::Transport(error.to_string()))
+            },
+        )
+    }
+
+    fn recv_datagram(&self) -> impl Future<Output = Result<Datagram>> + Send {
+        let conn = self.conn.clone();
+        let cap = self
+            .configured_max_datagram_payload
+            .min(sixm_proto::MAX_DATAGRAM_PAYLOAD);
+        async move {
+            let bytes = conn
+                .read_datagram()
+                .await
+                .map_err(|error| NetError::Transport(error.to_string()))?;
+            Datagram::from_slice(&bytes, cap)
+        }
+    }
+
+    fn open_stream(&self) -> impl Future<Output = Result<Stream>> + Send {
+        let conn = self.conn.clone();
+        async move {
+            let (send, recv) = conn
+                .open_bi()
+                .await
+                .map_err(|error| NetError::Transport(error.to_string()))?;
+            Ok(Stream::new(Box::new(recv), Box::new(send)))
+        }
+    }
+
+    fn accept_stream(&self) -> impl Future<Output = Result<Stream>> + Send {
+        let conn = self.conn.clone();
+        async move {
+            let (send, recv) = conn
+                .accept_bi()
+                .await
+                .map_err(|error| NetError::Transport(error.to_string()))?;
+            Ok(Stream::new(Box::new(recv), Box::new(send)))
+        }
+    }
+
+    fn remote_address(&self) -> SocketAddr {
+        self.conn.remote_address()
+    }
+}
+
+impl fmt::Debug for QuinnConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QuinnConnection")
+            .field("peer", &self.conn.remote_address())
+            .field("max_datagram_payload", &self.max_datagram_payload())
+            .finish_non_exhaustive()
+    }
+}
+
+struct QuicListener {
+    endpoint: quinn::Endpoint,
+    max_datagram_payload: usize,
+    gate: Arc<Mutex<HalfOpenGate>>,
+}
+
+impl ListenerBackend<QuinnConnection> for QuicListener {
+    fn accept(&mut self) -> Pin<Box<dyn Future<Output = Result<QuinnConnection>> + Send + '_>> {
+        Box::pin(self.accept_inner())
+    }
+
+    fn local_addr(&self) -> Result<SocketAddr> {
+        self.endpoint.local_addr().map_err(NetError::Io)
+    }
+}
+
+impl QuicListener {
+    async fn accept_inner(&mut self) -> Result<QuinnConnection> {
+        loop {
+            sweep_gate(&self.gate, Instant::now());
+            let Some(incoming) = self.endpoint.accept().await else {
+                return Err(NetError::Transport("listener closed".to_owned()));
+            };
+            let ip = incoming.remote_address().ip();
+            if !incoming.remote_address_validated() {
+                // Address validation (Retry) is enabled: answer an unvalidated
+                // Initial with Retry and allocate no stub or session for it.
+                if incoming.may_retry() {
+                    let _ = incoming.retry();
+                } else {
+                    incoming.refuse();
+                }
+                continue;
+            }
+            let guard = match HalfOpenGate::try_acquire(&self.gate, ip, Instant::now()) {
+                Ok(guard) => guard,
+                Err(error) => {
+                    incoming.refuse();
+                    tracing::debug!(peer = %ip, %error, "refusing connection at accept time");
+                    continue;
+                }
+            };
+            let connecting = match incoming.accept() {
+                Ok(connecting) => connecting,
+                Err(error) => {
+                    drop(guard);
+                    tracing::debug!(peer = %ip, %error, "accepting connection failed");
+                    continue;
+                }
+            };
+            match connecting.await {
+                Ok(conn) => {
+                    return Ok(QuinnConnection::new(
+                        conn,
+                        self.endpoint.clone(),
+                        self.max_datagram_payload,
+                        Some(guard),
+                    ));
+                }
+                Err(error) => {
+                    drop(guard);
+                    tracing::debug!(peer = %ip, %error, "QUIC handshake failed");
+                    continue;
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct HalfOpenStub {
+    id: u64,
+    ip: IpAddr,
+    expires_at: Instant,
+}
+
+struct HalfOpenGate {
+    max_total: usize,
+    max_per_ip: usize,
+    timeout: Duration,
+    next_id: u64,
+    stubs: Vec<HalfOpenStub>,
+}
+
+impl HalfOpenGate {
+    fn new(max_total: usize, max_per_ip: usize, timeout: Duration) -> Self {
+        Self {
+            max_total,
+            max_per_ip,
+            timeout,
+            next_id: 0,
+            stubs: Vec::new(),
+        }
+    }
+
+    fn sweep(&mut self, now: Instant) {
+        self.stubs.retain(|stub| stub.expires_at > now);
+    }
+
+    fn try_acquire(gate: &Arc<Mutex<Self>>, ip: IpAddr, now: Instant) -> Result<HalfOpenGuard> {
+        let mut state = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.sweep(now);
+        if state.stubs.iter().filter(|stub| stub.ip == ip).count() >= state.max_per_ip {
+            return Err(NetError::HalfOpenPerIp {
+                ip,
+                limit: state.max_per_ip,
+            });
+        }
+        if state.stubs.len() >= state.max_total {
+            return Err(NetError::HalfOpenTotal {
+                limit: state.max_total,
+            });
+        }
+        state.next_id = state.next_id.wrapping_add(1);
+        let id = state.next_id;
+        let expires_at = now + state.timeout;
+        state.stubs.push(HalfOpenStub { id, ip, expires_at });
+        Ok(HalfOpenGuard {
+            gate: Arc::clone(gate),
+            id,
+        })
+    }
+}
+
+struct HalfOpenGuard {
+    gate: Arc<Mutex<HalfOpenGate>>,
+    id: u64,
+}
+
+impl Drop for HalfOpenGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.stubs.retain(|stub| stub.id != self.id);
+    }
+}
+
+fn sweep_gate(gate: &Arc<Mutex<HalfOpenGate>>, now: Instant) {
+    let mut state = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.sweep(now);
+}
+
+fn transport_config(config: &NetConfig) -> Result<quinn::TransportConfig> {
+    let mut transport = quinn::TransportConfig::default();
+    transport.max_concurrent_bidi_streams(MAX_CONCURRENT_BIDI_STREAMS.into());
+    transport.max_concurrent_uni_streams(0u32.into());
+    let idle_timeout = quinn::IdleTimeout::try_from(config.idle_timeout)
+        .map_err(|error| NetError::Config(format!("invalid idle timeout: {error}")))?;
+    transport.max_idle_timeout(Some(idle_timeout));
+    // Bound per-connection datagram buffering while leaving room for the
+    // IP/UDP/QUIC overhead added to a MAX_DATAGRAM_PAYLOAD frame.
+    transport.datagram_receive_buffer_size(Some(sixm_proto::MAX_DATAGRAM_PAYLOAD * 2));
+    Ok(transport)
+}
+
+// rustls 0.23.48 deprecates the ring-only default_provider in favour of
+// providers with post-quantum support; this workspace uses quinn's rustls-ring
+// feature and keeps the ring provider.
+#[allow(deprecated)]
+fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+fn build_server_config(
+    config: &NetConfig,
+    identity: &ServerIdentity,
+) -> Result<quinn::ServerConfig> {
+    if identity.cert_chain.is_empty() {
+        return Err(NetError::Config(
+            "server certificate chain is empty".to_owned(),
+        ));
+    }
+    let cert_chain = identity
+        .cert_chain
+        .iter()
+        .cloned()
+        .map(CertificateDer::from)
+        .collect::<Vec<_>>();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.private_key.clone()));
+    let mut tls = rustls::ServerConfig::builder_with_provider(crypto_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|error| NetError::Config(format!("TLS 1.3 unavailable: {error}")))?
+        .with_no_client_auth()
+        .with_single_cert(cert_chain, key)
+        .map_err(|error| NetError::Config(format!("invalid server certificate: {error}")))?;
+    tls.alpn_protocols = vec![config.alpn.clone()];
+    let crypto = QuicServerConfig::try_from(tls)
+        .map_err(|error| NetError::Config(format!("QUIC server crypto: {error}")))?;
+    let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+    server.transport_config(Arc::new(transport_config(config)?));
+    Ok(server)
+}
+
+fn build_client_config(
+    config: &NetConfig,
+    alpn: &[u8],
+    verifier: Arc<dyn CertificateVerifier>,
+) -> Result<quinn::ClientConfig> {
+    let provider = crypto_provider();
+    let rustls_verifier = Arc::new(RustlsVerifier {
+        inner: verifier,
+        provider: Arc::clone(&provider),
+    });
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|error| NetError::Config(format!("TLS 1.3 unavailable: {error}")))?
+        .dangerous()
+        .with_custom_certificate_verifier(rustls_verifier)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![alpn.to_vec()];
+    let crypto = QuicClientConfig::try_from(tls)
+        .map_err(|error| NetError::Config(format!("QUIC client crypto: {error}")))?;
+    let mut client = quinn::ClientConfig::new(Arc::new(crypto));
+    client.transport_config(Arc::new(transport_config(config)?));
+    Ok(client)
+}
+
+struct RustlsVerifier {
+    inner: Arc<dyn CertificateVerifier>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl fmt::Debug for RustlsVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RustlsVerifier").finish_non_exhaustive()
+    }
+}
+
+impl ServerCertVerifier for RustlsVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, RustlsError> {
+        self.inner
+            .verify(end_entity.as_ref())
+            .map(|()| ServerCertVerified::assertion())
+            .map_err(RustlsError::General)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, RustlsError> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, RustlsError> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use quinn::crypto::rustls::QuicServerConfig;
+    use quinn::rustls;
+    use quinn::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    use super::{
+        CertificateVerifier, HalfOpenGate, QuinnConnection, build_client_config, crypto_provider,
+    };
+    use crate::NetError;
+    use crate::transport::ConnectionLike;
+    use sixm_proto::limits::MAX_DATAGRAM_PAYLOAD;
+
+    struct AcceptTestCertificate;
+
+    impl CertificateVerifier for AcceptTestCertificate {
+        fn verify(&self, _end_entity_der: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn half_open_gate_enforces_per_ip_and_total_caps_and_expires() {
+        let gate = Arc::new(Mutex::new(HalfOpenGate::new(3, 2, Duration::from_secs(5))));
+        let now = Instant::now();
+        let ip_a = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+        let ip_b = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
+
+        let first = HalfOpenGate::try_acquire(&gate, ip_a, now).expect("first stub");
+        let _second = HalfOpenGate::try_acquire(&gate, ip_a, now).expect("second stub");
+        assert!(matches!(
+            HalfOpenGate::try_acquire(&gate, ip_a, now),
+            Err(NetError::HalfOpenPerIp { limit: 2, .. })
+        ));
+
+        let third = HalfOpenGate::try_acquire(&gate, ip_b, now).expect("third stub");
+        assert!(matches!(
+            HalfOpenGate::try_acquire(&gate, ip_b, now),
+            Err(NetError::HalfOpenTotal { limit: 3 })
+        ));
+
+        // A new source gets the slot once the first stub's handshake timeout passes.
+        let later = now + Duration::from_secs(5);
+        let _fourth = HalfOpenGate::try_acquire(&gate, ip_b, later).expect("expired stub swept");
+
+        drop(first);
+        drop(third);
+    }
+
+    #[tokio::test]
+    async fn negotiated_max_datagram_size_clamps_the_payload_cap() {
+        let certificate = rcgen::generate_simple_self_signed(vec!["sixm".to_owned()])
+            .expect("generate certificate");
+        let cert_der = CertificateDer::from(certificate.cert.der().to_vec());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            certificate.signing_key.serialize_der(),
+        ));
+        let mut server_tls = rustls::ServerConfig::builder_with_provider(crypto_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("TLS 1.3")
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key)
+            .expect("self-signed certificate");
+        server_tls.alpn_protocols = vec![sixm_proto::alpn().to_vec()];
+        let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(
+            QuicServerConfig::try_from(server_tls).expect("QUIC server crypto"),
+        ));
+        let mut server_transport = quinn::TransportConfig::default();
+        server_transport.datagram_receive_buffer_size(Some(900));
+        server_config.transport_config(Arc::new(server_transport));
+        let server_endpoint =
+            quinn::Endpoint::server(server_config, "127.0.0.1:0".parse().expect("loopback"))
+                .expect("server endpoint");
+        let addr = server_endpoint.local_addr().expect("server address");
+
+        let client_config = build_client_config(
+            &crate::NetConfig::default(),
+            sixm_proto::alpn(),
+            Arc::new(AcceptTestCertificate),
+        )
+        .expect("client config");
+        let socket = UdpSocket::bind("127.0.0.1:0").expect("client socket");
+        let runtime = quinn::default_runtime().expect("tokio runtime");
+        let client_endpoint =
+            quinn::Endpoint::new(quinn::EndpointConfig::default(), None, socket, runtime)
+                .expect("client endpoint");
+        let connecting = client_endpoint
+            .connect_with(client_config, addr, "sixm")
+            .expect("connect");
+        let accept = async {
+            let incoming = server_endpoint.accept().await.expect("incoming");
+            incoming.await.expect("server handshake")
+        };
+        let (client, server) = tokio::join!(connecting, accept);
+        let client = client.expect("client handshake");
+        let _server = server;
+
+        let negotiated = client
+            .max_datagram_size()
+            .expect("datagram support is negotiated");
+        assert!(
+            negotiated < MAX_DATAGRAM_PAYLOAD,
+            "test needs a reduced peer maximum, got {negotiated}"
+        );
+
+        let wrapped =
+            QuinnConnection::new(client.clone(), client_endpoint, MAX_DATAGRAM_PAYLOAD, None);
+        assert_eq!(wrapped.max_datagram_payload(), negotiated);
+
+        let before = client.datagram_send_buffer_space();
+        let oversized = vec![0u8; negotiated + 1];
+        let error = wrapped
+            .send_datagram(&oversized)
+            .expect_err("oversized datagram refused");
+        assert!(matches!(
+            error,
+            NetError::DatagramTooLarge { len, cap }
+                if len == negotiated + 1 && cap == negotiated
+        ));
+        assert_eq!(
+            client.datagram_send_buffer_space(),
+            before,
+            "the oversized payload must not reach quinn"
+        );
+    }
+}
