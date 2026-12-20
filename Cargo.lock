@@ -1870,6 +1870,8 @@ dependencies = [
  "rcgen",
  "sixm-common",
  "sixm-proto",
+ "sixm-telemetry",
+ "sixm-world",
  "socket2",
  "thiserror",
  "tokio",
@@ -1909,6 +1911,7 @@ dependencies = [
  "criterion",
  "serde",
  "sixm-common",
+ "sixm-net",
  "sixm-proto",
  "sixm-telemetry",
  "thiserror",
@@ -1918,8 +1921,12 @@ dependencies = [
 name = "sixm-server"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "sixm-common",
+ "sixm-net",
+ "sixm-security",
  "sixm-telemetry",
+ "thiserror",
  "tracing",
 ]
 

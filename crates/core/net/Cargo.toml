@@ -16,6 +16,7 @@ tracing = { workspace = true }
 
 sixm-common = { path = "../common", version = "0.1.0" }
 sixm-proto = { path = "../proto", version = "0.1.0" }
+sixm-telemetry = { path = "../telemetry", version = "0.1.0" }
 
 [lints]
 workspace = true
@@ -23,6 +24,7 @@ workspace = true
 [dev-dependencies]
 criterion = { workspace = true }
 rcgen = { workspace = true }
+sixm-world = { path = "../world", version = "0.1.0" }
 
 [[bench]]
 name = "datagram"

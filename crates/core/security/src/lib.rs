@@ -1,12 +1,12 @@
-//! Security controls: limits, audit records and rate limiting.
+//! Security controls: limits, audit records, admission and rate limiting.
 //!
 //! # Owns
 //! The crate-wide defaults ([`Limits`]) that every later control reads, the
-//! rate-limited audit emitter ([`AuditEmitter`]) and the token-bucket
-//! [`RateLimiter`] used by event, control and join paths (security.md §5.1,
-//! §7.2, implementation plan §1). This is the M3-010 skeleton: keys, tokens,
-//! tickets, admission, event schemas and capabilities arrive in their own
-//! issues.
+//! rate-limited audit emitter ([`AuditEmitter`]), the token-bucket
+//! [`RateLimiter`] used by event, control and join paths, the
+//! [`AdmissionPolicy`] for licensed, developer and offline modes (the D9
+//! 8-player developer cap) and the [`RedemptionCache`] for single-use join
+//! ticket nonces (security.md §1, §5.1, §7.2).
 //!
 //! # Must not
 //! Perform I/O, touch the game, or depend on an adapter or app (layering rule
@@ -14,22 +14,32 @@
 //!
 //! # Depends on
 //! `sixm-common` for shared ids ([`sixm_common::SessionId`]), `sixm-proto` for
-//! the wire caps ([`sixm_proto::limits`]) and `sixm-telemetry` for the injected
-//! [`sixm_telemetry::Clock`].
+//! the wire caps ([`sixm_proto::limits`]), `sixm-net` for the admission seam
+//! and `sixm-telemetry` for the injected [`sixm_telemetry::Clock`].
 //!
 //! # Entry points
 //! [`Error`] and [`Result`] (module `error`), [`Limits`] (module `config`),
 //! [`AuditEmitter`], [`AuditKind`], [`AuditRecord`] and [`AuditSubject`]
-//! (module `audit`), and [`BucketKey`], [`EventId`], [`RateLimiter`],
-//! [`RatePolicy`] and [`ResourceId`] (module `rate`).
+//! (module `audit`), [`BucketKey`], [`EventId`], [`RateLimiter`],
+//! [`RatePolicy`] and [`ResourceId`] (module `rate`), [`AdmissionMode`],
+//! [`AdmissionPolicy`], [`AdmissionRefusal`], [`LicenseCertificate`] and
+//! [`PlayerCount`] (module `admission`), and [`RedemptionCache`] and
+//! [`ReplayError`] (module `redemption`).
 #![forbid(unsafe_code)]
 
+pub mod admission;
 pub mod audit;
 pub mod config;
 pub mod error;
 pub mod rate;
+pub mod redemption;
 
+pub use admission::{
+    AdmissionMode, AdmissionPolicy, AdmissionRefusal, DEFAULT_MAX_PLAYERS, LicenseCertificate,
+    PlayerCount,
+};
 pub use audit::{AuditEmitter, AuditKind, AuditRecord, AuditSubject};
 pub use config::Limits;
 pub use error::{Error, Result};
 pub use rate::{BucketKey, EventId, RateLimiter, RatePolicy, ResourceId};
+pub use redemption::{RedemptionCache, ReplayError};

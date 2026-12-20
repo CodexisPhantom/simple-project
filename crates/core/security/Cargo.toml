@@ -12,6 +12,7 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 sixm-common = { path = "../common", version = "0.1.0" }
+sixm-net = { path = "../net", version = "0.1.0" }
 sixm-proto = { path = "../proto", version = "0.1.0" }
 sixm-telemetry = { path = "../telemetry", version = "0.1.0" }
 

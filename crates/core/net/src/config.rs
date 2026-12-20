@@ -23,6 +23,9 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// `2 x capacity + 16` (networking.md §2.4).
 pub const DEFAULT_CAPACITY: usize = 8;
 
+/// Default developer-mode player cap (D9, ADR-0009).
+pub const DEFAULT_MAX_PLAYERS: u16 = 8;
+
 /// Configuration for one network transport and its server limits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetConfig {
@@ -43,6 +46,10 @@ pub struct NetConfig {
     pub handshake_timeout: Duration,
     /// QUIC connection idle timeout.
     pub idle_timeout: Duration,
+    /// Developer-mode player cap; `0` falls back to [`DEFAULT_MAX_PLAYERS`].
+    pub max_players: u16,
+    /// Refuse peers whose game build differs from the server's.
+    pub require_same_build: bool,
 }
 
 impl Default for NetConfig {
@@ -56,6 +63,8 @@ impl Default for NetConfig {
             max_half_open_per_ip: MAX_HALF_OPEN_PER_IP,
             handshake_timeout: HANDSHAKE_TIMEOUT,
             idle_timeout: IDLE_TIMEOUT,
+            max_players: DEFAULT_MAX_PLAYERS,
+            require_same_build: true,
         }
     }
 }
@@ -70,8 +79,8 @@ impl NetConfig {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_CAPACITY, HANDSHAKE_TIMEOUT, IDLE_TIMEOUT, MAX_CONCURRENT_BIDI_STREAMS,
-        MAX_HALF_OPEN_PER_IP, NetConfig,
+        DEFAULT_CAPACITY, DEFAULT_MAX_PLAYERS, HANDSHAKE_TIMEOUT, IDLE_TIMEOUT,
+        MAX_CONCURRENT_BIDI_STREAMS, MAX_HALF_OPEN_PER_IP, NetConfig,
     };
     use std::time::Duration;
 
@@ -95,6 +104,8 @@ mod tests {
         assert_eq!(MAX_CONCURRENT_BIDI_STREAMS, 2);
         assert_eq!(config.handshake_timeout, Duration::from_secs(5));
         assert_eq!(config.max_half_open(), 32);
+        assert_eq!(config.max_players, DEFAULT_MAX_PLAYERS);
+        assert!(config.require_same_build);
     }
 
     #[test]
