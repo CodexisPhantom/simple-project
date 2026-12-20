@@ -11,14 +11,16 @@
 //!
 //! # Depends on
 //! `sixm-common` (logging setup), `sixm-telemetry` (paths and the crash-record formatter),
-//! `retour` for the `RawDetour` probe and `windows-sys` for the Win32 calls.
+//! `sixm-layers` (layer data for the host profiles), `retour` for the `RawDetour` probe and
+//! `windows-sys` for the Win32 calls.
 //!
 //! # Entry points
 //! `attach::worker_thread` (spawned by `sixm-client`'s `DllMain`), `attach::fault_mode`,
 //! `crash::arm_crash_handling`, `crash::loader_window::{enter, exit, is_inside}`,
-//! `crash::raise_access_violation`, `detour::{install_probe, probe_calls, call_target}` and
-//! `status::{ClientStatus, Phase, LoaderState}`. All of this M1 spike code is behind the
-//! default-on `spike` cargo feature and is deleted at M1 exit (M1-013).
+//! `crash::raise_access_violation`, `detour::{install_probe, probe_calls, call_target}`,
+//! `profile::{HostProfile, detect, active}` and `status::{ClientStatus, Phase, LoaderState}`. The
+//! spike modules are behind the default-on `spike` cargo feature and are deleted at M1 exit
+//! (M1-013).
 #![cfg(windows)]
 
 #[cfg(feature = "spike")]
@@ -33,6 +35,7 @@ pub mod detour;
 pub mod error;
 #[cfg(feature = "spike")]
 mod ffi;
+pub mod profile;
 #[cfg(feature = "spike")]
 pub mod status;
 

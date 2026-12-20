@@ -1,11 +1,11 @@
 //! Embedded `data/layers/*.toml` profiles, strict parsing and validation.
 //!
 //! The four files are compiled into `sixm-layers` with `include_str!` so both the launcher and the
-//! in-game host see the same layer facts without touching the filesystem at runtime. Unknown keys are
-//! rejected by the serde schema; semantic checks then reject absolute or escaping paths and empty
-//! executable lists.
+//! in-game host see the same layer facts. An optional override directory (`%LOCALAPPDATA%\SixM\layers`
+//! via [`override_dir`]) replaces individual profiles at runtime. Unknown keys are rejected by the
+//! serde schema; semantic checks then reject absolute or escaping paths and empty executable lists.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::error::{Error, Result};
@@ -230,12 +230,59 @@ pub fn profile(id: LayerId) -> &'static LayerProfile {
         .expect("every LayerId has an embedded profile")
 }
 
+/// The profile override directory under a per-user application data folder (`SixM/layers`).
+///
+/// Returns `None` when `local_appdata` is empty: an empty value counts as unset, so overrides
+/// are never read from a current-directory-relative path.
+pub fn override_dir(local_appdata: &Path) -> Option<PathBuf> {
+    if local_appdata.as_os_str().is_empty() {
+        return None;
+    }
+    Some(local_appdata.join("SixM").join("layers"))
+}
+
+/// Load one profile, preferring `<override_dir>/<id>.toml` over the embedded text.
+///
+/// An override file is parsed and validated by the same strict schema as the shipped profiles;
+/// an invalid override is returned as an error instead of falling back silently.
+pub fn load_profile(id: LayerId, override_dir: Option<&Path>) -> Result<LayerProfile> {
+    if let Some(dir) = override_dir.filter(|dir| !dir.as_os_str().is_empty()) {
+        let path = dir.join(format!("{}.toml", id.as_str()));
+        match std::fs::read_to_string(&path) {
+            Ok(text) => return parse_profile(id.as_str(), &text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::Io(error)),
+        }
+    }
+    Ok(profile(id).clone())
+}
+
+/// Load every layer profile in launcher order, applying the override directory per profile.
+pub fn load_profiles(override_dir: Option<&Path>) -> Result<Vec<LayerProfile>> {
+    LayerId::ALL
+        .into_iter()
+        .map(|id| load_profile(id, override_dir))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{EMBEDDED_PROFILES, all_profiles, parse_profile, profile};
-    use crate::layer::{
-        Evidence, FolderKind, GAME_EXE_PLACEHOLDER, LayerId, SupportState, TO_MEASURE,
+    use super::{
+        EMBEDDED_PROFILES, all_profiles, load_profile, load_profiles, override_dir, parse_profile,
+        profile,
     };
+    use crate::layer::{
+        Evidence, FolderKind, FolderSpec, GAME_EXE_PLACEHOLDER, LayerId, SupportState, TO_MEASURE,
+    };
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_override_dir() -> PathBuf {
+        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("sixm-layers-profile-{}-{id}", std::process::id()))
+    }
 
     #[test]
     fn parses_every_shipped_profile() {
@@ -320,6 +367,97 @@ mod tests {
                 FolderKind::LocalAppData
             ]
         );
+    }
+
+    #[test]
+    fn release_profile_matches_larp_amd_folder_order() {
+        let release = profile(LayerId::LarpAmd);
+        let expected = vec![
+            FolderSpec {
+                kind: FolderKind::Root,
+                suffix: "mods".to_owned(),
+            },
+            FolderSpec {
+                kind: FolderKind::ExeDir,
+                suffix: "mods".to_owned(),
+            },
+            FolderSpec {
+                kind: FolderKind::LocalAppData,
+                suffix: "larp/mods".to_owned(),
+            },
+        ];
+        assert_eq!(release.mods.folders, expected);
+        assert_eq!(profile(LayerId::Larp).mods.folders, expected);
+        assert_eq!(release.mods.install_folder.as_ref(), Some(&expected[2]));
+        assert_eq!(
+            profile(LayerId::Revictory).mods.folders,
+            vec![
+                FolderSpec {
+                    kind: FolderKind::ExeDirParent,
+                    suffix: "mods".to_owned(),
+                },
+                FolderSpec {
+                    kind: FolderKind::ExeDir,
+                    suffix: "mods".to_owned(),
+                },
+                FolderSpec {
+                    kind: FolderKind::LocalAppData,
+                    suffix: "larp/mods".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn override_dir_requires_non_empty_local_appdata() {
+        let local = PathBuf::from("local-app-data");
+        assert_eq!(
+            override_dir(&local),
+            Some(local.join("SixM").join("layers"))
+        );
+        assert_eq!(override_dir(Path::new("")), None);
+    }
+
+    #[test]
+    fn override_directory_wins() {
+        let dir = temp_override_dir();
+        std::fs::create_dir_all(&dir).expect("create override directory");
+        let (_, text) = EMBEDDED_PROFILES[0];
+        let override_text = text.replace(
+            "display_name = \"larp\"",
+            "display_name = \"larp override\"",
+        );
+        assert_ne!(override_text, text);
+        std::fs::write(dir.join("larp.toml"), &override_text).expect("write override");
+
+        let loaded = load_profile(LayerId::Larp, Some(&dir)).expect("load override");
+        assert_eq!(
+            loaded,
+            parse_profile("larp", &override_text).expect("parse override")
+        );
+        assert_ne!(loaded, profile(LayerId::Larp).clone());
+        assert_eq!(loaded.display_name, "larp override");
+
+        let untouched = load_profile(LayerId::LarpAmd, Some(&dir)).expect("load embedded");
+        assert_eq!(untouched, profile(LayerId::LarpAmd).clone());
+        let all = load_profiles(Some(&dir)).expect("load all profiles");
+        assert_eq!(all.len(), LayerId::ALL.len());
+        assert_eq!(all[0], loaded);
+        assert_eq!(all[1], untouched);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_override_is_an_error_not_a_fallback() {
+        let dir = temp_override_dir();
+        std::fs::create_dir_all(&dir).expect("create override directory");
+        let (_, text) = EMBEDDED_PROFILES[0];
+        let invalid = format!("{text}\nunknown_field = true\n");
+        std::fs::write(dir.join("larp.toml"), invalid).expect("write invalid override");
+        let error = load_profile(LayerId::Larp, Some(&dir)).expect_err("invalid override");
+        assert!(error.to_string().contains("larp"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

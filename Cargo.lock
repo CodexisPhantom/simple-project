@@ -1473,6 +1473,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sixm-common",
+ "sixm-layers",
  "sixm-telemetry",
  "thiserror",
  "tracing",

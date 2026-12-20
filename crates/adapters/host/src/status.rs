@@ -24,9 +24,6 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const STATUS_FILE_NAME: &str = "sixm-client.json";
 /// Temporary name used for the atomic replace.
 const STATUS_TMP_NAME: &str = "sixm-client.json.tmp";
-/// Profile of the first MVP layer (game-adapter.md §4).
-pub const HOST_PROFILE: &str = "larp";
-
 static CURRENT_PHASE: AtomicU8 = AtomicU8::new(Phase::Loading.code());
 
 /// Client lifecycle phase (observability.md §4).
@@ -114,7 +111,7 @@ pub struct ClientStatus {
     /// Git commit, when the build embeds one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
-    /// Host profile name (`larp` in this spike).
+    /// Host profile name from [`crate::profile::active`].
     pub host_profile: String,
     /// Game build identity, once image discovery exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,7 +156,7 @@ impl ClientStatus {
             dll_path,
             dll_version: env!("CARGO_PKG_VERSION").to_owned(),
             commit: None,
-            host_profile: HOST_PROFILE.to_owned(),
+            host_profile: crate::profile::active().name.to_owned(),
             game_build: None,
             protocol_version: PROTOCOL_VERSION,
             loader_state: LoaderState::Initialising,
@@ -265,6 +262,9 @@ mod tests {
         let _guard = STATUS_TEST_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let _profile_guard = crate::profile::PROFILE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let dir = temp_dir("roundtrip");
         let status = sample_status();
         status.write_in(&dir).expect("write status");
@@ -285,6 +285,9 @@ mod tests {
     #[test]
     fn atomic_replace_leaves_no_partial_file_and_advances_phase() {
         let _guard = STATUS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _profile_guard = crate::profile::PROFILE_TEST_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let dir = temp_dir("replace");
