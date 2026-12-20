@@ -186,9 +186,9 @@ Selection is by content, not by name ([ADR-0022](decisions/0022-build-identity.m
    whose `RSDS` record has a NUL-terminated PDB path whose suffix, ASCII-case-insensitively, is
    `game_scarlett_master.pdb`. The record layout used: `"RSDS"`, 16-byte GUID, `u32` age, then the
    path (`third_party/vicehook/src/core.cpp:112-133`).
-3. Extra candidates: modules whose base name starts with a profile hint (`victory-image-`,
-   `darner-image-` today; the digest notes layers rename them, `core.cpp:105-108`). A hint can only
-   *add* a candidate, never win over the 64 MiB check.
+3. Extra candidates: modules whose base name starts with a profile hint (`larp-image-` measured in
+   spike 2, plus `victory-image-`, `darner-image-`; the digest notes layers rename them,
+   `core.cpp:105-108`). A hint can only *add* a candidate, never win over the 64 MiB check.
 4. The largest candidate by `OptionalHeader.SizeOfImage` wins and must be at least 64 MiB
    (`core.cpp:138-151`). 64 MiB is empirical, *initial, tune in M2*: it separates the title from
    the layer's own shipped DLLs.
@@ -203,22 +203,78 @@ no game present (§6 tests). Reading PDB names and headers happens through `sixm
 image-range check, because a candidate module's headers are attacker-adjacent memory as far as we
 are concerned.
 
+### Spike 2 result
+
+**In-game, 2026-12-20:** one larp.exe run per layer (larp — LarpCity build in
+`%LOCALAPPDATA%\CNF-Larp-Community`, larp-amd — `%LOCALAPPDATA%\CNF-Larp-AMD`, ReVictory —
+`ReVictory-RDNA3.exe`) with `sixm-client.dll` in `%LOCALAPPDATA%\larp\mods`, each against the
+1.0.2.1 title. Every layer found exactly one candidate and logged the same module info:
+
+| Layer | Module name | `SizeOfImage` | CodeView match | Computed `BuildId` |
+|---|---|---|---|---|
+| larp | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `game_scarlett_master.pdb` | `1794606036-7e4cf638cd8febe3` |
+| larp-amd | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `game_scarlett_master.pdb` | `1794606036-7e4cf638cd8febe3` |
+| ReVictory | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `game_scarlett_master.pdb` | `1794606036-7e4cf638cd8febe3` |
+
+All three larp-family layers map the image under the `larp-image-` prefix (the original file's
+BLAKE3 prefix), so `larp-image-` was added to the initial hints; the CodeView `RSDS` suffix matched
+on every layer, so the hint was not needed to find the image. The 64 MiB floor is not falsified:
+the image is 185 MB and the layer's own DLLs are smaller. The retry loop needed less than one
+100 ms poll (the module was already mapped when the worker's first enumeration ran).
+
 ## 6. Build identity and refusal
 
-Build id = PE `TimeDateStamp` + SHA-256 over the PE headers plus the CodeView GUID and age
+Build id = PE `TimeDateStamp` + `headers_sha256` + CodeView GUID and age
 ([ADR-0022](decisions/0022-build-identity.md), Q13). The mapped `.text` is patched by the layer
 (`third_party/larp/crates/larp-loader/src/detour.rs:1-26`), so it is never hashed.
 
 - Filename: `data/builds/<timestamp>-<first 16 hex of the headers SHA-256>.toml`.
 - Byte range hashed: `e_lfanew .. OptionalHeader.SizeOfHeaders` (the whole header block, so a
-  changed section table changes the id), then the CodeView payload.
-- The lookup is by the pair `(timestamp, headers_sha256)`; a timestamp match with a different hash
-  is a different build and is refused, never "close enough".
+  changed section table changes the id), with the layer/loader-owned fields below zeroed.
+- The lookup is by the pair `(timestamp, headers_sha256)` plus the CodeView GUID and age; a
+  timestamp match with a different hash is a different build and is refused, never "close enough".
 - Refusal = no detours installed, no natives called, one error log line and a status file with the
   computed identity so the launcher can report `unknown build <id>`.
 
+**M1 spike 2 amendment to ADR-0022:** the mapped header block is not byte-identical to the file on
+disk. larp and its forks prepare a DLL copy (`third_party/vodka/crates/larp-loader/src/prepare.rs`)
+and patch `FileHeader.Characteristics`, `OptionalHeader.AddressOfEntryPoint`,
+`OptionalHeader.CheckSum`, `OptionalHeader.DllCharacteristics`, the import directory and the
+bound-import directory before `LoadLibraryExW`; Windows then writes the relocated
+`OptionalHeader.ImageBase` into the mapped header. The identity hash therefore zeroes those seven
+fields before hashing `e_lfanew .. SizeOfHeaders`. With that normalization the mapped hash equals
+the on-disk original's hash on every layer and across ASLR, and `cargo xtask build-id` (M2-016) can
+reproduce it from the `.exe` file. The raw mapped and raw on-disk hashes differ (on 1.0.2.1 the
+mapped raw hash was `9171064f…` and the normalized hash is `7e4cf638…`); the normalized value is
+the `headers_sha256` in the build file. `identity::tests::headers_hash_ignores_loader_and_prepare_patches`
+covers the masked fields and `build_id_hash_covers_the_section_table` keeps the rest of the header
+block covered.
+
 `cargo xtask build-id <path to game_scarlett_master.exe>` computes the same id offline on a
 developer machine, so a new build file can be prepared before the game runs under a layer.
+
+### Spike 2 result
+
+**In-game, 2026-12-20:** the three layers in §5 all logged the same identity for 1.0.2.1:
+
+- `timestamp` = `1794606036`, `headers_sha256` =
+  `7e4cf638cd8febe355ca959252b3f8eda48db1f7a30b4b98a60f9d2eb0e03f31`,
+  `codeview_guid` = `ba12692a4feb7f424c4c44205044422e`, `codeview_age` = `1`, `pdb_name` =
+  `game_scarlett_master.pdb`.
+- `BuildId` = `1794606036-7e4cf638cd8febe3`, identical on larp, larp-amd and ReVictory. The
+  status file carried `game_build.pe_timestamp = 1794606036` and the same `sha256:` image hash,
+  and reached `phase = in_game` on each layer.
+- CodeView GUID and age matched on every layer; on this machine all three processes mapped the
+  image at the same base, so the raw mapped header hash before normalization was
+  `9171064fa8a4c1f6…` on all three (it varies with ASLR and is why the §6 amendment zeroes
+  `ImageBase`).
+
+**Unknown build refusal checked in game (2026-12-20):** a copied build file with its timestamp
+and stem changed to `1794606037-7e4cf638cd8febe3` was embedded and the client run under ReVictory.
+It logged exactly one error line —
+`unknown build 1794606036-7e4cf638cd8febe3; known builds: 1794606037-7e4cf638cd8febe3` — wrote
+`phase = image_found`, `loader_state = unsupported_build` and the computed `game_build` to the
+status file, and installed no detour (`RawDetour probe installed` was absent).
 
 ## 7. Build data
 
@@ -268,8 +324,10 @@ argc_probe_window = 80                # 0x50 bytes searched for the probe
 branch_window = 16                    # offset from the probe start; the jump sits in bytes 4..16
 id_window = 14                        # bytes inside the cold block searched for mov r64, imm64
 cold_block_min = 24                   # id_window + 8 immediate + 2 opcode, must stay inside .text
-min_bound_natives = 6800              # refuse to start below this
+min_bound_natives = 6820              # refuse to start below this; re-derived in spike 2
 expected_natives = 6820               # 1.0.2.1 reference count, log only
+pdata_entries = 299257                # measured .pdata entries, log only
+scan_time_ms = 16                     # measured median scan time, log only
 
 [invoker]
 max_arg_cells = 32                    # nativePush64 caps at 32 cells, silently
@@ -360,20 +418,21 @@ operator in server config ([networking.md §8](networking.md#8-interest-manageme
 
 ### 7.3 Filled example for 1.0.2.1
 
-Every value is `reference`: none was run. The `[natives]` block is shown as inline tables for
-brevity; the file itself uses one table per native.
+Every value is `reference`: none was run except the `[identity]` values, which M1 spike 2 measured
+in game (2026-12-20); the full file and remaining schema land with M2-002. The `[natives]` block is
+shown as inline tables for brevity; the file itself uses one table per native.
 
 ```toml
 schema = 1
-id = "1794606036-<16 hex>"
+id = "1794606036-7e4cf638cd8febe3"
 label = "1.0.2.1"
 confidence = "reference"
 
 [identity]
 timestamp = 1794606036
-headers_sha256 = "to measure"
-codeview_guid = "to measure"
-codeview_age = 0
+headers_sha256 = "7e4cf638cd8febe355ca959252b3f8eda48db1f7a30b4b98a60f9d2eb0e03f31"
+codeview_guid = "ba12692a4feb7f424c4c44205044422e"
+codeview_age = 1
 pdb_name = "game_scarlett_master.pdb"
 image_size_min = 67108864
 
@@ -1364,10 +1423,16 @@ Each step is one or two issues of size S or M.
    `WM_INPUT` verdict are `to measure` (no game run in this environment).
 10. What is the measured cost of one native call and of one scan on 1.0.2.1? The budgets in §8 and
     §9 are initial figures; M1 spikes 2 and 4 replace them.
-11. What are 1.0.2.1's headers SHA-256 and CodeView GUID and age, so the build file can be
-    committed? Produced by M1 spike 2 or `cargo xtask build-id`.
-12. Do larp, larp-amd and ReVictory name the mapped image with a prefix that `image_name_hints`
-    should list, or is the CodeView record the only reliable selector? Depends on M1 spike 2.
+11. Resolved by M1 spike 2 (2026-12-20): timestamp `1794606036`, `headers_sha256`
+    `7e4cf638cd8febe355ca959252b3f8eda48db1f7a30b4b98a60f9d2eb0e03f31` (after zeroing the seven
+    layer/loader-patched header fields of the §6 amendment), CodeView GUID
+    `ba12692a4feb7f424c4c44205044422e` and age `1`. Committed in
+    `data/builds/1794606036-7e4cf638cd8febe3.toml`; `cargo xtask build-id` (M2-016) reproduces it
+    offline from the mapped-image normalization.
+12. Resolved by M1 spike 2 (2026-12-20): larp, larp-amd and ReVictory all map the image as
+    `larp-image-b99f876b74d4a77f.dll`; the CodeView `RSDS` suffix matched on all three, so the
+    CodeView record is the reliable selector and `larp-image-` is added to the hints as a fallback
+    only. No layer-specific naming patch is needed.
 13. Partially resolved by M1 spike 11 (2026-12-19): the inspected released `victory.exe` (`victory
     0.6.0` / ReVIctory v0.6.0) has no mods loader and no `mods` path, so that build stays detected
     but unsupported. The issue's released V1.3/V1.4 build (`victory-amd.exe`) was not

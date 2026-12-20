@@ -148,6 +148,16 @@ layer (`third_party/larp/crates/larp-loader/src/detour.rs:1-26`), so hashing it 
 build exactly and are never patched. Spike 2 runs discovery on larp, larp-amd and ReVictory and
 checks the hash is identical across them.
 
+**Spike 2 result (2026-12-20).** On the 1.0.2.1 title under larp, larp-amd and ReVictory the
+CodeView selector matched one candidate on every layer, all mapped as
+`larp-image-b99f876b74d4a77f.dll` (184,995,840 bytes), and all three computed the same `BuildId`
+`1794606036-7e4cf638cd8febe3` (timestamp `1794606036`, normalized headers SHA-256
+`7e4cf638…`, CodeView GUID `ba12692a…`, age 1). The mapped headers differed from disk because
+larp's prepare patches six header fields and Windows writes the relocated `ImageBase`; ADR-0022
+was amended to zero those seven fields, which makes the id ASLR- and layer-independent and equal to
+the offline on-disk hash. Unknown-build refusal was checked in game: one error line, no detour,
+status `unsupported_build`.
+
 **Q14 (ADR-0023).** Use `retour`'s `RawDetour` only (function pointers, trampoline kept in a
 `OnceLock`); no `static_detour!` macro, so no nightly features. We do not need ViceHook's kernelbase
 `GetModuleFileName` detour (it served `.asi` plugin loading, which SixM does not do). Spike 1/3 build
