@@ -141,6 +141,35 @@ fn eleventh_connection_from_one_ip_within_a_minute_is_refused_at_bucket() {
 }
 
 #[test]
+fn join_bucket_sweep_drops_full_and_idle_buckets() {
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let mut sessions = registry(
+        Some(8),
+        AdmissionMode::Developer,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
+    for _ in 0..CONNECTIONS_PER_MINUTE_PER_IP {
+        assert_eq!(sessions.check_join_rate(ip), Ok(()));
+    }
+    assert_eq!(sessions.join_bucket_count(), 1);
+
+    // Halfway through the refill window the bucket is not full: keep it.
+    clock.advance(30 * US_PER_SECOND);
+    let (swept, retained) = sessions.sweep();
+    assert_eq!(swept, 0);
+    assert_eq!(retained, 0);
+    assert_eq!(sessions.join_bucket_count(), 1);
+
+    // After a full minute the bucket is full and equals an absent entry.
+    clock.advance(30 * US_PER_SECOND);
+    let (swept, retained) = sessions.sweep();
+    assert_eq!(swept, 1, "full bucket is dropped like an absent entry");
+    assert_eq!(retained, 0);
+    assert_eq!(sessions.join_bucket_count(), 0);
+}
+
+#[test]
 fn admitted_session_is_unaffected_by_bucket_pressure() {
     let clock: Arc<dyn Clock> = Arc::new(VirtualClock::new(0, 0));
     let mut sessions = registry(Some(8), AdmissionMode::Developer, clock);

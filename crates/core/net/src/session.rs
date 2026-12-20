@@ -28,6 +28,12 @@ pub const CONNECTIONS_PER_MINUTE_PER_IP: u32 = 10;
 const US_PER_SECOND: i64 = 1_000_000;
 const US_PER_MINUTE: i64 = 60 * US_PER_SECOND;
 const TOKEN_SCALE: i64 = 1_000_000;
+/// Idle age after which an untouched join bucket is swept; equals the refill
+/// window so an idle bucket is always full as well.
+const JOIN_BUCKET_IDLE_US: i64 = US_PER_MINUTE;
+/// Tracked join buckets above which a new source IP first sweeps full/idle
+/// entries, bounding memory even when the server does not call `sweep`.
+const JOIN_BUCKET_HIGH_WATER: usize = 1024;
 
 /// A per-server player identifier assigned on admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -157,6 +163,7 @@ struct RetainedSession {
 struct JoinBucket {
     tokens: i64,
     last_refill_us: i64,
+    last_touch_us: i64,
 }
 
 /// Active and retained sessions and the per-IP connection bucket.
@@ -218,6 +225,11 @@ impl SessionRegistry {
         self.retained.len()
     }
 
+    /// Number of per-IP connection buckets currently tracked.
+    pub fn join_bucket_count(&self) -> usize {
+        self.join_buckets.len()
+    }
+
     /// The active session with `id`, if any.
     pub fn session(&self, id: SessionId) -> Option<&Session> {
         self.active.get(&id)
@@ -235,6 +247,11 @@ impl SessionRegistry {
     /// many new connections one source IP may open per minute.
     pub fn check_join_rate(&mut self, ip: IpAddr) -> Result<(), ConnectionRefusal> {
         let now = self.now_us();
+        if self.join_buckets.len() >= JOIN_BUCKET_HIGH_WATER
+            && !self.join_buckets.contains_key(&ip)
+        {
+            self.sweep_join_buckets_at(now);
+        }
         self.take_join_token(ip, now)
     }
 
@@ -298,9 +315,21 @@ impl SessionRegistry {
         before - self.retained.len()
     }
 
-    /// Sweeps expired retained sessions.
+    /// Sweeps full/idle join buckets and expired retained sessions together.
     pub fn sweep(&mut self) -> (usize, usize) {
-        (0, self.sweep_retained())
+        let now = self.now_us();
+        (self.sweep_join_buckets_at(now), self.sweep_retained())
+    }
+
+    fn sweep_join_buckets_at(&mut self, now: i64) -> usize {
+        let before = self.join_buckets.len();
+        self.join_buckets.retain(|_, bucket| {
+            refill_join_bucket(bucket, now);
+            let full = bucket.tokens >= join_bucket_capacity();
+            let idle = now.saturating_sub(bucket.last_touch_us) >= JOIN_BUCKET_IDLE_US;
+            !(full || idle)
+        });
+        before - self.join_buckets.len()
     }
 
     fn now_us(&self) -> i64 {
@@ -308,21 +337,15 @@ impl SessionRegistry {
     }
 
     fn take_join_token(&mut self, ip: IpAddr, now: i64) -> Result<(), ConnectionRefusal> {
-        let capacity = i64::from(CONNECTIONS_PER_MINUTE_PER_IP) * TOKEN_SCALE;
+        let capacity = join_bucket_capacity();
         let bucket = self.join_buckets.entry(ip).or_insert(JoinBucket {
             tokens: capacity,
             last_refill_us: now,
+            last_touch_us: now,
         });
 
-        let elapsed = now.saturating_sub(bucket.last_refill_us);
-        if elapsed > 0 {
-            let refill = (i128::from(elapsed)
-                * i128::from(CONNECTIONS_PER_MINUTE_PER_IP)
-                * i128::from(TOKEN_SCALE)
-                / i128::from(US_PER_MINUTE)) as i64;
-            bucket.tokens = bucket.tokens.saturating_add(refill).min(capacity);
-            bucket.last_refill_us = now;
-        }
+        refill_join_bucket(bucket, now);
+        bucket.last_touch_us = now;
 
         if bucket.tokens >= TOKEN_SCALE {
             bucket.tokens -= TOKEN_SCALE;
@@ -336,6 +359,25 @@ impl SessionRegistry {
                 retry_after_us: i64::try_from(retry_after_us).unwrap_or(i64::MAX),
             })
         }
+    }
+}
+
+fn join_bucket_capacity() -> i64 {
+    i64::from(CONNECTIONS_PER_MINUTE_PER_IP) * TOKEN_SCALE
+}
+
+fn refill_join_bucket(bucket: &mut JoinBucket, now: i64) {
+    let elapsed = now.saturating_sub(bucket.last_refill_us);
+    if elapsed > 0 {
+        let refill = (i128::from(elapsed)
+            * i128::from(CONNECTIONS_PER_MINUTE_PER_IP)
+            * i128::from(TOKEN_SCALE)
+            / i128::from(US_PER_MINUTE)) as i64;
+        bucket.tokens = bucket
+            .tokens
+            .saturating_add(refill)
+            .min(join_bucket_capacity());
+        bucket.last_refill_us = now;
     }
 }
 
