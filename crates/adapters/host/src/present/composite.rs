@@ -124,7 +124,8 @@ impl FrameSlot {
         Self::encode(frame, &mut words);
         let start = self.seq.load(Ordering::Relaxed);
         let odd = start.wrapping_add(1);
-        self.seq.store(odd, Ordering::Release);
+        self.seq.store(odd, Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
         for (slot, value) in self.words.iter().zip(words.iter()) {
             slot.store(*value, Ordering::Relaxed);
         }
