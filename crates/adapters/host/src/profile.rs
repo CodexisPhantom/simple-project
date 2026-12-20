@@ -88,6 +88,9 @@ pub static ALL: [HostProfile; 4] = [
 
 static ACTIVE: AtomicU8 = AtomicU8::new(0);
 
+#[cfg(test)]
+pub(crate) static PROFILE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl HostProfile {
     /// The parsed layer profile behind this host profile.
     pub fn layer(&self) -> &'static LayerProfile {
@@ -185,9 +188,11 @@ pub fn set_active(profile: &HostProfile) {
 
 /// Pick the profile matching a loaded module list.
 ///
-/// Profile-name matches (a module stem or path component equal to the layer id or display name)
-/// outrank executable-name matches, and longer names win over shorter prefixes (`larp-amd` over
-/// `larp`). A tie returns `None`: the layer is never guessed (D12).
+/// Profile-name matches (the stem or a directory component of an executable module equal to the
+/// layer id or display name) outrank executable-name matches, and longer names win over shorter
+/// prefixes (`larp-amd` over `larp`). Non-executable modules such as DLLs do not contribute
+/// profile-name matches, so a shared mods path cannot skew detection. A tie returns `None`: the
+/// layer is never guessed (D12).
 pub fn detect(modules: &[ModuleInfo]) -> Option<&'static HostProfile> {
     let mut best_score = 0usize;
     let mut best: Option<&'static HostProfile> = None;
@@ -224,18 +229,26 @@ fn module_score(modules: &[ModuleInfo], candidate: &HostProfile) -> usize {
         if trimmed.is_empty() {
             continue;
         }
-        let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
-        let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
-        for identifier in &identifiers {
-            if identifier.is_empty() {
-                continue;
-            }
-            if stem.eq_ignore_ascii_case(identifier) {
-                score += identifier.chars().count();
-            }
-            for segment in trimmed.split('/') {
-                if segment.eq_ignore_ascii_case(identifier) {
+        let (directories, base) = trimmed
+            .rsplit_once('/')
+            .map_or(("", trimmed), |(directories, base)| (directories, base));
+        let (stem, extension) = base
+            .rsplit_once('.')
+            .map_or((base, None), |(stem, extension)| (stem, Some(extension)));
+        let executable_module =
+            extension.is_none_or(|extension| extension.eq_ignore_ascii_case("exe"));
+        if executable_module {
+            for identifier in &identifiers {
+                if identifier.is_empty() {
+                    continue;
+                }
+                if stem.eq_ignore_ascii_case(identifier) {
                     score += identifier.chars().count();
+                }
+                for segment in directories.split('/') {
+                    if segment.eq_ignore_ascii_case(identifier) {
+                        score += identifier.chars().count();
+                    }
                 }
             }
         }
@@ -258,7 +271,11 @@ fn module_score(modules: &[ModuleInfo], candidate: &HostProfile) -> usize {
 /// variants; the module-name matcher is the fallback.
 pub fn detect_current_process() -> Option<&'static HostProfile> {
     let executable = std::env::current_exe().ok()?;
-    if let Some(profile) = detect_by_ancestors(&executable) {
+    detect_executable(&executable)
+}
+
+fn detect_executable(executable: &Path) -> Option<&'static HostProfile> {
+    if let Some(profile) = detect_by_ancestors(executable) {
         return Some(profile);
     }
     detect(&[ModuleInfo::new(executable.to_string_lossy())])
@@ -280,9 +297,33 @@ fn detect_by_ancestors(executable: &Path) -> Option<&'static HostProfile> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ModuleInfo, PresentTarget, by_id, detect, larp, larp_amd, profile, revictory, victory,
+        ModuleInfo, PresentTarget, active, by_id, detect, detect_by_ancestors, detect_executable,
+        larp, larp_amd, profile, revictory, set_active, victory,
     };
     use sixm_layers::LayerId;
+    use std::path::{Path, PathBuf};
+    use std::sync::PoisonError;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "sixm-host-profile-{tag}-{}-{id}",
+            std::process::id()
+        ))
+    }
+
+    fn write_fixture(root: &Path, files: &[&str]) {
+        for relative in files {
+            let path = root.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create fixture directory");
+            }
+            std::fs::write(&path, b"fixture").expect("write fixture file");
+        }
+    }
 
     #[test]
     fn detect_picks_the_profile_for_each_mvp_layer() {
@@ -316,6 +357,105 @@ mod tests {
         ];
         assert!(detect(&unknown).is_none());
         assert!(profile("unknown-layer").is_none());
+    }
+
+    #[test]
+    fn detect_ignores_shared_install_folder_dll_paths() {
+        let modules = [
+            r"C:\Games\larp-amd\bin\larp.exe",
+            r"C:\Users\ana\AppData\Local\larp\mods\sixm-client.dll",
+        ];
+        let list: Vec<ModuleInfo> = modules.into_iter().map(ModuleInfo::new).collect();
+        let found = detect(&list).expect("larp-amd must win despite the shared larp mods path");
+        assert_eq!(found.name, "larp-amd");
+    }
+
+    #[test]
+    fn detect_ignores_multiple_dlls_in_the_shared_install_folder() {
+        let modules = [
+            r"C:\Games\larp-amd\bin\larp.exe",
+            r"C:\Users\ana\AppData\Local\larp\mods\sixm-client.dll",
+            r"C:\Users\ana\AppData\Local\larp\mods\larp.dll",
+            r"C:\Users\ana\AppData\Local\larp\mods\mod-a.dll",
+            r"C:\Users\ana\AppData\Local\larp\mods\mod-b.dll",
+        ];
+        let list: Vec<ModuleInfo> = modules.into_iter().map(ModuleInfo::new).collect();
+        let found = detect(&list)
+            .expect("extra DLLs in the shared install folder must not decide the layer");
+        assert_eq!(found.name, "larp-amd");
+    }
+
+    #[test]
+    fn detect_does_not_double_count_extensionless_module_names() {
+        let modules = ["larp", "larp-amd.exe"];
+        let list: Vec<ModuleInfo> = modules.into_iter().map(ModuleInfo::new).collect();
+        let found = detect(&list).expect("larp-amd must outrank the shorter larp identifier");
+        assert_eq!(found.name, "larp-amd");
+    }
+
+    #[test]
+    fn detect_by_ancestors_finds_the_layer_from_fingerprint_markers() {
+        let cases = [
+            (
+                "larp",
+                &["bin/larp.exe", "controls.example.ini"][..],
+                "larp",
+            ),
+            (
+                "larp-amd",
+                &["bin/larp.exe", "launcher.cmd"][..],
+                "larp-amd",
+            ),
+            (
+                "revictory",
+                &["ReVictory-RDNA3.exe", ".revictory-bundle"][..],
+                "revictory",
+            ),
+            ("victory", &["victory.exe"][..], "victory"),
+        ];
+        for (tag, files, expected) in cases {
+            let root = temp_dir(tag);
+            write_fixture(&root, files);
+            let executable = root.join(files[0]);
+            let found = detect_by_ancestors(&executable)
+                .unwrap_or_else(|| panic!("no profile for {tag} layout at {}", root.display()));
+            assert_eq!(found.name, expected, "layout {tag}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn detect_executable_falls_back_to_the_module_name_without_fingerprints() {
+        let root = temp_dir("fallback");
+        std::fs::create_dir_all(&root).expect("create temp dir");
+        let executable = root.join("larp-amd.exe");
+        let found = detect_executable(&executable).expect("module-name fallback");
+        assert_eq!(found.name, "larp-amd");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn active_follows_set_active_and_defaults_to_larp() {
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_active(larp());
+            }
+        }
+
+        let _guard = super::PROFILE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(active().name, "larp");
+        let restore = Restore;
+        set_active(larp_amd());
+        assert_eq!(active().name, "larp-amd");
+        set_active(revictory());
+        assert_eq!(active().name, "revictory");
+        set_active(victory());
+        assert_eq!(active().name, "victory");
+        drop(restore);
+        assert_eq!(active().name, "larp");
     }
 
     #[test]

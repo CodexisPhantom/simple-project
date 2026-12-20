@@ -262,6 +262,9 @@ mod tests {
         let _guard = STATUS_TEST_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let _profile_guard = crate::profile::PROFILE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let dir = temp_dir("roundtrip");
         let status = sample_status();
         status.write_in(&dir).expect("write status");
@@ -282,6 +285,9 @@ mod tests {
     #[test]
     fn atomic_replace_leaves_no_partial_file_and_advances_phase() {
         let _guard = STATUS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _profile_guard = crate::profile::PROFILE_TEST_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let dir = temp_dir("replace");
