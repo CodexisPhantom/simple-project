@@ -403,7 +403,7 @@ pub(crate) fn write_state_record(
         role: Some(Role::Client),
         pid: Some(state.pid),
         dll_version: Some(state.dll_version.as_str()),
-        host_profile: Some(status::HOST_PROFILE),
+        host_profile: Some(crate::profile::active().name),
         phase: Some(status::current_phase_str()),
         loader_lock_window: Some(data.loader_lock_window),
         exception: Some(data.exception),

@@ -20,7 +20,8 @@ use crate::crash::{self, CrashPolicy};
 use crate::detour;
 use crate::error::{Result, last_error};
 use crate::ffi;
-use crate::status::{ClientStatus, HOST_PROFILE, LoaderState, Phase};
+use crate::profile;
+use crate::status::{ClientStatus, LoaderState, Phase};
 
 /// The single-instance mutex name (answers-A Q15, Kerosene's lesson).
 pub const INSTANCE_MUTEX: &str = "Local\\SixM.client";
@@ -184,10 +185,12 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     let guard = logging::init(Role::Client, &config.log)?;
     let log_dir = effective_log_dir(&config, guard.log_file());
     let dll_path = ffi::module_path(module);
+    let host_profile = profile::detect_current_process().unwrap_or_else(profile::larp);
+    profile::set_active(host_profile);
     tracing::info!(
         dll_path = %dll_path,
         dll_version = env!("CARGO_PKG_VERSION"),
-        host_profile = HOST_PROFILE,
+        host_profile = host_profile.name,
         "sixm client worker started"
     );
     guard.flush();
