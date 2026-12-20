@@ -1834,6 +1834,11 @@ dependencies = [
 [[package]]
 name = "sixm-gta6"
 version = "0.1.0"
+dependencies = [
+ "sha2",
+ "thiserror",
+ "toml",
+]
 
 [[package]]
 name = "sixm-host"
@@ -1844,6 +1849,7 @@ dependencies = [
  "serde_json",
  "sixm-common",
  "sixm-game-api",
+ "sixm-gta6",
  "sixm-layers",
  "sixm-telemetry",
  "thiserror",

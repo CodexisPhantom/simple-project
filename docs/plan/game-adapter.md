@@ -10,7 +10,9 @@ repeated: [ADR-0003](decisions/0003-rust-only.md) (Rust only), [ADR-0012](decisi
 [ADR-0023](decisions/0023-detours.md) (detours).
 
 Every number below is either derived in place, marked *initial, tune in Mx*, or listed as an open
-question. Nothing in this file was measured: the source of each value is the digest
+question. Values sourced from third-party code are not SixM measurements; results attributed to
+M1 spike 2 in-game runs are pending in-game verification (no committed evidence) and are marked as
+provisional wherever they appear. The source of each offline value is the digest
 [research/third-party.md](research/third-party.md) or the `third_party/` file it cites.
 
 ## 1. Ownership
@@ -186,9 +188,11 @@ Selection is by content, not by name ([ADR-0022](decisions/0022-build-identity.m
    whose `RSDS` record has a NUL-terminated PDB path whose suffix, ASCII-case-insensitively, is
    `game_scarlett_master.pdb`. The record layout used: `"RSDS"`, 16-byte GUID, `u32` age, then the
    path (`third_party/vicehook/src/core.cpp:112-133`).
-3. Extra candidates: modules whose base name starts with a profile hint (`victory-image-`,
-   `darner-image-` today; the digest notes layers rename them, `core.cpp:105-108`). A hint can only
-   *add* a candidate, never win over the 64 MiB check.
+3. Extra candidates: modules whose base name starts with a profile hint (`larp-image-` from the
+   larp prepared-image name in `third_party/vodka/crates/larp-loader/src/prepare.rs:28-31`, plus
+   `victory-image-`, `darner-image-`; the digest notes layers rename them, `core.cpp:105-108`).
+   Whether every layer maps the image under that name is pending in-game verification. A hint can
+   only *add* a candidate, never win over the 64 MiB check.
 4. The largest candidate by `OptionalHeader.SizeOfImage` wins and must be at least 64 MiB
    (`core.cpp:138-151`). 64 MiB is empirical, *initial, tune in M2*: it separates the title from
    the layer's own shipped DLLs.
@@ -203,22 +207,89 @@ no game present (§6 tests). Reading PDB names and headers happens through `sixm
 image-range check, because a candidate module's headers are attacker-adjacent memory as far as we
 are concerned.
 
+### Spike 2 result (pending in-game verification)
+
+**Reported, not yet verified:** the M1 spike 2 report recorded one larp.exe run per layer (larp —
+LarpCity build in `%LOCALAPPDATA%\CNF-Larp-Community`, larp-amd — `%LOCALAPPDATA%\CNF-Larp-AMD`,
+ReVictory — `ReVictory-RDNA3.exe`) with `sixm-client.dll` in `%LOCALAPPDATA%\larp\mods`, each
+against the 1.0.2.1 title. No committed log or artefact backs these values, and they could not be
+reproduced in this environment (no game available; spike 11 recorded that staged runs abort before
+the game runs). The table is a provisional reference, pending in-game verification:
+
+| Layer | Module name | `SizeOfImage` | CodeView match | Computed `BuildId` |
+|---|---|---|---|---|
+| larp | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `game_scarlett_master.pdb` | `1794606036-7e4cf638cd8febe3` |
+| larp-amd | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `game_scarlett_master.pdb` | `1794606036-7e4cf638cd8febe3` |
+| ReVictory | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `game_scarlett_master.pdb` | `1794606036-7e4cf638cd8febe3` |
+
+Offline, the larp prepare code names the patched copy `larp-image-<16 hex>.dll`
+(`third_party/vodka/crates/larp-loader/src/prepare.rs:28-31`) and the packaged 1.0.2.1 BLAKE3 hash
+starts with `b99f876b74d4a77f` (`third_party/vodka/crates/larp-game/src/lib.rs:39`), so that module
+name is expected under the larp-family layers; whether larp, larp-amd and ReVictory actually map
+that module, the 184,995,840-byte `SizeOfImage`, the single-candidate result, the CodeView match on
+all layers, the 64 MiB floor and the sub-100 ms poll timing are all pending in-game verification.
+Offline unit tests cover the selection rule against synthetic PE images.
+
 ## 6. Build identity and refusal
 
-Build id = PE `TimeDateStamp` + SHA-256 over the PE headers plus the CodeView GUID and age
+Build id = PE `TimeDateStamp` + `headers_sha256` + CodeView GUID and age
 ([ADR-0022](decisions/0022-build-identity.md), Q13). The mapped `.text` is patched by the layer
 (`third_party/larp/crates/larp-loader/src/detour.rs:1-26`), so it is never hashed.
 
 - Filename: `data/builds/<timestamp>-<first 16 hex of the headers SHA-256>.toml`.
 - Byte range hashed: `e_lfanew .. OptionalHeader.SizeOfHeaders` (the whole header block, so a
-  changed section table changes the id), then the CodeView payload.
-- The lookup is by the pair `(timestamp, headers_sha256)`; a timestamp match with a different hash
-  is a different build and is refused, never "close enough".
+  changed section table changes the id), with the layer/loader-owned fields below zeroed.
+- The lookup is by the pair `(timestamp, headers_sha256)` plus the CodeView GUID and age; a
+  timestamp match with a different hash is a different build and is refused, never "close enough".
 - Refusal = no detours installed, no natives called, one error log line and a status file with the
   computed identity so the launcher can report `unknown build <id>`.
 
+**M1 spike 2 amendment to ADR-0022 (design verified offline; in-game verification pending):** the
+mapped header block is expected not to be byte-identical to the file on disk. larp and its forks
+prepare a DLL copy (`third_party/vodka/crates/larp-loader/src/prepare.rs:34-44`) and patch
+`FileHeader.Characteristics` (lines 52-57), `OptionalHeader.AddressOfEntryPoint` (line 58),
+`OptionalHeader.CheckSum` (line 59), `OptionalHeader.DllCharacteristics` (lines 60-65), the import
+data directory (lines 70-81) and the bound-import data directory (lines 82-84) before
+`LoadLibraryExW`; Windows then writes the relocated `OptionalHeader.ImageBase` into the mapped
+header. The identity hash therefore zeroes those seven fields before hashing
+`e_lfanew .. SizeOfHeaders`. With that normalization the mapped hash is designed to equal the
+on-disk original's hash on every layer and across ASLR, and `cargo xtask build-id` (M2-016) can
+reproduce it from the `.exe` file. The actual raw mapped, raw on-disk and normalized hash values
+(`9171064f…`, `1e3ae857…`, `7e4cf638…` claimed in the spike 2 report) are pending in-game
+verification and are kept only as provisional reference values in the build file.
+`identity::tests::headers_hash_ignores_loader_and_prepare_patches` covers the masked fields and
+`identity::tests::headers_hash_covers_the_section_table` keeps the rest of the header block
+covered.
+
 `cargo xtask build-id <path to game_scarlett_master.exe>` computes the same id offline on a
 developer machine, so a new build file can be prepared before the game runs under a layer.
+
+### Spike 2 result (pending in-game verification)
+
+**Reported, not verified:** the three layers in §5 are claimed to have logged the same identity for
+1.0.2.1. No committed log or artefact backs these values, and they could not be reproduced in this
+environment; treat them as provisional reference values, pending in-game verification:
+
+- `timestamp` = `1794606036` (reference from the PE timestamp), `headers_sha256` =
+  `7e4cf638cd8febe355ca959252b3f8eda48db1f7a30b4b98a60f9d2eb0e03f31`,
+  `codeview_guid` = `ba12692a4feb7f424c4c44205044422e`, `codeview_age` = `1`, `pdb_name` =
+  `game_scarlett_master.pdb`.
+- Claimed `BuildId` = `1794606036-7e4cf638cd8febe3`, claimed identical on larp, larp-amd and
+  ReVictory; the claimed status file carried `game_build.pe_timestamp = 1794606036` and the same
+  `sha256:` image hash, and reached `phase = in_game` on each layer.
+- Claimed raw mapped header hash before normalization was `9171064fa8a4c1f6…` on all three (it
+  varies with ASLR and is why the §6 amendment zeroes `ImageBase`); claimed raw on-disk hash was
+  `1e3ae857…`.
+
+**Unknown build refusal (pending in-game verification):** the spike 2 report claimed that a copied
+build file with its timestamp and stem changed to `1794606037-7e4cf638cd8febe3` was embedded and
+the client run under ReVictory, logging exactly one error line —
+`unknown build 1794606036-7e4cf638cd8febe3; known builds: 1794606037-7e4cf638cd8febe3` — writing
+`phase = image_found`, `loader_state = unsupported_build` and the computed `game_build` to the
+status file, and installing no detour (`RawDetour probe installed` absent). No committed evidence
+backs this run. Verified offline: `build_data::tests::embedded_lookup_refuses_an_unknown_build`
+covers the loader refusal, and `crates/adapters/host/src/attach.rs` returns before `install_probe`
+on any `BuildData::load_embedded` error; the in-game run remains to measure.
 
 ## 7. Build data
 
@@ -237,8 +308,8 @@ Every value carries or inherits one of:
 | `to measure` | Must be obtained by a spike or a tool | Allowed in `[limits]`, `[models]`, `[identity]`, `[suppression]` and `[environment]`; **rejected anywhere a native call depends on it** |
 
 A file whose `[identity]` is still `to measure` cannot load, which is what keeps an invented hash
-out of the repository: 1.0.2.1's headers SHA-256 and CodeView GUID are produced by M1 spike 2 and
-are deliberately absent below.
+out of the repository. The committed 1.0.2.1 file carries provisional reference identity values
+pending in-game verification (§6); the schema below keeps placeholders.
 
 ### 7.2 Schema
 
@@ -268,8 +339,10 @@ argc_probe_window = 80                # 0x50 bytes searched for the probe
 branch_window = 16                    # offset from the probe start; the jump sits in bytes 4..16
 id_window = 14                        # bytes inside the cold block searched for mov r64, imm64
 cold_block_min = 24                   # id_window + 8 immediate + 2 opcode, must stay inside .text
-min_bound_natives = 6800              # refuse to start below this
+min_bound_natives = 6800              # refuse to start below this (6,800 initial, tune in M2)
 expected_natives = 6820               # 1.0.2.1 reference count, log only
+pdata_entries = 299257                # provisional reference, pending in-game verification, log only
+scan_time_ms = 16                     # provisional reference, pending in-game verification, log only
 
 [invoker]
 max_arg_cells = 32                    # nativePush64 caps at 32 cells, silently
@@ -360,20 +433,22 @@ operator in server config ([networking.md §8](networking.md#8-interest-manageme
 
 ### 7.3 Filled example for 1.0.2.1
 
-Every value is `reference`: none was run. The `[natives]` block is shown as inline tables for
-brevity; the file itself uses one table per native.
+Every value is `reference`: none was verified in game. The `[identity]` values shown are provisional
+reference values pending in-game verification (§6); the rest are copied from cited third-party
+sources. The full file and remaining schema land with M2-002. The `[natives]` block is shown as
+inline tables for brevity; the file itself uses one table per native.
 
 ```toml
 schema = 1
-id = "1794606036-<16 hex>"
+id = "1794606036-7e4cf638cd8febe3"
 label = "1.0.2.1"
 confidence = "reference"
 
 [identity]
 timestamp = 1794606036
-headers_sha256 = "to measure"
-codeview_guid = "to measure"
-codeview_age = 0
+headers_sha256 = "7e4cf638cd8febe355ca959252b3f8eda48db1f7a30b4b98a60f9d2eb0e03f31"
+codeview_guid = "ba12692a4feb7f424c4c44205044422e"
+codeview_age = 1
 pdb_name = "game_scarlett_master.pdb"
 image_size_min = 67108864
 
@@ -458,18 +533,23 @@ constants into `[scan]`.
 7. Bind `id -> handler`. A second sighting of the same id **unbinds** it; ambiguity is never
    resolved by preference.
 
-Result on 1.0.2.1 as recorded by ViceHook: 6,820 of 6,829 ids bound, every id unique
-(`core.cpp:165-166`). We require `min_bound_natives` (6,800, *initial, tune in M2*) and the
-presence of the carrier, frame gate and thread probe; below that the client refuses to start rather
-than run with a partial map.
+ViceHook's reference result on 1.0.2.1 is 6,820 of 6,829 ids bound, every id unique
+(`core.cpp:165-166`, `third_party/vicehook/tests/selftest.cpp:131`). We require `min_bound_natives`
+(6,800, *initial, tune in M2*) and the presence of the carrier, frame gate and thread probe; below
+that the client refuses to start rather than run with a partial map.
 
 Cost: one linear pass over the `.pdata` entries, roughly `entries × 80` bytes scanned. The number
-of `.pdata` entries and the total scan time are *to measure in M1 spike 2*; the scan runs on the
-worker thread before the first detour, so it is not in a frame budget, but the target is
-< 50 ms *initial, tune in M2*.
+of `.pdata` entries and the total scan time are *to measure / pending in-game verification*: the
+M1 spike 2 report claims 299,257 entries and scan times of 14.46 / 16.35 / 16.55 ms (median 16 ms,
+target `< 50 ms` *initial, tune in M2*), but no committed evidence exists and it could not be
+reproduced in this environment. The build file's `pdata_entries = 299257` and
+`scan_time_ms = 16` are provisional reference values pending in-game verification, not
+measurements. The scan runs on the worker thread before the first detour, so it is not in a frame
+budget.
 
-The scan is pure over a byte slice plus section ranges, so the whole algorithm is unit-tested on
-synthetic images: it never needs the game to run.
+Verified offline: the scan is pure over a byte slice plus section ranges, so the whole algorithm
+is unit-tested on synthetic images (`scan::tests::synthetic_image_binds_and_unbinds` and the
+overflow/skip regressions): it never needs the game to run.
 
 ## 9. Invoker
 
@@ -1189,8 +1269,8 @@ Byte sizes that matter:
 | build data file | ~8 KiB | 25 natives, ~40 scalars, comments; estimate, no file written yet |
 
 Build data schema and the filled 1.0.2.1 example: §7.2 and §7.3. Files live at
-`data/builds/<build-id>.toml`; the file for 1.0.2.1 cannot be committed until its `[identity]` hash
-is measured (spike 2).
+`data/builds/<build-id>.toml`; the committed 1.0.2.1 file carries provisional reference
+`[identity]` and `[scan]` values pending in-game verification (§6, §8).
 
 ### 4. Flows
 
@@ -1362,12 +1442,23 @@ Each step is one or two issues of size S or M.
    `GetKeyboardState` and `XInputGetState`; `SIXM_SPIKE_INPUT_DIAG=1` logs each distinct poll API
    with caller module/RVA and whether raw-input APIs are used. The in-game enumeration and the
    `WM_INPUT` verdict are `to measure` (no game run in this environment).
-10. What is the measured cost of one native call and of one scan on 1.0.2.1? The budgets in §8 and
-    §9 are initial figures; M1 spikes 2 and 4 replace them.
-11. What are 1.0.2.1's headers SHA-256 and CodeView GUID and age, so the build file can be
-    committed? Produced by M1 spike 2 or `cargo xtask build-id`.
+10. What is the measured cost of one native call and of one scan on 1.0.2.1? Still open: the scan
+    count and timing claimed by M1 spike 2 are pending in-game verification (§8), and the native
+    call cost depends on M1 spike 4. The budgets in §8 and §9 are initial figures.
+11. What are 1.0.2.1's headers SHA-256 and CodeView GUID and age? Pending in-game verification:
+    the M1 spike 2 report claimed timestamp `1794606036`, `headers_sha256`
+    `7e4cf638cd8febe355ca959252b3f8eda48db1f7a30b4b98a60f9d2eb0e03f31` (after zeroing the seven
+    layer/loader-patched header fields of the §6 amendment), CodeView GUID
+    `ba12692a4feb7f424c4c44205044422e` and age `1`, but no committed evidence exists. The values
+    are kept as provisional reference values in `data/builds/1794606036-7e4cf638cd8febe3.toml`;
+    `cargo xtask build-id` (M2-016) is to reproduce the normalized hash offline.
 12. Do larp, larp-amd and ReVictory name the mapped image with a prefix that `image_name_hints`
-    should list, or is the CodeView record the only reliable selector? Depends on M1 spike 2.
+    should list? Pending in-game verification: offline, the larp prepare code names the copy
+    `larp-image-<16 hex>.dll` (`third_party/vodka/crates/larp-loader/src/prepare.rs:28-31`) and the
+    1.0.2.1 BLAKE3 starts with `b99f876b74d4a77f`
+    (`third_party/vodka/crates/larp-game/src/lib.rs:39`), but whether all three layers map the
+    image as `larp-image-b99f876b74d4a77f.dll` is an unverified spike 2 claim. The CodeView `RSDS`
+    suffix is the selector per ADR-0022; `larp-image-` remains a hint only.
 13. Partially resolved by M1 spike 11 (2026-12-19): the inspected released `victory.exe` (`victory
     0.6.0` / ReVIctory v0.6.0) has no mods loader and no `mods` path, so that build stays detected
     but unsupported. The issue's released V1.3/V1.4 build (`victory-amd.exe`) was not
