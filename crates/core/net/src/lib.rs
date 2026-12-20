@@ -5,8 +5,9 @@
 //! QUIC implementation behind it ([`QuinnTransport`] and [`QuinnConnection`]), the
 //! datagram payload cap and allocation-free receive buffer ([`Datagram`]), the
 //! reliable length-prefixed stream channel ([`Stream`]) (networking.md §2, D16),
-//! the admission gate, the 30 s post-disconnect retention, the half-open stub
-//! registry and the per-IP connection bucket (networking.md §2.4, §3).
+//! the admission gate, the 30 s post-disconnect retention and the per-IP
+//! connection rate bucket (networking.md §2.4, §3). Half-open stub caps and
+//! the handshake timeout are owned by the transport listener ([`quic`]).
 //!
 //! # Must not
 //! Name `quinn` types outside `quic.rs`. Define the wire message layout; that is
@@ -22,8 +23,8 @@
 //! `tokio` and `thiserror`.
 //!
 //! # Entry points
-//! [`NetError`] and [`Result`] (module `error`), [`NetConfig`] and
-//! [`DEFAULT_MAX_PLAYERS`] (module `config`), [`Transport`], [`ConnectionLike`]
+//! [`NetError`] and [`Result`] (module `error`), [`NetConfig`] (module
+//! `config`), [`Transport`], [`ConnectionLike`]
 //! and [`Listener`] (module `transport`), [`QuinnTransport`], [`QuinnConnection`],
 //! [`ServerIdentity`] and [`CertificateVerifier`] (module `quic`), [`Datagram`]
 //! and [`clamp_datagram_payload`] (module `datagram`), [`Stream`] (module
@@ -43,14 +44,13 @@ pub mod stream;
 pub mod transport;
 
 pub use auth::{AdmissionMode, AuthRefusal, DevAuth, TokenVerifier, VerifiedIdentity};
-pub use config::{DEFAULT_MAX_PLAYERS, NetConfig};
+pub use config::NetConfig;
 pub use datagram::{Datagram, clamp_datagram_payload};
 pub use error::{NetError, Result};
 pub use quic::{CertificateVerifier, QuinnConnection, QuinnTransport, ServerIdentity};
 pub use session::{
     Admission, AdmissionPolicy, BuildId, CONNECTIONS_PER_MINUTE_PER_IP, ConnectionRefusal,
-    HANDSHAKE_TIMEOUT_SECS, MAX_STUBS_PER_IP, PlayerId, Rejection, SESSION_RETENTION_SECS,
-    STUB_CAP_MULTIPLIER, STUB_CAP_SLACK, STUB_MAX_BYTES, Session, SessionRegistry,
+    PlayerId, Rejection, SESSION_RETENTION_SECS, Session, SessionRegistry,
 };
 pub use stream::Stream;
 pub use transport::{ConnectionLike, Listener, Transport};

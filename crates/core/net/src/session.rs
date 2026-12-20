@@ -1,10 +1,13 @@
-//! Sessions, admission and the pre-admission transport abuse bounds.
+//! Sessions, admission and the per-IP connection rate bucket.
 //!
 //! [`SessionRegistry`] owns the admission gate, the active sessions, the 30 s
-//! state-retention window after a disconnect, the half-open stub registry and
-//! the per-IP connection bucket (networking.md §2.4, §3). It takes the
-//! admission decision from a [`AdmissionPolicy`] supplied by the server;
-//! `sixm-net` never depends on `sixm-security`.
+//! state-retention window after a disconnect and the per-IP connection rate
+//! bucket (networking.md §2.4, §3). Half-open stubs, their per-IP/total caps
+//! and the handshake timeout are owned by the transport listener
+//! ([`crate::quic`]) using [`NetConfig`]'s limits; this module only handles
+//! post-handshake admission. It takes the admission decision from an
+//! [`AdmissionPolicy`] supplied by the server; `sixm-net` never depends on
+//! `sixm-security`.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -19,18 +22,8 @@ use crate::config::NetConfig;
 
 /// Seconds a disconnected session keeps its state for a rejoin (networking.md §3).
 pub const SESSION_RETENTION_SECS: u64 = 30;
-/// Seconds a half-open connection may hold a stub before it is closed (§2.4).
-pub const HANDSHAKE_TIMEOUT_SECS: u64 = 5;
-/// Half-open stubs allowed from one source IP (§2.4).
-pub const MAX_STUBS_PER_IP: usize = 8;
-/// Fixed ceiling of one half-open stub, in bytes (§2.4: `Hello` buffer plus record).
-pub const STUB_MAX_BYTES: usize = 8 * 1024;
 /// New connections allowed per source IP per minute (§2.4).
 pub const CONNECTIONS_PER_MINUTE_PER_IP: u32 = 10;
-/// `capacity * 2 + 16` slack for churn is added to the total stub cap (§2.4).
-pub const STUB_CAP_MULTIPLIER: usize = 2;
-/// Constant slack in the total stub cap (§2.4).
-pub const STUB_CAP_SLACK: usize = 16;
 
 const US_PER_SECOND: i64 = 1_000_000;
 const US_PER_MINUTE: i64 = 60 * US_PER_SECOND;
@@ -105,7 +98,7 @@ impl Rejection {
     }
 }
 
-/// Accept-time refusal before any `Hello` bytes are read (§2.4).
+/// Accept-time refusal from the per-IP connection bucket (§2.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionRefusal {
     /// The source IP used its 10 connections for the current minute.
@@ -113,10 +106,6 @@ pub enum ConnectionRefusal {
         /// Microseconds until one more connection permit is available.
         retry_after_us: i64,
     },
-    /// The source IP already holds [`MAX_STUBS_PER_IP`] half-open stubs.
-    PerIpStubCap,
-    /// The registry holds its total half-open stub capacity.
-    TotalStubCap,
 }
 
 /// The admission decision `sixm-server` supplies to [`SessionRegistry`].
@@ -165,19 +154,12 @@ struct RetainedSession {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Stub {
-    peer: SocketAddr,
-    ip: IpAddr,
-    opened_at_us: i64,
-}
-
-#[derive(Debug, Clone, Copy)]
 struct JoinBucket {
     tokens: i64,
     last_refill_us: i64,
 }
 
-/// Active and retained sessions, stubs and the per-IP connection bucket.
+/// Active and retained sessions and the per-IP connection bucket.
 pub struct SessionRegistry {
     config: NetConfig,
     verifier: Box<dyn TokenVerifier>,
@@ -187,7 +169,6 @@ pub struct SessionRegistry {
     next_player: u32,
     active: HashMap<SessionId, Session>,
     retained: HashMap<SessionId, RetainedSession>,
-    stubs: Vec<Stub>,
     join_buckets: HashMap<IpAddr, JoinBucket>,
 }
 
@@ -208,7 +189,6 @@ impl SessionRegistry {
             next_player: 1,
             active: HashMap::new(),
             retained: HashMap::new(),
-            stubs: Vec::new(),
             join_buckets: HashMap::new(),
         }
     }
@@ -221,17 +201,6 @@ impl SessionRegistry {
     /// Effective player capacity from the admission policy.
     pub fn capacity(&self) -> Option<usize> {
         self.policy.capacity()
-    }
-
-    /// Total half-open stubs allowed: `2 x capacity + 16`.
-    pub fn max_stubs(&self) -> usize {
-        let capacity = self
-            .policy
-            .capacity()
-            .unwrap_or_else(|| usize::from(self.config.max_players.max(1)));
-        capacity
-            .saturating_mul(STUB_CAP_MULTIPLIER)
-            .saturating_add(STUB_CAP_SLACK)
     }
 
     /// Number of admitted sessions currently holding a player slot.
@@ -259,78 +228,25 @@ impl SessionRegistry {
         self.retained.get(&id).map(|entry| &entry.session)
     }
 
-    /// Number of live half-open stubs across all source IPs.
-    pub fn stub_count(&self) -> usize {
-        self.stubs.len()
-    }
-
-    /// Number of live half-open stubs for one source IP.
-    pub fn stub_count_for_ip(&self, ip: IpAddr) -> usize {
-        self.stubs.iter().filter(|stub| stub.ip == ip).count()
-    }
-
-    /// Accept-time gate: takes a connection permit and opens a half-open stub.
+    /// Charges one connection permit for `ip`.
     ///
-    /// The per-IP connection bucket is charged first, then the per-IP stub
-    /// cap and the total stub cap are enforced. Refusals allocate no stub.
-    pub fn open_stub(&mut self, peer: SocketAddr) -> Result<(), ConnectionRefusal> {
+    /// Half-open stub caps and the handshake timeout are enforced by the
+    /// transport accept gate ([`crate::quic`]); this bucket only limits how
+    /// many new connections one source IP may open per minute.
+    pub fn check_join_rate(&mut self, ip: IpAddr) -> Result<(), ConnectionRefusal> {
         let now = self.now_us();
-        self.sweep_stubs_at(now);
-        self.take_join_token(peer.ip(), now)?;
-
-        if self.stub_count_for_ip(peer.ip()) >= MAX_STUBS_PER_IP {
-            return Err(ConnectionRefusal::PerIpStubCap);
-        }
-        if self.stubs.len() >= self.max_stubs() {
-            return Err(ConnectionRefusal::TotalStubCap);
-        }
-        self.stubs.push(Stub {
-            peer,
-            ip: peer.ip(),
-            opened_at_us: now,
-        });
-        Ok(())
-    }
-
-    /// Frees one half-open stub for `peer` (close or timeout before `Hello`).
-    pub fn close_stub(&mut self, peer: SocketAddr) -> bool {
-        if let Some(index) = self.stubs.iter().position(|stub| stub.peer == peer) {
-            self.stubs.swap_remove(index);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Removes stubs older than the 5 s handshake timeout and returns how many
-    /// were swept.
-    pub fn sweep_stubs(&mut self) -> usize {
-        let now = self.now_us();
-        self.sweep_stubs_at(now)
-    }
-
-    fn sweep_stubs_at(&mut self, now: i64) -> usize {
-        let timeout_us = seconds_to_us(HANDSHAKE_TIMEOUT_SECS);
-        let before = self.stubs.len();
-        self.stubs
-            .retain(|stub| now.saturating_sub(stub.opened_at_us) < timeout_us);
-        before - self.stubs.len()
+        self.take_join_token(ip, now)
     }
 
     /// Admits a peer from its `Hello`.
     ///
     /// The token verifier runs first, then the admission policy's capacity
-    /// check; the peer's stub is freed whether the join is admitted or
-    /// rejected (§2.4). A rejection never allocates a session or entity.
-    pub fn try_admit(&mut self, hello: &Hello, peer: SocketAddr) -> Result<Admission, Rejection> {
-        let now = self.now_us();
-        self.sweep_stubs_at(now);
-        let result = self.admit_inner(hello, now);
-        self.close_stub(peer);
-        result
+    /// check. A rejection never allocates a session or entity.
+    pub fn try_admit(&mut self, hello: &Hello, _peer: SocketAddr) -> Result<Admission, Rejection> {
+        self.admit_inner(hello)
     }
 
-    fn admit_inner(&mut self, hello: &Hello, _now: i64) -> Result<Admission, Rejection> {
+    fn admit_inner(&mut self, hello: &Hello) -> Result<Admission, Rejection> {
         let mode = self.policy.mode();
         let identity = self
             .verifier
@@ -382,9 +298,9 @@ impl SessionRegistry {
         before - self.retained.len()
     }
 
-    /// Sweeps expired stubs and retained sessions together.
+    /// Sweeps expired retained sessions.
     pub fn sweep(&mut self) -> (usize, usize) {
-        (self.sweep_stubs(), self.sweep_retained())
+        (0, self.sweep_retained())
     }
 
     fn now_us(&self) -> i64 {

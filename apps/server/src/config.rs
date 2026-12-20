@@ -9,8 +9,8 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use sixm_net::{DEFAULT_MAX_PLAYERS, NetConfig};
-use sixm_security::admission::AdmissionMode;
+use sixm_net::NetConfig;
+use sixm_security::admission::{AdmissionMode, DEFAULT_MAX_PLAYERS};
 
 /// `[net]` settings consumed by the admission and handshake gates.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -33,9 +33,10 @@ impl Default for NetSettings {
 }
 
 impl From<&NetSettings> for NetConfig {
+    /// Player capacity belongs to the admission policy; the transport config
+    /// only takes the build-compatibility switch from `[net]`.
     fn from(settings: &NetSettings) -> Self {
         Self {
-            max_players: settings.max_players,
             require_same_build: settings.require_same_build,
             ..Self::default()
         }
@@ -143,6 +144,23 @@ mod tests {
         let admission = AdmissionSettings::default();
         assert_eq!(admission.mode, AdmissionModeSetting::Auto);
         assert!(admission.dev_auth);
+    }
+
+    #[test]
+    fn net_config_ignores_admission_max_players() {
+        let net = NetSettings {
+            max_players: 12,
+            require_same_build: false,
+        };
+        let config = NetConfig::from(&net);
+        assert!(!config.require_same_build);
+        assert_eq!(
+            config,
+            NetConfig {
+                require_same_build: false,
+                ..NetConfig::default()
+            }
+        );
     }
 
     #[test]

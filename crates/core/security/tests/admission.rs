@@ -74,7 +74,6 @@ fn join(
     hello: &Hello,
     peer: SocketAddr,
 ) -> Result<sixm_net::Admission, Rejection> {
-    registry.open_stub(peer).expect("accept-time gate admits");
     registry.try_admit(hello, peer)
 }
 
@@ -244,7 +243,6 @@ fn dev_name_in_licensed_mode_is_refused_with_auth_rejection() {
     assert_eq!(result, Err(Rejection::Auth));
     assert_eq!(result.unwrap_err().wire_code(), REJECT_AUTH);
     assert_eq!(licensed.len(), 0);
-    assert_eq!(licensed.stub_count(), 0, "stub freed on rejection");
 }
 
 #[test]
@@ -267,9 +265,7 @@ fn two_servers_accept_and_refuse_the_same_joins_differently() {
     for index in 1..=12u8 {
         let hello = hello_with_name(&format!("bot-{index}"));
         let peer = peer(index);
-        developer.open_stub(peer).expect("developer stub");
         let developer_result = developer.try_admit(&hello, peer);
-        licensed.open_stub(peer).expect("licensed stub");
         let licensed_result = licensed.try_admit(&hello_with_ticket(), peer);
 
         if index <= 8 {

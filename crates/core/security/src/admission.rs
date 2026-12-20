@@ -10,7 +10,9 @@ use sixm_net::Rejection;
 use sixm_proto::Hello;
 
 pub use sixm_net::auth::AdmissionMode;
-pub use sixm_net::config::DEFAULT_MAX_PLAYERS;
+
+/// Default developer-mode player cap (D9, ADR-0009).
+pub const DEFAULT_MAX_PLAYERS: u16 = 8;
 
 /// Number of admitted sessions; retained sessions after a disconnect do not
 /// count.
