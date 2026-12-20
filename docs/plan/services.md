@@ -1235,6 +1235,8 @@ links a fake game it would not use here, so that request is withdrawn (M8-010 no
   cover the QUIC session between the client DLL and the game server. **If that fails:** the launcher opens a
   loopback IPC channel and relays the session, the same relay [launcher.md](launcher.md) describes for its
   connect target; it is no longer on the ticket path. That is an ADR plus one step in M8 (open question 9).
+  The spike 6 probe is implemented; in-game verification is pending and no result is recorded yet
+  (networking.md §2.3).
 - **Hosting and TLS: resolved (open question 1).** TLS terminates in-process with `rustls`; there is
   no reverse proxy and `X-Forwarded-For` is never trusted. Production packaging of the services
   (binary, systemd unit, TLS/ACME wiring, database provisioning) is M10-010, not an M8 hosting

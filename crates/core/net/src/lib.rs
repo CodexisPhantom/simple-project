@@ -7,7 +7,9 @@
 //! reliable length-prefixed stream channel ([`Stream`]) (networking.md §2, D16),
 //! the admission gate, the 30 s post-disconnect retention and the per-IP
 //! connection rate bucket (networking.md §2.4, §3). Half-open stub caps and
-//! the handshake timeout are owned by the transport listener ([`quic`]).
+//! the handshake timeout are owned by the transport listener ([`quic`]). The
+//! throwaway M1 spike 6 probe helper lives in module `probe` behind the `spike`
+//! feature.
 //!
 //! # Must not
 //! Name `quinn` types outside `quic.rs`. Define the wire message layout; that is
@@ -29,15 +31,18 @@
 //! [`ServerIdentity`] and [`CertificateVerifier`] (module `quic`), [`Datagram`]
 //! and [`clamp_datagram_payload`] (module `datagram`), [`Stream`] (module
 //! `stream`), [`AdmissionMode`], [`TokenVerifier`], [`DevAuth`], [`AuthRefusal`]
-//! and [`VerifiedIdentity`] (module `auth`), and [`Session`], [`SessionRegistry`],
+//! and [`VerifiedIdentity`] (module `auth`), [`Session`], [`SessionRegistry`],
 //! [`AdmissionPolicy`], [`Admission`], [`Rejection`], [`ConnectionRefusal`],
-//! [`PlayerId`] and [`BuildId`] (module `session`).
+//! [`PlayerId`] and [`BuildId`] (module `session`), and the `probe` module behind
+//! the `spike` feature.
 #![forbid(unsafe_code)]
 
 pub mod auth;
 pub mod config;
 pub mod datagram;
 pub mod error;
+#[cfg(feature = "spike")]
+pub mod probe;
 pub mod quic;
 pub mod session;
 pub mod stream;

@@ -33,6 +33,7 @@ pub const FAULT_ENV: &str = "SIXM_SPIKE_FAULT";
 
 static INSTANCE: AtomicIsize = AtomicIsize::new(0);
 static MUTEX_HANDLE: OnceLock<usize> = OnceLock::new();
+static AFTER_LOAD_HOOK: OnceLock<fn(&dyn Fn())> = OnceLock::new();
 
 const FAULT_MODE_UNSET: u8 = 0;
 const FAULT_MODE_GAME: u8 = 1;
@@ -68,6 +69,16 @@ const FAULT_ENV_WIDE: [u16; 17] = ascii_wide::<17>("SIXM_SPIKE_FAULT");
 /// Store the DLL's `HINSTANCE` for the worker (DllMain calls this before `CreateThread`).
 pub fn store_instance(module: windows_sys::Win32::Foundation::HMODULE) {
     INSTANCE.store(module, Ordering::Release);
+}
+
+/// Register the spike hook the worker calls after the client reaches `in_game`.
+///
+/// The hook receives a callback that flushes the client log to disk, so it can flush its own
+/// start line before a long blocking probe. The client app registers its throwaway M1 probe here
+/// so `sixm-host` stays unaware of `sixm-net`; the hook runs synchronously on the worker thread
+/// while logging and crash handling are alive.
+pub fn set_after_load_hook(hook: fn(&dyn Fn())) {
+    let _ = AFTER_LOAD_HOOK.set(hook);
 }
 
 /// Parse `SIXM_SPIKE_FAULT` UTF-16 units into a [`FaultMode`].
@@ -411,6 +422,12 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     if fault_mode() == FaultMode::Game {
         let _keep = (&guard, &arm);
         crash::raise_access_violation();
+    }
+
+    if let Some(hook) = AFTER_LOAD_HOOK.get() {
+        guard.flush();
+        hook(&|| guard.flush());
+        guard.flush();
     }
 
     // The spike has no tick or image-discovery loop yet: hold the logging guard, the arm guard

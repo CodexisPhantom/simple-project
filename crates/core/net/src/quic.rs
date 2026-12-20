@@ -4,6 +4,7 @@
 //! (networking.md §1). Everything it returns to the rest of the crate is a
 //! `sixm-net` type from `transport.rs`, `datagram.rs` or `stream.rs`.
 
+use std::error::Error as StdError;
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
@@ -169,10 +170,10 @@ impl Transport for QuinnTransport {
                 quinn::Endpoint::new(quinn::EndpointConfig::default(), None, socket, runtime)?;
             let connecting = endpoint
                 .connect_with(client_config, addr, "sixm")
-                .map_err(|error| NetError::Transport(error.to_string()))?;
+                .map_err(|error| transport_error("connect", error))?;
             let conn = connecting
                 .await
-                .map_err(|error| NetError::Transport(error.to_string()))?;
+                .map_err(|error| transport_error("handshake", error))?;
             Ok(QuinnConnection::new(
                 conn,
                 endpoint,
@@ -186,7 +187,7 @@ impl Transport for QuinnTransport {
 #[derive(Clone)]
 pub struct QuinnConnection {
     conn: quinn::Connection,
-    _endpoint: quinn::Endpoint,
+    endpoint: quinn::Endpoint,
     configured_max_datagram_payload: usize,
 }
 
@@ -198,7 +199,7 @@ impl QuinnConnection {
     ) -> Self {
         Self {
             conn,
-            _endpoint: endpoint,
+            endpoint,
             configured_max_datagram_payload,
         }
     }
@@ -206,6 +207,16 @@ impl QuinnConnection {
     /// The peer's socket address.
     pub fn peer_addr(&self) -> SocketAddr {
         self.conn.remote_address()
+    }
+
+    /// Gracefully closes the connection with application code 0.
+    pub fn close(&self) {
+        self.conn.close(0u32.into(), b"done");
+    }
+
+    /// Waits until the endpoint has flushed pending sends, including `CONNECTION_CLOSE`.
+    pub async fn wait_idle(&self) {
+        self.endpoint.wait_idle().await;
     }
 }
 
@@ -225,7 +236,7 @@ impl ConnectionLike for QuinnConnection {
             payload,
             |bytes| {
                 conn.send_datagram(bytes.to_vec().into())
-                    .map_err(|error| NetError::Transport(error.to_string()))
+                    .map_err(|error| transport_error("send datagram", error))
             },
         )
     }
@@ -239,7 +250,7 @@ impl ConnectionLike for QuinnConnection {
             let bytes = conn
                 .read_datagram()
                 .await
-                .map_err(|error| NetError::Transport(error.to_string()))?;
+                .map_err(|error| transport_error("receive datagram", error))?;
             Datagram::from_slice(&bytes, cap)
         }
     }
@@ -250,7 +261,7 @@ impl ConnectionLike for QuinnConnection {
             let (send, recv) = conn
                 .open_bi()
                 .await
-                .map_err(|error| NetError::Transport(error.to_string()))?;
+                .map_err(|error| transport_error("open stream", error))?;
             Ok(Stream::new(Box::new(recv), Box::new(send)))
         }
     }
@@ -261,7 +272,7 @@ impl ConnectionLike for QuinnConnection {
             let (send, recv) = conn
                 .accept_bi()
                 .await
-                .map_err(|error| NetError::Transport(error.to_string()))?;
+                .map_err(|error| transport_error("accept stream", error))?;
             Ok(Stream::new(Box::new(recv), Box::new(send)))
         }
     }
@@ -519,7 +530,29 @@ impl Drop for HalfOpenGuard {
     }
 }
 
-fn bind_udp_socket(addr: SocketAddr) -> Result<UdpSocket> {
+/// Maps a `quinn` error into [`NetError`], preserving an OS I/O source when present.
+fn transport_error<E>(context: &str, error: E) -> NetError
+where
+    E: StdError + Send + Sync + 'static,
+{
+    let mut source: Option<&(dyn StdError + 'static)> = Some(&error);
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            let source = match io.raw_os_error() {
+                Some(code) => std::io::Error::from_raw_os_error(code),
+                None => std::io::Error::new(io.kind(), io.to_string()),
+            };
+            return NetError::TransportIo {
+                message: format!("{context}: {error}"),
+                source,
+            };
+        }
+        source = cause.source();
+    }
+    NetError::Transport(format!("{context}: {error}"))
+}
+
+pub(crate) fn bind_udp_socket(addr: SocketAddr) -> Result<UdpSocket> {
     let domain = if addr.is_ipv6() {
         Domain::IPV6
     } else {
@@ -681,7 +714,7 @@ mod tests {
 
     use super::{
         CertificateVerifier, HalfOpenGate, QuinnConnection, bind_udp_socket, build_client_config,
-        crypto_provider,
+        crypto_provider, transport_error,
     };
     use crate::NetError;
     use crate::transport::ConnectionLike;
@@ -693,6 +726,34 @@ mod tests {
         fn verify(&self, _end_entity_der: &[u8]) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[derive(Debug)]
+    struct WrappedIoError(std::io::Error);
+
+    impl std::fmt::Display for WrappedIoError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "wrapped io error")
+        }
+    }
+
+    impl std::error::Error for WrappedIoError {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn transport_error_preserves_a_win32_source_error() {
+        let error = transport_error(
+            "send datagram",
+            WrappedIoError(std::io::Error::from_raw_os_error(10013)),
+        );
+        assert!(matches!(error, NetError::TransportIo { .. }));
+        assert_eq!(
+            error.io_error().and_then(std::io::Error::raw_os_error),
+            Some(10013)
+        );
     }
 
     #[test]

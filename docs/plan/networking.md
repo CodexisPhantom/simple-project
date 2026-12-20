@@ -124,6 +124,21 @@ larp rebinds only the *title's* import slots
   is one extra hop of latency and two extra copies per datagram; nothing in `sixm-proto`, `sixm-sync`
   or `sixm-world` changes. ADR required before building it.
 
+#### Spike 6 probe (pending in-game verification)
+
+The probe code is in place behind the `spike` feature: `sixm-net/src/probe.rs` runs a QUIC
+handshake and 60 s of 30 Hz echo datagrams on the `QuinnTransport` transport seam, `sixm-bot`
+exposes `--spike-listen <addr>` and `--spike-probe <addr>` when built with `--features spike`, and
+`sixm-client` runs the probe after the worker reaches `in_game` when `SIXM_SPIKE_NET=<ip>:<port>` is
+set. No in-game run has been recorded yet: R3 and Q1 are **pending in-game verification** on larp,
+larp-amd and ReVictory.
+
+To run the measurement: start `sixm-bot --features spike -- --spike-listen <lan-ip>:<port>` on a
+second LAN host, run the negative control `sixm-bot --features spike -- --spike-probe
+<lan-ip>:<port>`, then launch each layer with the built `sixm-client.dll` and
+`SIXM_SPIKE_NET=<lan-ip>:<port>` set. Record the `spike6` summary line (handshake time, sent,
+received, ratio and `win32_error`) per layer.
+
 ## 3. Handshake and sessions
 
 ```mermaid
