@@ -70,11 +70,13 @@ impl BuildId {
 
 /// Zero the header fields that a layer's image preparation or the Windows loader rewrites.
 ///
-/// larp and its forks (`larp-loader/src/prepare.rs`) patch `Characteristics`,
-/// `AddressOfEntryPoint`, `CheckSum`, `DllCharacteristics`, the import and bound-import data
-/// directories before mapping; Windows writes the relocated `ImageBase` into the mapped
-/// header. Zeroing those fields keeps the hash equal to the on-disk original and independent
-/// of ASLR and the layer (M1 spike 2 amendment to ADR-0022).
+/// larp and its forks (`third_party/vodka/crates/larp-loader/src/prepare.rs:52-84`) patch
+/// `Characteristics`, `AddressOfEntryPoint`, `CheckSum`, `DllCharacteristics`, the import and
+/// bound-import data directories before mapping; Windows writes the relocated `ImageBase` into
+/// the mapped header. Zeroing those fields is intended to keep the hash equal to the on-disk
+/// original and independent of ASLR and the layer (ADR-0022 amendment; the design is justified
+/// offline by that source and covered by the unit test below, while the in-game verification is
+/// pending).
 fn normalize_headers(headers: &[u8]) -> Result<Vec<u8>> {
     const FILE_HEADER_CHARACTERISTICS: usize = 4 + 18;
     const OPTIONAL_HEADER: usize = 4 + 20;

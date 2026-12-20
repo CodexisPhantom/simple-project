@@ -27,8 +27,9 @@ pub const PDB_SUFFIX: &str = "game_scarlett_master.pdb";
 /// Profile module-name hints; hints only add candidates.
 ///
 /// `victory-image-` and `darner-image-` are the initial ViceHook prefixes; `larp-image-` is
-/// the prefix observed on larp, larp-amd and ReVictory in M1 spike 2 (the CodeView record
-/// also matched on all three, so the hint was not needed to select the image).
+/// the prefix the larp prepare code gives the patched image copy
+/// (`third_party/vodka/crates/larp-loader/src/prepare.rs:28-31`). Whether every layer maps the
+/// image under that name is pending in-game verification.
 pub const IMAGE_NAME_HINTS: &[&str] = &["larp-image-", "victory-image-", "darner-image-"];
 
 const MAX_MODULES: usize = 4096;
@@ -71,15 +72,19 @@ fn pdb_suffix_matches(pdb_name: &str) -> bool {
 /// Select the largest eligible candidate from `modules`, rejecting anything below `min_size`.
 ///
 /// The function is pure over `modules` so the rule can be tested against synthetic PE images.
-pub fn select_candidate(
+///
+/// # Safety
+/// For every module in `modules`, `base` must point to a readable mapping of at least `size`
+/// bytes that stays valid for the duration of this call.
+pub unsafe fn select_candidate(
     modules: &[ModuleInfo],
     hints: &[&str],
     min_size: usize,
 ) -> Option<GameImage> {
     let mut best: Option<GameImage> = None;
     for module in modules {
-        // SAFETY: ModuleInfo bases and sizes come from GetModuleInformation (or test buffers);
-        // Image::from_mapped only reads inside that span and bounds-checks every offset.
+        // SAFETY: the caller guarantees `module.base` covers `module.size` readable bytes for
+        // this call; `Image::from_mapped` bounds-checks every offset against `module.size`.
         let Ok(image) = (unsafe { Image::from_mapped(module.base, module.size) }) else {
             continue;
         };
@@ -173,7 +178,10 @@ pub fn discover(poll: Duration, attempts: u32) -> Result<GameImage> {
     let attempts = attempts.max(1);
     for attempt in 0..attempts {
         let modules = enumerate_modules()?;
-        if let Some(candidate) = select_candidate(&modules, IMAGE_NAME_HINTS, MIN_IMAGE_SIZE) {
+        // SAFETY: `enumerate_modules` returns bases and sizes from `GetModuleInformation` for
+        // modules mapped in the current process; the selection call completes immediately.
+        let candidate = unsafe { select_candidate(&modules, IMAGE_NAME_HINTS, MIN_IMAGE_SIZE) };
+        if let Some(candidate) = candidate {
             return Ok(candidate);
         }
         if attempt + 1 < attempts {
@@ -190,7 +198,13 @@ pub fn discover_default() -> Result<GameImage> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModuleInfo, pdb_suffix_matches, select_candidate};
+    use super::{GameImage, ModuleInfo, pdb_suffix_matches, select_candidate};
+
+    fn select(modules: &[ModuleInfo], hints: &[&str], min_size: usize) -> Option<GameImage> {
+        // SAFETY: every ModuleInfo in these tests points into an OwnedModule buffer that
+        // outlives this call.
+        unsafe { select_candidate(modules, hints, min_size) }
+    }
 
     fn fake_pe(size_of_image: u32, pdb_name: Option<&str>) -> Vec<u8> {
         let size = (size_of_image as usize).max(0x400);
@@ -261,8 +275,8 @@ mod tests {
             name: "darner-image-abc.dll".to_owned(),
         };
         let modules = [small.info(), hint.info(), large.info(), hint_small.info()];
-        let selected = select_candidate(&modules, &["larp-image-", "victory-image-"], 0x1000)
-            .expect("candidate");
+        let selected =
+            select(&modules, &["larp-image-", "victory-image-"], 0x1000).expect("candidate");
         assert_eq!(selected.module_name, "other-layer-name.dll");
         assert_eq!(selected.size, 0x4000);
     }
@@ -274,8 +288,8 @@ mod tests {
             name: "game.dll".to_owned(),
         };
         let modules = [module.info()];
-        assert!(select_candidate(&modules, &[], 0x2000).is_some());
-        assert!(select_candidate(&modules, &[], 0x2001).is_none());
+        assert!(select(&modules, &[], 0x2000).is_some());
+        assert!(select(&modules, &[], 0x2001).is_none());
     }
 
     #[test]
@@ -289,8 +303,7 @@ mod tests {
             name: "Victory-Image-deadbeef.dll".to_owned(),
         };
         let modules = [other.info(), hint.info()];
-        let selected =
-            select_candidate(&modules, &["victory-image-"], 0x1000).expect("hint candidate");
+        let selected = select(&modules, &["victory-image-"], 0x1000).expect("hint candidate");
         assert_eq!(selected.module_name, "Victory-Image-deadbeef.dll");
         assert!(pdb_suffix_matches("C:/x/Game_Scarlett_Master.PDB"));
         assert!(!pdb_suffix_matches("game_scarlett_master.pdb.bak"));

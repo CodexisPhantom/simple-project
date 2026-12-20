@@ -355,3 +355,121 @@ unsafe fn parse_code_view(
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Image;
+    use crate::error::Error;
+    use crate::test_support::TestPe;
+
+    const OPTIONAL_HEADER: usize = 0x80 + 4 + 20;
+    const OPTIONAL_MAGIC: usize = OPTIONAL_HEADER;
+    const SIZE_OF_IMAGE_FIELD: usize = OPTIONAL_HEADER + 56;
+    const SIZE_OF_HEADERS_FIELD: usize = OPTIONAL_HEADER + 60;
+    const SECTION_TABLE_OFFSET: usize = OPTIONAL_HEADER + 0xf0;
+    const DEBUG_ENTRY: usize = 0x5800;
+    const PDB_NAME: &str = "game_scarlett_master.pdb";
+
+    fn parse_error(bytes: &[u8]) -> Error {
+        // SAFETY: `bytes` is readable for its length for the duration of the call; malformed
+        // inputs return an error before any `Image` is kept.
+        match unsafe { Image::from_mapped(bytes.as_ptr(), bytes.len()) } {
+            Ok(_) => panic!("malformed image parsed"),
+            Err(error) => error,
+        }
+    }
+
+    #[test]
+    fn parses_sections_and_code_view() {
+        let mut pe = TestPe::new(0x8000);
+        pe.set_code_view([0x11; 16], 7, "X:/build/game_scarlett_master.pdb");
+        let image = pe.image();
+        assert_eq!(image.size_of_image(), 0x8000);
+        assert_eq!(
+            image.text_section().map(|section| section.name.as_str()),
+            Some(".text")
+        );
+        let code_view = image.code_view().expect("code view");
+        assert_eq!(code_view.guid, [0x11; 16]);
+        assert_eq!(code_view.age, 7);
+        assert_eq!(code_view.pdb_name, "X:/build/game_scarlett_master.pdb");
+    }
+
+    #[test]
+    fn rejects_a_truncated_dos_header() {
+        let bytes = vec![0u8; 32];
+        let error = parse_error(&bytes);
+        assert!(matches!(error, Error::ImageRange { .. }), "{error}");
+    }
+
+    #[test]
+    fn rejects_a_truncated_nt_header() {
+        let pe = TestPe::new(0x8000);
+        let bytes = &pe.bytes[..0x8c];
+        let error = parse_error(bytes);
+        assert!(matches!(error, Error::ImageRange { .. }), "{error}");
+    }
+
+    #[test]
+    fn rejects_a_truncated_optional_header() {
+        let mut pe = TestPe::new(0x8000);
+        pe.bytes.truncate(0x100);
+        let error = parse_error(&pe.bytes);
+        assert!(
+            matches!(error, Error::InvalidImage { reason } if reason == "truncated PE headers"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn rejects_a_truncated_section_table() {
+        let mut pe = TestPe::new(0x8000);
+        let truncated_len = 0x1c0;
+        pe.bytes[SIZE_OF_IMAGE_FIELD..SIZE_OF_IMAGE_FIELD + 4]
+            .copy_from_slice(&(truncated_len as u32).to_le_bytes());
+        pe.bytes[SIZE_OF_HEADERS_FIELD..SIZE_OF_HEADERS_FIELD + 4]
+            .copy_from_slice(&(SECTION_TABLE_OFFSET as u32).to_le_bytes());
+        pe.bytes.truncate(truncated_len);
+        let error = parse_error(&pe.bytes);
+        assert!(
+            matches!(error, Error::InvalidImage { reason } if reason == "truncated section table"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn rejects_a_non_pe32_plus_optional_header() {
+        let mut pe = TestPe::new(0x8000);
+        pe.bytes[OPTIONAL_MAGIC..OPTIONAL_MAGIC + 2].copy_from_slice(&0x10bu16.to_le_bytes());
+        let error = parse_error(&pe.bytes);
+        assert!(
+            matches!(error, Error::InvalidImage { reason } if reason == "not a PE32+ image"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn ignores_debug_directory_outside_size_of_image() {
+        let mut pe = TestPe::new(0x8000);
+        pe.set_debug_directory(0x7ff0, 28);
+        let image = pe.image();
+        assert!(image.code_view().is_none());
+    }
+
+    #[test]
+    fn ignores_code_view_record_outside_size_of_image() {
+        let mut pe = TestPe::new(0x8000);
+        pe.bytes[DEBUG_ENTRY + 20..DEBUG_ENTRY + 24].copy_from_slice(&0x7ff0u32.to_le_bytes());
+        let image = pe.image();
+        assert!(image.code_view().is_none());
+    }
+
+    #[test]
+    fn ignores_a_pdb_path_without_a_nul_terminator() {
+        let mut pe = TestPe::new(0x8000);
+        let data_size = (24 + PDB_NAME.len()) as u32;
+        pe.bytes[DEBUG_ENTRY + 16..DEBUG_ENTRY + 20].copy_from_slice(&data_size.to_le_bytes());
+        let image = pe.image();
+        assert!(image.code_view().is_none());
+    }
+}

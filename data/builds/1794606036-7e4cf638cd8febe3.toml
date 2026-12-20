@@ -1,15 +1,18 @@
 # GTA VI build 1.0.2.1 build data (partial: M1-002 spike 2).
-# The full schema and native table land with M2-002. Identity and scan values are
-# measured from the mapped image on 1.0.2.1 (game-adapter.md §6, §8).
+# The full schema and native table land with M2-002.
+# PENDING IN-GAME VERIFICATION: every identity and scan value below is a provisional
+# reference value from the unverified M1 spike 2 report; no in-game measurement has
+# committed evidence yet (game-adapter.md §5, §6, §8). The file stays loadable so the
+# offline loader and scan tests can run; replace the values when the game is available.
 schema = 1
 id = "1794606036-7e4cf638cd8febe3"
 label = "1.0.2.1"
 
 [identity]
-timestamp = 1794606036
-headers_sha256 = "7e4cf638cd8febe355ca959252b3f8eda48db1f7a30b4b98a60f9d2eb0e03f31"
-codeview_guid = "ba12692a4feb7f424c4c44205044422e"
-codeview_age = 1
+timestamp = 1794606036                  # reference PE timestamp (docs/bootstrap/00-context.md)
+headers_sha256 = "7e4cf638cd8febe355ca959252b3f8eda48db1f7a30b4b98a60f9d2eb0e03f31" # PENDING in-game verification: provisional reference
+codeview_guid = "ba12692a4feb7f424c4c44205044422e" # PENDING in-game verification: provisional reference
+codeview_age = 1                        # PENDING in-game verification: provisional reference
 pdb_name = "game_scarlett_master.pdb"
 image_size_min = 67108864
 
@@ -20,10 +23,10 @@ argc_probe_window = 80
 branch_window = 16
 id_window = 14
 cold_block_min = 24
-min_bound_natives = 6820           # re-derived from the measured 6,820 bound ids
-expected_natives = 6820           # reference count, also measured in game
-pdata_entries = 299257            # measured on 1.0.2.1
-scan_time_ms = 16                 # median in-game log: 14.46 / 16.35 / 16.55 ms
+min_bound_natives = 6800          # initial 6,800 margin (game-adapter.md §8); re-derivation pending in-game verification
+expected_natives = 6820           # ViceHook reference count; in-game confirmation pending
+pdata_entries = 299257            # PENDING in-game verification: provisional reference (claimed 299,257)
+scan_time_ms = 16                 # PENDING in-game verification: provisional reference (claimed 14.46 / 16.35 / 16.55 ms)
 
 [tick]
 carrier = "PLAYER_PED_ID"

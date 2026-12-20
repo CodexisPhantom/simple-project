@@ -17,7 +17,8 @@ pub const TO_MEASURE: &str = "to measure";
 const EMBEDDED_BUILD_RAW: &str =
     include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
 
-/// `[identity]` values measured from the mapped image.
+/// `[identity]` values from the mapped image (currently provisional reference values pending
+/// in-game verification).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdentityData {
     /// PE `TimeDateStamp`.
@@ -34,7 +35,8 @@ pub struct IdentityData {
     pub image_size_min: usize,
 }
 
-/// `[scan]` constants and measured scan metadata.
+/// `[scan]` constants and scan metadata (currently provisional reference values pending in-game
+/// verification).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScanData {
     /// Functions shorter than this are skipped.
@@ -53,9 +55,9 @@ pub struct ScanData {
     pub min_bound_natives: usize,
     /// Reference bound count for this build, log only.
     pub expected_natives: usize,
-    /// Measured `.pdata` entry count, when recorded.
+    /// `.pdata` entry count (provisional reference value pending in-game verification).
     pub pdata_entries: Option<u64>,
-    /// Measured scan time in milliseconds, when recorded.
+    /// Scan time in milliseconds (provisional reference value pending in-game verification).
     pub scan_time_ms: Option<u64>,
 }
 
@@ -357,7 +359,7 @@ fn parse_hex_u64(text: &str, field: &str) -> Result<u64> {
         .strip_prefix("0x")
         .or_else(|| text.strip_prefix("0X"))
         .unwrap_or(text);
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || !trimmed.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid_field(field, "expected a hexadecimal id"));
     }
     u64::from_str_radix(trimmed, 16).map_err(|_| invalid_field(field, "expected a hexadecimal id"))
@@ -386,7 +388,7 @@ mod tests {
         let data = BuildData::parse(RAW).expect("1.0.2.1 build data parses");
         assert_eq!(data.identity.timestamp, 1_794_606_036);
         assert_eq!(data.identity.codeview_age, 1);
-        assert_eq!(data.scan.min_bound_natives, 6_820);
+        assert_eq!(data.scan.min_bound_natives, 6_800);
         assert_eq!(data.scan.pdata_entries, Some(299_257));
         assert_eq!(data.scan.scan_time_ms, Some(16));
         assert_eq!(
@@ -417,6 +419,107 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    fn replace_field(raw: &str, key: &str, value: &str) -> String {
+        let prefix = format!("{key} =");
+        let mut found = false;
+        let out = raw
+            .lines()
+            .map(|line| {
+                if line.trim_start().starts_with(&prefix) {
+                    found = true;
+                    format!("{key} = {value}")
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(found, "field {key} not found");
+        out
+    }
+
+    #[test]
+    fn rejects_id_that_does_not_match_the_identity_stem() {
+        let wrong = RAW.replacen(
+            "id = \"1794606036-7e4cf638cd8febe3\"",
+            "id = \"1794606037-7e4cf638cd8febe3\"",
+            1,
+        );
+        let error = BuildData::parse(&wrong).expect_err("mismatched id must reject");
+        assert!(
+            matches!(
+                &error,
+                Error::IdMismatch { id, stem }
+                    if id == "1794606037-7e4cf638cd8febe3"
+                        && stem == "1794606036-7e4cf638cd8febe3"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn rejects_a_tick_native_missing_from_natives() {
+        let wrong = replace_field(RAW, "carrier", "\"MISSING_CARRIER\"");
+        let error = BuildData::parse(&wrong).expect_err("missing native must reject");
+        assert!(
+            matches!(
+                &error,
+                Error::InvalidField { field, reason }
+                    if field == "tick.carrier" && reason.contains("MISSING_CARRIER")
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn rejects_to_measure_in_scan_fields() {
+        for field in [
+            "min_function_len",
+            "argc_probe",
+            "argc_probe_window",
+            "branch_window",
+            "id_window",
+            "cold_block_min",
+            "min_bound_natives",
+            "expected_natives",
+            "pdata_entries",
+            "scan_time_ms",
+        ] {
+            let wrong = replace_field(RAW, field, &format!("\"{TO_MEASURE}\""));
+            let error = BuildData::parse(&wrong).expect_err("to measure must reject");
+            assert!(
+                matches!(
+                    &error,
+                    Error::ToMeasure { field: found } if found == &format!("scan.{field}")
+                ),
+                "{field}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_signed_hex_id() {
+        for signed in [
+            "+6471F11FF69D8A77",
+            "-6471F11FF69D8A77",
+            "0x+6471F11FF69D8A77",
+        ] {
+            let wrong = RAW.replacen(
+                "id = \"0x6471F11FF69D8A77\"",
+                &format!("id = \"{signed}\""),
+                1,
+            );
+            let error = BuildData::parse(&wrong).expect_err("signed hex id must reject");
+            assert!(
+                matches!(
+                    &error,
+                    Error::InvalidField { field, .. } if field == "natives.PLAYER_PED_ID.id"
+                ),
+                "{signed}: {error}"
+            );
+        }
     }
 
     #[test]

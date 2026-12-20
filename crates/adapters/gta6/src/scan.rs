@@ -39,7 +39,8 @@ pub struct ScanParams {
 }
 
 impl ScanParams {
-    /// The measured 1.0.2.1 constants from game-adapter.md §7.2.
+    /// The initial 1.0.2.1 constants from game-adapter.md §7.2 (derived from ViceHook; in-game
+    /// verification pending).
     pub const DEFAULT: Self = Self {
         min_function_len: 16,
         argc_probe: [0x83, 0x79, 0x10, 0x00],
@@ -172,11 +173,17 @@ pub fn scan(image: &Image, params: &ScanParams) -> Result<Bindings> {
         let Some(target) = branch_target(function, begin, probe_offset, params) else {
             continue;
         };
-        if target < text_start as i64 || target + params.cold_block_min as i64 > text_end as i64 {
+        let Ok(target) = usize::try_from(target) else {
+            continue;
+        };
+        let Some(cold_end_rva) = target.checked_add(params.cold_block_min) else {
+            continue;
+        };
+        if target < text_start || cold_end_rva > text_end {
             continue;
         }
-        let cold_start = (target as usize) - text_start;
-        let cold_end = cold_start + params.cold_block_min;
+        let cold_start = target - text_start;
+        let cold_end = cold_end_rva - text_start;
         let cold_block = &text_bytes[cold_start..cold_end];
         let Some(id) = cold_block_id(cold_block, params.id_window) else {
             continue;
@@ -362,6 +369,28 @@ mod tests {
         assert!(!bindings.bind(7, first));
         assert_eq!(bindings.get(7), None);
         assert_eq!(bindings.len(), 0);
+    }
+
+    #[test]
+    fn huge_cold_block_min_is_ignored_without_overflow() {
+        let mut pe = TestPe::new(0x8000);
+        pe.set_code_view([0x5a; 16], 1, "X:/build/game_scarlett_master.pdb");
+        let begin = 0x1100u32;
+        write_probe(&mut pe, begin);
+        pe.bytes[(begin + 4) as usize] = 0x78;
+        let target = 0x1800u32;
+        let rel8 = (target as i64 - (begin as i64 + 6)) as i8;
+        pe.bytes[(begin + 5) as usize] = rel8 as u8;
+        write_cold(&mut pe, target, 0x48, 0xb8, 0x1111_2222_3333_4444);
+        write_runtime_function(&mut pe, 0, begin, begin + 0x60);
+        pe.set_exception_directory(exception_dir_rva(), 12);
+
+        let params = ScanParams {
+            cold_block_min: usize::try_from(i64::MAX).expect("64-bit usize"),
+            ..ScanParams::DEFAULT
+        };
+        let bindings = scan(&pe.image(), &params).expect("huge cold_block_min must not panic");
+        assert!(bindings.is_empty());
     }
 
     #[test]

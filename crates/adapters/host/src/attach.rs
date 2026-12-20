@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use sixm_common::{Config, Role, logging, paths};
+use sixm_telemetry::{Clock, SystemClock};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows_sys::Win32::System::Environment::GetEnvironmentVariableW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -295,7 +296,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         }
     };
 
-    let scan_started = std::time::Instant::now();
+    let scan_started = SystemClock.monotonic_us();
     let bindings = match sixm_gta6::scan::scan(&parsed_image, &build_data.scan_params()) {
         Ok(bindings) => bindings,
         Err(error) => {
@@ -306,7 +307,11 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
             return Ok(());
         }
     };
-    let scan_elapsed = scan_started.elapsed();
+    let scan_elapsed_us = SystemClock
+        .monotonic_us()
+        .0
+        .saturating_sub(scan_started.0)
+        .max(0);
     let required_names = build_data.required_names();
     let present = required_names.map(|name| {
         build_data
@@ -318,7 +323,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         pdata_entries = parsed_image.pdata_entries(),
         bound = bindings.len(),
         expected = build_data.scan.expected_natives,
-        scan_ms = scan_elapsed.as_secs_f64() * 1000.0,
+        scan_ms = scan_elapsed_us as f64 / 1000.0,
         "native scan complete"
     );
     tracing::info!(
@@ -477,8 +482,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 }
 
 fn unix_seconds_now() -> u64 {
-    use sixm_telemetry::Clock;
-    use sixm_telemetry::SystemClock;
     u64::try_from(SystemClock.unix_ms() / 1_000).unwrap_or(0)
 }
 
