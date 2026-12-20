@@ -34,8 +34,8 @@ rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
 # The `sqlx` facade declares sqlx-mysql and sqlx-sqlite as optional dependencies, which Cargo.lock
 # records even when the features are off; cargo audit then flags their rsa and libsqlite3-sys
 # dependencies. Depend on the PostgreSQL driver and core directly instead. No TLS feature yet:
-# TLS termination is deferred to M10-010, and rustls/ring adds a C compiler dependency to the
-# cross-compiled windows-clippy job.
+# TLS termination is deferred to M10-010; the workspace already builds `ring` through quinn's
+# rustls-ring feature, which is why `windows-clippy` runs on `windows-latest`.
 sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "migrate"] }
 sqlx-postgres = { version = "0.8.6", default-features = false, features = ["json", "migrate"] }
 time = { version = "0.3.55", default-features = false, features = ["std"] }
