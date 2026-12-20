@@ -8,15 +8,16 @@
 use std::ffi::c_void;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use sixm_common::{Config, Role, logging, paths};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows_sys::Win32::System::Environment::GetEnvironmentVariableW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 
-use crate::crash::{self, CrashPolicy};
+use crate::config::HostConfig;
+use crate::crash;
 use crate::detour;
 use crate::error::{Result, last_error};
 use crate::ffi;
@@ -171,6 +172,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         Ok(config) => config,
         Err(_) => Config::default().with_env_overrides(),
     };
+    let host_config = HostConfig::from_env();
     let fallback_log_dir = configured_log_dir(&config);
 
     match acquire_instance()? {
@@ -181,7 +183,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         }
     }
 
-    let guard = logging::init(Role::Client, &config.log)?;
+    let guard = Arc::new(logging::init(Role::Client, &config.log)?);
     let log_dir = effective_log_dir(&config, guard.log_file());
     let dll_path = ffi::module_path(module);
     tracing::info!(
@@ -192,7 +194,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     );
     guard.flush();
 
-    let dump_dir = paths::dump_dir(Role::Client);
+    let dump_dir = host_config.dump_dir.clone();
     let log_file = guard
         .log_file()
         .and_then(|path| path.file_name())
@@ -202,10 +204,10 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     status.set_phase(Phase::Loading);
     status.write()?;
 
-    let arm = match crash::arm_crash_handling(CrashPolicy {
-        dump_dir,
-        ..CrashPolicy::default()
-    }) {
+    let arm = match crash::arm_crash_handling_with_log(
+        host_config.crash_policy(),
+        Some(Arc::clone(&guard)),
+    ) {
         Ok(arm) => Some(arm),
         Err(error) => {
             tracing::warn!(%error, "failed to arm client crash handling");
