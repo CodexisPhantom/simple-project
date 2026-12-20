@@ -1255,6 +1255,12 @@ Each step is one or two issues of size S or M.
   natives with 0, 1 and 2 return cells and varied `retc`; 5 ped and vehicle spawn, delete, and one
   forced timeout with the pin leaked and counted; 9 keyboard and mouse captured and released with no
   capture left behind.
+- **Host profile (M2-004), in game:** one client run per MVP layer logs `host_profile = <layer>`
+  and the status file carries the same value. The host profile registry, typed views over
+  `data/layers/*.toml`, `detect` and the worker selection are implemented and unit-tested
+  (`profile::tests::detect_picks_the_profile_for_each_mvp_layer`,
+  `profile::tests::unknown_layer_yields_none`). The in-game run is pending: no game or layer
+  install is available in this environment.
 - **Long run** for the D1 gate: 30 minutes, 2 clients and 6 bots, zero leaked pins, zero un-released
   input captures, no crash dump.
 - **Suppression and environment, in game** (M2-022/M2-023): with suppression applied, a 2-minute

@@ -15,8 +15,8 @@
 //! `serde`, `toml`, `thiserror` and `sha2`; cross-platform, with no `#![cfg(windows)]` (ADR-0026).
 //!
 //! # Entry points
-//! [`profile`], [`all_profiles`], [`LayerProfile`], [`LayerId`], [`locate::resolve_folders`],
-//! [`locate::exe_candidates`] and [`detect::detect`].
+//! [`profile`], [`all_profiles`], [`load_profile`], [`load_profiles`], [`LayerProfile`],
+//! [`LayerId`], [`locate::resolve_folders`], [`locate::exe_candidates`] and [`detect::detect`].
 #![forbid(unsafe_code)]
 
 pub mod detect;
@@ -33,4 +33,4 @@ pub use layer::{
     SupportState, TO_MEASURE,
 };
 pub use locate::{Environment, ModsFolders, exe_candidates, find_executable, resolve_folders};
-pub use profile::{all_profiles, parse_profile};
+pub use profile::{all_profiles, load_profile, load_profiles, override_dir, parse_profile};
