@@ -9,8 +9,8 @@
 //! Know native ids, offsets or the loading rules of a layer; those stay in the adapters.
 //!
 //! # Depends on
-//! `sixm-host` for the worker and crash/status spike (behind the `spike` feature, default on
-//! until M1 exit).
+//! `sixm-host` for the worker and crash/status spike, and `sixm-net` for the outbound QUIC
+//! spike 6 probe (behind the `spike` feature, default on until M1 exit).
 //!
 //! # Entry points
 //! `DllMain`: stores `HINSTANCE`, brackets the loader-lock window and spawns the worker thread
@@ -39,6 +39,7 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_v
     match reason {
         DLL_PROCESS_ATTACH => {
             attach::store_instance(module);
+            attach::set_after_load_hook(spike_after_load);
             // SAFETY: `attach::worker_thread` is a valid thread start routine for the process
             // lifetime; `module` is passed through as an opaque handle value.
             let thread = unsafe {
@@ -67,4 +68,29 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_v
     }
     loader_window::exit();
     1
+}
+
+/// Spike 6 hook: run the outbound QUIC probe after the worker reaches `in_game` when
+/// `SIXM_SPIKE_NET` names a target address (for example `192.168.1.123:30210`).
+fn spike_after_load(flush: &dyn Fn()) {
+    let Ok(target) = std::env::var("SIXM_SPIKE_NET") else {
+        return;
+    };
+    let target = match target.parse::<std::net::SocketAddr>() {
+        Ok(target) => target,
+        Err(error) => {
+            tracing::warn!(%target, %error, "spike6 ignoring SIXM_SPIKE_NET: not a socket address");
+            return;
+        }
+    };
+    tracing::info!(
+        %target,
+        duration_s = sixm_net::probe::PROBE_DURATION.as_secs(),
+        hz = sixm_net::probe::PROBE_RATE_HZ,
+        "spike6 probe starting"
+    );
+    flush();
+    let report = sixm_net::probe::run_probe_blocking(target, sixm_net::probe::PROBE_DURATION);
+    tracing::info!("{}", report.summary());
+    flush();
 }

@@ -1773,6 +1773,7 @@ dependencies = [
 name = "sixm-bot"
 version = "0.1.0"
 dependencies = [
+ "sixm-net",
  "sixm-telemetry",
 ]
 
@@ -1802,6 +1803,8 @@ name = "sixm-client"
 version = "0.1.0"
 dependencies = [
  "sixm-host",
+ "sixm-net",
+ "tracing",
  "windows-sys 0.52.0",
 ]
 
