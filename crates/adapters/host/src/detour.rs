@@ -18,6 +18,53 @@ static PROBE_CALLS: AtomicU64 = AtomicU64::new(0);
 static PROBE_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static PROBE_INSTALLED: AtomicBool = AtomicBool::new(false);
 
+/// One `retour::RawDetour` kept for the process lifetime (ADR-0023).
+///
+/// The owner stores [`Detour::trampoline`] before calling [`Detour::enable`], then leaks the
+/// `Detour` so the trampoline and patch stay valid until the process exits.
+pub struct Detour {
+    raw: retour::RawDetour,
+}
+
+impl Detour {
+    /// Create a disabled detour from `target` to `hook`.
+    ///
+    /// # Safety
+    /// `target` must be the address of a function that can be patched and `hook` must use the
+    /// exact same calling convention and signature as `target`.
+    pub unsafe fn new(target: *const (), hook: *const ()) -> Result<Self> {
+        // SAFETY: the caller guarantees the target is patchable and the signatures match.
+        let raw = unsafe { retour::RawDetour::new(target, hook) }?;
+        Ok(Self { raw })
+    }
+
+    /// The address of the trampoline that calls the original `target` function.
+    pub fn trampoline(&self) -> *const () {
+        self.raw.trampoline() as *const ()
+    }
+
+    /// Enable the detour.
+    ///
+    /// # Safety
+    /// The `Detour` must stay alive, the target and hook signatures must match every live
+    /// caller, and the trampoline must be published before this call.
+    pub unsafe fn enable(&self) -> Result<()> {
+        // SAFETY: the caller keeps this detour alive and vouches for the hooked signature.
+        unsafe { self.raw.enable() }?;
+        Ok(())
+    }
+
+    /// Disable the detour.
+    ///
+    /// # Safety
+    /// No thread may be executing the hook or trampoline while the patch is removed.
+    pub unsafe fn disable(&self) -> Result<()> {
+        // SAFETY: the caller guarantees no thread is inside the hook or trampoline.
+        unsafe { self.raw.disable() }?;
+        Ok(())
+    }
+}
+
 /// Number of times the probe hook has fired.
 pub fn probe_calls() -> u64 {
     PROBE_CALLS.load(Ordering::Relaxed)
@@ -91,6 +138,8 @@ pub fn install_probe() -> Result<()> {
 mod tests {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+    use super::Detour;
+
     static TEST_CALLS: AtomicU64 = AtomicU64::new(0);
     static TEST_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 
@@ -140,5 +189,60 @@ mod tests {
 
         // SAFETY: the detour is enabled and owned by this test.
         unsafe { detour.disable() }.expect("disable RawDetour");
+    }
+
+    static WRAPPER_CALLS: AtomicU64 = AtomicU64::new(0);
+    static WRAPPER_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+
+    #[inline(never)]
+    extern "C" fn wrapper_stub(value: i32) -> i32 {
+        let value = std::hint::black_box(value);
+        value.wrapping_mul(5).wrapping_sub(2)
+    }
+
+    unsafe extern "C" fn wrapper_hook(value: i32) -> i32 {
+        WRAPPER_CALLS.fetch_add(1, Ordering::Relaxed);
+        let trampoline = WRAPPER_TRAMPOLINE.load(Ordering::Acquire);
+        // SAFETY: WRAPPER_TRAMPOLINE holds the Detour trampoline for `wrapper_stub`, stored
+        // before enable.
+        let original: unsafe extern "C" fn(i32) -> i32 =
+            unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(i32) -> i32>(trampoline) };
+        // SAFETY: the trampoline invokes the original stub with the same signature.
+        unsafe { original(value) }
+    }
+
+    #[test]
+    fn detour_wrapper_calls_through_trampoline_and_disables() {
+        // SAFETY: `wrapper_stub` is a real function with the matching hook signature; Detour
+        // validates the prologue and allocates its trampoline.
+        let detour = unsafe { Detour::new(wrapper_stub as *const (), wrapper_hook as *const ()) }
+            .expect("Detour::new");
+        WRAPPER_TRAMPOLINE.store(detour.trampoline() as usize, Ordering::Release);
+        // SAFETY: the detour was constructed for `wrapper_stub` and is enabled once for this test.
+        unsafe { detour.enable() }.expect("enable Detour");
+
+        let before = WRAPPER_CALLS.load(Ordering::Relaxed);
+        assert_eq!(wrapper_stub(4), 18);
+        assert!(
+            WRAPPER_CALLS.load(Ordering::Relaxed) > before,
+            "hook did not fire"
+        );
+
+        let trampoline = detour.trampoline() as usize;
+        // SAFETY: trampoline is the address returned by Detour for `wrapper_stub`'s signature.
+        let original: unsafe extern "C" fn(i32) -> i32 =
+            unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(i32) -> i32>(trampoline) };
+        // SAFETY: the trampoline executes the original stub and returns its value.
+        assert_eq!(unsafe { original(4) }, 18);
+
+        // SAFETY: the detour is enabled and owned by this test.
+        unsafe { detour.disable() }.expect("disable Detour");
+        let after_disable = WRAPPER_CALLS.load(Ordering::Relaxed);
+        assert_eq!(wrapper_stub(4), 18);
+        assert_eq!(
+            WRAPPER_CALLS.load(Ordering::Relaxed),
+            after_disable,
+            "disabled detour must bypass the hook"
+        );
     }
 }

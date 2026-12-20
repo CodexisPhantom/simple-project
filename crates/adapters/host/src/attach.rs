@@ -244,6 +244,10 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         }
     }
 
+    if let Err(error) = crate::input::install() {
+        tracing::warn!(%error, "input hooks failed to install");
+    }
+
     status.set_phase(Phase::ImageFound);
     status.write()?;
     status.set_phase(Phase::GameApiReady);
