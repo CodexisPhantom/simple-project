@@ -27,7 +27,10 @@ pub const CONNECTIONS_PER_MINUTE_PER_IP: u32 = 10;
 
 const US_PER_SECOND: i64 = 1_000_000;
 const US_PER_MINUTE: i64 = 60 * US_PER_SECOND;
-const TOKEN_SCALE: i64 = 1_000_000;
+/// Fixed-point scale of one token: one minute of microseconds matches the
+/// per-minute refill window, so `elapsed_us * rate_per_min` is an exact number
+/// of scale units per microsecond with no truncated remainder.
+const TOKEN_SCALE: i64 = US_PER_MINUTE;
 /// Idle age after which an untouched join bucket is swept; equals the refill
 /// window so an idle bucket is always full as well.
 const JOIN_BUCKET_IDLE_US: i64 = US_PER_MINUTE;
@@ -247,8 +250,7 @@ impl SessionRegistry {
     /// many new connections one source IP may open per minute.
     pub fn check_join_rate(&mut self, ip: IpAddr) -> Result<(), ConnectionRefusal> {
         let now = self.now_us();
-        if self.join_buckets.len() >= JOIN_BUCKET_HIGH_WATER
-            && !self.join_buckets.contains_key(&ip)
+        if self.join_buckets.len() >= JOIN_BUCKET_HIGH_WATER && !self.join_buckets.contains_key(&ip)
         {
             self.sweep_join_buckets_at(now);
         }
@@ -354,7 +356,8 @@ impl SessionRegistry {
             let missing = TOKEN_SCALE - bucket.tokens;
             let units_per_minute =
                 i128::from(CONNECTIONS_PER_MINUTE_PER_IP) * i128::from(TOKEN_SCALE);
-            let retry_after_us = i128::from(missing) * i128::from(US_PER_MINUTE) / units_per_minute;
+            let numerator = i128::from(missing) * i128::from(US_PER_MINUTE);
+            let retry_after_us = (numerator + units_per_minute - 1) / units_per_minute;
             Err(ConnectionRefusal::RateLimited {
                 retry_after_us: i64::try_from(retry_after_us).unwrap_or(i64::MAX),
             })
@@ -369,14 +372,12 @@ fn join_bucket_capacity() -> i64 {
 fn refill_join_bucket(bucket: &mut JoinBucket, now: i64) {
     let elapsed = now.saturating_sub(bucket.last_refill_us);
     if elapsed > 0 {
-        let refill = (i128::from(elapsed)
-            * i128::from(CONNECTIONS_PER_MINUTE_PER_IP)
-            * i128::from(TOKEN_SCALE)
-            / i128::from(US_PER_MINUTE)) as i64;
-        bucket.tokens = bucket
-            .tokens
-            .saturating_add(refill)
-            .min(join_bucket_capacity());
+        // With TOKEN_SCALE == US_PER_MINUTE this is exact for every whole
+        // microsecond: rate_per_min * TOKEN_SCALE / US_PER_MINUTE == rate_per_min.
+        let refill = i128::from(elapsed) * i128::from(CONNECTIONS_PER_MINUTE_PER_IP);
+        let capacity = i128::from(join_bucket_capacity());
+        bucket.tokens = i64::try_from((i128::from(bucket.tokens) + refill).min(capacity))
+            .unwrap_or_else(|_| join_bucket_capacity());
         bucket.last_refill_us = now;
     }
 }

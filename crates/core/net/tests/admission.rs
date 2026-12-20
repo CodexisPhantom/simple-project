@@ -120,11 +120,7 @@ fn eleventh_connection_from_one_ip_within_a_minute_is_refused_at_bucket() {
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 20));
 
     for index in 0..CONNECTIONS_PER_MINUTE_PER_IP {
-        assert_eq!(
-            sessions.check_join_rate(ip),
-            Ok(()),
-            "connection {index}"
-        );
+        assert_eq!(sessions.check_join_rate(ip), Ok(()), "connection {index}");
     }
 
     assert!(
@@ -137,6 +133,37 @@ fn eleventh_connection_from_one_ip_within_a_minute_is_refused_at_bucket() {
 
     // One minute later the burst is available again.
     clock.advance(60 * US_PER_SECOND);
+    assert_eq!(sessions.check_join_rate(ip), Ok(()));
+}
+
+#[test]
+fn join_bucket_refill_is_exact_at_microsecond_granularity() {
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let mut sessions = registry(
+        Some(8),
+        AdmissionMode::Developer,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10));
+    for _ in 0..CONNECTIONS_PER_MINUTE_PER_IP {
+        assert_eq!(sessions.check_join_rate(ip), Ok(()));
+    }
+
+    let retry_after_us = match sessions.check_join_rate(ip) {
+        Err(ConnectionRefusal::RateLimited { retry_after_us }) => retry_after_us,
+        other => panic!("expected rate limit refusal, got {other:?}"),
+    };
+    assert_eq!(retry_after_us, 6 * US_PER_SECOND);
+
+    // One microsecond before the refill completes, the retry is one microsecond.
+    clock.advance(6 * US_PER_SECOND - 1);
+    assert_eq!(
+        sessions.check_join_rate(ip),
+        Err(ConnectionRefusal::RateLimited { retry_after_us: 1 })
+    );
+
+    // The next microsecond completes the token despite the earlier refusal.
+    clock.advance(1);
     assert_eq!(sessions.check_join_rate(ip), Ok(()));
 }
 
