@@ -43,8 +43,8 @@ the M2 exit names.
   `ignores_wrong_suffix`, `matches_pdb_suffix_case_insensitively`, `largest_eligible_candidate_wins`.
 - `cargo test -p sixm-host` includes `discovery_times_out_to_an_owned_error` over a module list that
   never matches, and `duplicate_candidate_is_dropped` for the same image listed twice.
-- `cargo test -p sixm-gta6` includes `build_id_hash_covers_the_section_table` and
-  `build_id_is_independent_of_layer_patches` (same headers, mutated `.text` bytes, same id).
+- `cargo test -p sixm-gta6` includes `identity::tests::headers_hash_covers_the_section_table` and
+  `identity::tests::headers_hash_ignores_text` (same headers, mutated `.text` bytes, same id).
 - In game, one client run per layer (larp, larp-amd, ReVictory) logs the same
   `timestamp/<hash16>` and writes `image_found` to the status file; recorded as an M2 entry in
   [game-adapter.md §6](../game-adapter.md#6-tests).

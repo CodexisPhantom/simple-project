@@ -145,8 +145,23 @@ sanity check, not a selector, and name prefixes are optional hints in the host p
 identity:** D12 says "PE timestamp plus a hash of the image". The mapped `.text` is patched by the
 layer (`third_party/larp/crates/larp-loader/src/detour.rs:1-26`), so hashing it is unstable. The
 "image hash" is defined as SHA-256 of the PE headers plus the CodeView GUID and age, which identify a
-build exactly and are never patched. Spike 2 runs discovery on larp, larp-amd and ReVictory and
-checks the hash is identical across them.
+build exactly and are never patched. Whether discovery and the hash agree across larp, larp-amd
+and ReVictory in game is pending in-game verification.
+
+**Spike 2 status (pending in-game verification).** The spike 2 report claims that on the 1.0.2.1
+title under larp, larp-amd and ReVictory the CodeView selector matched one candidate on every
+layer, all mapped as `larp-image-b99f876b74d4a77f.dll` (184,995,840 bytes), and all three computed
+the same `BuildId` `1794606036-7e4cf638cd8febe3` (timestamp `1794606036`, normalized headers
+SHA-256 `7e4cf638…`, CodeView GUID `ba12692a…`, age 1), and that unknown-build refusal was checked
+in game (one error line, no detour, status `unsupported_build`). No committed evidence backs these
+claims and they could not be reproduced in this environment; they are kept as provisional
+reference values in `data/builds/1794606036-7e4cf638cd8febe3.toml` pending in-game verification.
+Offline, the
+header normalization design is justified by larp's prepare source
+(`third_party/vodka/crates/larp-loader/src/prepare.rs:52-84`) for six header fields plus the
+Windows loader's relocated `ImageBase`, and covered by
+`identity::tests::headers_hash_ignores_loader_and_prepare_patches`; the loader refusal path is
+covered by `build_data::tests::embedded_lookup_refuses_an_unknown_build`.
 
 **Q14 (ADR-0023).** Use `retour`'s `RawDetour` only (function pointers, trampoline kept in a
 `OnceLock`); no `static_detour!` macro, so no nightly features. We do not need ViceHook's kernelbase

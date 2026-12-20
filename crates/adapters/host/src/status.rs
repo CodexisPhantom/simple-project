@@ -134,7 +134,7 @@ pub struct ClientStatus {
 pub struct GameBuild {
     /// PE `TimeDateStamp`.
     pub pe_timestamp: u64,
-    /// `sha256:` plus the hex digest of the headers and CodeView record.
+    /// `sha256:` plus the hex digest of the PE headers.
     pub image_hash: String,
 }
 
