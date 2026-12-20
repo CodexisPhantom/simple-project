@@ -1,18 +1,12 @@
-[submodule "third_party/larp"]
-	path = third_party/larp
-	url = https://github.com/larpcity/larp
-[submodule "third_party/larp-amd"]
-	path = third_party/larp-amd
-	url = https://github.com/iceboerg00/larp-amd
-[submodule "third_party/victory-bogdy"]
-	path = third_party/victory-bogdy
-	url = https://github.com/ByBogdy/victory-bogdy
-[submodule "third_party/ReVictory-RDNA3"]
-	path = third_party/ReVictory-RDNA3
-	url = https://github.com/VGLALALA/ReVictory-RDNA3
 [submodule "third_party/Kerosene"]
 	path = third_party/Kerosene
 	url = https://github.com/ACDevkit/Kerosene
 [submodule "third_party/vicehook"]
 	path = third_party/vicehook
 	url = https://github.com/0x000NULL/vicehook
+[submodule "third_party/vodka"]
+	path = third_party/vodka
+	url = https://github.com/skuza-oss/vodka
+[submodule "third_party/vodka-rdna"]
+	path = third_party/vodka-rdna
+	url = https://github.com/VGLALALA/vodka-rdna
