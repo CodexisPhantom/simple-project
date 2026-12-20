@@ -165,6 +165,69 @@ Blending: two pipeline states, premultiplied (`ONE, INV_SRC_ALPHA`) and straight
   when the detour sees it destroyed or when its last reference drops. A swap chain whose hwnd is not
   the game window is ignored ([ADR-0019](decisions/0019-present-hook.md)).
 
+### Spike 7 result
+
+**Recorded local Windows harness, 2026-12-20; in-game runs pending.** The game executable, the
+layers and a GPU with the frame-generation backends are not available in this environment, so no
+per-layer or per-backend row in the table below has been collected yet; the harness that produces
+them is implemented and its local checks pass. No PresentMon numbers exist yet, so B2 remains the
+initial <= 0.05 ms per present ([performance.md](performance.md#budgets)); PresentMon is the source
+of truth for the frame-time delta and our `QueryPerformanceCounter` bracket is the source of truth
+for our own cost.
+
+Implemented in `sixm-host` behind the default `spike` feature (deleted at M1 exit):
+
+- `present.rs`: the `IDXGIFactory2::CreateSwapChainForHwnd` detour on `dxgi.dll`'s code, installed
+  by the worker before the game image is mapped and before any device exists. It creates only a
+  DXGI factory, never a device or a swap chain. `Present`, `Present1`, `ResizeBuffers` and
+  `ResizeBuffers1` detours are installed once from the first real swap chain's vtable code; every
+  detour calls the original and a failed composite only logs and counts. Local test
+  `present::tests::create_detour_installs_on_the_real_dxgi_factory_method` passes against the
+  system `dxgi.dll` without creating a device or swap chain.
+- `present/swap_chain.rs`: registry keyed by `(swap chain, command queue, hwnd)`, the game-window
+  predicate (same process, visible, not `WS_EX_TOOLWINDOW`/`WS_EX_NOACTIVATE`/`WS_EX_TRANSPARENT`,
+  client area at least 320x200), and `PresentState` with stale and retired states; a new swap
+  chain for a window retires the old state. Required test
+  `present::tests::window_predicate_ignores_aux_swap_chains` passes against the fake registry.
+- `present/pipeline.rs`, `present/composite.rs`: one root signature (8 root constants, one SRV
+  table, one static linear sampler), one quad pipeline state per alpha mode (premultiplied and
+  straight), a descriptor heap, one file texture (`data/spike7/overlay.bmp`, overridable with
+  `SIXM_SPIKE_TEXTURE`), a four-slot command list ring with `PRESENT -> RENDER_TARGET -> PRESENT`
+  barriers and one quad, and the lock-free single-slot `FrameSlot`. An ad-hoc WARP smoke check of
+  pipeline creation, texture upload and one draw passed locally; it was not committed so the spike
+  creates no device itself. `ResizeBuffers`/`ResizeBuffers1` drop views and pipeline before the
+  original call and rebuild on the next present.
+- `metrics.rs`: the QPC bracket around our draw, reported as p50/p99/max per 1 s window in the
+  `event="present_metrics"` log line with `host_profile`, `backend` (`ngx`, `streamline`,
+  `xess-fg-proxy`, `fsr-fg-proxy` or `off`), `composite_*`, `present_calls`, `composite_runs`,
+  `composite_runs_per_present_permille`, `present1_calls`, `present1_dirty_nonempty` and
+  `present1_dirty_rects`.
+- Measurement harness: `SIXM_SPIKE_OVERLAY=0`/`off`/`false` hides our draw (one atomic check in
+  the hook, original present untouched); default visible; `present::set_overlay_visible` toggles
+  it at runtime. 60 s PresentMon captures visible and hidden on the same machine and scene give
+  the B2 delta, and `composite_runs / game_frame_count` from the same run gives the
+  composites-per-game-frame count.
+
+Per layer and per backend (in-game readings pending):
+
+| Layer / backend | Quad on real frames | Quad on generated frames | PresentMon delta p50/p99 (60 s, visible - hidden) | QPC bracket p50/p99/max | Composites per game frame | `Present1` dirty-rect use |
+|---|---|---|---|---|---|---|
+| larp, FG off | pending | n/a | pending | pending | pending (expected 1) | pending |
+| larp, `LARP_FG_BACKEND=ngx` | pending | pending | pending | pending | pending (expected 2-4) | pending |
+| larp, `LARP_FG_BACKEND=streamline` | pending | pending | pending | pending | pending (expected 2-4) | pending |
+| larp-amd, FG off | pending | n/a | pending | pending | pending (expected 1) | pending |
+| larp-amd, XeSS-FG proxy (`LARP_XESS_FG=2..4`) | pending | pending | pending | pending | pending (expected 2-4) | pending |
+| larp-amd, `LARP_FSR_FG_PROXY=1` | pending | pending | pending | pending | pending (expected 2-4) | pending |
+| ReVictory, FG off | pending | n/a | pending | pending | pending (expected 1) | pending |
+
+No backend has needed the outermost fallback in a recorded run yet, because none has been run
+in-game; if one does, it becomes that host profile's `present` value per ADR-0019, not a branch in
+`present.rs`. Open question 12 is instrumented per layer/backend in the metrics line; the empty-list
+rule of §4.5 is implemented (when we drew and `DirtyRectsCount > 0`, `Present1` receives an empty
+list), but whether layers use dirty rects and what clearing them costs remain unmeasured until the
+table is filled in. If the composites-per-game-frame reading is 4 rather than 2, the per-present
+budget is restated in [performance.md](performance.md#budgets) from the same run.
+
 ## 5. Repaint policy and the frame cap
 
 Two different rates, deliberately:
@@ -848,4 +911,5 @@ counted in §8.
     the viewport (fixed positioning, `body` size) in a way the host page must compensate for? M7,
     answered by porting one real FiveM NUI page as a test fixture.
 12. Is `Present1`'s dirty-rect list used by any supported layer, so that clearing it (presenting the
-    full frame whenever the UI drew) costs measurable bandwidth? Spike 7.
+    full frame whenever the UI drew) costs measurable bandwidth? Spike 7 (dirty-rect counters are
+    implemented in the `present_metrics` line per layer/backend; in-game reading pending).

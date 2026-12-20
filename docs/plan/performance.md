@@ -8,13 +8,22 @@ fails review. Where each budget is spent: [architecture.md](architecture.md#wher
 | # | Budget | Value | Source |
 |---|---|---|---|
 | B1 | Client CPU added to the game thread | <= 1 ms per frame | D15 |
-| B2 | Client CPU in the present hook | <= 0.05 ms per present (initial, tune in M1 spike 7) | [ADR-0019](decisions/0019-present-hook.md) |
+| B2 | Client CPU in the present hook | <= 0.05 ms per present (initial, tune in M1 spike 7; spike 7 harness built, in-game run pending) | [ADR-0019](decisions/0019-present-hook.md) |
 | B3 | Client extra RAM without UI | <= 150 MB | D15 |
 | B4 | CEF processes RAM | <= 250 MB (initial; set from M1 spike 8) | D15 |
 | B5 | Server tick | 30 Hz fixed, `sixm_server_tick_us` p99 <= 16 600 µs (initial: 50% of the 33 333 µs period so a 2x spike still fits; tune in M9) | D15 |
 | B6 | Bandwidth per client | per [networking.md](networking.md) (budget with arithmetic) | D16 |
 | B7 | Tick carrier fast path | <= 1 µs per call (initial, tune in M1 spike 3) | [ADR-0021](decisions/0021-tick-without-fibers.md) |
 | B8 | Hot-loop allocations on the server | 0 per tick in steady state | D15 |
+
+**Spike 7 result (2026-12-20, harness only):** no in-game PresentMon capture was possible because
+the game, the layers and the frame-generation backends are unavailable in the spike environment.
+The harness that measures it is in place: `SIXM_SPIKE_OVERLAY=0` hides our draw while the default
+draws one file-texture quad, the hook logs a `present_metrics` line every second with the QPC
+bracket p50/p99/max, `composite_runs` and `Present1` dirty-rect counters, and PresentMon captures
+visible vs hidden over 60 s on the same scene give the frame-time p50/p99 delta. B2 therefore stays
+the initial 0.05 ms per present; the first in-game run replaces this paragraph and this row with
+the measured delta and the observed composites-per-game-frame count.
 
 ## Launcher (outside D15)
 
@@ -32,7 +41,7 @@ are still requirements and a regression fails review. Measured in
 | Budget | Benchmark (CI) | In-game / in-process counter | Load test |
 |---|---|---|---|
 | B1 | criterion benches for each step on the fake game in `sixm-bot` (interpolation, state read mapping, script resume) | `QueryPerformanceCounter` around the client tick; p50/p99/max over 1 s windows, shown in the dev overlay and logged in the metrics line every 5 s by default (`SIXM_METRICS_INTERVAL_MS`, [observability.md](observability.md#54-export); set to 10 000 for a 10 s window) | D1 exit test logs the histogram |
-| B2 | - | timer around our draw in the present hook | PresentMon frame-time p50/p99 with and without SixM (spike 7, M7) |
+| B2 | - | timer around our draw in the present hook (`present_metrics` p50/p99/max per 1 s window) | PresentMon frame-time p50/p99 with and without SixM (spike 7 harness ready, in-game run pending; M7) |
 | B3 | - | process private bytes at menu, after connect, after 30 min; delta vs the same layer without SixM | D1 exit test |
 | B4 | - | sum of private bytes of CEF processes (job object or process tree walk) | M7 UI test with 4 UI pages |
 | B5 | criterion benches: validation, interest, delta encode, script tick with N entities | per-tick duration histogram, overrun counter, server console `perf` command | `sixm-bot` step-up test (below) |
