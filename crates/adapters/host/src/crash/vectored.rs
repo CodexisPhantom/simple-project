@@ -47,7 +47,7 @@ pub(crate) type MiniDumpWriteDumpFn = unsafe extern "system" fn(
 pub(crate) unsafe extern "system" fn crash_thread_entry(parameter: *mut c_void) -> u32 {
     // SAFETY: `parameter` is the leaked CrashState pointer passed to CreateThread at arm and
     // kept alive until this thread has exited.
-    super::crash_thread_main(parameter)
+    unsafe { super::crash_thread_main(parameter) }
 }
 
 /// Whether the exception code is one the client crash path owns (observability.md §3.2).
@@ -112,9 +112,6 @@ pub(crate) unsafe extern "system" fn handler(exception_info: *mut EXCEPTION_POIN
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
-    if CRASHED.swap(true, Ordering::SeqCst) {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
     let state_ptr = STATE.load(Ordering::Acquire) as *const CrashState;
     if state_ptr.is_null() {
         return EXCEPTION_CONTINUE_SEARCH;
@@ -122,47 +119,65 @@ pub(crate) unsafe extern "system" fn handler(exception_info: *mut EXCEPTION_POIN
     // SAFETY: STATE is published before the handler is registered and remains valid until
     // the arm guard removes the handler and stops the crash thread.
     let state = unsafe { &*state_ptr };
-
-    let window = loader_window::is_inside();
     // SAFETY: GetCurrentThreadId has no preconditions.
     let thread = unsafe { GetCurrentThreadId() };
-    let mut registers = Registers::default();
-    if !pointers.ContextRecord.is_null() {
-        // SAFETY: ContextRecord points to the live CPU context of the faulting thread.
-        let context = unsafe { &*pointers.ContextRecord };
-        registers = registers_from_context(context);
-    }
 
-    let data = CrashData {
-        time_unix_ms: unix_ms_from_file_time(),
-        exception: exception_record.ExceptionCode as u32 as u64,
-        address: exception_record.ExceptionAddress as usize as u64,
-        thread,
-        registers,
-        loader_lock_window: window,
-    };
-    // SAFETY: only this handler writes CrashData, and CRASHED guarantees it runs once;
-    // the crash thread only reads it after the start event is set.
-    unsafe {
-        *state.data.get() = data;
-    }
-
-    if window {
-        // Loader lock is held: write the record only and never signal the dump thread.
-        write_state_record(state, &data, Some("skipped_loader_lock"), false);
-    } else {
-        write_state_record(state, &data, None, false);
-        state
-            .exception_pointers
-            .store(exception_info as usize, Ordering::Release);
-        state.fault_thread_id.store(thread, Ordering::Release);
-        // SAFETY: start_event is a valid event handle created at arm time.
-        unsafe {
-            SetEvent(state.start_event);
+    if CRASHED.swap(true, Ordering::SeqCst) {
+        // Only a re-entrant fault on the active faulting thread or the crash thread itself
+        // continues searching: waiting for done_event from either would deadlock the handler
+        // or the dump writer.
+        if thread == state.fault_thread_id.load(Ordering::Acquire)
+            || thread == state.crash_thread_id
+        {
+            return EXCEPTION_CONTINUE_SEARCH;
         }
-        // SAFETY: done_event is valid; the wait is bounded by CrashPolicy::wait_ms (5 s default).
+        // Another thread faulted while the crash thread owns the dump. Wait for it (bounded)
+        // instead of letting the default handler terminate mid-dump, then terminate below.
+        // SAFETY: done_event is valid; the wait is bounded by CrashPolicy::wait_ms.
         unsafe {
             WaitForSingleObject(state.done_event, state.policy.wait_ms);
+        }
+    } else {
+        state.fault_thread_id.store(thread, Ordering::Release);
+
+        let window = loader_window::is_inside();
+        let mut registers = Registers::default();
+        if !pointers.ContextRecord.is_null() {
+            // SAFETY: ContextRecord points to the live CPU context of the faulting thread.
+            let context = unsafe { &*pointers.ContextRecord };
+            registers = registers_from_context(context);
+        }
+
+        let data = CrashData {
+            time_unix_ms: unix_ms_from_file_time(),
+            exception: exception_record.ExceptionCode as u32 as u64,
+            address: exception_record.ExceptionAddress as usize as u64,
+            thread,
+            registers,
+            loader_lock_window: window,
+        };
+        // SAFETY: only this handler writes CrashData, and CRASHED guarantees it runs once;
+        // the crash thread only reads it after the start event is set.
+        unsafe {
+            *state.data.get() = data;
+        }
+
+        if window {
+            // Loader lock is held: write the record only and never signal the dump thread.
+            write_state_record(state, &data, Some("skipped_loader_lock"), false);
+        } else {
+            write_state_record(state, &data, None, false);
+            state
+                .exception_pointers
+                .store(exception_info as usize, Ordering::Release);
+            // SAFETY: start_event is a valid event handle created at arm time.
+            unsafe {
+                SetEvent(state.start_event);
+            }
+            // SAFETY: done_event is valid; the wait is bounded by CrashPolicy::wait_ms (5 s default).
+            unsafe {
+                WaitForSingleObject(state.done_event, state.policy.wait_ms);
+            }
         }
     }
 

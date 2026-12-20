@@ -226,14 +226,18 @@ thread once the game image is found. The handler:
 1. ignores exceptions ours is not about (`EXCEPTION_BREAKPOINT` from a debugger, C++ exceptions in
    the layer: `ExceptionCode` not in `{ACCESS_VIOLATION, ILLEGAL_INSTRUCTION, STACK_OVERFLOW,
    PRIV_INSTRUCTION, INT_DIVIDE_BY_ZERO, IN_PAGE_ERROR}`);
-2. sets `CRASHED: AtomicBool` so a second fault cannot start a second dump;
+2. records the active faulting thread id and the crash thread id, and sets `CRASHED: AtomicBool`
+   so a second fault cannot start a second dump; a second fault on another thread waits for the
+   in-progress crash thread (bounded at **5 s**) and then terminates, while a re-entrant fault on
+   the active faulting thread or the crash thread itself returns `EXCEPTION_CONTINUE_SEARCH` to
+   avoid a self-deadlock;
 3. fills the preallocated crash-record buffer from `EXCEPTION_POINTERS` (code, address, the
    containing module and RVA, registers, thread id) and `WriteFile`s it;
 4. `SetEvent`s the crash event and `WaitForSingleObject`s the done event, bounded at **5 s**;
 5. ends in `TerminateProcess(GetCurrentProcess(), ExceptionCode)` — always. Early returns of
-   `EXCEPTION_CONTINUE_SEARCH` are only for exceptions ours is not about (step 1) and a second
-   fault while `CRASHED` is set. We never resume after a fault in game code (ADR-0020); Windows
-   Error Reporting may add its own dump.
+   `EXCEPTION_CONTINUE_SEARCH` are only for exceptions ours is not about (step 1) and re-entrant
+   faults on the active faulting thread or the crash thread itself (step 2). We never resume after
+   a fault in game code (ADR-0020).
 
 What is safe inside the handler, exhaustively: reads of `static` atomics and the preallocated
 buffer, `WriteFile`, `FlushFileBuffers` on the pre-opened crash-record handle, `SetEvent`,
@@ -309,8 +313,8 @@ dump=written path=dumps\client-15152-1767225600.dmp bytes=18573312
 `dump=` takes `written`, `skipped_loader_lock`, `skipped_no_space`, `skipped_type_unsupported`,
 `skipped_disabled` (`SIXM_DUMP=0`) or `failed:<win32 error>`. This is the file a user pastes into
 a report when the dump is too large to send. The crash thread emits exactly one `ERROR` log line
-naming the exception code and the dump path, and flushes the logging ring before signalling the
-handler.
+naming the exception code and the dump path (or `skipped_disabled` when `SIXM_DUMP=0`), and
+flushes the logging ring before signalling the handler.
 
 ### 3.5 Crash inside the loader-lock window
 
@@ -1026,11 +1030,12 @@ header + payload (§7.2); crash record ≤ 16 KiB text (§3.4); status file JSON
 2. VEH writes the crash record: `C0000005`, the faulting address, the module + RVA, registers, the
    last 32 log lines, the last metrics snapshot, the last position sample, `loader_lock_window=0`.
 3. VEH sets the crash event and waits (≤ 5 s) for the crash thread.
-4. Crash thread logs one `ERROR` line with the exception code and dump path, checks free space
+4. Crash thread logs one `ERROR` line with the exception code and dump path (or
+   `skipped_disabled` when `SIXM_DUMP=0`), flushes the logging ring, checks free space
    (≥ 100 MB), calls `MiniDumpWriteDump` with the pre-opened handle and the dump type,
-   `FlushFileBuffers`, updates the record, flushes the logging ring and sets the event.
-5. VEH ends in `TerminateProcess(GetCurrentProcess(), ExceptionCode)`; WER may add its own dump;
-   the log writer thread dies with the process (the record has the tail).
+   `FlushFileBuffers`, updates the record and sets the event.
+5. VEH ends in `TerminateProcess(GetCurrentProcess(), ExceptionCode)`; the log writer thread
+   dies with the process (the record has the tail).
 6. The launcher sees the exit code, reads the crash record, offers Export diagnostics (§8).
 
 **3. Crash inside the loader-lock window.**
@@ -1126,7 +1131,7 @@ Every step in P5 appears at least once. "Unit" is a `#[cfg(test)]` test next to 
 
 | Issue | Test | Result |
 |---|---|---|
-| M2-015 | Local Windows harness (2026-12-20) running `sixm-host` tests | `dump_is_skipped_below_the_free_space_floor` and `dump_switch_off_writes_only_the_record` (`SIXM_DUMP=0`) pass over a fake dump writer; a deliberate `EXCEPTION_ACCESS_VIOLATION` child run writes the `.dmp` plus exactly one `ERROR` log line naming `0xC0000005` and the dump path, and exits with the exception code via `TerminateProcess`; a fault inside `loader_lock_window` writes `dump=skipped_loader_lock` and leaves no `.dmp`. In-game WinDbg symbolication and the game-process dump size are pending: there is no game or debugger in this environment. |
+| M2-015 | Local Windows harness (2026-12-20) running `sixm-host` tests | `dump_is_skipped_below_the_free_space_floor` and `dump_switch_off_writes_only_the_record` (`SIXM_DUMP=0`) pass over a fake dump writer; a deliberate `EXCEPTION_ACCESS_VIOLATION` child run writes the `.dmp` plus exactly one `ERROR` log line naming `0xC0000005` and the dump path, and exits with the exception code via `TerminateProcess`; a second thread faulting during the dump waits for the dump before termination; a `SIXM_DUMP=0` crash logs `skipped_disabled` and leaves no `.dmp`; a fault inside `loader_lock_window` writes `dump=skipped_loader_lock` and leaves no `.dmp`. In-game WinDbg symbolication and the game-process dump size are pending: there is no game or debugger in this environment. |
 
 Benches, all in CI on the Windows runner for the graph and on Linux for the numbers; a D15
 regression fails review:

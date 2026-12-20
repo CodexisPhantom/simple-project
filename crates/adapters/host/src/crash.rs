@@ -100,6 +100,7 @@ pub(crate) struct CrashState {
     pub(crate) start_event: HANDLE,
     pub(crate) done_event: HANDLE,
     pub(crate) crash_thread: HANDLE,
+    pub(crate) crash_thread_id: u32,
     pub(crate) shutdown: AtomicBool,
     pub(crate) exception_pointers: AtomicUsize,
     pub(crate) fault_thread_id: AtomicU32,
@@ -322,6 +323,7 @@ pub(crate) fn arm_crash_handling_with_log(
         start_event: cleanup.start_event,
         done_event: cleanup.done_event,
         crash_thread: 0,
+        crash_thread_id: 0,
         shutdown: AtomicBool::new(false),
         exception_pointers: AtomicUsize::new(0),
         fault_thread_id: AtomicU32::new(0),
@@ -332,11 +334,13 @@ pub(crate) fn arm_crash_handling_with_log(
     let state_ptr = Box::into_raw(state);
     cleanup.state = state_ptr;
 
-    // Create the crash thread suspended so crash_thread is written with exclusive access to
-    // the state before any handler or thread can observe it. CreateThread(CREATE_SUSPENDED)
-    // does not deliver DLL_THREAD_ATTACH until ResumeThread, after the handler is installed.
+    // Create the crash thread suspended so crash_thread and crash_thread_id are written with
+    // exclusive access to the state before any handler or thread can observe it.
+    // CreateThread(CREATE_SUSPENDED) does not deliver DLL_THREAD_ATTACH until ResumeThread,
+    // after the handler is installed.
+    let mut crash_thread_id = 0u32;
     // SAFETY: the crash thread entry is a valid callback for CreateThread; state_ptr is valid
-    // and no other thread uses it yet.
+    // and no other thread uses it yet; `crash_thread_id` is a valid out pointer.
     let thread = unsafe {
         CreateThread(
             null_mut(),
@@ -344,7 +348,7 @@ pub(crate) fn arm_crash_handling_with_log(
             Some(vectored::crash_thread_entry),
             state_ptr.cast::<c_void>(),
             CREATE_SUSPENDED,
-            null_mut(),
+            &mut crash_thread_id,
         )
     };
     if thread == 0 {
@@ -355,6 +359,7 @@ pub(crate) fn arm_crash_handling_with_log(
     // uniquely owned and no other thread holds a reference to the state.
     unsafe {
         std::ptr::addr_of_mut!((*state_ptr).crash_thread).write(thread);
+        std::ptr::addr_of_mut!((*state_ptr).crash_thread_id).write(crash_thread_id);
     }
     CRASHED.store(false, Ordering::SeqCst);
     STATE.store(state_ptr as usize, Ordering::Release);
@@ -570,9 +575,14 @@ fn unix_seconds_now() -> u64 {
     u64::try_from(SystemClock.unix_ms() / 1_000).unwrap_or(0)
 }
 
-pub(crate) fn crash_thread_main(parameter: *mut c_void) -> u32 {
-    // SAFETY: `parameter` is the leaked CrashState pointer passed to CreateThread at arm and
-    // kept alive until this thread has exited.
+/// Crash-thread body shared with the `CreateThread` entry in [`vectored`].
+///
+/// # Safety
+/// `parameter` must be a non-null pointer to the leaked [`CrashState`] passed to `CreateThread`
+/// at arm time that stays alive and unaliased until this function returns.
+pub(crate) unsafe fn crash_thread_main(parameter: *mut c_void) -> u32 {
+    // SAFETY: the caller guarantees `parameter` points to the leaked CrashState, which stays
+    // alive until this thread has exited.
     let state = unsafe { &*(parameter as *const CrashState) };
     // SAFETY: start_event is a valid auto-reset event handle created at arm.
     let wait = unsafe { WaitForSingleObject(state.start_event, INFINITE) };
@@ -621,9 +631,16 @@ pub(crate) fn crash_thread_main(parameter: *mut c_void) -> u32 {
 
 fn log_crash_error(state: &CrashState, data: &CrashData) {
     let exception = format!("0x{:08X}", data.exception as u32);
+    // Logged before run_dump so the line survives a hung MiniDumpWriteDump; when dumps are
+    // disabled no `.dmp` file exists to name.
+    let dump_path = if state.mini_dump.is_some() {
+        state.dump_path_display.as_str()
+    } else {
+        "skipped_disabled"
+    };
     tracing::error!(
         exception = %exception,
-        dump_path = %state.dump_path_display,
+        dump_path = %dump_path,
         "sixm client crash"
     );
     if let Some(guard) = &state.log_guard {
@@ -641,8 +658,8 @@ pub(crate) fn finish_crash_outcome(state: &CrashState, data: &CrashData, result:
 #[cfg(test)]
 mod tests {
     use super::{
-        CrashData, CrashPolicy, CrashState, arm_crash_handling, close_handle, dump,
-        finish_crash_outcome, loader_window, raise_access_violation,
+        CrashData, CrashPolicy, CrashState, arm_crash_handling, arm_crash_handling_with_log,
+        close_handle, dump, finish_crash_outcome, loader_window, raise_access_violation,
     };
     use crate::config::{DUMP_ENV, HostConfig};
     use crate::ffi;
@@ -652,6 +669,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitStatus};
     use std::ptr;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS;
@@ -737,6 +755,7 @@ mod tests {
             start_event: 0,
             done_event: 0,
             crash_thread: 0,
+            crash_thread_id: 0,
             shutdown: AtomicBool::new(false),
             exception_pointers: AtomicUsize::new(0),
             fault_thread_id: AtomicU32::new(0),
@@ -923,23 +942,27 @@ mod tests {
     fn child_crash_writes_record_and_dump() {
         if let Ok(dir) = std::env::var("SIXM_SPIKE_CHILD_CRASH_DIR") {
             let root = PathBuf::from(dir);
-            let guard = logging::init(
-                Role::Client,
-                &LogSettings {
-                    dir: Some(root.join("logs")),
-                    console: false,
-                    file: true,
-                    ..LogSettings::default()
+            let guard = Arc::new(
+                logging::init(
+                    Role::Client,
+                    &LogSettings {
+                        dir: Some(root.join("logs")),
+                        console: false,
+                        file: true,
+                        ..LogSettings::default()
+                    },
+                )
+                .expect("child logging init"),
+            );
+            let arm = arm_crash_handling_with_log(
+                CrashPolicy {
+                    dump_dir: root,
+                    ..CrashPolicy::default()
                 },
+                Some(Arc::clone(&guard)),
             )
-            .expect("child logging init");
-            let arm = arm_crash_handling(CrashPolicy {
-                dump_dir: root,
-                ..CrashPolicy::default()
-            })
             .expect("child arm crash handling");
-            std::mem::forget(guard);
-            std::mem::forget(arm);
+            let _keep = (&guard, &arm);
             raise_access_violation();
         }
         run_crash_child("dump", |dir| {
@@ -1005,6 +1028,105 @@ mod tests {
         });
     }
 
+    #[test]
+    fn child_dump_disabled_crash_logs_skipped_disabled() {
+        if let Ok(dir) = std::env::var("SIXM_SPIKE_CHILD_CRASH_DIR") {
+            let root = PathBuf::from(dir);
+            let guard = Arc::new(
+                logging::init(
+                    Role::Client,
+                    &LogSettings {
+                        dir: Some(root.join("logs")),
+                        console: false,
+                        file: true,
+                        ..LogSettings::default()
+                    },
+                )
+                .expect("child logging init"),
+            );
+            let arm = arm_crash_handling_with_log(
+                CrashPolicy {
+                    dump_dir: root,
+                    dump_enabled: false,
+                    ..CrashPolicy::default()
+                },
+                Some(Arc::clone(&guard)),
+            )
+            .expect("child arm crash handling");
+            let _keep = (&guard, &arm);
+            raise_access_violation();
+        }
+        run_crash_child("dump_disabled", |dir| {
+            let record_path = only_file_with_extension(dir, "txt");
+            let text = std::fs::read_to_string(&record_path).expect("read crash record");
+            assert!(text.contains("dump=skipped_disabled"), "{text}");
+            assert!(text.contains("exception=0xC0000005"), "{text}");
+            let dumps = dmp_files(dir);
+            assert!(
+                dumps.is_empty(),
+                "SIXM_DUMP=0 must leave no .dmp: {dumps:?}"
+            );
+            let log_path = only_file_with_extension(&dir.join("logs"), "log");
+            let log = std::fs::read_to_string(&log_path).expect("read child log");
+            let errors: Vec<_> = log
+                .lines()
+                .filter(|line| line.starts_with("ERROR "))
+                .collect();
+            assert_eq!(
+                errors.len(),
+                1,
+                "expected exactly one error log line: {log}"
+            );
+            assert!(errors[0].contains("0xC0000005"), "{log}");
+            assert!(errors[0].contains("dump_path=skipped_disabled"), "{log}");
+            assert!(
+                !errors[0].contains(".dmp"),
+                "disabled dump must not name a .dmp path: {log}"
+            );
+        });
+    }
+
+    #[test]
+    fn child_second_thread_fault_waits_for_dump_then_terminates() {
+        if let Ok(dir) = std::env::var("SIXM_SPIKE_CHILD_CRASH_DIR") {
+            let arm = arm_crash_handling(CrashPolicy {
+                dump_dir: PathBuf::from(dir),
+                ..CrashPolicy::default()
+            })
+            .expect("child arm crash handling");
+            let _keep = &arm;
+            let ready = Arc::new(AtomicBool::new(false));
+            let ready_second = Arc::clone(&ready);
+            let _second = std::thread::Builder::new()
+                .name("second-fault".to_owned())
+                .spawn(move || {
+                    ready_second.store(true, Ordering::Release);
+                    while !super::CRASHED.load(Ordering::Acquire) {
+                        std::hint::spin_loop();
+                    }
+                    raise_access_violation();
+                })
+                .expect("spawn second fault thread");
+            while !ready.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+            raise_access_violation();
+        }
+        run_crash_child("second_thread", |dir| {
+            let record_path = only_file_with_extension(dir, "txt");
+            let text = std::fs::read_to_string(&record_path).expect("read crash record");
+            assert!(text.contains("exception=0xC0000005"), "{text}");
+            assert!(text.contains("dump=written path="), "{text}");
+            let dump_path = only_file_with_extension(dir, "dmp");
+            let metadata = std::fs::metadata(&dump_path).expect("dump metadata");
+            assert!(metadata.len() > 0, "dump must be non-empty");
+            assert!(
+                text.contains(&format!("bytes={}", metadata.len())),
+                "record size should match dump: {text}"
+            );
+        });
+    }
+
     fn run_crash_child(mode: &str, verify: impl FnOnce(&Path)) {
         let dir = temp_dir(&format!("child-{mode}"));
         std::fs::create_dir_all(&dir).expect("create child dir");
@@ -1013,6 +1135,10 @@ mod tests {
             "dump" => "crash::tests::child_crash_writes_record_and_dump",
             "loader_window" => {
                 "crash::tests::child_loader_window_crash_skips_dump_and_leaves_no_dmp"
+            }
+            "dump_disabled" => "crash::tests::child_dump_disabled_crash_logs_skipped_disabled",
+            "second_thread" => {
+                "crash::tests::child_second_thread_fault_waits_for_dump_then_terminates"
             }
             _ => panic!("unknown mode"),
         };
