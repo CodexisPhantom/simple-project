@@ -1473,6 +1473,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sixm-common",
+ "sixm-game-api",
  "sixm-layers",
  "sixm-telemetry",
  "thiserror",

@@ -18,6 +18,53 @@ static PROBE_CALLS: AtomicU64 = AtomicU64::new(0);
 static PROBE_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static PROBE_INSTALLED: AtomicBool = AtomicBool::new(false);
 
+/// One `retour::RawDetour` kept for the process lifetime (ADR-0023).
+///
+/// The owner stores [`Detour::trampoline`] before calling [`Detour::enable`], then leaks the
+/// `Detour` so the trampoline and patch stay valid until the process exits.
+pub struct Detour {
+    raw: retour::RawDetour,
+}
+
+impl Detour {
+    /// Create a disabled detour from `target` to `hook`.
+    ///
+    /// # Safety
+    /// `target` must be the address of a function that can be patched and `hook` must use the
+    /// exact same calling convention and signature as `target`.
+    pub unsafe fn new(target: *const (), hook: *const ()) -> Result<Self> {
+        // SAFETY: the caller guarantees the target is patchable and the signatures match.
+        let raw = unsafe { retour::RawDetour::new(target, hook) }?;
+        Ok(Self { raw })
+    }
+
+    /// The address of the trampoline that calls the original `target` function.
+    pub fn trampoline(&self) -> *const () {
+        self.raw.trampoline() as *const ()
+    }
+
+    /// Enable the detour.
+    ///
+    /// # Safety
+    /// The `Detour` must stay alive, the target and hook signatures must match every live
+    /// caller, and the trampoline must be published before this call.
+    pub unsafe fn enable(&self) -> Result<()> {
+        // SAFETY: the caller keeps this detour alive and vouches for the hooked signature.
+        unsafe { self.raw.enable() }?;
+        Ok(())
+    }
+
+    /// Disable the detour.
+    ///
+    /// # Safety
+    /// No thread may be executing the hook or trampoline while the patch is removed.
+    pub unsafe fn disable(&self) -> Result<()> {
+        // SAFETY: the caller guarantees no thread is inside the hook or trampoline.
+        unsafe { self.raw.disable() }?;
+        Ok(())
+    }
+}
+
 /// Number of times the probe hook has fired.
 pub fn probe_calls() -> u64 {
     PROBE_CALLS.load(Ordering::Relaxed)
