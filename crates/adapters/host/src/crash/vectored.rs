@@ -1,24 +1,54 @@
 //! The vectored exception handler (observability.md §3.2).
 //!
 //! Only static atomics, the preallocated crash state, `WriteFile`, `FlushFileBuffers`,
-//! `SetEvent`, `WaitForSingleObject`, `GetCurrentThreadId` and `GetSystemTimeAsFileTime`
-//! are used here. No allocation, lock, formatting macro or loader call runs on this path.
+//! `SetEvent`, `WaitForSingleObject`, `GetCurrentThreadId`, `GetSystemTimeAsFileTime` and
+//! `TerminateProcess` are used here. No allocation, lock, formatting macro or loader call runs
+//! on this path.
+//!
+//! This file owns the few hand-written `extern "system"` signatures of the crash subsystem:
+//! the VEH callback, the pre-created crash-thread entry and the dynamically resolved
+//! `MiniDumpWriteDump` fn type.
 
+use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 
 use sixm_telemetry::crash::Registers;
 use windows_sys::Win32::Foundation::{
-    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_IN_PAGE_ERROR,
+    BOOL, EXCEPTION_ACCESS_VIOLATION, EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_IN_PAGE_ERROR,
     EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_PRIV_INSTRUCTION, EXCEPTION_STACK_OVERFLOW, FILETIME,
+    HANDLE,
 };
-use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, EXCEPTION_POINTERS};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    CONTEXT, EXCEPTION_POINTERS, MINIDUMP_CALLBACK_INFORMATION, MINIDUMP_EXCEPTION_INFORMATION,
+    MINIDUMP_TYPE, MINIDUMP_USER_STREAM_INFORMATION,
+};
 use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
-use windows_sys::Win32::System::Threading::{GetCurrentThreadId, SetEvent, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThreadId, SetEvent, TerminateProcess, WaitForSingleObject,
+};
 
 use super::{CRASHED, CrashData, CrashState, STATE, loader_window, write_state_record};
 
 /// Return value telling the OS to continue searching for a handler (ADR-0020).
 pub(crate) const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+
+/// Signature of the `MiniDumpWriteDump` entry point resolved from `dbghelp.dll` at arm time.
+pub(crate) type MiniDumpWriteDumpFn = unsafe extern "system" fn(
+    HANDLE,
+    u32,
+    HANDLE,
+    MINIDUMP_TYPE,
+    *const MINIDUMP_EXCEPTION_INFORMATION,
+    *const MINIDUMP_USER_STREAM_INFORMATION,
+    *const MINIDUMP_CALLBACK_INFORMATION,
+) -> BOOL;
+
+/// Thread entry for the pre-created crash thread (`CreateThread`).
+pub(crate) unsafe extern "system" fn crash_thread_entry(parameter: *mut c_void) -> u32 {
+    // SAFETY: `parameter` is the leaked CrashState pointer passed to CreateThread at arm and
+    // kept alive until this thread has exited.
+    super::crash_thread_main(parameter)
+}
 
 /// Whether the exception code is one the client crash path owns (observability.md §3.2).
 fn is_crash_code(code: i32) -> bool {
@@ -120,21 +150,30 @@ pub(crate) unsafe extern "system" fn handler(exception_info: *mut EXCEPTION_POIN
     if window {
         // Loader lock is held: write the record only and never signal the dump thread.
         write_state_record(state, &data, Some("skipped_loader_lock"), false);
-        return EXCEPTION_CONTINUE_SEARCH;
+    } else {
+        write_state_record(state, &data, None, false);
+        state
+            .exception_pointers
+            .store(exception_info as usize, Ordering::Release);
+        state.fault_thread_id.store(thread, Ordering::Release);
+        // SAFETY: start_event is a valid event handle created at arm time.
+        unsafe {
+            SetEvent(state.start_event);
+        }
+        // SAFETY: done_event is valid; the wait is bounded by CrashPolicy::wait_ms (5 s default).
+        unsafe {
+            WaitForSingleObject(state.done_event, state.policy.wait_ms);
+        }
     }
 
-    write_state_record(state, &data, None, false);
-    state
-        .exception_pointers
-        .store(exception_info as usize, Ordering::Release);
-    state.fault_thread_id.store(thread, Ordering::Release);
-    // SAFETY: start_event is a valid event handle created at arm time.
-    unsafe {
-        SetEvent(state.start_event);
+    // ADR-0020: SixM never resumes execution after a fault in game code. TerminateProcess does
+    // not return on success; retrying if it ever fails keeps this handler from returning into
+    // game code.
+    let exit_code = exception_record.ExceptionCode as u32;
+    loop {
+        // SAFETY: TerminateProcess ends the current process with the fault's exception code.
+        unsafe {
+            TerminateProcess(GetCurrentProcess(), exit_code);
+        }
     }
-    // SAFETY: done_event is valid; the wait is bounded by CrashPolicy::wait_ms (5 s default).
-    unsafe {
-        WaitForSingleObject(state.done_event, state.policy.wait_ms);
-    }
-    EXCEPTION_CONTINUE_SEARCH
 }

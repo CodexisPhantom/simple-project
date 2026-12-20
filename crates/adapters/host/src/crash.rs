@@ -13,8 +13,10 @@ pub mod vectored;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::null_mut;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
+use sixm_common::logging::LoggingGuard;
 use sixm_telemetry::crash::record::{self, Fields, RECORD_CAP, Registers};
 use sixm_telemetry::paths::{self, Role};
 use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0};
@@ -54,6 +56,8 @@ pub struct CrashPolicy {
     pub wait_ms: u32,
     /// Minimum free space on the dump volume, in MiB (100 MiB).
     pub free_space_floor_mb: u64,
+    /// Whether minidumps are enabled; `SIXM_DUMP=0` turns this off while keeping the record.
+    pub dump_enabled: bool,
 }
 
 impl Default for CrashPolicy {
@@ -63,6 +67,7 @@ impl Default for CrashPolicy {
             max_dump_bytes: 30 * 1024 * 1024,
             wait_ms: 5_000,
             free_space_floor_mb: 100,
+            dump_enabled: true,
         }
     }
 }
@@ -91,7 +96,7 @@ pub(crate) struct CrashState {
     pub(crate) record_handle: HANDLE,
     pub(crate) dump_handle: HANDLE,
     pub(crate) dbghelp_module: HMODULE,
-    pub(crate) mini_dump: dump::MiniDumpWriteDumpFn,
+    pub(crate) mini_dump: Option<vectored::MiniDumpWriteDumpFn>,
     pub(crate) start_event: HANDLE,
     pub(crate) done_event: HANDLE,
     pub(crate) crash_thread: HANDLE,
@@ -100,6 +105,7 @@ pub(crate) struct CrashState {
     pub(crate) fault_thread_id: AtomicU32,
     pub(crate) data: std::cell::UnsafeCell<CrashData>,
     pub(crate) record_buffer: std::cell::UnsafeCell<[u8; RECORD_CAP]>,
+    pub(crate) log_guard: Option<Arc<LoggingGuard>>,
 }
 
 /// Keeps the crash handler and crash thread alive until dropped.
@@ -259,6 +265,13 @@ fn release_resources(
 
 /// Arm the vectored exception handler, crash thread and pre-opened crash record and dump.
 pub fn arm_crash_handling(policy: CrashPolicy) -> Result<ArmGuard> {
+    arm_crash_handling_with_log(policy, None)
+}
+
+pub(crate) fn arm_crash_handling_with_log(
+    policy: CrashPolicy,
+    log_guard: Option<Arc<LoggingGuard>>,
+) -> Result<ArmGuard> {
     if STATE.load(Ordering::Acquire) != 0 {
         return Err(Error::AlreadyArmed);
     }
@@ -281,9 +294,14 @@ pub fn arm_crash_handling(policy: CrashPolicy) -> Result<ArmGuard> {
 
     let mut cleanup = ArmCleanup::new();
     cleanup.record_handle = create_record_file(&record_path_wide)?;
-    cleanup.dump_handle = dump::prepare_dump_file(&dump_path_wide)?;
-    let (dbghelp_module, mini_dump) = dump::resolve_mini_dump_write_dump()?;
-    cleanup.dbghelp_module = dbghelp_module;
+    let mini_dump = if policy.dump_enabled {
+        cleanup.dump_handle = dump::prepare_dump_file(&dump_path_wide)?;
+        let (dbghelp_module, mini_dump) = dump::resolve_mini_dump_write_dump()?;
+        cleanup.dbghelp_module = dbghelp_module;
+        Some(mini_dump)
+    } else {
+        None
+    };
     cleanup.start_event = create_event()?;
     cleanup.done_event = create_event()?;
     let (module_base, module_size, module_name) = self_module_range()?;
@@ -309,6 +327,7 @@ pub fn arm_crash_handling(policy: CrashPolicy) -> Result<ArmGuard> {
         fault_thread_id: AtomicU32::new(0),
         data: std::cell::UnsafeCell::new(CrashData::default()),
         record_buffer: std::cell::UnsafeCell::new([0u8; RECORD_CAP]),
+        log_guard,
     });
     let state_ptr = Box::into_raw(state);
     cleanup.state = state_ptr;
@@ -316,13 +335,13 @@ pub fn arm_crash_handling(policy: CrashPolicy) -> Result<ArmGuard> {
     // Create the crash thread suspended so crash_thread is written with exclusive access to
     // the state before any handler or thread can observe it. CreateThread(CREATE_SUSPENDED)
     // does not deliver DLL_THREAD_ATTACH until ResumeThread, after the handler is installed.
-    // SAFETY: the handler function is a valid extern "system" callback for
-    // AddVectoredExceptionHandler; state_ptr is valid and no other thread uses it yet.
+    // SAFETY: the crash thread entry is a valid callback for CreateThread; state_ptr is valid
+    // and no other thread uses it yet.
     let thread = unsafe {
         CreateThread(
             null_mut(),
             0,
-            Some(crash_thread_entry),
+            Some(vectored::crash_thread_entry),
             state_ptr.cast::<c_void>(),
             CREATE_SUSPENDED,
             null_mut(),
@@ -339,7 +358,7 @@ pub fn arm_crash_handling(policy: CrashPolicy) -> Result<ArmGuard> {
     }
     CRASHED.store(false, Ordering::SeqCst);
     STATE.store(state_ptr as usize, Ordering::Release);
-    // SAFETY: the handler function is a valid extern "system" callback for AddVectoredExceptionHandler.
+    // SAFETY: the handler function is a valid VEH callback for AddVectoredExceptionHandler.
     let veh = unsafe { AddVectoredExceptionHandler(1, Some(vectored::handler)) };
     if veh.is_null() {
         let error = last_error("AddVectoredExceptionHandler");
@@ -551,7 +570,7 @@ fn unix_seconds_now() -> u64 {
     u64::try_from(SystemClock.unix_ms() / 1_000).unwrap_or(0)
 }
 
-unsafe extern "system" fn crash_thread_entry(parameter: *mut c_void) -> u32 {
+pub(crate) fn crash_thread_main(parameter: *mut c_void) -> u32 {
     // SAFETY: `parameter` is the leaked CrashState pointer passed to CreateThread at arm and
     // kept alive until this thread has exited.
     let state = unsafe { &*(parameter as *const CrashState) };
@@ -568,23 +587,31 @@ unsafe extern "system" fn crash_thread_entry(parameter: *mut c_void) -> u32 {
     let thread_id = state.fault_thread_id.load(Ordering::Acquire);
     // SAFETY: the handler wrote CrashData before SetEvent and is waiting on done_event.
     let data = unsafe { *state.data.get() };
-    // SAFETY: dump_handle is the handle pre-opened at arm; exception_pointers is the live
-    // EXCEPTION_POINTERS of the faulting thread, which is waiting on done_event until this returns.
-    let result = unsafe {
-        dump::write_dump(
-            state.mini_dump,
-            state.dump_handle,
-            state.pid,
-            thread_id,
-            exception_pointers,
-            &state.dump_dir_wide,
-            state.policy.free_space_floor_mb,
-        )
+
+    log_crash_error(state, &data);
+
+    let result = match state.mini_dump {
+        Some(function) => {
+            let writer = dump::SystemDumpWriter::new(function);
+            // SAFETY: dump_handle is the handle pre-opened at arm; exception_pointers is the
+            // live EXCEPTION_POINTERS of the faulting thread, which waits on done_event until
+            // this returns.
+            let request = dump::DumpRequest {
+                dump_enabled: state.policy.dump_enabled,
+                dump_handle: state.dump_handle,
+                process_id: state.pid,
+                thread_id,
+                exception_pointers,
+                directory_wide: &state.dump_dir_wide,
+                free_space_floor_mb: state.policy.free_space_floor_mb,
+            };
+            // SAFETY: state.dump_handle and exception_pointers come from arm and the handler;
+            // the handler waits on done_event while this runs.
+            unsafe { dump::run_dump(&writer, &request) }
+        }
+        None => dump::DumpResult::Disabled,
     };
-    let mut outcome_buffer = [0u8; 1024];
-    let len = result.format(&state.dump_path_display, &mut outcome_buffer);
-    let outcome = std::str::from_utf8(&outcome_buffer[..len]).unwrap_or("failed:0");
-    write_state_record(state, &data, Some(outcome), true);
+    finish_crash_outcome(state, &data, result);
     // SAFETY: done_event is a valid event handle created at arm.
     unsafe {
         SetEvent(state.done_event);
@@ -592,14 +619,75 @@ unsafe extern "system" fn crash_thread_entry(parameter: *mut c_void) -> u32 {
     0
 }
 
+fn log_crash_error(state: &CrashState, data: &CrashData) {
+    let exception = format!("0x{:08X}", data.exception as u32);
+    tracing::error!(
+        exception = %exception,
+        dump_path = %state.dump_path_display,
+        "sixm client crash"
+    );
+    if let Some(guard) = &state.log_guard {
+        guard.flush();
+    }
+}
+
+pub(crate) fn finish_crash_outcome(state: &CrashState, data: &CrashData, result: dump::DumpResult) {
+    let mut outcome_buffer = [0u8; 1024];
+    let len = result.format(&state.dump_path_display, &mut outcome_buffer);
+    let outcome = std::str::from_utf8(&outcome_buffer[..len]).unwrap_or("failed:0");
+    write_state_record(state, data, Some(outcome), true);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CrashPolicy, arm_crash_handling, dump, loader_window, raise_access_violation};
+    use super::{
+        CrashData, CrashPolicy, CrashState, arm_crash_handling, close_handle, dump,
+        finish_crash_outcome, loader_window, raise_access_violation,
+    };
+    use crate::config::{DUMP_ENV, HostConfig};
+    use crate::ffi;
+    use sixm_common::{LogSettings, Role, logging};
+    use sixm_telemetry::crash::record::RECORD_CAP;
+    use std::cell::Cell;
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitStatus};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::ptr;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS;
 
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    struct FakeDumpWriter {
+        calls: Cell<usize>,
+        result: dump::DumpResult,
+    }
+
+    impl FakeDumpWriter {
+        fn new(result: dump::DumpResult) -> Self {
+            Self {
+                calls: Cell::new(0),
+                result,
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.get()
+        }
+    }
+
+    impl dump::DumpWriter for FakeDumpWriter {
+        unsafe fn write_mini_dump(
+            &self,
+            _dump_handle: HANDLE,
+            _process_id: u32,
+            _thread_id: u32,
+            _exception_pointers: *mut EXCEPTION_POINTERS,
+        ) -> dump::DumpResult {
+            self.calls.set(self.calls.get() + 1);
+            self.result
+        }
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
@@ -621,6 +709,43 @@ mod tests {
         entries[0].clone()
     }
 
+    fn dmp_files(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("dmp"))
+            .collect()
+    }
+
+    fn test_state(dir: &Path, policy: CrashPolicy) -> CrashState {
+        let record_handle = super::create_record_file(&ffi::wide_path(&dir.join("record.txt")))
+            .expect("create record file");
+        CrashState {
+            policy,
+            pid: 4242,
+            dll_version: "0.1.0".to_owned(),
+            module_base: 0x1_0000,
+            module_size: 0x1_0000,
+            module_name: "sixm_host_test.dll".to_owned(),
+            dump_path_display: dir.join("client-4242-0.dmp").to_string_lossy().into_owned(),
+            dump_dir_wide: ffi::wide_path(dir),
+            record_handle,
+            dump_handle: 0,
+            dbghelp_module: 0,
+            mini_dump: None,
+            start_event: 0,
+            done_event: 0,
+            crash_thread: 0,
+            shutdown: AtomicBool::new(false),
+            exception_pointers: AtomicUsize::new(0),
+            fault_thread_id: AtomicU32::new(0),
+            data: std::cell::UnsafeCell::new(CrashData::default()),
+            record_buffer: std::cell::UnsafeCell::new([0u8; RECORD_CAP]),
+            log_guard: None,
+        }
+    }
+
     #[test]
     fn dump_result_formats_the_documented_wording() {
         let mut out = [0u8; 128];
@@ -629,6 +754,11 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&out[..len]).expect("utf8"),
             "written path=C:\\dumps\\client-1.dmp bytes=12345"
+        );
+        let len = dump::DumpResult::Disabled.format("", &mut out);
+        assert_eq!(
+            std::str::from_utf8(&out[..len]).expect("utf8"),
+            "skipped_disabled"
         );
         let len = dump::DumpResult::SkippedNoSpace.format("", &mut out);
         assert_eq!(
@@ -657,13 +787,103 @@ mod tests {
     fn dump_free_space_guard_respects_the_floor() {
         let dir = temp_dir("space");
         std::fs::create_dir_all(&dir).expect("create dir");
-        let wide: Vec<u16> = dir
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+        let wide = ffi::wide_path(&dir);
         assert!(dump::has_free_space(&wide, 0));
         assert!(!dump::has_free_space(&wide, u64::MAX / 1024));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dump_is_skipped_below_the_free_space_floor() {
+        let dir = temp_dir("floor");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let wide = ffi::wide_path(&dir);
+        let fake = FakeDumpWriter::new(dump::DumpResult::Written { bytes: 1 });
+        let request = dump::DumpRequest {
+            dump_enabled: true,
+            dump_handle: 0,
+            process_id: 1,
+            thread_id: 2,
+            exception_pointers: ptr::null_mut(),
+            directory_wide: &wide,
+            free_space_floor_mb: u64::MAX / 1024,
+        };
+        // SAFETY: guard rejects before calling the fake, which ignores the handle and pointers.
+        let result = unsafe { dump::run_dump(&fake, &request) };
+        assert_eq!(result, dump::DumpResult::SkippedNoSpace);
+        assert_eq!(
+            fake.calls(),
+            0,
+            "fake dump writer must not run below the free-space floor"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fake_dump_writer_runs_above_the_free_space_floor() {
+        let dir = temp_dir("floor-ok");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let wide = ffi::wide_path(&dir);
+        let fake = FakeDumpWriter::new(dump::DumpResult::Written { bytes: 7 });
+        let request = dump::DumpRequest {
+            dump_enabled: true,
+            dump_handle: 0,
+            process_id: 1,
+            thread_id: 2,
+            exception_pointers: ptr::null_mut(),
+            directory_wide: &wide,
+            free_space_floor_mb: 0,
+        };
+        // SAFETY: guard rejects before calling the fake, which ignores the handle and pointers.
+        let result = unsafe { dump::run_dump(&fake, &request) };
+        assert_eq!(result, dump::DumpResult::Written { bytes: 7 });
+        assert_eq!(fake.calls(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dump_switch_off_writes_only_the_record() {
+        let dir = temp_dir("switch-off");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let config = HostConfig::from_lookup(|name| (name == DUMP_ENV).then(|| "0".to_owned()));
+        let policy = config.crash_policy();
+        assert!(!policy.dump_enabled);
+        let state = test_state(&dir, policy);
+        let data = CrashData {
+            time_unix_ms: 1,
+            exception: 0xC000_0005,
+            address: 0x1_2345,
+            thread: 7,
+            ..CrashData::default()
+        };
+        let fake = FakeDumpWriter::new(dump::DumpResult::Written { bytes: 99 });
+        let request = dump::DumpRequest {
+            dump_enabled: state.policy.dump_enabled,
+            dump_handle: state.dump_handle,
+            process_id: state.pid,
+            thread_id: 7,
+            exception_pointers: ptr::null_mut(),
+            directory_wide: &state.dump_dir_wide,
+            free_space_floor_mb: state.policy.free_space_floor_mb,
+        };
+        // SAFETY: guard rejects before calling the fake, which ignores the handle and pointers.
+        let result = unsafe { dump::run_dump(&fake, &request) };
+        assert_eq!(result, dump::DumpResult::Disabled);
+        finish_crash_outcome(&state, &data, result);
+        let record = std::fs::read_to_string(dir.join("record.txt")).expect("read crash record");
+        assert!(record.contains("dump=skipped_disabled"), "{record}");
+        assert!(record.contains("exception=0xC0000005"), "{record}");
+        assert_eq!(
+            fake.calls(),
+            0,
+            "fake dump writer must not run with SIXM_DUMP=0"
+        );
+        let dumps = dmp_files(&dir);
+        assert!(
+            dumps.is_empty(),
+            "SIXM_DUMP=0 must write only the record: {dumps:?}"
+        );
+        close_handle(state.record_handle);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -676,23 +896,49 @@ mod tests {
         })
         .expect("arm crash handling");
         drop(arm);
-        let dumps: Vec<_> = std::fs::read_dir(&dir)
-            .expect("read dir")
-            .filter_map(Result::ok)
-            .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("dmp"))
-            .collect();
+        let dumps = dmp_files(&dir);
         assert!(dumps.is_empty(), "empty dump must be deleted: {dumps:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arm_with_dump_disabled_leaves_no_dmp_file() {
+        let dir = temp_dir("armdisabled");
+        let arm = arm_crash_handling(CrashPolicy {
+            dump_dir: dir.clone(),
+            dump_enabled: false,
+            ..CrashPolicy::default()
+        })
+        .expect("arm crash handling with dump disabled");
+        let dumps = dmp_files(&dir);
+        assert!(
+            dumps.is_empty(),
+            "SIXM_DUMP=0 must not pre-create a .dmp: {dumps:?}"
+        );
+        drop(arm);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn child_crash_writes_record_and_dump() {
         if let Ok(dir) = std::env::var("SIXM_SPIKE_CHILD_CRASH_DIR") {
+            let root = PathBuf::from(dir);
+            let guard = logging::init(
+                Role::Client,
+                &LogSettings {
+                    dir: Some(root.join("logs")),
+                    console: false,
+                    file: true,
+                    ..LogSettings::default()
+                },
+            )
+            .expect("child logging init");
             let arm = arm_crash_handling(CrashPolicy {
-                dump_dir: PathBuf::from(dir),
+                dump_dir: root,
                 ..CrashPolicy::default()
             })
             .expect("child arm crash handling");
+            std::mem::forget(guard);
             std::mem::forget(arm);
             raise_access_violation();
         }
@@ -712,6 +958,23 @@ mod tests {
             assert!(
                 text.contains(&format!("bytes={}", metadata.len())),
                 "record size should match dump: {text}"
+            );
+
+            let log_path = only_file_with_extension(&dir.join("logs"), "log");
+            let log = std::fs::read_to_string(&log_path).expect("read child log");
+            let errors: Vec<_> = log
+                .lines()
+                .filter(|line| line.starts_with("ERROR "))
+                .collect();
+            assert_eq!(
+                errors.len(),
+                1,
+                "expected exactly one error log line: {log}"
+            );
+            assert!(errors[0].contains("0xC0000005"), "{log}");
+            assert!(
+                errors[0].contains(dump_path.to_string_lossy().as_ref()),
+                "error line must name the dump path: {log}"
             );
         });
     }
@@ -734,13 +997,7 @@ mod tests {
             assert!(text.contains("loader_lock_window=1"), "{text}");
             assert!(text.contains("dump=skipped_loader_lock"), "{text}");
             assert!(text.contains("exception=0xC0000005"), "{text}");
-            let dumps: Vec<_> = std::fs::read_dir(dir)
-                .expect("read dir")
-                .filter_map(Result::ok)
-                .filter(|entry| {
-                    entry.path().extension().and_then(|ext| ext.to_str()) == Some("dmp")
-                })
-                .collect();
+            let dumps = dmp_files(dir);
             assert!(
                 dumps.is_empty(),
                 "loader-window crash must leave no .dmp: {dumps:?}"
