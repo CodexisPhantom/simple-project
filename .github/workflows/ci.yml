@@ -77,7 +77,9 @@ jobs:
   windows-clippy:
     name: windows-clippy
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    # Fallback from M0-006: cross-linting to MSVC on Linux fails in ring's build script, which needs
+    # the MSVC toolchain (`lib.exe`). Keep the job name so required checks still match.
+    runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
