@@ -216,10 +216,16 @@ fn draw_frame(
         state.stale = true;
     }
     if state.rtv_heap.is_none() || state.stale {
+        if let Some(pipeline) = state.pipeline.as_mut() {
+            pipeline.drain();
+        }
         ensure_render_targets(state, &device, swap_chain, &desc, width, height)?;
         state.stale = false;
     }
     if state.pipeline.is_none() || state.pipeline_format != desc.Format {
+        if let Some(pipeline) = state.pipeline.as_mut() {
+            pipeline.drain();
+        }
         let texture = pipeline::texture_data();
         let made = QuadPipeline::new(&device, desc.Format, texture)?;
         state.pipeline = Some(made);
@@ -247,7 +253,11 @@ fn draw_frame(
     let Some(pipeline) = state.pipeline.as_mut() else {
         return Ok(false);
     };
-    pipeline.draw(&state.queue, &back_buffer, rtv, width, height, frame)
+    let queue = state
+        .queue
+        .as_ref()
+        .ok_or_else(|| "command queue already released".to_owned())?;
+    pipeline.draw(queue, &back_buffer, rtv, width, height, frame)
 }
 
 fn ensure_render_targets(

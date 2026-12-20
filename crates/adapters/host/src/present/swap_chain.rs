@@ -48,13 +48,20 @@ impl WindowFacts {
     }
 }
 
+/// The permanent creation filter: same process and no auxiliary overlay
+/// extended style. Visibility and client size are checked separately because a
+/// game window can still be hidden or unsized when its swap chain is created.
+pub(crate) fn is_candidate_window(facts: WindowFacts) -> bool {
+    facts.belongs_to_process
+        && facts.ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) == 0
+}
+
 /// The game-window predicate: in this process, visible, not a tool/overlay
 /// window and at least `MIN_GAME_CLIENT`. The layer's own auxiliary swap
 /// chains fail one of these tests and are ignored.
 pub(crate) fn is_game_window(facts: WindowFacts) -> bool {
-    facts.belongs_to_process
+    is_candidate_window(facts)
         && facts.visible
-        && facts.ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) == 0
         && facts.client_width >= MIN_GAME_CLIENT.0
         && facts.client_height >= MIN_GAME_CLIENT.1
 }
@@ -110,7 +117,7 @@ impl SwapChainKey {
 /// One swap chain's mutable D3D12 state, behind its own mutex.
 pub(crate) struct PresentState {
     pub(crate) key: SwapChainKey,
-    pub(crate) queue: ID3D12CommandQueue,
+    pub(crate) queue: Option<ID3D12CommandQueue>,
     pub(crate) device: Option<ID3D12Device>,
     pub(crate) format: DXGI_FORMAT,
     pub(crate) width: u32,
@@ -135,7 +142,7 @@ impl PresentState {
     ) -> Self {
         Self {
             key,
-            queue,
+            queue: Some(queue),
             device: None,
             format,
             width,
@@ -156,11 +163,15 @@ impl PresentState {
         if let Some(device) = &self.device {
             return Ok(device.clone());
         }
+        let queue = self
+            .queue
+            .as_ref()
+            .ok_or_else(|| "command queue already released".to_owned())?;
         let mut device: Option<ID3D12Device> = None;
-        // SAFETY: `self.queue` is a live command queue; `GetDevice` writes an
+        // SAFETY: `queue` is a live command queue; `GetDevice` writes an
         // owned device interface into the out parameter.
         unsafe {
-            self.queue
+            queue
                 .GetDevice(&mut device)
                 .map_err(|error| format!("command queue GetDevice failed: {error}"))?;
         }
@@ -169,19 +180,26 @@ impl PresentState {
         Ok(device)
     }
 
-    /// Drop the back-buffer views and pipeline after a resize or before
-    /// retirement; the next present rebuilds them.
+    /// Wait for our in-flight GPU work and drop the back-buffer views after a
+    /// resize; only `rtv_heap` holds back-buffer views, so the pipeline stays
+    /// for the next present unless the format changed.
     pub(crate) fn mark_stale(&mut self) {
+        if let Some(pipeline) = self.pipeline.as_mut() {
+            pipeline.drain();
+        }
         self.rtv_heap = None;
         self.rtv_start = 0;
         self.rtv_step = 0;
-        self.pipeline = None;
         self.stale = true;
     }
 
-    /// Permanently retire this swap chain state.
+    /// Permanently retire this swap chain state: drain our GPU work, drop the
+    /// pipeline and release the old device/queue interfaces.
     pub(crate) fn retire(&mut self) {
         self.mark_stale();
+        self.pipeline = None;
+        self.queue = None;
+        self.device = None;
         self.retired = true;
     }
 
@@ -201,6 +219,10 @@ struct Entry {
 impl Entry {
     fn is_game(&self) -> bool {
         !self.retired && is_game_window(self.window)
+    }
+
+    fn is_candidate(&self) -> bool {
+        !self.retired && is_candidate_window(self.window)
     }
 }
 
@@ -267,6 +289,52 @@ impl Registry {
             .and_then(|entry| entry.state.clone())
     }
 
+    /// The active state for `swap_chain` at present time. A same-process,
+    /// non-excluded candidate that was hidden or too small at creation is
+    /// re-probed through `probe` until it passes the game-window predicate.
+    pub(crate) fn state_for_present<F>(
+        &self,
+        swap_chain: usize,
+        probe: F,
+    ) -> Option<Arc<Mutex<PresentState>>>
+    where
+        F: FnOnce(HWND) -> WindowFacts,
+    {
+        let unconfirmed_hwnd = {
+            let inner = self.lock();
+            if let Some(entry) = inner
+                .entries
+                .iter()
+                .rev()
+                .find(|entry| entry.is_game() && entry.key.swap_chain == swap_chain)
+            {
+                return entry.state.clone();
+            }
+            inner
+                .entries
+                .iter()
+                .rev()
+                .find(|entry| entry.is_candidate() && entry.key.swap_chain == swap_chain)
+                .map(|entry| entry.key.hwnd)
+        }?;
+        let window = probe(HWND(unconfirmed_hwnd as *mut std::ffi::c_void));
+        self.apply_window(swap_chain, unconfirmed_hwnd, window)
+    }
+
+    fn apply_window(
+        &self,
+        swap_chain: usize,
+        hwnd: usize,
+        window: WindowFacts,
+    ) -> Option<Arc<Mutex<PresentState>>> {
+        let mut inner = self.lock();
+        let entry = inner.entries.iter_mut().rev().find(|entry| {
+            !entry.retired && entry.key.swap_chain == swap_chain && entry.key.hwnd == hwnd
+        })?;
+        entry.window = window;
+        entry.is_game().then(|| entry.state.clone()).flatten()
+    }
+
     /// Retire one swap chain (for example when its window is replaced). The
     /// state drops its views and pipeline and is not acted on again.
     #[cfg(test)]
@@ -320,7 +388,9 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::{Registry, SwapChainKey, WindowFacts};
-    use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
 
     #[test]
     fn registry_retires_old_entries_when_retired() {
@@ -348,5 +418,42 @@ mod tests {
             registry.game_swap_chains(),
             vec![SwapChainKey::new(1, 1, 10)]
         );
+    }
+
+    #[test]
+    fn hidden_candidate_is_reprobed_until_it_becomes_the_game_window() {
+        let registry = Registry::new();
+        let hidden = WindowFacts {
+            visible: false,
+            ..WindowFacts::game_for_test(1920, 1080)
+        };
+        registry.register_fake(SwapChainKey::new(9, 1, 100), hidden);
+        assert!(!registry.acts_on(9));
+        let _ = registry.apply_window(9, 100, WindowFacts::game_for_test(1280, 720));
+        assert!(registry.acts_on(9));
+    }
+
+    #[test]
+    fn candidate_filter_rejects_only_foreign_or_excluded_windows() {
+        let game = WindowFacts::game_for_test(1920, 1080);
+        let hidden_and_small = WindowFacts {
+            visible: false,
+            client_width: 64,
+            client_height: 64,
+            ..game
+        };
+        assert!(super::is_candidate_window(game));
+        assert!(super::is_candidate_window(hidden_and_small));
+        assert!(!super::is_game_window(hidden_and_small));
+        assert!(!super::is_candidate_window(WindowFacts {
+            belongs_to_process: false,
+            ..game
+        }));
+        for ex_style in [WS_EX_TOOLWINDOW.0, WS_EX_NOACTIVATE.0, WS_EX_TRANSPARENT.0] {
+            assert!(!super::is_candidate_window(WindowFacts {
+                ex_style,
+                ..game
+            }));
+        }
     }
 }

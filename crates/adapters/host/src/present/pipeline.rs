@@ -9,7 +9,7 @@ use std::ptr::null_mut;
 use std::sync::{Arc, OnceLock};
 
 use sixm_ui::{AlphaMode, CompositeFrame};
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{CloseHandle, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, ID3DBlob};
 use windows::Win32::Graphics::Direct3D12::{
@@ -46,6 +46,7 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 use windows::core::{Interface, PCSTR};
 
 const SHADER: &str = r#"
@@ -325,8 +326,12 @@ fn create_pipeline_state(
 ) -> Result<ID3D12PipelineState, String> {
     let mut rtv_formats = [DXGI_FORMAT_UNKNOWN; 8];
     rtv_formats[0] = format;
+    // SAFETY: `root` stays alive across `CreateGraphicsPipelineState`; the
+    // copied interface pointer is held in `ManuallyDrop` so the descriptor
+    // borrows it without an AddRef/Release pair.
+    let borrowed_root = unsafe { std::ptr::read(root) };
     let desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
-        pRootSignature: ManuallyDrop::new(Some(root.clone())),
+        pRootSignature: ManuallyDrop::new(Some(borrowed_root)),
         VS: D3D12_SHADER_BYTECODE {
             pShaderBytecode: vs.as_ptr().cast(),
             BytecodeLength: vs.len(),
@@ -619,6 +624,9 @@ impl QuadPipeline {
     ) -> Result<bool, String> {
         // SAFETY: reading the completed fence value has no preconditions.
         let completed = unsafe { self.fence.GetCompletedValue() };
+        if completed == u64::MAX {
+            return Err("fence completed value is u64::MAX (D3D12 device removed)".to_owned());
+        }
         let Some(slot_index) = self
             .slots
             .iter()
@@ -646,24 +654,78 @@ impl QuadPipeline {
             self.slots.push(slot);
             return Err(format!("recording composite failed: {error}"));
         }
-        let command_list: ID3D12CommandList = slot
-            .list
-            .cast()
-            .map_err(|error| format!("command list cast failed: {error}"))?;
+        let command_list: ID3D12CommandList = match slot.list.cast() {
+            Ok(list) => list,
+            Err(error) => {
+                slot.fence_value = 0;
+                self.slots.push(slot);
+                return Err(format!("command list cast failed: {error}"));
+            }
+        };
         // SAFETY: the list is closed and recorded against a completed
         // allocator; the queue is the live queue recorded at swap-chain
         // creation.
-        unsafe {
+        let signal = unsafe {
             queue.ExecuteCommandLists(&[Some(command_list)]);
+            self.needs_upload = false;
             self.fence_value = self.fence_value.saturating_add(1);
-            queue
-                .Signal(&self.fence, self.fence_value)
-                .map_err(|error| format!("queue Signal failed: {error}"))?;
+            queue.Signal(&self.fence, self.fence_value)
+        };
+        if let Err(error) = signal {
+            slot.fence_value = self.fence_value;
+            self.slots.push(slot);
+            return Err(format!("queue Signal failed: {error}"));
         }
         slot.fence_value = self.fence_value;
-        self.needs_upload = false;
         self.slots.push(slot);
         Ok(true)
+    }
+
+    /// Wait for every command list this pipeline submitted to finish, so its
+    /// allocators, pipeline states, descriptor heaps and resources can be
+    /// released safely.
+    pub(crate) fn drain(&mut self) {
+        if self.fence_value == 0 {
+            return;
+        }
+        // SAFETY: querying the fence value has no preconditions.
+        let completed = unsafe { self.fence.GetCompletedValue() };
+        if completed == u64::MAX {
+            tracing::warn!("present pipeline drain skipped: D3D12 device removed");
+            return;
+        }
+        if completed >= self.fence_value {
+            return;
+        }
+        // SAFETY: CreateEventW has no pointer preconditions and the returned
+        // event handle is closed below.
+        let event = match unsafe { CreateEventW(None, false, false, windows::core::PCWSTR::null()) }
+        {
+            Ok(event) => event,
+            Err(error) => {
+                tracing::warn!(%error, "present pipeline drain: CreateEventW failed");
+                return;
+            }
+        };
+        // SAFETY: `event` is a live event handle and the fence is live.
+        unsafe {
+            match self.fence.SetEventOnCompletion(self.fence_value, event) {
+                Ok(()) => {
+                    let wait = WaitForSingleObject(event, INFINITE);
+                    if wait != WAIT_OBJECT_0 {
+                        tracing::warn!(
+                            wait = wait.0,
+                            "present pipeline drain: WaitForSingleObject failed"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "present pipeline drain: SetEventOnCompletion failed");
+                }
+            }
+            // SAFETY: `event` was created above and is closed once.
+            let _ = CloseHandle(event);
+        }
     }
 
     /// Record the upload (once), the barriers and one quad per visible entry.
@@ -746,22 +808,7 @@ impl QuadPipeline {
             let Some((left, top, right, bottom)) = clip_quad(quad, width, height) else {
                 continue;
             };
-            let width_f = width as f32;
-            let height_f = height as f32;
-            let x0 = (left as f32 / width_f) * 2.0 - 1.0;
-            let x1 = (right as f32 / width_f) * 2.0 - 1.0;
-            let y_top = 1.0 - (top as f32 / height_f) * 2.0;
-            let y_bottom = 1.0 - (bottom as f32 / height_f) * 2.0;
-            let constants: [f32; 8] = [
-                x0,
-                y_top,
-                x1 - x0,
-                y_top - y_bottom,
-                quad.src.u0,
-                quad.src.v0,
-                quad.src.u1,
-                quad.src.v1,
-            ];
+            let constants = quad_constants(quad, width, height);
             let scissor = RECT {
                 left,
                 top,
@@ -790,6 +837,35 @@ impl QuadPipeline {
         unsafe { list.ResourceBarrier(&[to_present]) };
         Ok(())
     }
+}
+
+impl Drop for QuadPipeline {
+    fn drop(&mut self) {
+        self.drain();
+    }
+}
+
+fn quad_constants(quad: &sixm_ui::FrameQuad, width: u32, height: u32) -> [f32; 8] {
+    let width_f = width.max(1) as f32;
+    let height_f = height.max(1) as f32;
+    let left = quad.dst.x as f32;
+    let top = quad.dst.y as f32;
+    let right = quad.dst.x.saturating_add_unsigned(quad.dst.width) as f32;
+    let bottom = quad.dst.y.saturating_add_unsigned(quad.dst.height) as f32;
+    let x0 = (left / width_f) * 2.0 - 1.0;
+    let x1 = (right / width_f) * 2.0 - 1.0;
+    let y_top = 1.0 - (top / height_f) * 2.0;
+    let y_bottom = 1.0 - (bottom / height_f) * 2.0;
+    [
+        x0,
+        y_top,
+        x1 - x0,
+        y_top - y_bottom,
+        quad.src.u0,
+        quad.src.v0,
+        quad.src.u1,
+        quad.src.v1,
+    ]
 }
 
 fn transition_barrier(
@@ -892,5 +968,25 @@ mod tests {
             height: 0,
             rgba: Vec::new(),
         };
+    }
+
+    #[test]
+    fn quad_constants_use_unclipped_rect_so_scissor_crops() {
+        let quad = FrameQuad {
+            page: PageId::new(1),
+            texture: TextureToken::new(NonZeroU64::new(1).unwrap()),
+            dst: PixelRect::new(-10, 20, 40, 30),
+            src: UvRect::new(0.0, 0.0, 1.0, 1.0),
+            alpha: AlphaMode::Premultiplied,
+            z: 0,
+        };
+        assert_eq!(super::clip_quad(&quad, 100, 100), Some((0, 20, 30, 50)));
+        let constants = super::quad_constants(&quad, 100, 100);
+        let close = |actual: f32, expected: f32| (actual - expected).abs() < 1e-5;
+        assert!(close(constants[0], -1.2), "x0 = {}", constants[0]);
+        assert!(close(constants[1], 0.6), "y_top = {}", constants[1]);
+        assert!(close(constants[2], 0.8), "width = {}", constants[2]);
+        assert!(close(constants[3], 0.6), "height = {}", constants[3]);
+        assert_eq!(&constants[4..], &[0.0, 0.0, 1.0, 1.0]);
     }
 }
