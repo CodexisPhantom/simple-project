@@ -21,6 +21,7 @@ tracing = { workspace = true }
 retour = { workspace = true }
 serde_json = { workspace = true }
 sixm-common = { path = "../../core/common", version = "0.1.0" }
+sixm-game-api = { path = "../../core/game-api", version = "0.1.0" }
 sixm-layers = { path = "../layers", version = "0.1.0" }
 sixm-telemetry = { path = "../../core/telemetry", version = "0.1.0" }
 windows-sys = { workspace = true }

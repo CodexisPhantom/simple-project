@@ -779,6 +779,51 @@ spike 9). Placement: `sixm-host::input`, function detours through the same detou
   required, and whether the game uses raw input (`WM_INPUT`), which no detour of these functions can
   suppress.
 
+### Spike 9 result
+
+Implemented in `sixm-host::input` (`crates/adapters/host/src/input.rs`) and
+`sixm-host::input::capture` (`crates/adapters/host/src/input/capture.rs`). Local Windows harness,
+2026-12-20; the in-game run is pending (no playable game/UI harness in this environment).
+
+- **Capture list (API detours):** `GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState`
+  (`user32.dll`) and `XInputGetState` (`xinput1_4.dll`). While captured they return "up" to the
+  game: `0` for the key-state calls, a zeroed 256-byte array for `GetKeyboardState`, and
+  `ERROR_SUCCESS` with a neutral `XINPUT_STATE` for `XInputGetState`; the game sees no input and the
+  captured path never calls the original or takes a lock. Our own polling uses
+  `poll_real_async_key_state`, `poll_real_key_state`, `poll_real_keyboard_state` and
+  `poll_real_xinput_state`, which call the trampolines and return the real state. Detours go
+  through `detour::Detour` (ADR-0023).
+- **Raw-input verdict:** `to measure` in-game. Diagnostic mode `SIXM_SPIKE_INPUT_DIAG=1` logs every
+  distinct `(api, caller module, caller RVA)` once, using fixed-size lock-free seen sets, for the
+  four poll APIs and for diagnostic-only detours on `RegisterRawInputDevices`, `GetRawInputData`
+  and `GetRawInputBuffer`. Release logs `input api enumeration summary` with `apis_seen`,
+  `raw_input_sites` and `raw_input_seen`. The local harness installed all seven detours and logged
+  the calling exe and RVAs (for example `GetAsyncKeyState caller_rva=0x15af`), and a null
+  `RegisterRawInputDevices` probe logged `raw_input=true`; no game process was run, so whether the
+  game reads `WM_INPUT` stays `to measure`. If the in-game run shows any of the three raw-input
+  APIs, the recommendation is a low-level hook plus `RIDEV` removal on capture (M2 work, not built
+  here).
+- **Release triggers:** `ui_close` (including a dropped UI `Subscription`, the killed-UI fault
+  path), `resource_stop`, `connection_loss` and `process_shutdown`
+  (`DllMain(DLL_PROCESS_DETACH)` clears the capture atomic lock-free). `release(trigger)` is
+  idempotent and logs `input capture released trigger="<name>"`; the `DllMain` detach path cannot
+  log under the loader lock. Releasing does not replay swallowed keys; the game reads current
+  hardware state on its next poll (one frame at most).
+- **Detour cost:** local Windows release harness (5,000,000 calls each, diagnostic off) measured
+  the captured `GetAsyncKeyState` path at **2.82 ns/call**, the real trampoline read at
+  507.30 ns/call (the original API cost), and `forward` plus the bounded SPSC queue push at
+  4.22 ns/call. Against B1 (≤1 ms per frame) a press/release storm is negligible, so no new §5.2
+  counter is material.
+- **Tests:** `cargo test -p sixm-host` includes `input::tests::capture_release_round_trip` (100
+  capture/release rounds against a fake polling table; the game sees up and our real poll keeps the
+  pressed state while captured) and `input::tests::release_is_idempotent`, plus forced UI-loss
+  release, process detach, forwarding decision, bounded queue and queue drain tests, and the
+  diagnostic seen-set/module lookup tests.
+- **Pending in-game checks:** 100 capture/release iterations with no key left swallowed, the in-game
+  enumeration (`SIXM_SPIKE_INPUT_DIAG=1`) with caller module/RVA and the `WM_INPUT` verdict, and
+  the forced UI-kill log on the game process. The local fault-path check exercised the same state
+  transition and `ui_close` log line without the game.
+
 ## 16. Present hook placement
 
 Placement and threading are [ADR-0019](decisions/0019-present-hook.md): detour the code of
@@ -1312,8 +1357,11 @@ Each step is one or two issues of size S or M.
 7. Does the carrier fire in menus, pause and loading screens, and at what rate per frame? Depends on
    M1 spike 3.
 8. Does the create path need a fiber after all? Depends on M1 spike 5.
-9. Which functions does the game actually poll for input, and does it use raw input? Depends on M1
-   spike 9.
+9. Which functions does the game actually poll for input, and does it use raw input? Partially
+   resolved by M1 spike 9 (2026-12-20): the capture list in §15 is `GetAsyncKeyState`, `GetKeyState`,
+   `GetKeyboardState` and `XInputGetState`; `SIXM_SPIKE_INPUT_DIAG=1` logs each distinct poll API
+   with caller module/RVA and whether raw-input APIs are used. The in-game enumeration and the
+   `WM_INPUT` verdict are `to measure` (no game run in this environment).
 10. What is the measured cost of one native call and of one scan on 1.0.2.1? The budgets in §8 and
     §9 are initial figures; M1 spikes 2 and 4 replace them.
 11. What are 1.0.2.1's headers SHA-256 and CodeView GUID and age, so the build file can be

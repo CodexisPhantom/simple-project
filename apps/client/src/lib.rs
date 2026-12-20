@@ -30,6 +30,7 @@ use windows_sys::Win32::System::Threading::CreateThread;
 
 const DLL_PROCESS_ATTACH: u32 = 1;
 const DLL_THREAD_ATTACH: u32 = 2;
+const DLL_PROCESS_DETACH: u32 = 0;
 
 /// The DLL entry point.
 #[unsafe(no_mangle)]
@@ -61,6 +62,7 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_v
         DLL_THREAD_ATTACH if attach::fault_in_dllmain() && crash::is_armed() => {
             crash::raise_access_violation();
         }
+        DLL_PROCESS_DETACH => sixm_host::input::on_process_detach(),
         _ => {}
     }
     loader_window::exit();

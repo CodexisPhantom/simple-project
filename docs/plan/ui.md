@@ -280,6 +280,16 @@ function, taking the same two booleans.
 - A page never receives input it did not ask for: unfocused pages get no key events, and only the
   focused page receives mouse events.
 
+**Spike 9 result (local Windows harness, 2026-12-20; in-game run pending):** capture list:
+`GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState`, `XInputGetState`. Raw-input verdict:
+`to measure` in-game; `SIXM_SPIKE_INPUT_DIAG=1` logs every distinct api/caller-module/RVA and also
+watches `RegisterRawInputDevices`, `GetRawInputData` and `GetRawInputBuffer`, and the release log
+states `raw_input_seen`. If any raw-input API is seen, the recommendation is a low-level hook plus
+`RIDEV` removal on capture (M2 work, not built here). Release triggers: `ui_close` (including a
+dropped UI `Subscription` / killed UI side), `resource_stop`, `connection_loss`,
+`process_shutdown`; `release(trigger)` is idempotent and logs the trigger name. The local fault-path
+check releases within one game poll and logs `ui_close`; the in-game forced-kill check is pending.
+
 ## 8. Lifecycle, process model and install layout
 
 State machine, per client process:
@@ -820,7 +830,11 @@ counted in §8.
    called mid-process is acceptable (D1's disconnect-and-rejoin)? Spike 8. If not, the browser process
    moves into `sixm-ui-helper` and needs an ADR.
 6. Which APIs does the game poll for keyboard and mouse, and does it also read raw input
-   (`WM_INPUT`), which would bypass a `GetAsyncKeyState` detour? Spike 9.
+   (`WM_INPUT`), which would bypass a `GetAsyncKeyState` detour? Partially resolved by M1 spike 9:
+   the capture list is `GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState` and `XInputGetState`
+   (§7, [game-adapter.md §15](game-adapter.md#15-input-hook)); `SIXM_SPIKE_INPUT_DIAG=1` logs the
+   in-game enumeration and raw-input API use, which remains `to measure` (no game run in this
+   environment).
 7. Does `CefInitialize` with `multi_threaded_message_loop = 1` work under Wine/Proton, or is an
    external message loop pumped from a SixM thread required? Spike 12 (extension of spike 8).
 8. Does Chromium's sandbox start under Wine/Proton, or does SixM need `no_sandbox` on Linux, and what
