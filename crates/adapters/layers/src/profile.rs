@@ -231,8 +231,14 @@ pub fn profile(id: LayerId) -> &'static LayerProfile {
 }
 
 /// The profile override directory under a per-user application data folder (`SixM/layers`).
-pub fn override_dir(local_appdata: &Path) -> PathBuf {
-    local_appdata.join("SixM").join("layers")
+///
+/// Returns `None` when `local_appdata` is empty: an empty value counts as unset, so overrides
+/// are never read from a current-directory-relative path.
+pub fn override_dir(local_appdata: &Path) -> Option<PathBuf> {
+    if local_appdata.as_os_str().is_empty() {
+        return None;
+    }
+    Some(local_appdata.join("SixM").join("layers"))
 }
 
 /// Load one profile, preferring `<override_dir>/<id>.toml` over the embedded text.
@@ -240,7 +246,7 @@ pub fn override_dir(local_appdata: &Path) -> PathBuf {
 /// An override file is parsed and validated by the same strict schema as the shipped profiles;
 /// an invalid override is returned as an error instead of falling back silently.
 pub fn load_profile(id: LayerId, override_dir: Option<&Path>) -> Result<LayerProfile> {
-    if let Some(dir) = override_dir {
+    if let Some(dir) = override_dir.filter(|dir| !dir.as_os_str().is_empty()) {
         let path = dir.join(format!("{}.toml", id.as_str()));
         match std::fs::read_to_string(&path) {
             Ok(text) => return parse_profile(id.as_str(), &text),
@@ -262,12 +268,13 @@ pub fn load_profiles(override_dir: Option<&Path>) -> Result<Vec<LayerProfile>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        EMBEDDED_PROFILES, all_profiles, load_profile, load_profiles, parse_profile, profile,
+        EMBEDDED_PROFILES, all_profiles, load_profile, load_profiles, override_dir, parse_profile,
+        profile,
     };
     use crate::layer::{
         Evidence, FolderKind, FolderSpec, GAME_EXE_PLACEHOLDER, LayerId, SupportState, TO_MEASURE,
     };
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -399,6 +406,16 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn override_dir_requires_non_empty_local_appdata() {
+        let local = PathBuf::from("local-app-data");
+        assert_eq!(
+            override_dir(&local),
+            Some(local.join("SixM").join("layers"))
+        );
+        assert_eq!(override_dir(Path::new("")), None);
     }
 
     #[test]
