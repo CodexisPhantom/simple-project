@@ -22,7 +22,7 @@ use crate::detour;
 use crate::error::{Result, last_error};
 use crate::ffi;
 use crate::profile;
-use crate::status::{ClientStatus, LoaderState, Phase};
+use crate::status::{ClientStatus, GameBuild, LoaderState, Phase};
 
 /// The single-instance mutex name (answers-A Q15, Kerosene's lesson).
 pub const INSTANCE_MUTEX: &str = "Local\\SixM.client";
@@ -228,6 +228,134 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     }
     status.set_loader_state(LoaderState::Initialised);
 
+    let discovered = match crate::image::discover_default() {
+        Ok(discovered) => discovered,
+        Err(error) => {
+            tracing::error!(%error, "game image discovery failed");
+            status.set_loader_state(LoaderState::ImageNotFound);
+            status.write()?;
+            guard.flush();
+            return Ok(());
+        }
+    };
+    // SAFETY: `discover` selected a module mapped for the process lifetime with
+    // `size == OptionalHeader.SizeOfImage`.
+    let parsed_image = match unsafe {
+        sixm_gta6::Image::from_mapped(discovered.base, discovered.size)
+    } {
+        Ok(image) => image,
+        Err(error) => {
+            tracing::error!(module = %discovered.module_name, %error, "selected game image failed to parse");
+            status.set_loader_state(LoaderState::ImageNotFound);
+            status.write()?;
+            guard.flush();
+            return Ok(());
+        }
+    };
+    let build_id = match sixm_gta6::BuildId::compute(&parsed_image) {
+        Ok(build_id) => build_id,
+        Err(error) => {
+            tracing::error!(%error, "game build identity failed");
+            status.set_loader_state(LoaderState::UnsupportedBuild);
+            status.write()?;
+            guard.flush();
+            return Ok(());
+        }
+    };
+    let build_id_stem = build_id.stem();
+    tracing::info!(
+        module = %discovered.module_name,
+        size = discovered.size,
+        build_id = %build_id_stem,
+        timestamp = build_id.timestamp,
+        headers_sha256 = %build_id.headers_hex(),
+        codeview_guid = %build_id.guid_hex(),
+        codeview_age = build_id.age,
+        "game image found"
+    );
+    status.game_build = Some(GameBuild {
+        pe_timestamp: u64::from(build_id.timestamp),
+        image_hash: build_id.image_hash(),
+    });
+    status.set_phase(Phase::ImageFound);
+    status.write()?;
+
+    let build_data = match sixm_gta6::BuildData::load_embedded(&build_id) {
+        Ok(build_data) => build_data,
+        Err(error) => {
+            tracing::error!(
+                build_id = %build_id_stem,
+                %error,
+                "game build is not supported; refusing to start"
+            );
+            status.set_loader_state(LoaderState::UnsupportedBuild);
+            status.write()?;
+            guard.flush();
+            return Ok(());
+        }
+    };
+
+    let scan_started = std::time::Instant::now();
+    let bindings = match sixm_gta6::scan::scan(&parsed_image, &build_data.scan_params()) {
+        Ok(bindings) => bindings,
+        Err(error) => {
+            tracing::error!(%error, "native scan failed; refusing to start");
+            status.set_loader_state(LoaderState::UnsupportedBuild);
+            status.write()?;
+            guard.flush();
+            return Ok(());
+        }
+    };
+    let scan_elapsed = scan_started.elapsed();
+    let required_names = build_data.required_names();
+    let present = required_names.map(|name| {
+        build_data
+            .native_id(name)
+            .and_then(|id| bindings.get(id))
+            .is_some()
+    });
+    tracing::info!(
+        pdata_entries = parsed_image.pdata_entries(),
+        bound = bindings.len(),
+        expected = build_data.scan.expected_natives,
+        scan_ms = scan_elapsed.as_secs_f64() * 1000.0,
+        "native scan complete"
+    );
+    tracing::info!(
+        bound = bindings.len(),
+        carrier = %required_names[0],
+        carrier_present = present[0],
+        frame_gate = %required_names[1],
+        frame_gate_present = present[1],
+        thread_probe = %required_names[2],
+        thread_probe_present = present[2],
+        "native scan required-name dump"
+    );
+    guard.flush();
+
+    if let Some(missing) = required_names
+        .iter()
+        .zip(present)
+        .find_map(|(name, bound)| (!bound).then_some(*name))
+    {
+        tracing::error!(native = %missing, "required native missing from scan; refusing to start");
+        status.set_loader_state(LoaderState::UnsupportedBuild);
+        status.write()?;
+        guard.flush();
+        return Ok(());
+    }
+    if bindings.len() < build_data.scan.min_bound_natives {
+        tracing::error!(
+            bound = bindings.len(),
+            minimum = build_data.scan.min_bound_natives,
+            "native scan below min_bound_natives; refusing to start"
+        );
+        status.set_loader_state(LoaderState::UnsupportedBuild);
+        status.write()?;
+        guard.flush();
+        return Ok(());
+    }
+
     match detour::install_probe() {
         Ok(()) => {
             let before = detour::probe_calls();
@@ -248,8 +376,6 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         tracing::warn!(%error, "input hooks failed to install");
     }
 
-    status.set_phase(Phase::ImageFound);
-    status.write()?;
     status.set_phase(Phase::GameApiReady);
     status.write()?;
     status.set_phase(Phase::InGame);

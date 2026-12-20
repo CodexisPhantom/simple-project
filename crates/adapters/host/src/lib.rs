@@ -18,6 +18,7 @@
 //! `attach::worker_thread` (spawned by `sixm-client`'s `DllMain`), `attach::fault_mode`,
 //! `crash::arm_crash_handling`, `crash::loader_window::{enter, exit, is_inside}`,
 //! `crash::raise_access_violation`, `detour::{install_probe, probe_calls, call_target}`,
+//! `image::{discover, discover_default, select_candidate}`,
 //! `input::{install, capture, release, captured, subscribe, producer}`,
 //! `profile::{HostProfile, detect, active}` and `status::{ClientStatus, Phase, LoaderState}`. The
 //! spike modules are behind the default-on `spike` cargo feature and are deleted at M1 exit
@@ -36,6 +37,8 @@ pub mod detour;
 pub mod error;
 #[cfg(feature = "spike")]
 mod ffi;
+#[cfg(feature = "spike")]
+pub mod image;
 #[cfg(feature = "spike")]
 pub mod input;
 pub mod profile;

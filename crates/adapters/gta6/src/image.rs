@@ -1,0 +1,357 @@
+//! The mapped PE image view: headers, sections, exception directory and CodeView record.
+//!
+//! Every byte is read through [`crate::memory::image_bytes`]'s image-range check; a malformed
+//! header or directory can only produce an error or no CodeView record, never an out-of-image
+//! read.
+
+use std::ops::Range;
+
+use crate::error::{Error, Result};
+use crate::memory;
+
+const DOS_HEADER_LEN: usize = 64;
+const DOS_MAGIC: u16 = 0x5A4D;
+const PE_SIGNATURE: &[u8; 4] = b"PE\0\0";
+const PE32_PLUS_MAGIC: u16 = 0x20B;
+const FILE_HEADER_LEN: usize = 20;
+const OPTIONAL_HEADER_MIN: usize = 112;
+const SECTION_HEADER_LEN: usize = 40;
+const DATA_DIRECTORY_LEN: usize = 8;
+const EXCEPTION_DIRECTORY_INDEX: usize = 3;
+const DEBUG_DIRECTORY_INDEX: usize = 6;
+const DEBUG_DIRECTORY_LEN: usize = 28;
+const DEBUG_TYPE_CODEVIEW: u32 = 2;
+const CODEVIEW_HEADER_LEN: usize = 24;
+const RUNTIME_FUNCTION_LEN: usize = 12;
+
+/// One mapped PE section header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Section {
+    /// Section name without trailing NUL bytes.
+    pub name: String,
+    /// Virtual address relative to the image base.
+    pub virtual_address: u32,
+    /// Virtual size in bytes.
+    pub virtual_size: u32,
+}
+
+/// The `RSDS` CodeView record of a mapped image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeView {
+    /// The 16-byte GUID as stored in the record.
+    pub guid: [u8; 16],
+    /// The CodeView age.
+    pub age: u32,
+    /// The NUL-terminated PDB path.
+    pub pdb_name: String,
+}
+
+/// A parsed view of a mapped 64-bit PE image.
+#[derive(Clone, Debug)]
+pub struct Image {
+    base: *const u8,
+    size: usize,
+    e_lfanew: usize,
+    size_of_headers: usize,
+    size_of_image: usize,
+    timestamp: u32,
+    sections: Vec<Section>,
+    exception_directory: (u32, u32),
+    code_view: Option<CodeView>,
+}
+
+impl Image {
+    /// Parse the headers of the mapped PE image at `base` covering `size` readable bytes.
+    ///
+    /// # Safety
+    /// `base` must point to a readable mapping of at least `size` bytes that stays valid for
+    /// as long as the returned [`Image`] is used.
+    pub unsafe fn from_mapped(base: *const u8, size: usize) -> Result<Self> {
+        if base.is_null() {
+            return Err(Error::InvalidImage {
+                reason: "null image base",
+            });
+        }
+        // SAFETY: the caller guarantees `base..base+size` is readable; the DOS header is
+        // checked against `size` by `image_bytes`.
+        let dos = unsafe { memory::image_bytes(base, size, 0, DOS_HEADER_LEN)? };
+        let magic = u16::from_le_bytes([dos[0], dos[1]]);
+        if magic != DOS_MAGIC {
+            return Err(Error::InvalidImage {
+                reason: "missing MZ signature",
+            });
+        }
+        let e_lfanew = u32::from_le_bytes([dos[0x3c], dos[0x3d], dos[0x3e], dos[0x3f]]) as usize;
+        if e_lfanew < DOS_HEADER_LEN {
+            return Err(Error::InvalidImage {
+                reason: "e_lfanew overlaps the DOS header",
+            });
+        }
+        let nt_offset = e_lfanew.checked_add(4).ok_or(Error::InvalidImage {
+            reason: "e_lfanew overflow",
+        })?;
+        // SAFETY: same readable mapping guarantee; the range is checked against `size`.
+        let signature = unsafe { memory::image_bytes(base, size, e_lfanew, 4)? };
+        if signature != PE_SIGNATURE {
+            return Err(Error::InvalidImage {
+                reason: "missing PE signature",
+            });
+        }
+        // SAFETY: same readable mapping guarantee; the range is checked against `size`.
+        let file_header = unsafe { memory::image_bytes(base, size, nt_offset, FILE_HEADER_LEN)? };
+        let number_of_sections = u16::from_le_bytes([file_header[2], file_header[3]]) as usize;
+        let timestamp = u32::from_le_bytes([
+            file_header[4],
+            file_header[5],
+            file_header[6],
+            file_header[7],
+        ]);
+        let size_of_optional = u16::from_le_bytes([file_header[16], file_header[17]]) as usize;
+        if size_of_optional < OPTIONAL_HEADER_MIN {
+            return Err(Error::InvalidImage {
+                reason: "optional header is shorter than 112 bytes",
+            });
+        }
+        let optional_offset =
+            nt_offset
+                .checked_add(FILE_HEADER_LEN)
+                .ok_or(Error::InvalidImage {
+                    reason: "optional header offset overflow",
+                })?;
+        let optional_end =
+            optional_offset
+                .checked_add(size_of_optional)
+                .ok_or(Error::InvalidImage {
+                    reason: "optional header end overflow",
+                })?;
+        if optional_end > size {
+            return Err(Error::InvalidImage {
+                reason: "truncated PE headers",
+            });
+        }
+        // SAFETY: same readable mapping guarantee; `optional_end <= size` was just checked.
+        let optional =
+            unsafe { memory::image_bytes(base, size, optional_offset, size_of_optional)? };
+        let optional_magic = u16::from_le_bytes([optional[0], optional[1]]);
+        if optional_magic != PE32_PLUS_MAGIC {
+            return Err(Error::InvalidImage {
+                reason: "not a PE32+ image",
+            });
+        }
+        let size_of_image =
+            u32::from_le_bytes([optional[56], optional[57], optional[58], optional[59]]) as usize;
+        let size_of_headers =
+            u32::from_le_bytes([optional[60], optional[61], optional[62], optional[63]]) as usize;
+        if size_of_image == 0 || size_of_image > size {
+            return Err(Error::InvalidImage {
+                reason: "SizeOfImage is zero or exceeds the mapped image",
+            });
+        }
+        if size_of_headers < e_lfanew || size_of_headers > size {
+            return Err(Error::InvalidImage {
+                reason: "SizeOfHeaders is outside the mapped image",
+            });
+        }
+        let rva_count =
+            u32::from_le_bytes([optional[108], optional[109], optional[110], optional[111]])
+                as usize;
+        let available = (size_of_optional - OPTIONAL_HEADER_MIN) / DATA_DIRECTORY_LEN;
+        let directory_count = available.min(rva_count).min(16);
+        let mut exception_directory = (0, 0);
+        let mut debug_directory = (0, 0);
+        for index in 0..directory_count {
+            let offset = OPTIONAL_HEADER_MIN + index * DATA_DIRECTORY_LEN;
+            let rva = u32::from_le_bytes([
+                optional[offset],
+                optional[offset + 1],
+                optional[offset + 2],
+                optional[offset + 3],
+            ]);
+            let dir_size = u32::from_le_bytes([
+                optional[offset + 4],
+                optional[offset + 5],
+                optional[offset + 6],
+                optional[offset + 7],
+            ]);
+            if index == EXCEPTION_DIRECTORY_INDEX {
+                exception_directory = (rva, dir_size);
+            }
+            if index == DEBUG_DIRECTORY_INDEX {
+                debug_directory = (rva, dir_size);
+            }
+        }
+        let section_table_offset = optional_end;
+        let section_bytes =
+            number_of_sections
+                .checked_mul(SECTION_HEADER_LEN)
+                .ok_or(Error::InvalidImage {
+                    reason: "section table size overflow",
+                })?;
+        let section_table_end =
+            section_table_offset
+                .checked_add(section_bytes)
+                .ok_or(Error::InvalidImage {
+                    reason: "section table end overflow",
+                })?;
+        if section_table_end > size {
+            return Err(Error::InvalidImage {
+                reason: "truncated section table",
+            });
+        }
+        // SAFETY: same readable mapping guarantee; `section_table_end <= size` was checked.
+        let section_table =
+            unsafe { memory::image_bytes(base, size, section_table_offset, section_bytes)? };
+        let mut sections = Vec::with_capacity(number_of_sections);
+        for entry in section_table.as_chunks::<SECTION_HEADER_LEN>().0 {
+            let raw_name = &entry[..8];
+            let name_len = raw_name.iter().position(|&byte| byte == 0).unwrap_or(8);
+            let name = String::from_utf8_lossy(&raw_name[..name_len]).into_owned();
+            let virtual_size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
+            let virtual_address = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]);
+            sections.push(Section {
+                name,
+                virtual_address,
+                virtual_size,
+            });
+        }
+
+        // SAFETY: same readable mapping guarantee for `base..base+size`; parse_code_view
+        // bounds-checks every range against `size` and `size_of_image` before reading.
+        let code_view = unsafe { parse_code_view(base, size, size_of_image, debug_directory) };
+
+        Ok(Self {
+            base,
+            size,
+            e_lfanew,
+            size_of_headers,
+            size_of_image,
+            timestamp,
+            sections,
+            exception_directory,
+            code_view,
+        })
+    }
+
+    /// Base address of the mapped image.
+    pub fn base(&self) -> *const u8 {
+        self.base
+    }
+
+    /// Size of the mapped image available for checked reads.
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// `OptionalHeader.SizeOfImage` from the headers.
+    pub fn size_of_image(&self) -> usize {
+        self.size_of_image
+    }
+
+    /// PE `FileHeader.TimeDateStamp`.
+    pub fn timestamp(&self) -> u32 {
+        self.timestamp
+    }
+
+    /// Parsed section headers in table order.
+    pub fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+
+    /// The `.text` section, when present.
+    pub fn text_section(&self) -> Option<&Section> {
+        self.sections.iter().find(|section| section.name == ".text")
+    }
+
+    /// The first valid CodeView `RSDS` record, when present.
+    pub fn code_view(&self) -> Option<&CodeView> {
+        self.code_view.as_ref()
+    }
+
+    /// The exception directory `(VirtualAddress, Size)`.
+    pub fn exception_directory(&self) -> (u32, u32) {
+        self.exception_directory
+    }
+
+    /// Number of `RUNTIME_FUNCTION` entries in the exception directory.
+    pub fn pdata_entries(&self) -> usize {
+        self.exception_directory.1 as usize / RUNTIME_FUNCTION_LEN
+    }
+
+    /// Checked borrow inside the mapped image.
+    pub(crate) fn bytes_at(&self, offset: usize, len: usize) -> Result<&[u8]> {
+        // SAFETY: `Image::from_mapped` guarantees `base..base+self.size` is readable for as
+        // long as this image is alive; `image_bytes` validates the requested range against
+        // `self.size` first.
+        unsafe { memory::image_bytes(self.base, self.size, offset, len) }
+    }
+
+    /// Header byte range hashed by the build identity.
+    pub(crate) fn headers_range(&self) -> Range<usize> {
+        self.e_lfanew..self.size_of_headers
+    }
+}
+
+/// Read and decode the first valid CodeView `RSDS` record from the debug directory.
+///
+/// # Safety
+/// `base` must cover `size` readable bytes for the duration of the call.
+unsafe fn parse_code_view(
+    base: *const u8,
+    size: usize,
+    size_of_image: usize,
+    debug_directory: (u32, u32),
+) -> Option<CodeView> {
+    let (directory_rva, directory_size) = debug_directory;
+    if directory_rva == 0 || (directory_size as usize) < DEBUG_DIRECTORY_LEN {
+        return None;
+    }
+    let directory_end = (directory_rva as usize).checked_add(directory_size as usize)?;
+    if directory_end > size_of_image {
+        return None;
+    }
+    let count = directory_size as usize / DEBUG_DIRECTORY_LEN;
+    let directory_bytes = count.checked_mul(DEBUG_DIRECTORY_LEN)?;
+    // SAFETY: caller guarantees `base..base+size` is readable; `directory_end <=
+    // size_of_image <= size` and `image_bytes` re-checks the range.
+    let directory =
+        unsafe { memory::image_bytes(base, size, directory_rva as usize, directory_bytes).ok()? };
+    for entry in directory.as_chunks::<DEBUG_DIRECTORY_LEN>().0 {
+        let kind = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]);
+        if kind != DEBUG_TYPE_CODEVIEW {
+            continue;
+        }
+        let data_size = u32::from_le_bytes([entry[16], entry[17], entry[18], entry[19]]) as usize;
+        let data_rva = u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]) as usize;
+        if data_rva == 0 || data_size <= CODEVIEW_HEADER_LEN {
+            continue;
+        }
+        let Some(data_end) = data_rva.checked_add(data_size) else {
+            continue;
+        };
+        if data_end > size_of_image {
+            continue;
+        }
+        // SAFETY: caller guarantees `base..base+size` is readable; `data_end <=
+        // size_of_image <= size`, and `image_bytes` re-checks the range.
+        let Ok(data) = (unsafe { memory::image_bytes(base, size, data_rva, data_size) }) else {
+            continue;
+        };
+        if &data[..4] != b"RSDS" {
+            continue;
+        }
+        let mut guid = [0u8; 16];
+        guid.copy_from_slice(&data[4..20]);
+        let age = u32::from_le_bytes([data[20], data[21], data[22], data[23]]);
+        let path = &data[CODEVIEW_HEADER_LEN..];
+        let Some(nul) = path.iter().position(|&byte| byte == 0) else {
+            continue;
+        };
+        let pdb_name = String::from_utf8_lossy(&path[..nul]).into_owned();
+        return Some(CodeView {
+            guid,
+            age,
+            pdb_name,
+        });
+    }
+    None
+}

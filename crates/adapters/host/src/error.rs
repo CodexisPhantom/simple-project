@@ -25,6 +25,15 @@ pub enum Error {
     /// `sixm-telemetry` or `sixm-common` returned an error.
     #[error("telemetry error: {0}")]
     Telemetry(#[from] sixm_telemetry::Error),
+    /// `sixm-gta6` image, identity, build data or scan returned an error.
+    #[error("game adapter error: {0}")]
+    Gta6(#[from] sixm_gta6::Error),
+    /// No game image candidate appeared before the retry budget ended.
+    #[error("game image not found after {attempts} attempts")]
+    ImageNotFound {
+        /// Number of attempts made.
+        attempts: u32,
+    },
     /// Crash handling is already armed in this process.
     #[error("crash handling is already armed")]
     AlreadyArmed,

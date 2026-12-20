@@ -1,0 +1,68 @@
+//! The one error type of `sixm-gta6`.
+
+use thiserror::Error;
+
+/// Errors returned by image parsing, build identity, build data and the native scan.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// A read range lies outside the mapped image.
+    #[error("image range {offset:#x}+{len:#x} is outside the {size:#x}-byte image")]
+    ImageRange {
+        /// Offset from the image base.
+        offset: usize,
+        /// Requested byte length.
+        len: usize,
+        /// Size of the mapped image.
+        size: usize,
+    },
+    /// The mapped bytes are not a supported 64-bit PE image.
+    #[error("invalid PE image: {reason}")]
+    InvalidImage {
+        /// What failed validation.
+        reason: &'static str,
+    },
+    /// The image has no usable CodeView record.
+    #[error("image has no CodeView RSDS record")]
+    MissingCodeView,
+    /// A required build-data field is still `to measure`.
+    #[error("build data field `{field}` is still `to measure`")]
+    ToMeasure {
+        /// Dotted field name.
+        field: String,
+    },
+    /// A build-data field is missing or has the wrong shape.
+    #[error("build data field `{field}` is invalid: {reason}")]
+    InvalidField {
+        /// Dotted field name.
+        field: String,
+        /// What failed validation.
+        reason: String,
+    },
+    /// The build-data schema version is not understood.
+    #[error("unsupported build data schema {found} (expected {expected})")]
+    UnknownSchema {
+        /// Schema found in the file.
+        found: u64,
+        /// Schema this crate understands.
+        expected: u64,
+    },
+    /// The build-data `id` does not equal the identity stem.
+    #[error("build data id `{id}` does not match identity stem `{stem}`")]
+    IdMismatch {
+        /// `id` from the file.
+        id: String,
+        /// Stem computed from `[identity]`.
+        stem: String,
+    },
+    /// No embedded build data matches the computed build id.
+    #[error("unknown build {build}; known builds: {known}")]
+    UnknownBuild {
+        /// Computed `<timestamp>-<hash16>` stem.
+        build: String,
+        /// Builds the crate knows.
+        known: String,
+    },
+}
+
+/// The result type used by `sixm-gta6`.
+pub type Result<T> = std::result::Result<T, Error>;
