@@ -29,7 +29,8 @@ use crate::error::{Error, Result};
 use crate::ffi;
 
 pub use capture::{
-    Forwarding, QUEUE_CAPACITY, Subscription, dropped_events, forward, forwarding, subscribe,
+    EventProducer, Forwarding, QUEUE_CAPACITY, Subscription, dropped_events, forwarding, producer,
+    subscribe,
 };
 
 /// Environment flag enabling the input API enumeration diagnostic.
@@ -91,7 +92,14 @@ impl ReleaseTrigger {
     }
 }
 
-static CAPTURED: AtomicBool = AtomicBool::new(false);
+// Bit 0 is the UI sink attachment and bit 1 is active capture. Bit 2 is a transient drop guard so
+// a new subscriber cannot attach until the old subscriber has finished clearing the queue. One
+// state word keeps subscription drop and capture from racing into a captured state with no sink
+// left to release it.
+const SINK_ATTACHED_BIT: u8 = 0b001;
+const CAPTURED_BIT: u8 = 0b010;
+const SINK_CLOSING_BIT: u8 = 0b100;
+static STATE: AtomicU8 = AtomicU8::new(0);
 static LAST_RELEASE_TRIGGER: AtomicU8 = AtomicU8::new(0);
 
 // Trampoline addresses (0 = not installed); written before the detour is enabled and read with
@@ -121,7 +129,7 @@ const NEUTRAL_XINPUT_STATE: XINPUT_STATE = XINPUT_STATE {
 
 /// Whether input is currently captured for the UI.
 pub fn captured() -> bool {
-    CAPTURED.load(Ordering::Acquire)
+    STATE.load(Ordering::Acquire) & CAPTURED_BIT != 0
 }
 
 /// The trigger that last released an active capture, if any.
@@ -139,31 +147,48 @@ pub fn installed() -> bool {
 /// Requires a subscribed UI sink: a captured input with no UI is the stuck-game fault this spike
 /// guards against, so capture is refused instead of letting it happen. Capture is idempotent.
 pub fn capture() -> Result<()> {
-    if !capture::sink_attached() {
-        return Err(Error::Unavailable(
-            "input capture requires a subscribed UI sink",
-        ));
+    loop {
+        let state = STATE.load(Ordering::Acquire);
+        if state & SINK_ATTACHED_BIT == 0 {
+            return Err(Error::Unavailable(
+                "input capture requires a subscribed UI sink",
+            ));
+        }
+        if state & CAPTURED_BIT != 0 {
+            return Ok(());
+        }
+        if STATE
+            .compare_exchange_weak(
+                state,
+                state | CAPTURED_BIT,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            tracing::info!(target: LOG_TARGET, "input capture acquired");
+            return Ok(());
+        }
     }
-    if CAPTURED.swap(true, Ordering::AcqRel) {
-        return Ok(());
-    }
-    tracing::info!(target: LOG_TARGET, "input capture acquired");
-    Ok(())
 }
 
 /// Give input back to the game and log the trigger.
 ///
 /// Idempotent: releasing when not captured is a no-op that does not overwrite the last trigger.
 pub fn release(trigger: ReleaseTrigger) -> Result<()> {
-    if !CAPTURED.swap(false, Ordering::AcqRel) {
+    if STATE.fetch_and(!CAPTURED_BIT, Ordering::AcqRel) & CAPTURED_BIT == 0 {
         return Ok(());
     }
+    record_release(trigger);
+    Ok(())
+}
+
+fn record_release(trigger: ReleaseTrigger) {
     LAST_RELEASE_TRIGGER.store(trigger.code(), Ordering::Release);
     tracing::info!(target: LOG_TARGET, trigger = trigger.as_str(), "input capture released");
     if diag::enabled() {
         diag::log_summary();
     }
-    Ok(())
 }
 
 /// Clear capture from `DllMain(DLL_PROCESS_DETACH)`.
@@ -171,7 +196,7 @@ pub fn release(trigger: ReleaseTrigger) -> Result<()> {
 /// Lock-free and allocation-free so it is safe under the loader lock; it cannot log there
 /// (observability.md §3.5), so it only records the trigger for diagnostics.
 pub fn on_process_detach() {
-    if CAPTURED.swap(false, Ordering::AcqRel) {
+    if STATE.fetch_and(!CAPTURED_BIT, Ordering::AcqRel) & CAPTURED_BIT != 0 {
         LAST_RELEASE_TRIGGER.store(ReleaseTrigger::ProcessShutdown.code(), Ordering::Release);
     }
 }
@@ -180,7 +205,7 @@ trait PollSource {
     fn async_key_state(&self, vk: i32) -> i16;
     fn key_state(&self, vk: i32) -> i16;
     fn keyboard_state(&self, out: &mut [u8; KEYBOARD_STATE_LEN]) -> bool;
-    fn xinput_state(&self, index: u32, state: Option<&mut XINPUT_STATE>) -> u32;
+    fn xinput_state(&self, index: u32, state: *mut XINPUT_STATE) -> u32;
 }
 
 struct RealPollSource;
@@ -231,7 +256,7 @@ impl PollSource for RealPollSource {
         result != 0
     }
 
-    fn xinput_state(&self, index: u32, state: Option<&mut XINPUT_STATE>) -> u32 {
+    fn xinput_state(&self, index: u32, state: *mut XINPUT_STATE) -> u32 {
         let trampoline = XINPUT_TRAMPOLINE.load(Ordering::Acquire);
         let address = if trampoline != 0 {
             trampoline
@@ -244,12 +269,8 @@ impl PollSource for RealPollSource {
         // SAFETY: the address is the trampoline for XInputGetState or its unpatched export.
         let original: unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32 =
             unsafe { std::mem::transmute(address) };
-        let pointer = match state {
-            Some(state) => std::ptr::from_mut(state),
-            None => std::ptr::null_mut(),
-        };
-        // SAFETY: pointer is the caller's output buffer (or null), matching the API signature.
-        unsafe { original(index, pointer) }
+        // SAFETY: `state` is the caller's output buffer (or null), forwarded unchanged.
+        unsafe { original(index, state) }
     }
 }
 
@@ -274,14 +295,12 @@ fn game_keyboard_state(source: &impl PollSource, out: &mut [u8; KEYBOARD_STATE_L
     }
 }
 
-fn game_xinput_state(
-    source: &impl PollSource,
-    index: u32,
-    state: Option<&mut XINPUT_STATE>,
-) -> u32 {
+fn game_xinput_state(source: &impl PollSource, index: u32, state: *mut XINPUT_STATE) -> u32 {
     if captured() {
-        if let Some(state) = state {
-            *state = NEUTRAL_XINPUT_STATE;
+        if !state.is_null() {
+            // SAFETY: `state` is a non-null output pointer supplied by the caller; write the
+            // neutral state without creating a reference to possibly uninitialized memory.
+            unsafe { std::ptr::write(state, NEUTRAL_XINPUT_STATE) };
         }
         ERROR_SUCCESS
     } else {
@@ -301,11 +320,7 @@ fn real_keyboard_state(source: &impl PollSource, out: &mut [u8; KEYBOARD_STATE_L
     source.keyboard_state(out)
 }
 
-fn real_xinput_state(
-    source: &impl PollSource,
-    index: u32,
-    state: Option<&mut XINPUT_STATE>,
-) -> u32 {
+fn real_xinput_state(source: &impl PollSource, index: u32, state: *mut XINPUT_STATE) -> u32 {
     source.xinput_state(index, state)
 }
 
@@ -326,7 +341,7 @@ pub fn poll_real_keyboard_state(out: &mut [u8; KEYBOARD_STATE_LEN]) -> bool {
 
 /// Read the real pad state while capture is active.
 pub fn poll_real_xinput_state(index: u32, state: &mut XINPUT_STATE) -> u32 {
-    real_xinput_state(&REAL_SOURCE, index, Some(state))
+    real_xinput_state(&REAL_SOURCE, index, std::ptr::from_mut(state))
 }
 
 unsafe extern "system" fn hook_get_async_key_state(vk: i32) -> i16 {
@@ -358,12 +373,7 @@ unsafe extern "system" fn hook_get_keyboard_state(state: *mut u8) -> BOOL {
 
 unsafe extern "system" fn hook_xinput_get_state(index: u32, state: *mut XINPUT_STATE) -> u32 {
     diag::touch(diag::InputApi::XInputGetState);
-    if state.is_null() {
-        return game_xinput_state(&REAL_SOURCE, index, None);
-    }
-    // SAFETY: `state` is non-null and points to the caller's XINPUT_STATE output buffer.
-    let state = unsafe { &mut *state };
-    game_xinput_state(&REAL_SOURCE, index, Some(state))
+    game_xinput_state(&REAL_SOURCE, index, state)
 }
 
 unsafe extern "system" fn hook_register_raw_input_devices(
@@ -538,6 +548,9 @@ fn install_inner() -> Result<()> {
         tracing::warn!(target: LOG_TARGET, api = "XInputGetState", "input api export not found");
     }
 
+    if installed == 0 {
+        return Err(Error::Unavailable("no input polling detour installed"));
+    }
     if diag_enabled {
         install_raw_input_diagnostics(user32);
     }
@@ -548,9 +561,6 @@ fn install_inner() -> Result<()> {
         diagnostic = diag_enabled,
         "input hooks initialized"
     );
-    if installed == 0 {
-        return Err(Error::Unavailable("no input polling detour installed"));
-    }
     Ok(())
 }
 
@@ -886,6 +896,9 @@ pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
+    use std::mem::MaybeUninit;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use sixm_game_api::{InputEvent, Key};
     use windows_sys::Win32::Foundation::{ERROR_DEVICE_NOT_CONNECTED, ERROR_SUCCESS};
     use windows_sys::Win32::UI::Input::XboxController::{
@@ -894,12 +907,14 @@ mod tests {
 
     use super::{
         KEYBOARD_STATE_LEN, NEUTRAL_XINPUT_STATE, PollSource, ReleaseTrigger, TEST_LOCK, capture,
-        captured, forward, forwarding, game_async_key_state, game_key_state, game_keyboard_state,
-        game_xinput_state, last_release_trigger, on_process_detach, real_async_key_state,
+        captured, forwarding, game_async_key_state, game_key_state, game_keyboard_state,
+        game_xinput_state, last_release_trigger, on_process_detach, producer, real_async_key_state,
         real_key_state, real_keyboard_state, real_xinput_state, release, subscribe,
     };
     use crate::error::Error;
     use crate::input::{Forwarding, QUEUE_CAPACITY, dropped_events};
+
+    static STUB_XINPUT_CALLS: AtomicU64 = AtomicU64::new(0);
 
     const VK_A: i32 = 0x41;
     const FAKE_PRESSED: i16 = 0xFF80u16 as i16;
@@ -946,22 +961,23 @@ mod tests {
             true
         }
 
-        fn xinput_state(&self, _index: u32, state: Option<&mut XINPUT_STATE>) -> u32 {
-            if self.pad_result == ERROR_SUCCESS
-                && let Some(state) = state
-            {
-                *state = XINPUT_STATE {
-                    dwPacketNumber: 1,
-                    Gamepad: XINPUT_GAMEPAD {
-                        wButtons: self.pad_buttons,
-                        bLeftTrigger: 0,
-                        bRightTrigger: 0,
-                        sThumbLX: 0,
-                        sThumbLY: 0,
-                        sThumbRX: 0,
-                        sThumbRY: 0,
-                    },
-                };
+        fn xinput_state(&self, _index: u32, state: *mut XINPUT_STATE) -> u32 {
+            if self.pad_result == ERROR_SUCCESS && !state.is_null() {
+                // SAFETY: the caller supplied a non-null output pointer for XINPUT_STATE.
+                unsafe {
+                    state.write(XINPUT_STATE {
+                        dwPacketNumber: 1,
+                        Gamepad: XINPUT_GAMEPAD {
+                            wButtons: self.pad_buttons,
+                            bLeftTrigger: 0,
+                            bRightTrigger: 0,
+                            sThumbLX: 0,
+                            sThumbLY: 0,
+                            sThumbRX: 0,
+                            sThumbRY: 0,
+                        },
+                    });
+                }
             }
             self.pad_result
         }
@@ -1006,7 +1022,7 @@ mod tests {
 
             let mut game_pad = NEUTRAL_XINPUT_STATE;
             assert_eq!(
-                game_xinput_state(&fake, 0, Some(&mut game_pad)),
+                game_xinput_state(&fake, 0, std::ptr::from_mut(&mut game_pad)),
                 ERROR_SUCCESS,
                 "round {round}"
             );
@@ -1026,7 +1042,7 @@ mod tests {
             assert_eq!(real_keyboard[VK_A as usize], 0x80, "round {round}");
             let mut real_pad = NEUTRAL_XINPUT_STATE;
             assert_eq!(
-                real_xinput_state(&fake, 0, Some(&mut real_pad)),
+                real_xinput_state(&fake, 0, std::ptr::from_mut(&mut real_pad)),
                 ERROR_SUCCESS,
                 "round {round}"
             );
@@ -1050,7 +1066,7 @@ mod tests {
             assert_eq!(restored[VK_A as usize], 0x80, "round {round}");
             let mut restored_pad = NEUTRAL_XINPUT_STATE;
             assert_eq!(
-                game_xinput_state(&fake, 0, Some(&mut restored_pad)),
+                game_xinput_state(&fake, 0, std::ptr::from_mut(&mut restored_pad)),
                 ERROR_SUCCESS,
                 "round {round}"
             );
@@ -1140,18 +1156,20 @@ mod tests {
     fn forwarding_decision_tracks_capture_sink_and_queue() {
         let _guard = lock_tests();
         let _ = release(ReleaseTrigger::UiClose);
-        let subscription = subscribe().expect("subscribe");
-        let mut drained = Vec::with_capacity(QUEUE_CAPACITY);
-        let _ = subscription.drain(&mut drained);
+        let mut subscription = subscribe().expect("subscribe");
+        let producer = producer().expect("producer");
 
         assert_eq!(forwarding(), Forwarding::Game);
-        assert_eq!(forward(InputEvent::KeyDown(Key(1))), Forwarding::Game);
+        assert_eq!(
+            producer.forward(InputEvent::KeyDown(Key(1))),
+            Forwarding::Game
+        );
 
         capture().expect("capture");
         assert_eq!(forwarding(), Forwarding::UiSink);
         for index in 0..QUEUE_CAPACITY as u16 {
             assert_eq!(
-                forward(InputEvent::KeyDown(Key(index))),
+                producer.forward(InputEvent::KeyDown(Key(index))),
                 Forwarding::UiSink,
                 "event {index}"
             );
@@ -1159,7 +1177,7 @@ mod tests {
         assert_eq!(forwarding(), Forwarding::Nobody);
         let dropped_before = dropped_events();
         assert_eq!(
-            forward(InputEvent::KeyDown(Key(u16::MAX))),
+            producer.forward(InputEvent::KeyDown(Key(u16::MAX))),
             Forwarding::Nobody
         );
         assert_eq!(dropped_events(), dropped_before + 1);
@@ -1213,8 +1231,181 @@ mod tests {
         fake.pad_result = ERROR_DEVICE_NOT_CONNECTED;
         let mut state = NEUTRAL_XINPUT_STATE;
         assert_eq!(
-            game_xinput_state(&fake, 3, Some(&mut state)),
+            game_xinput_state(&fake, 3, std::ptr::from_mut(&mut state)),
             ERROR_DEVICE_NOT_CONNECTED
         );
+    }
+
+    #[test]
+    fn captured_xinput_writes_neutral_state_to_uninitialized_output() {
+        let _guard = lock_tests();
+        let _ = release(ReleaseTrigger::UiClose);
+        let subscription = subscribe().expect("subscribe");
+        let fake = FakePollTable::new();
+        capture().expect("capture");
+
+        let mut state = MaybeUninit::<XINPUT_STATE>::uninit();
+        assert_eq!(
+            game_xinput_state(&fake, 0, state.as_mut_ptr()),
+            ERROR_SUCCESS
+        );
+        // SAFETY: the captured path wrote the whole neutral state through the out pointer.
+        let state = unsafe { state.assume_init() };
+        assert_eq!(state.dwPacketNumber, NEUTRAL_XINPUT_STATE.dwPacketNumber);
+        assert_eq!(state.Gamepad.wButtons, 0);
+        assert_eq!(
+            game_xinput_state(&fake, 0, std::ptr::null_mut()),
+            ERROR_SUCCESS
+        );
+
+        release(ReleaseTrigger::UiClose).expect("release");
+        drop(subscription);
+    }
+
+    #[test]
+    fn event_producer_is_single_owner() {
+        let _guard = lock_tests();
+        let first = producer().expect("first producer");
+        let error = match producer() {
+            Ok(_) => panic!("second producer must be refused"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, Error::Unavailable(_)));
+        drop(first);
+        let second = producer().expect("producer after drop");
+        drop(second);
+    }
+
+    #[test]
+    fn dropping_subscription_discards_queued_events() {
+        let _guard = lock_tests();
+        let _ = release(ReleaseTrigger::UiClose);
+        let subscription = subscribe().expect("subscribe");
+        capture().expect("capture");
+        let event_producer = producer().expect("producer");
+        assert_eq!(
+            event_producer.forward(InputEvent::KeyDown(Key(7))),
+            Forwarding::UiSink
+        );
+        drop(event_producer);
+        drop(subscription);
+
+        let mut next = subscribe().expect("resubscribe");
+        let mut out = Vec::with_capacity(QUEUE_CAPACITY);
+        assert_eq!(next.drain(&mut out), 0);
+        drop(next);
+    }
+
+    #[test]
+    fn subscription_drop_racing_with_capture_never_leaves_capture_set() {
+        let _guard = lock_tests();
+        for round in 0..64 {
+            let _ = release(ReleaseTrigger::UiClose);
+            let subscription = subscribe().expect("subscribe");
+            let worker = std::thread::spawn(|| {
+                for _ in 0..256 {
+                    let _ = capture();
+                }
+            });
+            std::thread::yield_now();
+            drop(subscription);
+            worker.join().expect("capture thread");
+            assert!(!captured(), "round {round}");
+            assert!(!super::capture::sink_attached(), "round {round}");
+        }
+    }
+
+    #[inline(never)]
+    extern "system" fn xinput_stub(index: u32, state: *mut XINPUT_STATE) -> u32 {
+        let index = std::hint::black_box(index);
+        STUB_XINPUT_CALLS.fetch_add(1, Ordering::Relaxed);
+        if !state.is_null() {
+            // SAFETY: the caller supplied a non-null output pointer for XINPUT_STATE.
+            unsafe {
+                state.write(XINPUT_STATE {
+                    dwPacketNumber: index,
+                    Gamepad: XINPUT_GAMEPAD {
+                        wButtons: XINPUT_GAMEPAD_A,
+                        bLeftTrigger: 0,
+                        bRightTrigger: 0,
+                        sThumbLX: 0,
+                        sThumbLY: 0,
+                        sThumbRX: 0,
+                        sThumbRY: 0,
+                    },
+                });
+            }
+        }
+        ERROR_SUCCESS
+    }
+
+    #[test]
+    fn xinput_hook_trampoline_bypasses_original_when_captured() {
+        let _guard = lock_tests();
+        let _ = release(ReleaseTrigger::UiClose);
+        let subscription = subscribe().expect("subscribe");
+        let previous_trampoline = super::XINPUT_TRAMPOLINE.load(Ordering::Acquire);
+        // SAFETY: `xinput_stub` and `hook_xinput_get_state` share the exact extern "system"
+        // signature; Detour validates the prologue and allocates its trampoline before patching.
+        let detour = unsafe {
+            crate::detour::Detour::new(
+                xinput_stub as *const (),
+                super::hook_xinput_get_state as *const (),
+            )
+        }
+        .expect("Detour::new");
+        super::XINPUT_TRAMPOLINE.store(detour.trampoline() as usize, Ordering::Release);
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the detour is enabled once here, the trampoline is published above and the
+            // detour stays alive until after the closure.
+            unsafe { detour.enable() }.expect("enable Detour");
+
+            let before = STUB_XINPUT_CALLS.load(Ordering::Relaxed);
+            let mut state = MaybeUninit::<XINPUT_STATE>::uninit();
+            assert_eq!(xinput_stub(7, state.as_mut_ptr()), ERROR_SUCCESS);
+            // SAFETY: the stub initialized the full output state through the pointer.
+            let state = unsafe { state.assume_init() };
+            assert_eq!(state.dwPacketNumber, 7);
+            assert_eq!(state.Gamepad.wButtons, XINPUT_GAMEPAD_A);
+            assert_eq!(STUB_XINPUT_CALLS.load(Ordering::Relaxed), before + 1);
+
+            capture().expect("capture");
+            let mut captured_state = MaybeUninit::<XINPUT_STATE>::uninit();
+            assert_eq!(xinput_stub(7, captured_state.as_mut_ptr()), ERROR_SUCCESS);
+            // SAFETY: the captured hook wrote the neutral state through the output pointer.
+            let captured_state = unsafe { captured_state.assume_init() };
+            assert_eq!(captured_state.dwPacketNumber, 0);
+            assert_eq!(captured_state.Gamepad.wButtons, 0);
+            assert_eq!(
+                STUB_XINPUT_CALLS.load(Ordering::Relaxed),
+                before + 1,
+                "captured hook must not call the original"
+            );
+            assert_eq!(xinput_stub(7, std::ptr::null_mut()), ERROR_SUCCESS);
+            assert_eq!(
+                STUB_XINPUT_CALLS.load(Ordering::Relaxed),
+                before + 1,
+                "captured null output must not call the original"
+            );
+
+            release(ReleaseTrigger::UiClose).expect("release");
+            assert_eq!(xinput_stub(7, std::ptr::null_mut()), ERROR_SUCCESS);
+            assert_eq!(
+                STUB_XINPUT_CALLS.load(Ordering::Relaxed),
+                before + 2,
+                "released hook must forward null to the original"
+            );
+        }));
+
+        // SAFETY: no thread is executing the hook or trampoline; this test calls it synchronously
+        // on the current thread only.
+        let disable = unsafe { detour.disable() };
+        super::XINPUT_TRAMPOLINE.store(previous_trampoline, Ordering::Release);
+        drop(subscription);
+        if let Err(payload) = outcome {
+            std::panic::resume_unwind(payload);
+        }
+        disable.expect("disable Detour");
     }
 }
