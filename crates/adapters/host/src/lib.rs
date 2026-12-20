@@ -24,6 +24,8 @@
 #[cfg(feature = "spike")]
 pub mod attach;
 #[cfg(feature = "spike")]
+pub mod config;
+#[cfg(feature = "spike")]
 pub mod crash;
 #[cfg(feature = "spike")]
 pub mod detour;

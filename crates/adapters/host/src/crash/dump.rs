@@ -4,8 +4,7 @@ use std::ffi::c_void;
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{
-    BOOL, CloseHandle, ERROR_INVALID_PARAMETER, FreeLibrary, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    HMODULE,
+    CloseHandle, ERROR_INVALID_PARAMETER, FreeLibrary, GENERIC_READ, GENERIC_WRITE, HANDLE, HMODULE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_DISPOSITION_FLAG_ON_CLOSE,
@@ -14,13 +13,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     SetEndOfFile, SetFileInformationByHandle, SetFilePointerEx, WriteFile,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    MINIDUMP_CALLBACK_INFORMATION, MINIDUMP_EXCEPTION_INFORMATION, MINIDUMP_TYPE,
-    MINIDUMP_USER_STREAM_INFORMATION, MiniDumpNormal, MiniDumpWithThreadInfo,
-    MiniDumpWithUnloadedModules,
+    EXCEPTION_POINTERS, MINIDUMP_EXCEPTION_INFORMATION, MINIDUMP_TYPE, MiniDumpNormal,
+    MiniDumpWithThreadInfo, MiniDumpWithUnloadedModules,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+use super::vectored::MiniDumpWriteDumpFn;
 use crate::error::{Result, last_error};
 use crate::ffi;
 
@@ -31,17 +30,6 @@ pub const DUMP_TYPE: MINIDUMP_TYPE =
 /// The `DELETE` access right needed to clear `FILE_FLAG_DELETE_ON_CLOSE`.
 const DELETE_ACCESS: u32 = 0x0001_0000;
 
-/// Signature of the `MiniDumpWriteDump` entry point resolved from `dbghelp.dll` at arm time.
-pub type MiniDumpWriteDumpFn = unsafe extern "system" fn(
-    HANDLE,
-    u32,
-    HANDLE,
-    MINIDUMP_TYPE,
-    *const MINIDUMP_EXCEPTION_INFORMATION,
-    *const MINIDUMP_USER_STREAM_INFORMATION,
-    *const MINIDUMP_CALLBACK_INFORMATION,
-) -> BOOL;
-
 /// Outcome of the dump attempt recorded in `dump=...` (observability.md §3.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DumpResult {
@@ -50,6 +38,8 @@ pub enum DumpResult {
         /// Final size of the `.dmp` file in bytes.
         bytes: u64,
     },
+    /// The dump was skipped because `SIXM_DUMP=0` disabled minidumps.
+    Disabled,
     /// Free space was below the configured floor.
     SkippedNoSpace,
     /// `MiniDumpWriteDump` rejected the requested dump type.
@@ -68,6 +58,7 @@ impl DumpResult {
                 let len = len + copy_into(out, len, b" bytes=");
                 len + decimal_into(out, len, bytes)
             }
+            Self::Disabled => copy_into(out, 0, b"skipped_disabled"),
             Self::SkippedNoSpace => copy_into(out, 0, b"skipped_no_space"),
             Self::SkippedTypeUnsupported => copy_into(out, 0, b"skipped_type_unsupported"),
             Self::Failed(code) => {
@@ -133,15 +124,14 @@ pub fn resolve_mini_dump_write_dump() -> Result<(HMODULE, MiniDumpWriteDumpFn)> 
     };
     // SAFETY: GetProcAddress for MiniDumpWriteDump returns a function with the documented
     // Win32 signature; FARPROC and MiniDumpWriteDumpFn are function pointers of equal size.
-    let typed = unsafe {
-        std::mem::transmute::<unsafe extern "system" fn() -> isize, MiniDumpWriteDumpFn>(function)
-    };
+    let typed: MiniDumpWriteDumpFn = unsafe { std::mem::transmute(function) };
     Ok((module, typed))
 }
 
 /// Create the pre-opened dump file, prove it writable with a 4 KiB test write, and leave it
 /// empty. The handle carries `FILE_FLAG_DELETE_ON_CLOSE` so an unused or skipped dump never
-/// leaves a `.dmp` behind; [`write_dump`] clears the delete disposition after a successful write.
+/// leaves a `.dmp` behind; [`DumpWriter::write_mini_dump`] clears the delete disposition after a
+/// successful write.
 pub fn prepare_dump_file(path_wide: &[u16]) -> Result<HANDLE> {
     // SAFETY: `path_wide` is NUL-terminated; all pointer arguments are null or valid for the
     // duration of the call; CREATE_ALWAYS creates or truncates the file, with delete-on-close.
@@ -220,86 +210,150 @@ pub fn has_free_space(directory_wide: &[u16], floor_mb: u64) -> bool {
     ok != 0 && available >= floor_bytes
 }
 
-/// Run the free-space guard and `MiniDumpWriteDump` on the pre-created crash thread.
+/// Backend that writes a minidump once the switch and free-space guard allow it.
+///
+/// Production uses [`SystemDumpWriter`] over the `MiniDumpWriteDump` pointer resolved at arm
+/// time; tests substitute a fake writer to count calls without touching the filesystem.
+pub trait DumpWriter {
+    /// Write the minidump to `dump_handle`.
+    ///
+    /// # Safety
+    /// `dump_handle` must be a valid file handle opened for writing, and
+    /// `exception_pointers` must point to a live `EXCEPTION_POINTERS` for `thread_id` until
+    /// this method returns.
+    unsafe fn write_mini_dump(
+        &self,
+        dump_handle: HANDLE,
+        process_id: u32,
+        thread_id: u32,
+        exception_pointers: *mut EXCEPTION_POINTERS,
+    ) -> DumpResult;
+}
+
+/// The real `MiniDumpWriteDump` backend, bound to the pointer resolved at arm time.
+pub struct SystemDumpWriter {
+    function: MiniDumpWriteDumpFn,
+}
+
+impl SystemDumpWriter {
+    /// Wrap the `MiniDumpWriteDump` function pointer resolved at arm time.
+    pub fn new(function: MiniDumpWriteDumpFn) -> Self {
+        Self { function }
+    }
+}
+
+impl DumpWriter for SystemDumpWriter {
+    unsafe fn write_mini_dump(
+        &self,
+        dump_handle: HANDLE,
+        process_id: u32,
+        thread_id: u32,
+        exception_pointers: *mut EXCEPTION_POINTERS,
+    ) -> DumpResult {
+        let exception_info = MINIDUMP_EXCEPTION_INFORMATION {
+            ThreadId: thread_id,
+            ExceptionPointers: exception_pointers,
+            ClientPointers: 0,
+        };
+        // SAFETY: the function pointer was resolved from dbghelp.dll at arm time; the process
+        // handle is the pseudo-handle for the current process; `dump_handle` is open for writing;
+        // the exception info describes the faulting thread and stays alive while the handler waits.
+        let ok = unsafe {
+            (self.function)(
+                GetCurrentProcess(),
+                process_id,
+                dump_handle,
+                DUMP_TYPE,
+                &exception_info,
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            let code = ffi::last_error_code();
+            return if code == ERROR_INVALID_PARAMETER {
+                DumpResult::SkippedTypeUnsupported
+            } else {
+                DumpResult::Failed(code)
+            };
+        }
+
+        // Clear the delete-on-close disposition now that a real dump exists, so process
+        // termination keeps the file; a skipped or failed dump is auto-deleted when the handle
+        // closes. FileDispositionInfoEx replaces the disposition set by FILE_FLAG_DELETE_ON_CLOSE;
+        // an ON_CLOSE-only disposition without the DELETE flag leaves the file in place.
+        let disposition = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_ON_CLOSE,
+        };
+        // SAFETY: `dump_handle` is a valid handle with DELETE access and the
+        // FILE_DISPOSITION_INFO_EX struct is valid for its documented size.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                dump_handle,
+                FileDispositionInfoEx,
+                (&disposition as *const FILE_DISPOSITION_INFO_EX).cast::<c_void>(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        };
+        if ok == 0 {
+            return DumpResult::Failed(ffi::last_error_code());
+        }
+
+        let mut bytes = 0i64;
+        // SAFETY: `dump_handle` is a valid file handle and `bytes` is a valid out pointer.
+        let ok = unsafe { GetFileSizeEx(dump_handle, &mut bytes) };
+        if ok == 0 {
+            return DumpResult::Failed(ffi::last_error_code());
+        }
+        // SAFETY: `dump_handle` is a valid file handle opened for writing.
+        let ok = unsafe { FlushFileBuffers(dump_handle) };
+        if ok == 0 {
+            return DumpResult::Failed(ffi::last_error_code());
+        }
+        DumpResult::Written {
+            bytes: u64::try_from(bytes.max(0)).unwrap_or(0),
+        }
+    }
+}
+
+/// Inputs to one guarded dump attempt.
+pub struct DumpRequest<'a> {
+    /// Whether the `SIXM_DUMP` switch allows a minidump.
+    pub dump_enabled: bool,
+    /// Pre-opened dump file handle from arm time.
+    pub dump_handle: HANDLE,
+    /// Current process id passed to `MiniDumpWriteDump`.
+    pub process_id: u32,
+    /// Faulting thread id passed to `MiniDumpWriteDump`.
+    pub thread_id: u32,
+    /// Live exception pointers for the faulting thread.
+    pub exception_pointers: *mut EXCEPTION_POINTERS,
+    /// NUL-terminated dump directory for the free-space check.
+    pub directory_wide: &'a [u16],
+    /// Minimum free space on the dump volume, in MiB.
+    pub free_space_floor_mb: u64,
+}
+
+/// Apply the `SIXM_DUMP` switch and free-space guard, then call `writer`.
 ///
 /// # Safety
-/// `dump_handle` must be a valid file handle opened for writing by this process, and
-/// `exception_pointers` must point to a live `EXCEPTION_POINTERS` for the reported thread
-/// until this function returns.
-pub unsafe fn write_dump(
-    function: MiniDumpWriteDumpFn,
-    dump_handle: HANDLE,
-    process_id: u32,
-    thread_id: u32,
-    exception_pointers: *mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
-    directory_wide: &[u16],
-    free_space_floor_mb: u64,
-) -> DumpResult {
-    if !has_free_space(directory_wide, free_space_floor_mb) {
+/// `request.dump_handle` must be a valid writable file handle and
+/// `request.exception_pointers` must point to a live `EXCEPTION_POINTERS` for
+/// `request.thread_id` whenever `writer` is called.
+pub unsafe fn run_dump<W: DumpWriter>(writer: &W, request: &DumpRequest<'_>) -> DumpResult {
+    if !request.dump_enabled {
+        return DumpResult::Disabled;
+    }
+    if !has_free_space(request.directory_wide, request.free_space_floor_mb) {
         return DumpResult::SkippedNoSpace;
     }
-
-    let exception_info = MINIDUMP_EXCEPTION_INFORMATION {
-        ThreadId: thread_id,
-        ExceptionPointers: exception_pointers,
-        ClientPointers: 0,
-    };
-    // SAFETY: the function pointer was resolved from dbghelp.dll at arm time; the process
-    // handle is the pseudo-handle for the current process; `dump_handle` is open for writing;
-    // the exception info describes the faulting thread and stays alive while the handler waits.
-    let ok = unsafe {
-        function(
-            GetCurrentProcess(),
-            process_id,
-            dump_handle,
-            DUMP_TYPE,
-            &exception_info,
-            null_mut(),
-            null_mut(),
+    // SAFETY: the caller upholds the handle and exception-pointer requirements above.
+    unsafe {
+        writer.write_mini_dump(
+            request.dump_handle,
+            request.process_id,
+            request.thread_id,
+            request.exception_pointers,
         )
-    };
-    if ok == 0 {
-        let code = ffi::last_error_code();
-        return if code == ERROR_INVALID_PARAMETER {
-            DumpResult::SkippedTypeUnsupported
-        } else {
-            DumpResult::Failed(code)
-        };
-    }
-
-    // Clear the delete-on-close disposition now that a real dump exists, so process
-    // termination keeps the file; a skipped or failed dump is auto-deleted when the handle
-    // closes. FileDispositionInfoEx replaces the disposition set by FILE_FLAG_DELETE_ON_CLOSE;
-    // an ON_CLOSE-only disposition without the DELETE flag leaves the file in place.
-    let disposition = FILE_DISPOSITION_INFO_EX {
-        Flags: FILE_DISPOSITION_FLAG_ON_CLOSE,
-    };
-    // SAFETY: `dump_handle` is a valid handle with DELETE access and the
-    // FILE_DISPOSITION_INFO_EX struct is valid for its documented size.
-    let ok = unsafe {
-        SetFileInformationByHandle(
-            dump_handle,
-            FileDispositionInfoEx,
-            (&disposition as *const FILE_DISPOSITION_INFO_EX).cast::<c_void>(),
-            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
-        )
-    };
-    if ok == 0 {
-        return DumpResult::Failed(ffi::last_error_code());
-    }
-
-    let mut bytes = 0i64;
-    // SAFETY: `dump_handle` is a valid file handle and `bytes` is a valid out pointer.
-    let ok = unsafe { GetFileSizeEx(dump_handle, &mut bytes) };
-    if ok == 0 {
-        return DumpResult::Failed(ffi::last_error_code());
-    }
-    // SAFETY: `dump_handle` is a valid file handle opened for writing.
-    let ok = unsafe { FlushFileBuffers(dump_handle) };
-    if ok == 0 {
-        return DumpResult::Failed(ffi::last_error_code());
-    }
-    DumpResult::Written {
-        bytes: u64::try_from(bytes.max(0)).unwrap_or(0),
     }
 }
