@@ -8,9 +8,14 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
-sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
+serde = { workspace = true }
+thiserror = { workspace = true }
 tracing = { workspace = true }
+
+sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
+sixm-net = { path = "../../crates/core/net", version = "0.1.0" }
+sixm-security = { path = "../../crates/core/security", version = "0.1.0" }
+sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 
 [lints]
 workspace = true

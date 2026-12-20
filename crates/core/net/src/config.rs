@@ -43,6 +43,8 @@ pub struct NetConfig {
     pub handshake_timeout: Duration,
     /// QUIC connection idle timeout.
     pub idle_timeout: Duration,
+    /// Refuse peers whose game build differs from the server's.
+    pub require_same_build: bool,
 }
 
 impl Default for NetConfig {
@@ -56,6 +58,7 @@ impl Default for NetConfig {
             max_half_open_per_ip: MAX_HALF_OPEN_PER_IP,
             handshake_timeout: HANDSHAKE_TIMEOUT,
             idle_timeout: IDLE_TIMEOUT,
+            require_same_build: true,
         }
     }
 }
@@ -95,6 +98,7 @@ mod tests {
         assert_eq!(MAX_CONCURRENT_BIDI_STREAMS, 2);
         assert_eq!(config.handshake_timeout, Duration::from_secs(5));
         assert_eq!(config.max_half_open(), 32);
+        assert!(config.require_same_build);
     }
 
     #[test]

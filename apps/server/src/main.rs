@@ -9,16 +9,24 @@
 //!
 //! # Depends on
 //! `sixm-common` for config loading and logging setup, `sixm-telemetry` for
-//! crash reporting. Planned: `sixm-net`, `sixm-sync`, `sixm-world`, `sixm-proto`
-//! (apps -> core).
+//! crash reporting and the clock, `sixm-net` for the session registry and
+//! `sixm-security` for the admission policy (apps -> core).
 //!
 //! # Entry points
 //! `main`.
 
+mod admission;
+mod config;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use sixm_common::{Config, Error, Role};
+use sixm_net::{NetConfig, SessionRegistry};
+use sixm_telemetry::SystemClock;
+
+use crate::config::ServerSections;
 
 const USAGE: &str = "usage: sixm-server [--config <path>]";
 
@@ -79,5 +87,37 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+
+    let sections = match ServerSections::load(&path) {
+        Ok(sections) => sections,
+        Err(Error::ConfigNotFound { .. }) => ServerSections::default(),
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+    };
+
+    // License file loading and verification arrive with M8-012/M8-004; until
+    // then no verified certificate is available, so `auto` resolves to
+    // developer mode.
+    let certificate = None;
+    let policy = match admission::build_policy(&sections.admission, &sections.net, certificate) {
+        Ok(policy) => policy,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    admission::log_effective_capacity(&policy);
+
+    let verifier = admission::build_verifier(&sections.admission);
+    let net_config = NetConfig::from(&sections.net);
+    let _registry = SessionRegistry::new(
+        net_config,
+        Box::new(verifier),
+        Box::new(policy),
+        Arc::new(SystemClock),
+    );
+
     ExitCode::SUCCESS
 }
