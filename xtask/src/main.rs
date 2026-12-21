@@ -14,6 +14,7 @@
 //! `cargo xtask <command>` (the alias lives in `.cargo/config.toml`).
 
 mod bench;
+mod codegen;
 mod layering;
 
 use std::process::ExitCode;
@@ -28,6 +29,24 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("codegen") => {
+            let remaining: Vec<String> = args.collect();
+            let check = match remaining.as_slice() {
+                [] => false,
+                [arg] if arg == "--check" => true,
+                _ => {
+                    eprintln!("error: usage: cargo xtask codegen [--check]");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match codegen::run(&codegen::repo_root(), check) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("bench") => {
             let remaining = args.collect::<Vec<_>>();
             match bench::run(&remaining) {
@@ -55,4 +74,5 @@ fn usage() {
     eprintln!("commands:");
     eprintln!("  layering    check the layering rules from docs/plan/architecture.md");
     eprintln!("  bench       compare criterion benchmarks against the stored baseline");
+    eprintln!("  codegen     generate the scripting API outputs from wit/ (--check compares)");
 }
