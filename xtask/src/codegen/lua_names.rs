@@ -20,12 +20,12 @@ pub struct Entry {
 #[derive(Debug, Clone)]
 pub struct NameMap {
     path: String,
-    entries: BTreeMap<(String, String), Entry>,
+    entries: BTreeMap<String, BTreeMap<String, Entry>>,
 }
 
 impl NameMap {
     pub fn parse(path: &str, text: &str) -> Result<Self, Finding> {
-        let mut entries = BTreeMap::new();
+        let mut entries: BTreeMap<String, BTreeMap<String, Entry>> = BTreeMap::new();
         let mut section: Option<String> = None;
 
         for (index, raw) in text.lines().enumerate() {
@@ -92,8 +92,12 @@ impl NameMap {
                 value: quoted.to_string(),
                 line: line_no,
             };
-            let map_key = (section_name.to_string(), key.to_string());
-            if entries.insert(map_key, entry).is_some() {
+            if entries
+                .entry(section_name.to_string())
+                .or_default()
+                .insert(key.to_string(), entry)
+                .is_some()
+            {
                 return Err(Finding::new(
                     path,
                     line_no,
@@ -117,11 +121,16 @@ impl NameMap {
 
     pub fn get(&self, interface: &str, function: &str) -> Option<&Entry> {
         self.entries
-            .get(&(interface.to_string(), function.to_string()))
+            .get(interface)
+            .and_then(|functions| functions.get(function))
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&(String, String), &Entry)> {
-        self.entries.iter()
+    pub fn iter(&self) -> impl Iterator<Item = ((&str, &str), &Entry)> {
+        self.entries.iter().flat_map(|(interface, functions)| {
+            functions
+                .iter()
+                .map(move |(function, entry)| ((interface.as_str(), function.as_str()), entry))
+        })
     }
 
     pub fn path(&self) -> &str {

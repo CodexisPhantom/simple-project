@@ -60,6 +60,7 @@ pub struct Interface {
     pub line: usize,
     pub functions: Vec<Function>,
     pub type_names: Vec<LocatedName>,
+    pub member_names: Vec<LocatedName>,
 }
 
 #[derive(Debug, Clone)]
@@ -152,14 +153,14 @@ struct RawFile {
     package_lines: Vec<(usize, String)>,
     interfaces: BTreeMap<String, RawInterface>,
     worlds: BTreeMap<String, RawWorld>,
-    resource_handles: Vec<LocatedName>,
 }
 
 #[derive(Debug, Default)]
 struct RawInterface {
     line: usize,
     functions: BTreeMap<String, RawFunction>,
-    type_names: Vec<LocatedName>,
+    type_lines: BTreeMap<String, usize>,
+    member_lines: BTreeMap<(String, String), usize>,
 }
 
 #[derive(Debug)]
@@ -237,6 +238,7 @@ fn build_model(
         .collect();
 
     let mut interfaces = Vec::new();
+    let mut resource_handles = Vec::new();
     for (name, id) in &package.interfaces {
         let resolved = &resolve.interfaces[*id];
         let raw_entry = raw_interfaces.get(name.as_str());
@@ -245,9 +247,8 @@ fn build_model(
             .unwrap_or_else(|| format!("wit/api/{name}.wit"));
         let line = raw_entry.map_or(1, |(_, raw_interface)| raw_interface.line);
         let raw_functions = raw_entry.map(|(_, raw_interface)| &raw_interface.functions);
-        let raw_types = raw_entry
-            .map(|(_, raw_interface)| raw_interface.type_names.clone())
-            .unwrap_or_default();
+        let raw_types = raw_entry.map(|(_, raw_interface)| &raw_interface.type_lines);
+        let raw_members = raw_entry.map(|(_, raw_interface)| &raw_interface.member_lines);
 
         let mut functions = Vec::new();
         for (function_name, function) in &resolved.functions {
@@ -272,12 +273,66 @@ fn build_model(
                 result,
             });
         }
+
+        let mut type_names = Vec::new();
+        let mut member_names = Vec::new();
+        for (type_name, type_id) in &resolved.types {
+            let definition = &resolve.types[*type_id];
+            let type_line = raw_types
+                .and_then(|lines| lines.get(type_name))
+                .copied()
+                .unwrap_or(line);
+            let located = LocatedName {
+                path: file.clone(),
+                line: type_line,
+                name: type_name.clone(),
+            };
+            type_names.push(located.clone());
+            let members: Vec<&str> = match &definition.kind {
+                TypeDefKind::Resource => {
+                    resource_handles.push(located);
+                    Vec::new()
+                }
+                TypeDefKind::Record(record) => record
+                    .fields
+                    .iter()
+                    .map(|field| field.name.as_str())
+                    .collect(),
+                TypeDefKind::Enum(enumeration) => enumeration
+                    .cases
+                    .iter()
+                    .map(|case| case.name.as_str())
+                    .collect(),
+                TypeDefKind::Variant(variant) => variant
+                    .cases
+                    .iter()
+                    .map(|case| case.name.as_str())
+                    .collect(),
+                TypeDefKind::Flags(flags) => {
+                    flags.flags.iter().map(|flag| flag.name.as_str()).collect()
+                }
+                _ => Vec::new(),
+            };
+            for member in members {
+                let member_line = raw_members
+                    .and_then(|lines| lines.get(&(type_name.clone(), member.to_string())))
+                    .copied()
+                    .unwrap_or(type_line);
+                member_names.push(LocatedName {
+                    path: file.clone(),
+                    line: member_line,
+                    name: member.to_string(),
+                });
+            }
+        }
+
         interfaces.push(Interface {
             name: name.clone(),
             file,
             line,
             functions,
-            type_names: raw_types,
+            type_names,
+            member_names,
         });
     }
 
@@ -328,11 +383,7 @@ fn build_model(
         package_declaration,
         interfaces,
         worlds,
-        resource_handles: raw
-            .files
-            .iter()
-            .flat_map(|file| file.resource_handles.iter().cloned())
-            .collect(),
+        resource_handles,
     })
 }
 
@@ -504,12 +555,12 @@ fn scan_file(path: &str, text: &str) -> RawFile {
         package_lines: Vec::new(),
         interfaces: BTreeMap::new(),
         worlds: BTreeMap::new(),
-        resource_handles: Vec::new(),
     };
 
     let mut depth: i32 = 0;
     let mut current_interface: Option<String> = None;
     let mut current_world: Option<String> = None;
+    let mut current_members: Option<(String, i32)> = None;
     let mut doc_pending = false;
 
     for (index, raw) in text.lines().enumerate() {
@@ -537,6 +588,18 @@ fn scan_file(path: &str, text: &str) -> RawFile {
         let opens = code.matches('{').count() as i32;
         let closes = code.matches('}').count() as i32;
 
+        if let Some((type_name, body_depth)) = current_members.as_ref()
+            && *body_depth == depth
+            && !code.starts_with('}')
+            && let Some(member) = leading_ident(code)
+            && let Some(interface_name) = current_interface.as_deref()
+            && let Some(interface) = file.interfaces.get_mut(interface_name)
+        {
+            interface
+                .member_lines
+                .insert((type_name.clone(), member.to_string()), line_no);
+        }
+
         if current_interface.is_none()
             && current_world.is_none()
             && depth == 0
@@ -560,47 +623,44 @@ fn scan_file(path: &str, text: &str) -> RawFile {
                 },
             );
             current_world = Some(name);
-        } else if let Some(world_name) = current_world.clone() {
+        } else if let Some(world_name) = current_world.as_deref() {
             if let Some(rest) = code.strip_prefix("import ") {
-                if let Some(world) = file.worlds.get_mut(&world_name) {
+                if let Some(world) = file.worlds.get_mut(world_name) {
                     world.imports.push(RawReference {
                         line: line_no,
                         target: rest.trim_end_matches(';').trim().to_string(),
                     });
                 }
             } else if let Some(rest) = code.strip_prefix("export ")
-                && let Some(world) = file.worlds.get_mut(&world_name)
+                && let Some(world) = file.worlds.get_mut(world_name)
             {
                 world.exports.push(RawReference {
                     line: line_no,
                     target: rest.trim_end_matches(';').trim().to_string(),
                 });
             }
-        } else if let Some(interface_name) = current_interface.clone() {
-            if let Some((keyword, rest)) = code.split_once(' ')
+        } else if let Some(interface_name) = current_interface.as_deref() {
+            if let Some((keyword, rest)) = code.split_once(char::is_whitespace)
                 && matches!(
                     keyword,
                     "type" | "record" | "enum" | "variant" | "flags" | "resource"
                 )
-                && let Some(name) = rest.split_whitespace().next()
+                && let Some(name) = declared_name(rest)
+                && let Some(interface) = file.interfaces.get_mut(interface_name)
             {
-                let located = LocatedName {
-                    path: path.to_string(),
-                    line: line_no,
-                    name: name.to_string(),
-                };
-                if keyword == "resource" {
-                    file.resource_handles.push(located.clone());
-                }
-                if let Some(interface) = file.interfaces.get_mut(&interface_name) {
-                    interface.type_names.push(located);
+                interface.type_lines.insert(name.clone(), line_no);
+                if matches!(keyword, "record" | "enum" | "variant" | "flags") && opens > closes {
+                    current_members = Some((name, depth + opens - closes));
                 }
             }
             if let Some(function_name) = leading_ident(code)
                 && let Some(after_colon) =
                     code[function_name.len()..].trim_start().strip_prefix(':')
-                && after_colon.trim_start().starts_with("func(")
-                && let Some(interface) = file.interfaces.get_mut(&interface_name)
+                && after_colon
+                    .trim_start()
+                    .strip_prefix("func")
+                    .is_some_and(|rest| rest.trim_start().starts_with('('))
+                && let Some(interface) = file.interfaces.get_mut(interface_name)
             {
                 interface.functions.insert(
                     function_name.to_string(),
@@ -618,10 +678,27 @@ fn scan_file(path: &str, text: &str) -> RawFile {
             depth = 0;
             current_interface = None;
             current_world = None;
+            current_members = None;
+        } else if current_members
+            .as_ref()
+            .is_some_and(|(_, body_depth)| depth < *body_depth)
+        {
+            current_members = None;
         }
     }
 
     file
+}
+
+fn declared_name(rest: &str) -> Option<String> {
+    let token = rest.trim_start().split(char::is_whitespace).next()?;
+    let token = token.split('=').next()?;
+    let name = token.trim_end_matches([';', '{', '=']);
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
 }
 
 fn block_name(code: &str, keyword: &str) -> Option<String> {
@@ -737,6 +814,15 @@ pub fn validate(model: &WitModel, capabilities: &NameMap, lua_names: &NameMap) -
                 ));
             }
         }
+        for member in &interface.member_names {
+            if member.name.to_ascii_lowercase().contains("lua") {
+                findings.push(Finding::new(
+                    &member.path,
+                    member.line,
+                    format!("type member name `{}` must not mention Lua", member.name),
+                ));
+            }
+        }
         for function in &interface.functions {
             known_functions.insert(
                 (interface.name.clone(), function.name.clone()),
@@ -762,20 +848,26 @@ pub fn validate(model: &WitModel, capabilities: &NameMap, lua_names: &NameMap) -
                     ),
                 ));
             }
+            for param in &function.params {
+                if param.name.to_ascii_lowercase().contains("lua") {
+                    findings.push(Finding::new(
+                        &interface.file,
+                        function.line,
+                        format!(
+                            "parameter name `{}` of function `{}.{}` must not mention Lua",
+                            param.name, interface.name, function.name
+                        ),
+                    ));
+                }
+            }
 
             let key = format!("{}.{}", interface.name, function.name);
-            match capabilities.get(&interface.name, &function.name) {
-                None => findings.push(Finding::new(
+            if capabilities.get(&interface.name, &function.name).is_none() {
+                findings.push(Finding::new(
                     &interface.file,
                     function.line,
                     format!("function `{key}` has no capability line in wit/capabilities.toml"),
-                )),
-                Some(entry) if entry.value.is_empty() => findings.push(Finding::new(
-                    capabilities.path(),
-                    entry.line,
-                    format!("capability for `{key}` is empty"),
-                )),
-                Some(_) => {}
+                ));
             }
 
             match lua_names.get(&interface.name, &function.name) {
@@ -809,16 +901,32 @@ pub fn validate(model: &WitModel, capabilities: &NameMap, lua_names: &NameMap) -
     }
 
     for ((interface, function), entry) in capabilities.iter() {
-        if !known_functions.contains_key(&(interface.clone(), function.clone())) {
+        if !known_functions.contains_key(&(interface.to_string(), function.to_string())) {
             findings.push(Finding::new(
                 capabilities.path(),
                 entry.line,
                 format!("entry `{interface}.{function}` has no WIT function"),
             ));
         }
+        if entry.value.is_empty() {
+            findings.push(Finding::new(
+                capabilities.path(),
+                entry.line,
+                format!("capability for `{interface}.{function}` is empty"),
+            ));
+        } else if !valid_capability(&entry.value) {
+            findings.push(Finding::new(
+                capabilities.path(),
+                entry.line,
+                format!(
+                    "capability for `{interface}.{function}` must be `none` or dot-separated [a-z][a-z0-9-]* segments, got `{}`",
+                    entry.value
+                ),
+            ));
+        }
     }
     for ((interface, function), entry) in lua_names.iter() {
-        if !known_functions.contains_key(&(interface.clone(), function.clone())) {
+        if !known_functions.contains_key(&(interface.to_string(), function.to_string())) {
             findings.push(Finding::new(
                 lua_names.path(),
                 entry.line,
@@ -890,6 +998,15 @@ fn validate_handlers(model: &WitModel, findings: &mut Vec<Finding>) {
             ));
         }
     }
+}
+
+fn valid_capability(value: &str) -> bool {
+    value == "none"
+        || value.split('.').all(|segment| {
+            let mut chars = segment.chars();
+            matches!(chars.next(), Some(ch) if ch.is_ascii_lowercase())
+                && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+        })
 }
 
 const EXPECTED_HANDLERS_COUNT: usize = EXPECTED_HANDLERS.len();
@@ -1174,6 +1291,150 @@ mod tests {
                     && finding.message.contains("bag")
             }),
             "expected resource finding at {relative}:{expected_line}, got {findings:?}"
+        );
+    }
+
+    #[test]
+    fn tab_after_keyword_cleans_declared_name() {
+        let fixture = fixture("tab-keyword");
+        let relative = "wit/api/types.wit";
+        let types = read(&fixture.root, relative);
+        let changed = types.replace(
+            "interface types {\n",
+            "interface types {\n    /// A forbidden handle.\n    resource\tbag;\n",
+        );
+        assert_ne!(types, changed);
+        write(&fixture.root, relative, &changed);
+        let expected_line = line_of(&changed, "resource\tbag;");
+        let findings = validate_root(&fixture.root).unwrap_err();
+        assert!(
+            findings.iter().any(|finding| {
+                finding.path == relative
+                    && finding.line == expected_line
+                    && finding.message.contains("`bag`")
+                    && !finding.message.contains("bag;")
+            }),
+            "expected cleaned resource finding at {relative}:{expected_line}, got {findings:?}"
+        );
+    }
+
+    #[test]
+    fn func_with_space_before_paren_is_scanned_at_function_line() {
+        let fixture = fixture("func-space");
+        let relative = "wit/api/log.wit";
+        let original = read(&fixture.root, relative);
+        let changed = original
+            .replace(
+                "    /// Writes one message at info level, prefixed with the resource name.\n",
+                "",
+            )
+            .replace(
+                "    print: func(message: string);",
+                "    print: func (message: string);",
+            );
+        assert_ne!(original, changed);
+        write(&fixture.root, relative, &changed);
+        let expected_line = line_of(&changed, "print: func (");
+        let findings = validate_root(&fixture.root).unwrap_err();
+        assert!(
+            findings.iter().any(|finding| {
+                finding.path == relative
+                    && finding.line == expected_line
+                    && finding.message.contains("log.print")
+                    && finding.message.contains("doc comment")
+            }),
+            "expected doc finding at {relative}:{expected_line}, got {findings:?}"
+        );
+    }
+
+    #[test]
+    fn lua_in_param_name_fails_with_file_and_line() {
+        let fixture = fixture("lua-param");
+        let relative = "wit/api/log.wit";
+        let original = read(&fixture.root, relative);
+        let changed = original.replace(
+            "print: func(message: string);",
+            "print: func(lua-message: string);",
+        );
+        assert_ne!(original, changed);
+        write(&fixture.root, relative, &changed);
+        let expected_line = line_of(&changed, "lua-message");
+        let findings = validate_root(&fixture.root).unwrap_err();
+        assert!(
+            findings.iter().any(|finding| {
+                finding.path == relative
+                    && finding.line == expected_line
+                    && finding.message.contains("lua-message")
+                    && finding.message.contains("must not mention Lua")
+            }),
+            "expected param-name finding at {relative}:{expected_line}, got {findings:?}"
+        );
+    }
+
+    #[test]
+    fn lua_in_record_field_fails_with_file_and_line() {
+        let fixture = fixture("lua-field");
+        let relative = "wit/api/types.wit";
+        let original = read(&fixture.root, relative);
+        let changed =
+            original.replace("        kind: error-kind,", "        lua-kind: error-kind,");
+        assert_ne!(original, changed);
+        write(&fixture.root, relative, &changed);
+        let expected_line = line_of(&changed, "lua-kind:");
+        let findings = validate_root(&fixture.root).unwrap_err();
+        assert!(
+            findings.iter().any(|finding| {
+                finding.path == relative
+                    && finding.line == expected_line
+                    && finding.message.contains("lua-kind")
+                    && finding.message.contains("must not mention Lua")
+            }),
+            "expected field-name finding at {relative}:{expected_line}, got {findings:?}"
+        );
+    }
+
+    #[test]
+    fn lua_in_enum_case_fails_with_file_and_line() {
+        let fixture = fixture("lua-enum");
+        let relative = "wit/api/types.wit";
+        let original = read(&fixture.root, relative);
+        let changed = original.replace(
+            "        capability-denied,",
+            "        lua-capability-denied,",
+        );
+        assert_ne!(original, changed);
+        write(&fixture.root, relative, &changed);
+        let expected_line = line_of(&changed, "lua-capability-denied");
+        let findings = validate_root(&fixture.root).unwrap_err();
+        assert!(
+            findings.iter().any(|finding| {
+                finding.path == relative
+                    && finding.line == expected_line
+                    && finding.message.contains("lua-capability-denied")
+                    && finding.message.contains("must not mention Lua")
+            }),
+            "expected enum-case finding at {relative}:{expected_line}, got {findings:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_capability_value_fails_with_file_and_line() {
+        let fixture = fixture("invalid-capability");
+        let caps_path = "wit/capabilities.toml";
+        let original = read(&fixture.root, caps_path);
+        let changed = original.replace("coords = \"game.read\"", "coords = \"game read\"");
+        assert_ne!(original, changed);
+        write(&fixture.root, caps_path, &changed);
+        let expected_line = line_of(&changed, "game read");
+        let findings = validate_root(&fixture.root).unwrap_err();
+        assert!(
+            findings.iter().any(|finding| {
+                finding.path == caps_path
+                    && finding.line == expected_line
+                    && finding.message.contains("game read")
+                    && finding.message.contains("capability")
+            }),
+            "expected capability finding at {caps_path}:{expected_line}, got {findings:?}"
         );
     }
 

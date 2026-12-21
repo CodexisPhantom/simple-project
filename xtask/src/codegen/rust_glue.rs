@@ -230,16 +230,14 @@ fn rust_type(ty: &TypeRef, borrowed: bool) -> String {
 
 fn pascal(name: &str) -> String {
     let mut out = String::new();
-    for (index, segment) in name.split('-').enumerate() {
+    for segment in name.split('-') {
         if segment.is_empty() {
             continue;
         }
-        if index > 0 || out.is_empty() {
-            let mut chars = segment.chars();
-            if let Some(first) = chars.next() {
-                out.extend(first.to_uppercase());
-                out.push_str(chars.as_str());
-            }
+        let mut chars = segment.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
         }
     }
     out
