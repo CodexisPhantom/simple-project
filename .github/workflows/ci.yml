@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [avrea-ubuntu-latest-2-vcpu, avrea-windows-latest-2-vcpu]
     steps:
       # Never check out the third_party/ submodules: nothing compiles against them.
       - uses: actions/checkout@v4
@@ -61,7 +61,7 @@ jobs:
   layering:
     name: layering
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-latest-2-vcpu
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -81,7 +81,7 @@ jobs:
     if: github.event_name != 'schedule'
     # Fallback from M0-006: cross-linting to MSVC on Linux fails in ring's build script, which needs
     # the MSVC toolchain (`lib.exe`). Keep the job name so required checks still match.
-    runs-on: windows-latest
+    runs-on: avrea-windows-latest-2-vcpu
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -111,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [avrea-ubuntu-latest-2-vcpu, avrea-windows-latest-2-vcpu]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -155,7 +155,7 @@ jobs:
   deny:
     name: deny
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-latest-2-vcpu
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -177,7 +177,7 @@ jobs:
   audit:
     name: audit
     if: github.event_name == 'schedule' || github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-latest-2-vcpu
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -196,7 +196,7 @@ jobs:
   fuzz:
     name: fuzz (manifest_parse)
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-latest-2-vcpu
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -217,7 +217,7 @@ jobs:
   fuzz-proto:
     name: fuzz (bitbuf)
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-latest-2-vcpu
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
