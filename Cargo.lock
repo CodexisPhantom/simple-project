@@ -1836,11 +1836,15 @@ dependencies = [
 name = "sixm-client-core"
 version = "0.1.0"
 dependencies = [
+ "rcgen",
  "sixm-common",
  "sixm-game-api",
+ "sixm-net",
  "sixm-proto",
  "sixm-sync",
  "sixm-telemetry",
+ "thiserror",
+ "tokio",
  "tracing",
 ]
 

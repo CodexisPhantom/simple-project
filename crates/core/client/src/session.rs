@@ -1,13 +1,16 @@
 //! One session on a server: what it announced, its time, and the entities of the others.
 
 use sixm_common::{EntityId, Tick};
-use sixm_game_api::{EntityHandle, World};
+use sixm_game_api::{ModelKey, World};
 use sixm_proto::control::EntityKind;
-use sixm_proto::{HandleTableError, Welcome};
+use sixm_proto::{ControlMessage, HandleTableError, Welcome};
 use sixm_sync::{InterpolationClock, Rates, Replica, SnapshotConfig};
 use sixm_telemetry::MonotonicUs;
 
-use crate::entity::{FrameMoves, RemoteEntities};
+use crate::entity::{Change, FrameMoves, RemoteEntities};
+
+/// The server allows one report per second, and ends the session of a client that sends more.
+const REPORT_EVERY_US: i64 = 1_000_000;
 
 /// What a client keeps between two connections to a server. Make a new one for each `Welcome`.
 #[derive(Debug)]
@@ -15,6 +18,7 @@ pub struct Session {
     replica: Replica,
     clock: InterpolationClock,
     remote: RemoteEntities,
+    reported: Option<MonotonicUs>,
 }
 
 impl Session {
@@ -34,7 +38,13 @@ impl Session {
             replica: Replica::new(&config),
             clock: InterpolationClock::new(&rates, Tick(welcome.server_tick), now.0),
             remote: RemoteEntities::new(welcome.tick_hz),
+            reported: None,
         }
+    }
+
+    /// See [`RemoteEntities::allow_only`].
+    pub fn allow_only(&mut self, models: impl IntoIterator<Item = ModelKey>) {
+        self.remote.allow_only(models);
     }
 
     /// Handles an `EntitySpawned`. These and [`exited`](Self::exited) have to come in the order
@@ -46,14 +56,19 @@ impl Session {
         model: u64,
     ) -> Result<(), HandleTableError> {
         self.replica.spawned(entity, kind, model)?;
-        self.remote.announce(entity, kind);
+        self.remote.announce(entity, kind, model);
         Ok(())
     }
 
-    /// Handles an `EntityExit`, and gives what the entity was in the game.
-    pub fn exited(&mut self, entity: EntityId) -> Option<EntityHandle> {
+    /// Handles an `EntityExit`.
+    pub fn exited(&mut self, entity: EntityId) {
         self.replica.exited(entity);
-        self.remote.remove(entity)
+        self.remote.remove(entity);
+    }
+
+    /// Handles an `OwnershipRevoked`. A ped is the one of the player: this side simulates no other.
+    pub fn revoked(&mut self, entity: EntityId) {
+        self.remote.is_local(entity);
     }
 
     /// Handles a `TimeSync` that arrived at `now`.
@@ -74,19 +89,30 @@ impl Session {
         Ok(())
     }
 
-    /// Says what an entity is in the game, see [`RemoteEntities::bind`].
-    pub fn bind(&mut self, entity: EntityId, handle: EntityHandle) -> bool {
-        self.remote.bind(entity, handle)
-    }
-
     /// Shows the entities of the others at `now`, in `world` or, without one, nowhere. To be
     /// called once per frame.
     pub fn show(&mut self, world: Option<&dyn World>, now: MonotonicUs) -> FrameMoves {
         let at = self.clock.render_time(now.0);
         match world {
-            Some(world) => self.remote.update(world, at),
+            Some(world) => self.remote.update(world, at, now),
             None => self.remote.sample(at),
         }
+    }
+
+    /// Takes what [`show`](Self::show) brought into the game, and what went since the last call.
+    pub fn changes(&mut self) -> impl Iterator<Item = Change> + '_ {
+        self.remote.changes()
+    }
+
+    /// The next message for the server, if there is one: about an entity that does not appear. The
+    /// server leaves it out for a while.
+    pub fn report(&mut self, now: MonotonicUs) -> Option<ControlMessage> {
+        if (self.reported).is_some_and(|at| now.0 - at.0 < REPORT_EVERY_US) {
+            return None;
+        }
+        let entity = self.remote.next_failed()?.bits();
+        self.reported = Some(now);
+        Some(ControlMessage::SpawnFailed { entity })
     }
 
     /// The next tick to simulate, see [`sixm_sync::TickClock::next`].

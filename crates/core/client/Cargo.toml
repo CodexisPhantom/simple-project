@@ -8,15 +8,19 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+thiserror = { workspace = true }
 tracing = { workspace = true }
 
 sixm-common = { path = "../common", version = "0.1.0" }
 sixm-game-api = { path = "../game-api", version = "0.1.0" }
+sixm-net = { path = "../net", version = "0.1.0" }
 sixm-proto = { path = "../proto", version = "0.1.0" }
 sixm-sync = { path = "../sync", version = "0.1.0" }
 sixm-telemetry = { path = "../telemetry", version = "0.1.0" }
 
 [dev-dependencies]
+rcgen = { workspace = true }
+tokio = { workspace = true }
 sixm-game-api = { path = "../game-api", version = "0.1.0", features = ["fake"] }
 
 [lints]
