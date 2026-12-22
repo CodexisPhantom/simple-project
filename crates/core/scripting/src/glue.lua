@@ -1,6 +1,6 @@
 -- Runs once in each new state, after the sandbox, and makes the functions of the host globals.
 -- The wrapper is Luau so that what fails is raised as text, with the line that called.
-local names, call = ...
+local names, call, is_client = ...
 
 local globals, error, type = _G, error, type
 local select, setmetatable, rawset, tostring = select, setmetatable, rawset, tostring
@@ -78,9 +78,35 @@ local function states_of(get, set)
     globals.GlobalState = of({ kind = "global" })
 end
 
+-- `CreatePed` and `CreateVehicle` are one function of the host. The game of a player takes frames to
+-- make something, and the thread waits for that; a server answers at once.
+local function maker_of(kind, make, wait, ask)
+    return function(request, ...)
+        if type(request) == "table" and request.kind == nil then
+            request = table.clone(request)
+            request.kind = kind
+        end
+        if not is_client then return settle(call(make, request, ...)) end
+        -- First, so that nothing is made where nothing can wait for it.
+        settle(call(wait, 0))
+        local ticket = settle(call(make, request, ...))
+        while true do
+            yield()
+            local status = settle(call(ask, ticket))
+            if status.kind == "ready" then return status.ready end
+            if status.kind == "failed" then error(`game-unavailable: {status.failed}`, 2) end
+            settle(call(wait, 0))
+        end
+    end
+end
+
 for index, name in names do
     if name == "exports" then
         globals[name] = exports_of(index, table.find(names, "CallExport"))
+    elseif name == "CreatePed" then
+        local wait, ask = table.find(names, "Wait"), table.find(names, "GetSpawnStatus")
+        globals.CreatePed = maker_of("ped", index, wait, ask)
+        globals.CreateVehicle = maker_of("vehicle", index, wait, ask)
     elseif name == "Wait" then
         -- The host noted when to go on. Only the thread itself can stop.
         globals[name] = function(...)

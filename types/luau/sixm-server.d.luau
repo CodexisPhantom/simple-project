@@ -37,9 +37,10 @@ export type ResourceState = "absent" | "starting" | "started" | "stopping" | "st
 --- One value inside a payload.
 export type Scalar = boolean | number | string | vector | { string } | { number }
 --- What to spawn.
-export type SpawnRequest = { kind: EntityKind, model: long, at: vector, heading: number }
+export type SpawnRequest = { kind: EntityKind?, model: long, at: vector, heading: number }
 --- The state of a spawn in flight. `ready` carries a game-local handle
---- (u32), not an entity-id: a client spawn is local-only (§4.5).
+--- (u32), not an entity-id: a client spawn is local-only (§4.5). It fits
+--- where an entity-id does, and is never one of the server.
 export type SpawnStatus = { kind: "pending" } | { kind: "ready", ready: integer } | { kind: "failed", failed: string }
 --- A handle to a spawn in flight.
 export type SpawnTicket = integer
@@ -84,7 +85,8 @@ declare function GetPlayerPed(): EntityId
 declare function GetPlayerPosition(): vector
 --- The vehicle the local player is in, if any.
 declare function GetPlayerVehicle(): EntityId?
---- Polls a spawn request.
+--- How far a spawn is. CreatePed and CreateVehicle ask for the script. A
+--- spawn that is over is told once.
 declare function GetSpawnStatus(ticket: SpawnTicket): SpawnStatus
 --- Calls a raw native by id. Needs game.native and a build-data entry.
 declare function InvokeNative(native: long, cells: { long }): { long }
@@ -178,6 +180,8 @@ declare function Stop(name: string): ()
 -- server-entities
 --- Creates a replicated ped or vehicle in the server world. Needs game.spawn.
 declare function CreatePed(request: SpawnRequest): EntityId
+--- Creates a replicated ped or vehicle in the server world. Needs game.spawn.
+declare function CreateVehicle(request: SpawnRequest): EntityId
 --- Despawns a replicated entity. Needs game.spawn; server action only.
 declare function DeleteEntity(entity: EntityId): ()
 

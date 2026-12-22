@@ -152,9 +152,14 @@ fn a_side_has_the_functions_of_its_world() {
     let files = render_root(&repo_root());
     let server = contents(&files, "sixm-server.d.luau");
     let client = contents(&files, "sixm-client.d.luau");
-    // The same name, and what the server answers is the entity itself.
-    assert!(server.contains("declare function CreatePed(request: SpawnRequest): EntityId"));
-    assert!(client.contains("declare function CreatePed(request: SpawnRequest): SpawnTicket"));
+    // The glue waits for the game of a player, so both sides get the entity itself.
+    for stub in [server, client] {
+        for name in ["CreatePed", "CreateVehicle"] {
+            let line = format!("declare function {name}(request: SpawnRequest): EntityId");
+            assert_eq!(stub.matches(&line).count(), 1, "{name}");
+        }
+        assert!(stub.contains("export type SpawnRequest = { kind: EntityKind?, "));
+    }
     for (stub, name) in [(server, "GetResourceKvp"), (client, "SendNUIMessage")] {
         let line = format!("declare function {name}(");
         assert_eq!(stub.matches(&line).count(), 1, "{name}");

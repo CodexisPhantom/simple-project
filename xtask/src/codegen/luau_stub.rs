@@ -44,8 +44,9 @@ pub fn by_name<'a>(
     let mut found = BTreeMap::new();
     for interface in source.imports(world) {
         for function in functions(interface) {
-            let name = source.script_name(interface, function);
-            found.insert(name, (interface, function));
+            for name in source.script_names(interface, function) {
+                found.insert(name, (interface, function));
+            }
         }
     }
     found

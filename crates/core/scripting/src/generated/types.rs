@@ -151,7 +151,8 @@ record! {
 
 variant! {
     /// The state of a spawn in flight. `ready` carries a game-local handle
-    /// (u32), not an entity-id: a client spawn is local-only (§4.5).
+    /// (u32), not an entity-id: a client spawn is local-only (§4.5). It fits
+    /// where an entity-id does, and is never one of the server.
     SpawnStatus {
         Pending = "pending",
         Ready(u32) = "ready",

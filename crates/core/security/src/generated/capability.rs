@@ -40,9 +40,10 @@ pub enum Capability {
 }
 
 /// What the functions of scripts need, by name. The others need nothing.
-pub const NEEDED_BY: [(&str, Capability); 44] = [
+pub const NEEDED_BY: [(&str, Capability); 45] = [
     ("BanPlayer", Capability::PlayersBan),
     ("CreatePed", Capability::GameSpawn),
+    ("CreateVehicle", Capability::GameSpawn),
     ("DeleteEntity", Capability::GameSpawn),
     ("DeleteResourceKvp", Capability::KvpWrite),
     ("Ensure", Capability::ResourcesManage),

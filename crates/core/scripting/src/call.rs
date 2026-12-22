@@ -330,6 +330,7 @@ impl Functions {
     /// Makes them globals of a state that belongs to `caller`.
     pub(crate) fn install(self: &Arc<Self>, lua: &Lua, caller: Arc<Caller>) -> mlua::Result<()> {
         let functions = Arc::clone(self);
+        let is_client = caller.side == Side::Client;
         let names = lua.create_sequence_from(self.names.iter().copied())?;
         // One function for all of them: making one per name is most of the time of a new state.
         let call = lua.create_function(move |lua, mut arguments: MultiValue| {
@@ -353,7 +354,7 @@ impl Functions {
         })?;
         let glue = GLUE.as_ref().map_err(Clone::clone)?;
         let glue = lua.load(glue.as_slice()).set_mode(ChunkMode::Binary);
-        glue.set_name("=[sixm]").call((names, call))
+        glue.set_name("=[sixm]").call((names, call, is_client))
     }
 }
 
