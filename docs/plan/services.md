@@ -220,7 +220,7 @@ key on its own in v1.
    `AUTH_ARTIFACT_LIFETIME_SECS`) + the 1-day grace; a license `kid` at
    `license_retired_at(last_certificate_expiry_or_resign)` — once every certificate it signed has
    expired or been re-signed, + the same 1-day grace. The 1-day overlap is **86,400 s**
-   (`24 * 60 * 60`), the one constant `RETIRED_KEY_OVERLAP_SECS` the code reads.
+   (the constant `RETIRED_KEY_OVERLAP_SECS = 86_400` the code reads).
 4. At or after `retired_at`, retire it: remove the old public key from the embedded set and fixture,
    remove its secret from the services config, and ship the next release with the `kid` gone.
    Verification then fails closed with `UnknownKid` for artifacts signed by the retired `kid`.
