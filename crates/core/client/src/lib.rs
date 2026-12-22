@@ -34,6 +34,7 @@ pub mod frame;
 mod local;
 pub mod metrics;
 pub mod ownership;
+mod pace;
 pub mod position_log;
 pub mod queue;
 mod sent;

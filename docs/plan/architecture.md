@@ -246,7 +246,8 @@ Numbers are the initial split of the D15 1 ms game-thread budget; tuned in M4 an
 3. **Local state** (0.10 ms): move the own ped if the server has it more than 0.1 m from where the
    update said it was, once per disagreement. Then, in the frames that simulate a tick, read the
    local player ped and vehicle (position, heading, velocity, movement and animation state, seat)
-   through `sixm-game-api` and push the state update to the game-to-net queue.
+   through `sixm-game-api` and push the state update to the game-to-net queue. The time of day and
+   the weather of the server are applied here too, when they change.
 4. **Remote entities** (0.40 ms): advance spawn state machines (at most a few spawns per frame),
    then move each remote entity to its interpolated state. Cost scales with the number of
    remote entities, capped by the per-build entity limit (R4).
