@@ -105,3 +105,18 @@ send = "SendNUIMessage"
 register-callback = "RegisterNUICallback"
 set-focus = "SetNuiFocus"
 set-page-visible = "SetNuiPageVisible"
+
+# Members of types. One word needs no line; a name with a hyphen does. The kinds of an error are
+# the start of its message, where they keep their WIT spelling.
+
+[type.error-kind]
+capability-denied = "capability-denied"
+not-found = "not-found"
+not-started = "not-started"
+invalid-argument = "invalid-argument"
+budget-exceeded = "budget-exceeded"
+memory-exceeded = "memory-exceeded"
+game-unavailable = "game-unavailable"
+unknown-native = "unknown-native"
+export-yielded = "export-yielded"
+rate-limited = "rate-limited"

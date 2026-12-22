@@ -19,6 +19,6 @@ interface commands {
     }
     /// An opaque command identifier.
     type command-id = u32;
-    /// The guest handler registered for this command.
+    /// An opaque handler identifier.
     type handler-id = u32;
 }

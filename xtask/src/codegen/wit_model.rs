@@ -12,6 +12,7 @@ use wit_parser::{PackageId, Resolve, Results, Type, TypeDefKind, WorldItem as Re
 
 use super::golden::GeneratedFile;
 use super::lua_names::NameMap;
+use super::type_defs::{self, Member, Shape, TypeDef};
 
 /// One validation finding, located with a repository-relative file and a one-based line.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -56,9 +57,12 @@ pub struct WitModel {
 #[derive(Debug, Clone)]
 pub struct Interface {
     pub name: String,
+    pub docs: String,
     pub file: String,
     pub line: usize,
     pub functions: Vec<Function>,
+    /// The types it declares itself. Those it takes with `use` are where they come from.
+    pub types: Vec<TypeDef>,
     pub type_names: Vec<LocatedName>,
     pub member_names: Vec<LocatedName>,
 }
@@ -68,6 +72,7 @@ pub struct Function {
     pub name: String,
     pub line: usize,
     pub documented: bool,
+    pub docs: String,
     pub params: Vec<Param>,
     pub result: ReturnType,
 }
@@ -269,11 +274,13 @@ fn build_model(
                 name: function_name.clone(),
                 line: function_line,
                 documented,
+                docs: docs(&function.docs),
                 params,
                 result,
             });
         }
 
+        let mut types = Vec::new();
         let mut type_names = Vec::new();
         let mut member_names = Vec::new();
         for (type_name, type_id) in &resolved.types {
@@ -288,6 +295,15 @@ fn build_model(
                 name: type_name.clone(),
             };
             type_names.push(located.clone());
+            if let Some(shape) = convert_definition(resolve, type_name, &definition.kind) {
+                types.push(TypeDef {
+                    name: type_name.clone(),
+                    path: file.clone(),
+                    line: type_line,
+                    docs: docs(&definition.docs),
+                    shape,
+                });
+            }
             let members: Vec<&str> = match &definition.kind {
                 TypeDefKind::Resource => {
                     resource_handles.push(located);
@@ -328,9 +344,11 @@ fn build_model(
 
         interfaces.push(Interface {
             name: name.clone(),
+            docs: docs(&resolved.docs),
             file,
             line,
             functions,
+            types,
             type_names,
             member_names,
         });
@@ -420,6 +438,37 @@ fn convert_world_items<'a>(
         });
     }
     result
+}
+
+fn docs(docs: &wit_parser::Docs) -> String {
+    docs.contents.as_deref().unwrap_or("").trim().to_string()
+}
+
+/// What `name` is made of, or none when the interface only takes it from another one.
+fn convert_definition(resolve: &Resolve, name: &str, kind: &TypeDefKind) -> Option<Shape> {
+    let member = |name: &String, ty: Option<&Type>| Member {
+        name: name.clone(),
+        ty: ty.map(|ty| convert_type(resolve, ty)),
+    };
+    Some(match kind {
+        TypeDefKind::Type(Type::Id(id)) if resolve.types[*id].name.as_deref() == Some(name) => {
+            return None;
+        }
+        TypeDefKind::Type(inner) => Shape::Alias(convert_type(resolve, inner)),
+        TypeDefKind::Record(record) => {
+            let fields = record.fields.iter();
+            Shape::Record(fields.map(|it| member(&it.name, Some(&it.ty))).collect())
+        }
+        TypeDefKind::Enum(literals) => {
+            let cases = literals.cases.iter();
+            Shape::Enum(cases.map(|it| member(&it.name, None)).collect())
+        }
+        TypeDefKind::Variant(variant) => {
+            let cases = variant.cases.iter();
+            Shape::Variant(cases.map(|it| member(&it.name, it.ty.as_ref())).collect())
+        }
+        _ => Shape::Unsupported,
+    })
 }
 
 fn convert_type(resolve: &Resolve, ty: &Type) -> TypeRef {
@@ -947,6 +996,7 @@ pub fn validate(model: &WitModel, capabilities: &NameMap, lua_names: &NameMap) -
     }
 
     validate_handlers(model, &mut findings);
+    findings.extend(type_defs::validate(model, lua_names));
     finish(findings)
 }
 
@@ -1062,15 +1112,15 @@ fn finish(mut findings: Vec<Finding>) -> Vec<Finding> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
-    struct Fixture {
-        root: PathBuf,
+    pub struct Fixture {
+        pub root: PathBuf,
     }
 
     impl Drop for Fixture {
@@ -1079,7 +1129,7 @@ mod tests {
         }
     }
 
-    fn fixture(tag: &str) -> Fixture {
+    pub fn fixture(tag: &str) -> Fixture {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let root =
             std::env::temp_dir().join(format!("sixm-wit-model-{}-{tag}-{id}", std::process::id()));
@@ -1114,7 +1164,7 @@ mod tests {
             + 1
     }
 
-    fn validate_root(root: &Path) -> Result<(), Vec<Finding>> {
+    pub fn validate_root(root: &Path) -> Result<(), Vec<Finding>> {
         let model = parse(root)?;
         let capabilities =
             NameMap::load(root, "wit/capabilities.toml").map_err(|finding| vec![finding])?;
@@ -1128,11 +1178,11 @@ mod tests {
         }
     }
 
-    fn read(root: &Path, relative: &str) -> String {
+    pub fn read(root: &Path, relative: &str) -> String {
         fs::read_to_string(root.join(relative)).unwrap()
     }
 
-    fn write(root: &Path, relative: &str, text: &str) {
+    pub fn write(root: &Path, relative: &str, text: &str) {
         fs::write(root.join(relative), text).unwrap();
     }
 
