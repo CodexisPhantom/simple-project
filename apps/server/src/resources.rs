@@ -1,0 +1,291 @@
+//! The resources of the server on the simulation thread, and the operator's side of them.
+//!
+//! Packages are read on the thread that asks, so that no tick waits for a disk full of files. The
+//! rest is the lifecycle of `sixm-resources` over the host of `sixm-scripting`.
+
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::time::Duration;
+
+use sixm_resources::config::server_cfg::Action;
+use sixm_resources::{
+    Config, Lifecycle, LifecycleError, Policy, ResourceName, ServerConfig, Store, TrustPolicy,
+    Unusable,
+};
+use sixm_scripting::api::{Convars, Entities, Events, Kvp, Players, ServerEntities, StateBags};
+use sixm_scripting::{Config as ScriptConfig, LuaHost};
+use sixm_security::admission::AdmissionMode;
+use sixm_telemetry::console::Session;
+use sixm_telemetry::{Console, SystemClock};
+
+/// Requests that may wait for the next tick.
+const REQUESTS: usize = 16;
+/// How long the operator waits for an answer. A tick is over long before.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// What scripts reach of the server. The interfaces come with their issues; until then a script
+/// is told that nobody serves them.
+struct Api;
+impl Convars for Api {}
+impl Entities for Api {}
+impl Events for Api {}
+impl Kvp for Api {}
+impl Players for Api {}
+impl ServerEntities for Api {}
+impl StateBags for Api {}
+
+/// Something for the simulation thread to do between two ticks.
+enum Ask {
+    /// Do this to a resource, with what is installed now.
+    Act {
+        action: Action,
+        resource: ResourceName,
+        force: bool,
+        store: Store,
+    },
+    /// Run this line, if a resource has the command.
+    Line(String),
+}
+
+struct Request {
+    ask: Ask,
+    /// Gets what to print, or `None` for a line nobody knows.
+    answer: SyncSender<Option<String>>,
+}
+
+/// The resources, which only the simulation thread touches.
+pub struct Resources {
+    lifecycle: Lifecycle<LuaHost>,
+    /// What `server.cfg` says to do first, in order.
+    boot: Vec<(Action, ResourceName)>,
+    requests: Receiver<Request>,
+}
+
+/// The side the console holds.
+pub struct Operator {
+    config: Config,
+    requests: SyncSender<Request>,
+}
+
+/// Reads the packages, and says which folders hold none.
+fn installed(config: &Config) -> (Store, String) {
+    let (store, unusable) = Store::read(config);
+    let texts = unusable.iter().map(|Unusable { folder, error }| {
+        tracing::warn!(folder = %folder.display(), %error, "no usable package");
+        format!("{}: {error}\n", folder.display())
+    });
+    (store, texts.collect())
+}
+
+/// The resources of the server whose config is in `folder`. `mode` counts where `server.cfg` does
+/// not say whether this is developer mode.
+pub fn resources(
+    folder: &Path,
+    server_cfg: ServerConfig,
+    mode: AdmissionMode,
+) -> Result<(Resources, Operator), String> {
+    let config = Config::for_root(folder);
+    let path = &config.trust_policy_path;
+    let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let mut trust = match std::fs::read_to_string(path) {
+        Ok(text) => TrustPolicy::parse(&text).map_err(|error| failed(&error))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => TrustPolicy::default(),
+        Err(error) => return Err(failed(&error)),
+    };
+    for key in &server_cfg.trusted_keys {
+        let trusted = trust.trust(key);
+        trusted.map_err(|error| format!("server.cfg: sv_trusted_key: {error}"))?;
+    }
+    let mode = match server_cfg.dev_mode {
+        Some(true) => AdmissionMode::Developer,
+        Some(false) if mode == AdmissionMode::Developer => AdmissionMode::Offline,
+        Some(false) | None => mode,
+    };
+    if mode == AdmissionMode::Developer {
+        tracing::warn!(
+            "developer mode: resources need no signature, and get most of what they declare"
+        );
+    }
+    let policy = Policy {
+        mode,
+        grants: server_cfg.grants,
+        trust,
+        limit_caps: server_cfg.limit_caps,
+    };
+    let scripts = ScriptConfig {
+        dev_mode: mode == AdmissionMode::Developer,
+        ..ScriptConfig::default()
+    };
+    let host = LuaHost::server(scripts, Arc::new(SystemClock), Arc::new(Api));
+    let mut lifecycle = Lifecycle::new(host, policy);
+    lifecycle.install(installed(&config).0);
+    let (sender, requests) = sync_channel(REQUESTS);
+    let resources = Resources {
+        lifecycle,
+        boot: server_cfg.resources,
+        requests,
+    };
+    let operator = Operator {
+        config,
+        requests: sender,
+    };
+    Ok((resources, operator))
+}
+
+impl Resources {
+    /// Does what `server.cfg` says. A resource that fails does not keep the others from starting.
+    pub fn boot(&mut self) {
+        for (action, resource) in std::mem::take(&mut self.boot) {
+            let result = self.lifecycle.act(action, &resource);
+            self.told(result);
+        }
+    }
+
+    /// One tick of all scripts, after what the operator asked for and before what they did.
+    pub fn tick(&mut self) {
+        while let Ok(Request { ask, answer }) = self.requests.try_recv() {
+            // Whoever does not wait any more knows it from the log.
+            let _ = answer.try_send(self.answer(ask));
+        }
+        self.lifecycle.backend().tick();
+        self.lifecycle.sweep();
+        for order in self.lifecycle.backend().take_orders() {
+            let (by, resource) = (&order.by, &order.resource);
+            tracing::info!(%by, %resource, action = ?order.action, "a script gives an order");
+            let result = self.lifecycle.act(order.action, resource);
+            self.told(result);
+        }
+        self.told(Ok(()));
+    }
+
+    /// Stops all of them, in the reverse of the order they started in.
+    pub fn stop(&mut self) {
+        self.lifecycle.stop_all();
+        self.told(Ok(()));
+    }
+
+    fn answer(&mut self, ask: Ask) -> Option<String> {
+        match ask {
+            Ask::Act {
+                action,
+                resource,
+                force,
+                store,
+            } => {
+                self.lifecycle.install(store);
+                let result = match action {
+                    Action::Stop => self.lifecycle.stop(&resource, force),
+                    action => self.lifecycle.act(action, &resource),
+                };
+                Some(self.told(result))
+            }
+            Ask::Line(line) => {
+                let host = self.lifecycle.backend();
+                let name = line.split_whitespace().next()?;
+                if !host.commands().iter().any(|command| command.name == name) {
+                    return None;
+                }
+                let ran = host.run_command(None, &line);
+                Some(ran.err().map_or_else(String::new, |error| error.message))
+            }
+        }
+    }
+
+    /// Logs what happened, and returns it for the operator.
+    fn told(&mut self, result: Result<(), LifecycleError>) -> String {
+        let mut text = String::new();
+        for change in self.lifecycle.take_changes() {
+            tracing::info!("{change}");
+            text.push_str(&format!("{change}\n"));
+        }
+        if let Err(error) = result {
+            tracing::error!("{error}");
+            text.push_str(&format!("{error}\n"));
+        }
+        text
+    }
+}
+
+impl Operator {
+    /// Adds `ensure`, `start`, `stop` and `restart`, and the commands of the resources.
+    pub fn commands(self, console: Console) -> Console {
+        let operator = Arc::new(self);
+        let act = |action, takes_force: bool| {
+            let operator = Arc::clone(&operator);
+            move |words: &[&str], session: &mut Session<'_>| {
+                let text = operator.act(action, takes_force, words);
+                session.print(&text)
+            }
+        };
+        let line = Arc::clone(&operator);
+        console
+            .command(
+                "ensure",
+                "<resource>: starts it if it does not run",
+                act(Action::Ensure, false),
+            )
+            .command(
+                "start",
+                "<resource>: starts it, or restarts it",
+                act(Action::Start, false),
+            )
+            .command(
+                "stop",
+                "<resource> [--force]: stops it, with --force also what needs it",
+                act(Action::Stop, true),
+            )
+            .command(
+                "restart",
+                "<resource>: stops it and starts it again, with what needs it",
+                act(Action::Restart, false),
+            )
+            .otherwise(move |text, session| {
+                match line.ask(Ask::Line(text.to_owned())) {
+                    Ok(None) => return Ok(false),
+                    Ok(Some(text)) if text.is_empty() => {}
+                    Ok(Some(text)) | Err(text) => session.print(&text)?,
+                }
+                Ok(true)
+            })
+    }
+
+    fn act(&self, action: Action, takes_force: bool, words: &[&str]) -> String {
+        let (resource, force) = match words {
+            [resource] => (resource, false),
+            [resource, "--force"] | ["--force", resource] if takes_force => (resource, true),
+            _ => return "expected the name of one resource".to_owned(),
+        };
+        let resource = match ResourceName::parse(resource) {
+            Ok(resource) => resource,
+            Err(error) => return error.to_string(),
+        };
+        let (store, unusable) = installed(&self.config);
+        let ask = Ask::Act {
+            action,
+            resource,
+            force,
+            store,
+        };
+        match self.ask(ask) {
+            Ok(text) => unusable + &text.unwrap_or_default(),
+            Err(why) => why,
+        }
+    }
+
+    fn ask(&self, ask: Ask) -> Result<Option<String>, String> {
+        let (answer, answered) = sync_channel(1);
+        let sent = self.requests.try_send(Request { ask, answer });
+        sent.map_err(|error| match error {
+            TrySendError::Full(_) => "the server is busy".to_owned(),
+            TrySendError::Disconnected(_) => "the server is stopping".to_owned(),
+        })?;
+        answered
+            .recv_timeout(PATIENCE)
+            .map_err(|error| match error {
+                RecvTimeoutError::Timeout => "no answer yet; the log will tell".to_owned(),
+                RecvTimeoutError::Disconnected => "the server is stopping".to_owned(),
+            })
+    }
+}
