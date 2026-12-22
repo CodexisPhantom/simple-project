@@ -782,7 +782,9 @@ one line per digest with the tick, the hash, and `index:hash` for each entity
 entities of the others where the interpolation puts them, and writes the digest next to the
 recording, with `.digest` added to its name.
 Two replays of the same file must produce the same digest; CI stores one golden digest per
-recording. Any divergence names the first differing tick and entity.
+recording. Any divergence names the first differing tick and entity. The recording is
+`apps/bot/tests/golden/walk.sixmrec`, and `apps/bot/tests/golden.rs` replays it twice and says how
+to make a new one.
 
 Load tests reuse the same machinery inverted: `sixm-bot replay --connections 100 --stagger-ms 37`
 opens 100 real QUIC connections and feeds each one the recorded client-to-server stream shifted by

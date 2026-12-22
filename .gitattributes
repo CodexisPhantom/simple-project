@@ -1,2 +1,3 @@
 crates/core/scripting/src/generated/** text eol=lf
 crates/core/security/src/generated/** text eol=lf
+*.sixmrec binary
