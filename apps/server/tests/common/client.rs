@@ -58,6 +58,18 @@ impl Client {
         read_control(&frame[..len]).expect("control message")
     }
 
+    /// The id the server gave to the resource `name`, once it says so.
+    pub async fn resource(&mut self, name: &str) -> u32 {
+        loop {
+            match self.hear().await {
+                ControlMessage::ResourceStarted { resource, name: it } if it == name => {
+                    return resource;
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub async fn send(&mut self, message: &ControlMessage) {
         self.stream.write_control(message).await.expect("sent");
     }

@@ -2,9 +2,12 @@
 //! means. A handler is a thread that starts in this tick, like that of an event.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
 
 use mlua::{MultiValue, Value};
+use sixm_common::logging::Throttle;
 use sixm_resources::ResourceName;
 use sixm_resources::manifest::CommandDecl;
 use sixm_security::{ElementType, Field, FieldType, ResourceId};
@@ -102,6 +105,9 @@ pub(crate) struct LocalCommands {
     /// Knows what a player may do.
     players: Arc<dyn Players>,
     commands: Mutex<BTreeMap<String, Registered>>,
+    /// Lines of players that may not run the command, since the last time somebody asked.
+    refused: AtomicU32,
+    refused_log: Throttle,
 }
 
 impl LocalCommands {
@@ -115,11 +121,18 @@ impl LocalCommands {
             scheduler,
             players,
             commands: Mutex::default(),
+            refused: AtomicU32::new(0),
+            refused_log: Throttle::new(Duration::from_secs(1)),
         }
     }
 
     fn commands(&self) -> MutexGuard<'_, BTreeMap<String, Registered>> {
         self.commands.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many lines of players were refused since the last time.
+    pub(crate) fn take_refused(&self) -> u32 {
+        self.refused.swap(0, Ordering::Relaxed)
     }
 
     /// Drops the commands of a resource.
@@ -181,6 +194,10 @@ impl LocalCommands {
             if let Some(player) = source {
                 let allowed = self.players.is_player_ace_allowed(&to, player, &grant);
                 if !allowed.unwrap_or(false) {
+                    self.refused.fetch_add(1, Ordering::Relaxed);
+                    if self.refused_log.allow() {
+                        tracing::warn!(session = player.0, ace = grant, "command refused");
+                    }
                     let why = format!("player {} may not run `{name}`", player.0);
                     return refuse(ErrorKind::CapabilityDenied, why);
                 }
