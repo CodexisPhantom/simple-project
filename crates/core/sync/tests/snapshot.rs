@@ -4,14 +4,14 @@ mod scene;
 
 use std::f32::consts::TAU;
 
-use scene::Scene;
+use scene::{Client, Scene};
 use sixm_common::{EntityId, Tick};
 use sixm_proto::control::Seat;
 use sixm_proto::{
     Baseline, BitWriter, CoordCodec, HandleTable, Record, SnapshotDecoder, SnapshotHeader,
     SnapshotSeq, TARGET_DATAGRAM_PAYLOAD,
 };
-use sixm_sync::{EntityState, SnapshotBuilder, SnapshotConfig, SnapshotStats};
+use sixm_sync::{EntityState, SnapshotConfig, SnapshotStats};
 use sixm_world::{EntityKind, MovementState, StateClaim, World};
 
 fn apply(scene: &mut Scene, entity: EntityId, claim: StateClaim) {
@@ -184,12 +184,15 @@ fn quantization_error() {
     let mut scene = Scene::acked(1, 1);
     let mut worst = [0.0_f32; 2];
     for index in 0..20_000_u32 {
+        // A client that keeps acking, or its baseline would leave the ring.
+        if index % 16 == 15 {
+            scene.ack();
+        }
         // Three unrelated sweeps over the ped's range of 16 m.
         let offset = |factor: f32| (index as f32 * factor).fract() * 30.0 - 15.0;
         let moved = [offset(0.618_034), offset(0.414_214), offset(0.732_051)];
         for entity in scene.entities.clone() {
-            let slot = entity.index() as usize;
-            let base = position(scene.baseline[slot].as_ref().expect("acked"));
+            let base = position(&scene.acked_state(entity).expect("acked"));
             let target = std::array::from_fn(|axis| base[axis] + moved[axis]);
             apply(
                 &mut scene,
@@ -201,7 +204,7 @@ fn quantization_error() {
             );
         }
         scene.snapshot(|_| {});
-        for (sent, worst) in scene.builder.sent().iter().zip(&mut worst) {
+        for (sent, worst) in scene.client.builder.sent().iter().zip(&mut worst) {
             let (shown, real) = (position(&sent.state), scene.world.position(sent.entity));
             let real = real.expect("live");
             let error = (0..3).map(|axis| (shown[axis] - real[axis]).powi(2));
@@ -331,7 +334,13 @@ fn golden_datagram_round_trip() {
     assert_eq!(sent, [golden]);
 
     let states = decode(golden, &scene.world, &scene.handles).expect("decodes");
-    let known: Vec<_> = scene.builder.sent().iter().map(|sent| sent.state).collect();
+    let known: Vec<_> = scene
+        .client
+        .builder
+        .sent()
+        .iter()
+        .map(|sent| sent.state)
+        .collect();
     assert_eq!(states, known, "both ends hold the same state");
     let [EntityState::Ped(ped), EntityState::Vehicle(car)] = states[..] else {
         panic!("{states:?}");
@@ -388,6 +397,7 @@ fn entities_that_cannot_be_sent_are_left_out_and_counted() {
     let stats = scene.snapshot(|_| {});
     assert_eq!((stats.unknown, stats.out_of_range), (2, 1));
     let sent: Vec<_> = scene
+        .client
         .builder
         .sent()
         .iter()
@@ -414,7 +424,7 @@ fn a_full_snapshot_takes_the_datagrams_it_needs() {
     assert_eq!((decoded, sizes.len()), (80, 3), "{sizes:?}");
 
     // A payload no record fits in is raised, not looped on.
-    scene.builder = SnapshotBuilder::new(&SnapshotConfig {
+    scene.client = Client::new(&SnapshotConfig {
         datagram_payload: 1,
         ..SnapshotConfig::default()
     });
