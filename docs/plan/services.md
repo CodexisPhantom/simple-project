@@ -200,10 +200,34 @@ One shared set was the earlier text and it cannot work: a 1-day overlap retires 
 split, an auth rotation completes in about a day; a license rotation completes only when the last old
 certificate expires or every operator has re-fetched (operators fetch on rotation, §5, so in practice
 the re-sign path is the fast one). Each SixM release embeds the current public keys of both sets in
-`sixm-security::key`, so verification works offline. Rotation: publish the new key under a new `kid`,
-keep signing with the new one, keep verifying with the old until its deadline above, then retire it.
-`GET /v1/signing-keys` returns both sets so a server or launcher that has been offline across a
-rotation can refresh without a release. Key compromise is not rotation: see the runbook in §13.
+`sixm-security::key`, so verification works offline. `GET /v1/signing-keys` returns both sets so a
+server or launcher that has been offline across a rotation can refresh without a release. Key
+compromise is not rotation: see the runbook in §13.
+
+**Rotation runbook.** Rotation is a deploy action plus a release; there is no code path that retires a
+key on its own in v1.
+
+1. Generate a new Ed25519 keypair offline and assign it the next free `kid` in the set being rotated:
+   auth `1..=32767`, license `32768..=65535` (`AUTH_KID_MIN`, `LICENSE_KID_MIN`). Never reuse a retired
+   `kid`.
+2. Publish its public key under the new `kid` in the next release by adding it to
+   `sixm-security::key::PublicKeySet::embedded()` and its checked-in fixture
+   (`crates/core/security/tests/fixtures/embedded_keys.toml`), and add its secret to the services
+   config. Signing picks the newest `kid` (the largest loaded) automatically, so new artifacts use the
+   new key while the old key remains loaded for verification.
+3. Keep the old key loaded and embedded until its `retired_at` deadline: an auth `kid` at
+   `auth_retired_at(last_issuance)` — last issuance + 15 min (900 s,
+   `AUTH_ARTIFACT_LIFETIME_SECS`) + the 1-day grace; a license `kid` at
+   `license_retired_at(last_certificate_expiry_or_resign)` — once every certificate it signed has
+   expired or been re-signed, + the same 1-day grace. The 1-day overlap is **86,400 s**
+   (`24 * 60 * 60`), the one constant `RETIRED_KEY_OVERLAP_SECS` the code reads.
+4. At or after `retired_at`, retire it: remove the old public key from the embedded set and fixture,
+   remove its secret from the services config, and ship the next release with the `kid` gone.
+   Verification then fails closed with `UnknownKid` for artifacts signed by the retired `kid`.
+5. A server or launcher offline across the whole overlap window cannot verify new artifacts after the
+   old `kid` is removed: once it can reach the services it refreshes through `GET /v1/signing-keys`
+   (the same `KeyList` encoding the heartbeat ack carries) and replaces its key set; the endpoint and
+   `PublicKeySet::embedded()` carry the same `kid`s and keys (`signing_keys_matches_embedded`).
 
 Clock skew on expiry checks is per artifact, `min(60 s, lifetime / 6)` (initial, tune in M8):
 session token 60 s (900/6 = 150, capped), join ticket 10 s (60/6), certificate 60 s (its real
@@ -751,6 +775,7 @@ crates/core/central/
       0004_listing.sql       listing.* schema
   tests/
     account_flow.rs          register, verify, login, reset through the router
+    signing_flow.rs          two signing keys in the set, retired kid refused, signing-keys endpoint
     session_flow.rs          rotation, reuse detection, revocation, expiry
     license_flow.rs          issuance, certificate, rotation, revocation
     ticket_flow.rs           minting gated by license state
