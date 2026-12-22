@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::f32::consts::{PI, TAU};
 
 use sixm_common::Tick;
+use sixm_proto::state::PedFlags;
 use sixm_proto::{PedState, VehicleState};
 
 use crate::clock::{TickClock, TickTime};
@@ -198,6 +199,11 @@ fn interpolate(
                 Discrete::First => a,
                 Discrete::Second => b,
             };
+            let is_attached = |ped: &PedState| ped.flags.contains(PedFlags::ATTACHED);
+            if is_attached(a) != is_attached(b) {
+                // From the door to the seat is no way that it went.
+                return EntityState::Ped(*rest);
+            }
             EntityState::Ped(PedState {
                 position: mix(a.position, b.position, part),
                 yaw: turn(a.yaw, b.yaw, part),

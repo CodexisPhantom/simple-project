@@ -13,6 +13,7 @@ default = []
 spike = ["sixm-net/spike"]
 
 [dependencies]
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

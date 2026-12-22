@@ -16,10 +16,10 @@
 //! replay.
 //!
 //! # Entry points
-//! `main`. The summary is one line on stdout, and the exit code says how it went:
+//! `main`. The summary is one line per bot on stdout, and the exit code says how it went:
 //!
-//! - 0: the bot stayed for the whole duration, or a replay did what was recorded.
-//! - 1: it did not, or a file could not be used.
+//! - 0: every bot stayed for the whole duration, or a replay did what was recorded.
+//! - 1: one did not, or a file could not be used.
 //! - 2: the command line is wrong.
 //! - 3: the recording to replay has another file format.
 //! - 4: it speaks another protocol.
@@ -28,6 +28,7 @@ mod args;
 mod bot;
 mod capture;
 mod live;
+mod play;
 mod replay;
 mod report;
 mod run;
@@ -35,81 +36,40 @@ mod scenario;
 
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use sixm_common::Role;
 use sixm_common::logging::{self, LogSettings};
-use sixm_net::record::Recording;
-use sixm_net::sim::{LinkConfig, SimConfig, SimTransport};
-use sixm_net::{CertificateVerifier, NetConfig, NetError, QuinnTransport};
-use sixm_telemetry::SystemClock;
+use sixm_net::NetError;
 use tokio::runtime::Builder;
 
 use crate::args::{Mode, Options, USAGE};
-use crate::live::LiveDriver;
-use crate::report::Report;
 use crate::run::RunError;
 
-/// A developer-mode server makes a certificate for each run, and a bot has nothing to protect: it
-/// sends no credential.
-struct AnyCertificate;
-
-impl CertificateVerifier for AnyCertificate {
-    fn verify(&self, _: &[u8]) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-/// Plays against a server.
-fn play(options: &Options) -> Result<Report, RunError> {
-    let runtime = Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .map_err(NetError::from)?;
-    let record = options.record.as_deref();
-    let recording = record
-        .map(|path| capture::start(path, options))
-        .transpose()?;
-    let recorder = recording.as_ref().map(Recording::handle);
-    let mut driver = LiveDriver::new(recorder.clone());
-    let played = runtime.block_on(async {
-        let quic = QuinnTransport::client(NetConfig::default(), Arc::new(AnyCertificate))?;
-        let mut transport = SimTransport::new(quic, options.link, Arc::new(SystemClock));
-        if let Some(recorder) = recorder {
-            transport = transport.with_recorder(recorder);
-        }
-        run::run(&transport, &mut driver, options).await
-    });
-    let recorded = recording.map(capture::finish);
-    let mut report = played?;
-    tracing::info!(stats = ?report.counts.slowest_frame, "the slowest frame");
-    report.jitter = Some(driver.jitter);
-    let does_something = |link: &SimConfig| [link.up, link.down] != [LinkConfig::default(); 2];
-    report.link = Some(options.link).filter(does_something);
-    report.recorded = recorded;
-    Ok(report)
-}
-
-/// Prints the report of a run.
-fn played(result: Result<Report, RunError>) -> ExitCode {
-    match result {
-        Ok(report) => {
-            println!("{report}");
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("error: {error}");
-            ExitCode::from(1)
+/// Plays, and prints the report of each bot.
+fn played(options: &Options) -> ExitCode {
+    let mut code = ExitCode::SUCCESS;
+    for played in play::play(options) {
+        // Of one bot it was told by who started it.
+        let name = match options.bots {
+            1 => String::new(),
+            _ => format!("name={} ", played.name),
+        };
+        match played.result {
+            Ok(report) => println!("{name}{report}"),
+            Err(error) => {
+                eprintln!("error: {name}{error}");
+                code = ExitCode::from(1);
+            }
         }
     }
+    code
 }
 
 /// Replays a recording, and prints the report and what differs.
-fn replayed(path: &Path) -> ExitCode {
+fn replayed(path: &Path, allows_inexact: bool) -> ExitCode {
     let runtime = Builder::new_current_thread().enable_time().build();
     let result = match runtime {
-        Ok(runtime) => runtime.block_on(replay::replay(path)),
+        Ok(runtime) => runtime.block_on(replay::replay(path, allows_inexact)),
         Err(error) => Err(RunError::from(NetError::from(error)).into()),
     };
     let report = match result {
@@ -124,7 +84,9 @@ fn replayed(path: &Path) -> ExitCode {
     if let Some(changed) = changed {
         eprintln!("note: not the digest that was there before: {changed}");
     }
-    let first = report.replay.and_then(|replayed| replayed.outcome.first);
+    // An inexact replay differs because of what is missing.
+    let replayed = report.replay.filter(|replayed| replayed.is_exact);
+    let first = replayed.and_then(|replayed| replayed.outcome.first);
     match first {
         Some(divergence) => {
             eprintln!("error: not what was recorded: {divergence}");
@@ -149,8 +111,11 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
-        Mode::Play(options) => with_logs(|| played(play(&options))),
-        Mode::Replay(path) => with_logs(|| replayed(&path)),
+        Mode::Play(options) => with_logs(|| played(&options)),
+        Mode::Replay {
+            path,
+            allows_inexact,
+        } => with_logs(|| replayed(&path, allows_inexact)),
         #[cfg(feature = "spike")]
         Mode::SpikeListen(addr) => match sixm_net::probe::run_echo_server_blocking(addr) {
             Ok(()) => ExitCode::SUCCESS,

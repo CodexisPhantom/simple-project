@@ -1,9 +1,10 @@
-//! What a run leaves behind: a summary line.
+//! What a run leaves behind: a summary, as a line and as JSON.
 
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde_json::{Map, Value, json};
 use sixm_client_core::FrameStats;
 use sixm_net::record::ReplayOutcome;
 use sixm_net::sim::SimConfig;
@@ -38,6 +39,10 @@ pub struct Counts {
     pub least_depth: Option<usize>,
     /// Times the ped had to go to where the server had it.
     pub corrections: u64,
+    /// Times the player got into a vehicle and out again.
+    pub rides: u64,
+    /// Times it got no seat.
+    pub seat_denials: u64,
     /// Of a run in real time: a replay takes another time for each.
     pub slowest_frame: FrameStats,
     pub log: Option<PositionLogStats>,
@@ -68,6 +73,8 @@ pub struct Recorded {
     pub written: u64,
     pub dropped: u64,
     pub bytes: u64,
+    /// Whether nothing is missing.
+    pub is_complete: bool,
 }
 
 /// What `--replay` found.
@@ -77,21 +84,27 @@ pub struct Replayed {
     pub digest: PathBuf,
     /// How the digest differs from the one that was there.
     pub changed: Option<String>,
+    /// Whether the recording was complete, so that a divergence is the fault of the bot.
+    pub is_exact: bool,
 }
 
 /// One session of a run.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Visited {
-    session: u32,
+pub struct Visited {
+    pub session: u32,
     /// Whether the ped appeared where it was left, and not where every player starts.
     is_resumed: bool,
     trail: Option<Trail>,
+    /// From the first packet until another bot heard of the player, in ms.
+    pub join_ms: Option<u64>,
+    /// From the goodbye until another bot heard of it.
+    pub leave_ms: Option<u64>,
 }
 
 /// The result of a run that lasted as long as it should.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
-    visits: Vec<Visited>,
+    pub visits: Vec<Visited>,
     /// Without the time in between.
     lasted: Duration,
     pub counts: Counts,
@@ -101,6 +114,8 @@ pub struct Report {
     pub link: Option<SimConfig>,
     pub recorded: Option<Recorded>,
     pub replay: Option<Replayed>,
+    /// The metrics at the end.
+    pub metrics: Option<Value>,
 }
 
 impl Report {
@@ -118,6 +133,8 @@ impl Report {
             session,
             is_resumed,
             trail,
+            join_ms: None,
+            leave_ms: None,
         });
         self.lasted += lasted;
     }
@@ -127,53 +144,123 @@ fn squared_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum()
 }
 
+impl Report {
+    /// Whether nothing that was recorded is missing.
+    fn is_exact(&self) -> Option<bool> {
+        let recorded = self.recorded.map(|recorded| recorded.is_complete);
+        let replayed = self.replay.as_ref().map(|replayed| replayed.is_exact);
+        recorded.or(replayed)
+    }
+
+    /// The names and the values, in the order of the summary line.
+    fn fields(&self) -> Vec<(&'static str, Value)> {
+        let counts = &self.counts;
+        let session = self.visits.last().map_or(0, |visited| visited.session);
+        let lasted = (self.lasted.as_secs_f64() * 10.0).round() / 10.0;
+        let mut fields: Vec<(_, Value)> = vec![
+            ("session", session.into()),
+            ("duration_s", lasted.into()),
+            ("ticks", counts.ticks.into()),
+        ];
+        if let Some(jitter) = &self.jitter {
+            let [p50, p99, max] = jitter.figures();
+            fields.extend([
+                ("jitter_p50_us", p50.into()),
+                ("jitter_p99_us", p99.into()),
+                ("jitter_max_us", max.into()),
+                ("frame_max_us", counts.slowest_frame.cost_us().into()),
+            ]);
+        }
+        fields.extend([
+            ("datagrams_in", counts.datagrams_in.into()),
+            ("bytes_in", counts.bytes_in.into()),
+            ("datagrams_out", counts.datagrams_out.into()),
+            ("bytes_out", counts.bytes_out.into()),
+            ("unreadable", counts.unreadable.into()),
+            ("dropped", counts.dropped.into()),
+            ("time_syncs", counts.time_syncs.into()),
+            ("players_joined", counts.players_joined.into()),
+            ("players_left", counts.players_left.into()),
+            ("take_backs", counts.take_backs.into()),
+            ("remote_max", counts.most_remote.into()),
+            ("stalled", counts.stalled.into()),
+            ("depth_min", counts.least_depth.unwrap_or(0).into()),
+            ("corrections", counts.corrections.into()),
+            ("rides", counts.rides.into()),
+            ("seat_denials", counts.seat_denials.into()),
+        ]);
+        if let Some(SimConfig { up, down, seed }) = self.link {
+            let rtt = u64::try_from((up.delay + down.delay).as_millis()).unwrap_or(u64::MAX);
+            fields.extend([
+                ("rtt_ms", rtt.into()),
+                ("loss", up.loss.into()),
+                ("seed", seed.into()),
+            ]);
+        }
+        fields.extend(self.file_fields());
+        fields
+    }
+
+    /// What is about the files of the run.
+    fn file_fields(&self) -> Vec<(&'static str, Value)> {
+        let mut fields: Vec<(_, Value)> = Vec::new();
+        if let Some(log) = &self.counts.log {
+            fields.extend([
+                ("log_records", log.written.into()),
+                ("log_lost", (log.dropped + log.write_errors).into()),
+            ]);
+        }
+        if let Some(recorded) = &self.recorded {
+            fields.extend([
+                ("records_written", recorded.written.into()),
+                ("records_dropped", recorded.dropped.into()),
+                ("record_bytes", recorded.bytes.into()),
+            ]);
+        }
+        if let Some(replay) = &self.replay {
+            let outcome = &replay.outcome;
+            fields.extend([
+                ("records_in", outcome.delivered.into()),
+                ("records_out", outcome.produced.into()),
+                ("divergences", outcome.divergences.into()),
+                ("digest", replay.digest.display().to_string().into()),
+            ]);
+        }
+        if let Some(is_exact) = self.is_exact() {
+            fields.push(("inexact", (!is_exact).into()));
+        }
+        fields
+    }
+
+    /// The same for a script, with each session.
+    pub fn json(&self) -> Map<String, Value> {
+        let fields = self.fields().into_iter();
+        let mut json: Map<_, _> = fields.map(|(name, it)| (name.to_owned(), it)).collect();
+        let visits = self.visits.iter().map(|visited| {
+            json!({
+                "session": visited.session,
+                "resumed": visited.is_resumed,
+                "join_ms": visited.join_ms,
+                "leave_ms": visited.leave_ms,
+            })
+        });
+        json.insert("visits".to_owned(), visits.collect());
+        if let Some(metrics) = &self.metrics {
+            json.insert("metrics".to_owned(), metrics.clone());
+        }
+        json
+    }
+}
+
 impl fmt::Display for Report {
     /// One line of `name=value`, for people and for scripts.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let counts = &self.counts;
-        let session = self.visits.last().map_or(0, |visited| visited.session);
-        let lasted = self.lasted.as_secs_f64();
-        write!(
-            f,
-            "session={session} duration_s={lasted:.1} ticks={}",
-            counts.ticks
-        )?;
-        if let Some(jitter) = &self.jitter {
-            let [p50, p99, max] = jitter.figures();
-            write!(
-                f,
-                " jitter_p50_us={p50} jitter_p99_us={p99} jitter_max_us={max} frame_max_us={}",
-                counts.slowest_frame.cost_us()
-            )?;
-        }
-        write!(
-            f,
-            " datagrams_in={} bytes_in={} datagrams_out={} bytes_out={} unreadable={} dropped={} \
-             time_syncs={} players_joined={} players_left={} take_backs={} remote_max={} \
-             stalled={} depth_min={} corrections={}",
-            counts.datagrams_in,
-            counts.bytes_in,
-            counts.datagrams_out,
-            counts.bytes_out,
-            counts.unreadable,
-            counts.dropped,
-            counts.time_syncs,
-            counts.players_joined,
-            counts.players_left,
-            counts.take_backs,
-            counts.most_remote,
-            counts.stalled,
-            counts.least_depth.unwrap_or(0),
-            counts.corrections,
-        )?;
-        if let Some(SimConfig { up, down, seed }) = &self.link {
-            let rtt = up.delay + down.delay;
-            write!(
-                f,
-                " rtt_ms={} loss={} seed={seed}",
-                rtt.as_millis(),
-                up.loss
-            )?;
+        for (index, (name, value)) in self.fields().iter().enumerate() {
+            let space = if index > 0 { " " } else { "" };
+            match value {
+                Value::String(text) => write!(f, "{space}{name}={text}")?,
+                value => write!(f, "{space}{name}={value}")?,
+            }
         }
         if self.visits.len() > 1 {
             f.write_str(" visits=")?;
@@ -182,28 +269,6 @@ impl fmt::Display for Report {
                 let how = if visited.is_resumed { "resumed" } else { "new" };
                 write!(f, "{comma}{}:{how}", visited.session)?;
             }
-        }
-        if let Some(log) = &counts.log {
-            let lost = log.dropped + log.write_errors;
-            write!(f, " log_records={} log_lost={lost}", log.written)?;
-        }
-        if let Some(recorded) = &self.recorded {
-            write!(
-                f,
-                " records_written={} records_dropped={} record_bytes={}",
-                recorded.written, recorded.dropped, recorded.bytes
-            )?;
-        }
-        if let Some(replay) = &self.replay {
-            let outcome = &replay.outcome;
-            write!(
-                f,
-                " records_in={} records_out={} divergences={} digest={}",
-                outcome.delivered,
-                outcome.produced,
-                outcome.divergences,
-                replay.digest.display()
-            )?;
         }
         Ok(())
     }
@@ -239,7 +304,7 @@ mod tests {
             "{line}"
         );
         assert!(
-            line.ends_with(" take_backs=0 remote_max=2 stalled=0 depth_min=3 corrections=0"),
+            line.ends_with(" depth_min=3 corrections=0 rides=0 seat_denials=0"),
             "{line}"
         );
 
@@ -286,5 +351,12 @@ mod tests {
             "{line}"
         );
         assert!(line.starts_with("session=6 duration_s=5.0 "), "{line}");
+
+        report.visits[1].join_ms = Some(40);
+        let json = Value::from(report.json());
+        assert_eq!(json["duration_s"], 5.0);
+        let second = json!({"session": 2, "resumed": true, "join_ms": 40, "leave_ms": null});
+        assert_eq!(json["visits"][1], second);
+        assert_eq!(json.get("inexact"), None, "nothing was recorded");
     }
 }
