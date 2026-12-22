@@ -62,9 +62,10 @@ export type ResourceState = "absent" | "starting" | "started" | "stopping" | "st
 --- One value inside a payload.
 export type Scalar = boolean | number | string | vector | { string } | { number }
 --- What to spawn.
-export type SpawnRequest = { kind: EntityKind, model: long, at: vector, heading: number }
+export type SpawnRequest = { kind: EntityKind?, model: long, at: vector, heading: number }
 --- The state of a spawn in flight. `ready` carries a game-local handle
---- (u32), not an entity-id: a client spawn is local-only (§4.5).
+--- (u32), not an entity-id: a client spawn is local-only (§4.5). It fits
+--- where an entity-id does, and is never one of the server.
 export type SpawnStatus = { kind: "pending" } | { kind: "ready", ready: integer } | { kind: "failed", failed: string }
 --- A handle to a spawn in flight.
 export type SpawnTicket = integer
