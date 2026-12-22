@@ -4,6 +4,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use sixm_proto::limits::MAX_EVENT_PAYLOAD;
 use sixm_proto::{
     AdvertisedFile, AdvertisedResource, ControlMessage, Error, MAX_CONTROL_FRAME, MAX_NAME_BYTES,
     ResourceWant, TransferFailReason, WantFile, read_control,
@@ -203,4 +204,23 @@ fn oversized_frame_is_rejected_before_allocation() {
         allocations, 0,
         "oversized frame allocated before the cap check"
     );
+}
+
+#[test]
+fn an_event_payload_has_its_own_cap() {
+    let event = |len| ControlMessage::NetEvent {
+        resource: 1,
+        event: 0,
+        payload: vec![7; len],
+    };
+    let largest = event(MAX_EVENT_PAYLOAD);
+    assert_eq!(read_control(&wire_bytes(&largest)), Ok(largest));
+    let too_large = Err(Error::EventTooLarge {
+        len: MAX_EVENT_PAYLOAD + 1,
+        max: MAX_EVENT_PAYLOAD,
+    });
+    let bytes = bitcode::encode(&event(MAX_EVENT_PAYLOAD + 1));
+    let (result, allocations) = count_allocations(|| read_control(&bytes));
+    assert_eq!(result, too_large);
+    assert!(allocations <= 16, "{allocations} allocations");
 }
