@@ -13,10 +13,12 @@ use sixm_common::{EntityId, SessionId};
 use sixm_proto::{BagScope, BagValue, ControlMessage};
 use sixm_resources::config::server_cfg::Action;
 use sixm_resources::{
-    Config, KvpLimits, KvpStore, Lifecycle, LifecycleError, Policy, Reload, ResourceName,
-    ServerConfig, Store, TrustPolicy, Unusable,
+    Config, Installed, KvpLimits, KvpStore, Lifecycle, LifecycleError, Policy, Reload,
+    ResourceName, ServerConfig, Store, TrustPolicy, Unusable,
 };
-use sixm_scripting::{Config as ScriptConfig, LuaHost, Outgoing, Received, profiler};
+use sixm_scripting::{
+    Config as ScriptConfig, LuaHost, Outgoing, Received, ResourceProfile, profiler,
+};
 use sixm_security::admission::AdmissionMode;
 use sixm_security::{EventId, ResourceId};
 use sixm_telemetry::console::{Form, Session};
@@ -47,6 +49,8 @@ pub(crate) enum Ask {
     },
     /// Say what each resource costs.
     Profile(Form),
+    /// Say what this one costs, in a line.
+    Cost(ResourceName),
     /// Run this line, if a resource has the command.
     Line(String),
 }
@@ -88,13 +92,21 @@ fn installed(config: &Config) -> (Store, String) {
 }
 
 /// The resources of the server whose config is in `folder`. `mode` counts where `server.cfg` does
-/// not say whether this is developer mode.
+/// not say whether this is developer mode. `more` is a package that is elsewhere, and starts last.
 pub fn resources(
     folder: &Path,
-    server_cfg: ServerConfig,
+    mut server_cfg: ServerConfig,
     mode: AdmissionMode,
+    more: Option<&Path>,
 ) -> Result<(Resources, Operator), String> {
     let mut config = Config::for_root(folder);
+    if let Some(more) = more {
+        let failed = |error| format!("--resource {}: {error}", more.display());
+        let installed = Installed::read(more, &config).map_err(failed)?;
+        let start = (Action::Ensure, installed.name().clone());
+        server_cfg.resources.push(start);
+        config.more_packages.push(more.to_owned());
+    }
     let path = &config.trust_policy_path;
     let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let mut trust = match std::fs::read_to_string(path) {
@@ -321,6 +333,11 @@ impl Resources {
                     }
                 })
             }
+            Ask::Cost(resource) => {
+                let profiles = self.lifecycle.backend().profile();
+                let found = profiles.iter().find(|it| it.resource == resource.as_str());
+                found.map(ResourceProfile::summary)
+            }
             Ask::Line(line) => {
                 let host = self.lifecycle.backend();
                 let name = line.split_whitespace().next()?;
@@ -356,7 +373,11 @@ impl Resources {
 impl Operator {
     /// What reloads resources whose files change, in developer mode only.
     pub fn reloader(&self) -> Option<Reloader> {
-        (self.mode == AdmissionMode::Developer).then(|| Reloader::new(self.clone()))
+        self.is_developer().then(|| Reloader::new(self.clone()))
+    }
+
+    pub(crate) fn is_developer(&self) -> bool {
+        self.mode == AdmissionMode::Developer
     }
 
     pub(crate) fn config(&self) -> &Config {

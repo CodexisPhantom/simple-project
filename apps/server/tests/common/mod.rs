@@ -29,6 +29,11 @@ impl Server {
 
     /// Starts it once `prepare` has written what it wants into the folder of the config.
     pub fn with(name: &str, prepare: impl FnOnce(&Path)) -> Self {
+        Self::with_arguments(name, &[], prepare)
+    }
+
+    /// The same with more `arguments`.
+    pub fn with_arguments(name: &str, arguments: &[&str], prepare: impl FnOnce(&Path)) -> Self {
         let folder = std::env::temp_dir().join(format!("sixm-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         prepare(&folder);
@@ -41,6 +46,7 @@ impl Server {
         let mut process = Command::new(env!("CARGO_BIN_EXE_sixm-server"))
             .arg("--config")
             .arg(config)
+            .args(arguments)
             .env("SIXM_LOG_DIR", folder.join("logs"))
             .env("SIXM_LOG_CONSOLE", "0")
             .stdin(Stdio::piped())
