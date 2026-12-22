@@ -2,10 +2,13 @@
 //! itself involved with (networking.md §8).
 
 use sixm_common::{ClientId, EntityId, Tick};
+use sixm_proto::{ControlMessage, HandleTable};
 use sixm_world::{EntityKind, Neighbor, PlayerRecord, World};
 
+use crate::baseline::BaselineRing;
 use crate::config::{InterestConfig, SnapshotConfig};
-use crate::ownership::simulator_at;
+use crate::create::kind_to_wire;
+use crate::ownership::{Notice, simulator_at};
 use crate::state::Occupants;
 
 /// What changed in a set. Every entity that entered needs an `EntitySpawned` before its first
@@ -93,6 +96,47 @@ impl InterestSet {
         let left = before.iter().filter(|entity| !now.contains(entity));
         self.diff.left.extend(left);
         &self.diff
+    }
+
+    /// Tells `client` what the last [`select`](Self::select) changed, and gives and frees the
+    /// handles that go with it. To be called before the next snapshot: a record of an entity the
+    /// client was not told about is one it drops.
+    ///
+    /// The messages do not carry the handles. The client keeps a [`HandleTable`] of its own and
+    /// makes the same changes in the order of the messages, so both ends agree.
+    ///
+    /// An entity for which the client has no handle left is not announced, and is tried again
+    /// after the next selection.
+    pub fn announce(
+        &self,
+        world: &World,
+        client: ClientId,
+        handles: &mut HandleTable,
+        ring: &mut BaselineRing,
+        out: &mut Vec<Notice>,
+    ) {
+        for &entity in &self.diff.left {
+            if let Some(handle) = handles.free(entity) {
+                ring.remove(handle);
+                let entity = entity.bits();
+                let message = ControlMessage::EntityExit { entity };
+                out.push(Notice { client, message });
+            }
+        }
+        for &entity in &self.members {
+            let Some((kind, model)) = world.kind(entity).zip(world.model(entity)) else {
+                continue;
+            };
+            if handles.lookup(entity).is_some() || handles.handle_for(entity).is_err() {
+                continue;
+            }
+            let message = ControlMessage::EntitySpawned {
+                entity: entity.bits(),
+                kind: kind_to_wire(kind),
+                model,
+            };
+            out.push(Notice { client, message });
+        }
     }
 
     /// The client's ped, everything it simulates, and the vehicle it sits in with all aboard:

@@ -109,6 +109,34 @@ impl Default for OwnershipConfig {
     }
 }
 
+/// Which entities may be created besides the peds of players (networking.md §7.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreateConfig {
+    /// Vehicles in one routing bucket.
+    pub vehicles_per_bucket: usize,
+    /// Peds in one routing bucket, without those of players.
+    pub peds_per_bucket: usize,
+    /// Whether clients may ask for entities at all.
+    pub allow_client_create: bool,
+    /// Entities alive that one client asked for.
+    pub alive_per_client: usize,
+    /// Ticks from one creation a client asked for to the next.
+    pub client_interval_ticks: u32,
+}
+
+impl Default for CreateConfig {
+    /// The initial values of networking.md §7.6, to be tuned in M4 and M9.
+    fn default() -> Self {
+        Self {
+            vehicles_per_bucket: 256,
+            peds_per_bucket: 128,
+            allow_client_create: false,
+            alive_per_client: 4,
+            client_interval_ticks: 30,
+        }
+    }
+}
+
 /// Ticks per second of the simulation (networking.md §4).
 pub(crate) const TICK_HZ: f32 = 30.0;
 

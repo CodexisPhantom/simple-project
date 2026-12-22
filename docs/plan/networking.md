@@ -590,7 +590,7 @@ the entity is excluded from that client's interest set for 10 s, exactly as a fa
 | Vehicles per bucket | 256 | 128 players at capacity, two vehicles per player in the same bucket; M9 re-derives |
 | Server peds per bucket (non-player) | 128 | one scripted ped per admitted player at 128 players; M9 re-derives |
 | Client-created alive per client (when enabled) | 4 | a requesting player needs a car at hand, not a fleet |
-| Client create rate (when enabled) | 1/s sustained, burst 2, per client | spawn is a rare operator-intent action; the bucket also caps `EntityCreateDenied` spam |
+| Client create rate (when enabled) | 1/s sustained, burst 2, per client | spawn is a rare operator-intent action; the bucket also caps `EntityCreateDenied` spam. The §2.4 bucket lets the burst through and drops what is over it; of what it lets through, a request within 1 s of a creation is `RateLimited` |
 | Position | inside the absolute codec range (§5.3) and, when build data carries world bounds, inside them | an out-of-range spawn could never be encoded |
 | Kind | `ped` or `vehicle` only | objects/props are Later ([ADR-0031](decisions/0031-server-authoritative-entity-creation.md)) |
 | Bucket | config value (source 1), creator's bucket (source 3); never client-chosen across buckets | a client cannot spawn into a bucket it is not in (D17) |
@@ -606,7 +606,9 @@ first enters that client's interest set (§8) and again if it re-enters after an
 sent before the first snapshot record for that entity, so the client knows what to spawn before it
 must move anything; the initial transform rides that first full snapshot record (§6 item 4). The
 reliable stream gives exactly-once delivery per interest entry; a client that receives a snapshot
-record with no preceding `EntitySpawned` drops the record (§5.4 note). Interest exit and server
+record with no preceding `EntitySpawned` drops the record (§5.4 note). The message does not carry the
+wire handle: the client keeps a handle table (§5.3) of its own and repeats the changes in the order of
+the stream (a handle per `EntitySpawned`, one freed per `EntityExit`), so both ends hold the same one. Interest exit and server
 despawn both use `EntityExit` (§8); after it, a re-entry sends a fresh `EntitySpawned` and the handle
 generation has moved on.
 
@@ -895,7 +897,8 @@ crates/core/sync/src/
   ownership.rs       Owner, Ownership, OwnershipTable: claims, transfer, freeze
   intake.rs          Intake: replays, direction allowlist and control buckets of one session
   validate.rs        Verdict, validate_update, speed/teleport/state checks
-  interest.rs        InterestSet, selection with hysteresis and the bucket filter
+  create.rs          Creator: which entities may be created, by the config, scripts or clients (§7.6)
+  interest.rs        InterestSet, selection with hysteresis and the bucket filter, announcements
   baseline.rs        BaselineRing, ack window, baseline lookup
   delta.rs           write_record: one entity's delta against a baseline
   snapshot.rs        SnapshotBuilder: per-client snapshot assembly and datagram striping
@@ -1312,6 +1315,8 @@ budget_bytes_per_s = 20480 # §10.3
 allow_client_create = false       # §7.6: client entity creation, default deny
 max_vehicles_per_bucket = 256     # §7.6, initial
 max_server_peds_per_bucket = 128  # §7.6, initial
+build_data = "1794606036-7e4cf638cd8febe3.toml"  # §7.6: whose [models] may be created; relative to this file
+allowed_models = ["sultan", "police"]            # §7.6: operator list; unset = all of [models]
 ```
 
 ### 4. Flows
