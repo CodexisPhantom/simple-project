@@ -48,6 +48,7 @@ mod export;
 mod generated;
 mod handlers;
 pub mod host;
+mod kvp;
 mod net;
 mod page;
 mod payload;

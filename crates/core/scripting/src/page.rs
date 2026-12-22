@@ -240,6 +240,15 @@ fn fields(body: &[u8]) -> std::result::Result<Vec<(String, Scalar)>, String> {
     fields.collect()
 }
 
+impl Payload {
+    /// What a page would write for the same fields.
+    pub fn to_json(&self) -> Value {
+        let fields = self.fields.iter();
+        let fields = fields.map(|(name, value)| (name.clone(), json(value.clone())));
+        Value::Object(fields.collect())
+    }
+}
+
 impl Scalar {
     /// The value of a script for one in JSON. `None` when no field can hold it.
     pub fn from_json(value: Value) -> Option<Self> {
