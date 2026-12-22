@@ -1226,6 +1226,36 @@ mod tests {
     }
 
     #[test]
+    fn release_does_not_replay_swallowed_keys() {
+        let _guard = lock_tests();
+        let _ = release(ReleaseTrigger::UiClose);
+        let mut subscription = subscribe().expect("subscribe");
+        let event_producer = producer().expect("producer");
+        let mut fake = FakePollTable::new();
+        fake.press(VK_A);
+
+        capture().expect("capture");
+        assert_eq!(game_async_key_state(&fake, VK_A), 0);
+        assert_eq!(
+            event_producer.forward(InputEvent::KeyDown(Key(VK_A as u16))),
+            Forwarding::UiSink
+        );
+
+        release(ReleaseTrigger::UiClose).expect("release");
+        assert_eq!(game_async_key_state(&fake, VK_A), FAKE_PRESSED);
+        assert_eq!(
+            event_producer.forward(InputEvent::KeyDown(Key(VK_A as u16))),
+            Forwarding::Game
+        );
+
+        let mut out = Vec::with_capacity(QUEUE_CAPACITY);
+        assert_eq!(subscription.drain(&mut out), 1);
+        assert_eq!(out, [InputEvent::KeyDown(Key(VK_A as u16))]);
+        drop(event_producer);
+        drop(subscription);
+    }
+
+    #[test]
     fn xinput_error_is_forwarded_when_not_captured() {
         let mut fake = FakePollTable::new();
         fake.pad_result = ERROR_DEVICE_NOT_CONNECTED;

@@ -119,11 +119,14 @@ static DROPPED_EVENTS: AtomicU64 = AtomicU64::new(0);
 /// Dropping the returned [`Subscription`] while input is captured is a UI-side fault: it clears
 /// both the sink and capture bits atomically, discards pending events, and releases capture with
 /// the [`UiClose`](super::ReleaseTrigger::UiClose) trigger so the game gets input back on the next
-/// poll (one frame at most).
+/// poll (one frame at most). A new subscription always starts with an empty queue.
 pub fn subscribe() -> Result<Subscription> {
     STATE
         .compare_exchange(0, SINK_ATTACHED_BIT, Ordering::AcqRel, Ordering::Acquire)
         .map_err(|_| Error::Unavailable("input UI sink already subscribed"))?;
+    // A producer that started forwarding just before the previous subscriber dropped can publish
+    // one last event after that drop cleared the queue; start the new UI epoch empty.
+    QUEUE.clear();
     Ok(Subscription {
         _not_sync: PhantomData,
     })
@@ -147,14 +150,14 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        // Keep the sink unattached and unsubscribable while the queue is cleared so no new
-        // consumer can drain concurrently with this drop.
+        // Keep the sink unattached and unsubscribable while the queue is cleared and the release
+        // trigger is recorded so no new consumer can drain concurrently or observe stale state.
         let previous = STATE.swap(SINK_CLOSING_BIT, Ordering::AcqRel);
         QUEUE.clear();
-        STATE.store(0, Ordering::Release);
         if previous & CAPTURED_BIT != 0 {
             super::record_release(super::ReleaseTrigger::UiClose);
         }
+        STATE.store(0, Ordering::Release);
     }
 }
 
@@ -283,5 +286,21 @@ mod tests {
         assert!(queue.push(key(3)));
         assert_eq!(queue.drain(&mut out), 1);
         assert_eq!(out, [key(3)]);
+    }
+
+    #[test]
+    fn subscribe_starts_with_an_empty_queue() {
+        let _guard = super::super::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = super::super::release(super::super::ReleaseTrigger::UiClose);
+        let subscription = super::subscribe().expect("subscribe");
+        drop(subscription);
+        // Simulate an in-flight producer from the previous UI epoch publishing after the drop.
+        assert!(super::QUEUE.push(key(9)));
+        let mut next = super::subscribe().expect("resubscribe");
+        let mut out = Vec::with_capacity(4);
+        assert_eq!(next.drain(&mut out), 0);
+        drop(next);
     }
 }
