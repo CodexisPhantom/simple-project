@@ -63,7 +63,10 @@ fn call(capability: Capability, granted: CapabilitySet, source: &str) -> (Error,
     let started = tracing::subscriber::with_default(lines.clone(), || {
         host.start(&manifest("races"), granted, &[Script { file, source }])
     });
-    (started.expect_err("nobody serves it"), lines.taken())
+    // The error itself is in the log too, below the record.
+    let mut records = lines.taken();
+    records.retain(|line| !line.starts_with("ERROR [races]"));
+    (started.expect_err("nobody serves it"), records)
 }
 
 #[test]

@@ -665,8 +665,8 @@ then that resource restarts. Rules:
 ### 7.4 Errors with `resource:file:line` and a trace
 
 Every chunk is loaded with the chunk name `@<resource>/<path-inside-package>`, so Lua's own messages
-already read `phone/server/main.lua:42`. The host wraps each chunk and each handler in `xpcall` with a
-traceback handler, then maps the result to:
+already read `phone/server/main.lua:42`. Luau hands the host the traceback of a coroutine that failed, so
+nothing has to be wrapped in `xpcall`. The host maps it to:
 
 ```rust
 pub struct ScriptError {
@@ -675,22 +675,35 @@ pub struct ScriptError {
     pub file: Arc<str>,      // "server/main.lua"
     pub line: u32,           // 42
     pub kind: ErrorKind,     // Runtime, Budget, MemoryLimit, Sandbox, CapabilityDenied, Schema
-    pub message: String,     // "attempt to index a nil value (field 'contacts')"
+    pub message: String,     // "attempt to index nil with 'count'"
     pub trace: String,       // the Lua traceback, resource-relative lines only
 }
 ```
 
-Rendered as one line for the console and a block for the dev overlay:
+`headline` renders the first line, `report` the block. The log of both sides, which is what the console
+shows, gets the block:
 
 ```
-[phone] error: server/main.lua:42: attempt to index a nil value (field 'contacts')
+[phone] error: server/main.lua:42: attempt to index nil with 'count'
   server/main.lua:42  in function 'loadContacts'
   server/main.lua:57  in function 'CreateThread body'
   server/main.lua:12  in main chunk
 ```
 
+The word before the place says which rule it was: `error`, `budget error`, `memory error`,
+`sandbox error`, `capability error` or `schema error`. The last one is the host error `schema-mismatch`,
+raised where a script sends a net event or calls an export with values that do not fit the manifest.
+
+A coroutine has a stack of its own, so its trace would end where it began. The host adds one line for
+threads and timeouts: where the script made them. A function without a name that runs as the body of
+something is called after it: `CreateThread body`, `SetTimeout body`, `event handler`, `command handler`,
+`export body`. Lines of Lua's and the host's own functions are left out.
+
 Absolute build paths never reach a log: the chunk name starts with `@` and the trace is rewritten to
 resource-relative paths, because a path on the operator's machine is not the player's business.
+
+`LuaHost::errors` has the latest 16 errors of each resource, oldest first, for the dev overlay (M7-016) and
+the console of a client. A resource that has stopped keeps its own, also one that failed to start.
 
 ### 7.5 Per-resource profiler
 
@@ -1588,6 +1601,8 @@ interface types {
         rate-limited,
         /// The disk of the server refuses, or it damaged what was on it.
         storage-failed,
+        /// What an event or an export was given does not fit what the manifest declares.
+        schema-mismatch,
     }
 
     /// One value inside a payload.
@@ -2083,7 +2098,7 @@ sequenceDiagram
    cannot be suspended across a resource boundary, because the resume would land on B's queue after
    A's stack is gone.
 6. The return value is validated against the declared `returns` type and converted into A's Lua values.
-   A mismatch is `invalid-argument` on A naming the field, and is counted in A's profiler row.
+   A mismatch is `schema-mismatch` on A naming the field, and is counted in A's profiler row.
 7. An error in B is reported as B's `ScriptError` and returned to A as `export-failed`, whose message
    carries B's `resource:file:line`; A's own trace stays in A's own error.
 

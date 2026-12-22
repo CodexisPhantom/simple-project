@@ -11,6 +11,7 @@ use sixm_common::logging::Throttle;
 use sixm_resources::ResourceName;
 
 use crate::budget::Meter;
+use crate::diagnostics::chunk_name;
 
 /// The guards, which are Luau themselves so that what they raise is text with a line.
 const GUARDS: &str = include_str!("sandbox.lua");
@@ -188,7 +189,7 @@ fn compile(
         let chunk = lua
             .load(&*source)
             .set_mode(ChunkMode::Text)
-            .set_name(format!("@{resource}/load({name})"));
+            .set_name(chunk_name(&resource, &format!("load({name})")));
         match chunk.into_function() {
             Ok(function) => Ok((Some(function), None)),
             Err(mlua::Error::SyntaxError { message, .. }) => Ok((None, Some(message))),

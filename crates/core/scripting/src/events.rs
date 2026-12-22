@@ -14,6 +14,7 @@ use sixm_security::capability::Side;
 
 use crate::call::{Caller, HostResult, too_much};
 use crate::convert::IntoScript;
+use crate::diagnostics::Origin;
 use crate::generated::api::Events;
 use crate::generated::types::{ErrorKind, HandlerId, HostError, Payload, PlayerId, Receipt};
 use crate::net::NetEvents;
@@ -98,7 +99,8 @@ impl LocalEvents {
         });
         let runs: Vec<(Function, MultiValue)> =
             runs.collect::<mlua::Result<_>>().map_err(too_much)?;
-        self.scheduler.add_handlers(caller.id(), runs)
+        self.scheduler
+            .add_handlers(caller.id(), &Origin::EVENT, runs)
     }
 }
 

@@ -1,7 +1,6 @@
 //! The resources of one side, each in a state of its own, and their ticks (scripting.md §4.1 and
 //! §4.5).
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use mlua::MultiValue;
@@ -16,6 +15,7 @@ use crate::budget::{TickBudget, TickReport};
 use crate::call::{Caller, Declared, Functions, HostResult};
 use crate::command::{CommandInfo, LocalCommands};
 use crate::config::Config;
+use crate::diagnostics::ErrorLog;
 use crate::error::{Error, Result, ScriptError};
 use crate::events::LocalEvents;
 use crate::export::LocalExports;
@@ -28,9 +28,6 @@ use crate::running::{Resource, Running};
 use crate::scheduler::{Entry, Scheduler, Work};
 use crate::state_bag::{LocalBags, Refusal};
 use crate::vm::{Outcome, Vm};
-
-/// Errors of threads that nobody asked for yet. The log has all of them.
-const MAX_ERRORS: usize = 64;
 
 /// Ticks between two looks for buckets of clients that sent nothing for a while.
 const SWEEP_EVERY: u64 = 1024;
@@ -74,7 +71,7 @@ pub struct LuaHost {
     pub(crate) served: Served,
     audit: Arc<Mutex<AuditEmitter>>,
     running: Arc<Running>,
-    errors: VecDeque<ScriptError>,
+    errors: ErrorLog,
     /// Those the host stopped, and why, until the lifecycle asks.
     pub(crate) ended: Vec<(ResourceId, String)>,
     last: u32,
@@ -129,7 +126,7 @@ impl LuaHost {
             audit: Arc::new(Mutex::new(AuditEmitter::new(Arc::clone(&clock)))),
             clock,
             running,
-            errors: VecDeque::new(),
+            errors: ErrorLog::default(),
             ended: Vec::new(),
             last: 0,
         }
@@ -183,6 +180,7 @@ impl LuaHost {
             self.take_faults();
             if let Err(error) = ran {
                 self.forget(id);
+                self.note((*error).clone());
                 return Err(Error::Script(error));
             }
         }
@@ -402,8 +400,8 @@ impl LuaHost {
             }
         };
         let thread = thread.map_err(|error| Box::new(vm.host_error(&error)))?;
-        scheduler.enter(entry.resource, &thread);
-        let ran = vm.resume(budget, &thread, arguments);
+        scheduler.enter(entry, &thread);
+        let ran = vm.resume(budget, &thread, arguments, &entry.origin);
         let yielded = matches!(ran, Ok(Outcome::Yielded));
         scheduler.leave(entry, yielded);
         ran.map(|_| ())
@@ -418,18 +416,20 @@ impl LuaHost {
 
     /// Reports the error of a thread, which is over, and stops a resource that does not learn.
     fn failed(&mut self, id: ResourceId, error: ScriptError) {
-        let resource = &error.resource;
-        tracing::error!(%resource, trace = error.trace, "{error}");
+        let (resource, why) = (error.resource.clone(), error.to_string());
+        self.note(error);
         if self.vm(id).is_some_and(|vm| vm.is_hopeless()) {
             tracing::error!(%resource, "stopped, since it went over its limits again and again");
             self.stop(id);
-            let why = format!("it went over its limits again and again: {error}");
+            let why = format!("it went over its limits again and again: {why}");
             self.ended.push((id, why));
         }
-        if self.errors.len() == MAX_ERRORS {
-            self.errors.pop_front();
-        }
-        self.errors.push_back(error);
+    }
+
+    /// Shows an error to the operator, and keeps it for whoever asks later.
+    fn note(&mut self, error: ScriptError) {
+        tracing::error!("{}", error.report());
+        self.errors.note(error);
     }
 
     /// What scripts want done to resources, in order. The program does it, or not.
@@ -437,9 +437,16 @@ impl LuaHost {
         self.served.resources.take_orders()
     }
 
-    /// The latest errors of threads since the last call, oldest first.
+    /// The latest 16 errors of each resource, oldest first. A resource that has stopped keeps its
+    /// own.
+    pub fn errors(&self) -> Vec<&ScriptError> {
+        self.errors.all()
+    }
+
+    /// The same, and forgets them.
     pub fn take_errors(&mut self) -> Vec<ScriptError> {
-        self.errors.drain(..).collect()
+        let errors = std::mem::take(&mut self.errors);
+        errors.all().into_iter().cloned().collect()
     }
 }
 
