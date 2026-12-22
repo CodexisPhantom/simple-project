@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::{self, BufRead, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sixm_security::ResourceId;
 use sixm_security::capability::Side;
 use sixm_telemetry::MonotonicUs;
+use sixm_telemetry::console::Form;
 
 use crate::running::{Resource, Running};
 
@@ -235,6 +237,44 @@ impl ResourceProfile {
     pub fn parse(line: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(line)
     }
+
+    /// What matters most right after a change, in one line.
+    pub fn summary(&self) -> String {
+        format!(
+            "{}: {:.3} ms per tick, {:.1} MiB, {} threads, {} errors",
+            self.resource,
+            self.cpu_ms_per_tick,
+            mebibytes(self.memory_bytes),
+            self.threads,
+            self.errors
+        )
+    }
+}
+
+fn mebibytes(bytes: u64) -> f64 {
+    bytes as f64 / f64::from(1 << 20)
+}
+
+/// Copies the records a server streams to `output` as they come: as JSON a line each, or as one
+/// table per look. The end of a look is an empty line, and the end of `input` ends it all.
+pub fn follow(input: impl BufRead, form: Form, mut output: impl Write) -> io::Result<()> {
+    let mut look = Vec::new();
+    for line in input.lines() {
+        let line = line?;
+        match form {
+            Form::Json if !line.is_empty() => writeln!(output, "{line}")?,
+            Form::Json => output.flush()?,
+            Form::Table if !line.is_empty() => {
+                look.push(ResourceProfile::parse(&line).map_err(io::Error::from)?);
+            }
+            Form::Table => {
+                writeln!(output, "{}", table(&look))?;
+                output.flush()?;
+                look.clear();
+            }
+        }
+    }
+    Ok(())
 }
 
 const TITLES: [&str; 9] = [
@@ -245,12 +285,15 @@ const TITLES: [&str; 9] = [
 pub fn table(profiles: &[ResourceProfile]) -> String {
     let mut profiles: Vec<_> = profiles.iter().collect();
     profiles.sort_by(|a, b| b.cpu_ms_per_tick.total_cmp(&a.cpu_ms_per_tick));
-    let mib = |bytes: u64| bytes as f64 / f64::from(1 << 20);
     let rows = profiles.into_iter().map(|it| {
         [
             it.resource.clone(),
             format!("{:.3}", it.cpu_ms_per_tick),
-            format!("{:.1}/{:.0} MiB", mib(it.memory_bytes), mib(it.memory_cap)),
+            format!(
+                "{:.1}/{:.0} MiB",
+                mebibytes(it.memory_bytes),
+                mebibytes(it.memory_cap)
+            ),
             it.threads.to_string(),
             it.events_in.to_string(),
             it.events_out.to_string(),
@@ -364,5 +407,21 @@ bank       1.500  3.0/16 MiB        6     3      5        0    1234     0
 phone      0.120  3.0/16 MiB        6     3      5        0       0     0
 ";
         assert_eq!(table(&[phone(), bank]), expected);
+    }
+
+    #[test]
+    fn a_stream_is_shown_look_by_look() {
+        let line = phone().json_line();
+        let stream = format!("{line}\n\n{line}\n{line}\n\n");
+        let shown = |form| {
+            let mut output = Vec::new();
+            follow(stream.as_bytes(), form, &mut output).expect("it reads");
+            String::from_utf8(output).expect("text")
+        };
+        assert_eq!(shown(Form::Json), format!("{line}\n{line}\n{line}\n"));
+        let one = table(&[phone()]);
+        let two = table(&[phone(), phone()]);
+        assert_eq!(shown(Form::Table), format!("{one}\n{two}\n"));
+        assert!(follow(&b"not JSON\n"[..], Form::Table, Vec::new()).is_err());
     }
 }
