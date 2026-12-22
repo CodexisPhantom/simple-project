@@ -597,7 +597,7 @@ shape and the semantics are identical.
 | `AddEventHandler`, `RemoveEventHandler`, `TriggerEvent` | same | A local event is unrestricted and stays in its resource; its handlers run once the thread that fired it waits or ends, and get one table (§4.7) |
 | `TriggerServerEvent`, `TriggerClientEvent` | same | The payload is schema-validated on both ends, rate limited per client, and the event must be declared. A violation is dropped and counted, never delivered (§10.1) |
 | `exports("name", fn)`, `exports.res:fn(...)` | same | Cross-resource calls are validated against the target's declared export signature, and the callee must not yield (§10.2) |
-| `RegisterCommand(name, cb, restricted)` | same | `restricted = true` needs a `command.<name>` grant; arguments are declared with types, so the console completes and the handler gets typed values |
+| `RegisterCommand(name, cb, restricted)` | `RegisterCommand(name, cb)` | `restricted = true` is in the manifest and needs a `command.<name>` grant; arguments are declared with types, so the console completes and the handler gets typed values by name (§10.3) |
 | `CreateThread(fn)`, `Wait(ms)`, `SetTimeout` | same | Lua coroutines driven by the server tick or the game frame; no OS fibers ([ADR-0021](decisions/0021-tick-without-fibers.md)). `Wait` inside an export handler is an error |
 | `CreatePed`, `CreateVehicle` | `CreatePed`, `CreateVehicle` | Client side: return a ticket immediately; the Lua wrapper yields the coroutine until the async game spawn finishes (R2), so the script reads like a blocking call without blocking a frame. The client result is **local-only** — a game-local handle, no `EntityId`, never replicated, no promotion path ([networking.md §7.7](networking.md#77-replication-rule-for-script-spawned-entities), [ADR-0031](decisions/0031-server-authoritative-entity-creation.md)). Server side: the same Lua names call the distinct generated `server-entities.create` (§2.3), which needs `game.spawn` and returns the server `EntityId` synchronously; only that entity replicates |
 | `SetEntityHealth` | `SetEntityHealth` | Client side: local cosmetic only — v1 has no combat sync ([ADR-0030](decisions/0030-no-combat-sync-v1.md)), so a client-set health value is never damage authority and no other player's damage is applied locally |
@@ -925,17 +925,22 @@ local n = exports["contacts"]:count(GetPlayerServerId())
 A registered export is checked against the manifest's `[[exports]]` declaration: arity and types must
 match, which is what makes the caller's stubs correct. A cross-resource call runs synchronously in the
 caller's coroutine on the same thread; the callee's handler must not yield, and a `Wait` inside it is
-an error (`export-yielded`) rather than a deadlock. Calls nest at most 8 deep, so mutual recursion
+an error (`export-yielded`) rather than a deadlock. An error in the handler is `export-failed`
+for the caller, with the file and line of the handler. Calls nest at most 8 deep, so mutual recursion
 errors instead of exhausting the stack; a call into a stopped resource is an error carrying its state.
 Arguments and returns cross as `Payload`s under the §8 caps, converted by the bounded walker of
 §4.2 — an oversized Lua table from the caller is `invalid-argument` at the call site, never a
-partial conversion. Budget accounting follows the executing state: while the callee runs, its
-time budget and memory cap apply and its slices are charged, but the caller's tick deadline
-still bounds the whole chain, so A→B→A cannot spend more wall time than one tick allows.
+partial conversion. The parameters keep the order of the manifest, so arguments go by position.
+
+Budget accounting follows the executing state: while the callee runs, its time budget and memory
+cap apply and its time is charged to it, but the caller's deadline still bounds the whole chain, so
+A→B→A cannot spend more wall time than one deadline allows. When the chain is over its time, one
+resource gets the overrun: the callee if it used at least half of its own deadline, and the caller
+otherwise. A slow export therefore stops its own resource and not those that call it.
 
 ### 10.3 Commands
 
-`RegisterCommand(name, handler, restricted)`. A command can be registered on the server, on the
+`RegisterCommand(name, handler)`. A command can be registered on the server, on the
 client, or both; the console sends the server form. `restricted = true` requires the grant
 `command.<name>`, given in `server.cfg` with `grant <resource> command.kick`. That grant is the
 *resource's* permission to handle a restricted command. Whether the *player* who typed it may run
@@ -945,6 +950,17 @@ so the handler receives typed values (`sub = "enum(dial,hangup)"`) and the conso
 complete them. `AddCommandSuggestion` keeps the FiveM shape. The source player is attributed by
 the server's session layer, never by the client's payload, so a client cannot type a command "as"
 another player.
+
+- Whether a command is restricted is in the manifest (`restricted = true`). The third argument of
+  FiveM's `RegisterCommand` does not exist: what an operator reads before they grant is the manifest.
+- The handler gets `source` (`nil` for the console), the declared arguments as a table by name, and
+  the line as typed. It is a thread, like the handler of an event, and may wait.
+- Words are split at blanks, and `"two words"` is one. The last argument, if it is a `string`, gets
+  the rest of the line as typed. A line of more than 1,024 bytes is refused.
+- A wrong argument answers with the usage: `phone <sub: dial|hangup> [number: u32]`.
+- A name belongs to the first resource that registers it, until that resource stops.
+- A script that calls `ExecuteCommand` for a restricted command needs the grant for it as well, so a
+  resource cannot get through another what it was not given.
 
 ### 10.4 State bags
 
@@ -1128,6 +1144,8 @@ src/
   events.rs                   event handlers, local dispatch, RegisterNetEvent rules
   export.rs                   export registry, typed call, depth limit, yield rejection
   command.rs                  command registry, typed arguments, command grants
+  typed.rs                    what the manifest declares, checked against the values given
+  running.rs                  the resources that run, and what went wrong in them
   state_bag.rs                entity, player and global bags, dirty tracking, caps, metatables
   kvp.rs                      Get/Set/DeleteResourceKvp glue over ServerApi (§10.7; store is in sixm-resources)
   convar.rs                   the convar view a script sees, read rules, replicated writes
@@ -1239,8 +1257,9 @@ impl LuaHost {
     pub fn server(config: Config, clock: Arc<dyn Clock>, api: Arc<dyn ServerApi>) -> Self;
     /// A host for one client side; the only `api` a client state can reach.
     pub fn client(config: Config, clock: Arc<dyn Clock>, api: Arc<dyn ClientApi>) -> Self;
-    /// A state with the globals of the side, then the scripts in order.
-    pub fn start(&mut self, resource: &ResourceName, capabilities: CapabilitySet,
+    /// A state with the globals of the side and what the manifest declares, then the scripts in
+    /// order.
+    pub fn start(&mut self, manifest: &Manifest, capabilities: CapabilitySet,
         scripts: &[Script<'_>]) -> Result<ResourceId>;
     pub fn stop(&mut self, resource: ResourceId) -> bool;
     /// What is due goes on, each thread once, until the slice is over.
@@ -1248,6 +1267,10 @@ impl LuaHost {
     /// The latest errors of threads since the last call.
     pub fn take_errors(&mut self) -> Vec<ScriptError>;
     pub fn event_handlers(&self, resource: ResourceId) -> usize;
+    /// A line of the console, or of a player. Its handler starts in the next tick.
+    pub fn run_command(&self, source: Option<PlayerId>, line: &str) -> Result<(), HostError>;
+    /// What a console can offer, by name.
+    pub fn commands(&self) -> Vec<CommandInfo>;
     pub fn resource_state(&self, id: ResourceId) -> ResourceState;
 }
 
@@ -1479,7 +1502,10 @@ interface types {
         memory-exceeded,
         game-unavailable,
         unknown-native,
+        /// An export waited, and whoever called it needs the answer at once.
         export-yielded,
+        /// An export ended with an error of its own.
+        export-failed,
         rate-limited,
     }
 
@@ -1568,9 +1594,12 @@ interface events {
 /// Functions another resource can call.
 interface exports {
     use types.{payload, host-error};
-    /// Registers a function under a name declared in the manifest.
+    /// Offers a function under a name declared in the manifest. It gets the declared parameters in
+    /// their order, answers at once, and may not wait.
     register: func(name: string, handler: handler-id) -> export-id;
-    /// Calls a function registered by another resource on this side.
+    /// Calls a function another resource on this side offers. The arguments go by the name of their
+    /// parameter, or by position from `1`, and the answer is in `result`. In Luau,
+    /// `exports.other:name(...)` is the short form and gives the answer itself.
     call: func(resource: string, name: string, args: payload) -> result<payload, host-error>;
     /// An opaque export identifier.
     type export-id = u32;
@@ -1580,10 +1609,13 @@ interface exports {
 /// Console and chat commands.
 interface commands {
     use types.{payload, player-id, host-error};
-    /// Registers a command declared in the manifest.
+    /// Registers a command declared in the manifest. The handler gets the player who typed it, or
+    /// nothing for the console, then the declared arguments by name, then the line. Each time it
+    /// runs it is a thread of its own, so it may wait. A restricted command needs `command.<name>`.
     register: func(name: string, handler: handler-id)
         -> result<command-id, host-error>;
-    /// Runs a command line as if the given source typed it.
+    /// Runs a command line as if the given source typed it. A restricted command needs
+    /// `command.<name>` here too.
     execute: func(source: option<player-id>, line: string) -> result<(), host-error>;
     /// Adds completion suggestions to a command.
     suggest: func(name: string, values: list<string>);
@@ -1955,22 +1987,22 @@ sequenceDiagram
 
 **4.5 An export call between resources**
 
-1. Script A evaluates `exports["contacts"]:count(id)`. The generated metatable finds the declared
-   signature and checks arity and argument types locally, so a mistake is a script error at A's own
-   line.
+1. Script A evaluates `exports["contacts"]:count(id)`. The host checks arity and argument types
+   against the declared signature before anything of B runs, so a mistake is a script error at A's
+   own line.
 2. `call_export` looks up the target `resource-id` and the export registry. A stopped or failed target
    gives a host error carrying its state; an unknown name gives `not-found` listing the names the
    target declares.
 3. The depth check against `max_export_depth` (8) gives `invalid-argument` naming the depth, so mutual
    recursion is a clear error rather than a stack overflow.
 4. The arguments become a `Payload` and the call re-enters B's state, running B's handler
-   synchronously on the same thread inside `xpcall`.
-5. If B's handler calls `Wait`, the host raises `export-yielded` in B and returns it to A: a coroutine
+   synchronously on the same thread, in a coroutine of B.
+5. If B's handler waits, the host ends it and A gets `export-yielded`: a coroutine
    cannot be suspended across a resource boundary, because the resume would land on B's queue after
    A's stack is gone.
 6. The return value is validated against the declared `returns` type and converted into A's Lua values.
    A mismatch is `invalid-argument` on A naming the field, and is counted in A's profiler row.
-7. An error in B is reported as B's `ScriptError` and returned to A as a host error whose message
+7. An error in B is reported as B's `ScriptError` and returned to A as `export-failed`, whose message
    carries B's `resource:file:line`; A's own trace stays in A's own error.
 
 ### 5. Work order
