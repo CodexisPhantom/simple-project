@@ -1,0 +1,324 @@
+//! The CPU a script may use: the interrupt that looks at the clock while a script runs, and the time
+//! all resources share in a tick (scripting.md §4.4).
+
+use std::fmt::Write;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use mlua::Lua;
+use sixm_telemetry::{Clock, MonotonicUs};
+
+/// Overruns within [`OVERRUN_WINDOW`] ticks after which a resource is to be stopped.
+const MAX_OVERRUNS: usize = 5;
+const OVERRUN_WINDOW: u64 = 30;
+/// The same for a state that is full. One time is a spike, and more are a leak.
+const MAX_FULL: usize = 3;
+const FULL_WINDOW: Duration = Duration::from_secs(60);
+
+/// What the scripts of one side did in a tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TickReport {
+    /// The time they took.
+    pub cpu: Duration,
+    /// Coroutines that ran.
+    pub threads_resumed: u32,
+    /// Those of them that did not survive it.
+    pub threads_killed: u32,
+    /// By how much the slice was overrun, when scripts were still due at its end.
+    pub shortfall: Option<Duration>,
+}
+
+/// The time the resources of one side share in one tick.
+#[derive(Debug)]
+pub struct TickBudget {
+    number: u64,
+    slice: Duration,
+    report: TickReport,
+    is_short: bool,
+}
+
+impl TickBudget {
+    /// For the tick `number`, which counts up by one.
+    pub fn new(number: u64, slice: Duration) -> Self {
+        Self {
+            number,
+            slice,
+            report: TickReport::default(),
+            is_short: false,
+        }
+    }
+
+    /// Whether another script may start.
+    pub fn has_room(&self) -> bool {
+        self.report.cpu < self.slice
+    }
+
+    /// Ends the tick.
+    pub fn finish(mut self) -> TickReport {
+        if self.is_short {
+            self.report.shortfall = Some(self.report.cpu.saturating_sub(self.slice));
+        }
+        self.report
+    }
+
+    /// Asks how long one script may run. `None` when it has to wait for another tick.
+    pub(crate) fn admit(&mut self, most: Duration) -> Option<Duration> {
+        if !self.has_room() {
+            self.is_short = true;
+            return None;
+        }
+        Some(most.min(self.slice - self.report.cpu))
+    }
+
+    pub(crate) fn charge(&mut self, took: Duration, survived: bool) {
+        self.report.cpu += took;
+        self.report.threads_resumed += 1;
+        self.report.threads_killed += u32::from(!survived);
+    }
+
+    pub(crate) fn number(&self) -> u64 {
+        self.number
+    }
+}
+
+/// Where a script was when somebody looked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Place {
+    /// `<resource>/<file>`.
+    pub chunk: String,
+    pub line: u32,
+    pub trace: String,
+}
+
+/// Raised in a script whose budget is spent. A script may catch it, and gets it again at once.
+#[derive(Debug, thiserror::Error)]
+#[error("the CPU budget is spent")]
+struct Spent;
+
+/// Nothing runs. The host itself may use the state for as long as it takes.
+const IDLE: u8 = 0;
+const RUNNING: u8 = 1;
+const SPENT: u8 = 2;
+
+/// What one state has used in the current run, and how often it went too far.
+pub(crate) struct Meter {
+    clock: Arc<dyn Clock>,
+    /// Bytes the state may hold.
+    memory: usize,
+    stride: u32,
+    /// What the interrupt reads each time, so it is not behind the lock.
+    state: AtomicU8,
+    steps: AtomicU32,
+    run: Mutex<Run>,
+}
+
+#[derive(Debug, Default)]
+struct Run {
+    deadline: MonotonicUs,
+    /// Where the budget ended.
+    spent: Option<Place>,
+    /// Where the script was when the memory last grew by a good part, and how much there was. When
+    /// it is full, Luau cannot say.
+    filling: Option<(Place, usize)>,
+    refusal: Option<(String, Place)>,
+    refusals: u64,
+    overruns: Vec<u64>,
+    full: Vec<MonotonicUs>,
+}
+
+/// What [`Meter::end`] found.
+#[derive(Debug)]
+pub(crate) struct Ended {
+    pub spent: Option<Place>,
+    pub filling: Option<Place>,
+    pub refusal: Option<(String, Place)>,
+}
+
+impl Meter {
+    pub fn new(clock: Arc<dyn Clock>, stride: u32, memory: usize) -> Self {
+        Self {
+            clock,
+            memory,
+            stride,
+            state: AtomicU8::new(IDLE),
+            steps: AtomicU32::new(0),
+            run: Mutex::default(),
+        }
+    }
+
+    /// Starts a run that may take `most`.
+    pub fn begin(&self, most: Duration) {
+        let mut run = self.run();
+        run.deadline = MonotonicUs(self.now().0.saturating_add(micros(most)));
+        (run.spent, run.filling, run.refusal) = (None, None, None);
+        self.steps.store(0, Ordering::Relaxed);
+        self.state.store(RUNNING, Ordering::Relaxed);
+    }
+
+    pub fn end(&self) -> Ended {
+        self.state.store(IDLE, Ordering::Relaxed);
+        let mut run = self.run();
+        Ended {
+            spent: run.spent.take(),
+            filling: run.filling.take().map(|(place, _)| place),
+            refusal: run.refusal.take(),
+        }
+    }
+
+    /// The interrupt. Luau calls it at each turn of a loop, each call and return, and each step of a
+    /// pattern.
+    pub fn step(&self, lua: &Lua) -> mlua::Result<()> {
+        match self.state.load(Ordering::Relaxed) {
+            RUNNING => {}
+            IDLE => return Ok(()),
+            _ => return Err(mlua::Error::external(Spent)),
+        }
+        let steps = self.steps.load(Ordering::Relaxed) + 1;
+        if steps < self.stride {
+            self.steps.store(steps, Ordering::Relaxed);
+            return Ok(());
+        }
+        self.steps.store(0, Ordering::Relaxed);
+        self.look(lua)
+    }
+
+    fn look(&self, lua: &Lua) -> mlua::Result<()> {
+        let mut run = self.run();
+        let used = lua.used_memory();
+        let known = run.filling.as_ref().map_or(self.memory / 2, |it| it.1);
+        if used > known + self.memory / 32 {
+            run.filling = Some((place(lua), used));
+        }
+        if self.now() <= run.deadline {
+            return Ok(());
+        }
+        run.spent = Some(place(lua));
+        self.state.store(SPENT, Ordering::Relaxed);
+        Err(mlua::Error::external(Spent))
+    }
+
+    /// Counts a call that the sandbox refuses, and notes where it was.
+    pub fn refused(&self, lua: &Lua, message: String) {
+        let mut run = self.run();
+        run.refusals += 1;
+        run.refusal = Some((message, place(lua)));
+    }
+
+    pub fn refusals(&self) -> u64 {
+        self.run().refusals
+    }
+
+    /// Notes an overrun in the tick `number`.
+    pub fn overran(&self, number: u64) {
+        let mut run = self.run();
+        run.overruns
+            .retain(|tick| number.saturating_sub(*tick) < OVERRUN_WINDOW);
+        run.overruns.push(number);
+    }
+
+    /// Notes that the memory was full.
+    pub fn was_full(&self) {
+        let now = self.now();
+        let mut run = self.run();
+        run.full.retain(|at| now.0 - at.0 < micros(FULL_WINDOW));
+        run.full.push(now);
+    }
+
+    /// Whether the resource did either too often.
+    pub fn is_hopeless(&self) -> bool {
+        let run = self.run();
+        run.overruns.len() >= MAX_OVERRUNS || run.full.len() >= MAX_FULL
+    }
+
+    pub fn now(&self) -> MonotonicUs {
+        self.clock.monotonic_us()
+    }
+
+    /// The time since `start`.
+    pub fn since(&self, start: MonotonicUs) -> Duration {
+        Duration::from_micros(u64::try_from(self.now().0 - start.0).unwrap_or(0))
+    }
+
+    fn run(&self) -> MutexGuard<'_, Run> {
+        self.run.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn micros(duration: Duration) -> i64 {
+    i64::try_from(duration.as_micros()).unwrap_or(i64::MAX)
+}
+
+/// The innermost line of a script that is running now, and the calls that led to it.
+fn place(lua: &Lua) -> Place {
+    let mut place = Place::default();
+    for level in 0.. {
+        let found = lua.inspect_stack(level, |debug| {
+            let source = debug.source().source?;
+            // The chunks of the host itself have names that start with `=`.
+            let chunk = source.strip_prefix('@')?.to_owned();
+            let line = u32::try_from(debug.current_line()?).ok()?;
+            Some((chunk, line))
+        });
+        match found {
+            Some(Some((chunk, line))) => {
+                (place.chunk, place.line) = (chunk, line);
+                break;
+            }
+            Some(None) => {}
+            None => break,
+        }
+    }
+    // Without room for a trace there is none.
+    if let Ok(trace) = lua.traceback(None, 0) {
+        let _ = write!(place.trace, "{}", trace.to_string_lossy());
+    }
+    place
+}
+
+#[cfg(test)]
+mod tests {
+    use sixm_telemetry::VirtualClock;
+
+    use super::*;
+
+    #[test]
+    fn the_slice_is_shared_and_says_when_it_was_too_short() {
+        let ms = Duration::from_millis;
+        let mut tick = TickBudget::new(1, ms(4));
+        assert_eq!(tick.admit(ms(3)), Some(ms(3)));
+        tick.charge(ms(3), true);
+        // What is left, and not what a resource usually gets.
+        assert_eq!(tick.admit(ms(3)), Some(ms(1)));
+        tick.charge(ms(2), false);
+        assert_eq!(tick.admit(ms(3)), None);
+        let report = tick.finish();
+        assert_eq!((report.threads_resumed, report.threads_killed), (2, 1));
+        assert_eq!(report.shortfall, Some(ms(1)));
+
+        let mut enough = TickBudget::new(2, ms(4));
+        enough.charge(ms(5), true);
+        assert_eq!(enough.finish().shortfall, None, "nobody waited");
+    }
+
+    #[test]
+    fn five_overruns_in_thirty_ticks_or_three_full_states_in_a_minute_are_too_many() {
+        let clock = Arc::new(VirtualClock::new(0, 0));
+        let meter = Meter::new(clock.clone(), 1, 1);
+        for tick in [1, 10, 20, 29, 31] {
+            meter.overran(tick);
+        }
+        assert!(!meter.is_hopeless(), "the first one is forgotten");
+        meter.overran(32);
+        assert!(meter.is_hopeless());
+
+        let meter = Meter::new(clock.clone(), 1, 1);
+        for wait in [0, 30, 31] {
+            clock.advance(wait * 1_000_000);
+            meter.was_full();
+        }
+        assert!(!meter.is_hopeless(), "the first one is forgotten");
+        meter.was_full();
+        assert!(meter.is_hopeless());
+    }
+}
