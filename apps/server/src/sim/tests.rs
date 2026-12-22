@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 
 use sixm_net::Datagram;
 use sixm_proto::update::InputFrame;
-use sixm_proto::{LeaveReason, MAX_DATAGRAM_PAYLOAD};
+use sixm_proto::{BagValue, LeaveReason, MAX_DATAGRAM_PAYLOAD};
 use sixm_resources::ServerConfig;
 use sixm_scripting::Violation;
 use sixm_security::Principal;
@@ -441,6 +441,49 @@ fn net_events_nobody_declared_are_counted_and_end_the_session() {
         assert_eq!(
             bot.net.ending.try_recv(),
             Ok(Ending::Events(Violation::Schema))
+        );
+    });
+}
+
+#[test]
+fn a_client_writes_state_for_its_own_ped_only() {
+    let registry = Registry::new();
+    let (mut simulation, joins) = simulation(&registry);
+    let mut bots = [1, 2].map(|session| Bot::join(&joins, session, simulation.metrics.dropped));
+    on_sim_thread(move || {
+        for tick in 0..8 {
+            simulation.step(Tick(tick));
+            for bot in &mut bots {
+                bot.listen();
+            }
+        }
+        let peds = [0, 1].map(|index: usize| {
+            let own = bots[index].replica.own().next();
+            own.expect("its ped").entity
+        });
+        for (tick, ped) in (8..).zip(peds) {
+            let state = ControlMessage::StateBag {
+                bag: BagScope::Entity(ped.bits()),
+                key: "job".to_owned(),
+                value: Some(BagValue::Text("cook".to_owned())),
+            };
+            assert!(bots[0].net.messages.push(state));
+            simulation.step(Tick(tick));
+        }
+        assert_eq!(simulation.metrics.state_rejects.get(), 1);
+        // Both see the ped of the first, and only the one who was wrong hears of the other.
+        let jobs = bots.each_mut().map(|bot| {
+            bot.listen();
+            let heard = bot.heard.iter().filter_map(|message| match message {
+                ControlMessage::StateBag { bag, value, .. } => Some((*bag, value.is_some())),
+                _ => None,
+            });
+            heard.collect::<Vec<_>>()
+        });
+        let [first, second] = peds.map(|ped| BagScope::Entity(ped.bits()));
+        assert_eq!(
+            jobs,
+            [vec![(first, true), (second, false)], vec![(first, true)]]
         );
     });
 }
