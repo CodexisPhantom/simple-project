@@ -181,6 +181,20 @@ declare function CreatePed(request: SpawnRequest): EntityId
 --- Despawns a replicated entity. Needs game.spawn; server action only.
 declare function DeleteEntity(entity: EntityId): ()
 
+-- state-bags
+--- Every key of one bag.
+declare function GetStateBagKeys(bag: BagKey): { string }
+--- Reads one key, if set.
+declare function GetStateBagValue(bag: BagKey, key: string): Scalar?
+--- Writes or clears one key. A replicated write is capped and authority-checked.
+declare function SetStateBagValue(bag: BagKey, key: string, value: Scalar?, replicated: boolean): ()
+--- Reading a key gives its value. A value stays on this side unless it is written as
+--- `{ value = 5, replicated = true }`, and `nil` clears it.
+export type State = { [string]: any }
+declare function Entity(id: EntityId): { state: State }
+declare function Player(id: PlayerId): { state: State }
+declare GlobalState: State
+
 -- timers
 --- Cancels a timeout.
 declare function ClearTimeout(timer: TimerId): ()
@@ -192,5 +206,3 @@ declare function GetGameTimer(): long
 declare function SetTimeout(milliseconds: integer, handler: Handler | HandlerId): TimerId
 --- Suspends the calling coroutine for at least the given delay.
 declare function Wait(milliseconds: integer): ()
-
-declare Entity: { state: { get: (bag: BagKey, key: string) -> Scalar?, keys: (bag: BagKey) -> { string }, set: (bag: BagKey, key: string, value: Scalar?, replicated: boolean) -> () } }

@@ -16,7 +16,6 @@ impl Entities for Nobody {}
 impl Kvp for Nobody {}
 impl Players for Nobody {}
 impl ServerEntities for Nobody {}
-impl StateBags for Nobody {}
 
 /// A host whose scripts talk with `print`.
 struct Server {
