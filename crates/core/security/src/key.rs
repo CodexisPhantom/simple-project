@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use ed25519_dalek::VerifyingKey;
-use sha2::{Digest, Sha256};
+use sixm_net::Fingerprint;
 
 use crate::error::{Error, Result};
 use crate::signature::{SIGNATURE_LEN, verify_with};
@@ -64,35 +64,6 @@ impl fmt::Debug for KeyId {
     }
 }
 
-/// SHA-256 of a key's DER `SubjectPublicKeyInfo`, the value certificate
-/// pinning compares and the server console prints (security.md §7.3).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Fingerprint([u8; 32]);
-
-impl Fingerprint {
-    /// Wraps a fingerprint read from a file or a message.
-    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// The fingerprint bytes.
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl fmt::Display for Fingerprint {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_hex(formatter, &self.0)
-    }
-}
-
-impl fmt::Debug for Fingerprint {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "Fingerprint({self})")
-    }
-}
-
 /// An Ed25519 public key that decoded to a valid, non-weak curve point.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PublicKey(VerifyingKey);
@@ -114,10 +85,10 @@ impl PublicKey {
 
     /// SHA-256 over the key's `SubjectPublicKeyInfo`.
     pub fn fingerprint(&self) -> Fingerprint {
-        let mut hasher = Sha256::new();
-        hasher.update(SPKI_PREFIX);
-        hasher.update(self.as_bytes());
-        Fingerprint(hasher.finalize().into())
+        let mut spki = [0; SPKI_PREFIX.len() + PUBLIC_KEY_LEN];
+        spki[..SPKI_PREFIX.len()].copy_from_slice(&SPKI_PREFIX);
+        spki[SPKI_PREFIX.len()..].copy_from_slice(self.as_bytes());
+        Fingerprint::of_spki(&spki)
     }
 
     /// The self-certifying identifier: the first 8 bytes of
@@ -125,7 +96,7 @@ impl PublicKey {
     pub fn key_id(&self) -> KeyId {
         let fingerprint = self.fingerprint();
         let mut id = [0; 8];
-        id.copy_from_slice(&fingerprint.0[..8]);
+        id.copy_from_slice(&fingerprint.as_bytes()[..8]);
         KeyId(id)
     }
 
