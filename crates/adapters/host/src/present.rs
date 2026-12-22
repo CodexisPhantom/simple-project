@@ -460,8 +460,7 @@ fn attempt_overlay(swap_chain_raw: *mut std::ffi::c_void, state: Arc<Mutex<Prese
     let start = metrics::start_bracket();
     match composite::attempt(&state, &swap_chain, Some(source), &mut frame) {
         composite::CompositeOutcome::Drew => {
-            metrics::finish_bracket(start);
-            metrics::record_composite_run();
+            metrics::finish_composite(start);
             true
         }
         composite::CompositeOutcome::Nothing => {

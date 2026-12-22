@@ -141,6 +141,20 @@ impl PresentWindow {
         self.composite_runs.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Record one composite that drew: the run counter first, then the QPC
+    /// sample and rollover check, so a flush at the boundary counts both.
+    pub(crate) fn record_drew(
+        &self,
+        start_qpc: i64,
+        now_qpc: i64,
+        freq: i64,
+    ) -> Option<WindowSummary> {
+        self.record_composite_run();
+        let elapsed_us = ticks_to_us(now_qpc - start_qpc, freq);
+        self.record_us(elapsed_us, now_qpc);
+        self.flush_if_due(now_qpc, freq)
+    }
+
     pub(crate) fn record_composite_failure(&self) {
         self.composite_failures.fetch_add(1, Ordering::Relaxed);
     }
@@ -266,12 +280,13 @@ pub(crate) fn start_bracket() -> i64 {
     qpc_now()
 }
 
-/// Close the bracket and record the sample; rolls the 1 s window when due.
-pub(crate) fn finish_bracket(start_qpc: i64) {
+/// Close the bracket for a composite that drew and record the run before the
+/// cost sample, so a rollover flush at the boundary sees both.
+pub(crate) fn finish_composite(start_qpc: i64) {
     let now = qpc_now();
-    let elapsed_us = ticks_to_us(now - start_qpc, qpc_frequency());
-    WINDOW.record_us(elapsed_us, now);
-    maybe_flush(now);
+    if let Some(summary) = WINDOW.record_drew(start_qpc, now, qpc_frequency()) {
+        log_window(summary);
+    }
 }
 
 pub(crate) fn record_present_call() {
@@ -287,10 +302,6 @@ fn schedule_flush() {
         WINDOW.start_window(now);
         maybe_flush(now);
     }
-}
-
-pub(crate) fn record_composite_run() {
-    WINDOW.record_composite_run();
 }
 
 pub(crate) fn record_composite_failure() {
@@ -358,10 +369,7 @@ pub(crate) fn backend_label() -> &'static str {
     BACKEND.get().map_or("off", String::as_str)
 }
 
-fn maybe_flush(now: i64) {
-    let Some(summary) = WINDOW.flush_if_due(now, qpc_frequency()) else {
-        return;
-    };
+fn log_window(summary: WindowSummary) {
     tracing::info!(
         event = "present_metrics",
         host_profile = crate::profile::active().name,
@@ -382,6 +390,13 @@ fn maybe_flush(now: i64) {
         present1_dirty_rects = summary.dirty_rects,
         "present composite window"
     );
+}
+
+fn maybe_flush(now: i64) {
+    let Some(summary) = WINDOW.flush_if_due(now, qpc_frequency()) else {
+        return;
+    };
+    log_window(summary);
 }
 
 #[cfg(test)]
@@ -467,6 +482,20 @@ mod tests {
         assert_eq!(ticks_to_us(1, 10_000_000), 0);
         assert_eq!(ticks_to_us(-5, 10_000_000), 0);
         assert_eq!(ticks_to_us(5, 0), 0);
+    }
+
+    #[test]
+    fn composite_runs_flush_with_their_composite_sample() {
+        let window = PresentWindow::new();
+        window.record_present_call();
+        window.record_present_call();
+        assert!(window.record_drew(0, 100, 1_000).is_none());
+        let summary = window
+            .record_drew(100, 1_200, 1_000)
+            .expect("one second elapsed");
+        assert_eq!(summary.composite_count, 2);
+        assert_eq!(summary.composite_runs, 2);
+        assert_eq!(summary.composite_runs_per_present_permille(), 1_000);
     }
 
     #[test]
