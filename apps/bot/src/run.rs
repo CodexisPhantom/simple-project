@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use sixm_client_core::LogInfo;
 use sixm_net::handshake::{JoinError, join};
 use sixm_net::record::RecordError;
 use sixm_net::{Closed, ConnectionLike, Datagram, NetError, StreamReader, Transport};
@@ -22,7 +23,7 @@ use tokio::time::timeout;
 
 use crate::args::Options;
 use crate::bot::Bot;
-use crate::report::{PositionLog, Report};
+use crate::report::{PositionLogs, Report};
 
 /// How long the server may take to answer the `Hello`.
 const JOIN_LIMIT: Duration = Duration::from_secs(10);
@@ -121,11 +122,15 @@ async fn play<T: Transport>(
     tracing::info!(session = welcome.session, name = options.name, "joined");
     let clock = driver.clock();
     let started = clock.monotonic_us();
-    let log = options.position_log.as_deref();
-    let log = log
-        .map(|path| PositionLog::create(path, &options.name, &welcome, clock.unix_ms()))
-        .transpose()?;
-    let mut bot = Bot::new(&welcome, options.scenario, log, Arc::clone(&clock));
+    let info = LogInfo {
+        welcome: &welcome,
+        game_build: None,
+        label: &options.name,
+        start_unix_ms: clock.unix_ms(),
+    };
+    let (owner, observer) = (&options.position_log, &options.observer_log);
+    let logs = PositionLogs::create(owner.as_deref(), observer.as_deref(), &info)?;
+    let mut bot = Bot::new(&welcome, options.scenario, logs, Arc::clone(&clock));
     bot.counts = std::mem::take(&mut report.counts);
 
     // A bot asks for nothing. Its side of the stream stays open, or the server would end the session.

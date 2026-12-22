@@ -3,14 +3,14 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
+use sixm_client_core::LogInfo;
 use sixm_common::{ClientId, SessionId};
 use sixm_proto::MAX_DATAGRAM_PAYLOAD;
 use sixm_sync::{CreateConfig, Creator, ModelList, Players, PlayersConfig};
 use sixm_telemetry::VirtualClock;
 use sixm_telemetry::metrics::{Counter, Registry};
 use sixm_telemetry::position_log::{
-    PositionLogHeader, PositionLogWriter, Record, SampleRole, Thresholds, compare,
-    read_position_log,
+    PositionLogStats, SampleRole, Thresholds, compare, read_position_log,
 };
 use sixm_world::WorldTick;
 
@@ -35,6 +35,7 @@ enum ToBot {
 
 struct Link {
     client: ClientId,
+    welcome: Welcome,
     bot: Bot,
     /// What is on its way, one entry per tick.
     down: VecDeque<Vec<ToBot>>,
@@ -65,17 +66,11 @@ impl Server {
         }
     }
 
-    fn join(&mut self, session: u32, scenario: Scenario, log: Option<&PathBuf>) -> Link {
-        self.join_from_afar(session, scenario, log, LATENCY)
+    fn join(&mut self, session: u32, scenario: Scenario) -> Link {
+        self.join_from_afar(session, scenario, LATENCY)
     }
 
-    fn join_from_afar(
-        &mut self,
-        session: u32,
-        scenario: Scenario,
-        log: Option<&PathBuf>,
-        latency: usize,
-    ) -> Link {
+    fn join_from_afar(&mut self, session: u32, scenario: Scenario, latency: usize) -> Link {
         let (world, name) = (self.world.world_mut(), format!("bot-{session}"));
         let client = self
             .players
@@ -92,10 +87,11 @@ impl Server {
             datagram_cap: MAX_DATAGRAM_PAYLOAD as u16,
             routing_bucket: 0,
         };
-        let log = log.map(|path| PositionLog::create(path, &name, &welcome, 0).expect("a file"));
+        let logs = PositionLogs::default();
         Link {
             client,
-            bot: Bot::new(&welcome, scenario, log, self.clock.clone()),
+            welcome: welcome.clone(),
+            bot: Bot::new(&welcome, scenario, logs, self.clock.clone()),
             down: (0..latency).map(|_| Vec::new()).collect(),
             up: (0..latency).map(|_| None).collect(),
             is_mute: false,
@@ -162,28 +158,53 @@ impl Drop for TempFile {
     }
 }
 
-/// Waits until few of the `sent` samples are left to write. The ring of the writer is made for the
-/// pace of a session, and a test is faster.
-fn let_catch_up(writer: &PositionLogWriter, sent: u64) {
-    while writer.stats().written + 500 < sent {
-        std::thread::yield_now();
+impl Link {
+    /// Logs where the ped of the bot is and where it sees the others, into `owner` and `observer`.
+    fn log_into(&mut self, owner: &TempFile, observer: &TempFile) {
+        let info = LogInfo {
+            welcome: &self.welcome,
+            game_build: None,
+            label: "bot",
+            start_unix_ms: 0,
+        };
+        let logs = PositionLogs::create(Some(&owner.0), Some(&observer.0), &info);
+        self.bot.logs = logs.expect("files");
+    }
+
+    /// Waits until the logs are nearly on the disk. Their rings are made for the pace of a session,
+    /// and a test is faster.
+    fn let_catch_up(&self, ticks: u64) {
+        let logs = &self.bot.logs;
+        let is_behind = |stats: PositionLogStats| stats.written + 500 < ticks;
+        while logs
+            .owner
+            .as_ref()
+            .is_some_and(|log| is_behind(log.stats()))
+            || (logs.observer.as_ref()).is_some_and(|log| is_behind(log.stats()))
+        {
+            std::thread::yield_now();
+        }
     }
 }
 
 #[test]
 fn a_minute_of_walking_is_legitimate_and_is_logged() {
-    let file = TempFile::new("walk");
+    let files = ["owner-1", "observer-1", "owner-2", "observer-2"].map(TempFile::new);
     let mut server = Server::new();
     let mut links = [
-        server.join(1, Scenario::Walk, Some(&file.0)),
-        server.join(2, Scenario::Idle, None),
+        server.join(1, Scenario::Walk),
+        server.join(2, Scenario::Idle),
     ];
+    links[0].log_into(&files[0], &files[1]);
+    links[1].log_into(&files[2], &files[3]);
     let mut seen_after = None;
     let mut farthest = 0.0_f32;
-    for tick in 0..1_800 {
+    for tick in 0..1_800_u64 {
         server.tick(&mut links);
-        let log = links[0].bot.log.as_ref().expect("a log");
-        let_catch_up(log.writer(), tick);
+        for link in &links {
+            // Before the ped is there, and while it is too early to be shown, nothing is written.
+            link.let_catch_up(tick.saturating_sub(100));
+        }
         if seen_after.is_none() && links[1].bot.counts.remote > 0 {
             seen_after = Some(tick);
         }
@@ -200,15 +221,18 @@ fn a_minute_of_walking_is_legitimate_and_is_logged() {
     // Around the block of 7 m, whose far corner is at 9.9 m.
     assert!((9.5..10.5).contains(&farthest), "{farthest} m");
 
-    let [walker, idler] = links;
-    let (counts, _) = idler.bot.finish();
-    assert_eq!((counts.players_joined, counts.most_remote), (1, 1));
-    assert_eq!((counts.take_backs, counts.unreadable), (0, 0));
-    let (counts, finished) = walker.bot.finish();
-    finished.expect("written");
-    assert_eq!((counts.take_backs, counts.unreadable), (0, 0));
-
-    let owner = read_position_log(&file.0).expect("readable");
+    for link in links {
+        let (counts, finished) = link.bot.finish();
+        finished.expect("written");
+        assert_eq!((counts.players_joined, counts.most_remote), (1, 1));
+        assert_eq!((counts.take_backs, counts.unreadable), (0, 0));
+        // Two samples and a bit more per tick, and nothing that costs more than its 48 bytes.
+        let log = counts.log.expect("logs");
+        assert_eq!((log.dropped, log.write_errors), (0, 0));
+        assert!((3_400..3_700).contains(&log.written), "{log:?}");
+    }
+    let [owner, _, _, observer] = &files;
+    let owner = read_position_log(&owner.0).expect("readable");
     assert_eq!(owner.header().role, SampleRole::Owner);
     let ticks: Vec<_> = owner.samples().map(|sample| sample.tick).collect();
     assert!(ticks.len() > 1_780, "{}", ticks.len());
@@ -218,30 +242,20 @@ fn a_minute_of_walking_is_legitimate_and_is_logged() {
     );
     assert_eq!(owner.events().count(), 1, "its spawn");
 
-    // An observer that saw exactly that: every sample outside the grace after the spawn matches.
-    let copy = TempFile::new("walk-observer");
-    let header = PositionLogHeader {
-        role: SampleRole::Observer,
-        peer: sixm_telemetry::position_log::PeerId(2),
-        ..owner.header().clone()
-    };
-    let writer = PositionLogWriter::create(&copy.0, header).expect("a file");
-    for record in owner.records() {
-        if let Record::Sample(sample) = record {
-            let_catch_up(&writer, u64::from(sample.tick - ticks[0]));
-            writer.sample(sample);
-        }
-    }
-    writer.finish().expect("written");
-    let observer = read_position_log(&copy.0).expect("readable");
+    // What the other one shows is late, but on each tick it is where the ped was.
+    let observer = read_position_log(&observer.0).expect("readable");
+    assert_eq!(observer.header().role, SampleRole::Observer);
     let result = compare(&owner, &[observer], Thresholds::default()).expect("comparable");
-    assert!(result.matched > 1_700, "{}", result.matched);
+    assert!(result.matched > 1_700, "{result}");
+    let worst = result.per_entity.iter().map(|error| error.max);
+    let worst = worst.fold(0.0, f64::max);
+    assert!(worst < 0.1, "{worst} m: {result}");
 }
 
 #[test]
 fn a_bot_that_was_silent_goes_on_from_where_the_server_froze_it() {
     let mut server = Server::new();
-    let mut links = [server.join(1, Scenario::Walk, None)];
+    let mut links = [server.join(1, Scenario::Walk)];
     let ticks = |server: &mut Server, links: &mut [Link], count, is_mute| {
         links[0].is_mute = is_mute;
         for _ in 0..count {
@@ -268,7 +282,7 @@ fn a_bot_that_was_silent_goes_on_from_where_the_server_froze_it() {
 #[test]
 fn a_bot_on_a_slow_connection_gets_its_ped_in_the_end() {
     let mut server = Server::new();
-    let mut links = [server.join_from_afar(1, Scenario::Walk, None, 10)];
+    let mut links = [server.join_from_afar(1, Scenario::Walk, 10)];
     for _ in 0..200 {
         server.tick(&mut links);
     }
