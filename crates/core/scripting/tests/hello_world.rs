@@ -26,7 +26,6 @@ const HELLO: &str = r#"
 /// The little a hello needs. The rest answers that nobody serves it.
 struct World;
 
-impl Events for World {}
 impl Convars for World {}
 impl Entities for World {}
 impl Kvp for World {}

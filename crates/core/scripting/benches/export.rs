@@ -24,7 +24,6 @@ const BUDGET: Duration = Duration::from_micros(5);
 struct Nobody;
 impl Convars for Nobody {}
 impl Entities for Nobody {}
-impl Events for Nobody {}
 impl Kvp for Nobody {}
 impl Players for Nobody {}
 impl ServerEntities for Nobody {}

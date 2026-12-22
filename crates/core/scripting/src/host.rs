@@ -5,9 +5,11 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use mlua::MultiValue;
+use sixm_common::SessionId;
+use sixm_proto::ControlMessage;
 use sixm_resources::{Manifest, ResourceName, ResourcePackage};
 use sixm_security::capability::{CapabilitySet, Side};
-use sixm_security::{AuditEmitter, ResourceId};
+use sixm_security::{AuditEmitter, EventId, ResourceId};
 use sixm_telemetry::Clock;
 
 use crate::budget::{TickBudget, TickReport};
@@ -17,9 +19,10 @@ use crate::config::Config;
 use crate::error::{Error, Result, ScriptError};
 use crate::events::LocalEvents;
 use crate::export::LocalExports;
-use crate::generated::api::{ClientApi, Events, Log, Players, ServerApi};
+use crate::generated::api::{ClientApi, Log, Players, ServerApi};
 use crate::generated::globals;
 use crate::generated::types::{LogLevel, Payload, PlayerId, Scalar};
+use crate::net::{NetEvents, Outgoing, Passed, Received};
 use crate::resources::{LocalResources, Order};
 use crate::running::{Resource, Running};
 use crate::scheduler::{Entry, Scheduler, Work};
@@ -27,6 +30,9 @@ use crate::vm::{Outcome, Vm};
 
 /// Errors of threads that nobody asked for yet. The log has all of them.
 const MAX_ERRORS: usize = 64;
+
+/// Ticks between two looks for buckets of clients that sent nothing for a while.
+const SWEEP_EVERY: u64 = 1024;
 
 /// The events that tell a resource about the others, with the name of the other as `resource`.
 const STARTED: &str = "onResourceStart";
@@ -53,7 +59,6 @@ pub(crate) struct Served {
 
 /// What the host asks the program around it for that.
 struct Program {
-    network: Arc<dyn Events>,
     players: Arc<dyn Players>,
 }
 
@@ -77,7 +82,6 @@ impl LuaHost {
     /// The host of a server.
     pub fn server(config: Config, clock: Arc<dyn Clock>, api: Arc<dyn ServerApi>) -> Self {
         let program = Program {
-            network: api.clone(),
             players: api.clone(),
         };
         let functions = |served: &Served| globals::server(&api, served);
@@ -87,7 +91,6 @@ impl LuaHost {
     /// The host of a player's game.
     pub fn client(config: Config, clock: Arc<dyn Clock>, api: Arc<dyn ClientApi>) -> Self {
         let program = Program {
-            network: api.clone(),
             players: api.clone(),
         };
         let functions = |served: &Served| globals::client(&api, served);
@@ -106,9 +109,10 @@ impl LuaHost {
         let queue = || Arc::clone(&timers);
         let max_depth = config.max_export_depth;
         let resources = Arc::new(LocalResources::new(side, &running));
+        let net = NetEvents::new(side, Arc::clone(&clock));
         let served = Served {
             commands: Arc::new(LocalCommands::new(&running, queue(), program.players)),
-            events: Arc::new(LocalEvents::new(program.network, queue())),
+            events: Arc::new(LocalEvents::new(net, queue())),
             exports: Arc::new(LocalExports::new(&running, resources.clone(), max_depth)),
             log: Arc::new(HostLog),
             resources,
@@ -168,6 +172,7 @@ impl LuaHost {
             resource: resource.clone(),
             source,
         })?;
+        self.served.events.net().add(id, manifest)?;
         for script in scripts {
             // A start is not a tick, so there is always room.
             let mut whole = TickBudget::new(self.running.tick(), self.config.slice(self.side));
@@ -177,6 +182,11 @@ impl LuaHost {
                 self.forget(id);
                 return Err(Error::Script(error));
             }
+        }
+        if let Some(event) = self.served.events.unregistered(id) {
+            self.forget(id);
+            let resource = resource.clone();
+            return Err(Error::Unregistered { resource, event });
         }
         self.last = id.0;
         self.announce(STARTED, resource);
@@ -209,7 +219,7 @@ impl LuaHost {
         let fields = vec![("resource".to_owned(), name)];
         let payload = Payload { fields };
         for Resource { vm, caller } in self.running.all() {
-            if let Err(error) = self.served.events.fire(&caller, event, &payload) {
+            if let Err(error) = self.served.events.fire(&caller, event, &payload, None) {
                 self.failed(caller.id(), vm.host_error(&error));
             }
         }
@@ -223,6 +233,58 @@ impl LuaHost {
     /// The commands of all resources, by name.
     pub fn commands(&self) -> Vec<CommandInfo> {
         self.served.commands.all()
+    }
+
+    /// A client is there. It is told which resources have net events, and gets those for all.
+    pub fn join(&mut self, client: SessionId) {
+        self.served.events.net().join(client);
+    }
+
+    /// A client is gone.
+    pub fn leave(&mut self, client: SessionId) {
+        self.served.events.net().leave(client);
+    }
+
+    /// Checks a net event of a client and starts its handlers, which run in the next tick.
+    pub fn receive(
+        &mut self,
+        client: SessionId,
+        resource: ResourceId,
+        event: EventId,
+        payload: &[u8],
+    ) -> Received {
+        let net = self.served.events.net();
+        match net.receive(client, resource, event, payload) {
+            Ok(passed) => self.deliver(&passed, Some(PlayerId(client.0))),
+            Err(received) => received,
+        }
+    }
+
+    /// Tells a client host what the server said: which resources it runs, or an event. It ignores
+    /// what is not for scripts.
+    pub fn hear(&mut self, message: &ControlMessage) {
+        if let Some(passed) = self.served.events.net().hear(message) {
+            self.deliver(&passed, None);
+        }
+    }
+
+    fn deliver(&mut self, passed: &Passed, source: Option<PlayerId>) -> Received {
+        let Some(Resource { vm, caller }) = self.running.get(passed.resource) else {
+            return Received::Dropped;
+        };
+        let events = Arc::clone(&self.served.events);
+        let fired = events.fire(&caller, &passed.event, &passed.payload, source);
+        if let Err(error) = fired {
+            self.failed(caller.id(), vm.host_error(&error));
+            return Received::Dropped;
+        }
+        Received::Delivered
+    }
+
+    /// What scripts sent to the other side since the last time, and what clients have to know of
+    /// the resources, in order.
+    pub fn take_outgoing(&mut self) -> Vec<Outgoing> {
+        self.served.events.net().take_outgoing()
     }
 
     /// How many handlers of events a resource has.
@@ -257,6 +319,9 @@ impl LuaHost {
             }
         }
         scheduler.end();
+        if number.is_multiple_of(SWEEP_EVERY) {
+            self.served.events.net().sweep();
+        }
         budget.finish()
     }
 

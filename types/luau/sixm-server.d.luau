@@ -102,7 +102,8 @@ declare function SetPedIntoVehicle(entity: EntityId, vehicle: EntityId, seat: in
 --- Subscribes a handler to a local or registered event. Each time it runs it is a thread of its
 --- own, so it may wait.
 declare function AddEventHandler(event: string, handler: Handler | HandlerId): HandlerId
---- Registers this resource as a receiver of a declared network event.
+--- Registers this resource as a receiver of a declared network event. On a server its handlers
+--- also get the player that sent it.
 declare function RegisterNetEvent(event: string): ()
 --- Removes a handler. Events fired before still reach it.
 declare function RemoveEventHandler(handler: Handler | HandlerId): ()
@@ -111,7 +112,8 @@ declare function TriggerClientEvent(event: string, target: PlayerId?, payload: P
 --- Fires an event inside this resource only. Its handlers run in this tick, once the thread that
 --- fired it waits or ends.
 declare function TriggerEvent(event: string, payload: Payload?): ()
---- Sends an event to the server. Client side only.
+--- Sends a declared event to the server. Client side only. Fails for a payload that is not as
+--- declared, and for more than the declared rate.
 declare function TriggerServerEvent(event: string, payload: Payload?): ()
 
 -- exports

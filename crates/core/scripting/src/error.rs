@@ -29,6 +29,25 @@ pub enum Error {
         /// Which limit.
         why: DeclarationError,
     },
+    /// The net events a resource declares cannot be.
+    #[error("resource `{resource}`: {source}")]
+    Events {
+        /// What declares them.
+        resource: ResourceName,
+        /// Which one, and why.
+        source: Box<sixm_security::Error>,
+    },
+    /// A resource has a handler for an event of the other side, and does not receive it.
+    #[error(
+        "resource `{resource}` handles the net event `{event}` and never calls \
+         RegisterNetEvent(\"{event}\")"
+    )]
+    Unregistered {
+        /// Whose handler it is.
+        resource: ResourceName,
+        /// The event.
+        event: String,
+    },
     /// A script of a resource failed while the resource started.
     #[error(transparent)]
     Script(Box<ScriptError>),

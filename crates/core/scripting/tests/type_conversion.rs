@@ -59,19 +59,6 @@ impl Entities for Echo {
         self.note(format!("{degrees:?}"))
     }
 }
-impl Events for Echo {
-    fn trigger_client_event(
-        &self,
-        _: &Caller,
-        _: &str,
-        target: Option<PlayerId>,
-        payload: Payload,
-    ) -> HostResult<Receipt> {
-        self.note(format!("{target:?} {:?}", payload.fields))?;
-        let (accepted, refused) = (2, 1);
-        Ok(Receipt { accepted, refused })
-    }
-}
 impl Kvp for Echo {}
 impl Players for Echo {
     fn ban(&self, _: &Caller, _: PlayerId, how: BanDuration, _: &str) -> HostResult<()> {
@@ -277,13 +264,10 @@ fn lists_have_no_holes_and_no_names() {
 
 #[test]
 fn nil_is_none() {
-    let notes = run("
-        TriggerClientEvent('e', nil)
-        TriggerClientEvent('e', 3)
+    run("
         assert(GetPlayerVehicle() == nil)
         assert(select('#', GetPlayerVehicle()) == 1)
     ");
-    assert_eq!(notes, ["None []", "Some(PlayerId(3)) []"]);
 }
 
 #[test]
@@ -312,12 +296,10 @@ fn an_error_is_text_with_its_kind_and_the_line_that_called() {
 fn a_record_is_a_table_with_its_fields() {
     let notes = run("
         assert(CreatePed({ kind = 'ped', model = 7, at = vector.create(1, 2, 3), heading = 0 }) == 9)
-        local receipt = TriggerClientEvent('races:start', nil)
-        assert(receipt.accepted == 2 and receipt.refused == 1)
     ");
     let request = "SpawnRequest { kind: Ped, model: 7, at: Vector3 { x: 1.0, y: 2.0, z: 3.0 }, \
                    heading: 0.0 }";
-    assert_eq!(notes, [request, "None []"]);
+    assert_eq!(notes, [request]);
     refuses(&[
         (
             "CreatePed({ kind = 'ped', model = 7, at = { x = 1, y = 2 }, heading = 0 })",
@@ -378,48 +360,57 @@ fn a_position_is_a_vector() {
 #[test]
 fn a_payload_is_a_flat_table_of_plain_values() {
     let notes = run("
-        TriggerClientEvent('races:start', 1, {
+        local payload = {
             b = true, f = 0.5, i = 3, s = 'x', at = vector.create(1, 2, 3),
             ints = { 1, 2 }, texts = { 'a' }, ['target.id'] = 4,
-        })
+        }
+        TriggerEvent('races:start', payload)
+        for _, name in { 'at', 'b', 'f', 'i', 'ints', 's', 'target.id', 'texts' } do
+            Entity.state.set({ kind = 'global' }, name, payload[name], false)
+        end
         local world = { kind = 'global' }
         assert(Entity.state.get(world, 'entity') == 5 and Entity.state.get(world, 'player') == 6)
         assert(Entity.state.get(world, 'entities')[2] == 6)
         assert(Entity.state.get(world, 'nothing') == nil)
     ");
-    let fields = "Some(PlayerId(1)) [(\"at\", Position(Vector3 { x: 1.0, y: 2.0, z: 3.0 })), (\"b\", Boolean(true)), \
-                  (\"f\", Float(0.5)), (\"i\", Int(3)), (\"ints\", Ints([1, 2])), \
-                  (\"s\", Text(\"x\")), (\"target.id\", Int(4)), (\"texts\", Texts([\"a\"]))]";
-    assert_eq!(notes, [fields]);
+    let values = [
+        ("at", "Position(Vector3 { x: 1.0, y: 2.0, z: 3.0 })"),
+        ("b", "Boolean(true)"),
+        ("f", "Float(0.5)"),
+        ("i", "Int(3)"),
+        ("ints", "Ints([1, 2])"),
+        ("s", "Text(\"x\")"),
+        ("target.id", "Int(4)"),
+        ("texts", "Texts([\"a\"])"),
+    ];
+    let values = values.map(|(name, value)| format!("Global {name} Some({value}) false"));
+    assert_eq!(notes, values);
     let nested = "payload.target: a table in a payload is a list; for a field of it write a name \
                   with a dot, as in { [\"target.id\"] = 1 }";
     refuses(&[
+        ("TriggerEvent('e', { target = { id = 1 } })", nested),
         (
-            "TriggerClientEvent('e', 1, { target = { id = 1 } })",
-            nested,
-        ),
-        (
-            "TriggerClientEvent('e', 1, { 1, 2 })",
+            "TriggerEvent('e', { 1, 2 })",
             "payload: the fields of a payload have names, as in { count = 1 }",
         ),
         (
-            "TriggerClientEvent('e', 1, { f = print })",
+            "TriggerEvent('e', { f = print })",
             "payload.f: expected a boolean, number, string, vector or list, got function",
         ),
         (
-            "TriggerClientEvent('e', 1, { l = { 'a', 1 } })",
+            "TriggerEvent('e', { l = { 'a', 1 } })",
             "payload.l[2]: expected a string, got 1",
         ),
         (
-            "TriggerClientEvent('e', 1, { s = string.rep('a', 1025) })",
+            "TriggerEvent('e', { s = string.rep('a', 1025) })",
             "payload.s: the string is longer than 1024 bytes",
         ),
         (
-            "TriggerClientEvent('e', 1, { l = table.create(65, 1) })",
+            "TriggerEvent('e', { l = table.create(65, 1) })",
             "payload.l: a list in a payload has at most 64 elements",
         ),
         (
-            "local p = {} for i = 1, 33 do p['f' .. i] = i end TriggerClientEvent('e', 1, p)",
+            "local p = {} for i = 1, 33 do p['f' .. i] = i end TriggerEvent('e', p)",
             "payload: a payload has at most 32 fields",
         ),
     ]);

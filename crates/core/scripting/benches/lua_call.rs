@@ -46,7 +46,6 @@ impl Entities for Game {
     }
 }
 impl Convars for Game {}
-impl Events for Game {}
 impl Players for Game {}
 impl StateBags for Game {}
 impl Ui for Game {}
