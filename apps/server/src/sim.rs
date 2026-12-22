@@ -149,9 +149,13 @@ impl Simulation {
         // Before the snapshots, which take what the scripts did with them.
         self.resources.tick();
         for Outgoing { to, message } in self.resources.take_outgoing() {
-            let mut links = self.clients.iter_mut().map(|(_, link)| link);
-            if let Some(link) = links.find(|link| Some(link.session) == to) {
+            if let Some(link) = of_session(&mut self.clients, to) {
                 link.tell(message);
+            }
+        }
+        for (session, ending) in self.resources.take_endings() {
+            if let Some(link) = of_session(&mut self.clients, Some(session)) {
+                link.end(ending);
             }
         }
 
@@ -198,7 +202,7 @@ impl Simulation {
                 None => tracing::info!(session = session.0, name = link.name, "player joined"),
             }
             link.tell(self.environment.enter(BUCKET, tick));
-            self.resources.join(session);
+            self.resources.join(&link);
             self.clients.push((client, link));
         }
     }
@@ -330,6 +334,15 @@ impl Simulation {
             }
         }
     }
+}
+
+/// The link of a session.
+fn of_session(
+    clients: &mut [(ClientId, ClientLink)],
+    session: Option<SessionId>,
+) -> Option<&mut ClientLink> {
+    let mut links = clients.iter_mut().map(|(_, link)| link);
+    links.find(|link| Some(link.session) == session)
 }
 
 fn find(clients: &mut [(ClientId, ClientLink)], client: ClientId) -> Option<&mut ClientLink> {
