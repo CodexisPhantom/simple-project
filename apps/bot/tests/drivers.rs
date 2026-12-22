@@ -10,7 +10,7 @@ use std::process::{Child, Command, Output, Stdio};
 use sixm_net::record::format::{FRAME_HEADER_BYTES, HEADER_BYTES};
 use sixm_net::record::{CaptureRole, RecordKind, RecordReader};
 
-use server::Server;
+use server::{PLACES, Server};
 
 /// A directory of its own, removed at the end.
 struct TempDir(PathBuf);
@@ -106,6 +106,9 @@ fn a_recorded_walk_is_the_same_when_it_is_replayed() {
     assert_eq!(field(&summary, "records_dropped"), "0");
     assert_ne!(field(&summary, "records_written"), "0");
     assert_eq!(field(&summary, "remote_max"), "1");
+    for (name, value) in [("rtt_ms", "60"), ("loss", "0.1"), ("seed", "73")] {
+        assert_eq!(field(&summary, name), value);
+    }
     let reader = RecordReader::open(file.as_ref()).expect("a valid header");
     assert_eq!(reader.header().role, CaptureRole::Client);
     assert_eq!(reader.header().label, "scenario=walk name=ann");
@@ -208,6 +211,28 @@ fn a_player_is_known_again_for_thirty_seconds() {
     assert_eq!(code, Some(0), "{errors}");
     assert_eq!(field(&seen, "players_joined"), "3");
     assert_eq!(field(&seen, "players_left"), "3");
+}
+
+#[test]
+fn the_ninth_player_is_refused_and_changes_nothing() {
+    let server = Server::start();
+    let address = server.address.to_string();
+    let bots: Vec<_> = (0..PLACES)
+        .map(|_| start(&["--server", &address, "--duration=5s"]))
+        .collect();
+    while server.entities() < PLACES {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (code, _, errors) = run(&["--server", &address]);
+    assert_eq!(code, Some(1));
+    let refused = "refused with Reject 0x11, CONNECTION_CLOSE 0x11: SixM server is full. Server \
+                   limit: 8.";
+    assert!(errors.contains(refused), "{errors}");
+    assert_eq!((server.joins().len(), server.entities()), (PLACES, PLACES));
+    for bot in bots {
+        let (code, _, errors) = end(bot);
+        assert_eq!(code, Some(0), "{errors}");
+    }
 }
 
 #[test]
