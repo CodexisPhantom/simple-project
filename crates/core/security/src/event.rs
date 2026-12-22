@@ -61,73 +61,30 @@ impl EventDeclaration {
     }
 }
 
-/// A checked declaration, ready to validate payloads.
+/// What a payload must look like. An event has one, and so have the arguments of an export or a
+/// command, which stay in the process.
 #[derive(Debug, Clone, PartialEq)]
-pub struct EventSchema {
-    name: String,
-    direction: Direction,
+pub struct PayloadSchema {
     /// Sorted by name, at most [`MAX_EVENT_FIELDS`].
     fields: Vec<Field>,
     max_payload: usize,
-    rate: RatePolicy,
 }
 
-impl EventSchema {
-    /// Checks a declaration against `limits`.
-    ///
-    /// The protocol caps hold even when `limits` is configured above them: both
-    /// ends compile them in.
-    pub fn declare(declaration: EventDeclaration, limits: &Limits) -> Result<Self> {
-        let EventDeclaration {
-            name,
-            direction,
-            mut fields,
-            max_payload,
-            rate,
-        } = declaration;
+impl PayloadSchema {
+    /// Checks the declared fields, given in any order, against `limits`. The payload may have
+    /// `max_payload` bytes, or as many as `limits` allows.
+    pub fn declare(
+        mut fields: Vec<Field>,
+        max_payload: Option<usize>,
+        limits: &Limits,
+    ) -> std::result::Result<Self, DeclarationError> {
         let ceiling = limits.max_event_payload_bytes.min(MAX_EVENT_PAYLOAD);
         let max_payload = max_payload.unwrap_or(ceiling);
-        if let Err(reason) = check_shape(&mut fields, max_payload, ceiling, limits) {
-            return Err(Error::InvalidEvent {
-                event: name,
-                reason,
-            });
-        }
+        check_shape(&mut fields, max_payload, ceiling, limits)?;
         Ok(Self {
-            name,
-            direction,
             fields,
             max_payload,
-            rate: rate.unwrap_or(RatePolicy::new(
-                limits.event_rate_per_sec,
-                limits.event_burst,
-            )),
         })
-    }
-
-    /// The declared name.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The sending side.
-    pub fn direction(&self) -> Direction {
-        self.direction
-    }
-
-    /// The declared fields, sorted by name.
-    pub fn fields(&self) -> &[Field] {
-        &self.fields
-    }
-
-    /// Longest accepted payload in bytes.
-    pub fn max_payload(&self) -> usize {
-        self.max_payload
-    }
-
-    /// The policy of this event's bucket.
-    pub fn rate(&self) -> &RatePolicy {
-        &self.rate
     }
 
     /// Decodes a payload, or names the field that breaks the schema.
@@ -157,6 +114,90 @@ impl EventSchema {
         let payload = encode::encode(&self.fields, values, self.max_payload)?;
         self.validate(payload.as_bytes())?;
         Ok(payload)
+    }
+}
+
+/// A checked declaration, ready to validate payloads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventSchema {
+    name: String,
+    direction: Direction,
+    payload: PayloadSchema,
+    rate: RatePolicy,
+}
+
+impl EventSchema {
+    /// Checks a declaration against `limits`.
+    ///
+    /// The protocol caps hold even when `limits` is configured above them: both
+    /// ends compile them in.
+    pub fn declare(declaration: EventDeclaration, limits: &Limits) -> Result<Self> {
+        let EventDeclaration {
+            name,
+            direction,
+            fields,
+            max_payload,
+            rate,
+        } = declaration;
+        let payload = match PayloadSchema::declare(fields, max_payload, limits) {
+            Ok(payload) => payload,
+            Err(reason) => {
+                return Err(Error::InvalidEvent {
+                    event: name,
+                    reason,
+                });
+            }
+        };
+        Ok(Self {
+            name,
+            direction,
+            payload,
+            rate: rate.unwrap_or(RatePolicy::new(
+                limits.event_rate_per_sec,
+                limits.event_burst,
+            )),
+        })
+    }
+
+    /// The declared name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The sending side.
+    pub fn direction(&self) -> Direction {
+        self.direction
+    }
+
+    /// The declared fields, sorted by name.
+    pub fn fields(&self) -> &[Field] {
+        &self.payload.fields
+    }
+
+    /// Longest accepted payload in bytes.
+    pub fn max_payload(&self) -> usize {
+        self.payload.max_payload
+    }
+
+    /// The policy of this event's bucket.
+    pub fn rate(&self) -> &RatePolicy {
+        &self.rate
+    }
+
+    /// [`PayloadSchema::validate`] of its payload.
+    pub fn validate<'a>(
+        &'a self,
+        payload: &'a [u8],
+    ) -> std::result::Result<Payload<'a>, SchemaViolation> {
+        self.payload.validate(payload)
+    }
+
+    /// [`PayloadSchema::encode`] of its payload.
+    pub fn encode(
+        &self,
+        values: &[(&str, Value<'_>)],
+    ) -> std::result::Result<EncodedPayload, SchemaViolation> {
+        self.payload.encode(values)
     }
 }
 
