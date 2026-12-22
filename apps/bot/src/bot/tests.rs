@@ -79,7 +79,7 @@ impl Server {
         let (world, name) = (self.world.world_mut(), format!("bot-{session}"));
         let client = self
             .players
-            .join(world, SessionId(session), &name, self.now)
+            .join(world, SessionId(session), None, &name, self.now)
             .expect("room");
         let welcome = Welcome {
             session,
