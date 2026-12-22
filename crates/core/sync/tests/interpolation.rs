@@ -157,6 +157,20 @@ fn what_has_nothing_in_between_changes_at_its_tick() {
 }
 
 #[test]
+fn nobody_glides_from_the_door_into_the_seat() {
+    let seated = |x| match ped(x) {
+        EntityState::Ped(ped) => EntityState::Ped(PedState {
+            flags: ped.flags.with(PedFlags::ATTACHED),
+            ..ped
+        }),
+        vehicle => vehicle,
+    };
+    let mut buffer = buffer(&[(10, ped(0.0)), (12, seated(2.0)), (14, ped(5.0))]);
+    let shown = [10.0, 11.9, 12.0, 13.9, 14.0].map(|ticks| show(&mut buffer, ticks).0);
+    assert_eq!(shown, [0.0, 0.0, 2.0, 2.0, 5.0]);
+}
+
+#[test]
 fn an_entity_appears_where_it_is_first_known() {
     assert!(buffer(&[]).sample(at(1.0)).is_none());
     let mut buffer = buffer(&[(10, ped(1.0)), (12, ped(3.0))]);
