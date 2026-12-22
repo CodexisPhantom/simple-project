@@ -530,6 +530,21 @@ verifies and promotes, or fails as a completed-file mismatch). When the cache ex
 whole packages are evicted least-recently-used first, never one named in the current session's
 advertisement; the sweep runs at join and at client start.
 
+### 4.7 Local events
+
+`TriggerEvent(name, payload)` runs the handlers `AddEventHandler` gave for `name` in the same resource.
+Between resources there are exports (§10.2), and the two events of the host below.
+
+| Rule | Value | Why |
+|---|---|---|
+| when a handler runs | in the tick of the event, once the thread that fired it waits or ends; an event a file fires while it loads runs in the next tick | unlike FiveM, `TriggerEvent` returns first. A handler in the same state would have to run inside the call of the script, and a WebAssembly guest ([ADR-0038](decisions/0038-luau.md)) cannot be entered there |
+| what a handler is | a thread of its own (§4.5), one of the 64 while it lives | it may `Wait`, and its error is reported without stopping the next handler |
+| payload | a `Payload` (§2.4), a new table for each handler | no handler changes what the next one sees |
+| `RemoveEventHandler` | from the next event on; events fired before still reach it | |
+| caps | 1,024 handlers and 1,024 handlers that wait for their turn per resource; a name has at most 64 bytes | a loop that fires events gets an error instead of filling the host |
+| an event that fires itself | takes what is left of each slice, and no turn of another thread | it is queued behind what is due already |
+| `onResourceStart`, `onResourceStop` | the host fires them in every other resource, with `{ resource = <name> }` | a resource learns of the others; its own start is its files |
+
 ## 5. Capabilities
 
 Deny by default; declared in the manifest, granted by the operator
@@ -579,7 +594,7 @@ shape and the semantics are identical.
 | `client_scripts`, `server_scripts`, `shared_scripts`, `ui_page`, `files`, `dependencies` | same names | Same meaning, same load order; `shared_scripts` load into both states |
 | `resource_manifest_version` | `manifest_version` | Required and versioned; an unknown version is refused, not guessed |
 | `RegisterNetEvent(name, handler?)` | `RegisterNetEvent` | The event must be declared in the manifest with a schema; an undeclared event is refused at start, not at the first trigger |
-| `AddEventHandler`, `RemoveEventHandler` | same | Local events are unrestricted; they never leave the process |
+| `AddEventHandler`, `RemoveEventHandler`, `TriggerEvent` | same | A local event is unrestricted and stays in its resource; its handlers run once the thread that fired it waits or ends, and get one table (§4.7) |
 | `TriggerServerEvent`, `TriggerClientEvent` | same | The payload is schema-validated on both ends, rate limited per client, and the event must be declared. A violation is dropped and counted, never delivered (§10.1) |
 | `exports("name", fn)`, `exports.res:fn(...)` | same | Cross-resource calls are validated against the target's declared export signature, and the callee must not yield (§10.2) |
 | `RegisterCommand(name, cb, restricted)` | same | `restricted = true` needs a `command.<name>` grant; arguments are declared with types, so the console completes and the handler gets typed values |
@@ -1110,7 +1125,7 @@ src/
   sandbox.rs, sandbox.lua     the list and the guards of §4.2
   budget.rs                   interrupt, deadline check, per-resource accounting
   scheduler.rs                threads, due queue, deadlines, Wait, teardown
-  events.rs                   local and net event registry, dispatch, RegisterNetEvent rules
+  events.rs                   event handlers, local dispatch, RegisterNetEvent rules
   export.rs                   export registry, typed call, depth limit, yield rejection
   command.rs                  command registry, typed arguments, command grants
   state_bag.rs                entity, player and global bags, dirty tracking, caps, metatables
@@ -1232,6 +1247,7 @@ impl LuaHost {
     pub fn tick(&mut self) -> TickReport;
     /// The latest errors of threads since the last call.
     pub fn take_errors(&mut self) -> Vec<ScriptError>;
+    pub fn event_handlers(&self, resource: ResourceId) -> usize;
     pub fn resource_state(&self, id: ResourceId) -> ResourceState;
 }
 

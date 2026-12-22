@@ -3,13 +3,17 @@
 //! Run with `cargo bench -p sixm-scripting --bench scheduler`. A switch over its budget exits
 //! non-zero unless `SIXM_BENCH_ALLOW_BUDGET_EXCESS=1` is set, which the CI bench job does.
 
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::roomy;
 use criterion::Criterion;
 use sixm_resources::ResourceName;
 use sixm_scripting::api::*;
-use sixm_scripting::{Config, LuaHost, Script};
+use sixm_scripting::{LuaHost, Script};
 use sixm_security::CapabilitySet;
 use sixm_telemetry::SystemClock;
 
@@ -31,7 +35,7 @@ impl StateBags for Nobody {}
 /// A host with `threads` threads that wait for the next tick, always.
 fn host(threads: u32) -> LuaHost {
     let clock = Arc::new(SystemClock);
-    let mut host = LuaHost::server(Config::default(), clock, Arc::new(Nobody));
+    let mut host = LuaHost::server(roomy(), clock, Arc::new(Nobody));
     // The file that makes them is one of the 64 a resource may have.
     for (name, count) in [
         ("one", threads.min(63)),

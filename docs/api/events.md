@@ -12,7 +12,7 @@ Side: server and client.
 AddEventHandler(event: string, handler: Handler | HandlerId): HandlerId
 ```
 
-Subscribes a handler to a local or registered event.
+Subscribes a handler to a local or registered event. Each time it runs it is a thread of its own, so it may wait.
 
 ## RegisterNetEvent
 
@@ -28,7 +28,7 @@ Registers this resource as a receiver of a declared network event.
 RemoveEventHandler(handler: Handler | HandlerId): ()
 ```
 
-Removes a handler.
+Removes a handler. Events fired before still reach it.
 
 ## TriggerClientEvent
 
@@ -46,7 +46,7 @@ Capability: `net.trigger`.
 TriggerEvent(event: string, payload: Payload?): ()
 ```
 
-Fires an event inside this resource only.
+Fires an event inside this resource only. Its handlers run in this tick, once the thread that fired it waits or ends.
 
 ## TriggerServerEvent
 

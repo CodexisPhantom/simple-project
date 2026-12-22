@@ -13,6 +13,9 @@ const WITHOUT_GLUE: &[(&str, &str)] = &[("log", "print")];
 /// Interfaces the scripting host serves itself; the program around it serves the rest.
 pub const SERVED_BY_HOST: &[&str] = &["log", "timers"];
 
+/// Interfaces the host serves with the help of the program, which does the part that leaves it.
+pub const SHARED_BY_HOST: &[&str] = &["events"];
+
 /// The guest's side of the boundary, which has neither glue nor a global.
 const HANDLERS: &str = "handlers";
 

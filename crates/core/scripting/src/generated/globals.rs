@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::api::{ClientApi, ServerApi};
 use crate::call::Functions;
+use crate::events::LocalEvents;
 use crate::host::HostLog;
 use crate::scheduler::Scheduler;
 
@@ -11,6 +12,7 @@ use crate::scheduler::Scheduler;
 /// later one stays.
 pub(crate) fn server(
     api: &Arc<dyn ServerApi>,
+    events: &Arc<LocalEvents>,
     log: &Arc<HostLog>,
     timers: &Arc<Scheduler>,
 ) -> Functions {
@@ -18,7 +20,7 @@ pub(crate) fn server(
     super::commands::install(&mut to, api.clone());
     super::convars::install(&mut to, api.clone());
     super::entities::install(&mut to, api.clone());
-    super::events::install(&mut to, api.clone());
+    super::events::install(&mut to, events.clone());
     super::exports::install(&mut to, api.clone());
     super::kvp::install(&mut to, api.clone());
     super::log::install(&mut to, log.clone());
@@ -34,6 +36,7 @@ pub(crate) fn server(
 /// later one stays.
 pub(crate) fn client(
     api: &Arc<dyn ClientApi>,
+    events: &Arc<LocalEvents>,
     log: &Arc<HostLog>,
     timers: &Arc<Scheduler>,
 ) -> Functions {
@@ -41,7 +44,7 @@ pub(crate) fn client(
     super::commands::install(&mut to, api.clone());
     super::convars::install(&mut to, api.clone());
     super::entities::install(&mut to, api.clone());
-    super::events::install(&mut to, api.clone());
+    super::events::install(&mut to, events.clone());
     super::exports::install(&mut to, api.clone());
     super::log::install(&mut to, log.clone());
     super::players::install(&mut to, api.clone());
