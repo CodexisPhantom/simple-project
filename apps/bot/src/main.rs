@@ -41,7 +41,7 @@ use std::sync::Arc;
 use sixm_common::Role;
 use sixm_common::logging::{self, LogSettings};
 use sixm_net::record::Recording;
-use sixm_net::sim::SimTransport;
+use sixm_net::sim::{LinkConfig, SimConfig, SimTransport};
 use sixm_net::{CertificateVerifier, NetConfig, NetError, QuinnTransport};
 use sixm_telemetry::SystemClock;
 use tokio::runtime::Builder;
@@ -85,6 +85,8 @@ fn play(options: &Options) -> Result<Report, RunError> {
     let recorded = recording.map(capture::finish);
     let mut report = played?;
     report.jitter = Some(driver.jitter);
+    let does_something = |link: &SimConfig| [link.up, link.down] != [LinkConfig::default(); 2];
+    report.link = Some(options.link).filter(does_something);
     report.recorded = recorded;
     Ok(report)
 }

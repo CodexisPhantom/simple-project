@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use sixm_common::{EntityId, Tick};
 use sixm_net::record::ReplayOutcome;
+use sixm_net::sim::SimConfig;
 use sixm_proto::version::encode_version;
 use sixm_proto::{PROTOCOL, PedState};
 use sixm_telemetry::position_log::{
@@ -94,6 +95,8 @@ pub struct Report {
     pub counts: Counts,
     /// Of a run in real time.
     pub jitter: Option<Jitter>,
+    /// The simulated link, if there was one. Without it the numbers cannot be compared.
+    pub link: Option<SimConfig>,
     pub recorded: Option<Recorded>,
     pub replay: Option<Replayed>,
 }
@@ -155,6 +158,15 @@ impl fmt::Display for Report {
             counts.take_backs,
             counts.most_remote,
         )?;
+        if let Some(SimConfig { up, down, seed }) = &self.link {
+            let rtt = up.delay + down.delay;
+            write!(
+                f,
+                " rtt_ms={} loss={} seed={seed}",
+                rtt.as_millis(),
+                up.loss
+            )?;
+        }
         if self.visits.len() > 1 {
             f.write_str(" visits=")?;
             for (index, visited) in self.visits.iter().enumerate() {
@@ -288,9 +300,13 @@ mod tests {
             write_errors: 1,
             bytes: 288,
         });
+        report.link = Some(SimConfig::exit_run(73));
         let line = report.to_string();
         assert!(line.contains(" jitter_max_us=0 "), "{line}");
-        assert!(line.ends_with(" log_records=5 log_lost=2"), "{line}");
+        assert!(
+            line.ends_with(" rtt_ms=100 loss=0.01 seed=73 log_records=5 log_lost=2"),
+            "{line}"
+        );
     }
 
     #[test]
