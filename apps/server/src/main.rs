@@ -31,10 +31,10 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
-use sixm_common::{Config, Error, Role};
+use sixm_common::{Config, Error, Role, Tick};
 use sixm_net::record::{CaptureRole, RecordMetrics, Recording};
 use sixm_net::{NetConfig, NetError, SessionRegistry};
-use sixm_sync::{Creator, ModelList};
+use sixm_sync::{Creator, Environment, ModelList};
 use sixm_telemetry::metrics::{Registry, names};
 use sixm_telemetry::{Console, SystemClock, console};
 use sixm_world::World;
@@ -122,6 +122,13 @@ fn main() -> ExitCode {
     if sections.net.require_same_build && settings.build.is_none() {
         tracing::warn!("[net] game_build is not set: the game build of clients is not checked");
     }
+    let environment = match sections.environment.config() {
+        Ok(config) => Environment::new(config, Tick(0)),
+        Err(error) => {
+            eprintln!("error: [environment] {error}");
+            return ExitCode::from(1);
+        }
+    };
     let mut net_config = NetConfig::from(&sections.net);
     if let Some(capacity) = policy.capacity() {
         net_config.capacity = usize::try_from(capacity).unwrap_or(usize::MAX);
@@ -169,7 +176,7 @@ fn main() -> ExitCode {
     };
     let recorder = recording.as_ref().map(Recording::handle);
 
-    let served = SimThread::spawn(world, sim_metrics, recorder.clone())
+    let served = SimThread::spawn(world, environment, sim_metrics, recorder.clone())
         .map_err(NetError::from)
         .and_then(|sim| {
             listen::run(

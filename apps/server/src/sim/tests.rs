@@ -4,6 +4,7 @@ use std::io::Write;
 use std::sync::atomic::AtomicI64;
 use std::sync::{Mutex, PoisonError};
 
+use sixm_sync::EnvironmentConfig;
 use sixm_telemetry::metrics::Sample;
 
 use super::*;
@@ -64,6 +65,8 @@ fn simulation(registry: &Registry) -> (Simulation, Producer<Client>) {
     let (joins, new_clients) = queue(JOIN_QUEUE, metrics.dropped);
     let simulation = Simulation {
         world: WorldTick::default(),
+        environment: Environment::new(EnvironmentConfig::default(), Tick(0)),
+        announcements: Vec::with_capacity(1),
         clients: Vec::new(),
         joins: new_clients,
         tick: Arc::default(),
@@ -271,7 +274,12 @@ fn a_steady_tick_allocates_nothing() {
         (ALLOCATIONS.get(), received)
     });
     assert_eq!(allocations, 0);
-    assert_eq!(received, 33, "one TimeSync per 30 ticks");
+    // The first is from the join, before the count.
+    assert_eq!(
+        received,
+        1 + 33 + 1,
+        "one TimeSync per 30 ticks, one Environment per 900"
+    );
 }
 
 #[test]
@@ -299,4 +307,40 @@ fn a_client_whose_connection_ended_is_forgotten() {
 async fn a_tick_inside_the_runtime_is_refused() {
     let (mut simulation, _joins) = simulation(&Registry::new());
     simulation.step(Tick(0));
+}
+
+/// What a joining client hears first, and that everyone hears the heartbeat.
+#[test]
+fn a_client_is_told_the_time_as_it_joins() {
+    let registry = Registry::new();
+    let (mut simulation, joins) = simulation(&registry);
+    let dropped = simulation.metrics.dropped;
+    on_sim_thread(move || {
+        let mut ends = Vec::new();
+        for (session, joined) in [(1, 0), (2, 300)] {
+            let (control, messages) = queue(CONTROL_QUEUE, dropped);
+            joins.push(Client {
+                session: SessionId(session),
+                control,
+            });
+            ends.push(messages);
+            simulation.step(Tick(joined));
+        }
+        simulation.step(Tick(900));
+
+        let heard = ends.iter_mut().map(|messages| {
+            let environments = messages.drain().filter_map(|message| match message {
+                ControlMessage::Environment {
+                    version,
+                    minute_of_day,
+                    ..
+                } => Some((version, minute_of_day)),
+                _ => None,
+            });
+            environments.collect::<Vec<_>>()
+        });
+        let heard: Vec<_> = heard.collect();
+        // 10:00 at the start, and a minute per second.
+        assert_eq!(heard, [[(1, 600), (3, 630)], [(2, 610), (3, 630)]]);
+    });
 }
