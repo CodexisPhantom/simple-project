@@ -310,6 +310,7 @@ impl Bot {
             name,
             principal,
             clock.clone(),
+            tokio::sync::watch::channel(Default::default()).1,
             dropped,
         );
         assert!(joins.push(client));
