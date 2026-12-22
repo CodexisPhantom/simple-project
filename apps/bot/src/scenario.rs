@@ -10,8 +10,10 @@ use sixm_game_api::fake::Controls;
 use sixm_net::sim::SimConfig;
 use sixm_proto::control::Seat;
 
+pub mod cheat;
 pub mod ride;
 
+use cheat::{Cheat, Cheater};
 use ride::{Rider, View};
 
 /// The named scenarios (observability.md §P1).
@@ -29,6 +31,9 @@ pub enum Scenario {
     /// The bots of the exit test (networking.md §10.2): two share a car, the others walk, and one of
     /// them leaves and comes back.
     D1,
+    /// The first bot walks, and the others are modified clients: one floods the server, one sends an
+    /// old update again and again, and one leaps.
+    Cheats,
 }
 
 /// What a player does in a tick.
@@ -36,6 +41,8 @@ pub enum Scenario {
 pub struct Act {
     pub controls: Controls,
     pub seat: Option<SeatAct>,
+    /// Whether the ped is somewhere else at once, which no player can do.
+    pub leaps: bool,
 }
 
 /// What it does about a seat.
@@ -73,12 +80,13 @@ const SIDE: Duration = Duration::from_secs(5);
 const STROLL: f32 = 0.2;
 
 impl Scenario {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Idle,
         Self::Walk,
         Self::JoinLeave,
         Self::VehicleRoundtrip,
         Self::D1,
+        Self::Cheats,
     ];
 
     /// How many bots it is made for.
@@ -86,6 +94,7 @@ impl Scenario {
         match self {
             Self::Idle | Self::Walk => 1,
             Self::JoinLeave | Self::VehicleRoundtrip => 2,
+            Self::Cheats => 4,
             Self::D1 => 6,
         }
     }
@@ -93,7 +102,7 @@ impl Scenario {
     /// The link it is meant to be run over.
     pub fn link(self, seed: u64) -> SimConfig {
         match self {
-            Self::D1 => SimConfig::exit_run(seed),
+            Self::D1 | Self::Cheats => SimConfig::exit_run(seed),
             _ => SimConfig::symmetric(Duration::ZERO, 0.0, seed),
         }
     }
@@ -142,6 +151,16 @@ impl Scenario {
         }
     }
 
+    /// What the bot with the number `part` does that no player can.
+    pub fn cheat(self, part: u8) -> Option<Cheat> {
+        match (self, part) {
+            (Self::Cheats, 1) => Some(Cheat::Flood),
+            (Self::Cheats, 2) => Some(Cheat::Replay),
+            (Self::Cheats, 3) => Some(Cheat::Leap),
+            _ => None,
+        }
+    }
+
     /// The car the bot with the number `part` rides in, and its seat.
     fn rider(self, part: u8) -> Option<Rider> {
         let is_rider = match self {
@@ -162,7 +181,7 @@ impl Scenario {
     /// where new players start.
     pub fn controls(self, session: u32, elapsed: Duration) -> Controls {
         let corner = match self {
-            Self::Walk | Self::D1 => elapsed.as_secs() / SIDE.as_secs() % 4,
+            Self::Walk | Self::D1 | Self::Cheats => elapsed.as_secs() / SIDE.as_secs() % 4,
             Self::Idle | Self::JoinLeave | Self::VehicleRoundtrip => 0,
         };
         let turned = match self {
@@ -172,7 +191,7 @@ impl Scenario {
         let heading = 90 * corner + turned;
         match self {
             Self::Idle | Self::VehicleRoundtrip => Controls::default(),
-            Self::Walk | Self::JoinLeave | Self::D1 => Controls {
+            Self::Walk | Self::JoinLeave | Self::D1 | Self::Cheats => Controls {
                 move_axis: [0.0, STROLL],
                 heading: Heading((heading % 360) as f32),
             },
@@ -187,6 +206,7 @@ pub struct Script {
     scenario: Scenario,
     session: u32,
     rider: Option<Rider>,
+    cheater: Option<Cheater>,
 }
 
 impl Script {
@@ -196,6 +216,7 @@ impl Script {
             scenario,
             session,
             rider: scenario.rider(part),
+            cheater: scenario.cheat(part).map(Cheater::new),
         }
     }
 
@@ -210,8 +231,17 @@ impl Script {
             None => Act {
                 controls: self.scenario.controls(self.session, view.elapsed),
                 seat: None,
+                leaps: (self.cheater.as_mut()).is_some_and(|cheater| cheater.leaps(view.elapsed)),
             },
         }
+    }
+
+    /// What the bot sends besides its `update`, `elapsed` after the start.
+    pub fn besides(&mut self, elapsed: Duration, update: &[u8]) -> impl Iterator<Item = &[u8]> {
+        let cheater = self.cheater.as_mut();
+        cheater
+            .into_iter()
+            .flat_map(move |it| it.besides(elapsed, update))
     }
 
     /// How often the bot got into a vehicle and out again.
@@ -241,6 +271,7 @@ impl fmt::Display for Scenario {
             Self::JoinLeave => "join_leave",
             Self::VehicleRoundtrip => "vehicle_roundtrip",
             Self::D1 => "d1",
+            Self::Cheats => "cheats",
         })
     }
 }

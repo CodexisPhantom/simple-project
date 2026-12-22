@@ -18,6 +18,7 @@ use sixm_telemetry::{Clock, SystemClock};
 use sixm_world::WorldDigest;
 
 use crate::report::Counts;
+use crate::scenario::cheat::LEAP_M;
 use crate::scenario::ride::{Car, View};
 use crate::scenario::{Act, Script, SeatAct};
 
@@ -100,6 +101,8 @@ impl Bot {
                 self.counts.players_left += 1;
                 tracing::info!(session, ?reason, "PlayerLeft");
             }
+            ControlMessage::EntitySpawned { .. } => self.counts.entered += 1,
+            ControlMessage::EntityExit { .. } => self.counts.exited += 1,
             ControlMessage::OwnershipRevoked { .. } => self.counts.take_backs += 1,
             ControlMessage::TimeSync { .. } => self.counts.time_syncs += 1,
             ControlMessage::Environment {
@@ -125,10 +128,8 @@ impl Bot {
     /// nothing to say: before the ped is there, or when this side has to wait for the server. What
     /// it says besides is in the `outbox`.
     pub fn tick<'b>(&mut self, buffer: &'b mut [u8; MAX_DATAGRAM_PAYLOAD]) -> Option<&'b [u8]> {
-        let now = self.clock.monotonic_us();
         self.counts.ticks += 1;
-        let elapsed = u64::try_from(now.0 - self.started_us).unwrap_or(0);
-        let elapsed = Duration::from_micros(elapsed);
+        let elapsed = self.elapsed();
         let ped = self.frame.own_ped().copied();
         let act = if ped.is_some_and(|ped| ped.is_own) {
             self.act(elapsed)
@@ -148,6 +149,10 @@ impl Bot {
             let game = self.game.get_or_insert_with(begin);
             game.steer(controls);
             game.advance();
+            if act.leaps {
+                self.counts.cheats += 1;
+                leap(game);
+            }
         }
         let held = Held {
             move_axis: controls.move_axis,
@@ -176,6 +181,19 @@ impl Bot {
             }
         }
         update.map(|len| &buffer[..len])
+    }
+
+    /// What a modified client sends besides `update`, the one of the last tick.
+    pub fn besides(&mut self, update: &[u8]) -> impl Iterator<Item = &[u8]> {
+        let elapsed = self.elapsed();
+        let sent = self.script.besides(elapsed, update);
+        sent.inspect(|_| self.counts.cheats += 1)
+    }
+
+    /// Since the session began.
+    fn elapsed(&self) -> Duration {
+        let elapsed = self.clock.monotonic_us().0 - self.started_us;
+        Duration::from_micros(u64::try_from(elapsed).unwrap_or(0))
     }
 
     /// What the player does in this tick.
@@ -293,6 +311,18 @@ impl Bot {
             counts.log = counts.log.into_iter().chain(stats).reduce(both);
         });
         (counts, finished)
+    }
+}
+
+/// Puts the ped somewhere else, as a modified game does.
+fn leap(game: &FakeGame) {
+    let leapt = game.player().and_then(|player| {
+        let mut position = player.state()?.position;
+        position.x += LEAP_M;
+        game.world().ped(player.ped()?)?.set_position(position)
+    });
+    if let Err(error) = leapt {
+        tracing::warn!(%error, "no leap");
     }
 }
 

@@ -368,3 +368,25 @@ fn two_bots_share_a_car_and_leave_nothing_in_it() {
         assert_eq!(result.violations, [], "{result}");
     }
 }
+
+/// They start in one place, go apart, and meet there again.
+#[test]
+fn players_that_cross_come_into_view_once() {
+    let mut server = Server::new();
+    let mut links = [1, 5].map(|session| server.join(session, Scenario::Walk));
+    let mut near = 0;
+    for _ in 0..1_300 {
+        server.tick(&mut links);
+        if links.iter().all(|link| link.bot.frame.own_ped().is_some()) {
+            let [a, b] = [0, 1].map(|bot| server.position(&links[bot]));
+            near += u32::from((a[0] - b[0]).hypot(a[1] - b[1]) < 1.5);
+        }
+    }
+    assert!(near > 60, "{near} ticks near each other");
+    for link in &links {
+        let counts = &link.bot.counts;
+        // The own ped, and the other. Each before what is said of it.
+        assert_eq!((counts.entered, counts.exited), (2, 0));
+        assert_eq!(counts.unreadable, 0);
+    }
+}

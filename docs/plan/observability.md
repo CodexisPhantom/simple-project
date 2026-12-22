@@ -934,7 +934,7 @@ src/run.rs                    session bring-up, what a session does with each ev
 src/play.rs                   one bot or several against a server, and the files of each
 src/live.rs                   what comes next in real time: the network, the next tick
 src/bot.rs                    one player without a socket
-src/scenario.rs               named scenarios: idle, walk, vehicle_roundtrip, join_leave, d1, load_step
+src/scenario.rs               named scenarios: idle, walk, vehicle_roundtrip, join_leave, d1, cheats, load_step
 src/scenario/ride.rs          two bots that share a car
 src/replay.rs                 --replay driver: VirtualClock, ReplayTransport, digest, exit codes
 src/capture.rs                --record wiring

@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use sixm_common::{ClientId, EntityId, SessionId, Tick};
-use sixm_net::handshake::{ServerSettings, accept};
+use sixm_net::handshake::{CLOSE_VALIDATION, ServerSettings, accept};
+use sixm_net::inbox::{Inbox, inbox};
 use sixm_net::{
     AdmissionMode, AdmissionPolicy, ConnectionLike, DevAuth, NetConfig, QuinnConnection,
     QuinnTransport, Rejection, ServerIdentity, SessionRegistry, Transport,
@@ -45,6 +46,7 @@ struct Client {
     id: ClientId,
     conn: QuinnConnection,
     control: mpsc::UnboundedSender<ControlMessage>,
+    inbox: Inbox,
 }
 
 struct Game {
@@ -200,7 +202,15 @@ async fn serve(
     let name = admission.identity.name.unwrap_or_default();
     let (mut reader, mut writer) = accepted.stream.split();
     let (control, mut messages) = mpsc::unbounded_channel();
-    let id = lock(&game).join(session, admission.previous, &name, &conn, control);
+    let dropped = Registry::new().counter("dropped").expect("new registry");
+    let (mut arrived, inbox) = inbox(Arc::new(SystemClock), dropped);
+    let client = |id| Client {
+        id,
+        conn: conn.clone(),
+        control,
+        inbox,
+    };
+    let id = lock(&game).join(session, admission.previous, &name, client);
 
     let write = async {
         while let Some(message) = messages.recv().await {
@@ -209,11 +219,7 @@ async fn serve(
     };
     let receive = async {
         while let Ok(datagram) = conn.recv_datagram().await {
-            let game = &mut *lock(&game);
-            let world = game.world.world_mut();
-            let bytes = datagram.as_slice();
-            let players = &mut game.players;
-            assert!(players.receive_datagram(world, id, bytes, game.now));
+            arrived.receive(datagram);
         }
     };
     let listen = async {
@@ -250,20 +256,16 @@ impl Game {
         session: SessionId,
         previous: Option<SessionId>,
         name: &str,
-        conn: &QuinnConnection,
-        control: mpsc::UnboundedSender<ControlMessage>,
+        client: impl FnOnce(ClientId) -> Client,
     ) -> ClientId {
         self.joins
             .push((session.0, previous.map(|session| session.0)));
         let world = self.world.world_mut();
         let id = self.players.join(world, session, previous, name, self.now);
         let id = id.expect("room");
-        let _ = control.send(self.environment.enter(0, self.now));
-        self.clients.push(Client {
-            id,
-            conn: conn.clone(),
-            control,
-        });
+        let client = client(id);
+        let _ = client.control.send(self.environment.enter(0, self.now));
+        self.clients.push(client);
         id
     }
 
@@ -278,6 +280,20 @@ impl Game {
         self.now += 1;
         let now = self.now;
         self.world.advance(now, []);
+        for client in &mut self.clients {
+            let (world, id) = (self.world.world_mut(), client.id);
+            let (datagrams, is_flood) = client.inbox.take();
+            let mut stays = true;
+            for datagram in datagrams {
+                let bytes = datagram.as_slice();
+                stays = stays && self.players.receive_datagram(world, id, bytes, now);
+            }
+            if !stays || is_flood && !self.players.flooded(id, now) {
+                client
+                    .conn
+                    .close_with(CLOSE_VALIDATION, "too many rejections");
+            }
+        }
         let world = self.world.world();
         let is_car = |it: &EntityId| world.kind(*it) == Some(EntityKind::Vehicle);
         let car = world.entities().find(is_car);
