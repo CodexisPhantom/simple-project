@@ -1787,6 +1787,7 @@ name = "sixm-bot"
 version = "0.1.0"
 dependencies = [
  "rcgen",
+ "serde_json",
  "sixm-client-core",
  "sixm-common",
  "sixm-game-api",

@@ -7,6 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 
+use serde_json::Value;
 use sixm_net::record::format::{FRAME_HEADER_BYTES, HEADER_BYTES};
 use sixm_net::record::{CaptureRole, RecordKind, RecordReader};
 
@@ -66,6 +67,11 @@ fn field<'a>(summary: &'a str, name: &str) -> &'a str {
     field.unwrap_or_else(|| panic!("no {name} in {summary}")).1
 }
 
+fn json(path: &str) -> Value {
+    let text = fs::read_to_string(path).expect("a file");
+    serde_json::from_str(&text).expect("JSON")
+}
+
 /// Where the payload of the last outbound datagram is in a recording.
 fn last_update(recording: &[u8]) -> usize {
     let (mut at, mut last) = (HEADER_BYTES, None);
@@ -105,7 +111,7 @@ fn a_recorded_walk_is_the_same_when_it_is_replayed() {
     assert_eq!(field(&summary, "record_bytes"), recorded.len().to_string());
     assert_eq!(field(&summary, "records_dropped"), "0");
     assert_ne!(field(&summary, "records_written"), "0");
-    assert_eq!(field(&summary, "remote_max"), "1");
+    assert_eq!(field(&summary, "remote_max"), "2");
     for (name, value) in [("rtt_ms", "60"), ("loss", "0.1"), ("seed", "73")] {
         assert_eq!(field(&summary, name), value);
     }
@@ -121,10 +127,10 @@ fn a_recorded_walk_is_the_same_when_it_is_replayed() {
     }
     let digest = field(&first, "digest").to_owned();
     let hashes = fs::read_to_string(&digest).expect("a digest");
-    // One a second, of two peds from the second on.
+    // One a second, of two peds and a car from the second on.
     assert!((3..=4).contains(&hashes.lines().count()), "{hashes}");
     let last = hashes.lines().last().expect("a line");
-    assert_eq!(last.split(' ').count(), 4, "{last}");
+    assert_eq!(last.split(' ').count(), 5, "{last}");
 
     assert_eq!(run(&["--replay", &file]), (Some(0), first, errors));
     assert_eq!(fs::read_to_string(&digest).expect("a digest"), hashes);
@@ -168,6 +174,14 @@ fn a_recorded_walk_is_the_same_when_it_is_replayed() {
         1,
         "the recording is incomplete",
     );
+    // As load it will do.
+    for name in ["cut", "capped"] {
+        let file = dir.file(name);
+        let (code, inexact, errors) = run(&["--replay", &file, "--allow-inexact"]);
+        assert_eq!(code, Some(0), "{errors}");
+        assert_eq!(field(&inexact, "inexact"), "true");
+        assert_eq!(field(&inexact, "ticks"), field(&summary, "ticks"), "{name}");
+    }
     refused(
         changed("label", &|bytes| bytes[64] = b'S'),
         1,
@@ -180,40 +194,103 @@ fn a_recorded_walk_is_the_same_when_it_is_replayed() {
 fn a_player_is_known_again_for_thirty_seconds() {
     let (server, dir) = (Server::start(), TempDir::new("join-leave"));
     let address = server.address.to_string();
-    let file = dir.file("out.sixmrec");
-    let witness = start(&["--server", &address, "--duration=50s"]);
-    while server.joins().is_empty() {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    let out = dir.file("run");
     let (code, summary, errors) = run(&[
         "--scenario=join_leave",
-        "--duration=2s",
+        "--duration=1s",
+        "--name=ann",
         "--server",
         &address,
-        "--record",
-        &file,
+        "--out",
+        &out,
     ]);
     assert_eq!(code, Some(0), "{errors}");
-    assert_eq!(field(&summary, "visits"), "2:new,3:resumed,4:new");
-    // Without the 40 s it was away. A slow machine takes a little longer to leave.
-    let lasted = field(&summary, "duration_s").parse::<f32>();
-    let lasted = lasted.expect("a number");
-    assert!((6.0..7.0).contains(&lasted), "{lasted} s");
-    assert_eq!(
-        server.joins(),
-        [(1, None), (2, None), (3, Some(2)), (4, None)]
-    );
+    // The other bot is there first, and sees all of it. The last time, the first one is forgotten.
+    let visits: Vec<_> = (2..=22)
+        .map(|session| match session {
+            2 | 22 => format!("{session}:new"),
+            _ => format!("{session}:resumed"),
+        })
+        .collect();
+    let visits = visits.join(",");
+    let joins = |session: u32| {
+        let previous = (3..=21).contains(&session).then(|| session - 1);
+        (session, previous)
+    };
+    assert_eq!(server.joins(), (1..=22).map(joins).collect::<Vec<_>>());
+    let line = |name: &str| {
+        let mut lines = summary.lines();
+        lines.find(|line| line.starts_with(name)).expect("a line")
+    };
+    assert_eq!(field(line("name=ann-1 "), "visits"), visits);
+    let watcher = line("name=ann-2 ");
+    for name in ["players_joined", "players_left"] {
+        assert_eq!(field(watcher, name), "21", "{watcher}");
+    }
 
-    // Three connections in one recording.
-    let (code, replayed, errors) = run(&["--replay", &file]);
-    assert_eq!(code, Some(0), "{errors}");
-    assert_eq!(field(&replayed, "visits"), "2:new,3:resumed,4:new");
-    assert_eq!(field(&replayed, "ticks"), field(&summary, "ticks"));
+    let ann = json(&format!("{out}/ann-1/summary.json"));
+    assert_eq!(ann["scenario"], "join_leave");
+    assert_eq!(ann["inexact"], false);
+    let sessions = ann["visits"].as_array().expect("an array");
+    assert_eq!(sessions.len(), 21);
+    for session in sessions {
+        for latency in ["join_ms", "leave_ms"] {
+            let ms = session[latency].as_u64();
+            assert!(ms.is_some_and(|ms| ms < 2_000), "{latency}: {session}");
+        }
+    }
 
-    let (code, seen, errors) = end(witness);
+    // All connections are in one recording.
+    let (code, replayed, errors) = run(&["--replay", &format!("{out}/ann-1/capture.sixmrec")]);
     assert_eq!(code, Some(0), "{errors}");
-    assert_eq!(field(&seen, "players_joined"), "3");
-    assert_eq!(field(&seen, "players_left"), "3");
+    assert_eq!(field(&replayed, "visits"), visits);
+    assert_eq!(field(&replayed, "ticks"), ann["ticks"].to_string());
+}
+
+#[test]
+fn six_bots_play_the_exit_test() {
+    let (server, dir) = (Server::start(), TempDir::new("d1"));
+    let address = server.address.to_string();
+    let out = dir.file("run");
+    let (code, summary, errors) = run(&[
+        "--scenario=d1",
+        "--duration=22s",
+        "--name=bot",
+        "--server",
+        &address,
+        "--out",
+        &out,
+    ]);
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(summary.lines().count(), 6, "{summary}");
+    // Six players, one of which came back.
+    assert_eq!(server.joins().len(), 7);
+    assert!(server.driven_m() > 10.0, "{} m", server.driven_m());
+    let bots: Vec<_> = (1..=6)
+        .map(|bot| json(&format!("{out}/bot-{bot}/summary.json")))
+        .collect();
+    for bot in &bots {
+        let link = [&bot["rtt_ms"], &bot["loss"], &bot["inexact"]].map(ToString::to_string);
+        assert_eq!(link, ["100", "0.01", "false"]);
+        assert_eq!(bot["seat_denials"], 0);
+        // The other five, and the car.
+        assert_eq!(bot["remote_max"], 6);
+        assert_eq!(bot["metrics"]["sixm_client_record_dropped_total"], 0);
+    }
+    for (index, bot) in bots.iter().enumerate() {
+        let rides = bot["rides"].as_u64().expect("a number");
+        assert_eq!(rides > 0, index < 2, "bot {index}: {rides}");
+    }
+    assert_eq!(bots[5]["visits"].as_array().map(Vec::len), Some(2));
+    let metrics = fs::read_to_string(format!("{out}/bot-1/metrics.jsonl")).expect("a file");
+    assert!(metrics.lines().count() >= 4, "{metrics}");
+    for file in ["bot-6/owner-2.plog", "bot-1/observer.plog"] {
+        assert!(fs::exists(format!("{out}/{file}")).expect("readable"));
+    }
+
+    // The driver says the same again: it goes by what it recorded, and by nothing else.
+    let (code, _, errors) = run(&["--replay", &format!("{out}/bot-1/capture.sixmrec")]);
+    assert_eq!(code, Some(0), "{errors}");
 }
 
 #[test]
@@ -223,7 +300,7 @@ fn the_ninth_player_is_refused_and_changes_nothing() {
     let bots: Vec<_> = (0..PLACES)
         .map(|_| start(&["--server", &address, "--duration=5s"]))
         .collect();
-    while server.entities() < PLACES {
+    while server.peds() < PLACES {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let (code, _, errors) = run(&["--server", &address]);
@@ -231,7 +308,7 @@ fn the_ninth_player_is_refused_and_changes_nothing() {
     let refused = "refused with Reject 0x11, CONNECTION_CLOSE 0x11: SixM server is full. Server \
                    limit: 8.";
     assert!(errors.contains(refused), "{errors}");
-    assert_eq!((server.joins().len(), server.entities()), (PLACES, PLACES));
+    assert_eq!((server.joins().len(), server.peds()), (PLACES, PLACES));
     for bot in bots {
         let (code, _, errors) = end(bot);
         assert_eq!(code, Some(0), "{errors}");
@@ -263,6 +340,8 @@ fn the_command_line_explains_itself() {
         "in MB",
         "--replay ",
         "join_leave",
+        "vehicle_roundtrip",
+        "--allow-inexact",
     ] {
         assert!(help.contains(flag), "{flag} in {help}");
     }

@@ -8,6 +8,8 @@ use std::{fs, io};
 
 use sixm_net::ConnectionLike;
 use sixm_net::record::{RecordError, RecordKind, Replay, Step};
+use sixm_proto::Welcome;
+use sixm_telemetry::metrics::Registry;
 use sixm_telemetry::{Clock, VirtualClock};
 use sixm_world::digest::DIGEST_PERIOD_TICKS;
 use sixm_world::first_divergence;
@@ -42,19 +44,30 @@ impl ReplayError {
     }
 }
 
-/// Replays the recording at `path`, and writes the digest of what the bot knew next to it.
-pub async fn replay(path: &Path) -> Result<Report, ReplayError> {
-    let replay = Replay::open(path)?;
+/// Replays the recording at `path`, and writes the digest of what the bot knew next to it. One that
+/// lacks something is refused, unless `allows_inexact`.
+pub async fn replay(path: &Path, allows_inexact: bool) -> Result<Report, ReplayError> {
+    let replay = if allows_inexact {
+        Replay::open_inexact(path)?
+    } else {
+        Replay::open(path)?
+    };
+    let is_exact = replay.is_exact();
+    if !is_exact {
+        tracing::warn!("the recording is incomplete: the replay is inexact");
+    }
     let label = &replay.header().label;
-    let (scenario, name) = read_label(label).ok_or_else(|| ReplayError::Label(label.clone()))?;
+    let (scenario, part, name) =
+        read_label(label).ok_or_else(|| ReplayError::Label(label.clone()))?;
     let options = Options {
         scenario,
+        part,
         name: name.to_owned(),
         ..Options::default()
     };
     let transport = replay.transport();
     let mut driver = ReplayDriver::new(replay);
-    let mut report = run::run(&transport, &mut driver, &options).await?;
+    let mut report = run::run(&transport, &mut driver, &options, &Registry::new()).await?;
 
     let digest = PathBuf::from(format!("{}.digest", path.display()));
     let before = fs::read_to_string(&digest).ok();
@@ -69,6 +82,7 @@ pub async fn replay(path: &Path) -> Result<Report, ReplayError> {
         outcome: driver.replay.finish(),
         digest,
         changed,
+        is_exact,
     });
     Ok(report)
 }
@@ -143,7 +157,7 @@ impl Driver for ReplayDriver {
         output
     }
 
-    fn begin(&mut self, _: Duration, _: Duration) {}
+    fn begin(&mut self, _: &Welcome, _: Duration) {}
 
     async fn next<C: ConnectionLike>(&mut self, conn: &C, messages: &mut Messages) -> Event {
         loop {
