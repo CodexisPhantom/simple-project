@@ -2,6 +2,7 @@
 
 use thiserror::Error;
 
+use crate::capability::Capability;
 use crate::event::schema::DeclarationError;
 use crate::event::violation::SchemaViolation;
 use crate::key::{KeyId, RegisteredKid};
@@ -94,6 +95,9 @@ pub enum Error {
     /// A message travels against the declared direction of its event.
     #[error("event id {} is not sent in this direction", .0.0)]
     WrongDirection(EventId),
+    /// A script calls a function its resource has no capability for.
+    #[error("capability `{0}` is not granted")]
+    CapabilityDenied(Capability),
     /// A payload does not match the schema of its event.
     #[error(transparent)]
     Schema(#[from] SchemaViolation),

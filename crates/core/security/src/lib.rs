@@ -8,9 +8,10 @@
 //! [`AdmissionPolicy`] for licensed, developer and offline modes (the D9
 //! 8-player developer cap), the [`RedemptionCache`] for single-use join
 //! ticket nonces (security.md §1, §5.1, §7.2), the [`DeclaredEvents`] of a
-//! resource and the validation of their payloads (security.md §5.1), and the Ed25519 primitive, the
-//! fail-closed [`KeySet`] and the signed envelope every credential shares
-//! (security.md §7, §9).
+//! resource and the validation of their payloads (security.md §5.1), the
+//! [`CapabilitySet`] a resource is granted (security.md §5.3), and the Ed25519
+//! primitive, the fail-closed [`KeySet`] and the signed envelope every
+//! credential shares (security.md §7, §9).
 //!
 //! # Must not
 //! Perform I/O, touch the game, or depend on an adapter or app (layering rule
@@ -30,7 +31,8 @@
 //! [`PlayerCount`] (module `admission`), [`RedemptionCache`] and
 //! [`ReplayError`] (module `redemption`), [`DeclaredEvents`],
 //! [`EventDeclaration`], [`EventSchema`], [`Payload`], [`Scalar`] and
-//! [`SchemaViolation`] (module `event`), [`Fingerprint`], [`KeyId`],
+//! [`SchemaViolation`] (module `event`), [`Capability`], [`CapabilitySet`],
+//! [`GrantRule`] and [`MissingGrants`] (module `capability`), [`Fingerprint`], [`KeyId`],
 //! [`KeySet`], [`PublicKey`] and [`RegisteredKid`] (module `key`),
 //! [`SigningKey`] and [`verify_detached`] (module `signature`), and
 //! [`EnvelopeLayout`], [`Envelope`] and [`Validity`] (module `token`).
@@ -38,6 +40,7 @@
 
 pub mod admission;
 pub mod audit;
+pub mod capability;
 pub mod config;
 pub mod error;
 pub mod event;
@@ -52,6 +55,9 @@ pub use admission::{
     PlayerCount,
 };
 pub use audit::{AuditEmitter, AuditKind, AuditRecord, AuditSubject};
+pub use capability::{
+    Capability, CapabilitySet, Grant, GrantRule, MissingGrants, Side, UnknownCapability,
+};
 pub use config::Limits;
 pub use error::{Error, Result};
 pub use event::decode::{ListValue, Payload, Scalar};
