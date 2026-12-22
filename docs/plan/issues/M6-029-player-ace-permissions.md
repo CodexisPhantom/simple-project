@@ -35,7 +35,8 @@ principals. This issue adds the minimal model of
 - The restricted-command gate: in `command.rs`'s dispatch (M6-008), a player-source restricted
   command additionally requires `IsPlayerAceAllowed(source, "command.<name>")`. Source is
   attributed by the session layer. Console source (`none`) bypasses the ACE check. A player
-  refusal is dropped, counted, and answered in chat once ("not allowed") — logged, never silent.
+  refusal is counted (`sixm_server_commands_denied_total`), logged at most once per second, and an
+  error for the chat resource, which answers its player.
 
 ## Out of scope
 
@@ -54,7 +55,7 @@ principals. This issue adds the minimal model of
   finite set; a malformed principal or ACE line is a parse error naming the line.
 - `cargo test -p sixm-resources config::` parses the §10.8 fixture (`add_ace`, `add_principal`,
   one deny) into the expected rules and fails a typo'd directive with its line number.
-- End to end with `sixm-bot`: a bot whose dev identifier holds `command.kick` (via a group) runs a
+- End to end (`cargo test -p sixm-server --test command_chat`): a client whose dev identifier holds `command.kick` (via a group) runs a
   restricted sample command; the same bot without the line is refused, counted, and stays
   connected; from the server console the same command runs with no ACE line at all. A second bot
   forged to claim the first bot's identifier through a client payload still resolves to its own
