@@ -5,8 +5,7 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
-use common::roomy;
-use sixm_resources::ResourceName;
+use common::{declaring, manifest, roomy};
 use sixm_scripting::api::*;
 use sixm_scripting::{Error, LuaHost, Script};
 use sixm_security::{Capability, CapabilitySet, Grant};
@@ -23,14 +22,6 @@ impl Echo {
     }
 }
 
-impl Commands for Echo {
-    fn execute(&self, _: &Caller, source: Option<PlayerId>, line: &str) -> HostResult<()> {
-        self.note(format!("{source:?} {line}"))
-    }
-    fn suggest(&self, _: &Caller, name: &str, values: &[String]) -> HostResult<()> {
-        self.note(format!("{name} {values:?}"))
-    }
-}
 impl Convars for Echo {
     fn get_int(&self, _: &Caller, _: &str, default: i64) -> HostResult<i64> {
         Ok(default)
@@ -73,17 +64,12 @@ impl Events for Echo {
         &self,
         _: &Caller,
         _: &str,
-        _: Option<PlayerId>,
+        target: Option<PlayerId>,
         payload: Payload,
     ) -> HostResult<Receipt> {
-        self.note(format!("{:?}", payload.fields))?;
+        self.note(format!("{target:?} {:?}", payload.fields))?;
         let (accepted, refused) = (2, 1);
         Ok(Receipt { accepted, refused })
-    }
-}
-impl Exports for Echo {
-    fn call(&self, _: &Caller, _: &str, _: &str, args: Payload) -> HostResult<Payload> {
-        Ok(args)
     }
 }
 impl Kvp for Echo {}
@@ -147,12 +133,11 @@ fn run(source: &str) -> Vec<String> {
     let mut host = LuaHost::server(roomy(), Arc::new(SystemClock), echo.clone());
     let everything = Capability::ALL.map(Grant::Capability);
     let everything = CapabilitySet::from_iter(everything);
-    let name = ResourceName::parse("races").expect("name");
     let script = Script {
         file: "server/main.lua",
         source,
     };
-    match host.start(&name, everything, &[script]) {
+    match host.start(&manifest("races"), everything, &[script]) {
         Ok(_) => {}
         Err(Error::Script(error)) => panic!("{source}: {error}\n{}", error.trace),
         Err(error) => panic!("{source}: {error}"),
@@ -263,14 +248,26 @@ fn a_file_is_one_string_whatever_is_in_it() {
 
 #[test]
 fn lists_have_no_holes_and_no_names() {
-    let notes = run("
-        AddCommandSuggestion('dial', { 'a', 'b' })
-        AddCommandSuggestion('dial', {})
-        -- What a metatable says about a table is not what is in it.
-        local claims = { __len = function() error('ran') end, __index = function() error('ran') end }
-        AddCommandSuggestion('dial', setmetatable({ 'c' }, claims))
-    ");
-    assert_eq!(notes, ["dial [\"a\", \"b\"]", "dial []", "dial [\"c\"]"]);
+    let suggested = |list: &str| {
+        let mut host = LuaHost::server(roomy(), Arc::new(SystemClock), Arc::new(Echo::default()));
+        let manifest = declaring("phone", "[[commands]]\nname = \"dial\"\n");
+        let source = format!(
+            "-- What a metatable says about a table is not what is in it.
+            local claims = {{ __len = error, __index = error }}
+            RegisterCommand('dial', print)
+            AddCommandSuggestion('dial', {list})"
+        );
+        let script = Script {
+            file: "server/main.lua",
+            source: &source,
+        };
+        let started = host.start(&manifest, CapabilitySet::default(), &[script]);
+        started.expect("resource");
+        host.commands().remove(0).suggestions
+    };
+    assert_eq!(suggested("{ 'a', 'b' }"), ["a", "b"]);
+    assert!(suggested("{}").is_empty());
+    assert_eq!(suggested("setmetatable({ 'c' }, claims)"), ["c"]);
     let other = "values: expected a list from 1 up, got a table with other keys or a hole";
     refuses(&[
         ("AddCommandSuggestion('dial', { 'a', [3] = 'c' })", other),
@@ -306,12 +303,12 @@ fn named_values_are_a_table_with_names() {
 #[test]
 fn nil_is_none() {
     let notes = run("
-        ExecuteCommand(nil, 'status')
-        ExecuteCommand(3, 'status')
+        TriggerClientEvent('e', nil)
+        TriggerClientEvent('e', 3)
         assert(GetPlayerVehicle() == nil)
         assert(select('#', GetPlayerVehicle()) == 1)
     ");
-    assert_eq!(notes, ["None status", "Some(PlayerId(3)) status"]);
+    assert_eq!(notes, ["None []", "Some(PlayerId(3)) []"]);
 }
 
 #[test]
@@ -345,7 +342,7 @@ fn a_record_is_a_table_with_its_fields() {
     ");
     let request = "SpawnRequest { kind: Ped, model: 7, at: Vector3 { x: 1.0, y: 2.0, z: 3.0 }, \
                    heading: 0.0 }";
-    assert_eq!(notes, [request, "[]"]);
+    assert_eq!(notes, [request, "None []"]);
     refuses(&[
         (
             "CreatePed({ kind = 'ped', model = 7, at = { x = 1, y = 2 }, heading = 0 })",
@@ -410,14 +407,12 @@ fn a_payload_is_a_flat_table_of_plain_values() {
             b = true, f = 0.5, i = 3, s = 'x', at = vector.create(1, 2, 3),
             ints = { 1, 2 }, texts = { 'a' }, ['target.id'] = 4,
         })
-        local back = CallExport('chat', 'echo', { count = 2, names = { 'a', 'b' } })
-        assert(back.count == 2 and back.names[2] == 'b')
         local world = { kind = 'global' }
         assert(Entity.state.get(world, 'entity') == 5 and Entity.state.get(world, 'player') == 6)
         assert(Entity.state.get(world, 'entities')[2] == 6)
         assert(Entity.state.get(world, 'nothing') == nil)
     ");
-    let fields = "[(\"at\", Position(Vector3 { x: 1.0, y: 2.0, z: 3.0 })), (\"b\", Boolean(true)), \
+    let fields = "Some(PlayerId(1)) [(\"at\", Position(Vector3 { x: 1.0, y: 2.0, z: 3.0 })), (\"b\", Boolean(true)), \
                   (\"f\", Float(0.5)), (\"i\", Int(3)), (\"ints\", Ints([1, 2])), \
                   (\"s\", Text(\"x\")), (\"target.id\", Int(4)), (\"texts\", Texts([\"a\"]))]";
     assert_eq!(notes, [fields]);

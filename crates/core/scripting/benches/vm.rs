@@ -4,14 +4,16 @@
 //! Run with `cargo bench -p sixm-scripting --bench vm`. A state over its budget exits non-zero
 //! unless `SIXM_BENCH_ALLOW_BUDGET_EXCESS=1` is set, which the CI bench job does.
 
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::manifest;
 use criterion::Criterion;
 use sixm_resources::ResourceName;
-use sixm_scripting::api::{
-    Commands, Convars, Entities, Events, Exports, Players, Resources, StateBags, Ui,
-};
+use sixm_scripting::api::{Convars, Entities, Events, Players, Resources, StateBags, Ui};
 use sixm_scripting::{Config, LuaHost, Vm};
 use sixm_security::CapabilitySet;
 use sixm_security::capability::Side;
@@ -23,11 +25,9 @@ const CREATE_BUDGET: Duration = Duration::from_millis(1);
 const GLOBALS_BUDGET: Duration = Duration::from_micros(200);
 
 struct Nobody;
-impl Commands for Nobody {}
 impl Convars for Nobody {}
 impl Entities for Nobody {}
 impl Events for Nobody {}
-impl Exports for Nobody {}
 impl Players for Nobody {}
 impl Resources for Nobody {}
 impl StateBags for Nobody {}
@@ -54,7 +54,7 @@ fn main() {
 
     let host = || LuaHost::client(config.clone(), Arc::new(SystemClock), Arc::new(Nobody));
     let start = |host: &mut LuaHost| {
-        let started = host.start(&name, CapabilitySet::default(), &[]);
+        let started = host.start(&manifest("bench"), CapabilitySet::default(), &[]);
         started.expect("resource")
     };
 

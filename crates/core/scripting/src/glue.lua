@@ -3,6 +3,7 @@
 local names, call = ...
 
 local globals, error, find, sub = _G, error, string.find, string.sub
+local select, setmetatable, rawset, tostring = select, setmetatable, rawset, tostring
 
 local function settle(is_done, ...)
     if is_done then return ... end
@@ -23,9 +24,45 @@ local function resolve(path)
     end
 end
 
+-- `exports("name", fn)` offers a function, and `exports.other:name(...)` calls one of another
+-- resource. The host knows arguments by name or by position, and the answer as `result`.
+local function exports_of(register, ask)
+    local function target(resource)
+        local place = {}
+        return setmetatable(place, {
+            __index = function(_, name)
+                local function run(self, ...)
+                    if self ~= place then
+                        error(`call it with a colon, as in exports.{resource}:{name}()`, 2)
+                    end
+                    local args = {}
+                    for position = 1, select("#", ...) do
+                        args[tostring(position)] = (select(position, ...))
+                    end
+                    return settle(call(ask, resource, name, args)).result
+                end
+                rawset(place, name, run)
+                return run
+            end,
+        })
+    end
+    return setmetatable({}, {
+        __call = function(_, ...)
+            return settle(call(register, ...))
+        end,
+        __index = function(all, resource)
+            local place = target(resource)
+            rawset(all, resource, place)
+            return place
+        end,
+    })
+end
+
 for index, path in names do
     local place, name = resolve(path)
-    if path == "Wait" then
+    if path == "exports" then
+        place[name] = exports_of(index, table.find(names, "CallExport"))
+    elseif path == "Wait" then
         -- The host noted when to go on. Only the thread itself can stop.
         place[name] = function(...)
             settle(call(index, ...))

@@ -9,9 +9,8 @@ mod common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::roomy;
+use common::{manifest, roomy};
 use criterion::Criterion;
-use sixm_resources::ResourceName;
 use sixm_scripting::api::*;
 use sixm_scripting::{LuaHost, Script};
 use sixm_security::CapabilitySet;
@@ -22,11 +21,9 @@ const EVENTS: u32 = 64;
 const EVENT_BUDGET: Duration = Duration::from_micros(5);
 
 struct Nobody;
-impl Commands for Nobody {}
 impl Convars for Nobody {}
 impl Entities for Nobody {}
 impl Events for Nobody {}
-impl Exports for Nobody {}
 impl Kvp for Nobody {}
 impl Players for Nobody {}
 impl Resources for Nobody {}
@@ -47,8 +44,11 @@ fn host() -> LuaHost {
         end)"
     );
     let file = "bench.lua";
-    let name = ResourceName::parse("bench").expect("name");
-    let started = host.start(&name, CapabilitySet::default(), &[Script { file, source }]);
+    let started = host.start(
+        &manifest("bench"),
+        CapabilitySet::default(),
+        &[Script { file, source }],
+    );
     started.expect("resource");
     // `Wait(0)` is over a microsecond later.
     std::thread::sleep(Duration::from_millis(1));

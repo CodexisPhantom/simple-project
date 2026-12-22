@@ -5,8 +5,7 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
-use common::roomy;
-use sixm_resources::ResourceName;
+use common::{manifest, roomy};
 use sixm_scripting::api::*;
 use sixm_scripting::{Config, Error, ErrorKind, LuaHost, Script, TickReport};
 use sixm_security::ResourceId;
@@ -32,10 +31,8 @@ impl Events for Said {
         })
     }
 }
-impl Commands for Said {}
 impl Convars for Said {}
 impl Entities for Said {}
-impl Exports for Said {}
 impl Kvp for Said {}
 impl Players for Said {}
 impl Resources for Said {}
@@ -61,10 +58,9 @@ impl Server {
     }
 
     fn try_start(&mut self, name: &str, source: &str) -> Result<ResourceId, Error> {
-        let name = ResourceName::parse(name).expect("name");
         let file = "server/main.lua";
         let scripts = [Script { file, source }];
-        self.host.start(&name, may_say(), &scripts)
+        self.host.start(&manifest(name), may_say(), &scripts)
     }
 
     fn start(&mut self, name: &str, source: &str) -> ResourceId {
@@ -279,13 +275,12 @@ fn a_resource_has_64_threads_and_1024_timeouts() {
 fn a_loop_without_a_wait_ends_and_the_fifth_stops_the_resource() {
     let said = Arc::new(Said::default());
     let mut host = LuaHost::server(Config::default(), Arc::new(SystemClock), said.clone());
-    let name = ResourceName::parse("races").expect("name");
     let source = "CreateThread(function()
         for _ = 1, 9 do CreateThread(function() while true do end end) Wait(0) end
     end)";
     let file = "server/main.lua";
     let scripts = [Script { file, source }];
-    let id = host.start(&name, may_say(), &scripts);
+    let id = host.start(&manifest("races"), may_say(), &scripts);
     let id = id.expect("resource");
     let mut ticks = 0;
     while host.vm(id).is_some() {
@@ -311,7 +306,6 @@ fn a_tick_without_time_leaves_nobody_behind_and_kills_nobody() {
         ..Config::default()
     };
     let mut host = LuaHost::server(config, common::Looks::new(10, 10), said.clone());
-    let name = ResourceName::parse("races").expect("name");
     let source = "for index = 1, 20 do
         CreateThread(function()
             while true do
@@ -323,7 +317,7 @@ fn a_tick_without_time_leaves_nobody_behind_and_kills_nobody() {
     end";
     let file = "server/main.lua";
     let scripts = [Script { file, source }];
-    let started = host.start(&name, may_say(), &scripts);
+    let started = host.start(&manifest("races"), may_say(), &scripts);
     started.expect("resource");
     let mut last = [0; 20];
     for tick in 1..=60 {

@@ -4,53 +4,41 @@ use std::sync::Arc;
 
 use super::api::{ClientApi, ServerApi};
 use crate::call::Functions;
-use crate::events::LocalEvents;
-use crate::host::HostLog;
-use crate::scheduler::Scheduler;
+use crate::host::Served;
 
 /// What a script on the server finds, on top of the sandbox. Of two functions with one name the
 /// later one stays.
-pub(crate) fn server(
-    api: &Arc<dyn ServerApi>,
-    events: &Arc<LocalEvents>,
-    log: &Arc<HostLog>,
-    timers: &Arc<Scheduler>,
-) -> Functions {
+pub(crate) fn server(api: &Arc<dyn ServerApi>, host: &Served) -> Functions {
     let mut to = Functions::default();
-    super::commands::install(&mut to, api.clone());
+    super::commands::install(&mut to, host.commands.clone());
     super::convars::install(&mut to, api.clone());
     super::entities::install(&mut to, api.clone());
-    super::events::install(&mut to, events.clone());
-    super::exports::install(&mut to, api.clone());
+    super::events::install(&mut to, host.events.clone());
+    super::exports::install(&mut to, host.exports.clone());
     super::kvp::install(&mut to, api.clone());
-    super::log::install(&mut to, log.clone());
+    super::log::install(&mut to, host.log.clone());
     super::players::install(&mut to, api.clone());
     super::resources::install(&mut to, api.clone());
     super::server_entities::install(&mut to, api.clone());
     super::state_bags::install(&mut to, api.clone());
-    super::timers::install(&mut to, timers.clone());
+    super::timers::install(&mut to, host.timers.clone());
     to
 }
 
 /// What a script on the client finds, on top of the sandbox. Of two functions with one name the
 /// later one stays.
-pub(crate) fn client(
-    api: &Arc<dyn ClientApi>,
-    events: &Arc<LocalEvents>,
-    log: &Arc<HostLog>,
-    timers: &Arc<Scheduler>,
-) -> Functions {
+pub(crate) fn client(api: &Arc<dyn ClientApi>, host: &Served) -> Functions {
     let mut to = Functions::default();
-    super::commands::install(&mut to, api.clone());
+    super::commands::install(&mut to, host.commands.clone());
     super::convars::install(&mut to, api.clone());
     super::entities::install(&mut to, api.clone());
-    super::events::install(&mut to, events.clone());
-    super::exports::install(&mut to, api.clone());
-    super::log::install(&mut to, log.clone());
+    super::events::install(&mut to, host.events.clone());
+    super::exports::install(&mut to, host.exports.clone());
+    super::log::install(&mut to, host.log.clone());
     super::players::install(&mut to, api.clone());
     super::resources::install(&mut to, api.clone());
     super::state_bags::install(&mut to, api.clone());
-    super::timers::install(&mut to, timers.clone());
+    super::timers::install(&mut to, host.timers.clone());
     super::ui::install(&mut to, api.clone());
     to
 }

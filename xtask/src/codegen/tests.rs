@@ -160,4 +160,10 @@ fn a_side_has_the_functions_of_its_world() {
         assert_eq!(stub.matches(&line).count(), 1, "{name}");
     }
     assert!(!client.contains("ResourceKvp") && !server.contains("SendNUIMessage"));
+    for stub in [server, client] {
+        // Called to offer a function, and indexed to call one.
+        let exports =
+            "declare exports: ((name: string, handler: Handler | HandlerId) -> ExportId) &";
+        assert!(stub.contains(exports), "{stub}");
+    }
 }

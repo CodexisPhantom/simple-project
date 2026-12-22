@@ -117,6 +117,8 @@ struct Run {
     deadline: MonotonicUs,
     /// Where the budget ended.
     spent: Option<Place>,
+    /// Whether an export of another resource used it up.
+    is_excused: bool,
     /// Where the script was when the memory last grew by a good part, and how much there was. When
     /// it is full, Luau cannot say.
     filling: Option<(Place, usize)>,
@@ -127,9 +129,10 @@ struct Run {
 }
 
 /// What [`Meter::end`] found.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Ended {
     pub spent: Option<Place>,
+    pub is_excused: bool,
     pub filling: Option<Place>,
     pub refusal: Option<(String, Place)>,
 }
@@ -148,8 +151,33 @@ impl Meter {
 
     /// Starts a run that may take `most`.
     pub fn begin(&self, most: Duration) {
+        self.begin_until(self.after(most));
+    }
+
+    /// The moment `most` from now.
+    pub fn after(&self, most: Duration) -> MonotonicUs {
+        MonotonicUs(self.now().0.saturating_add(micros(most)))
+    }
+
+    /// When the current run has to be over.
+    pub fn deadline(&self) -> MonotonicUs {
+        self.run().deadline
+    }
+
+    /// Notes that the time of the current run went to another resource.
+    pub fn excuse(&self) {
+        self.run().is_excused = true;
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.state.load(Ordering::Relaxed) != IDLE
+    }
+
+    /// Starts a run that has to be over at `deadline`.
+    pub fn begin_until(&self, deadline: MonotonicUs) {
         let mut run = self.run();
-        run.deadline = MonotonicUs(self.now().0.saturating_add(micros(most)));
+        run.deadline = deadline;
+        run.is_excused = false;
         (run.spent, run.filling, run.refusal) = (None, None, None);
         self.steps.store(0, Ordering::Relaxed);
         self.state.store(RUNNING, Ordering::Relaxed);
@@ -160,6 +188,7 @@ impl Meter {
         let mut run = self.run();
         Ended {
             spent: run.spent.take(),
+            is_excused: run.is_excused,
             filling: run.filling.take().map(|(place, _)| place),
             refusal: run.refusal.take(),
         }

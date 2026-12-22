@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mlua::{Function, Value};
+use mlua::{Function, MultiValue};
 use sixm_proto::limits::MAX_NAME_BYTES;
 use sixm_security::ResourceId;
 
@@ -70,10 +70,11 @@ impl LocalEvents {
         // The tables are in the state, where they count, and each handler has its own.
         let runs = functions.into_iter().map(|function| {
             let payload = payload.clone().into_script(&lua)?;
-            Ok((function, payload))
+            Ok((function, MultiValue::from_vec(vec![payload])))
         });
-        let runs: Vec<(Function, Value)> = runs.collect::<mlua::Result<_>>().map_err(too_much)?;
-        self.scheduler.add_events(caller.id(), runs)
+        let runs: Vec<(Function, MultiValue)> =
+            runs.collect::<mlua::Result<_>>().map_err(too_much)?;
+        self.scheduler.add_handlers(caller.id(), runs)
     }
 }
 

@@ -4,19 +4,16 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{Lines, roomy};
-use sixm_resources::ResourceName;
+use common::{Lines, manifest, roomy};
 use sixm_scripting::api::*;
 use sixm_scripting::{Error, ErrorKind, LuaHost, Script};
 use sixm_security::{CapabilitySet, ResourceId};
 use sixm_telemetry::VirtualClock;
 
 struct Nobody;
-impl Commands for Nobody {}
 impl Convars for Nobody {}
 impl Entities for Nobody {}
 impl Events for Nobody {}
-impl Exports for Nobody {}
 impl Kvp for Nobody {}
 impl Players for Nobody {}
 impl Resources for Nobody {}
@@ -39,12 +36,11 @@ impl Server {
     }
 
     fn try_start(&mut self, name: &str, source: &str) -> Result<ResourceId, Error> {
-        let name = ResourceName::parse(name).expect("name");
         let file = "server/main.lua";
         let scripts = [Script { file, source }];
         let host = &mut self.host;
         tracing::subscriber::with_default(self.lines.clone(), || {
-            host.start(&name, CapabilitySet::default(), &scripts)
+            host.start(&manifest(name), CapabilitySet::default(), &scripts)
         })
     }
 
