@@ -7,6 +7,10 @@
 //! [`EnvelopeLayout`] captures what differs, the total length and where the
 //! window sits, so each concrete format only reads and writes its own fields.
 
+pub mod license;
+pub mod session;
+pub mod ticket;
+
 use crate::error::{Error, Result};
 use crate::key::{KeySet, RegisteredKid};
 use crate::signature::{SIGNATURE_LEN, SigningKey};

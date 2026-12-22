@@ -659,8 +659,10 @@ crates/core/security/
     config.rs       `Limits`: TTLs, rate defaults, cache sizes, with documented defaults
     key.rs          `KeyId`, `PublicKey`, `KeySet`, fingerprint, `key_id` derivation
     signature.rs    Ed25519 sign/verify over a byte slice; domain separation; key-set lookup
-    token.rs        session token: encode, verify, `SessionClaims`
-    ticket.rs       join ticket: encode, verify, `TicketClaims`
+    token.rs        the signed envelope the three formats share
+    token/session.rs   session token: `SessionClaims`
+    token/ticket.rs    join ticket: `TicketClaims`
+    token/license.rs   license certificate: `LicenseClaims`
     admission.rs    `AdmissionPolicy`: licensed / developer / offline, the 8-player cap (D9)
     redemption.rs   `RedemptionCache`: seen ticket nonces, sweep, cap
     event.rs        `EventSchema`, `DeclaredEvents`, `validate`
@@ -743,20 +745,27 @@ impl SigningKey { pub fn sign(&self, message: &[u8]) -> [u8; 64]; }
 // No domain byte: artifact kinds are separated by disjoint key sets, which is the
 // property a domain prefix would only imitate.
 
-// sixm-security::token  (services.md §3.1 owns the layout)
+// sixm-security::token  (services.md §3.1 owns the layouts)
 pub const SESSION_TOKEN_LEN: usize = 115;
-pub struct SessionClaims { pub kid: u16, pub issued: u64, pub expires: u64,
+pub struct SessionClaims { pub kid: RegisteredKid, pub validity: Validity,
                            pub account: u128, pub session: u128 }
-pub fn encode_session(claims: &SessionClaims, key: &SigningKey) -> [u8; SESSION_TOKEN_LEN];
-pub fn verify_session(bytes: &[u8], keys: &KeySet, now: u64, skew: u64) -> Result<SessionClaims>;
-
-// sixm-security::ticket
+impl SessionClaims {
+    pub fn encode(&self, key: &SigningKey) -> [u8; SESSION_TOKEN_LEN];
+    pub fn verify(bytes: &[u8], keys: &KeySet<RegisteredKid>, now: u64, skew: u64) -> Result<Self>;
+}
 pub const JOIN_TICKET_LEN: usize = 163;
-pub struct TicketClaims { pub kid: u16, pub issued: u64, pub expires: u64, pub nonce: u128,
+pub struct TicketClaims { pub kid: RegisteredKid, pub validity: Validity, pub nonce: u128,
                           pub account: u128, pub session: u128, pub server_key: [u8; 32] }
-pub fn encode_ticket(claims: &TicketClaims, key: &SigningKey) -> [u8; JOIN_TICKET_LEN];
-pub fn verify_ticket(bytes: &[u8], keys: &KeySet, own_key: &[u8; 32], now: u64, skew: u64,
-                     seen: &mut RedemptionCache) -> Result<TicketClaims>;
+impl TicketClaims {
+    pub fn encode(&self, key: &SigningKey) -> [u8; JOIN_TICKET_LEN];
+    pub fn verify(bytes: &[u8], keys: &KeySet<RegisteredKid>, own_key: &[u8; 32], now: u64,
+                  skew: u64) -> Result<Self>;
+    /// `verify`, then spends the nonce until the end of the skew allowance.
+    pub fn redeem(/* the arguments of `verify`, */ seen: &mut RedemptionCache) -> Result<Self>;
+}
+pub const LICENSE_CERTIFICATE_LEN: usize = 135;
+pub struct LicenseClaims { pub kid: RegisteredKid, pub validity: Validity, pub license: u128,
+                           pub server_key: [u8; 32], pub max_players: u32 }
 
 // sixm-security::redemption
 pub struct RedemptionCache { /* seen nonces, expiry, capped at 4096 */ }
