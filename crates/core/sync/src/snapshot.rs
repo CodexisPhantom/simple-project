@@ -29,6 +29,8 @@ pub struct View<'a> {
 pub struct Sent {
     /// The entity.
     pub entity: EntityId,
+    /// Its name on the wire.
+    pub handle: EntityHandle,
     /// The state the client will hold, which quantization makes differ from the world's. A later
     /// snapshot must be encoded against this one, or the two ends drift apart.
     pub state: EntityState,
@@ -43,6 +45,9 @@ pub struct SnapshotStats {
     pub bytes: usize,
     /// Records written.
     pub records: usize,
+    /// Of those, the ones written in full: their entity is not in the baseline. The others are
+    /// deltas.
+    pub full: usize,
     /// Bits of those records, without headers and padding.
     pub record_bits: u32,
     /// Entities left out because they are gone or were not announced to the client: one handle
@@ -90,11 +95,11 @@ impl SnapshotBuilder {
     /// was not in there. Every datagram carries the header, so losing one loses only its own
     /// records. An unchanged entity still has a record, of 24 bits; a client that sees nobody
     /// still gets the header.
-    pub fn write_datagrams<'b>(
+    pub fn write_datagrams(
         &mut self,
         header: &SnapshotHeader,
         view: &View<'_>,
-        baseline: impl Fn(EntityId) -> Option<&'b EntityState>,
+        baseline: impl Fn(EntityHandle) -> Option<EntityState>,
         mut send: impl FnMut(&[u8]),
     ) -> Result<SnapshotStats> {
         self.sent.clear();
@@ -116,16 +121,22 @@ impl SnapshotBuilder {
             })
             .peekable();
 
-        let (mut datagrams, mut bytes, mut record_bits) = (0, 0, 0);
+        let (mut datagrams, mut bytes, mut full, mut record_bits) = (0, 0, 0, 0);
         loop {
             let mut out = SnapshotEncoder::new(&mut self.scratch[..self.payload], header)?;
             let room = out.free_bits();
             while let Some((entity, handle, now)) = waiting.peek() {
-                let Some(state) = write_record(&mut out, *handle, now, baseline(*entity))? else {
+                let (entity, handle) = (*entity, *handle);
+                let base = baseline(handle);
+                let Some(state) = write_record(&mut out, handle, now, base.as_ref())? else {
                     break;
                 };
-                let entity = *entity;
-                self.sent.push(Sent { entity, state });
+                full += usize::from(base.is_none());
+                self.sent.push(Sent {
+                    entity,
+                    handle,
+                    state,
+                });
                 waiting.next();
             }
             record_bits += room - out.free_bits();
@@ -142,12 +153,13 @@ impl SnapshotBuilder {
             datagrams,
             bytes,
             records: self.sent.len(),
+            full,
             record_bits,
             ..stats
         })
     }
 
-    /// The records of the last snapshot, to keep as the baseline of a later one.
+    /// The records of the last snapshot, for [`BaselineRing::push`](crate::BaselineRing::push).
     pub fn sent(&self) -> &[Sent] {
         &self.sent
     }

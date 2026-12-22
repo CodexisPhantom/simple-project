@@ -7,7 +7,9 @@
 use crate::bitbuf::{BitReader, BitWriter};
 use crate::error::{Error, Result};
 use crate::handle::EntityHandle;
-use crate::quant::{AngleCodec, CoordCodec, MovementState, PED_SPEED_BITS, VelocityCodec};
+use crate::quant::{
+    AngleCodec, CoordCodec, MovementState, PED_SPEED_BITS, SpeedCodec, VelocityCodec,
+};
 use crate::state::{Occupancy, PedFlags, PedState, SEAT_COUNT, VehicleFlags, VehicleState};
 
 const HANDLE_BITS: u8 = 16;
@@ -33,9 +35,6 @@ const VEHICLE_OCCUPANCY: u8 = 1 << 5;
 /// Bit 6 is named `damage` in the plan but has no field layout, so a record
 /// that sets it cannot be read any more than one that sets bit 7.
 const VEHICLE_RESERVED: u8 = 1 << 6 | 1 << 7;
-
-/// Steps per m/s of the ped speed field.
-const SPEED_SCALE: f32 = 8.0;
 
 /// What a decoder knows about the entity a handle names: its kind, and the
 /// state the sender encoded against, if there is one.
@@ -143,7 +142,7 @@ pub(crate) fn write_ped(
     let base_position = base.map(|base| base.position);
     let position = Position::between(codec, now.position, base_position);
     let yaw = AngleCodec::PED_YAW.encode(now.yaw);
-    let speed = speed_code(now.speed);
+    let speed = SpeedCodec::encode(now.speed);
 
     let changed = |bit: u8, differs: fn(&PedState, &PedState) -> bool| match base {
         Some(base) if !differs(now, base) => 0,
@@ -155,7 +154,7 @@ pub(crate) fn write_ped(
         })
         | changed(PED_MOVEMENT, |now, base| now.movement != base.movement)
         | changed(PED_SPEED, |now, base| {
-            speed_code(now.speed) != speed_code(base.speed)
+            SpeedCodec::encode(now.speed) != SpeedCodec::encode(base.speed)
         })
         | changed(PED_HEALTH, |now, base| now.health != base.health)
         | changed(PED_FLAGS, |now, base| now.flags != base.flags);
@@ -188,8 +187,8 @@ pub(crate) fn write_ped(
         out.write_bits(u32::from(now.movement.wire()), MovementState::BITS)?;
     }
     if mask & PED_SPEED != 0 {
-        out.write_bits(speed, PED_SPEED_BITS)?;
-        decoded.speed = speed_value(speed);
+        out.write_bits(u32::from(speed), PED_SPEED_BITS)?;
+        decoded.speed = SpeedCodec::decode(speed);
     } else if let Some(base) = base {
         decoded.speed = base.speed;
     }
@@ -325,7 +324,7 @@ fn read_ped(
         state.movement = MovementState::from_wire(raw).ok_or(Error::InvalidMovement { raw })?;
     }
     if mask & PED_SPEED != 0 {
-        state.speed = speed_value(input.read_bits(PED_SPEED_BITS)?);
+        state.speed = SpeedCodec::decode(input.read_bits(PED_SPEED_BITS)? as u8);
     }
     if mask & PED_HEALTH != 0 {
         state.health = input.read_bits(HEALTH_BITS)? as u8;
@@ -438,12 +437,4 @@ fn read_signed3(input: &mut BitReader<'_>, bits: u8) -> Result<[i32; 3]> {
         input.read_signed(bits)?,
         input.read_signed(bits)?,
     ])
-}
-
-fn speed_code(mps: f32) -> u32 {
-    ((mps * SPEED_SCALE).round() as u32).min((1 << PED_SPEED_BITS) - 1)
-}
-
-fn speed_value(code: u32) -> f32 {
-    code as f32 / SPEED_SCALE
 }
