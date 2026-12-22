@@ -37,6 +37,9 @@ pub enum Error {
     /// The `kid` already names a different trusted key.
     #[error("kid {0} already names another key")]
     DuplicateKid(RegisteredKid),
+    /// A signing-key list could not be decoded or contained an invalid entry.
+    #[error("invalid key list: {0}")]
+    InvalidKeyList(String),
     /// A fixed-width artifact had another length; no field was read.
     #[error("wrong length: expected {expected} bytes, got {actual}")]
     WrongLength {
