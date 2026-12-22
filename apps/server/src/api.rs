@@ -13,8 +13,9 @@ use sixm_scripting::api::{
     Caller, Convars, Entities, ErrorKind, HostError, HostResult, Kvp, PlayerId, Players,
     ServerEntities, StateBags,
 };
+use sixm_security::{AcePolicy, AceSet};
 
-use crate::link::Ping;
+use crate::link::{ClientLink, Ping};
 
 /// Longest reason a player is kicked with. It has to fit in one packet with all around it.
 const MAX_KICK_REASON: usize = 256;
@@ -24,6 +25,7 @@ struct Known {
     session: SessionId,
     name: String,
     ping: Arc<Ping>,
+    aces: AceSet,
 }
 
 #[derive(Default)]
@@ -38,6 +40,7 @@ struct State {
 pub struct Api {
     state: Arc<Mutex<State>>,
     kvp: Arc<Mutex<KvpStore>>,
+    aces: Arc<AcePolicy>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -45,11 +48,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Api {
-    /// An API without players, over what resources keep.
-    pub fn new(kvp: KvpStore) -> Self {
+    /// An API without players, over what resources keep. `aces` says what players may do.
+    pub fn new(kvp: KvpStore, aces: AcePolicy) -> Self {
         Self {
             state: Arc::default(),
             kvp: Arc::new(Mutex::new(kvp)),
+            aces: Arc::new(aces),
         }
     }
 
@@ -58,11 +62,12 @@ impl Api {
     }
 
     /// A player is there.
-    pub fn join(&self, session: SessionId, name: &str, ping: Arc<Ping>) {
+    pub fn join(&self, client: &ClientLink) {
         self.state().players.push(Known {
-            session,
-            name: name.to_owned(),
-            ping,
+            session: client.session,
+            name: client.name.clone(),
+            ping: Arc::clone(&client.ping),
+            aces: self.aces.resolve(&client.principal),
         });
     }
 
@@ -101,6 +106,10 @@ impl Players for Api {
 
     fn ping(&self, _: &Caller, player: PlayerId) -> HostResult<u32> {
         Ok(self.state().player(player)?.ping.ms())
+    }
+
+    fn is_player_ace_allowed(&self, _: &Caller, player: PlayerId, ace: &str) -> HostResult<bool> {
+        Ok(self.state().player(player)?.aces.allows(ace))
     }
 
     fn kick(&self, caller: &Caller, player: PlayerId, reason: &str) -> HostResult<()> {

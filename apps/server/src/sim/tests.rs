@@ -9,6 +9,7 @@ use sixm_proto::update::InputFrame;
 use sixm_proto::{LeaveReason, MAX_DATAGRAM_PAYLOAD};
 use sixm_resources::ServerConfig;
 use sixm_scripting::Violation;
+use sixm_security::Principal;
 use sixm_sync::{
     CreateConfig, Creator, EntityState, EnvironmentConfig, ModelList, PlayersConfig, Replica,
     SnapshotConfig,
@@ -301,8 +302,16 @@ struct Bot {
 impl Bot {
     fn join(joins: &Producer<ClientLink>, session: u32, dropped: Counter) -> Self {
         let name = format!("bot-{session}");
+        let principal = Principal::dev(&name);
         let clock = Arc::new(VirtualClock::new(0, 0));
-        let (client, net) = link(SessionId(session), None, name, clock.clone(), dropped);
+        let (client, net) = link(
+            SessionId(session),
+            None,
+            name,
+            principal,
+            clock.clone(),
+            dropped,
+        );
         assert!(joins.push(client));
         Self {
             net,

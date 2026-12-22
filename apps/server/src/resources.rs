@@ -102,6 +102,12 @@ pub fn resources(
             "developer mode: resources need no signature, and get most of what they declare"
         );
     }
+    if server_cfg.aces.is_spoofable() {
+        tracing::warn!(
+            "server.cfg: players choose their name on a server without accounts, so a line about \
+             identifier:dev:<name> keeps nobody out who takes that name"
+        );
+    }
     let policy = Policy {
         mode,
         grants: server_cfg.grants,
@@ -117,7 +123,7 @@ pub fn resources(
         KvpLimits::default(),
         Arc::new(SystemClock),
     );
-    let api = Api::new(kvp.map_err(|error| error.to_string())?);
+    let api = Api::new(kvp.map_err(|error| error.to_string())?, server_cfg.aces);
     let host = LuaHost::server(scripts, Arc::new(SystemClock), Arc::new(api.clone()));
     let mut lifecycle = Lifecycle::new(host, policy);
     lifecycle.install(installed(&config).0);
@@ -146,8 +152,7 @@ impl Resources {
 
     /// A client is there.
     pub fn join(&mut self, client: &ClientLink) {
-        let ping = Arc::clone(&client.ping);
-        self.api.join(client.session, &client.name, ping);
+        self.api.join(client);
         self.lifecycle.backend().join(client.session);
     }
 
@@ -172,6 +177,11 @@ impl Resources {
     /// What the scripts have for the clients since the last time.
     pub fn take_outgoing(&mut self) -> Vec<Outgoing> {
         self.lifecycle.backend().take_outgoing()
+    }
+
+    /// How many commands were refused to players since the last time.
+    pub fn take_refused_commands(&mut self) -> u32 {
+        self.lifecycle.backend().take_refused_commands()
     }
 
     /// The sessions that scripts want to end, since the last time.

@@ -235,6 +235,12 @@ impl LuaHost {
         self.served.commands.all()
     }
 
+    /// How many commands of players were refused since the last time, because the player may not run
+    /// them.
+    pub fn take_refused_commands(&self) -> u32 {
+        self.served.commands.take_refused()
+    }
+
     /// A client is there. It is told which resources have net events, and gets those for all.
     pub fn join(&mut self, client: SessionId) {
         self.served.events.net().join(client);
