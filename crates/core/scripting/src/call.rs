@@ -6,13 +6,13 @@
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use mlua::chunk::{ChunkMode, Compiler};
-use mlua::{Lua, MultiValue, Value};
+use mlua::{Lua, MultiValue, Thread, Value};
 use sixm_resources::ResourceName;
 use sixm_security::capability::{Capability, CapabilitySet, Side};
 use sixm_security::{AuditEmitter, AuditKind, AuditRecord, AuditSubject, ResourceId};
 
 use crate::convert::{self, FromScript, IntoScript};
-use crate::generated::types::{ErrorKind, HostError};
+use crate::generated::types::{ErrorKind, HandlerId, HostError};
 use crate::handlers::Handlers;
 
 /// Makes the functions of the host globals. Compiled once: that takes as long as running it.
@@ -52,6 +52,7 @@ pub struct Caller {
     side: Side,
     capabilities: CapabilitySet,
     audit: Arc<Mutex<AuditEmitter>>,
+    handlers: Handlers,
 }
 
 impl Caller {
@@ -61,14 +62,16 @@ impl Caller {
         side: Side,
         capabilities: CapabilitySet,
         audit: Arc<Mutex<AuditEmitter>>,
-    ) -> Self {
-        Self {
+        lua: &Lua,
+    ) -> mlua::Result<Self> {
+        Ok(Self {
             id,
             resource,
             side,
             capabilities,
             audit,
-        }
+            handlers: Handlers::new(lua)?,
+        })
     }
 
     /// Its handle for as long as it runs.
@@ -89,6 +92,43 @@ impl Caller {
     /// What it was granted, for the grants no single function stands for, such as `command.kick`.
     pub fn capabilities(&self) -> &CapabilitySet {
         &self.capabilities
+    }
+
+    pub(crate) fn handlers(&self) -> &Handlers {
+        &self.handlers
+    }
+
+    /// Makes a coroutine of a function the script gave. The number is no longer good after that.
+    pub(crate) fn thread(&self, handler: HandlerId) -> HostResult<Thread> {
+        let make = || {
+            let function = self.handlers.get(handler)?;
+            self.handlers.remove(handler)?;
+            Ok(match (self.handlers.lua(), function) {
+                (Some(lua), Some(function)) => Some(lua.create_thread(function)?),
+                _ => None,
+            })
+        };
+        let too_many = |error: mlua::Error| {
+            let why = error.to_string();
+            let why = why.trim_start_matches("runtime error: ");
+            HostError::new(ErrorKind::BudgetExceeded, why)
+        };
+        make().map_err(too_many)?.ok_or_else(|| {
+            let why = format!("there is no handler {}", handler.0);
+            HostError::new(ErrorKind::InvalidArgument, why)
+        })
+    }
+
+    /// Forgets a function the script gave.
+    pub(crate) fn release(&self, handler: HandlerId) {
+        // It cannot fail: taking something out of a table needs no memory.
+        let _ = self.handlers.remove(handler);
+    }
+
+    /// Whether `thread` is the coroutine that calls.
+    pub(crate) fn runs(&self, thread: &Thread) -> bool {
+        let lua = self.handlers.lua();
+        lua.is_some_and(|lua| lua.current_thread() == *thread)
     }
 
     fn needs(&self, capability: Capability) -> HostResult<()> {
@@ -172,12 +212,6 @@ pub(crate) struct Functions {
     run: Vec<Run>,
 }
 
-/// What the calls of one state share.
-pub(crate) struct Host {
-    pub(crate) caller: Caller,
-    pub(crate) handlers: Handlers,
-}
-
 impl Functions {
     /// Adds a function that answers with `run`. One of the same name goes.
     pub(crate) fn add<A: ?Sized + Send + Sync + 'static>(
@@ -198,9 +232,7 @@ impl Functions {
     }
 
     /// Makes them globals of a state that belongs to `caller`.
-    pub(crate) fn install(self: &Arc<Self>, lua: &Lua, caller: Caller) -> mlua::Result<()> {
-        let handlers = Handlers::new(lua)?;
-        let host = Host { caller, handlers };
+    pub(crate) fn install(self: &Arc<Self>, lua: &Lua, caller: Arc<Caller>) -> mlua::Result<()> {
         let functions = Arc::clone(self);
         let names = lua.create_sequence_from(self.names.iter().copied())?;
         // One function for all of them: making one per name is most of the time of a new state.
@@ -211,7 +243,7 @@ impl Functions {
             let taken = 0;
             let mut call = Call {
                 lua,
-                host: &host,
+                caller: &caller,
                 arguments,
                 taken,
             };
@@ -235,7 +267,7 @@ impl Functions {
 /// A call that runs.
 pub(crate) struct Call<'a> {
     lua: &'a Lua,
-    host: &'a Host,
+    caller: &'a Caller,
     arguments: MultiValue,
     taken: usize,
 }
@@ -243,14 +275,14 @@ pub(crate) struct Call<'a> {
 impl<'a> Call<'a> {
     /// The check. It comes before anything of the script is read.
     pub(crate) fn needs(&self, capability: Capability) -> Result<(), Fault> {
-        Ok(self.host.caller.needs(capability)?)
+        Ok(self.caller.needs(capability)?)
     }
 
     /// The next argument.
     pub(crate) fn argument<T: FromScript>(&mut self, name: &str) -> Result<T, Fault> {
         let value = self.arguments.pop_front().unwrap_or(Value::Nil);
         self.taken += 1;
-        T::from_script(value, self.host).map_err(|fault| fault.at(name))
+        T::from_script(value, self.caller).map_err(|fault| fault.at(name))
     }
 
     /// Who calls, once every argument is read. What is left would be ignored without a word, such
@@ -262,7 +294,7 @@ impl<'a> Call<'a> {
             let why = format!("takes at most {most} arguments, got {kind} as number {given}");
             return Err(HostError::new(ErrorKind::InvalidArgument, why).into());
         }
-        Ok(&self.host.caller)
+        Ok(self.caller)
     }
 
     /// Answers with a value.

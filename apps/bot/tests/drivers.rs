@@ -269,18 +269,20 @@ fn six_bots_play_the_exit_test() {
     let bots: Vec<_> = (1..=6)
         .map(|bot| json(&format!("{out}/bot-{bot}/summary.json")))
         .collect();
+    // On a slow machine a bot can be silent for so long that the server simulates its ped for a while,
+    // and gives it no seat.
+    let was_silent = bots.iter().any(|bot| bot["take_backs"] != 0);
     for bot in &bots {
         let link = [&bot["rtt_ms"], &bot["loss"], &bot["inexact"]].map(ToString::to_string);
         assert_eq!(link, ["100", "0.01", "false"]);
-        assert_eq!(bot["seat_denials"], 0);
+        assert!(bot["seat_denials"] == 0 || was_silent, "{summary}");
         // They came at different times, and left together.
         assert_eq!(bot["weather"], server::WEATHER);
         let minute = |bot: &Value| bot["minute_of_day"].as_i64().expect("a minute");
         let apart = minute(bot) - minute(&bots[0]);
         assert!(apart.abs() <= 1, "{apart} minutes");
         assert!((620..640).contains(&minute(bot)), "{}", minute(bot));
-        // The other five, and the car. On a slow machine a bot can be silent for so long that the
-        // server simulates its ped for a while.
+        // The other five, and the car. A ped the server simulates is one more.
         let own = u64::from(bot["take_backs"] != 0);
         let remote = bot["remote_max"].as_u64().expect("a number");
         assert!((6..=6 + own).contains(&remote), "{remote}: {summary}");

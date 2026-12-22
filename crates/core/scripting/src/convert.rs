@@ -1,11 +1,11 @@
-//! What a script value becomes on its way into the host, and back (scripting.md §2.4).
+//! What a script value becomes on its way into the caller, and back (scripting.md §2.4).
 //!
 //! Nothing is guessed: text is not a number, a number that does not fit is refused, and a table is
 //! read without its metatable, so no code of the script runs while the host reads.
 
 use mlua::{Lua, Table, Value, Vector};
 
-use crate::call::{Fault, Host};
+use crate::call::{Caller, Fault};
 use crate::generated::types::{HandlerId, Vector3};
 
 /// Above it a number of Luau skips integers.
@@ -16,7 +16,7 @@ pub(crate) const MAX_VALUES: usize = 2048;
 
 /// A value the host reads.
 pub(crate) trait FromScript: Sized {
-    fn from_script(value: Value, host: &Host) -> Result<Self, Fault>;
+    fn from_script(value: Value, caller: &Caller) -> Result<Self, Fault>;
 }
 
 /// A value a script gets.
@@ -59,7 +59,7 @@ pub(crate) fn exact(value: &Value) -> Option<i64> {
 macro_rules! small_integers {
     ($($integer:ty),*) => {$(
         impl FromScript for $integer {
-            fn from_script(value: Value, _: &Host) -> Result<Self, Fault> {
+            fn from_script(value: Value, _: &Caller) -> Result<Self, Fault> {
                 let fitting = exact(&value).and_then(|it| Self::try_from(it).ok());
                 fitting.ok_or_else(|| {
                     let (least, most) = (Self::MIN, Self::MAX);
@@ -89,7 +89,7 @@ fn bits(value: &Value) -> Option<u64> {
 const LONG: &str = "up to 2^53, or its bits as \"0x…\"";
 
 impl FromScript for u64 {
-    fn from_script(value: Value, _: &Host) -> Result<Self, Fault> {
+    fn from_script(value: Value, _: &Caller) -> Result<Self, Fault> {
         let number = exact(&value).and_then(|it| Self::try_from(it).ok());
         let read = number.or_else(|| bits(&value));
         read.ok_or_else(|| unexpected(&format!("a whole number from 0 {LONG}"), &value))
@@ -97,7 +97,7 @@ impl FromScript for u64 {
 }
 
 impl FromScript for i64 {
-    fn from_script(value: Value, _: &Host) -> Result<Self, Fault> {
+    fn from_script(value: Value, _: &Caller) -> Result<Self, Fault> {
         let read = exact(&value).or_else(|| bits(&value).map(u64::cast_signed));
         read.ok_or_else(|| unexpected(&format!("a whole number {LONG}"), &value))
     }
@@ -124,7 +124,7 @@ impl IntoScript for i64 {
 
 impl FromScript for f64 {
     #[expect(clippy::cast_precision_loss, reason = "it was a number of Luau")]
-    fn from_script(value: Value, _: &Host) -> Result<Self, Fault> {
+    fn from_script(value: Value, _: &Caller) -> Result<Self, Fault> {
         match value {
             Value::Integer(value) => Ok(value as Self),
             Value::Number(value) => Ok(value),
@@ -135,8 +135,8 @@ impl FromScript for f64 {
 
 impl FromScript for f32 {
     #[expect(clippy::cast_possible_truncation, reason = "the nearest one is meant")]
-    fn from_script(value: Value, host: &Host) -> Result<Self, Fault> {
-        f64::from_script(value, host).map(|it| it as Self)
+    fn from_script(value: Value, caller: &Caller) -> Result<Self, Fault> {
+        f64::from_script(value, caller).map(|it| it as Self)
     }
 }
 
@@ -153,7 +153,7 @@ impl IntoScript for f32 {
 }
 
 impl FromScript for bool {
-    fn from_script(value: Value, _: &Host) -> Result<Self, Fault> {
+    fn from_script(value: Value, _: &Caller) -> Result<Self, Fault> {
         match value {
             Value::Boolean(value) => Ok(value),
             value => Err(unexpected("a boolean", &value)),
@@ -168,7 +168,7 @@ impl IntoScript for bool {
 }
 
 impl FromScript for String {
-    fn from_script(value: Value, _: &Host) -> Result<Self, Fault> {
+    fn from_script(value: Value, _: &Caller) -> Result<Self, Fault> {
         let text = value.as_string();
         let text = text.ok_or_else(|| unexpected("a string", &value))?;
         let text = text.to_str();
@@ -190,11 +190,11 @@ impl IntoScript for Bytes {
 }
 
 impl<T: FromScript> FromScript for Option<T> {
-    fn from_script(value: Value, host: &Host) -> Result<Self, Fault> {
+    fn from_script(value: Value, caller: &Caller) -> Result<Self, Fault> {
         if value.is_nil() {
             return Ok(None);
         }
-        T::from_script(value, host).map(Some)
+        T::from_script(value, caller).map(Some)
     }
 }
 
@@ -235,10 +235,10 @@ pub(crate) fn place(index: usize) -> String {
 }
 
 impl<T: FromScript> FromScript for Vec<T> {
-    fn from_script(value: Value, host: &Host) -> Result<Self, Fault> {
+    fn from_script(value: Value, caller: &Caller) -> Result<Self, Fault> {
         let elements = elements(&value)?.into_iter().zip(1..);
         let read = elements.map(|(element, index)| {
-            T::from_script(element, host).map_err(|fault| fault.at(&place(index)))
+            T::from_script(element, caller).map_err(|fault| fault.at(&place(index)))
         });
         read.collect()
     }
@@ -266,7 +266,7 @@ impl<T: IntoScript> IntoScript for Vec<(String, T)> {
 }
 
 impl FromScript for Vector3 {
-    fn from_script(value: Value, host: &Host) -> Result<Self, Fault> {
+    fn from_script(value: Value, caller: &Caller) -> Result<Self, Fault> {
         match &value {
             Value::Vector(it) => Ok(Self {
                 x: it.x(),
@@ -274,9 +274,9 @@ impl FromScript for Vector3 {
                 z: it.z(),
             }),
             Value::Table(table) => Ok(Self {
-                x: field(table, "x", host)?,
-                y: field(table, "y", host)?,
-                z: field(table, "z", host)?,
+                x: field(table, "x", caller)?,
+                y: field(table, "y", caller)?,
+                z: field(table, "z", caller)?,
             }),
             value => Err(unexpected("a vector", value)),
         }
@@ -291,12 +291,12 @@ impl IntoScript for Vector3 {
 
 /// A function, or the number an earlier call answered for one.
 impl FromScript for HandlerId {
-    fn from_script(value: Value, host: &Host) -> Result<Self, Fault> {
+    fn from_script(value: Value, caller: &Caller) -> Result<Self, Fault> {
         if let Value::Function(function) = value {
-            return Ok(host.handlers.add(function)?);
+            return Ok(caller.handlers().add(function)?);
         }
         if let Some(id) = exact(&value).and_then(|it| u32::try_from(it).ok()) {
-            if host.handlers.get(Self(id))?.is_some() {
+            if caller.handlers().get(Self(id))?.is_some() {
                 return Ok(Self(id));
             }
             return Err(Fault::argument(format!("there is no handler {id}")));
@@ -312,8 +312,8 @@ impl IntoScript for HandlerId {
 }
 
 /// A field of a record.
-pub(crate) fn field<T: FromScript>(table: &Table, name: &str, host: &Host) -> Result<T, Fault> {
-    T::from_script(table.raw_get(name)?, host).map_err(|fault| fault.at(name))
+pub(crate) fn field<T: FromScript>(table: &Table, name: &str, caller: &Caller) -> Result<T, Fault> {
+    T::from_script(table.raw_get(name)?, caller).map_err(|fault| fault.at(name))
 }
 
 /// The table a record or variant is.
@@ -353,9 +353,9 @@ macro_rules! id {
         impl $crate::convert::FromScript for $name {
             fn from_script(
                 value: mlua::Value,
-                host: &$crate::call::Host,
+                caller: &$crate::call::Caller,
             ) -> Result<Self, $crate::call::Fault> {
-                <$inner>::from_script(value, host).map(Self)
+                <$inner>::from_script(value, caller).map(Self)
             }
         }
 
@@ -380,10 +380,10 @@ macro_rules! record {
         impl $crate::convert::FromScript for $name {
             fn from_script(
                 value: mlua::Value,
-                host: &$crate::call::Host,
+                caller: &$crate::call::Caller,
             ) -> Result<Self, $crate::call::Fault> {
                 let table = $crate::convert::as_table(&value)?;
-                Ok(Self { $($field: $crate::convert::field(table, $key, host)?,)* })
+                Ok(Self { $($field: $crate::convert::field(table, $key, caller)?,)* })
             }
         }
 
@@ -417,7 +417,7 @@ macro_rules! literals {
         impl $crate::convert::FromScript for $name {
             fn from_script(
                 value: mlua::Value,
-                _: &$crate::call::Host,
+                _: &$crate::call::Caller,
             ) -> Result<Self, $crate::call::Fault> {
                 $crate::convert::word(&value, &[$(($text, Self::$word),)*])
             }
@@ -444,18 +444,18 @@ macro_rules! variant {
         impl $crate::convert::FromScript for $name {
             fn from_script(
                 value: mlua::Value,
-                host: &$crate::call::Host,
+                caller: &$crate::call::Caller,
             ) -> Result<Self, $crate::call::Fault> {
                 type Read = fn(
                     &mlua::Table,
-                    &$crate::call::Host,
+                    &$crate::call::Caller,
                 ) -> Result<$name, $crate::call::Fault>;
                 let table = $crate::convert::as_table(&value)?;
                 let read = $crate::convert::word::<Read>(&table.raw_get("kind")?, &[$((
                     $text,
                     $crate::convert::arm!($name, $arm, $text $(, $ty)?),
                 ),)*]);
-                read.map_err(|fault| fault.at("kind"))?(table, host)
+                read.map_err(|fault| fault.at("kind"))?(table, caller)
             }
         }
 
@@ -484,7 +484,7 @@ macro_rules! arm {
         |_, _| Ok($name::$arm)
     };
     ($name:ident, $arm:ident, $text:literal, $ty:ty) => {
-        |table, host| $crate::convert::field::<$ty>(table, $text, host).map($name::$arm)
+        |table, caller| $crate::convert::field::<$ty>(table, $text, caller).map($name::$arm)
     };
 }
 pub(crate) use arm;
