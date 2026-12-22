@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::capability::Capability;
 use crate::event::schema::DeclarationError;
 use crate::event::violation::SchemaViolation;
-use crate::key::{KeyId, RegisteredKid};
+use crate::key::{KeyId, KeyPurpose, RegisteredKid};
 use crate::rate::{BucketKey, EventId};
 use crate::redemption::ReplayError;
 
@@ -31,12 +31,26 @@ pub enum Error {
     /// No trusted services key has this `kid`.
     #[error("unknown kid {0}")]
     UnknownKid(RegisteredKid),
+    /// The `kid` is outside the auth and license ranges (kid 0 is reserved).
+    #[error("kid {0} is outside the auth and license ranges")]
+    InvalidKid(RegisteredKid),
     /// No trusted self-certifying key has this identifier.
     #[error("unknown key_id {0}")]
     UnknownKeyId(KeyId),
     /// The `kid` already names a different trusted key.
     #[error("kid {0} already names another key")]
     DuplicateKid(RegisteredKid),
+    /// The `kid` belongs to a different purpose set than the artifact requires.
+    #[error("kid {kid} is not a {expected:?} key")]
+    WrongKeyPurpose {
+        /// The `kid` presented.
+        kid: RegisteredKid,
+        /// The purpose the artifact requires.
+        expected: KeyPurpose,
+    },
+    /// A signing-key list could not be decoded or contained an invalid entry.
+    #[error("invalid key list: {0}")]
+    InvalidKeyList(String),
     /// A fixed-width artifact had another length; no field was read.
     #[error("wrong length: expected {expected} bytes, got {actual}")]
     WrongLength {

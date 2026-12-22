@@ -1,13 +1,15 @@
 //! Services Ed25519 signing keys: the only module that signs bytes.
 //!
 //! Keys are loaded by their 16-bit `kid` from [`Config`](crate::Config).
-//! Rotation and the two purpose-separated key sets land in M8-015; this
-//! skeleton loads, signs with and verifies one key per `kid`.
+//! The auth and license `kid` ranges are purpose-separated (services.md §3.3):
+//! signing chooses the newest loaded key in the requested purpose's range,
+//! while verification keeps every active key by `kid`.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use ed25519_dalek::{Signature, Signer, SigningKey};
+use sixm_security::{KeyList, KeyListEntry, KeyPurpose, RegisteredKid};
 
 use crate::config::{ED25519_KEY_BYTES, SigningKeyEntry};
 use crate::{Error, Result};
@@ -44,8 +46,15 @@ impl SigningKeys {
         Ok(keys)
     }
 
-    /// Insert one 32-byte Ed25519 secret under `kid`.
+    /// Insert one 32-byte Ed25519 secret under `kid`; the reserved kid 0 is
+    /// refused.
     pub fn insert(&mut self, kid: u16, secret: &[u8; ED25519_KEY_BYTES]) -> Result<()> {
+        if RegisteredKid(kid).purpose().is_none() {
+            return Err(Error::SigningKey {
+                kid,
+                reason: "kid 0 is reserved".to_owned(),
+            });
+        }
         if self.keys.contains_key(&kid) {
             return Err(Error::SigningKey {
                 kid,
@@ -63,9 +72,15 @@ impl SigningKeys {
         Ok(signature.to_bytes())
     }
 
-    /// Sign `payload` with the newest key (the largest `kid` in the set).
-    pub fn sign(&self, payload: &[u8]) -> Result<Signed> {
-        let (&kid, key) = self.keys.iter().next_back().ok_or(Error::NoSigningKey)?;
+    /// Sign `payload` with the newest key of `purpose` (the largest `kid` in
+    /// that purpose's range).
+    pub fn sign_for(&self, purpose: KeyPurpose, payload: &[u8]) -> Result<Signed> {
+        let (&kid, key) = self
+            .keys
+            .iter()
+            .rev()
+            .find(|&(&kid, _)| RegisteredKid(kid).purpose() == Some(purpose))
+            .ok_or(Error::NoSigningKey)?;
         let signature: Signature = key.sign(payload);
         Ok(Signed {
             kid,
@@ -95,6 +110,19 @@ impl SigningKeys {
         self.keys.keys().copied()
     }
 
+    /// The active public keys as the shared wire key list, in ascending order.
+    pub fn key_list(&self) -> KeyList {
+        KeyList::from_entries(
+            self.keys
+                .iter()
+                .map(|(&kid, key)| KeyListEntry {
+                    kid,
+                    public_key: key.verifying_key().to_bytes(),
+                })
+                .collect(),
+        )
+    }
+
     /// Number of loaded keys.
     pub fn len(&self) -> usize {
         self.keys.len()
@@ -119,6 +147,14 @@ impl fmt::Debug for SigningKeys {
 mod tests {
     use super::SigningKeys;
     use crate::config::SigningKeyEntry;
+    use crate::{AppState, build_router};
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Method, Request, StatusCode};
+    use sixm_security::KeyPurpose;
+    use sixm_security::{KeyList, PublicKeySet};
+    use sixm_telemetry::clock::VirtualClock;
+    use std::sync::Arc;
+    use tower::ServiceExt;
     use zeroize::Zeroizing;
 
     fn entry(kid: u16, seed: u8) -> SigningKeyEntry {
@@ -131,7 +167,7 @@ mod tests {
     #[test]
     fn sign_and_verify_round_trip() {
         let keys = SigningKeys::from_entries(&[entry(1, 7)]).unwrap();
-        let signed = keys.sign(b"sixm-payload").unwrap();
+        let signed = keys.sign_for(KeyPurpose::Auth, b"sixm-payload").unwrap();
         assert_eq!(signed.kid, 1);
         keys.verify(1, b"sixm-payload", &signed.signature).unwrap();
         assert!(keys.verify(1, b"other", &signed.signature).is_err());
@@ -142,19 +178,41 @@ mod tests {
     }
 
     #[test]
-    fn newest_kid_signs_and_unknown_kid_fails() {
-        let keys = SigningKeys::from_entries(&[entry(1, 1), entry(4, 4)]).unwrap();
-        let signed = keys.sign(b"artifact").unwrap();
+    fn newest_kid_per_purpose_signs_and_unknown_kid_fails() {
+        let keys = SigningKeys::from_entries(&[
+            entry(1, 1),
+            entry(4, 4),
+            entry(32768, 8),
+            entry(32769, 9),
+        ])
+        .unwrap();
+        let signed = keys.sign_for(KeyPurpose::Auth, b"artifact").unwrap();
         assert_eq!(signed.kid, 4);
         keys.verify(4, b"artifact", &signed.signature).unwrap();
+        let signed = keys.sign_for(KeyPurpose::License, b"artifact").unwrap();
+        assert_eq!(signed.kid, 32769);
+        keys.verify(32769, b"artifact", &signed.signature).unwrap();
         assert!(keys.sign_with(9, b"artifact").is_err());
 
         let empty = SigningKeys::empty();
         assert!(empty.is_empty());
-        assert!(empty.sign(b"artifact").is_err());
+        assert!(empty.sign_for(KeyPurpose::Auth, b"artifact").is_err());
+        assert!(empty.sign_for(KeyPurpose::License, b"artifact").is_err());
+
+        let auth_only = SigningKeys::from_entries(&[entry(1, 1)]).unwrap();
+        assert!(
+            auth_only
+                .sign_for(KeyPurpose::License, b"artifact")
+                .is_err()
+        );
 
         let error = SigningKeys::from_entries(&[entry(1, 1), entry(1, 2)]).unwrap_err();
         assert!(error.to_string().contains("duplicate kid"), "{error}");
+
+        let mut keys = SigningKeys::empty();
+        let error = keys.insert(0, &[0x11; 32]).unwrap_err();
+        assert!(error.to_string().contains("kid 0 is reserved"), "{error}");
+        assert!(SigningKeys::from_entries(&[entry(0, 1)]).is_err());
     }
 
     #[test]
@@ -163,5 +221,32 @@ mod tests {
         let debug = format!("{keys:?}");
         assert!(debug.contains("kids"), "{debug}");
         assert!(!debug.contains("aa"), "{debug}");
+    }
+
+    #[tokio::test]
+    async fn signing_keys_matches_embedded() {
+        // Deterministic test keys matching the checked-in embedded public keys.
+        let mut keys = SigningKeys::empty();
+        keys.insert(1, &[0x11; 32]).unwrap();
+        keys.insert(32768, &[0x22; 32]).unwrap();
+        let pool = sqlx_postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://sixm:sixm@127.0.0.1:1/sixm_services")
+            .unwrap();
+        let state = AppState::new(pool, keys, Arc::new(VirtualClock::new(0, 0)));
+        let response = build_router(state)
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/v1/signing-keys")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let served = KeyList::decode(&body).expect("served key list decodes");
+        assert_eq!(served, KeyList::from_set(PublicKeySet::embedded()));
     }
 }
