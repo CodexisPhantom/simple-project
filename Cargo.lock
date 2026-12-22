@@ -1938,6 +1938,11 @@ dependencies = [
 [[package]]
 name = "sixm-scripting"
 version = "0.1.0"
+dependencies = [
+ "sixm-resources",
+ "sixm-security",
+ "thiserror",
+]
 
 [[package]]
 name = "sixm-security"
@@ -1962,6 +1967,7 @@ dependencies = [
  "sixm-common",
  "sixm-net",
  "sixm-proto",
+ "sixm-resources",
  "sixm-security",
  "sixm-telemetry",
  "sixm-world",
