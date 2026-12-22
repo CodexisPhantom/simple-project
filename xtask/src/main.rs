@@ -1,7 +1,8 @@
 //! Repository tooling, run as `cargo xtask <command>`.
 //!
 //! # Owns
-//! The layering check (`cargo xtask layering`) and, later, codegen and packaging.
+//! The layering check (`cargo xtask layering`), the no-wall-clock check (`cargo xtask lints`) and,
+//! later, codegen and packaging.
 //!
 //! # Must not
 //! Be a dependency of any crate, or end up in a product binary.
@@ -16,6 +17,7 @@
 mod bench;
 mod codegen;
 mod layering;
+mod lints;
 
 use std::process::ExitCode;
 
@@ -26,6 +28,13 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("error: {error:?}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("lints") => match lints::check(&codegen::repo_root()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error: {error:#}");
                 ExitCode::FAILURE
             }
         },
@@ -73,6 +82,7 @@ fn usage() {
     eprintln!("usage: cargo xtask <command>\n");
     eprintln!("commands:");
     eprintln!("  layering    check the layering rules from docs/plan/architecture.md");
+    eprintln!("  lints       check that nothing below the apps reads the wall clock");
     eprintln!("  bench       compare criterion benchmarks against the stored baseline");
     eprintln!("  codegen     generate the scripting API outputs from wit/ (--check compares)");
 }

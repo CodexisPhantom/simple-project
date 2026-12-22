@@ -7,6 +7,7 @@
 //! reliable length-prefixed stream channel ([`Stream`]) (networking.md §2, D16),
 //! the pinned server keys and trust on first use (module `identity`),
 //! the netcode recording of what crosses that seam (module `record`),
+//! a slow and lossy link in front of that seam, for bot runs and tests (module `sim`),
 //! the bounded queues to and from the simulation thread (module `queue`), and the received
 //! datagrams of a client with their flood limit (module `inbox`),
 //! the `Hello`/`Welcome`/`Reject` exchange and its gate order (module `handshake`),
@@ -37,8 +38,9 @@
 //! [`PinnedServer`] and [`Fingerprint`] (module `identity`), [`Datagram`]
 //! and [`clamp_datagram_payload`] (module `datagram`), [`Stream`] (module
 //! `stream`), [`handshake::accept`] and [`handshake::join`] (module `handshake`),
-//! [`queue::queue`] (module `queue`), [`inbox::inbox`] (module `inbox`), [`record::Recording`], [`record::RecordReader`] and
-//! [`record::Replay`] (module `record`), [`AdmissionMode`], [`TokenVerifier`], [`DevAuth`], [`AuthRefusal`]
+//! [`queue::queue`] (module `queue`), [`inbox::inbox`] (module `inbox`),
+//! [`record::Recording`], [`record::RecordReader`] and [`record::Replay`] (module `record`),
+//! [`sim::SimTransport`] (module `sim`), [`AdmissionMode`], [`TokenVerifier`], [`DevAuth`], [`AuthRefusal`]
 //! and [`VerifiedIdentity`] (module `auth`), [`Session`], [`SessionRegistry`],
 //! [`AdmissionPolicy`], [`Admission`], [`Rejection`], [`ConnectionRefusal`],
 //! [`PlayerId`] and [`BuildId`] (module `session`), and the `probe` module behind
@@ -58,6 +60,7 @@ pub mod queue;
 pub mod quic;
 pub mod record;
 pub mod session;
+pub mod sim;
 pub mod stream;
 pub mod transport;
 
