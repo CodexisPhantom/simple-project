@@ -9,6 +9,8 @@ use std::time::Duration;
 use mlua::Lua;
 use sixm_telemetry::{Clock, MonotonicUs};
 
+use crate::profiler::Counts;
+
 /// Overruns within [`OVERRUN_WINDOW`] ticks after which a resource is to be stopped.
 const MAX_OVERRUNS: usize = 5;
 const OVERRUN_WINDOW: u64 = 30;
@@ -110,6 +112,7 @@ pub(crate) struct Meter {
     state: AtomicU8,
     steps: AtomicU32,
     run: Mutex<Run>,
+    counts: Counts,
 }
 
 #[derive(Debug, Default)]
@@ -146,6 +149,7 @@ impl Meter {
             state: AtomicU8::new(IDLE),
             steps: AtomicU32::new(0),
             run: Mutex::default(),
+            counts: Counts::default(),
         }
     }
 
@@ -157,6 +161,11 @@ impl Meter {
     /// The moment `most` from now.
     pub fn after(&self, most: Duration) -> MonotonicUs {
         MonotonicUs(self.now().0.saturating_add(micros(most)))
+    }
+
+    /// What the profiler shows of the resource.
+    pub fn counts(&self) -> &Counts {
+        &self.counts
     }
 
     /// When the current run has to be over.
@@ -239,6 +248,7 @@ impl Meter {
 
     /// Notes an overrun in the tick `number`.
     pub fn overran(&self, number: u64) {
+        self.counts.overruns.add();
         let mut run = self.run();
         run.overruns
             .retain(|tick| number.saturating_sub(*tick) < OVERRUN_WINDOW);

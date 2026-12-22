@@ -2067,6 +2067,8 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "mlua",
+ "serde",
+ "serde_json",
  "sixm-common",
  "sixm-proto",
  "sixm-resources",

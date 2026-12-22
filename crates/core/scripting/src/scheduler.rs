@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mlua::{Function, MultiValue, Thread};
 use sixm_security::ResourceId;
-use sixm_telemetry::Clock;
+use sixm_telemetry::{Clock, MonotonicUs};
 
 use crate::call::{Caller, HostResult};
 use crate::diagnostics::Origin;
@@ -123,10 +123,18 @@ impl Scheduler {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starts a tick. What waits from here on waits from this moment.
-    pub(crate) fn begin(&self) {
-        let now = self.clock.monotonic_us().0;
-        self.queue().tick_us = Some(now);
+    /// Starts a tick, and returns when. What waits from here on waits from this moment.
+    pub(crate) fn begin(&self) -> MonotonicUs {
+        let now = self.clock.monotonic_us();
+        self.queue().tick_us = Some(now.0);
+        now
+    }
+
+    /// How many threads and timeouts of a resource wait.
+    pub(crate) fn waiting(&self, resource: ResourceId) -> usize {
+        let queue = self.queue();
+        let of_resource = queue.due.values().filter(|it| it.resource == resource);
+        of_resource.count()
     }
 
     pub(crate) fn end(&self) {
