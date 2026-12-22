@@ -284,10 +284,12 @@ Four message classes, all fail closed:
 1. **`ResourceAdvertisement`** (server → client, control stream, after admission). One frame per
    started resource, paginated `part`/`parts` so no frame exceeds the 4 KiB control-frame cap of
    §2.4; the client assembles all parts of a digest before acting. Per resource: name, version,
-   package digest (SHA-256 over the canonical entry list), key-id and signature when signed
-   (M6-026), the effective client capability set for that resource, and the client file list only —
-   every file's path, size and SHA-256. `server_scripts` entries are absent by construction: the
-   list is built from the client side of the manifest only.
+   package digest, key-id and signature when signed (M6-026) with the operator's `statement` for
+   that key (security.md §10), the effective client capability set for that resource, and the
+   client file list only — every file's path, size and SHA-256. `server_scripts` entries are absent
+   by construction: the list is built from the client side of the manifest only. `withheld` has the
+   hash of the entry of each other file, so that the client computes the package digest itself. The
+   pages of a package follow each other in order. A resource that starts later is advertised then.
 2. **`ResourceWantList`** (client → server, control stream). After the cache check, the client
    sends, per advertised digest not cached-and-verified, the missing or changed files, each with
    `have` = bytes already staged under a matching staging header (0 for a fresh file). A package
@@ -301,7 +303,8 @@ Four message classes, all fail closed:
 4. **`ResourceTransferFailed`** (client → server, control stream). The client reports a failed
    package once: resource, digest, file when applicable, and the reason — completed-file hash
    mismatch (expected and actual digest), signature failure, over-cap advertisement (which cap),
-   or truncated stream. The server logs it and starts neither the resource nor its dependents on
+   or truncated stream. `Invalid` is an advertisement or a manifest that breaks a rule, and
+   `NotStored` a disk that did not take the package. The server logs it and starts neither the resource nor its dependents on
    that client; it never retries in a loop (the same digest would fail the same way). The same
    reason is shown to the user by the launcher (launcher.md §8); the server message is for the
    operator log, not the user surface.
@@ -313,8 +316,7 @@ package streams, 30 s no-progress timeout. All *initial, tune in M6*. Caps are c
 advertisement before any byte moves: an over-cap advertisement fails that package via class 4
 with no stream opened. The server enforces the same caps as a backstop when building the
 advertisement. Admission comes first: no advertisement is sent to a connection that has not
-passed §3, and a second advertisement for a session is a protocol violation (dropped, counted,
-§7.8).
+passed §3. A second advertisement of a digest the client has, or is fetching, is ignored.
 
 ## 5. Wire format and quantization
 
