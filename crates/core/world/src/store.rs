@@ -7,10 +7,11 @@
 //! columns, it goes on the free list and its next allocation bumps the generation; lookups
 //! validate the handle's generation before touching the columns.
 
-use sixm_common::{EntityId, Tick};
+use sixm_common::{ClientId, EntityId, Tick};
 
-use crate::entity::{EntityKind, EntitySlots, MovementState, Owner};
+use crate::entity::{EntityKind, EntitySlots, MovementState, Owner, Ownership, Seat};
 use crate::error::{Error, Result};
+use crate::grid::{DEFAULT_CELL_SIZE_M, SpatialGrid};
 
 /// Hard cap on live entities (networking.md §3: capacity 2 048).
 pub const MAX_ENTITIES: usize = 2_048;
@@ -27,16 +28,36 @@ const SPARE_SLOTS: usize = 64;
 pub struct StateClaim {
     /// New absolute position in metres, when present.
     pub position: Option<[f32; 3]>,
-    /// New heading in radians, when present.
-    pub heading: Option<f32>,
+    /// New yaw, pitch and roll in radians, when present; a ped only uses yaw.
+    pub rotation: Option<[f32; 3]>,
     /// New velocity in metres per second, when present.
     pub velocity: Option<[f32; 3]>,
+    /// New speed in metres per second, when present.
+    pub speed: Option<f32>,
     /// New movement state, when present.
     pub movement: Option<MovementState>,
     /// New cosmetic health value (0–255), when present.
     pub health: Option<u8>,
     /// New kind-specific flag bits, when present.
     pub flags: Option<u8>,
+}
+
+impl StateClaim {
+    /// Refuses NaN and infinities, which would poison every later distance check.
+    fn check_finite(&self) -> Result<()> {
+        finite("position", self.position.as_ref().map_or(&[], |v| &v[..]))?;
+        finite("rotation", self.rotation.as_ref().map_or(&[], |v| &v[..]))?;
+        finite("velocity", self.velocity.as_ref().map_or(&[], |v| &v[..]))?;
+        finite("speed", self.speed.as_slice())
+    }
+}
+
+fn finite(field: &'static str, values: &[f32]) -> Result<()> {
+    if values.iter().all(|value| value.is_finite()) {
+        Ok(())
+    } else {
+        Err(Error::NotFinite { field })
+    }
 }
 
 /// Confirmation that [`World::apply`] wrote a claim to a live entity.
@@ -51,17 +72,26 @@ pub struct Applied {
 /// The authoritative server world: generational handles over structure-of-arrays columns.
 #[derive(Debug)]
 pub struct World {
-    entities: EntitySlots,
-    kinds: Vec<EntityKind>,
-    models: Vec<u64>,
-    positions: Vec<[f32; 3]>,
-    headings: Vec<f32>,
-    velocities: Vec<[f32; 3]>,
-    movements: Vec<MovementState>,
-    healths: Vec<u8>,
-    flags: Vec<u8>,
-    owners: Vec<Owner>,
-    buckets: Vec<u16>,
+    now: Tick,
+    pub(crate) entities: EntitySlots,
+    grid: SpatialGrid,
+    pub(crate) kinds: Vec<EntityKind>,
+    pub(crate) models: Vec<u64>,
+    pub(crate) positions: Vec<[f32; 3]>,
+    pub(crate) velocities: Vec<[f32; 3]>,
+    pub(crate) rotations: Vec<[f32; 3]>,
+    pub(crate) speeds: Vec<f32>,
+    pub(crate) movements: Vec<MovementState>,
+    pub(crate) healths: Vec<u8>,
+    pub(crate) flags: Vec<u8>,
+    pub(crate) owners: Vec<Owner>,
+    pub(crate) ownerships: Vec<Ownership>,
+    pub(crate) players: Vec<Option<ClientId>>,
+    pub(crate) attachments: Vec<Option<EntityId>>,
+    pub(crate) seats: Vec<Option<Seat>>,
+    pub(crate) buckets: Vec<u16>,
+    pub(crate) last_update_ticks: Vec<Tick>,
+    pub(crate) violations: Vec<u8>,
 }
 
 impl World {
@@ -70,17 +100,26 @@ impl World {
     pub fn new() -> Self {
         let capacity = MAX_ENTITIES + SPARE_SLOTS;
         Self {
+            now: Tick(0),
             entities: EntitySlots::with_capacity(capacity),
+            grid: SpatialGrid::new(DEFAULT_CELL_SIZE_M, capacity),
             kinds: Vec::with_capacity(capacity),
             models: Vec::with_capacity(capacity),
             positions: Vec::with_capacity(capacity),
-            headings: Vec::with_capacity(capacity),
             velocities: Vec::with_capacity(capacity),
+            rotations: Vec::with_capacity(capacity),
+            speeds: Vec::with_capacity(capacity),
             movements: Vec::with_capacity(capacity),
             healths: Vec::with_capacity(capacity),
             flags: Vec::with_capacity(capacity),
             owners: Vec::with_capacity(capacity),
+            ownerships: Vec::with_capacity(capacity),
+            players: Vec::with_capacity(capacity),
+            attachments: Vec::with_capacity(capacity),
+            seats: Vec::with_capacity(capacity),
             buckets: Vec::with_capacity(capacity),
+            last_update_ticks: Vec::with_capacity(capacity),
+            violations: Vec::with_capacity(capacity),
         }
     }
 
@@ -88,7 +127,8 @@ impl World {
     ///
     /// Fails with [`Error::Capacity`] once [`MAX_ENTITIES`] entities are live; the caller checks
     /// model allowlists and positional bounds before calling this. The new entity starts at
-    /// [`MovementState::Idle`], zero velocity, full health and owned by [`Owner::Server`].
+    /// [`MovementState::Idle`], zero velocity, full health, held by [`Owner::Server`], and its
+    /// last update is the current tick.
     pub fn spawn(
         &mut self,
         kind: EntityKind,
@@ -97,6 +137,8 @@ impl World {
         heading: f32,
         bucket: u16,
     ) -> Result<EntityId> {
+        finite("position", &position)?;
+        finite("heading", &[heading])?;
         if self.entities.live_count() >= MAX_ENTITIES {
             return Err(Error::Capacity {
                 capacity: MAX_ENTITIES,
@@ -106,55 +148,79 @@ impl World {
         let id = self.entities.allocate()?;
         let index = id.index() as usize;
         if index == self.kinds.len() {
-            self.kinds.push(kind);
-            self.models.push(model);
-            self.positions.push(position);
-            self.headings.push(heading);
-            self.velocities.push([0.0; 3]);
-            self.movements.push(MovementState::Idle);
-            self.healths.push(u8::MAX);
-            self.flags.push(0);
-            self.owners.push(Owner::Server);
-            self.buckets.push(bucket);
-        } else {
-            debug_assert!(index < self.kinds.len(), "slot table and columns diverge");
-            self.kinds[index] = kind;
-            self.models[index] = model;
-            self.positions[index] = position;
-            self.headings[index] = heading;
-            self.velocities[index] = [0.0; 3];
-            self.movements[index] = MovementState::Idle;
-            self.healths[index] = u8::MAX;
-            self.flags[index] = 0;
-            self.owners[index] = Owner::Server;
-            self.buckets[index] = bucket;
+            self.open_slot();
         }
+        self.kinds[index] = kind;
+        self.models[index] = model;
+        self.positions[index] = position;
+        self.velocities[index] = [0.0; 3];
+        self.rotations[index] = [heading, 0.0, 0.0];
+        self.speeds[index] = 0.0;
+        self.movements[index] = MovementState::Idle;
+        self.healths[index] = u8::MAX;
+        self.flags[index] = 0;
+        self.owners[index] = Owner::Server;
+        self.ownerships[index] = Ownership::Held;
+        self.players[index] = None;
+        self.attachments[index] = None;
+        self.seats[index] = None;
+        self.buckets[index] = bucket;
+        self.last_update_ticks[index] = self.now;
+        self.violations[index] = 0;
+        self.grid.insert(id, kind, position);
         Ok(id)
+    }
+
+    /// Lengthens every column by one slot; the caller fills it.
+    fn open_slot(&mut self) {
+        self.kinds.push(EntityKind::Ped);
+        self.models.push(0);
+        self.positions.push([0.0; 3]);
+        self.velocities.push([0.0; 3]);
+        self.rotations.push([0.0; 3]);
+        self.speeds.push(0.0);
+        self.movements.push(MovementState::Idle);
+        self.healths.push(u8::MAX);
+        self.flags.push(0);
+        self.owners.push(Owner::Server);
+        self.ownerships.push(Ownership::Held);
+        self.players.push(None);
+        self.attachments.push(None);
+        self.seats.push(None);
+        self.buckets.push(0);
+        self.last_update_ticks.push(self.now);
+        self.violations.push(0);
     }
 
     /// Despawns a live entity. Returns `false` when the handle is unknown, already despawned or
     /// stale, leaving the world unchanged.
     pub fn despawn(&mut self, id: EntityId) -> bool {
+        self.grid.remove(id);
         self.entities.release(id)
     }
 
     /// Applies a validated update to a live entity.
     ///
-    /// The handle is resolved before any column is touched, so a stale or unknown handle
-    /// returns [`Error::NoSuchEntity`] with no partial write.
+    /// The handle and the claim are checked before any column is touched, so a stale handle
+    /// ([`Error::NoSuchEntity`]) or a NaN ([`Error::NotFinite`]) never leaves a partial write.
+    /// Whether the claim is *plausible* is `sixm-sync`'s decision, taken before this call. Kind,
+    /// model, ownership and seats are not part of a claim, so no update can change them.
     pub fn apply(&mut self, id: EntityId, claim: &StateClaim, tick: Tick) -> Result<Applied> {
-        let index = self
-            .live_index(id)
-            .ok_or(Error::NoSuchEntity { entity: id })?;
+        let index = self.require(id)?;
+        claim.check_finite()?;
 
         if let Some(position) = claim.position {
             self.positions[index] = position;
+            self.grid.insert(id, self.kinds[index], position);
         }
-        if let Some(heading) = claim.heading {
-            self.headings[index] = heading;
+        if let Some(rotation) = claim.rotation {
+            self.rotations[index] = rotation;
         }
         if let Some(velocity) = claim.velocity {
             self.velocities[index] = velocity;
+        }
+        if let Some(speed) = claim.speed {
+            self.speeds[index] = speed;
         }
         if let Some(movement) = claim.movement {
             self.movements[index] = movement;
@@ -165,8 +231,72 @@ impl World {
         if let Some(flags) = claim.flags {
             self.flags[index] = flags;
         }
+        self.last_update_ticks[index] = tick;
 
         Ok(Applied { entity: id, tick })
+    }
+
+    /// Records who simulates an entity and where it stands in the ownership cycle.
+    pub fn set_ownership(&mut self, id: EntityId, owner: Owner, state: Ownership) -> Result<()> {
+        let index = self.require(id)?;
+        self.owners[index] = owner;
+        self.ownerships[index] = state;
+        Ok(())
+    }
+
+    /// Marks an entity as the ped of a player, or of nobody.
+    pub fn set_player(&mut self, id: EntityId, player: Option<ClientId>) -> Result<()> {
+        let index = self.require(id)?;
+        self.players[index] = player;
+        Ok(())
+    }
+
+    /// Seats an entity in a live vehicle. Occupancy rules are the caller's.
+    pub fn attach(&mut self, id: EntityId, vehicle: EntityId, seat: Seat) -> Result<()> {
+        let index = self.require(id)?;
+        self.require(vehicle)?;
+        self.attachments[index] = Some(vehicle);
+        self.seats[index] = Some(seat);
+        Ok(())
+    }
+
+    /// Takes an entity out of whatever vehicle it sits in.
+    pub fn detach(&mut self, id: EntityId) -> Result<()> {
+        let index = self.require(id)?;
+        self.attachments[index] = None;
+        self.seats[index] = None;
+        Ok(())
+    }
+
+    /// Stores an entity's validation violation count.
+    pub fn set_violations(&mut self, id: EntityId, count: u8) -> Result<()> {
+        let index = self.require(id)?;
+        self.violations[index] = count;
+        Ok(())
+    }
+
+    /// The tick being simulated.
+    pub fn now(&self) -> Tick {
+        self.now
+    }
+
+    pub(crate) fn set_now(&mut self, now: Tick) {
+        self.now = now;
+    }
+
+    /// The spatial index over every live entity. Spawn, despawn and apply keep it current.
+    pub fn grid(&self) -> &SpatialGrid {
+        &self.grid
+    }
+
+    /// Derives the spatial index again from the columns.
+    pub fn rebuild_grid(&mut self) {
+        self.grid.clear();
+        for id in self.entities.live_ids() {
+            let index = id.index() as usize;
+            self.grid
+                .insert(id, self.kinds[index], self.positions[index]);
+        }
     }
 
     /// Whether `id` is a live handle with the slot's current generation.
@@ -199,113 +329,13 @@ impl World {
         self.entities.slot_count()
     }
 
-    /// The entity kind.
-    pub fn kind(&self, id: EntityId) -> Option<EntityKind> {
-        self.live_index(id).map(|index| self.kinds[index])
-    }
-
-    /// The spawn-time model id.
-    pub fn model(&self, id: EntityId) -> Option<u64> {
-        self.live_index(id).map(|index| self.models[index])
-    }
-
-    /// The entity's absolute position in metres.
-    pub fn position(&self, id: EntityId) -> Option<[f32; 3]> {
-        self.live_index(id).map(|index| self.positions[index])
-    }
-
-    /// The entity's heading in radians.
-    pub fn heading(&self, id: EntityId) -> Option<f32> {
-        self.live_index(id).map(|index| self.headings[index])
-    }
-
-    /// The entity's velocity in metres per second.
-    pub fn velocity(&self, id: EntityId) -> Option<[f32; 3]> {
-        self.live_index(id).map(|index| self.velocities[index])
-    }
-
-    /// The entity's movement state.
-    pub fn movement(&self, id: EntityId) -> Option<MovementState> {
-        self.live_index(id).map(|index| self.movements[index])
-    }
-
-    /// The entity's cosmetic health value (0–255).
-    pub fn health(&self, id: EntityId) -> Option<u8> {
-        self.live_index(id).map(|index| self.healths[index])
-    }
-
-    /// The entity's kind-specific flag bits.
-    pub fn flags(&self, id: EntityId) -> Option<u8> {
-        self.live_index(id).map(|index| self.flags[index])
-    }
-
-    /// The entity's simulating owner.
-    pub fn owner(&self, id: EntityId) -> Option<Owner> {
-        self.live_index(id).map(|index| self.owners[index])
-    }
-
-    /// The entity's routing bucket.
-    pub fn bucket(&self, id: EntityId) -> Option<u16> {
-        self.live_index(id).map(|index| self.buckets[index])
-    }
-
-    /// The contiguous generation column, one entry per slot.
-    pub fn generation_column(&self) -> &[u16] {
-        self.entities.generation_column()
-    }
-
-    /// The contiguous kind column, one entry per slot.
-    pub fn kind_column(&self) -> &[EntityKind] {
-        &self.kinds
-    }
-
-    /// The contiguous model column, one entry per slot.
-    pub fn model_column(&self) -> &[u64] {
-        &self.models
-    }
-
-    /// The contiguous position column, one entry per slot.
-    pub fn position_column(&self) -> &[[f32; 3]] {
-        &self.positions
-    }
-
-    /// The contiguous heading column, one entry per slot.
-    pub fn heading_column(&self) -> &[f32] {
-        &self.headings
-    }
-
-    /// The contiguous velocity column, one entry per slot.
-    pub fn velocity_column(&self) -> &[[f32; 3]] {
-        &self.velocities
-    }
-
-    /// The contiguous movement-state column, one entry per slot.
-    pub fn movement_column(&self) -> &[MovementState] {
-        &self.movements
-    }
-
-    /// The contiguous health column, one entry per slot.
-    pub fn health_column(&self) -> &[u8] {
-        &self.healths
-    }
-
-    /// The contiguous flags column, one entry per slot.
-    pub fn flags_column(&self) -> &[u8] {
-        &self.flags
-    }
-
-    /// The contiguous owner column, one entry per slot.
-    pub fn owner_column(&self) -> &[Owner] {
-        &self.owners
-    }
-
-    /// The contiguous routing-bucket column, one entry per slot.
-    pub fn bucket_column(&self) -> &[u16] {
-        &self.buckets
-    }
-
-    fn live_index(&self, id: EntityId) -> Option<usize> {
+    pub(crate) fn live_index(&self, id: EntityId) -> Option<usize> {
         self.entities.is_live(id).then(|| id.index() as usize)
+    }
+
+    fn require(&self, id: EntityId) -> Result<usize> {
+        self.live_index(id)
+            .ok_or(Error::NoSuchEntity { entity: id })
     }
 }
 
