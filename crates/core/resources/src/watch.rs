@@ -30,7 +30,9 @@ pub struct Watcher {
 #[derive(Debug)]
 struct Folder {
     root: PathBuf,
-    stamp: u64,
+    /// `None` until the first look, which counts as a change: somebody may have saved a file since
+    /// the package was read.
+    stamp: Option<u64>,
     /// When it changed last, until somebody was told.
     changed: Option<MonotonicUs>,
     told: Option<MonotonicUs>,
@@ -43,9 +45,9 @@ impl Watcher {
         let mut known = std::mem::take(&mut self.folders);
         for (name, root) in folders {
             let known = known.remove(&name).filter(|folder| folder.root == root);
-            let folder = known.unwrap_or_else(|| Folder {
-                stamp: stamp(&root),
+            let folder = known.unwrap_or(Folder {
                 root,
+                stamp: None,
                 changed: None,
                 told: None,
             });
@@ -54,14 +56,14 @@ impl Watcher {
     }
 
     /// Looks at all folders, and returns the resources that changed and have been quiet since. Each
-    /// is returned once per change.
+    /// is returned once per change, and once after the first look at it.
     pub fn look(&mut self, now: MonotonicUs) -> Vec<ResourceName> {
         let is_past = |then: MonotonicUs, wait: Duration| {
             u128::try_from(now.0 - then.0).is_ok_and(|since| since >= wait.as_micros())
         };
         let mut changed = Vec::new();
         for (name, folder) in &mut self.folders {
-            let stamp = stamp(&folder.root);
+            let stamp = Some(stamp(&folder.root));
             if stamp != folder.stamp {
                 folder.stamp = stamp;
                 folder.changed = Some(now);
@@ -143,9 +145,12 @@ mod tests {
         let mut watcher = Watcher::default();
         watcher.watch([(phone.clone(), root.clone())]);
         let none: [ResourceName; 0] = [];
+        let save = |name: &str, text: &str| std::fs::write(root.join(name), text).expect("saved");
+        save("server/main.lua", "saved before the first look");
+        assert_eq!(watcher.look(at(-1000)), none);
+        assert_eq!(watcher.look(at(-800)), std::slice::from_ref(&phone));
         assert_eq!(watcher.look(at(0)), none);
 
-        let save = |name: &str, text: &str| std::fs::write(root.join(name), text).expect("saved");
         save("server/main.lua", "one");
         save("resource.toml", "two");
         assert_eq!(watcher.look(at(100)), none);
