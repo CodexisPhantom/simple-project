@@ -91,6 +91,7 @@ impl LocalEvents {
         let Some(lua) = caller.handlers().lua() else {
             return Ok(());
         };
+        caller.meter().counts().events_in.add();
         // The tables are in the state, where they count, and each handler has its own.
         let runs = functions.into_iter().map(|function| {
             let payload = payload.clone().into_script(&lua)?;
@@ -158,6 +159,7 @@ impl Events for LocalEvents {
     }
 
     fn trigger_local(&self, caller: &Caller, event: &str, payload: Payload) -> HostResult<()> {
+        caller.meter().counts().events_out.add();
         self.fire(caller, event, &payload, None)
     }
 
@@ -175,6 +177,7 @@ impl Events for LocalEvents {
             let why = "only a client sends events to the server";
             return Err(HostError::new(ErrorKind::InvalidArgument, why));
         }
+        caller.meter().counts().events_out.add();
         self.net.send_to_server(caller, event, &payload)
     }
 
@@ -189,6 +192,7 @@ impl Events for LocalEvents {
             let why = "only the server sends events to clients";
             return Err(HostError::new(ErrorKind::InvalidArgument, why));
         }
+        caller.meter().counts().events_out.add();
         self.net.send_to_clients(caller, event, target, &payload)
     }
 }

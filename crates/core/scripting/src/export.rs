@@ -230,7 +230,10 @@ impl Exports for LocalExports {
             target.vm.call(tick, &thread, arguments, caller.meter())
         };
         match ran {
-            Ok((Outcome::Finished, returned)) => answer(export, &target, returned),
+            Ok((Outcome::Finished, returned)) => {
+                to.meter().counts().exports.add();
+                answer(export, &target, returned)
+            }
             Ok(_) => {
                 let why = format!("`{name}` of `{resource_name}` yielded, and it has to answer");
                 Err(HostError::new(ErrorKind::ExportYielded, why))

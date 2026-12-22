@@ -56,6 +56,13 @@ impl Running {
         self.resources().values().cloned().collect()
     }
 
+    /// Shows each to `look`. It must not ask for another one.
+    pub(crate) fn each(&self, mut look: impl FnMut(ResourceId, &Resource)) {
+        for (&id, resource) in &*self.resources() {
+            look(id, resource);
+        }
+    }
+
     pub(crate) fn tick(&self) -> u64 {
         self.tick.load(Ordering::Relaxed)
     }
