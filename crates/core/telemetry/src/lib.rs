@@ -4,7 +4,7 @@
 //! The metrics registry, the crash record, the position log, the log paths and the
 //! clock abstraction (ADR-0025). M0-007 provides `Role`, the path tree and `Clock`;
 //! M0-008 adds the metrics registry, histograms, snapshots and the log-line,
-//! table and JSON renderers (`metrics`). The crash record and panic hook are also
+//! table and JSON renderers (`metrics`), and M3-011 the operator's console (`console`). The crash record and panic hook are also
 //! provided here; the position log format, writer, reader and `compare` live in
 //! `position_log`. Nothing here sends anything anywhere (observability.md §2.6).
 //!
@@ -22,14 +22,15 @@
 //! `data_dir(role)`, `log_dir(role)`, `dump_dir(role)`, `dump_file_name(...)`,
 //! `crash_record_path(...)`, `status_dir()`, `launch_dir()`, `session_dir(session_id)` and
 //! `Role` (module `paths`), `Counter`, `Gauge`, `Histogram`, `Registry`, `Sample`,
-//! `MetricKind`, `MetricSpec`, `METRIC_TABLE` and `names` (module `metrics`,
-//! renderers in `metrics::export`), `CrashRecord` and
+//! `MetricsReader`, `MetricKind`, `MetricSpec`, `METRIC_TABLE` and `names` (module `metrics`,
+//! renderers in `metrics::export`), `Console` and `console::metrics`, `CrashRecord` and
 //! `crash::panic_hook::install(role)` (module `crash`), [`position_log::PositionLogWriter`]
 //! and [`position_log::read_position_log`] (module `position_log`), and
 //! `Error` / `Result` (module `error`).
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod console;
 pub mod crash;
 pub mod error;
 pub mod metrics;
@@ -37,6 +38,7 @@ pub mod paths;
 pub mod position_log;
 
 pub use clock::{Clock, MonotonicUs, SystemClock, VirtualClock};
+pub use console::Console;
 pub use crash::CrashRecord;
 pub use error::{Error, Result};
 pub use metrics::{Counter, Gauge, Histogram, Registry, Sample};

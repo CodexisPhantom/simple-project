@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 pub mod export;
 pub mod registry;
 
-pub use registry::{METRIC_TABLE, MetricKind, MetricSpec, Registry, names};
+pub use registry::{METRIC_TABLE, MetricKind, MetricSpec, MetricsReader, Registry, names};
 
 /// Number of atomic bucket slots in a [`Histogram`] (observability.md §5.1).
 ///
