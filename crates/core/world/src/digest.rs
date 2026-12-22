@@ -9,7 +9,7 @@
 
 use std::fmt;
 
-use sixm_common::Tick;
+use sixm_common::{EntityId, Tick};
 
 use crate::store::World;
 
@@ -28,28 +28,41 @@ pub struct WorldDigest {
 impl WorldDigest {
     /// Hashes slot, generation, position, heading and velocity of every live entity.
     pub fn of(world: &World) -> Self {
-        let mut hash = Fnv1a::default();
         let entities = world.entities().map(|id| {
             let slot = id.index() as usize;
-            let mut entity = Fnv1a::default();
-            let mut add = |bytes: &[u8]| {
-                hash.add(bytes);
-                entity.add(bytes);
-            };
-            add(&id.index().to_le_bytes());
-            add(&id.generation().to_le_bytes());
             let [heading, ..] = world.rotations[slot];
-            let position = world.positions[slot].into_iter();
-            for value in position.chain([heading]).chain(world.velocities[slot]) {
-                // The bits, so that the smallest change counts.
-                add(&value.to_bits().to_le_bytes());
-            }
-            // Half of it is enough to tell which entity differs.
-            (id.index(), (entity.0 ^ (entity.0 >> 32)) as u32)
+            (id, world.positions[slot], heading, world.velocities[slot])
         });
+        Self::new(world.now(), entities)
+    }
+
+    /// Like [`of`](Self::of), for a side that holds no [`World`]: id, position, heading and
+    /// velocity of each entity, by slot.
+    pub fn new(
+        tick: Tick,
+        entities: impl IntoIterator<Item = (EntityId, [f32; 3], f32, [f32; 3])>,
+    ) -> Self {
+        let mut hash = Fnv1a::default();
+        let entities = entities
+            .into_iter()
+            .map(|(id, position, heading, velocity)| {
+                let mut entity = Fnv1a::default();
+                let mut add = |bytes: &[u8]| {
+                    hash.add(bytes);
+                    entity.add(bytes);
+                };
+                add(&id.index().to_le_bytes());
+                add(&id.generation().to_le_bytes());
+                for value in position.into_iter().chain([heading]).chain(velocity) {
+                    // The bits, so that the smallest change counts.
+                    add(&value.to_bits().to_le_bytes());
+                }
+                // Half of it is enough to tell which entity differs.
+                (id.index(), (entity.0 ^ (entity.0 >> 32)) as u32)
+            });
         let entities = entities.collect();
         Self {
-            tick: world.now(),
+            tick,
             hash: hash.0,
             entities,
         }
