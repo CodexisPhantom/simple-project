@@ -68,7 +68,7 @@ impl EntityHandle {
 /// Why a handle allocation failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandleTableError {
-    /// All 4 096 live handles are in use. Interest management acts on this by shrinking the
+    /// As many handles are live as the table allows. Interest management acts on this by shrinking the
     /// client's tracked set before the next allocation.
     Full,
 }
@@ -76,7 +76,7 @@ pub enum HandleTableError {
 impl fmt::Display for HandleTableError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Full => formatter.write_str("handle table is full (4 096 live handles)"),
+            Self::Full => formatter.write_str("handle table is full"),
         }
     }
 }
@@ -111,13 +111,16 @@ const EMPTY_SLOT: Slot = Slot {
 /// All 4 096 slots are owned up front, so a lookup, allocation or free allocates nothing. A freed
 /// slot stays reserved and its 4-bit generation increments, so the released handle is stale and
 /// the next allocation of that slot carries a different generation. The 4-bit generation wraps
-/// after 16 reuses; open question 9 of networking.md tracks whether M4 needs to revisit that.
+/// after 16 reuses; [`HandleTable::wraps`] counts how often, which open question 9 of
+/// networking.md needs to decide whether 4 bits are enough.
 #[derive(Debug)]
 pub struct HandleTable {
     slots: Box<[Slot]>,
     buckets: Box<[u16]>,
     free_head: u16,
     live: usize,
+    limit: usize,
+    wraps: u64,
 }
 
 impl HandleTable {
@@ -126,6 +129,12 @@ impl HandleTable {
 
     /// Creates an empty table with all 4 096 slots on the free list.
     pub fn new() -> Self {
+        Self::with_limit(MAX_HANDLES)
+    }
+
+    /// Creates an empty table that never holds more than `limit` handles at once: the number of
+    /// entities the client's game build can take. It changes nothing on the wire.
+    pub fn with_limit(limit: usize) -> Self {
         let mut slots = vec![EMPTY_SLOT; MAX_HANDLES];
         for (index, slot) in slots.iter_mut().enumerate() {
             slot.next = if index + 1 < MAX_HANDLES {
@@ -139,19 +148,21 @@ impl HandleTable {
             buckets: vec![NONE; BUCKET_COUNT].into_boxed_slice(),
             free_head: 0,
             live: 0,
+            limit: limit.min(MAX_HANDLES),
+            wraps: 0,
         }
     }
 
     /// Returns the handle for `entity`, allocating a free slot on first sight.
     ///
-    /// A second sighting of the same entity returns the same handle. When all 4 096 slots are
-    /// live this returns [`HandleTableError::Full`] without evicting anything.
+    /// A second sighting of the same entity returns the same handle. When the limit is reached
+    /// this returns [`HandleTableError::Full`] without evicting anything.
     pub fn handle_for(&mut self, entity: EntityId) -> Result<EntityHandle, HandleTableError> {
         if let Some(index) = self.find_slot(entity) {
             let slot = self.slots[index];
             return Ok(EntityHandle::from_bits(handle_bits(index, slot.generation)));
         }
-        if self.live == MAX_HANDLES || self.free_head == NONE {
+        if self.live >= self.limit || self.free_head == NONE {
             return Err(HandleTableError::Full);
         }
 
@@ -211,6 +222,7 @@ impl HandleTable {
                 let freed = &mut self.slots[index];
                 freed.occupied = false;
                 freed.generation = next_generation(freed.generation);
+                self.wraps += u64::from(freed.generation == 0);
                 freed.next = self.free_head;
                 self.free_head = index as u16;
                 self.live -= 1;
@@ -226,6 +238,12 @@ impl HandleTable {
     /// Number of live handles currently allocated.
     pub fn len(&self) -> usize {
         self.live
+    }
+
+    /// How many times a slot's generation came back to zero. From then on a handle released 16
+    /// reuses ago would be valid again.
+    pub fn wraps(&self) -> u64 {
+        self.wraps
     }
 
     /// Whether no handles are allocated.

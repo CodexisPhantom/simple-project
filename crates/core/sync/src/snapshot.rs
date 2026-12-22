@@ -1,0 +1,186 @@
+//! The snapshot of one client: a header and one record per entity it sees, spread over as many
+//! datagrams as that takes (networking.md §5.2, §6).
+
+use sixm_common::{EntityId, Tick};
+use sixm_proto::{
+    CoordCodec, EntityHandle, HandleTable, MAX_DATAGRAM_PAYLOAD, Result, SnapshotEncoder,
+    SnapshotHeader, SnapshotSeq,
+};
+use sixm_world::World;
+
+use crate::config::SnapshotConfig;
+use crate::state::{EntityState, Occupants};
+
+/// What a snapshot is made from.
+#[derive(Clone, Copy, Debug)]
+pub struct View<'a> {
+    /// The world.
+    pub world: &'a World,
+    /// Its seats, refreshed this tick.
+    pub occupants: &'a Occupants,
+    /// The entities the client sees, most important first.
+    pub entities: &'a [EntityId],
+    /// The client's handles. An entity gets one when its spawn is announced.
+    pub handles: &'a HandleTable,
+}
+
+/// One record that was sent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sent {
+    /// The entity.
+    pub entity: EntityId,
+    /// The state the client will hold, which quantization makes differ from the world's. A later
+    /// snapshot must be encoded against this one, or the two ends drift apart.
+    pub state: EntityState,
+}
+
+/// What one snapshot cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotStats {
+    /// Datagrams sent.
+    pub datagrams: usize,
+    /// Their payload in bytes.
+    pub bytes: usize,
+    /// Records written.
+    pub records: usize,
+    /// Bits of those records, without headers and padding.
+    pub record_bits: u32,
+    /// Entities left out because they are gone or were not announced to the client: one handle
+    /// it does not know would make it drop the rest of the datagram.
+    pub unknown: usize,
+    /// Entities left out because they are outside the coordinates the wire can carry
+    /// (networking.md, open question 11).
+    pub out_of_range: usize,
+}
+
+/// Builds the snapshots of one client. It allocates when created, not after.
+#[derive(Debug)]
+pub struct SnapshotBuilder {
+    payload: usize,
+    scratch: Box<[u8; MAX_DATAGRAM_PAYLOAD]>,
+    next: SnapshotSeq,
+    sent: Vec<Sent>,
+}
+
+impl SnapshotBuilder {
+    /// A builder whose first snapshot has sequence 0.
+    pub fn new(config: &SnapshotConfig) -> Self {
+        Self {
+            payload: config.payload(),
+            scratch: Box::new([0; MAX_DATAGRAM_PAYLOAD]),
+            next: SnapshotSeq::default(),
+            sent: Vec::with_capacity(config.records()),
+        }
+    }
+
+    /// The header of the next snapshot, encoded against `baseline` or in full without one.
+    pub fn begin(&mut self, tick: Tick, baseline: Option<SnapshotSeq>) -> SnapshotHeader {
+        let seq = self.next;
+        self.next = seq.next();
+        SnapshotHeader {
+            tick,
+            seq,
+            baseline,
+        }
+    }
+
+    /// Writes the snapshot `header` starts and passes each datagram to `send`.
+    ///
+    /// `baseline` gives the state of an entity in the snapshot the header names, `None` when it
+    /// was not in there. Every datagram carries the header, so losing one loses only its own
+    /// records. An unchanged entity still has a record, of 24 bits; a client that sees nobody
+    /// still gets the header.
+    pub fn write_datagrams<'b>(
+        &mut self,
+        header: &SnapshotHeader,
+        view: &View<'_>,
+        baseline: impl Fn(EntityId) -> Option<&'b EntityState>,
+        mut send: impl FnMut(&[u8]),
+    ) -> Result<SnapshotStats> {
+        self.sent.clear();
+        let mut stats = SnapshotStats::default();
+        let mut waiting = view
+            .entities
+            .iter()
+            .filter_map(|&entity| {
+                let state = EntityState::read(view.world, view.occupants, view.handles, entity);
+                let Some((handle, state)) = view.handles.lookup(entity).zip(state) else {
+                    stats.unknown += 1;
+                    return None;
+                };
+                if !in_range(&state) {
+                    stats.out_of_range += 1;
+                    return None;
+                }
+                Some((entity, handle, state))
+            })
+            .peekable();
+
+        let (mut datagrams, mut bytes, mut record_bits) = (0, 0, 0);
+        loop {
+            let mut out = SnapshotEncoder::new(&mut self.scratch[..self.payload], header)?;
+            let room = out.free_bits();
+            while let Some((entity, handle, now)) = waiting.peek() {
+                let Some(state) = write_record(&mut out, *handle, now, baseline(*entity))? else {
+                    break;
+                };
+                let entity = *entity;
+                self.sent.push(Sent { entity, state });
+                waiting.next();
+            }
+            record_bits += room - out.free_bits();
+            let datagram = out.finish()?;
+            datagrams += 1;
+            bytes += datagram.len();
+            send(datagram);
+            if waiting.peek().is_none() {
+                break;
+            }
+        }
+        drop(waiting);
+        Ok(SnapshotStats {
+            datagrams,
+            bytes,
+            records: self.sent.len(),
+            record_bits,
+            ..stats
+        })
+    }
+
+    /// The records of the last snapshot, to keep as the baseline of a later one.
+    pub fn sent(&self) -> &[Sent] {
+        &self.sent
+    }
+}
+
+/// `None` when the record does not fit what is left of the datagram.
+fn write_record(
+    out: &mut SnapshotEncoder<'_>,
+    handle: EntityHandle,
+    now: &EntityState,
+    base: Option<&EntityState>,
+) -> Result<Option<EntityState>> {
+    Ok(match (now, base) {
+        (EntityState::Ped(now), Some(EntityState::Ped(base))) => out
+            .write_ped(handle, now, Some(base))?
+            .map(EntityState::Ped),
+        (EntityState::Ped(now), _) => out.write_ped(handle, now, None)?.map(EntityState::Ped),
+        (EntityState::Vehicle(now), Some(EntityState::Vehicle(base))) => out
+            .write_vehicle(handle, now, Some(base))?
+            .map(EntityState::Vehicle),
+        (EntityState::Vehicle(now), _) => out
+            .write_vehicle(handle, now, None)?
+            .map(EntityState::Vehicle),
+    })
+}
+
+/// The codec would clamp a position beyond its range to a place the entity is not at.
+fn in_range(state: &EntityState) -> bool {
+    let position = match state {
+        EntityState::Ped(ped) => ped.position,
+        EntityState::Vehicle(vehicle) => vehicle.position,
+    };
+    position
+        .iter()
+        .all(|axis| axis.abs() < CoordCodec::ABSOLUTE.range)
+}

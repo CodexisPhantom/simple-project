@@ -1,0 +1,264 @@
+//! From the columns of the world to the states a record carries (networking.md §5.3–§5.4).
+
+use sixm_common::EntityId;
+use sixm_proto::control::Seat;
+use sixm_proto::state::SEAT_COUNT;
+use sixm_proto::{
+    HandleTable, MovementState, Occupancy, PedFlags, PedState, VehicleFlags, VehicleState,
+};
+use sixm_world::{EntityKind, Ownership, World};
+
+/// The replicated state of one entity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EntityState {
+    /// Of a ped.
+    Ped(PedState),
+    /// Of a vehicle.
+    Vehicle(VehicleState),
+}
+
+impl EntityState {
+    /// Reads `entity` from the world as the client that owns `handles` will see it. `None` when
+    /// it is gone.
+    pub fn read(
+        world: &World,
+        occupants: &Occupants,
+        handles: &HandleTable,
+        entity: EntityId,
+    ) -> Option<Self> {
+        if !world.is_live(entity) {
+            return None;
+        }
+        let slot = entity.index() as usize;
+        Some(match world.kind_column()[slot] {
+            EntityKind::Ped => Self::Ped(PedState {
+                position: world.position_column()[slot],
+                yaw: world.rotation_column()[slot][0],
+                movement: movement(world.movement_column()[slot]),
+                speed: world.speed_column()[slot],
+                health: world.health_column()[slot],
+                flags: ped_flags(world, entity),
+            }),
+            EntityKind::Vehicle => Self::Vehicle(VehicleState {
+                position: world.position_column()[slot],
+                rotation: world.rotation_column()[slot],
+                velocity: world.velocity_column()[slot],
+                flags: VehicleFlags::from_wire(world.flags_column()[slot]),
+                occupancy: occupants.occupancy(entity, handles),
+            }),
+        })
+    }
+}
+
+/// Who sits in what, as the server decided. Built once per tick: a ped knows its vehicle, and
+/// looking for the peds of every vehicle for every client would cost far more than the encoding.
+#[derive(Debug, Default)]
+pub struct Occupants {
+    /// By vehicle slot, then by seat.
+    seats: Vec<[Option<EntityId>; SEAT_COUNT]>,
+}
+
+impl Occupants {
+    /// Reads the seats of `world` again. Allocates only when the world has more slots than ever
+    /// before.
+    pub fn refresh(&mut self, world: &World) {
+        self.seats.clear();
+        self.seats.resize(world.slot_count(), [None; SEAT_COUNT]);
+        for ped in world.entities() {
+            if let Some(vehicle) = world.attached_to(ped)
+                && let Some(seat) = world.seat(ped)
+            {
+                self.seats[vehicle.index() as usize][seat as usize] = Some(ped);
+            }
+        }
+    }
+
+    /// The occupants of `vehicle` that the client knows. One it was not told about yet cannot be
+    /// named; the seat is sent when it can.
+    fn occupancy(&self, vehicle: EntityId, handles: &HandleTable) -> Occupancy {
+        const SEATS: [Seat; SEAT_COUNT] = [
+            Seat::Driver,
+            Seat::FrontRight,
+            Seat::RearLeft,
+            Seat::RearRight,
+        ];
+        let Some(occupants) = self.seats.get(vehicle.index() as usize) else {
+            return Occupancy::EMPTY;
+        };
+        SEATS
+            .into_iter()
+            .zip(occupants)
+            .fold(
+                Occupancy::EMPTY,
+                |occupancy, (seat, occupant)| match occupant.and_then(|ped| handles.lookup(ped)) {
+                    Some(handle) => occupancy.with(seat, handle),
+                    None => occupancy,
+                },
+            )
+    }
+}
+
+/// The owner reports its flags, but only the server knows who is attached or held in place.
+fn ped_flags(world: &World, ped: EntityId) -> PedFlags {
+    let slot = ped.index() as usize;
+    let mut flags = PedFlags::from_wire(world.flags_column()[slot] & !PedFlags::ATTACHED.wire());
+    if world.attached_to(ped).is_some() {
+        flags = flags.with(PedFlags::ATTACHED);
+    }
+    if matches!(world.ownership_column()[slot], Ownership::Frozen { .. }) {
+        flags = flags.with(PedFlags::FROZEN);
+    }
+    flags
+}
+
+fn movement(state: sixm_world::MovementState) -> MovementState {
+    use sixm_world::MovementState as World;
+    match state {
+        World::Idle => MovementState::Idle,
+        World::Walk => MovementState::Walk,
+        World::Run => MovementState::Run,
+        World::Sprint => MovementState::Sprint,
+        World::Jump => MovementState::Jump,
+        World::Fall => MovementState::Fall,
+        World::Land => MovementState::Land,
+        World::Climb => MovementState::Climb,
+        World::Swim => MovementState::Swim,
+        World::EnterVehicle => MovementState::EnterVehicle,
+        World::InVehicle => MovementState::InVehicle,
+        World::Dead => MovementState::Dead,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sixm_common::Tick;
+    use sixm_world::{Owner, StateClaim};
+
+    fn spawn(world: &mut World, kind: EntityKind) -> EntityId {
+        world.spawn(kind, 1, [1.0, 2.0, 3.0], 0.5, 0).expect("room")
+    }
+
+    /// Every column reaches its field.
+    #[test]
+    fn mapping_covers_every_column() {
+        let mut world = World::new();
+        let (ped, vehicle) = (
+            spawn(&mut world, EntityKind::Ped),
+            spawn(&mut world, EntityKind::Vehicle),
+        );
+        let claim = StateClaim {
+            position: Some([4.0, 5.0, 6.0]),
+            rotation: Some([1.0, 0.1, 0.2]),
+            velocity: Some([7.0, 8.0, 9.0]),
+            speed: Some(3.0),
+            movement: Some(sixm_world::MovementState::Sprint),
+            health: Some(77),
+            flags: Some(PedFlags::ON_FOOT.wire()),
+        };
+        world.apply(ped, &claim, Tick(1)).expect("ped");
+        world.apply(vehicle, &claim, Tick(1)).expect("vehicle");
+        let (occupants, handles) = (Occupants::default(), HandleTable::new());
+        let read = |id| EntityState::read(&world, &occupants, &handles, id);
+        assert_eq!(
+            read(ped),
+            Some(EntityState::Ped(PedState {
+                position: [4.0, 5.0, 6.0],
+                yaw: 1.0,
+                movement: MovementState::Sprint,
+                speed: 3.0,
+                health: 77,
+                flags: PedFlags::ON_FOOT,
+            }))
+        );
+        assert_eq!(
+            read(vehicle),
+            Some(EntityState::Vehicle(VehicleState {
+                position: [4.0, 5.0, 6.0],
+                rotation: [1.0, 0.1, 0.2],
+                velocity: [7.0, 8.0, 9.0],
+                flags: VehicleFlags::ENGINE_ON,
+                occupancy: Occupancy::EMPTY,
+            }))
+        );
+    }
+
+    /// Both enums list the states of networking.md §5.3 in the same order.
+    #[test]
+    fn movement_states_keep_their_wire_value() {
+        use sixm_world::MovementState as World;
+        let states = [
+            World::Idle,
+            World::Walk,
+            World::Run,
+            World::Sprint,
+            World::Jump,
+            World::Fall,
+            World::Land,
+            World::Climb,
+            World::Swim,
+            World::EnterVehicle,
+            World::InVehicle,
+            World::Dead,
+        ];
+        assert_eq!(states.map(movement), MovementState::ALL);
+    }
+
+    #[test]
+    fn the_server_decides_who_is_attached_or_frozen() {
+        let mut world = World::new();
+        let ped = spawn(&mut world, EntityKind::Ped);
+        let vehicle = spawn(&mut world, EntityKind::Vehicle);
+        let claim = StateClaim {
+            flags: Some(PedFlags::ATTACHED.with(PedFlags::DEAD).wire()),
+            ..StateClaim::default()
+        };
+        world.apply(ped, &claim, Tick(1)).expect("claim");
+        assert_eq!(ped_flags(&world, ped), PedFlags::DEAD, "claimed only");
+
+        world
+            .attach(ped, vehicle, sixm_world::Seat::RearLeft)
+            .expect("attach");
+        let frozen = Ownership::Frozen {
+            until: Tick(9),
+            wronged: true,
+        };
+        world
+            .set_ownership(ped, Owner::Server, frozen)
+            .expect("freeze");
+        let expected = PedFlags::DEAD
+            .with(PedFlags::ATTACHED)
+            .with(PedFlags::FROZEN);
+        assert_eq!(ped_flags(&world, ped), expected);
+    }
+
+    #[test]
+    fn occupants_are_named_by_the_handles_of_the_client() {
+        let mut world = World::new();
+        let driver = spawn(&mut world, EntityKind::Ped);
+        let passenger = spawn(&mut world, EntityKind::Ped);
+        let vehicle = spawn(&mut world, EntityKind::Vehicle);
+        world
+            .attach(driver, vehicle, sixm_world::Seat::Driver)
+            .expect("driver");
+        world
+            .attach(passenger, vehicle, sixm_world::Seat::RearRight)
+            .expect("passenger");
+        let mut occupants = Occupants::default();
+        occupants.refresh(&world);
+
+        let mut handles = HandleTable::new();
+        assert_eq!(occupants.occupancy(vehicle, &handles), Occupancy::EMPTY);
+        let handle = handles.handle_for(passenger).expect("handle");
+        assert_eq!(
+            occupants.occupancy(vehicle, &handles),
+            Occupancy::EMPTY.with(Seat::RearRight, handle)
+        );
+
+        world.detach(passenger).expect("detach");
+        world.despawn(driver);
+        occupants.refresh(&world);
+        handles.handle_for(driver).expect("handle");
+        assert_eq!(occupants.occupancy(vehicle, &handles), Occupancy::EMPTY);
+    }
+}
