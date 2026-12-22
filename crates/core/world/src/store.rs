@@ -251,6 +251,13 @@ impl World {
         Ok(())
     }
 
+    /// Moves an entity to another routing bucket. What it is attached to stays where it is.
+    pub fn set_bucket(&mut self, id: EntityId, bucket: u16) -> Result<()> {
+        let index = self.require(id)?;
+        self.buckets[index] = bucket;
+        Ok(())
+    }
+
     /// Seats an entity in a live vehicle. Occupancy rules are the caller's.
     pub fn attach(&mut self, id: EntityId, vehicle: EntityId, seat: Seat) -> Result<()> {
         let index = self.require(id)?;

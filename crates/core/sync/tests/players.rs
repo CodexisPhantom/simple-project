@@ -8,9 +8,10 @@ use sixm_proto::update::InputFrame;
 use sixm_proto::{ControlMessage, LeaveReason, MAX_DATAGRAM_PAYLOAD, MovementState};
 use sixm_sync::{
     CreateConfig, Creator, EntityState, ModelList, Players, PlayersConfig, Replica, SnapshotConfig,
+    simulator,
 };
 use sixm_telemetry::metrics::{Counter, Registry};
-use sixm_world::{EntityKind, WorldTick};
+use sixm_world::{EntityKind, Owner, Ownership, Seat, WorldTick};
 
 struct Server {
     world: WorldTick,
@@ -390,4 +391,68 @@ fn what_a_client_cannot_show_is_left_out_for_a_while() {
     let ticks = server.now.0 - failed_at.0;
     assert!((300..=310).contains(&ticks), "{ticks}");
     assert_eq!(server.rejects.get(), 0);
+}
+
+/// The next tick tells both, whoever's turn it is, and what a client is shown again it gets in full.
+#[test]
+fn players_in_two_buckets_do_not_see_each_other() {
+    let mut server = Server::new();
+    let mut clients = [server.join(1, 1), server.join(2, 1)];
+    server.ticks(30, &mut clients);
+    let seen = |clients: &[Client]| {
+        let remote = clients.iter().map(|it| it.replica.remote().count());
+        remote.collect::<Vec<_>>()
+    };
+    assert_eq!(seen(&clients), [1, 1]);
+
+    // What appears needs a snapshot, which is up to a tick away, and a tick on the link.
+    for (bucket, soon, expected) in [(9, 1, [0, 0]), (0, 3, [1, 1])] {
+        let (world, now) = (server.world.world_mut(), server.now);
+        let id = clients[1].id;
+        assert!(server.players.set_bucket(world, id, bucket, now));
+        assert!(!server.players.set_bucket(world, id, bucket, now), "again");
+        assert_eq!(server.players.bucket(id), Some(bucket));
+        server.ticks(soon, &mut clients);
+        assert_eq!(seen(&clients), expected, "bucket {bucket}");
+        server.ticks(30, &mut clients);
+        assert_eq!(seen(&clients), expected, "bucket {bucket}");
+    }
+    let shown = clients[0].replica.remote().next().expect("the other");
+    assert!(shown.state.is_some());
+    assert_eq!(server.rejects.get(), 0);
+}
+
+/// The car stays with the players of its bucket: at rest, empty, and for the next driver.
+#[test]
+fn a_driver_who_changes_bucket_leaves_the_car() {
+    let mut server = Server::new();
+    let mut clients = [server.join(1, 1), server.join(2, 1)];
+    let world = server.world.world_mut();
+    let car = world.spawn(EntityKind::Vehicle, 7, [5.0, 5.0, 0.0], 0.0, 0);
+    let car = car.expect("room");
+    server.ticks(10, &mut clients);
+
+    let peds = [0, 1].map(|index: usize| clients[index].ped.expect("a ped").0);
+    let world = server.world.world_mut();
+    for (ped, seat) in peds.into_iter().zip([Seat::Driver, Seat::FrontRight]) {
+        world.attach(ped, car, seat).expect("live");
+    }
+    let owner = Owner::Client(clients[0].id);
+    world
+        .set_ownership(car, owner, Ownership::Held)
+        .expect("live");
+    assert!(
+        server
+            .players
+            .set_bucket(world, clients[0].id, 4, server.now)
+    );
+
+    assert_eq!(peds.map(|ped| world.attached_to(ped)), [None, None]);
+    assert_eq!(peds.map(|ped| world.bucket(ped)), [Some(4), Some(0)]);
+    assert_eq!(world.bucket(car), Some(0));
+    assert_eq!(simulator(world, car), None);
+    // Nobody simulates it, so it would not leave by itself.
+    server.ticks(2, &mut clients);
+    let shows = |client: &Client| client.replica.remote().any(|it| it.entity == car);
+    assert_eq!([0, 1].map(|index| shows(&clients[index])), [false, true]);
 }
