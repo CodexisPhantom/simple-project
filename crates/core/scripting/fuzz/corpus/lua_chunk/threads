@@ -1,0 +1,1 @@
+CreateThread(function() while true do Wait(100) local ok, why = pcall(error, { 1 }) end end) SetTimeout(5, function() end)

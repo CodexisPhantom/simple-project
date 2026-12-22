@@ -28,21 +28,43 @@ const SCRIPT: &str = "RegisterCommand('move', function(_, args)
         GlobalState.said = { value = args.text, replicated = true }
     end)";
 
-/// What a client heard until the server said `text` to all.
-async fn until_said(client: &mut Client, text: &str) -> Vec<ControlMessage> {
+/// Waits until `count` entities came or went for each client, which is up to a few ticks later. Then
+/// has the script say `text`, and returns what each client heard until it did.
+async fn say(
+    server: &mut Server,
+    clients: [&mut Client; 2],
+    count: usize,
+    text: &str,
+) -> [Vec<ControlMessage>; 2] {
+    let mut heard = [Vec::new(), Vec::new()];
+    let is_change = |it: &ControlMessage| {
+        matches!(
+            it,
+            ControlMessage::EntitySpawned { .. } | ControlMessage::EntityExit { .. }
+        )
+    };
+    let [ann, bob] = clients;
+    for (client, heard) in [&mut *ann, &mut *bob].into_iter().zip(&mut heard) {
+        while heard.iter().filter(|it| is_change(it)).count() < count {
+            heard.push(client.hear().await);
+        }
+    }
+    server.type_line(&format!("say {text}"));
     let said = ControlMessage::StateBag {
         bag: BagScope::Global,
         key: "said".to_owned(),
         value: Some(BagValue::Text(text.to_owned())),
     };
-    let mut heard = Vec::new();
-    loop {
-        let message = client.hear().await;
-        if message == said {
-            return heard;
+    for (client, heard) in [ann, bob].into_iter().zip(&mut heard) {
+        loop {
+            let message = client.hear().await;
+            if message == said {
+                break;
+            }
+            heard.push(message);
         }
-        heard.push(message);
     }
+    heard
 }
 
 /// The players whose word changed, and how many entities came, went, and skies there were.
@@ -78,33 +100,27 @@ async fn players_in_two_buckets_share_neither_entities_nor_state() {
     let (ann_id, bob_id) = (ann.session, bob.session);
     let both = vec![(ann_id, true), (bob_id, true)];
 
-    server.type_line("say one");
-    for client in [&mut ann, &mut bob] {
-        let (words, [came, went, _]) = sum_up(&until_said(client, "one").await);
-        assert_eq!(words, both);
+    for heard in say(&mut server, [&mut ann, &mut bob], 2, "one").await {
         // Its own ped, and the other one.
-        assert_eq!((came, went), (2, 0));
+        let (words, [came, went, _]) = sum_up(&heard);
+        assert_eq!((words, came, went), (both.clone(), 2, 0));
     }
 
-    server.type_line(&format!("move {} 3", bob_id));
-    server.logs("player changed routing bucket");
-    server.type_line("say two");
-    for (client, other, skies) in [(&mut ann, bob_id, 0), (&mut bob, ann_id, 1)] {
-        let own = vec![(client.session, true)];
-        let (words, counts) = sum_up(&until_said(client, "two").await);
-        assert_eq!(words, [vec![(other, false)], own].concat());
-        assert_eq!(counts, [0, 1, skies]);
+    let sides = [(ann_id, bob_id, 0), (bob_id, ann_id, 1)];
+    server.type_line(&format!("move {bob_id} 3"));
+    let heard = say(&mut server, [&mut ann, &mut bob], 1, "two").await;
+    for (heard, (own, other, skies)) in heard.iter().zip(sides) {
+        let words = vec![(other, false), (own, true)];
+        assert_eq!(sum_up(heard), (words, [0, 1, skies]));
     }
 
-    server.type_line(&format!("move {} 0", bob_id));
-    server.logs("in 0");
-    server.type_line("say three");
-    for (client, other, skies) in [(&mut ann, bob_id, 0), (&mut bob, ann_id, 1)] {
-        let (words, counts) = sum_up(&until_said(client, "three").await);
-        assert_eq!(words, [vec![(other, true)], both.clone()].concat());
-        assert_eq!(counts, [1, 0, skies]);
+    server.type_line(&format!("move {bob_id} 0"));
+    let heard = say(&mut server, [&mut ann, &mut bob], 1, "three").await;
+    for (heard, (_, other, skies)) in heard.iter().zip(sides) {
+        let words = [vec![(other, true)], both.clone()].concat();
+        assert_eq!(sum_up(heard), (words, [1, 0, skies]));
     }
 
-    server.type_line(&format!("move {} 65536", bob_id));
+    server.type_line(&format!("move {bob_id} 65536"));
     server.logs("the last routing bucket is 65535, got 65536");
 }

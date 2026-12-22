@@ -1,0 +1,36 @@
+[package]
+name = "sixm-scripting-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+sixm-common = { path = "../../common" }
+sixm-proto = { path = "../../proto" }
+sixm-resources = { path = "../../resources" }
+sixm-scripting = { path = ".." }
+sixm-security = { path = "../../security" }
+sixm-telemetry = { path = "../../telemetry" }
+
+[[bin]]
+name = "host_function"
+path = "fuzz_targets/host_function.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lua_chunk"
+path = "fuzz_targets/lua_chunk.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1
+
+[workspace]

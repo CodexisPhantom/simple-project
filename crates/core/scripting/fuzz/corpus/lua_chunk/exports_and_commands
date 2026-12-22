@@ -1,0 +1,2 @@
+exports('all', function(a, b, c) return c end) print(exports.phone:all(1, "two", { "three" }))
+RegisterCommand('dial', function(source, args, line) print(args.sub, line) end)
