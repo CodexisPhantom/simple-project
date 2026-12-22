@@ -178,6 +178,7 @@ fn wait_outside_a_thread_is_an_error_that_says_so() {
     };
     let message = "invalid-argument: Wait works in a thread only; make one with CreateThread";
     assert_eq!((&*error.message, error.line), (message, 2));
+    assert_eq!(server.host.take_errors(), [*error]);
     // In a coroutine of a thread, a yield would go to the thread and not to the host.
     server.start(
         "races",

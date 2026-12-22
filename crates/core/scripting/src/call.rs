@@ -16,6 +16,7 @@ use sixm_security::{AuditEmitter, AuditKind, AuditRecord, AuditSubject, Resource
 use crate::budget::Meter;
 use crate::command::Command;
 use crate::convert::{self, FromScript, IntoScript};
+use crate::diagnostics::Origin;
 use crate::export::Export;
 use crate::generated::types::{ErrorKind, HandlerId, HostError};
 use crate::handlers::Handlers;
@@ -187,6 +188,14 @@ impl Caller {
             HostError::new(ErrorKind::NotFound, why)
         })?;
         lua.create_thread(function.clone()).map_err(too_much)
+    }
+
+    /// Where a coroutine comes from that the script makes now, in one that came from `maker`.
+    pub(crate) fn origin(&self, body: &'static str, maker: &Origin) -> Origin {
+        match self.handlers.lua() {
+            Some(lua) => Origin::made(body, &lua, &self.resource, maker),
+            None => maker.clone(),
+        }
     }
 
     /// Forgets a function the script gave.

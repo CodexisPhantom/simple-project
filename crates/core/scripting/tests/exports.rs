@@ -123,7 +123,7 @@ fn arguments_that_do_not_fit_are_an_error_where_the_call_is() {
         panic!("{error:?}");
     };
     assert_eq!((&*error.file, error.line), ("server/main.lua", 6));
-    let message = "invalid-argument: player: expected player, got a string";
+    let message = "schema-mismatch: player: expected player, got a string";
     assert_eq!(error.message, message);
 
     let errors = passes(

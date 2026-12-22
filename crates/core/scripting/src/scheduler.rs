@@ -12,6 +12,7 @@ use sixm_security::ResourceId;
 use sixm_telemetry::Clock;
 
 use crate::call::{Caller, HostResult};
+use crate::diagnostics::Origin;
 use crate::generated::api::Timers;
 use crate::generated::types::{ErrorKind, HandlerId, HostError, ThreadId, TimerId};
 
@@ -38,6 +39,7 @@ pub(crate) enum Work {
 pub(crate) struct Entry {
     pub(crate) resource: ResourceId,
     pub(crate) work: Work,
+    pub(crate) origin: Origin,
     /// Its place, which it keeps when a tick has no time for it.
     place: Place,
 }
@@ -64,6 +66,7 @@ struct Queue {
 struct Running {
     resource: ResourceId,
     thread: Thread,
+    origin: Origin,
     /// When it goes on, once it said so.
     due_us: Option<i64>,
 }
@@ -87,10 +90,11 @@ impl Queue {
         self.made
     }
 
-    fn add(&mut self, place: Place, resource: ResourceId, work: Work) {
+    fn add(&mut self, place: Place, resource: ResourceId, work: Work, origin: Origin) {
         let entry = Entry {
             resource,
             work,
+            origin,
             place,
         };
         self.due.insert(place, entry);
@@ -162,10 +166,11 @@ impl Scheduler {
     }
 
     /// Notes that `thread` runs, so that it can wait.
-    pub(crate) fn enter(&self, resource: ResourceId, thread: &Thread) {
+    pub(crate) fn enter(&self, entry: &Entry, thread: &Thread) {
         self.queue().running = Some(Running {
-            resource,
+            resource: entry.resource,
             thread: thread.clone(),
+            origin: entry.origin.clone(),
             due_us: None,
         });
     }
@@ -180,7 +185,25 @@ impl Scheduler {
         let due = running.due_us;
         let due = due.unwrap_or_else(|| queue.after(&*self.clock, 0));
         let place = (due, entry.place.1);
-        queue.add(place, entry.resource, Work::Thread(running.thread));
+        let work = Work::Thread(running.thread);
+        queue.add(place, entry.resource, work, running.origin);
+    }
+
+    /// Where a coroutine comes from that `caller` makes now.
+    fn origin(&self, caller: &Caller, body: &'static str) -> Origin {
+        let maker = {
+            let queue = self.queue();
+            let running = queue.running.as_ref();
+            running
+                .filter(|it| it.resource == caller.id())
+                .map(|it| it.origin.clone())
+        };
+        let maker = match maker {
+            _ if caller.is_answering() => Origin::EXPORT,
+            Some(maker) => maker,
+            None => Origin::CHUNK,
+        };
+        caller.origin(body, &maker)
     }
 
     /// Drops everything of a resource.
@@ -196,6 +219,7 @@ impl Scheduler {
     pub(crate) fn add_handlers(
         &self,
         resource: ResourceId,
+        origin: &Origin,
         runs: Vec<(Function, MultiValue)>,
     ) -> HostResult<()> {
         let mut queue = self.queue();
@@ -208,7 +232,8 @@ impl Scheduler {
         let now = queue.now(&*self.clock);
         for (function, values) in runs {
             let place = (now, queue.next_number());
-            queue.add(place, resource, Work::Handler(function, values));
+            let work = Work::Handler(function, values);
+            queue.add(place, resource, work, origin.clone());
         }
         Ok(())
     }
@@ -224,9 +249,10 @@ impl Timers for Scheduler {
     fn create_thread(&self, caller: &Caller, handler: HandlerId) -> HostResult<ThreadId> {
         // Made at once, so that one too many fails here and not in a later tick.
         let thread = caller.thread(handler)?;
+        let origin = self.origin(caller, "function 'CreateThread body'");
         let mut queue = self.queue();
         let place = (queue.after(&*self.clock, 0), queue.next_number());
-        queue.add(place, caller.id(), Work::Thread(thread));
+        queue.add(place, caller.id(), Work::Thread(thread), origin);
         Ok(ThreadId(short(place.1)))
     }
 
@@ -261,6 +287,7 @@ impl Timers for Scheduler {
         handler: HandlerId,
     ) -> HostResult<TimerId> {
         let of = caller.id();
+        let origin = self.origin(caller, "function 'SetTimeout body'");
         let mut queue = self.queue();
         let all = (of, TimerId(0))..=(of, TimerId(u32::MAX));
         if queue.timeouts.range(all).count() >= MAX_TIMEOUTS {
@@ -269,7 +296,7 @@ impl Timers for Scheduler {
         }
         let place = (queue.after(&*self.clock, milliseconds), queue.next_number());
         let timer = TimerId(short(place.1));
-        queue.add(place, of, Work::Timeout(handler));
+        queue.add(place, of, Work::Timeout(handler), origin);
         queue.timeouts.insert((of, timer), place);
         Ok(timer)
     }

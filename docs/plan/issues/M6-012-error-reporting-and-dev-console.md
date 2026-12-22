@@ -59,5 +59,5 @@ shape on both sides and in an in-game console, which is why this is one issue an
 - Resolved in session C: the egui dev overlay is M7 ([ui.md](../ui.md) row 16,
   [observability.md](../observability.md#p5-work-order) row 21), so this issue supplies the data and the
   in-game dev console's rendering only, and must not grow a second renderer.
-- Open question: whether the dev overlay list is a bounded ring per resource (depth?) — the plan says "the
-  last N errors" without N. Assumed 16 per resource, flagged for the owner.
+- Answered: the list for the dev overlay is a ring of 16 errors per resource, and a resource that stopped
+  keeps its own ([scripting.md](../scripting.md) §7.4).

@@ -236,7 +236,7 @@ fn an_error_says_where() {
         "{error}"
     );
     assert!(
-        error.trace.contains("server/main.lua:3:"),
+        error.trace.contains("server/main.lua:3  "),
         "{}",
         error.trace
     );
