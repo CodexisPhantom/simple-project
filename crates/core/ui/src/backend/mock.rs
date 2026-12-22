@@ -49,6 +49,15 @@ pub enum RecordedCall {
         /// Payload bytes.
         payload: Vec<u8>,
     },
+    /// [`UiBackend::reply`] was called.
+    Reply {
+        /// Page that called.
+        page: PageId,
+        /// Which of its calls.
+        seq: u32,
+        /// Body of the response.
+        body: Vec<u8>,
+    },
     /// [`UiBackend::set_frame_rate`] was called.
     SetFrameRate {
         /// Frame rate.
@@ -151,6 +160,15 @@ impl UiBackend for MockBackend {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
         Ok(seq)
+    }
+
+    fn reply(&mut self, page: PageId, seq: u32, body: &[u8]) -> Result<()> {
+        self.calls.push(RecordedCall::Reply {
+            page,
+            seq,
+            body: body.to_vec(),
+        });
+        Ok(())
     }
 
     fn set_frame_rate(&mut self, fps: u32) -> Result<()> {
