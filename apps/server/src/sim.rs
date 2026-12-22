@@ -13,13 +13,14 @@ use sixm_common::{ClientId, EntityId, SessionId, Tick};
 use sixm_net::queue::{Consumer, Producer, queue};
 use sixm_net::record::RecordHandle;
 use sixm_proto::{BagScope, ControlMessage};
+use sixm_resources::Offer;
 use sixm_scripting::{Outgoing, Received};
 use sixm_security::Principal;
 use sixm_sync::{Environment, Players, simulator};
 use sixm_telemetry::metrics::{Counter, Gauge, Histogram, PER_TICK_BOUNDS_US, Registry, names};
 use sixm_telemetry::{Clock, SystemClock};
 use sixm_world::{World, WorldTick};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::link::{self, ClientLink, Ending, NetLink, link};
 use crate::resources::Resources;
@@ -403,6 +404,7 @@ fn find(clients: &mut [(ClientId, ClientLink)], client: ClientId) -> Option<&mut
 pub struct SimHandle {
     joins: Producer<ClientLink>,
     tick: Arc<AtomicU32>,
+    offers: watch::Receiver<Arc<Offer>>,
     dropped: Counter,
 }
 
@@ -421,7 +423,16 @@ impl SimHandle {
         principal: Principal,
     ) -> NetLink {
         let clock = Arc::new(SystemClock);
-        let (client, net) = link(session, previous, name, principal, clock, self.dropped);
+        let offers = self.offers.clone();
+        let (client, net) = link(
+            session,
+            previous,
+            name,
+            principal,
+            clock,
+            offers,
+            self.dropped,
+        );
         // A join must not be lost.
         link::push(&self.joins, client).await;
         net
@@ -447,6 +458,7 @@ impl SimThread {
         let handle = SimHandle {
             joins,
             tick: Arc::new(AtomicU32::new(0)),
+            offers: game.resources.offers(),
             dropped: metrics.dropped,
         };
         let mut simulation = Simulation {
