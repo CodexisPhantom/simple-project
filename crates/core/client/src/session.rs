@@ -12,6 +12,15 @@ use crate::entity::{Change, FrameMoves, RemoteEntities};
 /// The server allows one report per second, and ends the session of a client that sends more.
 const REPORT_EVERY_US: i64 = 1_000_000;
 
+/// The server says which update of this client it had in a tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Echoed {
+    /// The tick of the server.
+    pub tick: Tick,
+    /// Low 16 bits of the input tick of the update.
+    pub input: u16,
+}
+
 /// What a client keeps between two connections to a server. Make a new one for each `Welcome`.
 #[derive(Debug)]
 pub struct Session {
@@ -77,16 +86,22 @@ impl Session {
     }
 
     /// Handles a datagram that arrived at `now`. One that names an entity whose announcement is
-    /// still on its way cannot be read.
-    pub fn receive(&mut self, datagram: &[u8], now: MonotonicUs) -> sixm_proto::Result<()> {
+    /// still on its way cannot be read. Gives what an echo acknowledges.
+    pub fn receive(
+        &mut self,
+        datagram: &[u8],
+        now: MonotonicUs,
+    ) -> sixm_proto::Result<Option<Echoed>> {
         let received = self.replica.receive(datagram)?;
-        if received.is_echo {
+        let tick = received.tick;
+        let echoed = received.input.map(|input| Echoed { tick, input });
+        if received.is_echo() {
             self.clock.time_sync(received.tick, now.0);
         } else {
             self.clock.observe_arrival(received.tick, now.0);
         }
         self.remote.receive(&received);
-        Ok(())
+        Ok(echoed)
     }
 
     /// Shows the entities of the others at `now`, in `world` or, without one, nowhere. To be
@@ -123,6 +138,11 @@ impl Session {
     /// How far what is shown is behind what arrives.
     pub fn delay_ms(&self) -> f32 {
         self.clock.delay_ms()
+    }
+
+    /// Which time it is on the server.
+    pub fn clock(&self) -> &InterpolationClock {
+        &self.clock
     }
 
     /// What is known of the world of the server.
