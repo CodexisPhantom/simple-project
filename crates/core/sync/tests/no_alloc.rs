@@ -9,10 +9,11 @@ use std::cell::Cell;
 use scene::Scene;
 use sixm_common::Tick;
 use sixm_proto::ControlMessage;
+use sixm_proto::HandleTable;
 use sixm_proto::control::{Seat, TakebackReason};
 use sixm_sync::{
-    Intake, InterestConfig, InterestSet, Limits, Occupants, Screened, SnapshotConfig, Update,
-    Validator, Verdict,
+    BaselineRing, CreateConfig, Creation, Creator, Intake, InterestConfig, InterestSet, Limits,
+    ModelList, Occupants, Screened, SnapshotConfig, Update, Validator, Verdict,
 };
 use sixm_telemetry::metrics::Registry;
 use sixm_world::{EntityKind, Focus, StateClaim};
@@ -173,4 +174,57 @@ fn no_alloc_in_the_selection_of_a_set() {
     let allocations = ALLOCATIONS.with(Cell::get) - before;
     assert!(changes > 100, "{changes}");
     assert_eq!(allocations, 0);
+}
+
+/// Cars come and go around a player who asks for more of them than it may have.
+#[test]
+fn no_alloc_when_entities_come_and_go() {
+    let mut town = Town::new();
+    let registry = Registry::new();
+    let counter = |name| registry.counter(name).expect("new registry");
+    let config = CreateConfig {
+        allow_client_create: true,
+        client_interval_ticks: 2,
+        ..CreateConfig::default()
+    };
+    let models = ModelList::new([("car".to_owned(), 7)], None);
+    let mut creator = Creator::new(config, models, counter("denied"), counter("spawned"));
+    let snapshot = SnapshotConfig::default();
+    let mut set = InterestSet::new(&snapshot, InterestConfig::default());
+    let (mut handles, mut ring) = (HandleTable::new(), BaselineRing::new(&snapshot));
+    let mut occupants = Occupants::default();
+    let viewer = town.players[0];
+    let car = Creation {
+        kind: EntityKind::Vehicle,
+        model: 7,
+        position: [5.0, 5.0, 0.0],
+        heading: 0.0,
+        bucket: 0,
+    };
+    let mut pass = |town: &mut Town| {
+        town.now += 1;
+        let (world, out) = (&mut town.world, &mut town.notices);
+        let placed = creator.create(world, &car).expect("room");
+        let asked = creator.request(world, &viewer, &car, town.now, out);
+        occupants.refresh(world);
+        for gone in [None, asked, Some(placed)] {
+            if let Some(entity) = gone {
+                assert!(world.despawn(entity));
+            }
+            set.select(world, &occupants, &viewer);
+            set.announce(world, viewer.client, &mut handles, &mut ring, out);
+        }
+        let told = out.len();
+        out.clear();
+        told
+    };
+    // The first pass makes the grid cell and the slots.
+    pass(&mut town);
+    pass(&mut town);
+
+    let before = ALLOCATIONS.with(Cell::get);
+    let notices: usize = (0..100).map(|_| pass(&mut town)).sum();
+    let allocations = ALLOCATIONS.with(Cell::get) - before;
+    // Every other request comes too early: two cars in and out, or one and a refusal.
+    assert_eq!((notices, allocations), (350, 0));
 }

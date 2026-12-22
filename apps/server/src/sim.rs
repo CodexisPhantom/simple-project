@@ -15,7 +15,7 @@ use sixm_net::record::RecordHandle;
 use sixm_proto::ControlMessage;
 use sixm_telemetry::metrics::{Counter, Gauge, Histogram, PER_TICK_BOUNDS_US, Registry, names};
 use sixm_telemetry::{Clock, SystemClock};
-use sixm_world::WorldTick;
+use sixm_world::{World, WorldTick};
 use tokio::sync::oneshot;
 
 /// Name of the simulation thread.
@@ -222,9 +222,10 @@ pub struct SimThread {
 }
 
 impl SimThread {
-    /// Starts the thread on an empty world. The receiver resolves when the
+    /// Starts the thread on `world`. The receiver resolves when the
     /// thread ends, which before [`SimThread`] is dropped means that it failed.
     pub fn spawn(
+        world: World,
         metrics: SimMetrics,
         recorder: Option<RecordHandle>,
     ) -> std::io::Result<(Self, oneshot::Receiver<()>)> {
@@ -235,7 +236,7 @@ impl SimThread {
             dropped: metrics.dropped,
         };
         let mut simulation = Simulation {
-            world: WorldTick::default(),
+            world: WorldTick::new(world),
             clients: Vec::new(),
             joins: new_clients,
             tick: Arc::clone(&handle.tick),

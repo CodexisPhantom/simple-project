@@ -186,12 +186,15 @@ fn write_record(
     })
 }
 
-/// The codec would clamp a position beyond its range to a place the entity is not at.
 fn in_range(state: &EntityState) -> bool {
-    let position = match state {
+    is_encodable(match state {
         EntityState::Ped(ped) => ped.position,
         EntityState::Vehicle(vehicle) => vehicle.position,
-    };
+    })
+}
+
+/// The codec would clamp a position beyond its range to a place the entity is not at.
+pub(crate) fn is_encodable(position: [f32; 3]) -> bool {
     position
         .iter()
         .all(|axis| axis.abs() < CoordCodec::ABSOLUTE.range)

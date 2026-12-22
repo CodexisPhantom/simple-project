@@ -19,6 +19,7 @@ sixm-net = { path = "../../crates/core/net", version = "0.1.0" }
 sixm-proto = { path = "../../crates/core/proto", version = "0.1.0" }
 sixm-resources = { path = "../../crates/core/resources", version = "0.1.0" }
 sixm-security = { path = "../../crates/core/security", version = "0.1.0" }
+sixm-sync = { path = "../../crates/core/sync", version = "0.1.0" }
 sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 sixm-world = { path = "../../crates/core/world", version = "0.1.0" }
 
