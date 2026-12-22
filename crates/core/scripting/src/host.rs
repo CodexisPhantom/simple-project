@@ -356,7 +356,7 @@ impl LuaHost {
         }
     }
 
-    fn deliver(&mut self, passed: &Passed, source: Option<PlayerId>) -> Received {
+    pub(crate) fn deliver(&mut self, passed: &Passed, source: Option<PlayerId>) -> Received {
         let Some(Resource { vm, caller }) = self.running.get(passed.resource) else {
             return Received::Dropped;
         };

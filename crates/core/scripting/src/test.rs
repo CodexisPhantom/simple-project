@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mlua::{Function, Lua, MultiValue, Value};
+use sixm_common::SessionId;
+use sixm_proto::ControlMessage;
 use sixm_security::ResourceId;
+use sixm_security::capability::Side;
 
 use crate::budget::TickBudget;
 use crate::call::{Caller, HostResult};
@@ -17,6 +20,7 @@ use crate::diagnostics::Origin;
 use crate::error::{Error, Result, ScriptError};
 use crate::generated::types::{ErrorKind, HostError, Payload, Scalar};
 use crate::host::{LuaHost, Script};
+use crate::net::Received;
 
 /// What the other side of a test says.
 #[derive(Clone, Debug, PartialEq)]
@@ -174,6 +178,30 @@ impl LuaHost {
         let missing = || HostError::new(ErrorKind::NotFound, format!("there is no test {index}"));
         let (_, run) = spec.tests.get(index).ok_or_else(missing)?;
         self.call_later(&caller, &Origin::TEST, run.clone(), MultiValue::new())
+    }
+
+    /// Says an event of the other side, checked as if it had come from there: from the client `from`
+    /// on a server, and from the server on a client. The error is that of who would send it.
+    pub fn say(
+        &mut self,
+        resource: ResourceId,
+        from: SessionId,
+        event: &str,
+        payload: &Payload,
+    ) -> HostResult<Received> {
+        let caller = self.resource(resource)?.caller;
+        let net = self.served.events.net();
+        let (id, payload) = net.encode_inbound(&caller, event, payload)?;
+        if self.side() == Side::Server {
+            return Ok(self.receive(from, resource, id, &payload));
+        }
+        let message = ControlMessage::NetEvent {
+            resource: resource.0,
+            event: id.0,
+            payload,
+        };
+        let passed = net.hear(&message);
+        Ok(passed.map_or(Received::Dropped, |passed| self.deliver(&passed, None)))
     }
 
     /// How a test ended, once it did.
