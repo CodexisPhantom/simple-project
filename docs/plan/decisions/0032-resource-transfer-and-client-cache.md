@@ -17,7 +17,9 @@ In M6 (issue M6-027, design in [scripting.md](../scripting.md#46-sending-client-
 
 - The server advertises, at join, per started resource: name, version, package digest, signature
   when present, effective client capabilities, and the client file list only (`shared_scripts`,
-  `client_scripts`, `files` — never `server_scripts`), each file with size and SHA-256.
+  `client_scripts`, `files`, the page and the manifest — never `server_scripts`), each file with size
+  and SHA-256. The files the client does not get appear as the hash of their entry, so it checks its
+  part against the signed digest.
 - The client fetches missing/changed files over reliable `sixm-net` streams into a staging
   directory, verifies every file's SHA-256 (and the signature at the tier a local trust store
   supports), and promotes the package to a content-addressed cache by one atomic rename. Nothing
@@ -34,7 +36,7 @@ In M6 (issue M6-027, design in [scripting.md](../scripting.md#46-sending-client-
 - `sixm-resources` gains `fetch.rs` (client) and the cache index/eviction in `store.rs`; the wire
   shapes are `sixm-proto` messages on reliable streams (networking owner's classes, requested).
 - Signature trust is tiered: a publisher key from the client's local trust store, or named by the
-  operator policy the server sends signed under its pinned identity key, must verify; with no
+  statement the server signs for each package under its pinned identity key, must verify; with no
   trust source for the resource the client accepts an authenticated server's digest (operator
   trust was checked server-side by M6-026 before advertisement) and logs the tier. Developer mode
   is digest-only, with a warning.

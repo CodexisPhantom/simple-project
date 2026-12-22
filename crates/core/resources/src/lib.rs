@@ -8,7 +8,8 @@
 //! trust policy ([`trust`]), what is installed ([`store`]), what starts before what ([`order`]) and
 //! which resources run ([`lifecycle`]), what resources keep across restarts ([`kvp`]), the `.sixm`
 //! archive ([`bundle`]), and what the CLI does with a resource in the making ([`mod@lint`],
-//! [`mod@scaffold`]). Transfer to clients belongs to a later issue.
+//! [`mod@scaffold`]), and the way of a package to a client: what a server offers ([`transfer`]),
+//! how a client gets it ([`mod@fetch`]) and keeps it ([`store::cache`]).
 //!
 //! # Must not
 //! Execute code from a package (a [`Backend`] does), read a path outside the package root, follow links, or accept an
@@ -31,6 +32,7 @@
 pub mod bundle;
 pub mod config;
 pub mod error;
+pub mod fetch;
 pub mod kvp;
 pub mod lifecycle;
 pub mod lint;
@@ -40,6 +42,7 @@ pub mod package;
 pub mod scaffold;
 pub mod signature;
 pub mod store;
+pub mod transfer;
 pub mod trust;
 pub mod watch;
 
@@ -48,6 +51,7 @@ pub use config::Config;
 pub use config::convar::{ConvarError, ConvarSet};
 pub use config::server_cfg::{ConfigError, ServerConfig, parse_server_cfg};
 pub use error::{Error, Result};
+pub use fetch::{ClientPackage, Fetched, Session, fetch};
 pub use kvp::{KvpError, KvpLimits, KvpStore};
 pub use lifecycle::{Backend, Change, Lifecycle, LifecycleError, Policy, Reload, ResourceState};
 pub use lint::{Finding, Level, lint};
@@ -63,12 +67,13 @@ pub use manifest::{
 };
 pub use package::digest::{
     Digest, Entry, MANIFEST_ENTRY_PATH, canonical_entry_list, canonicalize_path, digest_entries,
-    digest_package, hex_encode, read_entry, sha256,
+    digest_package, hex_encode, leaf, read_entry, sha256,
 };
 pub use package::loader::{load_dir, load_dir_with_config};
 pub use package::{PackageFile, PackageRoot, ResourcePackage};
 pub use scaffold::{Template, install_types, scaffold};
 pub use signature::{PackageSignature, read_signing_key};
-pub use store::{Installed, Store, Unusable};
-pub use trust::{TrustPolicy, Trusted, lines_for_operator};
+pub use store::{Cache, Installed, Store, Unusable};
+pub use transfer::{Advert, Failure, NotOffered, Offer, Reason, Uploads};
+pub use trust::{ClientTrust, Tier, TrustPolicy, Trusted, lines_for_operator};
 pub use watch::Watcher;

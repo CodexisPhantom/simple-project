@@ -13,16 +13,17 @@ use sixm_common::{EntityId, SessionId};
 use sixm_proto::{BagScope, BagValue, ControlMessage};
 use sixm_resources::config::server_cfg::Action;
 use sixm_resources::{
-    Config, Installed, KvpLimits, KvpStore, Lifecycle, LifecycleError, Policy, Reload,
-    ResourceName, ServerConfig, Store, TrustPolicy, Unusable,
+    Change, Config, Installed, KvpLimits, KvpStore, Lifecycle, LifecycleError, Offer, Policy,
+    Reload, ResourceName, ServerConfig, Store, TrustPolicy, Unusable,
 };
 use sixm_scripting::{
     Config as ScriptConfig, LuaHost, Outgoing, Received, ResourceProfile, profiler,
 };
 use sixm_security::admission::AdmissionMode;
-use sixm_security::{EventId, ResourceId};
+use sixm_security::{EventId, ResourceId, SigningKey};
 use sixm_telemetry::console::{Form, Session};
 use sixm_telemetry::{Clock, Console, SystemClock};
+use tokio::sync::watch;
 
 use crate::api::Api;
 use crate::link::{ClientLink, Ending};
@@ -70,6 +71,11 @@ pub struct Resources {
     requests: Receiver<Request>,
     /// Where those that run are, for the watcher.
     folders: Arc<Folders>,
+    config: Config,
+    /// What clients get of those that run.
+    offers: watch::Sender<Arc<Offer>>,
+    /// The key of the server's certificate, to vouch for publishers.
+    identity: Option<SigningKey>,
 }
 
 /// The side the console holds.
@@ -157,7 +163,7 @@ pub fn resources(
     let (sender, requests) = sync_channel(REQUESTS);
     let folders = Arc::new(Folders::default());
     let operator = Operator {
-        config,
+        config: config.clone(),
         requests: sender,
         folders: Arc::downgrade(&folders),
         mode,
@@ -168,11 +174,24 @@ pub fn resources(
         boot: server_cfg.resources,
         requests,
         folders,
+        config,
+        offers: watch::Sender::default(),
+        identity: None,
     };
     Ok((resources, operator))
 }
 
 impl Resources {
+    /// Vouches for the publishers of packages with the key of the server's certificate.
+    pub fn vouch_with(&mut self, identity: SigningKey) {
+        self.identity = Some(identity);
+    }
+
+    /// What clients get, now and later.
+    pub fn offers(&self) -> watch::Receiver<Arc<Offer>> {
+        self.offers.subscribe()
+    }
+
     /// Does what `server.cfg` says. A resource that fails does not keep the others from starting.
     pub fn boot(&mut self) {
         for (action, resource) in std::mem::take(&mut self.boot) {
@@ -350,6 +369,25 @@ impl Resources {
         }
     }
 
+    /// Offers clients what runs now. Returns what they do without of the resources that started.
+    fn offer(&mut self, changes: &[Change]) -> String {
+        let (offer, refused) = self.lifecycle.offer(self.identity.as_ref(), &self.config);
+        self.offers.send_replace(Arc::new(offer));
+        let is_new = |name: &ResourceName| {
+            let mut started = changes.iter().filter_map(|change| match change {
+                Change::Started { resource, .. } => Some(resource),
+                _ => None,
+            });
+            started.any(|it| it == name)
+        };
+        let refused = refused.iter().filter(|it| is_new(&it.resource));
+        let refused = refused.map(|it| {
+            tracing::warn!("{it}");
+            format!("{it}\n")
+        });
+        refused.collect()
+    }
+
     /// Logs what happened, and returns it for the operator.
     fn told(&mut self, result: Result<(), LifecycleError>) -> String {
         let mut text = String::new();
@@ -357,6 +395,7 @@ impl Resources {
         if !changes.is_empty() {
             let running = self.lifecycle.running();
             self.folders.set(running.map(|it| &*it.package));
+            text.push_str(&self.offer(&changes));
         }
         for change in changes {
             tracing::info!("{change}");

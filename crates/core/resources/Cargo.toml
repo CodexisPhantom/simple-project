@@ -14,9 +14,12 @@ semver = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }
 
+sixm-net = { path = "../net", version = "0.1.0" }
+sixm-proto = { path = "../proto", version = "0.1.0" }
 sixm-security = { path = "../security", version = "0.1.0" }
 sixm-telemetry = { path = "../telemetry", version = "0.1.0" }
 
@@ -25,8 +28,8 @@ workspace = true
 
 [dev-dependencies]
 criterion = { workspace = true }
+rcgen = { workspace = true }
 sixm-common = { path = "../common", version = "0.1.0" }
-sixm-net = { path = "../net", version = "0.1.0" }
 
 [[bench]]
 name = "manifest_parse"

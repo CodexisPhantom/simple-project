@@ -72,6 +72,14 @@ impl Stream {
         self
     }
 
+    /// Records nothing of the stream, for one that carries files: they are on the disk anyway, and
+    /// a recording has a size limit.
+    pub fn unrecorded(mut self) -> Self {
+        self.reader.recorder = None;
+        self.writer.recorder = None;
+        self
+    }
+
     /// Puts something between the framing and the bytes, on a stream not used yet.
     pub(crate) fn map_io(
         mut self,

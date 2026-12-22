@@ -92,3 +92,7 @@ start no downloaded resource, so M6-025's in-game half is impossible.
 - Budget mapping: none per-tick. Join latency is bounded by the caps: at the per-package cap and
   a slow link the join waits or the resource fails visibly — it never starts unverified to save
   time (ADR-0007: fail closed).
+- As built: the operator's word is one signed statement per package inside the advertisement, not a policy
+  file ([security.md](../security.md#10-resource-signing)). The package digest is made from the hashes of
+  the entries, so a client that gets a part of a package can check that part against the signature. The
+  cache is `crates/core/resources/src/store/cache.rs`, the server side `transfer/offer.rs`.

@@ -51,6 +51,11 @@ impl Client {
         }
     }
 
+    /// The connection, for what goes besides the control stream.
+    pub fn connection(&self) -> QuinnConnection {
+        self.conn.clone()
+    }
+
     pub async fn hear(&mut self) -> ControlMessage {
         let mut frame = [0; MAX_CONTROL_FRAME];
         let read = tokio::time::timeout(PATIENCE, self.stream.read_frame(&mut frame));

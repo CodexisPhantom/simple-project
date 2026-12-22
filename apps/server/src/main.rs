@@ -125,7 +125,7 @@ fn main() -> ExitCode {
     let folder = path.parent().unwrap_or(Path::new(""));
     let more = args.resource.as_deref();
     let resources = resources::resources(folder, server_cfg, policy.mode(), more);
-    let (resources, operator) = match resources {
+    let (mut resources, operator) = match resources {
         Ok(resources) => resources,
         Err(error) => {
             eprintln!("error: {error}");
@@ -207,6 +207,15 @@ fn main() -> ExitCode {
     };
     let recorder = recording.as_ref().map(Recording::handle);
 
+    let (certificate, key) = match listen::ephemeral_identity() {
+        Ok(identity) => identity,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    resources.vouch_with(key);
+
     let game = Game {
         world,
         environment,
@@ -217,7 +226,7 @@ fn main() -> ExitCode {
         .map_err(NetError::from)
         .and_then(|sim| {
             listen::run(
-                net_config,
+                (net_config, certificate),
                 sections.net.bind,
                 registry,
                 settings,

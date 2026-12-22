@@ -539,8 +539,10 @@ detached signature over `MANIFEST.toml` exact bytes, as the update manifest does
 ([launcher.md](launcher.md) §7.1); that artifact is withdrawn here because the package digest is the
 value the advertisement at join, the operator trust store, and the client cache all key on.
 
-- The package digest is SHA-256 over a canonical entry list `(path, sha256, size)` sorted by path,
-  with the manifest's raw bytes (`resource.toml`) included (scripting.md §3 Data; M6-003).
+- The package digest covers one entry `(path, sha256, size)` per file, the manifest's raw bytes
+  (`resource.toml`) included: it is SHA-256 over the sorted SHA-256 of the entries (scripting.md §3
+  Data; M6-003). A client that gets a part of the files checks this part against the signed digest with
+  the hashes of the other entries (M6-027).
 - `sixm sign` signs that digest with Ed25519 and writes `resource.sig` beside the manifest
   (`version`, `key-id`, `signature`, TOML). There is no `MANIFEST.toml` and no `.sig` file over it.
 - The digest covers the file list, so it covers client scripts, server scripts, UI pages and data
@@ -559,11 +561,15 @@ What each party verifies, and when:
 | Server, at resource start | the enabled `(name, version, digest)` triple in the trust policy matches the installed package digest | every start (M6-026) |
 | Client, before running a package | the advertised digest and signature at the tier a trust source supports (local trust store, or the operator policy signed under the server identity key; otherwise the authenticated server channel with the operator's server-side check already done, or digest-only with a warning in developer mode); then each fetched file's `sha256` against the advertisement | every join and every resource version change (M6-027, scripting.md §4.6) |
 
-The client's trust input is the **operator policy**, signed with the server key whose fingerprint the
-client already pinned (§7.3): "which publisher keys this server accepts, and which resources it has
-enabled with which manifest digest." The client therefore verifies the operator's *statement* and
-the publisher's *package*, and trusts neither alone. Whether v1 ships the signed policy or trusts the
-TLS connection for the policy and only checks publisher signatures is open question 7.
+The client's trust input is the **operator's statement**, signed with the server key whose fingerprint
+the client already pinned (§7.3): "I accept this publisher key for the package with this name, version
+and digest." It is sent with each signed package, so there is no policy to distribute, and a client
+learns nothing about packages it does not get. The client therefore verifies the operator's *statement*
+and the publisher's *package*, and trusts neither alone. The server signs these bytes:
+
+```text
+"sixm operator statement 1\0" | package digest (32) | publisher key (32) | name | "\0" | version
+```
 
 Integrity on the wire is not enough on its own: TLS protects the bytes in flight, but a malicious
 server is one who chooses what to send. The signature is what makes a package the *publisher's*.
@@ -701,7 +707,10 @@ crates/core/resources/
     package/digest.rs  package digest over the canonical entry list, per-file `sha256` + `size`, path canonicalisation (reject `..`, links)
     signature.rs    sign/verify the package digest (`resource.sig`, `sixm_security::signature`)
     trust.rs        operator policy: accepted `KeyId`s, enabled `(name, version, digest)`
-    store.rs        on-disk store: fetch, verify, cache, evict, one root per package
+    trust/client.rs the player's `publishers.toml`, the operator's statement, the tiers of §10
+    store.rs        the packages a server has
+    store/cache.rs  the client's cache: staging, promotion, eviction
+    transfer.rs     advertisement and serving of client files
     fetch.rs        download over `sixm-net` streams
   tests/
     manifest_signature.rs
@@ -879,7 +888,7 @@ never as a name with a dot in it, for the same reason. Names have at most **4 le
 dots included; the decoder stops at the fifth level. An `optional` field is absent when it is `nil`.
 
 **Package digest and signature** (§10; scripting.md §3 Data, M6-026). The digest is SHA-256 over
-the canonical entry list `(path, sha256, size)` sorted by path, manifest raw bytes included;
+the sorted SHA-256 of the entries `(path, sha256, size)`, manifest raw bytes included;
 `sixm sign` signs that digest and writes `resource.sig` beside `resource.toml`:
 
 ```toml
@@ -1072,9 +1081,8 @@ cargo-fuzz needs nightly and the project toolchain is pinned stable.
 6. **Event schema versioning.** A client and a server can run different versions of the same resource,
    so two schemas for one event name can be live at once. Is a version field in the envelope enough,
    or must the handshake exchange a schema digest per resource and refuse a mismatch? M6.
-7. **Does v1 ship the signed operator trust policy to clients** (§10), or does the client trust the
-   server over TLS for *which* resources are enabled and verify only publisher signatures? The first
-   is stronger and adds a distribution problem the master list may not solve in v1. M6.
+7. Signed operator policy for clients: resolved (M6-027). The server signs one statement per signed
+   package with its identity key and sends it with the advertisement (§10).
 8. **Vehicle and ped speed caps.** The initial per-tick caps (ped sprint 8.0 m/s, vehicle 60 m/s,
    networking §7.3, §5.2 here) are assumptions. Measure the fastest ped movement and vehicle on
    1.0.2.1 in M2, and check on the D1 trace whether legitimate movement exceeds the per-tick cap
