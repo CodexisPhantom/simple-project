@@ -5,7 +5,7 @@ use super::{
     ResourceFileHeader, Seat, TransferFailReason, read_control, read_hello,
 };
 use crate::error::Error;
-use crate::limits::MAX_CONTROL_FRAME;
+use crate::limits::{MAX_CONTROL_FRAME, MAX_EVENT_PAYLOAD};
 use crate::version::{
     BUILD_DATA_SCHEMA, PINNED_BITCODE_WIRE, PROTOCOL, ProtocolVersion, encode_version,
 };
@@ -349,6 +349,16 @@ fn every_other_control_variant_round_trips() {
                 expected: [6; 32],
                 actual: [7; 32],
             },
+        },
+        ControlMessage::ResourceStarted {
+            resource: 3,
+            name: "phone".to_owned(),
+        },
+        ControlMessage::ResourceStopped { resource: 3 },
+        ControlMessage::NetEvent {
+            resource: 3,
+            event: 255,
+            payload: vec![0xA5; MAX_EVENT_PAYLOAD],
         },
     ];
     for message in messages {
