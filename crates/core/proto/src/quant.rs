@@ -151,6 +151,26 @@ impl VelocityCodec {
     }
 }
 
+/// Ped speed codec: 6 bits over 0–8 m/s at a 0.125 m/s step (networking.md §5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpeedCodec;
+
+impl SpeedCodec {
+    const STEPS_PER_MPS: f32 = 8.0;
+
+    /// Quantizes `mps` to the nearest code, saturating at both ends of the range.
+    #[inline]
+    pub fn encode(mps: f32) -> u8 {
+        ((mps * Self::STEPS_PER_MPS).round() as u8).min((1 << PED_SPEED_BITS) - 1)
+    }
+
+    /// Dequantizes a code back to metres per second.
+    #[inline]
+    pub fn decode(code: u8) -> f32 {
+        f32::from(code) / Self::STEPS_PER_MPS
+    }
+}
+
 /// The 5-bit ped movement state of networking.md §5.3.
 ///
 /// Codes `0..=11` are the named states; codes `12..=31` are free for future states and are
