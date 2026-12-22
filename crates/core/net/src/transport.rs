@@ -8,7 +8,7 @@
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::Result;
 use crate::datagram::Datagram;
@@ -53,6 +53,9 @@ pub trait ConnectionLike: Send + Sync + Clone + 'static {
 
     /// The peer's socket address.
     fn remote_address(&self) -> SocketAddr;
+
+    /// The round trip as the transport measures it now.
+    fn rtt(&self) -> Duration;
 
     /// Closes the connection with an application code. Whatever is still queued is dropped, so
     /// call [`Stream::finish`] first to deliver a last message.

@@ -15,27 +15,19 @@ use sixm_resources::{
     Config, Lifecycle, LifecycleError, Policy, ResourceName, ServerConfig, Store, TrustPolicy,
     Unusable,
 };
-use sixm_scripting::api::{Convars, Entities, Kvp, Players, ServerEntities, StateBags};
 use sixm_scripting::{Config as ScriptConfig, LuaHost, Outgoing, Received};
 use sixm_security::admission::AdmissionMode;
 use sixm_security::{EventId, ResourceId};
 use sixm_telemetry::console::Session;
 use sixm_telemetry::{Console, SystemClock};
 
+use crate::api::Api;
+use crate::link::{ClientLink, Ending};
+
 /// Requests that may wait for the next tick.
 const REQUESTS: usize = 16;
 /// How long the operator waits for an answer. A tick is over long before.
 const PATIENCE: Duration = Duration::from_secs(10);
-
-/// What scripts reach of the server. The interfaces come with their issues; until then a script
-/// is told that nobody serves them.
-struct Api;
-impl Convars for Api {}
-impl Entities for Api {}
-impl Kvp for Api {}
-impl Players for Api {}
-impl ServerEntities for Api {}
-impl StateBags for Api {}
 
 /// Something for the simulation thread to do between two ticks.
 enum Ask {
@@ -59,6 +51,7 @@ struct Request {
 /// The resources, which only the simulation thread touches.
 pub struct Resources {
     lifecycle: Lifecycle<LuaHost>,
+    api: Api,
     /// What `server.cfg` says to do first, in order.
     boot: Vec<(Action, ResourceName)>,
     requests: Receiver<Request>,
@@ -119,12 +112,14 @@ pub fn resources(
         dev_mode: mode == AdmissionMode::Developer,
         ..ScriptConfig::default()
     };
-    let host = LuaHost::server(scripts, Arc::new(SystemClock), Arc::new(Api));
+    let api = Api::default();
+    let host = LuaHost::server(scripts, Arc::new(SystemClock), Arc::new(api.clone()));
     let mut lifecycle = Lifecycle::new(host, policy);
     lifecycle.install(installed(&config).0);
     let (sender, requests) = sync_channel(REQUESTS);
     let resources = Resources {
         lifecycle,
+        api,
         boot: server_cfg.resources,
         requests,
     };
@@ -145,12 +140,15 @@ impl Resources {
     }
 
     /// A client is there.
-    pub fn join(&mut self, client: SessionId) {
-        self.lifecycle.backend().join(client);
+    pub fn join(&mut self, client: &ClientLink) {
+        let ping = Arc::clone(&client.ping);
+        self.api.join(client.session, &client.name, ping);
+        self.lifecycle.backend().join(client.session);
     }
 
     /// A client is gone.
     pub fn leave(&mut self, client: SessionId) {
+        self.api.leave(client);
         self.lifecycle.backend().leave(client);
     }
 
@@ -169,6 +167,12 @@ impl Resources {
     /// What the scripts have for the clients since the last time.
     pub fn take_outgoing(&mut self) -> Vec<Outgoing> {
         self.lifecycle.backend().take_outgoing()
+    }
+
+    /// The sessions that scripts want to end, since the last time.
+    pub fn take_endings(&mut self) -> impl Iterator<Item = (SessionId, Ending)> {
+        let kicks = self.api.take_kicks().into_iter();
+        kicks.map(|(client, reason)| (client, Ending::Kicked(reason)))
     }
 
     /// One tick of all scripts, after what the operator asked for and before what they did.

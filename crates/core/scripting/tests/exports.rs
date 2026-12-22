@@ -340,7 +340,9 @@ fn a_chain_has_the_time_of_the_one_that_started_it() {
 fn an_export_that_never_ends_costs_its_own_resource() {
     let mut config = roomy();
     config.cpu_deadline_server = Duration::from_millis(1);
-    let mut host = LuaHost::server(config, Arc::new(SystemClock), Arc::new(World));
+    config.check_stride = 1;
+    // Time passes only when it is looked at, so a busy machine cannot take it from the others.
+    let mut host = LuaHost::server(config, Looks::new(10, 10), Arc::new(World));
     let endless = "exports('deeper', function() while true do end end)";
     let one = start(&mut host, "one", DEEP, endless).expect("one");
     // A third resource is between them.
@@ -354,7 +356,6 @@ fn an_export_that_never_ends_costs_its_own_resource() {
     end)";
     let phone = start(&mut host, "phone", "", calls).expect("phone");
     for _ in 0..7 {
-        std::thread::sleep(Duration::from_millis(1));
         host.tick();
     }
     assert!(host.vm(one).is_none(), "it went over its time five times");
