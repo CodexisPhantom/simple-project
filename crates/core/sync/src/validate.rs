@@ -1,0 +1,371 @@
+//! Whether a client may move an entity the way it says it did (networking.md §7.3).
+//!
+//! The checks bound what a modified client can do; they do not detect one. A rejected update
+//! changes nothing, so the next snapshot shows the last accepted state again. Only a client that
+//! keeps being rejected loses the entity, and only one that never stops is disconnected.
+
+use sixm_common::{ClientId, EntityId, Tick};
+use sixm_proto::CoordCodec;
+use sixm_proto::control::TakebackReason;
+use sixm_telemetry::metrics::Counter;
+use sixm_world::{EntityKind, MovementState, StateClaim, World};
+
+use crate::config::{Limits, REJECTIONS_TO_DISCONNECT, TICK_HZ, VIOLATIONS_TO_TAKE_BACK};
+use crate::ownership::{Notice, OwnershipTable, simulator};
+
+/// One record of a state update, once its handle is resolved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Update {
+    /// Who sent it.
+    pub client: ClientId,
+    /// What it is about.
+    pub entity: EntityId,
+    /// The new state.
+    pub claim: StateClaim,
+    /// The tick the sender simulated it on.
+    pub tick: Tick,
+}
+
+/// What happened to an update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// It is in the world now.
+    Accept,
+    /// It came too late to matter, which happens to honest clients. Nothing is counted.
+    Drop,
+    /// It breaks a rule. The world keeps the state it had.
+    Reject(RejectReason),
+    /// It breaks a rule once too often: the entity is frozen and its owner was told.
+    Takeback(TakebackReason),
+    /// Its sender was rejected so often that it must be disconnected, with the reason
+    /// [`LeaveReason::Validation`](sixm_proto::LeaveReason::Validation).
+    Disconnect,
+}
+
+/// The rule an update breaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RejectReason {
+    /// The sender does not simulate the entity.
+    NotOwner,
+    /// It moved faster than its kind and movement allow.
+    Speed,
+    /// It moved farther than any speed explains.
+    Teleport,
+    /// It cannot get from its last movement state to this one.
+    StateChange,
+    /// It was simulated too far ahead of the server.
+    Future,
+    /// A value is not a number, or outside what the wire can carry.
+    Range,
+}
+
+impl RejectReason {
+    /// What the owner is told when it loses the entity over it.
+    fn takeback(self) -> TakebackReason {
+        match self {
+            Self::Speed => TakebackReason::Speed,
+            Self::Teleport => TakebackReason::Teleport,
+            Self::NotOwner | Self::StateChange | Self::Future | Self::Range => {
+                TakebackReason::StateChange
+            }
+        }
+    }
+}
+
+/// The last `N` times something happened.
+#[derive(Clone, Copy, Debug)]
+struct Recent<const N: usize> {
+    ticks: [Option<Tick>; N],
+}
+
+impl<const N: usize> Recent<N> {
+    const NEVER: Self = Self { ticks: [None; N] };
+
+    /// Notes that it happened at `now`. True when that makes `N` times within `window` ticks.
+    fn note(&mut self, now: Tick, window: u32) -> bool {
+        self.ticks.rotate_left(1);
+        self.ticks[N - 1] = Some(now);
+        self.ticks[0].is_some_and(|first| now < first.wrapping_add(window))
+    }
+
+    fn count(&self, now: Tick, window: u32) -> u8 {
+        let recent = |tick: &&Option<Tick>| tick.is_some_and(|at| now < at.wrapping_add(window));
+        self.ticks.iter().filter(recent).count() as u8
+    }
+}
+
+/// What is remembered about an entity between two updates.
+#[derive(Clone, Copy, Debug)]
+struct Track {
+    entity: EntityId,
+    /// Who sent the last accepted update.
+    sender: ClientId,
+    /// Who did before, and until when its last updates may still arrive.
+    former: Option<(ClientId, Tick)>,
+    violations: Recent<VIOLATIONS_TO_TAKE_BACK>,
+    /// Until when a ped that stopped being dead may appear somewhere else, once.
+    respawn_until: Option<Tick>,
+}
+
+/// Checks updates and writes the accepted ones to the world. It allocates when created and when a
+/// client is rejected for the first time.
+#[derive(Debug)]
+pub struct Validator {
+    limits: Limits,
+    /// By entity slot.
+    tracks: Vec<Option<Track>>,
+    /// Clients with a rejection.
+    rejections: Vec<(ClientId, Recent<REJECTIONS_TO_DISCONNECT>)>,
+    rejects: Counter,
+}
+
+impl Validator {
+    /// `rejects` is the counter `sixm_server_validation_rejects_total`.
+    pub fn new(limits: Limits, rejects: Counter) -> Self {
+        Self {
+            limits,
+            tracks: vec![None; sixm_world::MAX_ENTITIES],
+            rejections: Vec::with_capacity(usize::from(u8::MAX)),
+            rejects,
+        }
+    }
+
+    /// Applies `update` if every rule allows it. The updates of one tick have to come one by one,
+    /// each compared to the state the one before left.
+    pub fn receive(
+        &mut self,
+        world: &mut World,
+        table: &mut OwnershipTable,
+        update: &Update,
+        now: Tick,
+        out: &mut Vec<Notice>,
+    ) -> Verdict {
+        let Update {
+            client,
+            entity,
+            mut claim,
+            tick,
+        } = *update;
+        let Some(last_tick) = world.last_update_tick(entity) else {
+            // It was despawned while the update was on its way.
+            return Verdict::Drop;
+        };
+        if tick <= last_tick || tick.wrapping_add(self.limits.stale_ticks) < now {
+            return Verdict::Drop;
+        }
+        if simulator(world, entity) != Some(client) {
+            // Lets a former owner show that it agrees with the server again.
+            table.accept_update(world, entity, client, &claim);
+            if table.was_taken_from(entity, client) || self.was_sender(entity, client, now) {
+                return Verdict::Drop;
+            }
+            return self.reject(client, now, RejectReason::NotOwner);
+        }
+
+        if world.attached_to(entity).is_some() {
+            // It is where its vehicle is.
+            claim.position = None;
+        }
+        let respawn = self
+            .track(entity)
+            .and_then(|track| track.respawn_until)
+            .is_some_and(|until| now < until);
+        let elapsed = tick.0.wrapping_sub(last_tick.0);
+        let checked = if tick > now.wrapping_add(self.limits.future_ticks) {
+            Err(RejectReason::Future)
+        } else {
+            check(world, entity, &claim, elapsed, respawn, &self.limits)
+        };
+        let checked = checked.and_then(|motion| {
+            world
+                .apply(entity, &claim, tick)
+                .map(|_| motion)
+                .map_err(|_| RejectReason::Range)
+        });
+        match checked {
+            Ok(motion) => {
+                table.accept_update(world, entity, client, &claim);
+                self.accepted(entity, client, motion, now);
+                Verdict::Accept
+            }
+            Err(reason) => self.violation(world, table, update, now, reason, out),
+        }
+    }
+
+    /// Forgets the rejections of a client that left, whose id may be given to another one.
+    pub fn forget(&mut self, client: ClientId) {
+        self.rejections.retain(|(rejected, _)| *rejected != client);
+        for track in &mut self.tracks {
+            if track.is_some_and(|track| track.sender == client) {
+                *track = None;
+            }
+        }
+    }
+
+    /// A broken rule by the owner of an entity.
+    fn violation(
+        &mut self,
+        world: &mut World,
+        table: &mut OwnershipTable,
+        update: &Update,
+        now: Tick,
+        reason: RejectReason,
+        out: &mut Vec<Notice>,
+    ) -> Verdict {
+        let window = self.limits.violation_window_ticks;
+        let track = self.track_or_new(update.entity, update.client);
+        let too_often = track.violations.note(now, window);
+        let count = track.violations.count(now, window);
+        if too_often {
+            track.violations = Recent::NEVER;
+        }
+        let set = world.set_violations(update.entity, count);
+        debug_assert!(set.is_ok(), "{set:?}");
+
+        let verdict = self.reject(update.client, now, reason);
+        if !too_often || verdict == Verdict::Disconnect {
+            return verdict;
+        }
+        let reason = reason.takeback();
+        table.freeze(world, update.entity, reason, now, out);
+        Verdict::Takeback(reason)
+    }
+
+    /// Counts a rejection against the session.
+    fn reject(&mut self, client: ClientId, now: Tick, reason: RejectReason) -> Verdict {
+        self.rejects.add(1);
+        let known = self.rejections.iter().position(|(id, _)| *id == client);
+        let index = known.unwrap_or_else(|| {
+            self.rejections.push((client, Recent::NEVER));
+            self.rejections.len() - 1
+        });
+        let window = self.limits.rejection_window_ticks;
+        if self.rejections[index].1.note(now, window) {
+            Verdict::Disconnect
+        } else {
+            Verdict::Reject(reason)
+        }
+    }
+
+    fn accepted(&mut self, entity: EntityId, client: ClientId, motion: Motion, now: Tick) {
+        let respawn_ticks = self.limits.respawn_ticks;
+        let in_flight = self.limits.stale_ticks;
+        let track = self.track_or_new(entity, client);
+        if track.sender != client {
+            track.former = Some((track.sender, now.wrapping_add(in_flight)));
+            track.sender = client;
+            track.violations = Recent::NEVER;
+        }
+        match motion {
+            Motion::Usual => {}
+            Motion::Respawn { moved: false } => {
+                track.respawn_until = Some(now.wrapping_add(respawn_ticks));
+            }
+            Motion::Respawn { moved: true } => track.respawn_until = None,
+        }
+    }
+
+    /// Whether `client` moved `entity` so recently that its updates may still be on their way.
+    fn was_sender(&self, entity: EntityId, client: ClientId, now: Tick) -> bool {
+        self.track(entity).is_some_and(|track| {
+            let former = track.former;
+            track.sender == client || former.is_some_and(|(id, until)| id == client && now < until)
+        })
+    }
+
+    fn track(&self, entity: EntityId) -> Option<&Track> {
+        self.tracks
+            .get(entity.index() as usize)?
+            .as_ref()
+            .filter(|track| track.entity == entity)
+    }
+
+    fn track_or_new(&mut self, entity: EntityId, sender: ClientId) -> &mut Track {
+        let slot = entity.index() as usize;
+        if slot >= self.tracks.len() {
+            self.tracks.resize(slot + 1, None);
+        }
+        let fresh = Track {
+            entity,
+            sender,
+            former: None,
+            violations: Recent::NEVER,
+            respawn_until: None,
+        };
+        let track = self.tracks[slot].get_or_insert(fresh);
+        if track.entity != entity {
+            *track = fresh;
+        }
+        track
+    }
+}
+
+/// How an accepted update moved its entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Motion {
+    /// As its speed allows.
+    Usual,
+    /// It is a ped that came back to life, and that may have used its jump.
+    Respawn { moved: bool },
+}
+
+/// The rules on the state itself. `elapsed` is the number of ticks since the last accepted one,
+/// and `respawn` whether the ped came back to life a moment ago and did not move away yet.
+fn check(
+    world: &World,
+    entity: EntityId,
+    claim: &StateClaim,
+    elapsed: u32,
+    respawn: bool,
+    limits: &Limits,
+) -> Result<Motion, RejectReason> {
+    let slot = entity.index() as usize;
+    let before = world.movement_column()[slot];
+    let after = claim.movement.unwrap_or(before);
+    let kind = world.kind_column()[slot];
+    let revived = before == MovementState::Dead && after != MovementState::Dead;
+    if kind == EntityKind::Ped && after != before {
+        let seated = world.attached_to(entity).is_some();
+        if after == MovementState::InVehicle && !seated {
+            return Err(RejectReason::StateChange);
+        }
+        // With more than a tick in between, the update that said idle may have been lost.
+        if revived && after != MovementState::Idle && elapsed <= 1 {
+            return Err(RejectReason::StateChange);
+        }
+    }
+
+    let usual = if revived {
+        Motion::Respawn { moved: false }
+    } else {
+        Motion::Usual
+    };
+    let Some(position) = claim.position else {
+        return Ok(usual);
+    };
+    let in_range = |axis: &f32| axis.abs() < CoordCodec::ABSOLUTE.range;
+    if !position.iter().all(in_range) {
+        return Err(RejectReason::Range);
+    }
+    let from = world.position_column()[slot];
+    let square: f32 = (0..3)
+        .map(|axis| (position[axis] - from[axis]).powi(2))
+        .sum();
+    let distance = square.sqrt();
+    // An owner that is silent for longer loses the entity, so more time explains nothing.
+    let seconds = elapsed.min(limits.stale_ticks) as f32 / TICK_HZ;
+    let max_speed = match kind {
+        EntityKind::Vehicle => limits.vehicle_speed,
+        EntityKind::Ped => limits.ped_speed(before).max(limits.ped_speed(after)),
+    };
+    let allowed = (max_speed * limits.speed_factor + limits.speed_slack) * seconds;
+    if distance <= allowed {
+        Ok(usual)
+    } else if revived || respawn {
+        Ok(Motion::Respawn { moved: true })
+    } else if distance > max_speed * seconds + limits.teleport_allowance_m {
+        Err(RejectReason::Teleport)
+    } else {
+        Err(RejectReason::Speed)
+    }
+}

@@ -55,6 +55,24 @@ pub enum MovementState {
     Dead,
 }
 
+impl MovementState {
+    /// Every state, in wire order.
+    pub const ALL: [Self; 12] = [
+        Self::Idle,
+        Self::Walk,
+        Self::Run,
+        Self::Sprint,
+        Self::Jump,
+        Self::Fall,
+        Self::Land,
+        Self::Climb,
+        Self::Swim,
+        Self::EnterVehicle,
+        Self::InVehicle,
+        Self::Dead,
+    ];
+}
+
 /// Who simulates an entity (networking.md §7.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Owner {

@@ -2,8 +2,8 @@
 //!
 //! # Owns
 //! Entity ownership, interest management, snapshot and delta production, interpolation (D6). So
-//! far: who owns each entity and sits where, and the snapshot a server sends to one client,
-//! against the last one it acked.
+//! far: who owns each entity and sits where, which updates of an owner are believed, and the
+//! snapshot a server sends to one client, against the last one it acked.
 //!
 //! # Must not
 //! Perform I/O or own the transport; that is `sixm-net`.
@@ -13,13 +13,14 @@
 //!
 //! # Depends on
 //! `sixm-world` for the columns a snapshot reads, `sixm-proto` for the wire and its handles,
-//! `sixm-common` for ids and ticks.
+//! `sixm-common` for ids and ticks, `sixm-telemetry` for the counter of rejected updates.
 //!
 //! # Entry points
 //! [`OwnershipTable`], [`Notice`], [`simulator`] and [`spawn_ped`] (module `ownership`);
+//! [`Validator`], [`Update`] and [`Verdict`] (module `validate`);
 //! [`SnapshotBuilder`], [`View`] and [`SnapshotStats`] (module `snapshot`); [`BaselineRing`]
-//! (module `baseline`); [`EntityState`] and [`Occupants`] (module `state`); [`SnapshotConfig`]
-//! and [`OwnershipConfig`] (module `config`).
+//! (module `baseline`); [`EntityState`] and [`Occupants`] (module `state`); [`SnapshotConfig`],
+//! [`OwnershipConfig`] and [`Limits`] (module `config`).
 #![forbid(unsafe_code)]
 
 pub mod baseline;
@@ -27,9 +28,11 @@ pub mod config;
 pub mod ownership;
 pub mod snapshot;
 pub mod state;
+pub mod validate;
 
 pub use baseline::BaselineRing;
-pub use config::{OwnershipConfig, SnapshotConfig};
+pub use config::{Limits, OwnershipConfig, SnapshotConfig};
 pub use ownership::{Notice, OwnershipTable, simulator, spawn_ped};
 pub use snapshot::{Sent, SnapshotBuilder, SnapshotStats, View};
 pub use state::{EntityState, Occupants};
+pub use validate::{RejectReason, Update, Validator, Verdict};

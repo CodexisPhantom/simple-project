@@ -7,7 +7,11 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use scene::Scene;
+use sixm_common::Tick;
 use sixm_proto::control::{Seat, TakebackReason};
+use sixm_sync::{Limits, Update, Validator, Verdict};
+use sixm_telemetry::metrics::Registry;
+use sixm_world::StateClaim;
 use town::{ANA, BEN, CLEO, Town};
 
 thread_local! {
@@ -72,4 +76,41 @@ fn no_alloc_in_the_ownership_pass() {
     }
     let allocations = ALLOCATIONS.with(Cell::get) - before;
     assert_eq!(allocations, 0);
+}
+
+#[test]
+fn no_alloc_in_the_validation_pass() {
+    let mut town = Town::new();
+    let rejects = Registry::new().counter("rejects").expect("new registry");
+    let mut validator = Validator::new(Limits::default(), rejects);
+    town.now = Tick(100);
+    let before = ALLOCATIONS.with(Cell::get);
+    let mut accepted = 0;
+    for tick in 0..100 {
+        town.now += 1;
+        for client in [ANA, BEN, CLEO] {
+            // One of them teleports now and then.
+            let metres = if client == CLEO && tick % 20 == 0 {
+                50.0
+            } else {
+                0.0
+            };
+            let entity = town.ped(client);
+            let [x, y, z] = town.world.position(entity).expect("live");
+            let update = Update {
+                client,
+                entity,
+                claim: StateClaim {
+                    position: Some([x + metres, y, z]),
+                    ..StateClaim::default()
+                },
+                tick: town.now,
+            };
+            let (world, table) = (&mut town.world, &mut town.table);
+            let verdict = validator.receive(world, table, &update, town.now, &mut town.notices);
+            accepted += u32::from(verdict == Verdict::Accept);
+        }
+    }
+    let allocations = ALLOCATIONS.with(Cell::get) - before;
+    assert_eq!((accepted, rejects.get(), allocations), (295, 5, 0));
 }

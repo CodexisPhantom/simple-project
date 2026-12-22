@@ -2,6 +2,7 @@
 
 use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::{MAX_DATAGRAM_PAYLOAD, TARGET_DATAGRAM_PAYLOAD};
+use sixm_world::MovementState;
 
 /// Room for a header and the longest record there is.
 const MIN_DATAGRAM_PAYLOAD: usize = 64;
@@ -85,5 +86,84 @@ impl Default for OwnershipConfig {
             rejoin_ticks: 30 * 30,
             seat_offsets: [[0.0; 3]; SEAT_COUNT],
         }
+    }
+}
+
+/// Ticks per second of the simulation (networking.md §4).
+pub(crate) const TICK_HZ: f32 = 30.0;
+
+/// Broken rules within [`Limits::violation_window_ticks`] that cost the owner the entity.
+pub const VIOLATIONS_TO_TAKE_BACK: usize = 3;
+
+/// Rejected updates within [`Limits::rejection_window_ticks`] that cost a client its session. No
+/// honest client gets there, however bad its connection is.
+pub const REJECTIONS_TO_DISCONNECT: usize = 20;
+
+/// What an update may claim (networking.md §7.3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    /// Fastest a ped moves in each movement state, in m/s, by wire value.
+    pub ped_speeds: [f32; 12],
+    /// Fastest a vehicle moves, in m/s.
+    pub vehicle_speed: f32,
+    /// Slack on a speed for quantization and jitter: a factor, then m/s.
+    pub speed_factor: f32,
+    /// See [`speed_factor`](Self::speed_factor).
+    pub speed_slack: f32,
+    /// Metres beyond its speed after which a move is a teleport.
+    pub teleport_allowance_m: f32,
+    /// Ticks behind the server after which an update no longer matters.
+    pub stale_ticks: u32,
+    /// Ticks ahead of the server that a client's clock may be.
+    pub future_ticks: u32,
+    /// Ticks after a ped came back to life during which it may appear elsewhere, once.
+    pub respawn_ticks: u32,
+    /// Ticks in which violations add up to a take-back.
+    pub violation_window_ticks: u32,
+    /// Ticks in which rejections add up to a disconnect.
+    pub rejection_window_ticks: u32,
+}
+
+/// From networking.md §7.3, to be measured in M2.
+const WALK: f32 = 3.0;
+/// From networking.md §7.3, to be measured in M2.
+const SPRINT: f32 = 8.0;
+/// Assumed, not in the plan: the game moves the ped, so nothing on foot bounds it.
+const THROWN: f32 = 60.0;
+
+impl Default for Limits {
+    /// The initial values of networking.md §7.3. One that is too low takes entities from honest
+    /// players, so where the plan has no value the higher one is used.
+    fn default() -> Self {
+        Self {
+            ped_speeds: MovementState::ALL.map(|movement| match movement {
+                MovementState::Idle
+                | MovementState::Walk
+                | MovementState::Climb
+                | MovementState::Swim => WALK,
+                MovementState::Run
+                | MovementState::Sprint
+                | MovementState::Jump
+                | MovementState::Land
+                | MovementState::EnterVehicle
+                | MovementState::InVehicle => SPRINT,
+                MovementState::Fall | MovementState::Dead => THROWN,
+            }),
+            vehicle_speed: 60.0,
+            speed_factor: 1.25,
+            speed_slack: 0.5,
+            teleport_allowance_m: 2.0,
+            stale_ticks: 15,
+            future_ticks: 30,
+            respawn_ticks: 2 * 30,
+            violation_window_ticks: 30,
+            rejection_window_ticks: 60 * 30,
+        }
+    }
+}
+
+impl Limits {
+    pub(crate) fn ped_speed(&self, movement: MovementState) -> f32 {
+        self.ped_speeds[movement as usize]
     }
 }
