@@ -475,3 +475,31 @@ fn datagram_receive_buffer_path_allocates_nothing() {
     assert_eq!(result, MAX_DATAGRAM_PAYLOAD);
     assert_eq!(allocations, 0, "datagram receive path must not allocate");
 }
+
+/// A game that loads, or a machine that is busy, does not read for a moment. What the server sent
+/// in it is still there after.
+#[tokio::test]
+async fn a_pause_of_the_receiver_loses_nothing() {
+    let (mut listener, addr, client) = listen(NetConfig::default()).await;
+    let (server, client) = tokio::join!(
+        async { listener.accept().await.expect("a client") },
+        async { client.connect(addr, sixm_proto::alpn()).await.expect("up") },
+    );
+    // One second of snapshots, in two datagrams each, and of echoes.
+    let payload = client.max_datagram_payload();
+    for number in 0..70 {
+        server.send_datagram(&vec![number; payload]).expect("sent");
+        // Slower than a burst, which the link itself may cut.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let received = async {
+        let mut numbers = Vec::new();
+        for _ in 0..70 {
+            numbers.push(client.recv_datagram().await.expect("up").as_slice()[0]);
+        }
+        numbers
+    };
+    let numbers = timeout(Duration::from_secs(1), received).await;
+    assert_eq!(numbers, Ok((0..70).collect()));
+}
