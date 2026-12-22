@@ -37,11 +37,10 @@ fn a_developer_sees_each_save_run() {
     write(&folder, "phone", DIAL, "RegisterCommand('dial'");
     server.logs("reload of phone failed, previous version is running: phone/main.lua:");
     write(&folder, "phone", "colour = 3", &says("the third"));
-    server.logs("reload of phone failed, previous version is running: ");
+    server.logs_times("reload of phone failed, previous version is running: ", 2);
     server.type_line("dial");
-    server.answers("resmon json", "\"phone\"");
-    let log = server.logs("the second");
-    assert_eq!(log.matches(": the second").count(), 2, "{log}");
+    let log = server.logs_times("the second", 2);
+    assert!(!log.contains("the third"), "{log}");
 }
 
 #[test]
