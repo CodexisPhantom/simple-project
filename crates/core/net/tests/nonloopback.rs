@@ -194,7 +194,7 @@ async fn exchange(server: SocketAddr, fingerprint: Fingerprint, load: Load) -> E
 }
 
 /// The same exchange inside this process, which loses what the simulated link loses and no more:
-/// what is received waits in a buffer of a few KB, so the datagrams are small.
+/// what is received waits in a bounded buffer, so the datagrams are small.
 async fn exchange_alone(count: u32) -> Exchange {
     let (mut listener, fingerprint) = listen(SocketAddr::from(([127, 0, 0, 1], 0))).await;
     let server = listener.local_addr().expect("its address");

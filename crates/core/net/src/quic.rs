@@ -691,6 +691,11 @@ pub(crate) fn bind_udp_socket(addr: SocketAddr) -> Result<UdpSocket> {
     Ok(socket.into())
 }
 
+/// Received datagrams of full size a connection keeps until they are read: what a server sends in
+/// a second, with two datagrams per snapshot (networking.md §4). With room for two, a pause of
+/// 100 ms lost some of them.
+const RECEIVED_WAITING: usize = 72;
+
 fn transport_config(config: &NetConfig) -> Result<quinn::TransportConfig> {
     let mut transport = quinn::TransportConfig::default();
     transport.max_concurrent_bidi_streams(MAX_CONCURRENT_BIDI_STREAMS.into());
@@ -698,9 +703,9 @@ fn transport_config(config: &NetConfig) -> Result<quinn::TransportConfig> {
     let idle_timeout = quinn::IdleTimeout::try_from(config.idle_timeout)
         .map_err(|error| NetError::Config(format!("invalid idle timeout: {error}")))?;
     transport.max_idle_timeout(Some(idle_timeout));
-    // Bound per-connection datagram buffering while leaving room for the
-    // IP/UDP/QUIC overhead added to a MAX_DATAGRAM_PAYLOAD frame.
-    transport.datagram_receive_buffer_size(Some(sixm_proto::MAX_DATAGRAM_PAYLOAD * 2));
+    // What arrives while this process stands still waits here. Bounded, and the oldest goes first.
+    let waiting = RECEIVED_WAITING * sixm_proto::MAX_DATAGRAM_PAYLOAD;
+    transport.datagram_receive_buffer_size(Some(waiting));
     Ok(transport)
 }
 
