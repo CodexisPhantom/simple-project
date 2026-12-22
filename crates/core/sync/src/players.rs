@@ -89,12 +89,13 @@ impl Players {
             .map_or(Tick(0), |index| self.players[index].input)
     }
 
-    /// Gives an admitted player a ped, and tells everyone about each other. `None` when the world
-    /// is full.
+    /// Gives an admitted player a ped, and tells everyone about each other. One who left as
+    /// session `previous` a moment ago goes on where it was. `None` when the world is full.
     pub fn join(
         &mut self,
         world: &mut World,
         session: SessionId,
+        previous: Option<SessionId>,
         name: &str,
         now: Tick,
     ) -> Option<ClientId> {
@@ -102,7 +103,10 @@ impl Players {
         let client = (0..=u16::MAX)
             .map(ClientId)
             .find(|&id| self.players.iter().all(|other| other.record.client != id))?;
-        let mut record = PlayerRecord::new(client, session, self.config.spawn_position);
+        let table = &mut self.table;
+        let mut record = previous
+            .and_then(|previous| table.rejoin(previous, client, session, now))
+            .unwrap_or_else(|| PlayerRecord::new(client, session, self.config.spawn_position));
         spawn_ped(world, &mut record, self.config.ped_model).ok()?;
 
         let joined = |session: SessionId, name: &str| ControlMessage::PlayerJoined {

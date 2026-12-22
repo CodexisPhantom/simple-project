@@ -121,9 +121,10 @@ impl Simulation {
         // Moves the clock of the world. What the clients say goes through `players`, which checks
         // it: nothing unchecked may be queued here.
         self.world.advance(tick, std::iter::empty());
-        self.admit(tick);
         self.receive(tick);
+        // First out, then in: a player may be back within one tick.
         self.part(tick);
+        self.admit(tick);
 
         let world = self.world.world_mut();
         self.players.tick(world, tick);
@@ -149,11 +150,24 @@ impl Simulation {
     fn admit(&mut self, tick: Tick) {
         for mut link in self.joins.drain() {
             let world = self.world.world_mut();
-            let Some(client) = self.players.join(world, link.session, &link.name, tick) else {
-                tracing::error!(session = link.session.0, "no room for the ped of a player");
+            let (session, previous) = (link.session, link.previous);
+            let joined = self
+                .players
+                .join(world, session, previous, &link.name, tick);
+            let Some(client) = joined else {
+                tracing::error!(session = session.0, "no room for the ped of a player");
                 link.end(Ending::WorldFull);
                 continue;
             };
+            match previous {
+                Some(previous) => tracing::info!(
+                    session = session.0,
+                    previous = previous.0,
+                    name = link.name,
+                    "player rejoined"
+                ),
+                None => tracing::info!(session = session.0, name = link.name, "player joined"),
+            }
             link.tell(self.environment.enter(BUCKET, tick));
             self.clients.push((client, link));
         }
@@ -292,8 +306,14 @@ impl SimHandle {
     }
 
     /// Hands a new client over and returns the end its network task runs.
-    pub async fn join(&self, session: SessionId, name: String) -> NetLink {
-        let (client, net) = link(session, name, Arc::new(SystemClock), self.dropped);
+    pub async fn join(
+        &self,
+        session: SessionId,
+        previous: Option<SessionId>,
+        name: String,
+    ) -> NetLink {
+        let clock = Arc::new(SystemClock);
+        let (client, net) = link(session, previous, name, clock, self.dropped);
         // A join must not be lost.
         link::push(&self.joins, client).await;
         net
