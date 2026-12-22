@@ -10,7 +10,6 @@ use sixm_game_api::{
 };
 
 const SECOND: Duration = Duration::from_secs(1);
-const NOTHING: Duration = Duration::ZERO;
 
 /// A game that only has a sky.
 struct Sky {
@@ -91,25 +90,26 @@ impl World for Sky {
 fn environment_apply() {
     let game = Sky::new();
     let mut environment = Environment::new(1.0);
-    environment.update(&game, SECOND);
+    environment.advance(SECOND);
+    environment.apply(&game);
     assert_eq!(game.calls(), [], "the server said nothing yet");
 
     assert!(environment.receive(5, 600, 2));
-    environment.update(&game, NOTHING);
+    environment.apply(&game);
     assert_eq!(game.calls(), [("time", 600), ("weather", 2)]);
-    environment.update(&game, NOTHING);
+    environment.apply(&game);
     assert_eq!(game.calls(), [], "applied once");
 
     // Repeated, then overtaken.
     for version in [5, 4] {
         assert!(!environment.receive(version, 0, 9));
-        environment.update(&game, NOTHING);
+        environment.apply(&game);
         assert_eq!(game.calls(), []);
     }
     assert_eq!(environment.minute_of_day(), Some(600));
 
     assert!(environment.receive(6, 60, 2));
-    environment.update(&game, NOTHING);
+    environment.apply(&game);
     assert_eq!(game.calls(), [("time", 60)], "only what changed");
 }
 
@@ -118,10 +118,11 @@ fn the_clock_runs_between_messages() {
     let game = Sky::new();
     let mut environment = Environment::new(1.0);
     environment.receive(1, 1_438, 0);
-    environment.update(&game, NOTHING);
+    environment.apply(&game);
     game.calls();
     for _ in 0..192 {
-        environment.update(&game, SECOND / 64);
+        environment.advance(SECOND / 64);
+        environment.apply(&game);
     }
     // Three minutes in 192 frames, past midnight.
     let minutes = game.calls();
@@ -134,15 +135,18 @@ fn a_heartbeat_corrects_the_clock() {
     let game = Sky::new();
     let mut environment = Environment::new(0.5);
     environment.receive(1, 600, 0);
-    environment.update(&game, SECOND * 30);
+    environment.advance(SECOND * 30);
+    environment.apply(&game);
     assert_eq!(environment.minute_of_day(), Some(615));
     environment.receive(2, 630, 0);
-    environment.update(&game, NOTHING);
+    environment.apply(&game);
     assert_eq!(environment.minute_of_day(), Some(630));
 
-    environment.update(&game, SECOND);
+    environment.advance(SECOND);
+    environment.apply(&game);
     environment.receive(3, 630, 0);
-    environment.update(&game, SECOND);
+    environment.advance(SECOND);
+    environment.apply(&game);
     assert_eq!(
         environment.minute_of_day(),
         Some(631),
@@ -157,16 +161,17 @@ fn a_build_without_the_natives_is_asked_once_per_change() {
     let mut environment = Environment::new(1.0);
     environment.receive(1, 600, 2);
     for _ in 0..100 {
-        environment.update(&game, SECOND);
+        environment.advance(SECOND);
+        environment.apply(&game);
     }
     assert_eq!(game.calls(), [("time", 601), ("weather", 2)]);
 
     // A heartbeat is no change. The values are kept all the same.
     environment.receive(2, 700, 2);
-    environment.update(&game, NOTHING);
+    environment.apply(&game);
     assert_eq!(game.calls(), []);
     environment.receive(3, 700, 3);
-    environment.update(&game, NOTHING);
+    environment.apply(&game);
     assert_eq!(game.calls(), [("weather", 3)]);
     assert_eq!(environment.minute_of_day(), Some(700));
 }
@@ -177,10 +182,10 @@ fn a_game_that_is_loading_is_asked_again() {
     game.answer(Err(Error::NotReady("sky")));
     let mut environment = Environment::new(1.0);
     environment.receive(1, 600, 2);
-    environment.update(&game, NOTHING);
+    environment.apply(&game);
     game.answer(Ok(()));
-    environment.update(&game, NOTHING);
-    environment.update(&game, NOTHING);
+    environment.apply(&game);
+    environment.apply(&game);
     let once = [("time", 600), ("weather", 2)];
     assert_eq!(game.calls(), [once, once].concat());
 }
