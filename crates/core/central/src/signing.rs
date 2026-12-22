@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use ed25519_dalek::{Signature, Signer, SigningKey};
+use sixm_security::{KeyList, KeyListEntry};
 
 use crate::config::{ED25519_KEY_BYTES, SigningKeyEntry};
 use crate::{Error, Result};
@@ -95,6 +96,19 @@ impl SigningKeys {
         self.keys.keys().copied()
     }
 
+    /// The active public keys as the shared wire key list, in ascending order.
+    pub fn key_list(&self) -> KeyList {
+        KeyList::from_entries(
+            self.keys
+                .iter()
+                .map(|(&kid, key)| KeyListEntry {
+                    kid,
+                    public_key: key.verifying_key().to_bytes(),
+                })
+                .collect(),
+        )
+    }
+
     /// Number of loaded keys.
     pub fn len(&self) -> usize {
         self.keys.len()
@@ -119,6 +133,13 @@ impl fmt::Debug for SigningKeys {
 mod tests {
     use super::SigningKeys;
     use crate::config::SigningKeyEntry;
+    use crate::{AppState, build_router};
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Method, Request, StatusCode};
+    use sixm_security::{KeyList, PublicKeySet};
+    use sixm_telemetry::clock::VirtualClock;
+    use std::sync::Arc;
+    use tower::ServiceExt;
     use zeroize::Zeroizing;
 
     fn entry(kid: u16, seed: u8) -> SigningKeyEntry {
@@ -163,5 +184,54 @@ mod tests {
         let debug = format!("{keys:?}");
         assert!(debug.contains("kids"), "{debug}");
         assert!(!debug.contains("aa"), "{debug}");
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        key: Vec<FixtureKey>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct FixtureKey {
+        kid: u16,
+        seed: String,
+    }
+
+    fn fixture_seed(text: &str) -> [u8; 32] {
+        assert_eq!(text.len(), 64, "seed hex length");
+        std::array::from_fn(|index| {
+            u8::from_str_radix(&text[2 * index..2 * index + 2], 16).expect("hex digit")
+        })
+    }
+
+    #[tokio::test]
+    async fn signing_keys_matches_embedded() {
+        let fixture: Fixture = toml::from_str(include_str!(
+            "../../security/tests/fixtures/embedded_keys.toml"
+        ))
+        .expect("embedded key fixture parses");
+        let mut keys = SigningKeys::empty();
+        for item in fixture.key {
+            keys.insert(item.kid, &fixture_seed(&item.seed)).unwrap();
+        }
+        let pool = sqlx_postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://sixm:sixm@127.0.0.1:1/sixm_services")
+            .unwrap();
+        let state = AppState::new(pool, keys, Arc::new(VirtualClock::new(0, 0)));
+        let response = build_router(state)
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/v1/signing-keys")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let served = KeyList::decode(&body).expect("served key list decodes");
+        assert_eq!(served, KeyList::from_set(PublicKeySet::embedded()));
     }
 }

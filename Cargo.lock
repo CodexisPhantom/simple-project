@@ -1800,6 +1800,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sixm-security",
  "sixm-telemetry",
  "sqlx-core",
  "sqlx-postgres",
