@@ -14,7 +14,7 @@ use crate::capture::MAX_NAME;
 use crate::scenario::Scenario;
 
 pub const USAGE: &str = "\
-usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave|vehicle_roundtrip|d1]
+usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave|vehicle_roundtrip|d1|cheats]
                 [--bots <n>] [--duration <n>s|<n>m] [--name <name>] [--out <dir>]
                 [--position-log <path>] [--observer-log <path>]
                 [--record <path>] [--record-max-mb <n>]
@@ -32,7 +32,12 @@ usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave|vehicle_roundtr
                                         stops for the other to get in and out
                      d1                 the exit test: two share a car, the others walk, and the
                                         sixth leaves and comes back
-  --bots           how many (default: 1; 2 for join_leave and vehicle_roundtrip; 6 for d1)
+                     cheats             the first walks; the second floods the server, which ends
+                                        its session after 20 s, the third sends an old update
+                                        again and again, and the fourth leaps. Needs a --duration
+                                        of 30s at least
+  --bots           how many (default: 1; 2 for join_leave and vehicle_roundtrip;
+                   6 for d1; 4 for cheats)
   --duration       how long one stays each time, in seconds or minutes (default: 60s)
   --name           its name on a developer-mode server (default: bot-<process id>); of several bots,
                    -1, -2 and so on are added to it
@@ -43,8 +48,8 @@ usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave|vehicle_roundtr
   --record         file for everything the bot receives and sends
   --record-max-mb  largest size of that file, in MB (default: 256)
   --rtt-ms         simulated round trip to the server, in ms (default: 0)
-  --loss           part of the datagrams lost in each direction, from 0 to 1 (default: 0); d1 has
-                   100 ms and 0.01 when neither is given
+  --loss           part of the datagrams lost in each direction, from 0 to 1 (default: 0); d1 and
+                   cheats have 100 ms and 0.01 when neither is given
   --seed           decides which ones: the same seed loses the same (default: 0)
   --protocol       the protocol version it claims to speak, to see it refused
   --replay         plays a recorded run again without a server, compares what the bot sends, and
@@ -53,7 +58,7 @@ usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave|vehicle_roundtr
 
 with the `spike` feature: sixm-bot --spike-listen <addr> | --spike-probe <addr>
 
-exit code: 0 when every bot stayed for the whole duration, or did what it did in the recording; 1
+exit code: 0 when every bot stayed for the whole duration (and a flood did not), or did what it did in the recording; 1
 when one did not; 2 for a wrong command line; 3 when the recording has another file format, 4 when
 it speaks another protocol";
 

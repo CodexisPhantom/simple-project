@@ -29,6 +29,7 @@ use crate::args::Options;
 use crate::bot::Bot;
 use crate::report::Report;
 use crate::scenario::Script;
+use crate::scenario::cheat::Cheat;
 
 /// How long the server may take to answer the `Hello`.
 const JOIN_LIMIT: Duration = Duration::from_secs(10);
@@ -56,6 +57,8 @@ pub enum RunError {
     File(#[from] std::io::Error),
     #[error("the session ended after {after_s:.1} s: {end}")]
     Ended { after_s: f64, end: String },
+    #[error("the server let a flood go on")]
+    FloodGoesOn,
 }
 
 /// What happens next in a session.
@@ -185,6 +188,10 @@ async fn play<T: Transport>(
                         }
                         Err(error) => tracing::debug!(%error, "datagram not sent"),
                     }
+                    for datagram in bot.besides(update) {
+                        // It is no loss when one does not go.
+                        let _ = conn.send_datagram(datagram);
+                    }
                 }
                 for message in bot.outbox.drain(..) {
                     if let Err(error) = writer.write_control(&message).await {
@@ -206,7 +213,10 @@ async fn play<T: Transport>(
     report.visited(welcome.session, lasted, bot.trail());
     let (counts, log) = bot.finish();
     report.counts = counts;
-    if let Some(end) = ended {
+    let is_flood = options.scenario.cheat(options.part) == Some(Cheat::Flood);
+    if is_flood {
+        report.ended = ended;
+    } else if let Some(end) = ended {
         let after_s = lasted.as_secs_f64();
         return Err(RunError::Ended { after_s, end });
     }

@@ -305,6 +305,47 @@ fn six_bots_play_the_exit_test() {
     assert_eq!(code, Some(0), "{errors}");
 }
 
+/// A flood lasts for 20 s before the server ends it.
+#[test]
+fn modified_clients_do_no_harm() {
+    let (server, dir) = (Server::start(), TempDir::new("cheats"));
+    let address = server.address.to_string();
+    let out = dir.file("run");
+    let (code, summary, errors) = run(&[
+        "--scenario=cheats",
+        "--duration=25s",
+        "--name=bot",
+        "--server",
+        &address,
+        "--out",
+        &out,
+    ]);
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(summary.lines().count(), 4, "{summary}");
+    let [honest, flood, replay, leap] =
+        [1, 2, 3, 4].map(|bot| json(&format!("{out}/bot-{bot}/summary.json")));
+
+    let ended = flood["ended"].as_str().expect("its session was ended");
+    assert!(ended.contains("0x22"), "{ended}");
+    let lasted = flood["duration_s"].as_f64().expect("a number");
+    assert!((19.0..24.0).contains(&lasted), "{lasted} s");
+    assert!(flood["cheats"].as_u64() > Some(15_000), "{flood}");
+
+    // An old update is no news, and no offence either.
+    assert!(replay["cheats"].as_u64() > Some(600), "{replay}");
+    for bot in [&honest, &replay] {
+        assert_eq!(bot["duration_s"], 25.0);
+        for harm in ["take_backs", "corrections"] {
+            assert_eq!(bot[harm], 0, "{harm}: {bot}");
+        }
+    }
+    // It loses its ped each time, and gets it back after the first one only.
+    assert_eq!(
+        (&leap["cheats"], &leap["take_backs"]),
+        (&2.into(), &2.into())
+    );
+}
+
 #[test]
 fn the_ninth_player_is_refused_and_changes_nothing() {
     let server = Server::start();
