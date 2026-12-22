@@ -3,11 +3,13 @@ interface events {
     use types.{payload, player-id, host-error};
     /// Registers this resource as a receiver of a declared network event.
     register-net-event: func(event: string) -> result<_, host-error>;
-    /// Subscribes a handler to a local or registered event.
+    /// Subscribes a handler to a local or registered event. Each time it runs it is a thread of its
+    /// own, so it may wait.
     add-handler: func(event: string, handler: handler-id) -> handler-id;
-    /// Removes a handler.
+    /// Removes a handler. Events fired before still reach it.
     remove-handler: func(handler: handler-id);
-    /// Fires an event inside this resource only.
+    /// Fires an event inside this resource only. Its handlers run in this tick, once the thread that
+    /// fired it waits or ends.
     trigger-local: func(event: string, payload: payload);
     /// Sends an event to the server. Client side only.
     trigger-server-event: func(event: string, payload: payload) -> result<_, host-error>;

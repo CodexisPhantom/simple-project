@@ -69,12 +69,6 @@ impl Entities for Echo {
     }
 }
 impl Events for Echo {
-    fn add_handler(&self, _: &Caller, _: &str, handler: HandlerId) -> HostResult<HandlerId> {
-        Ok(handler)
-    }
-    fn remove_handler(&self, _: &Caller, handler: HandlerId) -> HostResult<()> {
-        self.note(format!("removed {}", handler.0))
-    }
     fn trigger_client_event(
         &self,
         _: &Caller,
@@ -463,13 +457,14 @@ fn a_payload_is_a_flat_table_of_plain_values() {
 
 #[test]
 fn a_handler_is_a_function_or_its_number() {
-    let notes = run("
+    run("
         local first = AddEventHandler('races:start', function() end)
         local second = AddEventHandler('races:start', function() end)
         assert(first ~= second)
         RemoveEventHandler(first)
+        assert(not pcall(RemoveEventHandler, first))
+        RemoveEventHandler(second)
     ");
-    assert_eq!(notes, ["removed 1"]);
     refuses(&[
         ("RemoveEventHandler(7)", "handler: there is no handler 7"),
         (

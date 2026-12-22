@@ -9,7 +9,7 @@ use common::roomy;
 use sixm_resources::ResourceName;
 use sixm_scripting::api::*;
 use sixm_scripting::{LuaHost, Script};
-use sixm_security::CapabilitySet;
+use sixm_security::capability::{Capability, CapabilitySet, Grant};
 use sixm_telemetry::VirtualClock;
 
 const TICK_US: i64 = 33_333;
@@ -19,12 +19,21 @@ const TICK_US: i64 = 33_333;
 struct Ran(Mutex<Vec<(String, i64)>>);
 
 impl Events for Ran {
-    fn trigger_local(&self, _: &Caller, event: &str, payload: Payload) -> HostResult<()> {
+    fn trigger_client_event(
+        &self,
+        _: &Caller,
+        event: &str,
+        _: Option<PlayerId>,
+        payload: Payload,
+    ) -> HostResult<Receipt> {
         let [(_, Scalar::Int(wait))] = payload.fields[..] else {
             panic!("{payload:?}");
         };
         self.0.lock().expect("ran").push((event.to_owned(), wait));
-        Ok(())
+        Ok(Receipt {
+            accepted: 0,
+            refused: 0,
+        })
     }
 }
 impl Commands for Ran {}
@@ -36,6 +45,10 @@ impl Players for Ran {}
 impl Resources for Ran {}
 impl ServerEntities for Ran {}
 impl StateBags for Ran {}
+
+fn may_say() -> CapabilitySet {
+    CapabilitySet::from_iter([Grant::Capability(Capability::NetTrigger)])
+}
 
 #[test]
 fn a_hundred_threads_keep_their_order_and_deadlines() {
@@ -49,7 +62,7 @@ fn a_hundred_threads_keep_their_order_and_deadlines() {
                 CreateThread(function()
                     local wait = (index * 7) % 50 * 3
                     while true do
-                        TriggerEvent(string.format('{name}%02d', index), {{ wait = wait }})
+                        TriggerClientEvent(string.format('{name}%02d', index), nil, {{ wait = wait }})
                         Wait(wait)
                     end
                 end)
@@ -58,7 +71,7 @@ fn a_hundred_threads_keep_their_order_and_deadlines() {
         let file = "server/main.lua";
         let name = ResourceName::parse(name).expect("name");
         let source = &source;
-        let started = host.start(&name, CapabilitySet::default(), &[Script { file, source }]);
+        let started = host.start(&name, may_say(), &[Script { file, source }]);
         started.expect("resource");
     }
 

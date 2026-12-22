@@ -107,7 +107,8 @@ pub trait Entities: Send + Sync {
 
 /// Local events and network events.
 pub trait Events: Send + Sync {
-    /// Subscribes a handler to a local or registered event.
+    /// Subscribes a handler to a local or registered event. Each time it runs it is a thread of its
+    /// own, so it may wait.
     fn add_handler(&self, caller: &Caller, event: &str, handler: HandlerId) -> HostResult<HandlerId> {
         missing("events.add-handler")
     }
@@ -115,7 +116,7 @@ pub trait Events: Send + Sync {
     fn register_net_event(&self, caller: &Caller, event: &str) -> HostResult<()> {
         missing("events.register-net-event")
     }
-    /// Removes a handler.
+    /// Removes a handler. Events fired before still reach it.
     fn remove_handler(&self, caller: &Caller, handler: HandlerId) -> HostResult<()> {
         missing("events.remove-handler")
     }
@@ -123,7 +124,8 @@ pub trait Events: Send + Sync {
     fn trigger_client_event(&self, caller: &Caller, event: &str, target: Option<PlayerId>, payload: Payload) -> HostResult<Receipt> {
         missing("events.trigger-client-event")
     }
-    /// Fires an event inside this resource only.
+    /// Fires an event inside this resource only. Its handlers run in this tick, once the thread that
+    /// fired it waits or ends.
     fn trigger_local(&self, caller: &Caller, event: &str, payload: Payload) -> HostResult<()> {
         missing("events.trigger-local")
     }

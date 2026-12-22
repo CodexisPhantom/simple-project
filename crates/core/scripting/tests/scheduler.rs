@@ -9,17 +9,27 @@ use common::roomy;
 use sixm_resources::ResourceName;
 use sixm_scripting::api::*;
 use sixm_scripting::{Config, Error, ErrorKind, LuaHost, Script, TickReport};
-use sixm_security::{CapabilitySet, ResourceId};
+use sixm_security::ResourceId;
+use sixm_security::capability::{Capability, CapabilitySet, Grant};
 use sixm_telemetry::{SystemClock, VirtualClock};
 
-/// Notes what scripts say with `TriggerEvent`.
+/// Notes what scripts say with `TriggerClientEvent`.
 #[derive(Default)]
 struct Said(Mutex<Vec<String>>);
 
 impl Events for Said {
-    fn trigger_local(&self, _: &Caller, event: &str, _: Payload) -> HostResult<()> {
+    fn trigger_client_event(
+        &self,
+        _: &Caller,
+        event: &str,
+        _: Option<PlayerId>,
+        _: Payload,
+    ) -> HostResult<Receipt> {
         self.0.lock().expect("said").push(event.to_owned());
-        Ok(())
+        Ok(Receipt {
+            accepted: 0,
+            refused: 0,
+        })
     }
 }
 impl Commands for Said {}
@@ -31,6 +41,10 @@ impl Players for Said {}
 impl Resources for Said {}
 impl ServerEntities for Said {}
 impl StateBags for Said {}
+
+fn may_say() -> CapabilitySet {
+    CapabilitySet::from_iter([Grant::Capability(Capability::NetTrigger)])
+}
 
 struct Server {
     host: LuaHost,
@@ -50,7 +64,7 @@ impl Server {
         let name = ResourceName::parse(name).expect("name");
         let file = "server/main.lua";
         let scripts = [Script { file, source }];
-        self.host.start(&name, CapabilitySet::default(), &scripts)
+        self.host.start(&name, may_say(), &scripts)
     }
 
     fn start(&mut self, name: &str, source: &str) -> ResourceId {
@@ -82,11 +96,11 @@ fn a_thread_starts_in_the_next_tick_and_goes_on_after_its_wait() {
     server.start(
         "races",
         "CreateThread(function()
-            TriggerEvent('first')
+            TriggerClientEvent('first')
             Wait(100)
-            TriggerEvent('second')
+            TriggerClientEvent('second')
         end)
-        TriggerEvent('main')",
+        TriggerClientEvent('main')",
     );
     assert_eq!(server.taken(), ["main"]);
     assert_eq!(server.tick(33), ["first"]);
@@ -102,8 +116,8 @@ fn a_wait_of_zero_is_the_next_tick_and_never_this_one() {
     let mut server = Server::new();
     server.start(
         "races",
-        "CreateThread(function() while true do TriggerEvent('wait') Wait(0) end end)
-        CreateThread(function() while true do TriggerEvent('yield') coroutine.yield() end end)",
+        "CreateThread(function() while true do TriggerClientEvent('wait') Wait(0) end end)
+        CreateThread(function() while true do TriggerClientEvent('yield') coroutine.yield() end end)",
     );
     for _ in 0..3 {
         let (report, said) = server.ticked(1);
@@ -120,7 +134,7 @@ fn who_is_due_first_is_first_and_then_who_was_made_first() {
     let source = |name: &str| {
         format!(
             "for index, wait in {{ 30, 10, 20, 10 }} do
-                CreateThread(function() Wait(wait) TriggerEvent('{name}' .. index) end)
+                CreateThread(function() Wait(wait) TriggerClientEvent('{name}' .. index) end)
             end"
         )
     };
@@ -138,13 +152,13 @@ fn a_timeout_runs_once_unless_it_is_cleared() {
     let mut server = Server::new();
     server.start(
         "races",
-        "local lost = SetTimeout(20, function() TriggerEvent('lost') end)
-        local late = SetTimeout(40, function() TriggerEvent('late') end)
+        "local lost = SetTimeout(20, function() TriggerClientEvent('lost') end)
+        local late = SetTimeout(40, function() TriggerClientEvent('late') end)
         SetTimeout(20, function()
-            TriggerEvent('timeout')
+            TriggerClientEvent('timeout')
             ClearTimeout(late)
             Wait(5)
-            TriggerEvent('it can wait')
+            TriggerClientEvent('it can wait')
         end)
         ClearTimeout(lost)
         ClearTimeout(lost)
@@ -163,7 +177,7 @@ fn nobody_clears_the_timeout_of_another_resource() {
     let mut server = Server::new();
     server.start(
         "races",
-        "SetTimeout(1, function() TriggerEvent('races') end)",
+        "SetTimeout(1, function() TriggerClientEvent('races') end)",
     );
     server.start("garage", "for timer = 1, 100 do ClearTimeout(timer) end");
     assert_eq!(server.tick(2), ["races"]);
@@ -188,7 +202,7 @@ fn wait_outside_a_thread_is_an_error_that_says_so() {
             local is_done, why = coroutine.resume(inner)
             assert(not is_done and string.find(why, 'Wait works in a thread only', 1, true))
             pcall(Wait, 5)
-            TriggerEvent('done')
+            TriggerClientEvent('done')
         end)",
     );
     assert_eq!(server.tick(1), NOTHING);
@@ -205,7 +219,7 @@ fn a_thread_that_fails_is_over_and_the_others_go_on() {
             Wait(0)
             error('broken')
         end)
-        CreateThread(function() while true do TriggerEvent('alive') Wait(0) end end)",
+        CreateThread(function() while true do TriggerClientEvent('alive') Wait(0) end end)",
     );
     assert_eq!(server.tick(1), ["alive"]);
     let (report, said) = server.ticked(1);
@@ -226,12 +240,13 @@ fn a_thread_that_fails_is_over_and_the_others_go_on() {
 #[test]
 fn a_resource_that_stops_leaves_nothing_in_the_queue() {
     let mut server = Server::new();
-    let source = "CreateThread(function() while true do TriggerEvent('alive') Wait(0) end end)
-        SetTimeout(0, function() TriggerEvent('timeout') end)";
+    let source =
+        "CreateThread(function() while true do TriggerClientEvent('alive') Wait(0) end end)
+        SetTimeout(0, function() TriggerClientEvent('timeout') end)";
     let id = server.start("races", source);
     server.start(
         "garage",
-        "CreateThread(function() TriggerEvent('garage') end)",
+        "CreateThread(function() TriggerClientEvent('garage') end)",
     );
     assert!(server.host.stop(id));
     assert_eq!(server.tick(1), ["garage"]);
@@ -270,7 +285,7 @@ fn a_loop_without_a_wait_ends_and_the_fifth_stops_the_resource() {
     end)";
     let file = "server/main.lua";
     let scripts = [Script { file, source }];
-    let id = host.start(&name, CapabilitySet::default(), &scripts);
+    let id = host.start(&name, may_say(), &scripts);
     let id = id.expect("resource");
     let mut ticks = 0;
     while host.vm(id).is_some() {
@@ -301,14 +316,14 @@ fn a_tick_without_time_leaves_nobody_behind_and_kills_nobody() {
         CreateThread(function()
             while true do
                 for _ = 1, 40 do end
-                TriggerEvent(tostring(index))
+                TriggerClientEvent(tostring(index))
                 Wait(0)
             end
         end)
     end";
     let file = "server/main.lua";
     let scripts = [Script { file, source }];
-    let started = host.start(&name, CapabilitySet::default(), &scripts);
+    let started = host.start(&name, may_say(), &scripts);
     started.expect("resource");
     let mut last = [0; 20];
     for tick in 1..=60 {
