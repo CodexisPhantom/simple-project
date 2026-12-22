@@ -12,34 +12,24 @@ use sixm_security::ResourceId;
 use sixm_security::capability::{Capability, CapabilitySet, Grant};
 use sixm_telemetry::{SystemClock, VirtualClock};
 
-/// Notes what scripts say with `TriggerClientEvent`.
+/// Notes what scripts say with `DeleteResourceKvp`.
 #[derive(Default)]
 struct Said(Mutex<Vec<String>>);
 
-impl Events for Said {
-    fn trigger_client_event(
-        &self,
-        _: &Caller,
-        event: &str,
-        _: Option<PlayerId>,
-        _: Payload,
-    ) -> HostResult<Receipt> {
-        self.0.lock().expect("said").push(event.to_owned());
-        Ok(Receipt {
-            accepted: 0,
-            refused: 0,
-        })
+impl Kvp for Said {
+    fn delete(&self, _: &Caller, key: &str) -> HostResult<()> {
+        self.0.lock().expect("said").push(key.to_owned());
+        Ok(())
     }
 }
 impl Convars for Said {}
 impl Entities for Said {}
-impl Kvp for Said {}
 impl Players for Said {}
 impl ServerEntities for Said {}
 impl StateBags for Said {}
 
 fn may_say() -> CapabilitySet {
-    CapabilitySet::from_iter([Grant::Capability(Capability::NetTrigger)])
+    CapabilitySet::from_iter([Grant::Capability(Capability::KvpWrite)])
 }
 
 struct Server {
@@ -91,11 +81,11 @@ fn a_thread_starts_in_the_next_tick_and_goes_on_after_its_wait() {
     server.start(
         "races",
         "CreateThread(function()
-            TriggerClientEvent('first')
+            DeleteResourceKvp('first')
             Wait(100)
-            TriggerClientEvent('second')
+            DeleteResourceKvp('second')
         end)
-        TriggerClientEvent('main')",
+        DeleteResourceKvp('main')",
     );
     assert_eq!(server.taken(), ["main"]);
     assert_eq!(server.tick(33), ["first"]);
@@ -111,8 +101,8 @@ fn a_wait_of_zero_is_the_next_tick_and_never_this_one() {
     let mut server = Server::new();
     server.start(
         "races",
-        "CreateThread(function() while true do TriggerClientEvent('wait') Wait(0) end end)
-        CreateThread(function() while true do TriggerClientEvent('yield') coroutine.yield() end end)",
+        "CreateThread(function() while true do DeleteResourceKvp('wait') Wait(0) end end)
+        CreateThread(function() while true do DeleteResourceKvp('yield') coroutine.yield() end end)",
     );
     for _ in 0..3 {
         let (report, said) = server.ticked(1);
@@ -129,7 +119,7 @@ fn who_is_due_first_is_first_and_then_who_was_made_first() {
     let source = |name: &str| {
         format!(
             "for index, wait in {{ 30, 10, 20, 10 }} do
-                CreateThread(function() Wait(wait) TriggerClientEvent('{name}' .. index) end)
+                CreateThread(function() Wait(wait) DeleteResourceKvp('{name}' .. index) end)
             end"
         )
     };
@@ -147,13 +137,13 @@ fn a_timeout_runs_once_unless_it_is_cleared() {
     let mut server = Server::new();
     server.start(
         "races",
-        "local lost = SetTimeout(20, function() TriggerClientEvent('lost') end)
-        local late = SetTimeout(40, function() TriggerClientEvent('late') end)
+        "local lost = SetTimeout(20, function() DeleteResourceKvp('lost') end)
+        local late = SetTimeout(40, function() DeleteResourceKvp('late') end)
         SetTimeout(20, function()
-            TriggerClientEvent('timeout')
+            DeleteResourceKvp('timeout')
             ClearTimeout(late)
             Wait(5)
-            TriggerClientEvent('it can wait')
+            DeleteResourceKvp('it can wait')
         end)
         ClearTimeout(lost)
         ClearTimeout(lost)
@@ -172,7 +162,7 @@ fn nobody_clears_the_timeout_of_another_resource() {
     let mut server = Server::new();
     server.start(
         "races",
-        "SetTimeout(1, function() TriggerClientEvent('races') end)",
+        "SetTimeout(1, function() DeleteResourceKvp('races') end)",
     );
     server.start("garage", "for timer = 1, 100 do ClearTimeout(timer) end");
     assert_eq!(server.tick(2), ["races"]);
@@ -197,7 +187,7 @@ fn wait_outside_a_thread_is_an_error_that_says_so() {
             local is_done, why = coroutine.resume(inner)
             assert(not is_done and string.find(why, 'Wait works in a thread only', 1, true))
             pcall(Wait, 5)
-            TriggerClientEvent('done')
+            DeleteResourceKvp('done')
         end)",
     );
     assert_eq!(server.tick(1), NOTHING);
@@ -214,7 +204,7 @@ fn a_thread_that_fails_is_over_and_the_others_go_on() {
             Wait(0)
             error('broken')
         end)
-        CreateThread(function() while true do TriggerClientEvent('alive') Wait(0) end end)",
+        CreateThread(function() while true do DeleteResourceKvp('alive') Wait(0) end end)",
     );
     assert_eq!(server.tick(1), ["alive"]);
     let (report, said) = server.ticked(1);
@@ -235,13 +225,12 @@ fn a_thread_that_fails_is_over_and_the_others_go_on() {
 #[test]
 fn a_resource_that_stops_leaves_nothing_in_the_queue() {
     let mut server = Server::new();
-    let source =
-        "CreateThread(function() while true do TriggerClientEvent('alive') Wait(0) end end)
-        SetTimeout(0, function() TriggerClientEvent('timeout') end)";
+    let source = "CreateThread(function() while true do DeleteResourceKvp('alive') Wait(0) end end)
+        SetTimeout(0, function() DeleteResourceKvp('timeout') end)";
     let id = server.start("races", source);
     server.start(
         "garage",
-        "CreateThread(function() TriggerClientEvent('garage') end)",
+        "CreateThread(function() DeleteResourceKvp('garage') end)",
     );
     assert!(server.host.stop(id));
     assert_eq!(server.tick(1), ["garage"]);
@@ -309,7 +298,7 @@ fn a_tick_without_time_leaves_nobody_behind_and_kills_nobody() {
         CreateThread(function()
             while true do
                 for _ = 1, 40 do end
-                TriggerClientEvent(tostring(index))
+                DeleteResourceKvp(tostring(index))
                 Wait(0)
             end
         end)
