@@ -64,7 +64,7 @@ commands of [ADR-0017](../decisions/0017-fivem-spirit.md) are wired to the same 
 - Step 12's "Depends on: 3, 5, 11" is honoured: M6-003 (manifest), M6-020 (globals, so a chunk can
   run), M6-008 (commands, so the console path exists). `sixm-resources` cannot depend on
   `sixm-scripting` under the crate order of `00-context.md` §5.2, so the start/stop calls cross a
-  trait the server crate supplies — open question, since neither plan names that trait.
+  trait: `sixm_resources::Backend`, which `LuaHost` implements.
 - Budget: the plan names no bench file for `lifecycle/start`; the 5 ms figure is asserted in the
   integration test until M0-004's harness has a path for it.
 - `resmon` and `metrics` console commands are registered by the console (M3-011,
