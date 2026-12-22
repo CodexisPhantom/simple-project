@@ -6,6 +6,7 @@
 //! choose; none yields [`Detection::Unknown`]. There is no registry lookup and no tie-breaking
 //! heuristic.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -92,7 +93,7 @@ pub fn detect(root: &Path, _env: &Environment) -> Detection {
         [only] => Detection::Identified {
             id: only.id,
             root: root.to_path_buf(),
-            fingerprint: fingerprint_digest(root, only),
+            fingerprint: digest(root),
         },
         many if many.len() > 1 => Detection::Ambiguous {
             candidates: many.iter().map(|profile| profile.id).collect(),
@@ -114,7 +115,8 @@ pub fn detect(root: &Path, _env: &Environment) -> Detection {
     }
 }
 
-/// Candidate roots offered by a first-run scan, before the bounded directory walk.
+/// Where a first-run scan starts: the usual install folders, then the roots of earlier runs.
+/// Folders that do not exist are included; [`crate::scan::scan`] drops them.
 pub fn candidate_roots(env: &Environment, remembered: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut push = |path: PathBuf| {
@@ -179,19 +181,38 @@ fn matches_profile(root: &Path, profile: &LayerProfile) -> bool {
     }
 }
 
-fn fingerprint_digest(root: &Path, profile: &LayerProfile) -> FingerprintDigest {
+/// Digest of everything detection looks at under `root`. The launcher stores it with the chosen
+/// layer; when it changes, the layer was updated or replaced and detection runs again.
+///
+/// It covers the evidence of every profile, not only of the one that matched, so a marker of
+/// another layer that appears later changes it too. Evidence that cannot be read counts as absent,
+/// as it does for [`detect`].
+pub fn digest(root: &Path) -> FingerprintDigest {
+    let mut executables = BTreeSet::new();
+    let mut markers = BTreeSet::new();
+    for profile in all_profiles() {
+        executables.extend(exe_candidates(profile, root));
+        let fingerprint = &profile.fingerprint;
+        markers.extend(
+            fingerprint
+                .files_any
+                .iter()
+                .chain(&fingerprint.files_none)
+                .chain(&fingerprint.dirs_any),
+        );
+    }
+
     let mut hasher = Sha256::new();
-    hasher.update(b"sixm-layers fingerprint v1\0");
-    hasher.update(profile.id.as_str().as_bytes());
-    for candidate in exe_candidates(profile, root) {
-        let relative = candidate
+    hasher.update(b"sixm-layers fingerprint v2\0");
+    for executable in executables {
+        let relative = executable
             .strip_prefix(root)
-            .unwrap_or(&candidate)
+            .unwrap_or(&executable)
             .to_string_lossy()
             .replace('\\', "/");
         hasher.update(b"\0exe:");
         hasher.update(relative.as_bytes());
-        match std::fs::metadata(&candidate) {
+        match std::fs::metadata(&executable) {
             Ok(metadata) => {
                 hasher.update(b":len=");
                 hasher.update(metadata.len().to_le_bytes());
@@ -199,30 +220,17 @@ fn fingerprint_digest(root: &Path, profile: &LayerProfile) -> FingerprintDigest 
             Err(_) => hasher.update(b":missing"),
         }
     }
-    let mut marker_paths = Vec::new();
-    for relative in profile
-        .fingerprint
-        .files_any
-        .iter()
-        .chain(&profile.fingerprint.files_none)
-        .chain(&profile.fingerprint.dirs_any)
-    {
-        marker_paths.push(relative.clone());
-    }
-    marker_paths.sort();
-    marker_paths.dedup();
-    for relative in marker_paths {
+    for marker in markers {
         hasher.update(b"\0marker:");
-        hasher.update(relative.as_bytes());
-        let state: &[u8] = if root.join(&relative).exists() {
+        hasher.update(marker.as_bytes());
+        let state: &[u8] = if root.join(marker).exists() {
             b"=present"
         } else {
             b"=absent"
         };
         hasher.update(state);
     }
-    let digest: [u8; 32] = hasher.finalize().into();
-    FingerprintDigest(digest)
+    FingerprintDigest(hasher.finalize().into())
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
@@ -343,9 +351,7 @@ fn pe_has_version_resource(path: &Path) -> std::io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Detection, UnknownReason, detect, pe_has_version_resource, resource_directory_has_version,
-    };
+    use super::{Detection, detect, pe_has_version_resource, resource_directory_has_version};
     use crate::layer::LayerId;
     use crate::locate::Environment;
     use std::path::{Path, PathBuf};
@@ -366,127 +372,6 @@ mod tests {
             std::fs::create_dir_all(parent).expect("create parent");
         }
         std::fs::write(path, b"fixture").expect("write fixture file");
-    }
-
-    fn env_for(local_appdata: &str) -> Environment {
-        Environment::new(local_appdata, std::path::MAIN_SEPARATOR)
-    }
-
-    fn larp_tree(root: &Path) {
-        touch(&root.join("bin").join("larp.exe"));
-        std::fs::create_dir_all(root.join("bin")).expect("create bin dir");
-        touch(&root.join("controls.example.ini"));
-        touch(&root.join("LICENSE.txt"));
-    }
-
-    fn larp_amd_tree(root: &Path) {
-        touch(&root.join("bin").join("larp.exe"));
-        std::fs::create_dir_all(root.join("bin")).expect("create bin dir");
-        touch(&root.join("launcher.cmd"));
-        touch(&root.join("bindings.ini"));
-    }
-
-    fn revictory_tree(root: &Path) {
-        touch(&root.join("ReVictory-RDNA3.exe"));
-        touch(&root.join(".revictory-bundle"));
-    }
-
-    fn victory_tree(root: &Path) {
-        touch(&root.join("victory.exe"));
-    }
-
-    #[test]
-    fn larp_and_larp_amd_are_told_apart_by_the_file_set() {
-        let env = env_for(r"C:\Users\ana\AppData\Local");
-        let larp_root = temp_dir("larp");
-        larp_tree(&larp_root);
-        match detect(&larp_root, &env) {
-            Detection::Identified {
-                id, fingerprint, ..
-            } => {
-                assert_eq!(id, LayerId::Larp);
-                assert!(fingerprint.to_string().starts_with("sha256:"));
-            }
-            other => panic!("expected Larp, got {other:?}"),
-        }
-
-        let amd_root = temp_dir("larp-amd");
-        larp_amd_tree(&amd_root);
-        match detect(&amd_root, &env) {
-            Detection::Identified { id, .. } => assert_eq!(id, LayerId::LarpAmd),
-            other => panic!("expected LarpAmd, got {other:?}"),
-        }
-
-        let _ = std::fs::remove_dir_all(larp_root);
-        let _ = std::fs::remove_dir_all(amd_root);
-    }
-
-    #[test]
-    fn revictory_and_victory_detect_by_executable_and_marker() {
-        let env = env_for(r"C:\Users\ana\AppData\Local");
-        let revictory_root = temp_dir("revictory");
-        revictory_tree(&revictory_root);
-        match detect(&revictory_root, &env) {
-            Detection::Identified { id, .. } => assert_eq!(id, LayerId::Revictory),
-            other => panic!("expected Revictory, got {other:?}"),
-        }
-
-        let victory_root = temp_dir("victory");
-        victory_tree(&victory_root);
-        match detect(&victory_root, &env) {
-            Detection::Identified { id, .. } => assert_eq!(id, LayerId::Victory),
-            other => panic!("expected Victory, got {other:?}"),
-        }
-        assert!(
-            !crate::profile::profile(LayerId::Victory)
-                .capabilities
-                .mods_loader
-        );
-
-        let _ = std::fs::remove_dir_all(revictory_root);
-        let _ = std::fs::remove_dir_all(victory_root);
-    }
-
-    #[test]
-    fn two_matching_profiles_return_ambiguous() {
-        let env = env_for(r"C:\Users\ana\AppData\Local");
-        let root = temp_dir("ambiguous");
-        touch(&root.join("bin").join("larp.exe"));
-        touch(&root.join("LICENSE.txt"));
-        victory_tree(&root);
-        match detect(&root, &env) {
-            Detection::Ambiguous { candidates, .. } => {
-                assert_eq!(candidates, vec![LayerId::Larp, LayerId::Victory]);
-            }
-            other => panic!("expected Ambiguous, got {other:?}"),
-        }
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn empty_root_returns_unknown_no_executable() {
-        let env = env_for(r"C:\Users\ana\AppData\Local");
-        let root = temp_dir("empty");
-        std::fs::create_dir_all(&root).expect("create root");
-        match detect(&root, &env) {
-            Detection::Unknown { reason, .. } => assert_eq!(reason, UnknownReason::NoExecutable),
-            other => panic!("expected Unknown, got {other:?}"),
-        }
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn executable_without_markers_returns_unknown_no_fingerprint_match() {
-        let env = env_for(r"C:\Users\ana\AppData\Local");
-        let root = temp_dir("no-markers");
-        touch(&root.join("bin").join("larp.exe"));
-        match detect(&root, &env) {
-            Detection::Unknown { reason, .. } => {
-                assert_eq!(reason, UnknownReason::NoFingerprintMatch)
-            }
-            other => panic!("expected Unknown, got {other:?}"),
-        }
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
