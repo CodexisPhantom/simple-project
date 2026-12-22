@@ -92,6 +92,10 @@ fn a_recorded_walk_is_the_same_when_it_is_replayed() {
         "--scenario=walk",
         "--duration=4s",
         "--name=ann",
+        // What the link loses must not count as a difference.
+        "--rtt-ms=60",
+        "--loss=0.1",
+        "--seed=73",
         "--server",
         &address,
     ]);
@@ -204,6 +208,21 @@ fn a_player_is_known_again_for_thirty_seconds() {
     assert_eq!(code, Some(0), "{errors}");
     assert_eq!(field(&seen, "players_joined"), "3");
     assert_eq!(field(&seen, "players_left"), "3");
+}
+
+#[test]
+fn a_bot_that_speaks_another_protocol_is_told_so() {
+    let server = Server::start();
+    let address = server.address.to_string();
+    let (code, _, errors) = run(&["--server", &address, "--protocol=0.9", "--rtt-ms=20"]);
+    assert_eq!(code, Some(1));
+    for part in [
+        "refused with Reject 0x10, CONNECTION_CLOSE 0x10: SixM protocol mismatch: server speaks ",
+        "this client speaks 0.9 ",
+    ] {
+        assert!(errors.contains(part), "{errors}");
+    }
+    assert_eq!(server.joins(), []);
 }
 
 #[test]

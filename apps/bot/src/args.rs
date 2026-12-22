@@ -3,9 +3,12 @@
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::time::Duration;
 
 use sixm_net::record::DEFAULT_MAX_MB;
+use sixm_net::sim::SimConfig;
+use sixm_proto::{PROTOCOL, ProtocolVersion};
 
 use crate::capture::MAX_NAME;
 use crate::scenario::Scenario;
@@ -14,6 +17,7 @@ pub const USAGE: &str = "\
 usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave] [--duration <n>s|<n>m]
                 [--name <name>] [--position-log <path>]
                 [--record <path>] [--record-max-mb <n>]
+                [--rtt-ms <n>] [--loss <part>] [--seed <n>] [--protocol <major>.<minor>]
        sixm-bot --replay <path>
 
   --server         address of the server, such as 127.0.0.1:30210
@@ -24,6 +28,10 @@ usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave] [--duration <n
   --position-log   file for where its ped was on each tick
   --record         file for everything the bot receives and sends
   --record-max-mb  largest size of that file, in MB (default: 256)
+  --rtt-ms         simulated round trip to the server, in ms (default: 0)
+  --loss           part of the datagrams lost in each direction, from 0 to 1 (default: 0)
+  --seed           decides which ones: the same seed loses the same (default: 0)
+  --protocol       the protocol version it claims to speak, to see it refused
   --replay         plays a recorded run again without a server, compares what the bot sends, and
                    writes <path>.digest: a hash of what the bot knew, every 30 ticks
 
@@ -37,7 +45,7 @@ it speaks another protocol";
 #[derive(Debug, PartialEq)]
 pub enum Mode {
     Help,
-    Play(Options),
+    Play(Box<Options>),
     /// Replays the recording at this path.
     Replay(PathBuf),
     #[cfg(feature = "spike")]
@@ -57,6 +65,8 @@ pub struct Options {
     pub record: Option<PathBuf>,
     /// Size cap of the recording, in MB.
     pub record_max_mb: u64,
+    pub link: SimConfig,
+    pub protocol: ProtocolVersion,
 }
 
 impl Default for Options {
@@ -69,6 +79,8 @@ impl Default for Options {
             position_log: None,
             record: None,
             record_max_mb: DEFAULT_MAX_MB,
+            link: SimConfig::symmetric(Duration::ZERO, 0.0, 0),
+            protocol: PROTOCOL,
         }
     }
 }
@@ -77,6 +89,7 @@ impl Default for Options {
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, String> {
     let mut server = None;
     let mut options = Options::default();
+    let (mut rtt, mut loss, mut seed) = (Duration::ZERO, 0.0, 0);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy().into_owned();
@@ -101,7 +114,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, String> {
             "--name" => options.name = value()?.to_string_lossy().into_owned(),
             "--position-log" => options.position_log = Some(PathBuf::from(value()?)),
             "--record" => options.record = Some(PathBuf::from(value()?)),
-            "--record-max-mb" => options.record_max_mb = megabytes(&value()?.to_string_lossy())?,
+            "--record-max-mb" => {
+                options.record_max_mb = number(flag, &value()?, |&megabytes| megabytes > 0)?;
+            }
+            "--rtt-ms" => rtt = Duration::from_millis(number(flag, &value()?, |&ms| ms <= 10_000)?),
+            "--loss" => loss = number(flag, &value()?, |part| (0.0..=1.0).contains(part))?,
+            "--seed" => seed = number(flag, &value()?, |_| true)?,
+            "--protocol" => options.protocol = protocol(&value()?.to_string_lossy())?,
             "--replay" => {
                 let path = PathBuf::from(value()?);
                 return alone(flag, args.next()).map(|()| Mode::Replay(path));
@@ -119,6 +138,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, String> {
         }
     }
     options.server = server.ok_or("--server is missing")?;
+    options.link = SimConfig::symmetric(rtt, loss, seed);
     if options.record.is_some() && options.name.len() > MAX_NAME {
         return Err(format!(
             "--record needs a --name of at most {MAX_NAME} bytes"
@@ -127,7 +147,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, String> {
     if options.position_log.is_some() && options.scenario == Scenario::JoinLeave {
         return Err("a --position-log holds one session, and join_leave has three".to_owned());
     }
-    Ok(Mode::Play(options))
+    Ok(Mode::Play(Box::new(options)))
 }
 
 fn alone(flag: &str, next: Option<OsString>) -> Result<(), String> {
@@ -137,9 +157,24 @@ fn alone(flag: &str, next: Option<OsString>) -> Result<(), String> {
     }
 }
 
-fn megabytes(value: &str) -> Result<u64, String> {
-    let number = value.parse().ok().filter(|&number| number > 0);
-    number.ok_or_else(|| format!("--record-max-mb needs a number, got `{value}`"))
+fn number<T: FromStr>(
+    flag: &str,
+    value: &OsString,
+    is_allowed: impl Fn(&T) -> bool,
+) -> Result<T, String> {
+    let value = value.to_string_lossy();
+    let number = value.parse().ok().filter(is_allowed);
+    number.ok_or_else(|| format!("{flag} cannot be `{value}`"))
+}
+
+fn protocol(value: &str) -> Result<ProtocolVersion, String> {
+    value
+        .split_once('.')
+        .and_then(|(major, minor)| {
+            let (major, minor) = (major.parse().ok()?, minor.parse().ok()?);
+            Some(ProtocolVersion { major, minor })
+        })
+        .ok_or_else(|| format!("--protocol needs a version such as {PROTOCOL}, got `{value}`"))
 }
 
 fn address(flag: &str, value: &OsString) -> Result<SocketAddr, String> {
@@ -162,6 +197,8 @@ fn duration(value: &str) -> Result<Duration, String> {
 
 #[cfg(test)]
 mod tests {
+    use sixm_net::sim::LinkConfig;
+
     use super::*;
 
     fn run(args: &[&str]) -> Result<Mode, String> {
@@ -182,6 +219,10 @@ mod tests {
             "--record=a.sixmrec",
             "--record-max-mb",
             "5",
+            "--rtt-ms=100",
+            "--loss=0.01",
+            "--seed=7",
+            "--protocol=0.9",
         ];
         let expected = Options {
             server: "127.0.0.1:30210".parse().expect("address"),
@@ -191,8 +232,10 @@ mod tests {
             position_log: Some(PathBuf::from("a.plog")),
             record: Some(PathBuf::from("a.sixmrec")),
             record_max_mb: 5,
+            link: SimConfig::exit_run(7),
+            protocol: ProtocolVersion { major: 0, minor: 9 },
         };
-        assert_eq!(run(&both), Ok(Mode::Play(expected)));
+        assert_eq!(run(&both), Ok(Mode::Play(Box::new(expected))));
 
         let Ok(Mode::Play(options)) = run(&["--server", "[::1]:1", "--duration", "5"]) else {
             panic!("the rest has defaults");
@@ -201,6 +244,8 @@ mod tests {
         assert_eq!(options.duration, Duration::from_secs(5));
         assert!(options.name.starts_with("bot-"));
         assert_eq!((options.record, options.record_max_mb), (None, 256));
+        assert_eq!(options.link.down, LinkConfig::default());
+        assert_eq!(options.protocol, PROTOCOL);
     }
 
     #[test]
@@ -222,6 +267,10 @@ mod tests {
             &["--server=1.1.1.1:1", "--duration=long"],
             &["--server=1.1.1.1:1", "--record-max-mb=0"],
             &["--server=1.1.1.1:1", "--record=a", "--name", &long],
+            &["--server=1.1.1.1:1", "--loss=1.1"],
+            &["--server=1.1.1.1:1", "--loss=NaN"],
+            &["--server=1.1.1.1:1", "--rtt-ms=-1"],
+            &["--server=1.1.1.1:1", "--protocol=2"],
             &[
                 "--server=1.1.1.1:1",
                 "--scenario=join_leave",
