@@ -5,7 +5,6 @@
 //! echo in which tick the server took an update. An observer shows moments between two ticks, and
 //! logs where the entity passed on the whole ones.
 
-use std::collections::VecDeque;
 use std::path::Path;
 
 use sixm_common::{EntityId, Tick};
@@ -19,12 +18,11 @@ use sixm_telemetry::position_log::{
 use sixm_telemetry::{MonotonicUs, Result};
 
 use crate::entity::Change;
+use crate::sent::Sent;
 use crate::session::{Echoed, Session};
 
 /// Seat of a sample that is not in a vehicle.
 const NO_SEAT: u8 = 255;
-/// Updates that wait for their echo: two seconds. One that takes longer is lost.
-const WAITING: usize = 64;
 /// Ticks between two frames that still are one movement. After a longer pause nobody saw where the
 /// entity was in between.
 const MAX_STEP: f32 = 3.5;
@@ -61,58 +59,27 @@ impl LogInfo<'_> {
     }
 }
 
-/// The state of an update that was sent.
-#[derive(Debug)]
-struct Sent {
-    input: u16,
-    at: MonotonicUs,
-    states: Vec<(EntityId, EntityState)>,
-}
-
 /// The log of where the entities were that this client simulates.
 pub struct OwnerLog {
     writer: PositionLogWriter,
-    /// Oldest first.
-    sent: VecDeque<Sent>,
     /// The newest echo.
     echoed: Option<Echoed>,
-    rtt_us: Option<u32>,
 }
 
 impl OwnerLog {
     /// Creates the file.
     pub fn create(path: &Path, info: &LogInfo<'_>) -> Result<Self> {
-        let empty = || Sent {
-            input: 0,
-            at: MonotonicUs(0),
-            states: Vec::with_capacity(4),
-        };
         Ok(Self {
             writer: info.create(path, SampleRole::Owner)?,
-            sent: (0..WAITING).map(|_| empty()).collect(),
             echoed: None,
-            rtt_us: None,
         })
     }
 
-    /// Keeps what an update says until the server took it.
-    pub fn sent(&mut self, input: Tick, now: MonotonicUs, states: &[(EntityId, EntityState)]) {
-        // The oldest place, with the memory it has.
-        let Some(mut sent) = self.sent.pop_front() else {
-            return;
-        };
-        sent.input = input.0 as u16;
-        sent.at = now;
-        sent.states.clear();
-        sent.states.extend_from_slice(states);
-        self.sent.push_back(sent);
-    }
-
-    /// Writes the update the server took in the tick of this echo.
+    /// Writes `sent`, the update the server took in the tick of this echo.
     ///
     /// A tick is left out in which it took none, and one after an echo that got lost: the update
     /// may be from before. A gap is honest, and a sample of another tick is not.
-    pub fn echoed(&mut self, echo: Echoed, now: MonotonicUs) {
+    pub fn echoed(&mut self, echo: Echoed, sent: Option<&Sent>) {
         let last = self.echoed;
         if last.is_some_and(|last| echo.tick <= last.tick) {
             return;
@@ -120,16 +87,7 @@ impl OwnerLog {
         self.echoed = Some(echo);
         let is_new = last
             .is_some_and(|last| last.input != echo.input && last.tick.wrapping_add(1) == echo.tick);
-        let mut sent = self.sent.iter().rev();
-        let Some(sent) = sent.find(|sent| sent.input == echo.input && !sent.states.is_empty())
-        else {
-            return;
-        };
-        if !is_new {
-            return;
-        }
-        self.rtt_us = u32::try_from(now.0 - sent.at.0).ok();
-        for (entity, state) in &sent.states {
+        for (entity, state) in sent.filter(|_| is_new).iter().flat_map(|sent| &sent.states) {
             let sample = sample(echo.tick, *entity, state, SampleFlags::OWNER_IS_SELF);
             self.writer.sample(&sample);
         }
@@ -138,12 +96,6 @@ impl OwnerLog {
     /// Writes what happened to an entity of this client.
     pub fn event(&self, tick: Tick, entity: EntityId, event: EventKind) {
         self.writer.event(&event_sample(tick, entity, event));
-    }
-
-    /// How long an update and its echo take, with up to a tick on the server. `None` before the
-    /// first.
-    pub fn rtt_us(&self) -> Option<u32> {
-        self.rtt_us
     }
 
     /// What was written so far.
@@ -179,7 +131,8 @@ impl ObserverLog {
     }
 
     /// Writes what the frame of `now` showed. To be called after each
-    /// [`Session::show`](crate::Session::show). `rtt_us` is what the owner log knows of it.
+    /// [`Session::show`](crate::Session::show). `rtt_us` is how long an update
+    /// and its echo took, if one came.
     pub fn frame(&mut self, session: &Session, now: MonotonicUs, rtt_us: Option<u32>) {
         std::mem::swap(&mut self.last, &mut self.before);
         self.last.clear();
@@ -241,6 +194,44 @@ impl ObserverLog {
     /// Writes what is left and closes the file.
     pub fn finish(self) -> Result<PositionLogStats> {
         self.writer.finish()
+    }
+}
+
+/// The logs of one session. Each is there if it was asked for.
+#[derive(Default)]
+pub struct PositionLogs {
+    /// Where the entities of this client were.
+    pub owner: Option<OwnerLog>,
+    /// Where it showed those of the others.
+    pub observer: Option<ObserverLog>,
+}
+
+impl PositionLogs {
+    /// Creates the files.
+    pub fn create(
+        owner: Option<&Path>,
+        observer: Option<&Path>,
+        info: &LogInfo<'_>,
+    ) -> Result<Self> {
+        Ok(Self {
+            owner: owner.map(|path| OwnerLog::create(path, info)).transpose()?,
+            observer: observer
+                .map(|path| ObserverLog::create(path, info))
+                .transpose()?,
+        })
+    }
+
+    /// Writes what is left and closes the files. Gives what is in both together.
+    pub fn finish(self) -> Result<Option<PositionLogStats>> {
+        let owner = self.owner.map(OwnerLog::finish).transpose();
+        let observer = self.observer.map(ObserverLog::finish).transpose();
+        let both = owner?.into_iter().chain(observer?);
+        Ok(both.reduce(|a, b| PositionLogStats {
+            written: a.written + b.written,
+            dropped: a.dropped + b.dropped,
+            write_errors: a.write_errors + b.write_errors,
+            bytes: a.bytes + b.bytes,
+        }))
     }
 }
 

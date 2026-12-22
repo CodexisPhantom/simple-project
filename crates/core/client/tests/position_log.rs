@@ -4,8 +4,8 @@ mod scene;
 
 use std::path::PathBuf;
 
-use scene::{Scene, TICK_US, ped};
-use sixm_client_core::{Echoed, LogInfo, ObserverLog, OwnerLog};
+use scene::{Scene, ped};
+use sixm_client_core::{Echoed, LogInfo, ObserverLog, OwnerLog, SentUpdates};
 use sixm_common::{EntityId, Tick};
 use sixm_proto::control::EntityKind;
 use sixm_proto::{MAX_DATAGRAM_PAYLOAD, Welcome};
@@ -107,15 +107,14 @@ fn owner_samples_have_the_tick_of_the_server() {
     let file = TempFile::new("owner");
     let mut log = OwnerLog::create(&file.0, &info(&welcome())).expect("a file");
     let entity = EntityId::new(3, 1).expect("an id");
+    let mut sent = SentUpdates::default();
     for input in 50..60_u32 {
         let state = EntityState::Ped(ped(input as f32));
-        let now = MonotonicUs(i64::from(input) * TICK_US);
-        log.sent(Tick(input), now, &[(entity, state)]);
+        sent.push(Tick(input), MonotonicUs(0), &[(entity, state)]);
     }
     let mut echo = |tick, input| {
-        let now = MonotonicUs((i64::from(input) + 4) * TICK_US);
         let tick = Tick(tick);
-        log.echoed(Echoed { tick, input }, now);
+        log.echoed(Echoed { tick, input }, sent.find(input));
     };
     // How long the first was there already is not known.
     echo(103, 49);
@@ -130,7 +129,6 @@ fn owner_samples_have_the_tick_of_the_server() {
     echo(110, 55);
     // An update from before this log.
     echo(111, 7);
-    assert_eq!(log.rtt_us(), Some(4 * TICK_US as u32));
     log.finish().expect("written");
 
     let log = file.read();
