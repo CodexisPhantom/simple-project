@@ -11,13 +11,14 @@ use std::time::Duration;
 
 use sixm_net::handshake::{JoinError, join};
 use sixm_net::record::RecordError;
-use sixm_net::{ConnectionLike, Datagram, NetError, StreamReader, Transport};
+use sixm_net::{Closed, ConnectionLike, Datagram, NetError, StreamReader, Transport};
 use sixm_proto::limits::MAX_CONTROL_FRAME;
 use sixm_proto::{
-    ControlMessage, Hello, MAX_DATAGRAM_PAYLOAD, PINNED_BITCODE_WIRE, PROTOCOL, alpn, read_control,
+    ControlMessage, Hello, MAX_DATAGRAM_PAYLOAD, PINNED_BITCODE_WIRE, Reject, alpn, read_control,
 };
 use sixm_telemetry::Clock;
 use thiserror::Error;
+use tokio::time::timeout;
 
 use crate::args::Options;
 use crate::bot::Bot;
@@ -25,6 +26,8 @@ use crate::report::{PositionLog, Report};
 
 /// How long the server may take to answer the `Hello`.
 const JOIN_LIMIT: Duration = Duration::from_secs(10);
+/// How long a server that refused may take to close the connection.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 /// Why a run did not last as long as it should.
 #[derive(Debug, Error)]
@@ -33,6 +36,12 @@ pub enum RunError {
     Connect(#[from] NetError),
     #[error("not admitted: {0}")]
     Join(#[from] JoinError),
+    #[error("refused with Reject 0x{code:02X}, {close}: {message}")]
+    Refused {
+        code: u16,
+        close: String,
+        message: String,
+    },
     #[error("position log: {0}")]
     PositionLog(#[from] sixm_telemetry::Error),
     #[error("cannot record: {0}")]
@@ -103,8 +112,11 @@ async fn play<T: Transport>(
     report: &mut Report,
 ) -> Result<(), RunError> {
     let conn = transport.connect(options.server, alpn()).await?;
-    let hello = hello(&options.name);
-    let joined = driver.handshake(join(&conn, &hello, JOIN_LIMIT)).await?;
+    let hello = hello(options);
+    let joined = match driver.handshake(join(&conn, &hello, JOIN_LIMIT)).await {
+        Err(JoinError::Rejected(reject)) => return Err(refused(&conn, reject).await),
+        joined => joined?,
+    };
     let welcome = joined.welcome;
     tracing::info!(session = welcome.session, name = options.name, "joined");
     let clock = driver.clock();
@@ -159,15 +171,28 @@ async fn play<T: Transport>(
     Ok(log?)
 }
 
-fn hello(name: &str) -> Hello {
+/// The server closes with the code of its `Reject` once that has arrived.
+async fn refused<C: ConnectionLike>(conn: &C, reject: Reject) -> RunError {
+    let close = match timeout(CLOSE_WAIT, conn.closed()).await {
+        Ok(Closed::ByPeer { code, .. }) => format!("CONNECTION_CLOSE 0x{code:02X}"),
+        _ => "no CONNECTION_CLOSE".to_owned(),
+    };
+    RunError::Refused {
+        code: reject.code,
+        close,
+        message: reject.message,
+    }
+}
+
+fn hello(options: &Options) -> Hello {
     Hello {
-        protocol: PROTOCOL,
+        protocol: options.protocol,
         bitcode: PINNED_BITCODE_WIRE,
         client_version: 0,
         // There is no game. A server that checks the build refuses a bot.
         game_build_timestamp: 0,
         game_build_hash: 0,
-        dev_name: Some(name.to_owned()),
+        dev_name: Some(options.name.clone()),
         ticket: None,
     }
 }
