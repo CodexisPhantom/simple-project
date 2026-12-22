@@ -506,7 +506,7 @@ One snapshot type, four writers:
    present, measured as `sixm_client_overlay_cost_us`. It exists only from the point the composite
    pass exists (M1 spike 7); before that, the metrics line is the overlay.
 3. **Server console.** `metrics` prints the snapshot as a table, `metrics watch [seconds]` repeats
-   it, `metrics json` prints one line for a script. The console command surface is shared with
+   it until Enter, `metrics json` prints one line for a script. The console command surface is shared with
    scripting.md's server console (D17); this document uses three verbs of it.
 4. **`sixm-bot`.** `metrics.jsonl`, one object per interval, in the run directory, plus a final
    `summary.json` (counts, p50/p99 per histogram, peak RAM), whose schema is
@@ -841,6 +841,7 @@ src/error.rs                  Error + Result
 src/metrics.rs                Counter, Gauge, Histogram, Registry, snapshot types
 src/metrics/registry.rs       registration, snapshot iteration, name table
 src/metrics/export.rs         log line, console table, JSON line
+src/console.rs                the operator's console: commands by name, and `metrics`
 src/clock.rs                  Clock, SystemClock, VirtualClock, MonotonicUs
 src/paths.rs                  data_dir(role), log_dir, dump_dir, status_dir, session_dir
 src/crash.rs                  crash-record buffer, write_now, panic hook
