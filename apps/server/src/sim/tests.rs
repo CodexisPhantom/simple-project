@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use sixm_net::Datagram;
 use sixm_proto::update::InputFrame;
 use sixm_proto::{LeaveReason, MAX_DATAGRAM_PAYLOAD};
+use sixm_resources::ServerConfig;
 use sixm_sync::{
     CreateConfig, Creator, EntityState, EnvironmentConfig, ModelList, PlayersConfig, Replica,
     SnapshotConfig,
@@ -67,6 +68,14 @@ impl Pacer for FakeTime {
     }
 }
 
+/// A server without a single package.
+pub fn no_resources() -> Resources {
+    let nowhere = std::env::temp_dir().join("sixm-no-such-folder");
+    let mode = sixm_security::admission::AdmissionMode::Developer;
+    let made = crate::resources::resources(&nowhere, ServerConfig::default(), mode);
+    made.expect("nothing to read").0
+}
+
 /// The players of an empty world.
 pub fn players(registry: &Registry) -> Players {
     let counter = |name| registry.counter(name).expect("new registry");
@@ -87,6 +96,7 @@ fn simulation(registry: &Registry) -> (Simulation, Producer<ClientLink>) {
         world: WorldTick::default(),
         environment: Environment::new(EnvironmentConfig::default(), Tick(0)),
         players: players(registry),
+        resources: no_resources(),
         announcements: Vec::with_capacity(1),
         clients: Vec::new(),
         joins: new_clients,
