@@ -8,6 +8,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sixm_common::SessionId;
+use sixm_resources::{KvpError, KvpStore};
 use sixm_scripting::api::{
     Caller, Convars, Entities, ErrorKind, HostError, HostResult, Kvp, PlayerId, Players,
     ServerEntities, StateBags,
@@ -33,14 +34,27 @@ struct State {
 }
 
 /// The API of the server. A clone shares its state.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Api {
     state: Arc<Mutex<State>>,
+    kvp: Arc<Mutex<KvpStore>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Api {
+    /// An API without players, over what resources keep.
+    pub fn new(kvp: KvpStore) -> Self {
+        Self {
+            state: Arc::default(),
+            kvp: Arc::new(Mutex::new(kvp)),
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     /// A player is there.
@@ -103,8 +117,38 @@ impl Players for Api {
     }
 }
 
+/// The resource that calls is the only one whose values it can name.
+impl Kvp for Api {
+    fn get(&self, caller: &Caller, key: &str) -> HostResult<Option<String>> {
+        lock(&self.kvp).get(caller.resource(), key).map_err(kvp)
+    }
+
+    fn set(&self, caller: &Caller, key: &str, value: &str) -> HostResult<()> {
+        let mut store = lock(&self.kvp);
+        store.set(caller.resource(), key, value).map_err(kvp)
+    }
+
+    fn delete(&self, caller: &Caller, key: &str) -> HostResult<()> {
+        lock(&self.kvp).delete(caller.resource(), key).map_err(kvp)
+    }
+}
+
+fn kvp(error: KvpError) -> HostError {
+    let kind = match &error {
+        KvpError::LongKey(_) | KvpError::LongValue(_) => ErrorKind::InvalidArgument,
+        KvpError::TooManyKeys(_) | KvpError::ResourceFull(_) | KvpError::ServerFull(_) => {
+            ErrorKind::BudgetExceeded
+        }
+        KvpError::TooFast(_) => ErrorKind::RateLimited,
+        KvpError::Damaged(_) | KvpError::Io { .. } | KvpError::Lost(_) => ErrorKind::StorageFailed,
+    };
+    if kind == ErrorKind::StorageFailed {
+        tracing::error!(%error, "a resource cannot reach what it keeps");
+    }
+    HostError::new(kind, error.to_string())
+}
+
 impl Convars for Api {}
 impl Entities for Api {}
-impl Kvp for Api {}
 impl ServerEntities for Api {}
 impl StateBags for Api {}

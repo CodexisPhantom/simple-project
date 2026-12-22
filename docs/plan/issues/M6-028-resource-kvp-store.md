@@ -4,7 +4,7 @@
 - Labels: owner/dev-b, area/resources, area/scripting, type/feature, status/provisional
 - Size: M
 - Depends on: M6-001 (kvp.wit), M6-019 (capabilities), M6-020 (glue), M6-004 (lifecycle)
-- Budget: none (write-through renames, rate-capped)
+- Budget: none (renames off the tick thread, rate-capped)
 
 ## Context
 
@@ -24,16 +24,16 @@ Notes; nothing here depends on it.
   `kvp.write` for set/delete. `kvp.read`/`kvp.write` join the capability enum (M6-019).
 - `crates/core/resources/src/kvp.rs`: the store. Root `<server-data-dir>/kvp/<resource>/`, one
   file per key named by the key's SHA-256 hex; a write goes to a temporary file in the same
-  directory, flushes, then renames over the target (old-or-new after a crash, never torn).
-  In-memory map loaded lazily per resource; writes are write-through. Resource name validated
+  directory, then renames over the target (old-or-new after a crash, never torn), without waiting for
+  the disk. A checksum tells a file that a power cut tore. Values are read one by one when asked for;
+  a thread of the store writes them in the order of the calls. Resource name validated
   (§8 of scripting.md) before it becomes a directory name.
-- `crates/core/scripting/src/kvp.rs`: the Lua glue (`GetResourceKvp`, `SetResourceKvp`,
-  `DeleteResourceKvp`) over `ServerApi::kvp_get/set/delete`, generated shape per M6-020.
+- `apps/server/src/api.rs`: `Kvp` over the store. The Lua side is generated (M6-020).
 - Quotas (§10.7): key ≤ 128 bytes UTF-8; value ≤ 64 KiB string; 1,024 keys and 16 MiB per
   resource; 256 MiB across all resources; 60 writes/s per resource. Over-any-cap is a host error
   naming the cap.
 - `sixm kvp delete <resource>`: removes one resource's KVP directory on operator request
-  (the CLI logic lives in `sixm-resources`, per M6-015's shape). Uninstall alone does not delete.
+  (`KvpStore::clear`; the command itself comes with the CLI, M6-015). Uninstall alone does not delete.
 
 ## Out of scope
 
@@ -55,9 +55,9 @@ Notes; nothing here depends on it.
   and the orphan temporary file is ignored or cleaned, asserted either way.
 - Scope isolation: resource A's script cannot name B's store (there is no parameter to abuse);
   A's `GetResourceKvp` of a key only B set returns `nil`.
-- Capability: a resource without `kvp.write` gets a capability error on set and the profiler
-  counts it; with `kvp.read` only, get works and set still fails (security.md flow E shape).
-- Restart survival end to end: a script sets a value, the in-process server restarts the resource,
+- Capability: a resource without `kvp.write` gets a capability error on set; with `kvp.read` only, get works and set still fails (security.md flow E shape).
+- Restart survival end to end (`cargo test -p sixm-server --test kvp_restart`): a script sets a value,
+  the server restarts the resource,
   a script reads the value back (also asserted in the M6-025 exit run).
 - `cargo xtask codegen --check` green with `kvp.wit` in the server world only: a client-world
   build has no `kvp` globals.

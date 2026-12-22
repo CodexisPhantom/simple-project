@@ -44,6 +44,8 @@ interface types {
         /// An export ended with an error of its own.
         export-failed,
         rate-limited,
+        /// The disk of the server refuses, or it damaged what was on it.
+        storage-failed,
     }
 
     /// One value inside a payload.

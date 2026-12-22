@@ -2055,8 +2055,10 @@ dependencies = [
  "sixm-common",
  "sixm-net",
  "sixm-security",
+ "sixm-telemetry",
  "thiserror",
  "toml",
+ "tracing",
 ]
 
 [[package]]

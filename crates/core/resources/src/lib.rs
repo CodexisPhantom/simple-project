@@ -6,7 +6,7 @@
 //! file list ([`package::loader`]), the store roots, size caps and trust policy path ([`config`]),
 //! `server.cfg` with the convars it sets, package signatures ([`signature`]) and the operator's
 //! trust policy ([`trust`]), what is installed ([`store`]), what starts before what ([`order`]) and
-//! which resources run ([`lifecycle`]). Archives, `lint`/`pack`/`scaffold` and transfer download
+//! which resources run ([`lifecycle`]), and what resources keep across restarts ([`kvp`]). Archives, `lint`/`pack`/`scaffold` and transfer download
 //! belong to later issues.
 //!
 //! # Must not
@@ -14,7 +14,8 @@
 //! unknown manifest key. Depend on `crates/adapters/` or `apps/` (layering rule 1). Use `unsafe`.
 //!
 //! # Depends on
-//! `base64`, `camino`, `semver`, `sha2`, `thiserror` and `toml`, and `sixm-security` for the event
+//! `base64`, `camino`, `semver`, `sha2`, `thiserror`, `toml` and `tracing`, `sixm-telemetry` for its clock, and
+//! `sixm-security` for the event
 //! schemas a manifest's declarations turn into ([`EventDecl::declaration`]), the grants of
 //! `server.cfg`, and the keys and signatures of publishers.
 //!
@@ -22,11 +23,12 @@
 //! [`Config`], [`Error`]/[`Result`], [`Manifest`], [`ResourceName`], [`Capability`], [`SchemaType`],
 //! [`ResourcePackage`], [`PackageRoot`], [`PackageFile`], [`load_dir`], [`load_dir_with_config`],
 //! [`package::digest`], [`package::loader`], [`parse_server_cfg`], [`ServerConfig`],
-//! [`ConvarSet`], [`PackageSignature`], [`TrustPolicy`], [`Store`] and [`Lifecycle`].
+//! [`ConvarSet`], [`PackageSignature`], [`TrustPolicy`], [`Store`], [`Lifecycle`] and [`KvpStore`].
 #![forbid(unsafe_code)]
 
 pub mod config;
 pub mod error;
+pub mod kvp;
 pub mod lifecycle;
 pub mod manifest;
 pub mod order;
@@ -39,6 +41,7 @@ pub use config::Config;
 pub use config::convar::{ConvarError, ConvarSet};
 pub use config::server_cfg::{ConfigError, ServerConfig, parse_server_cfg};
 pub use error::{Error, Result};
+pub use kvp::{KvpError, KvpLimits, KvpStore};
 pub use lifecycle::{Backend, Change, Lifecycle, LifecycleError, Policy, ResourceState};
 pub use manifest::schema::{
     MAX_ENUM_LITERALS, MAX_FIELD_NAME_BYTES, MAX_LIST_ELEMENTS, MAX_PAYLOAD_BYTES,
