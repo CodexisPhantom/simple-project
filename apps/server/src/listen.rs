@@ -78,7 +78,7 @@ async fn serve(
                     // Only a ticket gives no name, until it carries the one of the account (M8).
                     let name = admission.identity.name;
                     let name = name.unwrap_or_else(|| format!("player {}", session.0));
-                    let link = sim.join(session, name).await;
+                    let link = sim.join(session, admission.previous, name).await;
                     let end = link.run(&conn, accepted.stream).await;
                     registry
                         .lock()
@@ -130,7 +130,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use sixm_common::{EntityId, Tick};
+    use sixm_common::{EntityId, SessionId, Tick};
     use sixm_net::handshake::{CLOSE_VALIDATION, Joined, ServerSettings, join};
     use sixm_net::{
         CertificateVerifier, Closed, ConnectionLike, DevAuth, NetConfig, QuinnConnection,
@@ -316,6 +316,28 @@ mod tests {
             }
         };
         assert_eq!(reason, LeaveReason::Quit);
+    }
+
+    /// The registry and the simulation agree about who comes back.
+    #[tokio::test]
+    async fn a_player_who_comes_back_has_the_same_number() {
+        let server = Server::start();
+        let player = |session| {
+            let registry = server.registry.lock().expect("registry");
+            registry.session(SessionId(session)).map(|it| it.player)
+        };
+        let client = server.join("bot-1").await;
+        let before = player(1);
+        client.conn.close_with(0, "bye");
+        while player(1).is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let mut again = server.join("bot-1").await;
+        assert_eq!(again.joined.welcome.session, 2);
+        assert_eq!(player(2), before);
+        while !matches!(again.hear().await, ControlMessage::EntitySpawned { .. }) {}
+        let other = server.join("bot-2").await;
+        assert_ne!(player(other.joined.welcome.session), before);
     }
 
     /// Bytes both ways, over the real transport.

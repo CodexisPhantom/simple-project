@@ -289,7 +289,7 @@ impl Bot {
     fn join(joins: &Producer<ClientLink>, session: u32, dropped: Counter) -> Self {
         let name = format!("bot-{session}");
         let clock = Arc::new(VirtualClock::new(0, 0));
-        let (client, net) = link(SessionId(session), name, clock.clone(), dropped);
+        let (client, net) = link(SessionId(session), None, name, clock.clone(), dropped);
         assert!(joins.push(client));
         Self {
             net,

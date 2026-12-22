@@ -148,6 +148,11 @@ impl PositionLog {
         });
     }
 
+    #[cfg(test)]
+    pub fn writer(&self) -> &PositionLogWriter {
+        &self.0
+    }
+
     /// Writes what is left and closes the file.
     pub fn finish(self) -> sixm_telemetry::Result<PositionLogStats> {
         self.0.finish()

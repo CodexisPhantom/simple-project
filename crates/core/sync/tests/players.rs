@@ -62,10 +62,20 @@ impl Server {
     }
 
     fn join(&mut self, session: u32, latency: u32) -> Client {
+        self.rejoin(session, None, latency)
+    }
+
+    fn rejoin(&mut self, session: u32, previous: Option<u32>, latency: u32) -> Client {
         let name = format!("player {session}");
         let id = self
             .players
-            .join(self.world.world_mut(), SessionId(session), &name, self.now)
+            .join(
+                self.world.world_mut(),
+                SessionId(session),
+                previous.map(SessionId),
+                &name,
+                self.now,
+            )
             .expect("room");
         Client {
             id,
@@ -227,6 +237,31 @@ fn a_player_who_leaves_is_gone_for_the_others() {
     server.ticks(30, &mut clients);
     assert_eq!(clients[1].replica.remote().count(), 1);
     assert_eq!(server.rejects.get(), 0);
+}
+
+#[test]
+fn a_player_who_comes_back_soon_goes_on_where_it_was() {
+    // Thirty seconds are 900 ticks.
+    for (away, comes_back) in [(100, true), (899, true), (901, false)] {
+        let mut server = Server::new();
+        let mut client = server.join(1, 1);
+        client.step = 0.1;
+        server.ticks(100, std::slice::from_mut(&mut client));
+        let walked = client.walked_to();
+        assert!(walked > 9.0, "{walked} m");
+        let (world, now) = (server.world.world_mut(), server.now);
+        server
+            .players
+            .leave(world, client.id, LeaveReason::Quit, now);
+        server.ticks(away, &mut []);
+
+        let mut again = server.rejoin(2, Some(1), 1);
+        server.ticks(10, std::slice::from_mut(&mut again));
+        let expected = if comes_back { walked } else { 0.0 };
+        let off = (again.walked_to() - expected).abs();
+        assert!(off < 0.3, "{off} m off after {away} ticks");
+        assert_eq!(server.rejects.get(), 0);
+    }
 }
 
 /// A tenth of all datagrams is lost. What does arrive can always be read, and is right.
