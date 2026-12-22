@@ -29,6 +29,7 @@ mod bot;
 mod capture;
 mod live;
 mod play;
+mod ram;
 mod replay;
 mod report;
 mod run;

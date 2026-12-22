@@ -1,10 +1,11 @@
 //! Playing against a server: one bot, or several side by side, and the files of each.
 
+use std::convert::Infallible;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -14,20 +15,19 @@ use sixm_net::record::{CaptureRole, RecordMetrics, Recording};
 use sixm_net::sim::{LinkConfig, SimConfig, SimTransport};
 use sixm_net::{CertificateVerifier, NetConfig, NetError, QuinnTransport};
 use sixm_telemetry::SystemClock;
-use sixm_telemetry::metrics::{MetricsReader, Registry, export};
+use sixm_telemetry::metrics::{Registry, export, names, sampler};
 use tokio::runtime::Builder;
 use tokio::time::Instant;
 
 use crate::args::Options;
 use crate::capture;
 use crate::live::{LiveDriver, Sighting, Stay};
+use crate::ram;
 use crate::report::Report;
 use crate::run::{self, RunError};
 
 /// How long one bot waits for the one before it, so that their numbers are those of the sessions.
 const APART: Duration = Duration::from_millis(50);
-/// The shortest time between two lines of `metrics.jsonl`.
-const LEAST_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A developer-mode server makes a certificate for each run, and a bot has nothing to protect: it
 /// sends no credential.
@@ -95,7 +95,7 @@ fn play_with(driver: &mut LiveDriver, options: &Options) -> Result<Report, RunEr
     let metrics = out
         .map(|out| {
             fs::create_dir_all(out)?;
-            MetricsLog::start(&out.join("metrics.jsonl"), registry.reader())
+            MetricsLog::start(&out.join("metrics.jsonl"), &registry)
         })
         .transpose()?;
     let runtime = Builder::new_multi_thread()
@@ -127,6 +127,7 @@ fn play_with(driver: &mut LiveDriver, options: &Options) -> Result<Report, RunEr
     report.link = Some(options.link).filter(does_something);
     report.recorded = recorded;
     report.metrics = samples;
+    report.peak_ram_mb = ram::read().map(|ram| ram.peak_mb);
     Ok(report)
 }
 
@@ -170,27 +171,35 @@ fn write_summary(out: &Path, options: &Options, played: &Played) -> io::Result<(
 
 /// Writes the metrics into a file, a line per interval and one at the end.
 struct MetricsLog {
-    stop: mpsc::Sender<()>,
+    stop: mpsc::Sender<Infallible>,
     thread: thread::JoinHandle<io::Result<Value>>,
 }
 
 impl MetricsLog {
-    fn start(path: &Path, metrics: MetricsReader) -> io::Result<Self> {
+    fn start(path: &Path, registry: &Registry) -> Result<Self, RunError> {
         let mut file = File::create(path)?;
+        let metrics = registry.reader();
+        let ram = match ram::read() {
+            Some(_) => Some(registry.gauge(names::CLIENT_RAM_PRIVATE_MB)?),
+            None => None,
+        };
         let interval = Config::default().with_env_overrides().metrics_interval_ms;
-        let interval = Duration::from_millis(interval).max(LEAST_INTERVAL);
-        let (stop, stopped) = mpsc::channel::<()>();
+        let interval = Duration::from_millis(interval);
+        let (stop, stopped) = mpsc::channel();
         let write = move || {
-            let mut samples = Vec::new();
-            loop {
-                let is_over = stopped.recv_timeout(interval) != Err(RecvTimeoutError::Timeout);
-                metrics.snapshot(&mut samples);
-                let line = export::json_line(&samples);
-                writeln!(file, "{line}")?;
-                if is_over {
-                    return Ok(serde_json::from_str(&line)?);
+            let (mut samples, mut last) = (Vec::new(), String::new());
+            sampler::run(interval, &SystemClock, &stopped, |due| {
+                if let Some((gauge, ram)) = ram.filter(|_| due.ram).zip(ram::read()) {
+                    gauge.set(ram.private_mb);
                 }
-            }
+                if due.line {
+                    metrics.snapshot(&mut samples);
+                    last = export::json_line(&samples);
+                    writeln!(file, "{last}")?;
+                }
+                Ok::<_, io::Error>(())
+            })?;
+            Ok(serde_json::from_str(&last)?)
         };
         let thread = thread::Builder::new().name("metrics".to_owned());
         Ok(Self {

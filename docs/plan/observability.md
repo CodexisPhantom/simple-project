@@ -451,9 +451,9 @@ the console.
 | `sixm_client_log_lines_dropped_total` | counter | lines | `sixm-common` logging | must stay 0 |
 | `sixm_client_log_write_errors_total` | counter | writes | `sixm-common` logging writer thread | > 0 means the file is dead; the game continues (P4 flow 4) |
 | `sixm_client_ram_private_mb` | gauge | MiB | `sixm-host`, every 5 s, off-thread | ≤ 150 without UI (D15) |
-| `sixm_client_net_rx_bytes_per_s` / `…_tx_…` | gauge | B/s | `sixm-net` (sampled) | see networking.md |
-| `sixm_client_snapshot_bytes` | histogram | B | `sixm-net` receive path | interest budget, networking.md |
-| `sixm_client_entities_remote` | gauge | count | `sixm-sync` | bounded by interest management (R4) |
+| `sixm_client_net_rx_bytes_per_s` / `…_tx_…` | gauge | B/s | `sixm-client-core`, over a second | the datagrams, without the control stream and the framing of QUIC; see networking.md |
+| `sixm_client_snapshot_bytes` | histogram | B | `sixm-client-core` receive path | interest budget, networking.md; a snapshot in several datagrams counts as one, with one header |
+| `sixm_client_entities_remote` | gauge | count | `sixm-client-core` | bounded by interest management (R4) |
 | `sixm_client_entities_drawn` | gauge | count | `sixm-client-core` | same |
 | `sixm_client_spawn_pins_in_flight` | gauge | count | `sixm-gta6` | rate-limited per tick (Q12) |
 | `sixm_client_spawn_pins_leaked_total` | counter | count | `sixm-gta6` | **0** over the D1 test (Q12) |
@@ -513,7 +513,8 @@ One snapshot type, four writers:
    `sixm-telemetry::loadtest`'s (P1). Load tests parse it; no server needed. `--out <dir>` names the
    run directory; each bot of the run has a directory in it, also with its position logs and its
    recording. `summary.json` has for each session how long it took until another bot of the run
-   heard of the join (from the first packet) and of the leave (from the goodbye), in ms.
+   heard of the join (from the first packet) and of the leave (from the goodbye), in ms. The memory
+   is that of the process, with all its bots, and only Linux tells it.
 
 ## 6. The D1 position log
 
@@ -873,6 +874,7 @@ src/error.rs                  Error + Result
 src/metrics.rs                Counter, Gauge, Histogram, Registry, snapshot types
 src/metrics/registry.rs       registration, snapshot iteration, name table
 src/metrics/export.rs         log line, console table, JSON line
+src/metrics/sampler.rs        when the memory is read and a line written
 src/console.rs                the operator's console: commands by name, and `metrics`
 src/clock.rs                  Clock, SystemClock, VirtualClock, MonotonicUs
 src/paths.rs                  data_dir(role), log_dir, dump_dir, status_dir, session_dir
@@ -910,6 +912,7 @@ src/crash/dump.rs             MiniDumpWriteDump binding, dump type, free-space g
 src/crash/loader_window.rs    enter()/exit() around DllMain; the atomic the handler reads
 src/status.rs                 ClientStatus, atomic write, phase transitions
 src/metrics.rs                FrameCost: QPC brackets for the carrier body and the present detour
+src/sampler.rs                the thread that reads the memory and logs the metrics line
 ```
 
 `crates/core/net/src/` — recording:
