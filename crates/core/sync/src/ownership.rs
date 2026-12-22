@@ -225,21 +225,8 @@ impl OwnershipTable {
         self.claims.retain(|claim| claim.client != record.client);
         record.remember_position(world);
         let ped = record.ped.take().filter(|&ped| world.despawn(ped));
-        for slot in 0..world.slot_count() {
-            let Some(entity) = live_at(world, slot) else {
-                continue;
-            };
-            if simulator(world, entity) == Some(record.client) {
-                self.stop(world, entity, now, false);
-                seat::empty(world, entity);
-            }
-        }
         // Nobody may get back what another session lost.
-        for revoked in &mut self.revoked {
-            if revoked.is_some_and(|revoked| revoked.client == record.client) {
-                *revoked = None;
-            }
-        }
+        self.let_go(world, record.client, None, now);
         if self.departed.len() == MAX_DEPARTED {
             self.departed.remove(0);
         }
@@ -248,6 +235,43 @@ impl OwnershipTable {
             until: now.wrapping_add(self.config.rejoin_ticks),
         });
         ped
+    }
+
+    /// Moves the ped of a player to another routing bucket. It leaves its seat, and everything else
+    /// the player simulates stays behind, empty and still, for the players there.
+    pub(crate) fn change_bucket(
+        &mut self,
+        world: &mut World,
+        record: &mut PlayerRecord,
+        bucket: u16,
+        now: Tick,
+    ) {
+        record.bucket = bucket;
+        let ped = record.ped.filter(|&ped| world.is_live(ped));
+        self.let_go(world, record.client, ped, now);
+        if let Some(ped) = ped {
+            seat::detach(world, ped);
+            let moved = world.set_bucket(ped, bucket);
+            debug_assert!(moved.is_ok(), "{moved:?}");
+        }
+    }
+
+    /// Takes everything from `client` but `kept`: it stops, empty, and is not given back.
+    fn let_go(&mut self, world: &mut World, client: ClientId, kept: Option<EntityId>, now: Tick) {
+        for slot in 0..world.slot_count() {
+            let Some(entity) = live_at(world, slot).filter(|&entity| Some(entity) != kept) else {
+                continue;
+            };
+            if simulator(world, entity) == Some(client) {
+                self.stop(world, entity, now, false);
+                seat::empty(world, entity);
+            }
+        }
+        for revoked in &mut self.revoked {
+            if revoked.is_some_and(|it| it.client == client && Some(it.entity) != kept) {
+                *revoked = None;
+            }
+        }
     }
 
     /// The record of the player who left as session `previous`, bound to its new session. `None`

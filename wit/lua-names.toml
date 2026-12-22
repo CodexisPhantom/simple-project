@@ -89,9 +89,9 @@ create = "CreatePed"
 delete = "DeleteEntity"
 
 [interface.state-bags]
-get = "Entity.state.get"
-keys = "Entity.state.keys"
-set = "Entity.state.set"
+get = "GetStateBagValue"
+keys = "GetStateBagKeys"
+set = "SetStateBagValue"
 
 [interface.timers]
 create-thread = "CreateThread"

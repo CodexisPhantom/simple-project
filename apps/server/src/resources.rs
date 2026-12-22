@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::time::Duration;
 
-use sixm_common::SessionId;
+use sixm_common::{EntityId, SessionId};
+use sixm_proto::{BagScope, BagValue, ControlMessage};
 use sixm_resources::config::server_cfg::Action;
 use sixm_resources::{
     Config, KvpLimits, KvpStore, Lifecycle, LifecycleError, Policy, ResourceName, ServerConfig,
@@ -150,10 +151,32 @@ impl Resources {
         }
     }
 
-    /// A client is there.
-    pub fn join(&mut self, client: &ClientLink) {
-        self.api.join(client);
+    /// A client is there, in routing bucket `bucket`.
+    pub fn join(&mut self, client: &ClientLink, bucket: u16) {
+        self.api.join(client, bucket);
         self.lifecycle.backend().join(client.session);
+        self.moved(client.session, bucket);
+    }
+
+    /// A client is in routing bucket `bucket` now.
+    pub fn moved(&mut self, client: SessionId, bucket: u16) {
+        self.lifecycle.backend().set_bucket(client, bucket);
+    }
+
+    /// Notes what `client` is told, for the state that goes with it.
+    pub fn told_client(&mut self, client: SessionId, message: &ControlMessage) {
+        let (entity, is_shown) = match message {
+            ControlMessage::EntitySpawned { entity, .. } => (*entity, true),
+            ControlMessage::EntityExit { entity } => (*entity, false),
+            _ => return,
+        };
+        let entity = EntityId::from_bits(entity);
+        self.lifecycle.backend().show(client, entity, is_shown);
+    }
+
+    /// Drops the state of entities that are gone.
+    pub fn sweep_state(&mut self, is_live: impl Fn(EntityId) -> bool) {
+        self.lifecycle.backend().sweep_state(is_live);
     }
 
     /// A client is gone.
@@ -172,6 +195,24 @@ impl Resources {
     ) -> Received {
         let host = self.lifecycle.backend();
         host.receive(client, ResourceId(resource), EventId(event), payload)
+    }
+
+    /// Takes one key of state that a client wrote. `simulates` says whether it simulates the entity.
+    pub fn receive_state(
+        &mut self,
+        client: SessionId,
+        bag: BagScope,
+        key: &str,
+        value: Option<BagValue>,
+        simulates: bool,
+    ) -> Received {
+        let host = self.lifecycle.backend();
+        host.receive_state(client, bag, key, value, simulates)
+    }
+
+    /// Who goes to which routing bucket since the last time.
+    pub fn take_moves(&mut self) -> Vec<(SessionId, u16)> {
+        self.api.take_moves()
     }
 
     /// What the scripts have for the clients since the last time.

@@ -81,27 +81,6 @@ impl ServerEntities for Echo {
         Ok(EntityId(9))
     }
 }
-impl StateBags for Echo {
-    fn get(&self, _: &Caller, _: BagKey, key: &str) -> HostResult<Option<Scalar>> {
-        Ok(match key {
-            "entity" => Some(Scalar::Entity(EntityId(5))),
-            "player" => Some(Scalar::Player(PlayerId(6))),
-            "entities" => Some(Scalar::Entities(vec![EntityId(5), EntityId(6)])),
-            _ => None,
-        })
-    }
-    fn set(
-        &self,
-        _: &Caller,
-        bag: BagKey,
-        key: &str,
-        value: Option<Scalar>,
-        replicated: bool,
-    ) -> HostResult<()> {
-        self.note(format!("{bag:?} {key} {value:?} {replicated}"))
-    }
-}
-
 /// Runs a script that asserts what it gets, and returns what the host got.
 fn run(source: &str) -> Vec<String> {
     let echo = Arc::new(Echo::default());
@@ -198,11 +177,12 @@ fn booleans_are_only_booleans() {
     let notes = run("
         assert(IsPlayerAceAllowed(1, 'admin') == true)
         assert(IsPlayerAceAllowed(1, 'other') == false)
-        Entity.state.set({ kind = 'global' }, 'key', nil, true)
+        SetStateBagValue({ kind = 'global' }, 'key', true, true)
+        assert(GetStateBagValue({ kind = 'global' }, 'key') == true)
     ");
-    assert_eq!(notes, ["Global key None true"]);
+    assert_eq!(notes, [""; 0]);
     refuses(&[(
-        "Entity.state.set({ kind = 'global' }, 'key', nil, 1)",
+        "SetStateBagValue({ kind = 'global' }, 'key', nil, 1)",
         "replicated: expected a boolean, got 1",
     )]);
 }
@@ -326,21 +306,18 @@ fn a_variant_says_its_kind() {
         local ready, failed = GetSpawnStatus(1), GetSpawnStatus(2)
         assert(ready.kind == 'ready' and ready.ready == 7)
         assert(failed.kind == 'failed' and failed.failed == 'no model')
-        Entity.state.set({ kind = 'entity', entity = 4 }, 'key', 1, false)
-        Entity.state.set({ kind = 'player', player = 5 }, 'key', 1, false)
+        SetStateBagValue({ kind = 'entity', entity = 4 }, 'key', 1, false)
+        assert(GetStateBagValue({ kind = 'entity', entity = 4 }, 'key') == 1)
+        assert(GetStateBagValue({ kind = 'global' }, 'key') == nil)
     ");
-    let expected = [
-        "Entity(EntityId(4)) key Some(Int(1)) false",
-        "Player(PlayerId(5)) key Some(Int(1)) false",
-    ];
-    assert_eq!(notes, expected);
+    assert_eq!(notes, [""; 0]);
     refuses(&[
         (
-            "Entity.state.keys({ kind = 'world' })",
+            "GetStateBagKeys({ kind = 'world' })",
             "bag.kind: expected \"entity\" or \"player\" or \"global\", got \"world\"",
         ),
         (
-            "Entity.state.keys({ kind = 'player' })",
+            "GetStateBagKeys({ kind = 'player' })",
             "bag.player: expected a whole number from 0 to 4294967295, got nil",
         ),
     ]);
@@ -365,26 +342,18 @@ fn a_payload_is_a_flat_table_of_plain_values() {
             ints = { 1, 2 }, texts = { 'a' }, ['target.id'] = 4,
         }
         TriggerEvent('races:start', payload)
-        for _, name in { 'at', 'b', 'f', 'i', 'ints', 's', 'target.id', 'texts' } do
-            Entity.state.set({ kind = 'global' }, name, payload[name], false)
-        end
         local world = { kind = 'global' }
-        assert(Entity.state.get(world, 'entity') == 5 and Entity.state.get(world, 'player') == 6)
-        assert(Entity.state.get(world, 'entities')[2] == 6)
-        assert(Entity.state.get(world, 'nothing') == nil)
+        local function back(name)
+            SetStateBagValue(world, name, payload[name], false)
+            return GetStateBagValue(world, name)
+        end
+        for _, name in { 'at', 'b', 'f', 'i', 's', 'target.id' } do
+            assert(back(name) == payload[name], name)
+        end
+        assert(table.concat(back('ints'), ' ') == '1 2' and back('texts')[1] == 'a')
+        assert(GetStateBagValue(world, 'nothing') == nil)
     ");
-    let values = [
-        ("at", "Position(Vector3 { x: 1.0, y: 2.0, z: 3.0 })"),
-        ("b", "Boolean(true)"),
-        ("f", "Float(0.5)"),
-        ("i", "Int(3)"),
-        ("ints", "Ints([1, 2])"),
-        ("s", "Text(\"x\")"),
-        ("target.id", "Int(4)"),
-        ("texts", "Texts([\"a\"])"),
-    ];
-    let values = values.map(|(name, value)| format!("Global {name} Some({value}) false"));
-    assert_eq!(notes, values);
+    assert_eq!(notes, [""; 0]);
     let nested = "payload.target: a table in a payload is a list; for a field of it write a name \
                   with a dot, as in { [\"target.id\"] = 1 }";
     refuses(&[

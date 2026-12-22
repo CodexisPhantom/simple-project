@@ -22,7 +22,6 @@ impl Convars for World {}
 impl Entities for World {}
 impl Kvp for World {}
 impl ServerEntities for World {}
-impl StateBags for World {}
 
 const DECLARED: &str = r#"
     [[commands]]

@@ -6,30 +6,30 @@ Replicated key and value state on entities, players and the world.
 
 Side: server and client.
 
-## Entity.state.get
+## GetStateBagKeys
 
 ```luau
-Entity.state.get(bag: BagKey, key: string): Scalar?
-```
-
-Reads one key, if set.
-
-Capability: `statebag.read`.
-
-## Entity.state.keys
-
-```luau
-Entity.state.keys(bag: BagKey): { string }
+GetStateBagKeys(bag: BagKey): { string }
 ```
 
 Every key of one bag.
 
 Capability: `statebag.read`.
 
-## Entity.state.set
+## GetStateBagValue
 
 ```luau
-Entity.state.set(bag: BagKey, key: string, value: Scalar?, replicated: boolean): ()
+GetStateBagValue(bag: BagKey, key: string): Scalar?
+```
+
+Reads one key, if set.
+
+Capability: `statebag.read`.
+
+## SetStateBagValue
+
+```luau
+SetStateBagValue(bag: BagKey, key: string, value: Scalar?, replicated: boolean): ()
 ```
 
 Writes or clears one key. A replicated write is capped and authority-checked.

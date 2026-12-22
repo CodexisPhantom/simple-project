@@ -11,7 +11,7 @@ use sixm_common::SessionId;
 use sixm_resources::{KvpError, KvpStore};
 use sixm_scripting::api::{
     Caller, Convars, Entities, ErrorKind, HostError, HostResult, Kvp, PlayerId, Players,
-    ServerEntities, StateBags,
+    ServerEntities,
 };
 use sixm_security::{AcePolicy, AceSet};
 
@@ -26,6 +26,7 @@ struct Known {
     name: String,
     ping: Arc<Ping>,
     aces: AceSet,
+    bucket: u16,
 }
 
 #[derive(Default)]
@@ -33,6 +34,8 @@ struct State {
     /// In the order they came.
     players: Vec<Known>,
     kicks: Vec<(SessionId, String)>,
+    /// Players that go to another routing bucket.
+    moves: Vec<(SessionId, u16)>,
 }
 
 /// The API of the server. A clone shares its state.
@@ -61,13 +64,14 @@ impl Api {
         lock(&self.state)
     }
 
-    /// A player is there.
-    pub fn join(&self, client: &ClientLink) {
+    /// A player is there, in routing bucket `bucket`.
+    pub fn join(&self, client: &ClientLink, bucket: u16) {
         self.state().players.push(Known {
             session: client.session,
             name: client.name.clone(),
             ping: Arc::clone(&client.ping),
             aces: self.aces.resolve(&client.principal),
+            bucket,
         });
     }
 
@@ -80,17 +84,24 @@ impl Api {
     pub fn take_kicks(&self) -> Vec<(SessionId, String)> {
         std::mem::take(&mut self.state().kicks)
     }
+
+    /// Who goes to which routing bucket since the last time, in order.
+    pub fn take_moves(&self) -> Vec<(SessionId, u16)> {
+        std::mem::take(&mut self.state().moves)
+    }
 }
 
 impl State {
     fn player(&self, player: PlayerId) -> HostResult<&Known> {
         let mut players = self.players.iter();
         let found = players.find(|it| it.session.0 == player.0);
-        found.ok_or_else(|| {
-            let why = format!("no player {} is connected", player.0);
-            HostError::new(ErrorKind::NotFound, why)
-        })
+        found.ok_or_else(|| gone(player))
     }
+}
+
+fn gone(player: PlayerId) -> HostError {
+    let why = format!("no player {} is connected", player.0);
+    HostError::new(ErrorKind::NotFound, why)
 }
 
 impl Players for Api {
@@ -110,6 +121,27 @@ impl Players for Api {
 
     fn is_player_ace_allowed(&self, _: &Caller, player: PlayerId, ace: &str) -> HostResult<bool> {
         Ok(self.state().player(player)?.aces.allows(ace))
+    }
+
+    fn routing_bucket(&self, _: &Caller, player: PlayerId) -> HostResult<u32> {
+        Ok(self.state().player(player)?.bucket.into())
+    }
+
+    /// The player moves once the scripts are through, and a script that asks before that hears where
+    /// it goes.
+    fn set_routing_bucket(&self, _: &Caller, player: PlayerId, bucket: u32) -> HostResult<()> {
+        let bucket = u16::try_from(bucket).map_err(|_| {
+            let why = format!("the last routing bucket is {}, got {bucket}", u16::MAX);
+            HostError::new(ErrorKind::InvalidArgument, why)
+        })?;
+        let mut state = self.state();
+        let mut players = state.players.iter_mut();
+        let known = players.find(|it| it.session.0 == player.0);
+        let known = known.ok_or_else(|| gone(player))?;
+        known.bucket = bucket;
+        let session = known.session;
+        state.moves.push((session, bucket));
+        Ok(())
     }
 
     fn kick(&self, caller: &Caller, player: PlayerId, reason: &str) -> HostResult<()> {
@@ -160,4 +192,3 @@ fn kvp(error: KvpError) -> HostError {
 impl Convars for Api {}
 impl Entities for Api {}
 impl ServerEntities for Api {}
-impl StateBags for Api {}

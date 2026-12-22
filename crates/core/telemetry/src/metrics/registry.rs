@@ -105,6 +105,10 @@ pub mod names {
     pub const SERVER_EVENT_REJECTS_TOTAL: &str = "sixm_server_event_rejects_total";
     /// Commands of players that may not run them.
     pub const SERVER_COMMANDS_DENIED_TOTAL: &str = "sixm_server_commands_denied_total";
+    /// State that clients wrote and the server did not take.
+    pub const SERVER_STATE_REJECTS_TOTAL: &str = "sixm_server_state_rejects_total";
+    /// Players moved to another routing bucket.
+    pub const SERVER_BUCKET_MOVES_TOTAL: &str = "sixm_server_bucket_moves_total";
     /// Entity creations denied by policy (labelled by `reason`).
     pub const SERVER_ENTITY_CREATE_DENIED_TOTAL: &str = "sixm_server_entity_create_denied_total";
     /// Entities spawned by the server.

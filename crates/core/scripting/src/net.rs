@@ -48,13 +48,16 @@ pub enum Violation {
     Schema,
 }
 
-/// What became of a net event of a client.
+/// What became of a net event of a client, or of state it wrote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Received {
-    /// Its handlers run in the next tick.
+    /// The handlers of the event run in the next tick, or the state has its new value.
     Delivered,
     /// Nobody wants it, which is no fault of the client.
     Dropped,
+    /// It is state of an entity the client does not simulate, or there is no room for it. Both can
+    /// happen to an honest client, so this never ends a session.
+    Declined,
     /// It breaks a rule. It counts against the client.
     Refused(Violation),
     /// It breaks a rule once too often: the client has to go.
@@ -376,6 +379,38 @@ impl NetEvents {
         state.outbox.retain(|sent| sent.to != Some(session));
     }
 
+    /// Counts a message of a client that is no event against the limit on all of them together.
+    pub(crate) fn admit(&self, session: SessionId) -> std::result::Result<(), Received> {
+        let mut state = self.state();
+        let State {
+            clients, inbound, ..
+        } = &mut *state;
+        let client = clients.iter_mut().find(|client| client.session == session);
+        let client = client.ok_or(Received::Dropped)?;
+        let taken = inbound.take(BucketKey::Client { session }, &self.all());
+        taken.map_err(|_| self.strike(client, Violation::Rate, "all events", "too many"))
+    }
+
+    /// Counts state that no client of ours would send.
+    pub(crate) fn malformed(&self, session: SessionId) -> Received {
+        let mut state = self.state();
+        let client = state.clients.iter_mut().find(|it| it.session == session);
+        client.map_or(Received::Dropped, |client| {
+            self.strike(
+                client,
+                Violation::Schema,
+                "state",
+                "not for a client to write",
+            )
+        })
+    }
+
+    /// Whether a client may send the server one more message now.
+    pub(crate) fn may_send_to_server(&self) -> bool {
+        let all = BucketKey::Client { session: SERVER };
+        self.state().outbound.take(all, &self.all()).is_ok()
+    }
+
     /// Checks an event of a client, cheapest first.
     pub(crate) fn receive(
         &self,
@@ -506,8 +541,8 @@ impl NetEvents {
         }
     }
 
-    pub(crate) fn take_outgoing(&self) -> Vec<Outgoing> {
-        std::mem::take(&mut self.state().outbox)
+    pub(crate) fn take_outgoing(&self, out: &mut Vec<Outgoing>) {
+        out.append(&mut self.state().outbox);
     }
 
     /// Forgets the buckets nobody used for a while.

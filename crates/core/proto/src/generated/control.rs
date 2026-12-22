@@ -389,6 +389,52 @@ pub enum ControlMessage {
         /// At most `MAX_EVENT_PAYLOAD` bytes (security.md §5.1).
         payload: Vec<u8>,
     },
+    /// One key of a state bag has this value now (scripting.md §10.4). A client sends it only for
+    /// an entity it simulates.
+    StateBag {
+        /// Whose bag it is.
+        bag: BagScope,
+        /// The key.
+        key: String,
+        /// Its value, or nothing any more. At most `MAX_BAG_VALUE` bytes.
+        value: Option<BagValue>,
+    },
+}
+
+/// Whose state a bag holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
+pub enum BagScope {
+    /// The one of the server.
+    Global,
+    /// A player, by session id.
+    Player(u32),
+    /// A generational entity id.
+    Entity(u32),
+}
+
+/// One value in a state bag.
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub enum BagValue {
+    /// True or false.
+    Boolean(bool),
+    /// A whole number.
+    Int(i64),
+    /// Any other number.
+    Float(f64),
+    /// A string.
+    Text(String),
+    /// A place in the world.
+    Position([f32; 3]),
+    /// A generational entity id.
+    Entity(u32),
+    /// A player, by session id.
+    Player(u32),
+    /// A list of strings.
+    Texts(Vec<String>),
+    /// A list of whole numbers.
+    Ints(Vec<i64>),
+    /// A list of generational entity ids.
+    Entities(Vec<u32>),
 }
 
 /// Borrowed-string mirror of [`ControlMessage`] used by the decoder to
@@ -479,6 +525,11 @@ pub(crate) enum ControlMessageWire<'a> {
         resource: u32,
         event: u32,
         payload: Vec<u8>,
+    },
+    StateBag {
+        bag: BagScope,
+        key: &'a str,
+        value: Option<BagValue>,
     },
 }
 

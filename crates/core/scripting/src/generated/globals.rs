@@ -20,7 +20,7 @@ pub(crate) fn server(api: &Arc<dyn ServerApi>, host: &Served) -> Functions {
     super::players::install(&mut to, api.clone());
     super::resources::install(&mut to, host.resources.clone());
     super::server_entities::install(&mut to, api.clone());
-    super::state_bags::install(&mut to, api.clone());
+    super::state_bags::install(&mut to, host.state_bags.clone());
     super::timers::install(&mut to, host.timers.clone());
     to
 }
@@ -37,7 +37,7 @@ pub(crate) fn client(api: &Arc<dyn ClientApi>, host: &Served) -> Functions {
     super::log::install(&mut to, host.log.clone());
     super::players::install(&mut to, api.clone());
     super::resources::install(&mut to, host.resources.clone());
-    super::state_bags::install(&mut to, api.clone());
+    super::state_bags::install(&mut to, host.state_bags.clone());
     super::timers::install(&mut to, host.timers.clone());
     super::ui::install(&mut to, api.clone());
     to

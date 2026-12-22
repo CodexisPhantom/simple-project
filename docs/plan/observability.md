@@ -488,6 +488,8 @@ parts. RAM and bandwidth are sampled off the game thread because the sampling ca
 | `sixm_server_validation_rejects_total` | counter | updates | `sixm-sync` | security.md |
 | `sixm_server_event_rejects_total` | counter | events | `sixm-scripting` | [security.md](security.md) §5.1 |
 | `sixm_server_commands_denied_total` | counter | commands | `sixm-scripting` | [scripting.md](scripting.md) §10.8 |
+| `sixm_server_state_rejects_total` | counter | keys | `sixm-scripting` | state of an entity its writer does not simulate, or that breaks a rule ([scripting.md](scripting.md) §10.4) |
+| `sixm_server_bucket_moves_total` | counter | moves | `sixm-server` | each one is a full resync of a client ([scripting.md](scripting.md) §10.5) |
 | `sixm_server_entity_create_denied_total{reason}` | counter | denied creations | `sixm-sync` creation policy (M4-016) | `reason` = `Disabled` \| `CapReached` \| `ModelNotAllowed` \| `OutOfBounds` \| `RateLimited` ([networking.md §7.6](networking.md#76-entity-creation-server-authoritative-spawn)); a sustained rise is a misconfigured allowlist or cap, not noise |
 | `sixm_server_entities_spawned_total` | counter | spawned entities | `sixm-world` creation dispatch (M4-016) | compare against the 2 048 world hard cap and per-bucket caps; sources 1–3 of networking.md §7.6 all count here |
 | `sixm_server_datagrams_dropped_total` | counter | dropped datagrams | `sixm-net` / `sixm-sync` abuse buckets (M4-018) | datagram-flood bucket (§2.4: 150/s sustained, burst 300, initial) and bounded-queue drops; sustained excess feeds the §7.3 disconnect counter, a brief rise is jitter |

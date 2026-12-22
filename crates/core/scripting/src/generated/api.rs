@@ -308,9 +308,9 @@ pub trait Ui: Send + Sync {
 }
 
 /// Everything a script on the server reaches outside its host (`world server`).
-pub trait ServerApi: Convars + Entities + Kvp + Players + ServerEntities + StateBags {}
-impl<T: Convars + Entities + Kvp + Players + ServerEntities + StateBags> ServerApi for T {}
+pub trait ServerApi: Convars + Entities + Kvp + Players + ServerEntities {}
+impl<T: Convars + Entities + Kvp + Players + ServerEntities> ServerApi for T {}
 
 /// Everything a script on the client reaches outside its host (`world client`).
-pub trait ClientApi: Convars + Entities + Players + StateBags + Ui {}
-impl<T: Convars + Entities + Players + StateBags + Ui> ClientApi for T {}
+pub trait ClientApi: Convars + Entities + Players + Ui {}
+impl<T: Convars + Entities + Players + Ui> ClientApi for T {}

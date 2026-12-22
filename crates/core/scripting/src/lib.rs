@@ -46,6 +46,7 @@ mod resources;
 mod running;
 mod sandbox;
 mod scheduler;
+mod state_bag;
 mod typed;
 pub mod vm;
 
