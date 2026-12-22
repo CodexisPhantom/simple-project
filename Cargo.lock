@@ -1998,6 +1998,7 @@ dependencies = [
  "criterion",
  "sixm-common",
  "sixm-proto",
+ "sixm-telemetry",
  "sixm-world",
 ]
 
