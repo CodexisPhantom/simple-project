@@ -180,6 +180,20 @@ impl Link {
         self.bot.frame.log_into(logs.expect("files"));
     }
 
+    /// Waits until nothing more is written, for when it is not known how much there is to write.
+    fn let_logs_rest(&self) {
+        let logs = self.bot.frame.logs();
+        let written = || {
+            let owner = logs.owner.as_ref().map(|log| log.stats().written);
+            (owner, logs.observer.as_ref().map(|log| log.stats().written))
+        };
+        let mut before = None;
+        while before != Some(written()) {
+            before = Some(written());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Waits until the logs are nearly on the disk. Their rings are made for the pace of a session,
     /// and a test is faster.
     fn let_catch_up(&self, ticks: u64) {
@@ -321,9 +335,7 @@ fn two_bots_share_a_car_and_leave_nothing_in_it() {
     for tick in 0..2_400_u64 {
         server.tick(&mut links);
         if tick % 100 == 0 {
-            // For the rings of the logs, which are made for the pace of a session. How much a
-            // passenger writes is not known, so there is nothing to wait for.
-            std::thread::sleep(Duration::from_millis(20));
+            links.iter().for_each(Link::let_logs_rest);
         }
         links[2].bot.look_for_cars();
         if let Some(seen) = links[2].bot.cars.first() {
