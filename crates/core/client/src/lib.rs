@@ -19,16 +19,19 @@
 //! [`connect`](connect::connect) (module `connect`), up to the `Welcome`; [`Session`] (module
 //! `session`), one session from its `Welcome` on; [`RemoteEntities`] (module
 //! `entity`), the entities of the others in this game; [`Environment`] (module `environment`), the
-//! server's time of day and weather in it.
+//! server's time of day and weather in it; [`OwnerLog`] and [`ObserverLog`] (module
+//! `position_log`), what the exit test compares.
 #![forbid(unsafe_code)]
 
 mod body;
 pub mod connect;
 pub mod entity;
 pub mod environment;
+pub mod position_log;
 pub mod session;
 
 pub use connect::{ConnectError, ConnectState, connect};
 pub use entity::{Change, FrameMoves, RemoteEntities};
 pub use environment::Environment;
-pub use session::Session;
+pub use position_log::{LogInfo, ObserverLog, OwnerLog};
+pub use session::{Echoed, Session};

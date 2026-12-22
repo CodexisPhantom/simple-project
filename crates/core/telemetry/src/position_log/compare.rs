@@ -186,7 +186,8 @@ pub struct JoinCheck {
     pub owner_tick: u32,
     /// Tick of the observer's `join_visible`.
     pub observer_tick: u32,
-    /// Signed tick difference across the 32-bit wrap.
+    /// Signed ticks from the owner's spawn to the join, or from the observer's own start if that
+    /// was later.
     pub delta_ticks: i64,
     /// Whether the join landed within `Thresholds::join_ticks`.
     pub within: bool,
@@ -427,6 +428,15 @@ pub fn compare(
             found: owner_header.role.as_str(),
         });
     }
+    let refuse_incomplete = |log: &PositionLogReader| match log.lost() {
+        0 => Ok(()),
+        lost => Err(Error::Incomplete {
+            role: log.header().role.as_str(),
+            peer: log.header().peer.0,
+            lost,
+        }),
+    };
+    refuse_incomplete(owner)?;
     let paired: Vec<&PositionLogReader> = observers
         .iter()
         .filter(|observer| {
@@ -434,6 +444,9 @@ pub fn compare(
                 && observer.header().session == owner_header.session
         })
         .collect();
+    for observer in &paired {
+        refuse_incomplete(observer)?;
+    }
 
     let mut warnings = Vec::new();
     for observer in &paired {
@@ -679,7 +692,9 @@ fn compute_join_checks(
         let joins: Vec<_> = observer
             .events()
             .filter(|event| {
-                event.event == EventKind::JoinVisible && event.other_peer == u64::from(owner_peer)
+                // An observer hears of a ped, and not whose it is. The entity below says that.
+                event.event == EventKind::JoinVisible
+                    && [0, u64::from(owner_peer)].contains(&event.other_peer)
             })
             .collect();
         let mut used = vec![false; joins.len()];
@@ -693,7 +708,11 @@ fn compute_join_checks(
             };
             used[index] = true;
             let join = joins[index];
-            let delta_ticks = i64::from(join.tick.wrapping_sub(spawn.tick) as i32);
+            // It cannot see anybody before it is there itself.
+            let own_start = observer.header().first_tick;
+            let is_late = own_start.wrapping_sub(spawn.tick).cast_signed() > 0;
+            let from = if is_late { own_start } else { spawn.tick };
+            let delta_ticks = i64::from(join.tick.wrapping_sub(from).cast_signed());
             let within = delta_ticks >= 0 && delta_ticks <= i64::from(limit_ticks);
             checks.push(JoinCheck {
                 observer_peer,

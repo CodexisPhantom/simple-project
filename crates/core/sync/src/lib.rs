@@ -59,7 +59,7 @@ pub use create::{Creation, Creator, ModelList, kind_from_wire};
 pub use environment::Environment;
 pub use intake::{Intake, Screened};
 pub use interest::{InterestDiff, InterestSet};
-pub use interpolation::{InterpolationBuffer, InterpolationClock, Rates, Shown, Source};
+pub use interpolation::{InterpolationBuffer, InterpolationClock, Rates, Shown, Source, between};
 pub use ownership::{Notice, OwnershipTable, simulator, spawn_ped};
 pub use players::Players;
 pub use replica::{Known, Received, Replica};

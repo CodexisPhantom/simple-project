@@ -79,6 +79,16 @@ pub enum Error {
         /// Role the log header declares.
         found: &'static str,
     },
+    /// The writer of a log could not write all of it: what is missing cannot be judged.
+    #[error("{role} log incomplete: peer {peer} lost {lost} records")]
+    Incomplete {
+        /// Role the log header declares.
+        role: &'static str,
+        /// The peer that wrote it.
+        peer: u16,
+        /// Records that are not in it.
+        lost: u32,
+    },
 }
 
 /// The result type used by fallible `sixm-telemetry` operations.
