@@ -81,6 +81,9 @@ sandbox list itself is not provisional.
 
 ## Notes / references
 
+- [ADR-0038](../decisions/0038-luau.md) replaces Lua 5.4 by Luau: the instruction hook is an interrupt and a time
+  budget, and the guards of [scripting.md §4.2](../scripting.md#42-sandbox-the-exact-list) stand where
+  this issue names others.
 - Spikes that can change this issue: M1-010. It decides the hook stride and the instruction counts
   (measured cost above 5 ns lowers the counts proportionally), whether the hook is inherited by
   coroutines (if not, the check moves to the resume path with a coarser stride), whether mlua's limit
