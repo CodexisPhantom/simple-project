@@ -4,7 +4,7 @@ use sixm_common::EntityId;
 use sixm_game_api::{Game, ModelKey, PlayerState, Result, Vec3};
 use sixm_proto::control::EntityKind;
 use sixm_proto::{MovementState, PedFlags, PedState};
-use sixm_sync::{EntityState, Known, Replica};
+use sixm_sync::{EntityState, Replica};
 use sixm_telemetry::position_log::EventKind;
 
 use crate::sent::SentUpdates;
@@ -16,6 +16,8 @@ const WALK_SPEED: f32 = 2.0;
 const RUN_SPEED: f32 = 5.0;
 /// How far the server may have the ped from where it was, in metres. The wire rounds to 1 cm.
 const TOLERANCE: f32 = 0.1;
+/// Updates until the server must have heard that the ped left its seat: a second.
+const STEPPING_OUT: u16 = 30;
 
 /// The ped of this player, as the server announced it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +40,8 @@ pub(crate) struct Local {
     pub sent: SentUpdates,
     /// The newest input that was sent before the last correction.
     settled: Option<u16>,
+    /// The last input for which the server may still have the ped in the seat it left.
+    stepping_out: Option<u16>,
     /// By how much the ped has to move.
     correction: Option<Vec3>,
 }
@@ -77,36 +81,65 @@ impl Local {
         Some((entity, event))
     }
 
-    /// Compares what the server has with what this side said in the update it had by then.
+    /// Compares what the server has with what this side said in the update it had by then, for
+    /// `entity`. Gives by how much it has to move.
     ///
-    /// They differ when the server refused an update, or put the ped somewhere else. One correction
-    /// settles all that was sent before it: those updates come from the wrong place, and their
-    /// echoes would ask for the same again.
-    pub fn reconcile(&mut self, echo: Echoed, replica: &Replica) {
+    /// They differ when the server refused an update, or put the entity somewhere else. One
+    /// correction settles all that was sent before it: those updates come from the wrong place, and
+    /// their echoes would ask for the same again.
+    fn differs(&mut self, echo: Echoed, replica: &Replica, entity: EntityId) -> Option<Vec3> {
         let is_settled = |settled: u16| echo.input.wrapping_sub(settled).cast_signed() <= 0;
-        let Some(ped) = self.ped.filter(|ped| ped.is_own) else {
-            return;
-        };
-        if self.settled.is_some_and(is_settled) || ped.known.flags.contains(PedFlags::ATTACHED) {
-            return;
+        if self.settled.is_some_and(is_settled) {
+            return None;
         }
-        let known = replica
-            .get(ped.entity)
-            .and_then(|known: &Known| known.state);
-        let Some((_, EntityState::Ped(server))) = known.filter(|(tick, _)| *tick == echo.tick)
-        else {
-            return;
-        };
-        let sent = self.sent.find(echo.input);
-        let said = sent.and_then(|sent| sent.states.iter().find(|(it, _)| *it == ped.entity));
-        let Some((_, EntityState::Ped(said))) = said else {
-            return;
-        };
-        let [x, y, z] = std::array::from_fn(|axis| server.position[axis] - said.position[axis]);
-        if x.hypot(y).hypot(z) > TOLERANCE {
-            self.correction = Some(Vec3 { x, y, z });
-            self.settled = self.sent.newest().map(|sent| sent.input);
+        let (tick, server) = replica.get(entity)?.state?;
+        let sent = self.sent.find(echo.input).filter(|_| tick == echo.tick)?;
+        let (_, said) = sent.states.iter().find(|(other, _)| *other == entity)?;
+        let (server, said) = (position(&server), position(said));
+        let [x, y, z] = std::array::from_fn(|axis| server[axis] - said[axis]);
+        if x.hypot(y).hypot(z) <= TOLERANCE {
+            self.stepping_out = None;
+            return None;
         }
+        // The server may not know yet that the ped is out.
+        let is_out = |until: u16| echo.input.wrapping_sub(until).cast_signed() > 0;
+        if !self.stepping_out.is_none_or(is_out) {
+            return None;
+        }
+        self.settled = self.sent.newest().map(|sent| sent.input);
+        Some(Vec3 { x, y, z })
+    }
+
+    /// Finds out whether the ped has to move, unless a vehicle moves it.
+    pub fn reconcile(&mut self, echo: Echoed, replica: &Replica) {
+        let is_walking = |ped: &OwnPed| ped.is_own && !ped.known.flags.contains(PedFlags::ATTACHED);
+        let was_seated = self
+            .sent
+            .find(echo.input)
+            .is_none_or(|it| it.seat.is_some());
+        let Some(ped) = self.ped.filter(is_walking).filter(|_| !was_seated) else {
+            return;
+        };
+        if let Some(by) = self.differs(echo, replica, ped.entity) {
+            self.correction = Some(by);
+        }
+    }
+
+    /// Finds out whether the vehicle the player drives has to move.
+    pub fn reconcile_vehicle(
+        &mut self,
+        echo: Echoed,
+        replica: &Replica,
+        vehicle: EntityId,
+    ) -> Option<Vec3> {
+        self.differs(echo, replica, vehicle)
+    }
+
+    /// The ped leaves its seat. The server has it there until it hears of that, which is no reason
+    /// to pull it back.
+    pub fn step_out(&mut self) {
+        let newest = self.sent.newest();
+        self.stepping_out = newest.map(|sent| sent.input.wrapping_add(STEPPING_OUT));
     }
 
     /// Moves the ped to where the server wants it, and gives how far that was in metres.
@@ -125,8 +158,19 @@ impl Local {
 
     /// The state of the ped for the server. A ped that this side does not simulate stands where the
     /// server has it: saying so is how it comes back (networking.md §7.4).
-    pub fn state(&self, game: &dyn Game) -> Option<(OwnPed, PedState)> {
+    ///
+    /// One that sits is where its vehicle is, and the server works that out itself: only its
+    /// movement and flags are news. A record has every field, so the rest is what the server said.
+    pub fn state(&self, game: &dyn Game, is_seated: bool) -> Option<(OwnPed, PedState)> {
         let ped = self.ped?;
+        if is_seated {
+            let state = PedState {
+                movement: MovementState::InVehicle,
+                speed: 0.0,
+                ..ped.known
+            };
+            return Some((ped, state));
+        }
         if !ped.is_own {
             let [x, y, z] = ped.known.position;
             let placed = place(game, |_| Vec3 { x, y, z });
@@ -134,6 +178,13 @@ impl Local {
         }
         let player = game.player().and_then(|player| player.state()).ok()?;
         Some((ped, ped_state(&player, &ped.known)))
+    }
+}
+
+fn position(state: &EntityState) -> [f32; 3] {
+    match state {
+        EntityState::Ped(ped) => ped.position,
+        EntityState::Vehicle(vehicle) => vehicle.position,
     }
 }
 
@@ -149,6 +200,14 @@ fn place(game: &dyn Game, to: impl FnOnce(Vec3) -> Vec3) -> Result<()> {
 
 /// The local player as it goes over the wire. What the game does not say stays as the server has it.
 fn ped_state(player: &PlayerState, known: &PedState) -> PedState {
+    if player.seat.is_some() {
+        // The game let it in, and the server has not yet. For the others it stands at the door.
+        return PedState {
+            movement: MovementState::Idle,
+            speed: 0.0,
+            ..*known
+        };
+    }
     let Vec3 { x, y, z } = player.velocity;
     let speed = x.hypot(y).hypot(z);
     PedState {

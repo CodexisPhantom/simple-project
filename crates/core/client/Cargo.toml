@@ -23,6 +23,7 @@ criterion = { workspace = true }
 rcgen = { workspace = true }
 tokio = { workspace = true }
 sixm-game-api = { path = "../game-api", version = "0.1.0", features = ["fake"] }
+sixm-world = { path = "../world", version = "0.1.0" }
 
 [lints]
 workspace = true

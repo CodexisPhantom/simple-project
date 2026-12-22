@@ -277,6 +277,31 @@ fn a_passenger_is_where_its_vehicle_is() {
     assert_eq!(town.town.world.position(ped), seat);
 }
 
+/// It gets out beside the vehicle, which no walk explains. That is good for once, and not for far.
+#[test]
+fn a_ped_that_leaves_its_seat_may_step_out() {
+    for (metres, verdict) in [
+        (2.5, Verdict::Accept),
+        (3.5, Verdict::Reject(RejectReason::Teleport)),
+    ] {
+        let mut town = Checked::new();
+        town.town.request(ANA, Seat::Driver);
+        town.town.tick();
+        let sits = town.step(ANA, 0.0);
+        assert_eq!(town.send(ANA, sits), Verdict::Accept);
+        let car = town.town.car;
+        town.town
+            .table
+            .release_seat(&mut town.town.world, ANA, car, Seat::Driver);
+        let out = town.step(ANA, metres);
+        assert_eq!(town.send(ANA, out), verdict, "{metres} m");
+        if verdict == Verdict::Accept {
+            let again = town.step(ANA, metres);
+            assert_ne!(town.send(ANA, again), Verdict::Accept);
+        }
+    }
+}
+
 /// Farther than an idle ped gets since its last update, but not a teleport.
 fn jump(town: &mut Checked, client: ClientId) -> Verdict {
     let last = town.town.world.last_update_tick(town.town.ped(client));

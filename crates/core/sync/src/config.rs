@@ -226,6 +226,9 @@ pub struct Limits {
     pub stale_ticks: u32,
     /// Ticks ahead of the server that a client's clock may be.
     pub future_ticks: u32,
+    /// How far a ped may be from its seat in the first update after it left it, in metres. It gets
+    /// out beside the vehicle, and may have gone on before the server knew.
+    pub step_out_m: f32,
     /// Ticks after a ped came back to life during which it may appear elsewhere, once.
     pub respawn_ticks: u32,
     /// Ticks in which violations add up to a take-back.
@@ -263,6 +266,7 @@ impl Default for Limits {
             speed_factor: 1.25,
             speed_slack: 0.5,
             teleport_allowance_m: 2.0,
+            step_out_m: 3.0,
             stale_ticks: 15,
             future_ticks: 30,
             respawn_ticks: 2 * 30,

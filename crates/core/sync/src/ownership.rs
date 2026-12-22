@@ -14,6 +14,7 @@ use sixm_world::{EntityKind, Owner, Ownership, PlayerRecord, StateClaim, World};
 
 use crate::config::OwnershipConfig;
 use seat::SeatClaim;
+pub use seat::seat_position;
 
 /// Players remembered after they left. Beyond it the oldest is forgotten early.
 const MAX_DEPARTED: usize = 256;
