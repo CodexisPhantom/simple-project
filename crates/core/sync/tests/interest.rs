@@ -4,9 +4,10 @@ mod scene;
 
 use scene::Client;
 use sixm_common::{ClientId, EntityId, SessionId, Tick};
-use sixm_proto::HandleTable;
+use sixm_proto::{ControlMessage, HandleTable};
 use sixm_sync::{
-    InterestConfig, InterestDiff, InterestSet, Occupants, SnapshotConfig, View, spawn_ped,
+    BaselineRing, InterestConfig, InterestDiff, InterestSet, Occupants, SnapshotConfig, View,
+    spawn_ped,
 };
 use sixm_world::{
     EntityKind, Focus, MovementState, Owner, Ownership, PlayerRecord, Seat, StateClaim, World,
@@ -344,4 +345,109 @@ fn crossing_paths_does_not_flap() {
         }
     }
     assert_eq!((entered, left), (1, 1));
+}
+
+/// A client that repeats what it is told in a handle table of its own.
+struct Told {
+    handles: HandleTable,
+    ring: BaselineRing,
+    mirror: HandleTable,
+}
+
+impl Told {
+    fn new(limit: usize) -> Self {
+        Self {
+            handles: HandleTable::with_limit(limit),
+            ring: BaselineRing::new(&SnapshotConfig::default()),
+            mirror: HandleTable::new(),
+        }
+    }
+
+    /// Selects, announces, and returns the entities that came and went.
+    fn hear(&mut self, crowd: &mut Crowd) -> (Vec<EntityId>, Vec<EntityId>) {
+        crowd.select();
+        let (mut out, client) = (Vec::new(), crowd.viewer.client);
+        let (handles, ring) = (&mut self.handles, &mut self.ring);
+        crowd
+            .set
+            .announce(&crowd.world, client, handles, ring, &mut out);
+        let (mut came, mut went) = (Vec::new(), Vec::new());
+        for notice in out {
+            assert_eq!(notice.client, client);
+            match notice.message {
+                ControlMessage::EntitySpawned { entity, model, .. } => {
+                    let entity = EntityId::from_bits(entity);
+                    assert_eq!(crowd.world.model(entity), Some(model));
+                    self.mirror.handle_for(entity).expect("room");
+                    came.push(entity);
+                }
+                ControlMessage::EntityExit { entity } => {
+                    let entity = EntityId::from_bits(entity);
+                    self.mirror.free(entity).expect("a known entity");
+                    went.push(entity);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        for &entity in crowd.set.members() {
+            assert_eq!(self.mirror.lookup(entity), self.handles.lookup(entity));
+        }
+        (came, went)
+    }
+}
+
+#[test]
+fn a_client_is_told_who_comes_and_goes() {
+    let mut town = Crowd::new();
+    let car = town.spawn(EntityKind::Vehicle, 10.0, 0);
+    let ped = town.ped();
+    let mut client = Told::new(HandleTable::CAPACITY);
+    assert_eq!(client.hear(&mut town), (vec![ped, car], vec![]));
+    assert_eq!(client.hear(&mut town), (vec![], vec![]), "told once");
+
+    town.place(car, [5_000.0, 0.0, 0.0]);
+    assert_eq!(client.hear(&mut town), (vec![], vec![car]));
+    town.place(car, [10.0, 0.0, 0.0]);
+    assert_eq!(client.hear(&mut town), (vec![car], vec![]), "told again");
+
+    // Another car takes the slot of the one that is gone.
+    town.world.despawn(car);
+    let next = town.spawn(EntityKind::Vehicle, 10.0, 0);
+    assert_eq!(next.index(), car.index());
+    assert_eq!(client.hear(&mut town), (vec![next], vec![car]));
+}
+
+#[test]
+fn an_entity_waits_for_a_free_handle() {
+    let mut town = Crowd::new();
+    let first = town.spawn(EntityKind::Vehicle, 10.0, 0);
+    let second = town.spawn(EntityKind::Vehicle, 20.0, 0);
+    let ped = town.ped();
+    let mut client = Told::new(2);
+    assert_eq!(client.hear(&mut town), (vec![ped, first], vec![]));
+    town.world.despawn(first);
+    assert_eq!(client.hear(&mut town), (vec![second], vec![first]));
+}
+
+/// No record goes out for an entity before the message that names it.
+#[test]
+fn snapshots_hold_only_announced_entities() {
+    let mut town = Crowd::new();
+    let car = town.spawn(EntityKind::Vehicle, 10.0, 0);
+    let mut told = Told::new(HandleTable::CAPACITY);
+    town.select();
+    let mut client = Client::new(&SnapshotConfig::default());
+    let mut records = |town: &Crowd, handles: &HandleTable| {
+        let view = View {
+            world: &town.world,
+            occupants: &town.occupants,
+            entities: town.set.members(),
+            handles,
+        };
+        let stats = client.snapshot(Tick(1), &view, |_| {});
+        (stats.records, stats.unknown)
+    };
+    assert_eq!(records(&town, &told.handles), (0, 2));
+    assert_eq!(told.hear(&mut town).0, [town.ped(), car]);
+    assert_eq!(records(&town, &told.handles), (2, 0));
 }
