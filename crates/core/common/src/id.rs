@@ -41,6 +41,17 @@ impl EntityId {
         Some(Self((generation as u32) << Self::INDEX_BITS | index))
     }
 
+    /// The id as a control message carries it. Every bit pattern is an id, though maybe of no
+    /// entity.
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    /// The bits a control message carries.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
     /// The 20-bit slot index.
     pub const fn index(self) -> u32 {
         self.0 & Self::INDEX_MASK
