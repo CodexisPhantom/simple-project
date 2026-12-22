@@ -1,16 +1,28 @@
 //! Sync: ownership, interest management, snapshots and deltas, interpolation.
 //!
 //! # Owns
-//! Entity ownership, interest management, snapshot and delta production, interpolation (D6).
+//! Entity ownership, interest management, snapshot and delta production, interpolation (D6). So
+//! far: the snapshot a server sends to one client.
 //!
 //! # Must not
 //! Perform I/O or own the transport; that is `sixm-net`.
 //! Call game natives; that is `sixm-gta6`, reached through `sixm-game-api`.
+//! Store the world; that is `sixm-world`.
 //! Use `unsafe`.
 //!
 //! # Depends on
-//! Planned: `sixm-net`, `sixm-proto`, `sixm-common`. None yet.
+//! `sixm-world` for the columns a snapshot reads, `sixm-proto` for the wire and its handles,
+//! `sixm-common` for ids and ticks.
 //!
 //! # Entry points
-//! None yet.
+//! [`SnapshotBuilder`], [`View`] and [`SnapshotStats`] (module `snapshot`); [`EntityState`] and
+//! [`Occupants`] (module `state`); [`SnapshotConfig`] (module `config`).
 #![forbid(unsafe_code)]
+
+pub mod config;
+pub mod snapshot;
+pub mod state;
+
+pub use config::SnapshotConfig;
+pub use snapshot::{Sent, SnapshotBuilder, SnapshotStats, View};
+pub use state::{EntityState, Occupants};

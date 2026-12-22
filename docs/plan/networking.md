@@ -742,7 +742,7 @@ Each client sees the other 7 peds and 3 vehicles in range (D1 exercises two play
 third parked nearby).
 
 ```
-Snapshot      80 + 7 × 83 + 3 × 132 = 80 + 581 + 396 = 1 057 bits = 132 B
+Snapshot      80 + 7 × 83 + 3 × 132 = 80 + 581 + 396 = 1 057 bits = 132 B (133 B with padding)
               132 B × 20 Hz                            = 2 640 B/s
 Echo          80 + 83 + 132 = 295 bits = 37 B
                37 B × 30 Hz                            = 1 110 B/s
@@ -1150,9 +1150,13 @@ impl BaselineRing {
 }
 pub struct SnapshotBuilder;
 impl SnapshotBuilder {
-    pub fn begin(&mut self, client: ClientId, tick: Tick) -> SnapshotHeader;
-    pub fn write_datagrams(&mut self, world: &World, interest: &InterestSet,
-                           base: &BaselineRing, out: &mut DatagramSink<'_>) -> SnapshotStats;
+    pub fn begin(&mut self, tick: Tick, baseline: Option<SnapshotSeq>) -> SnapshotHeader;
+    /// One builder per client. `send` gets each datagram; `sent` then lists the states the client
+    /// will hold, which the ring keeps.
+    pub fn write_datagrams<'b>(&mut self, header: &SnapshotHeader, view: &View<'_>,
+                               baseline: impl Fn(EntityId) -> Option<&'b EntityState>,
+                               send: impl FnMut(&[u8])) -> Result<SnapshotStats>;
+    pub fn sent(&self) -> &[Sent];
 }
 
 // sixm-sync::interpolation

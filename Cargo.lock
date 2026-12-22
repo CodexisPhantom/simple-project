@@ -1986,6 +1986,12 @@ dependencies = [
 [[package]]
 name = "sixm-sync"
 version = "0.1.0"
+dependencies = [
+ "criterion",
+ "sixm-common",
+ "sixm-proto",
+ "sixm-world",
+]
 
 [[package]]
 name = "sixm-telemetry"
