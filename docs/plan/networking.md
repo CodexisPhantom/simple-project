@@ -330,7 +330,9 @@ a preallocated per-client scratch buffer.
 `seq` and `baseline_seq` are 16-bit serial numbers compared with wrap-around: at 20 Hz a 65 536 window
 is 54 minutes and the baseline ring only looks back 1.6 s, so 16 bits is sufficient by construction, not
 by assumption. `input` is 2×10 bits movement axis at 1/512, 2×12 bits camera at 1/2048 turn, 16 bits
-buttons, 32 bits client input tick: 92 bits.
+buttons, 32 bits client input tick: 92 bits. A full snapshot, which has no baseline, sends
+`baseline_seq = seq`. `ack_bits` bit *i* acks `ack_snapshot_seq - i`, so zero acks nothing. Padding
+bits are zero and a decoder refuses anything else.
 
 ### 5.3 Ped record
 
@@ -362,13 +364,16 @@ vehicle is not sent as a free body at all (§7.2): it is attached and costs a fl
 | Field | Bits | Encoding | Precision |
 |---|---|---|---|
 | `handle` | 16 | as above | |
-| `mask` | 8 | bit 0 rel pos, 1 abs pos, 2 rotation, 3 velocity, 4 flags, 5 occupancy, 6 damage, 7 reserved | |
+| `mask` | 8 | bit 0 rel pos, 1 abs pos, 2 rotation, 3 velocity, 4 flags, 5 occupancy, 6 damage (no field yet, refused), 7 reserved | |
 | `position` relative | 42 | 3 × 14-bit signed, step 256 m / 8192 = **31.25 mm**, range ±256 m | 2.8 cm over 3 axes |
 | `position` absolute | 69 | as the ped, 1 cm | 1.7 cm |
 | `rotation` | 30 | yaw, pitch, roll × 10 bits, `2π/1024` = 6.14 mrad = 0.352° | 0.18° per axis |
 | `velocity` | 30 | 3 × 10-bit signed, step 0.25 m/s, range ±128 m/s (461 km/h) | 0.13 m/s |
 | `flags` | 6 | engine on, braking, rolling, airborne, siren, damaged | |
-| `occupancy` | 68 | 4-bit seat mask + up to 4 × 16-bit occupant handles, only when it changes | |
+| `occupancy` | 4–68 | 4-bit seat mask + one 16-bit handle per taken seat, only when it changes | |
+
+No record carries its entity kind either: the receiver knows it from the handle. A handle it does not
+know therefore ends the datagram, because the record's length cannot be derived.
 
 No record in either table carries a model id. The model a client must spawn is carried exactly once by
 `EntitySpawned` (§7.6) when the entity first enters the client's interest set; a snapshot record for an
@@ -998,36 +1003,36 @@ pub fn decode_version(raw: u16) -> ProtocolVersion;
 pub fn check_compatible(client: ProtocolVersion, server: ProtocolVersion,
                         client_bitcode: u16, server_bitcode: u16) -> Result<(), Incompatible>;
 
-// sixm-proto::snapshot
-pub struct SnapshotHeader { pub tick: Tick, pub seq: SnapshotSeq,
-                            pub baseline: Option<SnapshotSeq>, pub record_count: u16 }
-pub struct SnapshotEncoder<'a>;                    // BitWriter over the caller's buffer
-impl<'a> SnapshotEncoder<'a> {
-    pub fn new(buf: &'a mut [u8], header: SnapshotHeader) -> Result<Self>;
+// sixm-proto::datagram   (one encoder and one decoder, generic over the three headers)
+pub enum DatagramKind { StateUpdate, Snapshot, Echo }
+impl DatagramKind { pub fn of(bytes: &[u8]) -> Result<Self>; }
+pub struct DatagramEncoder<'a, H>;                 // BitWriter over the caller's buffer
+impl<'a, H: DatagramHeader> DatagramEncoder<'a, H> {
+    pub fn new(buf: &'a mut [u8], header: &H) -> Result<Self>;
     pub fn free_bits(&self) -> u32;
-    /// false when the record does not fit; the caller starts the next datagram.
-    pub fn write_ped(&mut self, handle: EntityHandle, now: &PedState, base: Option<&PedState>) -> Result<bool>;
+    /// The state the receiver will hold, to keep as the next baseline; None when the record does
+    /// not fit and the caller starts the next datagram.
+    pub fn write_ped(&mut self, handle: EntityHandle, now: &PedState, base: Option<&PedState>)
+        -> Result<Option<PedState>>;
     pub fn write_vehicle(&mut self, handle: EntityHandle, now: &VehicleState,
-                         base: Option<&VehicleState>) -> Result<bool>;
-    pub fn finish(self) -> Result<SnapshotStats>;
-}
-pub struct SnapshotDecoder<'a>;
-impl<'a> SnapshotDecoder<'a> {
-    pub fn new(bytes: &'a [u8]) -> Result<Self>;
-    pub fn header(&self) -> SnapshotHeader;
-    pub fn next(&mut self, out: &mut RecordSink<'_>) -> Result<bool>;   // false = end
-}
-
-// sixm-proto::update
-pub struct InputFrame { pub move_axis: [f32; 2], pub camera: [f32; 2], pub buttons: u16, pub tick: Tick }
-pub struct AckWindow { pub newest: SnapshotSeq, pub bits: u8 }
-pub struct StateUpdateEncoder<'a>;
-impl<'a> StateUpdateEncoder<'a> {
-    pub fn new(buf: &'a mut [u8], tick: Tick, ack: AckWindow, input: &InputFrame) -> Result<Self>;
-    pub fn write_ped(&mut self, handle: EntityHandle, state: &PedState) -> Result<bool>;
-    pub fn write_vehicle(&mut self, handle: EntityHandle, state: &VehicleState) -> Result<bool>;
+                         base: Option<&VehicleState>) -> Result<Option<VehicleState>>;
     pub fn finish(self) -> Result<&'a [u8]>;
 }
+pub struct DatagramDecoder<'a, H>;
+impl<'a, H: DatagramHeader> DatagramDecoder<'a, H> {
+    pub fn new(bytes: &'a [u8]) -> Result<Self>;
+    pub fn header(&self) -> &H;
+    /// `baseline` gives the kind and baseline state of a handle; Ok(None) = clean end.
+    pub fn next(&mut self, baseline: impl FnOnce(EntityHandle) -> Option<Baseline<'_>>)
+        -> Result<Option<Record>>;
+}
+
+// sixm-proto::snapshot, update, echo   (SnapshotEncoder<'a> = DatagramEncoder<'a, SnapshotHeader>, ...)
+pub struct SnapshotHeader { pub tick: Tick, pub seq: SnapshotSeq, pub baseline: Option<SnapshotSeq> }
+pub struct InputFrame { pub move_axis: [f32; 2], pub camera: [f32; 2], pub buttons: u16, pub tick: Tick }
+pub struct AckWindow { pub newest: SnapshotSeq, pub bits: u8 }
+pub struct StateUpdateHeader { pub tick: Tick, pub ack: AckWindow, pub input: InputFrame }
+pub struct EchoHeader { pub tick: Tick, pub ack_snapshot_seq: SnapshotSeq, pub ack_input_seq: u16 }
 
 // sixm-proto::control
 pub enum ControlMessage {
