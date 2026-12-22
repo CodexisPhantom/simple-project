@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use sixm_client_core::LogInfo;
+use sixm_client_core::{LogInfo, PositionLogs};
 use sixm_common::{ClientId, SessionId};
 use sixm_proto::MAX_DATAGRAM_PAYLOAD;
 use sixm_sync::{CreateConfig, Creator, ModelList, Players, PlayersConfig};
@@ -88,10 +88,11 @@ impl Server {
             routing_bucket: 0,
         };
         let logs = PositionLogs::default();
+        let dropped = Registry::new().counter("dropped").expect("new registry");
         Link {
             client,
             welcome: welcome.clone(),
-            bot: Bot::new(&welcome, scenario, logs, self.clock.clone()),
+            bot: Bot::new(&welcome, scenario, logs, self.clock.clone(), dropped),
             down: (0..latency).map(|_| Vec::new()).collect(),
             up: (0..latency).map(|_| None).collect(),
             is_mute: false,
@@ -137,7 +138,7 @@ impl Server {
 
     /// Where the server has the ped of a bot.
     fn position(&self, link: &Link) -> [f32; 3] {
-        let entity = link.bot.avatar.as_ref().expect("a ped").entity;
+        let entity = link.bot.frame.own_ped().expect("a ped").entity;
         self.world.world().position(entity).expect("live")
     }
 }
@@ -168,13 +169,13 @@ impl Link {
             start_unix_ms: 0,
         };
         let logs = PositionLogs::create(Some(&owner.0), Some(&observer.0), &info);
-        self.bot.logs = logs.expect("files");
+        self.bot.frame.log_into(logs.expect("files"));
     }
 
     /// Waits until the logs are nearly on the disk. Their rings are made for the pace of a session,
     /// and a test is faster.
     fn let_catch_up(&self, ticks: u64) {
-        let logs = &self.bot.logs;
+        let logs = self.bot.frame.logs();
         let is_behind = |stats: PositionLogStats| stats.written + 500 < ticks;
         while logs
             .owner
@@ -270,7 +271,7 @@ fn a_bot_that_was_silent_goes_on_from_where_the_server_froze_it() {
     assert_eq!(server.position(&links[0]), frozen);
 
     ticks(&mut server, &mut links, 90, false);
-    assert!(links[0].bot.avatar.as_ref().is_some_and(|it| it.is_own));
+    assert!(links[0].bot.frame.own_ped().is_some_and(|ped| ped.is_own));
     assert_eq!(links[0].bot.counts.take_backs, 1);
     let [x, y, _] = server.position(&links[0]);
     let walked = (x - frozen[0]).hypot(y - frozen[1]);
@@ -288,7 +289,7 @@ fn a_bot_on_a_slow_connection_gets_its_ped_in_the_end() {
     }
     let bot = &links[0].bot;
     assert_eq!(bot.counts.take_backs, 1);
-    assert!(bot.avatar.as_ref().is_some_and(|avatar| avatar.is_own));
+    assert!(bot.frame.own_ped().is_some_and(|ped| ped.is_own));
     let [x, y, _] = server.position(&links[0]);
     assert!(x.hypot(y) > 2.0, "it walks");
     assert_eq!(server.rejects.get(), 0);
