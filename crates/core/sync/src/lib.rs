@@ -2,7 +2,8 @@
 //!
 //! # Owns
 //! Entity ownership, interest management, snapshot and delta production, interpolation (D6). So
-//! far: the snapshot a server sends to one client, against the last one it acked.
+//! far: who owns each entity and sits where, and the snapshot a server sends to one client,
+//! against the last one it acked.
 //!
 //! # Must not
 //! Perform I/O or own the transport; that is `sixm-net`.
@@ -15,17 +16,20 @@
 //! `sixm-common` for ids and ticks.
 //!
 //! # Entry points
+//! [`OwnershipTable`], [`Notice`], [`simulator`] and [`spawn_ped`] (module `ownership`);
 //! [`SnapshotBuilder`], [`View`] and [`SnapshotStats`] (module `snapshot`); [`BaselineRing`]
 //! (module `baseline`); [`EntityState`] and [`Occupants`] (module `state`); [`SnapshotConfig`]
-//! (module `config`).
+//! and [`OwnershipConfig`] (module `config`).
 #![forbid(unsafe_code)]
 
 pub mod baseline;
 pub mod config;
+pub mod ownership;
 pub mod snapshot;
 pub mod state;
 
 pub use baseline::BaselineRing;
-pub use config::SnapshotConfig;
+pub use config::{OwnershipConfig, SnapshotConfig};
+pub use ownership::{Notice, OwnershipTable, simulator, spawn_ped};
 pub use snapshot::{Sent, SnapshotBuilder, SnapshotStats, View};
 pub use state::{EntityState, Occupants};
