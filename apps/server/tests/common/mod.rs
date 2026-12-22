@@ -118,10 +118,7 @@ impl Server {
             if log.contains(text) {
                 return log;
             }
-            assert!(
-                started.elapsed() < PATIENCE,
-                "no {text} in {log}"
-            );
+            assert!(started.elapsed() < PATIENCE, "no {text} in {log}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
