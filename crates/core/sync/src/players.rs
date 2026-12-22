@@ -33,8 +33,8 @@ struct Player {
     name: String,
     intake: Intake,
     interest: InterestSet,
-    /// Not selected yet: a new player does not wait for its turn.
-    is_new: bool,
+    /// It is new, or somebody changed bucket: it does not wait for its turn.
+    is_urgent: bool,
     handles: HandleTable,
     ring: BaselineRing,
     builder: SnapshotBuilder,
@@ -129,13 +129,44 @@ impl Players {
             name: name.to_owned(),
             intake: Intake::new(&self.config.limits, now),
             interest: InterestSet::new(snapshot, self.config.interest),
-            is_new: true,
+            is_urgent: true,
             handles: HandleTable::new(),
             ring: BaselineRing::new(snapshot),
             builder: SnapshotBuilder::new(snapshot),
             input: Tick(0),
         });
         Some(client)
+    }
+
+    /// The routing bucket a player is in.
+    pub fn bucket(&self, client: ClientId) -> Option<u16> {
+        self.index(client)
+            .map(|index| self.players[index].record.bucket)
+    }
+
+    /// Moves a player to another routing bucket, without what it drove. The next
+    /// [`tick`](Self::tick) tells everyone in both buckets who is there and who is not, so this is
+    /// nothing for every tick. `false` when it is in that bucket already, or gone.
+    pub fn set_bucket(
+        &mut self,
+        world: &mut World,
+        client: ClientId,
+        bucket: u16,
+        now: Tick,
+    ) -> bool {
+        let Some(index) = self.index(client) else {
+            return false;
+        };
+        let record = &mut self.players[index].record;
+        let before = record.bucket;
+        if before == bucket {
+            return false;
+        }
+        self.table.change_bucket(world, record, bucket, now);
+        for player in &mut self.players {
+            player.is_urgent |= [before, bucket].contains(&player.record.bucket);
+        }
+        true
     }
 
     /// Takes a player out of the world, and tells the others.
@@ -266,10 +297,10 @@ impl Players {
         self.occupants.refresh(world);
         for player in &mut self.players {
             let client = player.record.client;
-            if !player.is_new && !player.interest.is_due(client, now) {
+            if !player.is_urgent && !player.interest.is_due(client, now) {
                 continue;
             }
-            player.is_new = false;
+            player.is_urgent = false;
             player
                 .interest
                 .select(world, &self.occupants, &player.record);
