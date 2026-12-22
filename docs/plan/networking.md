@@ -117,29 +117,41 @@ one baseline, so losing one datagram costs a fraction of the state instead of al
 `answers-A.md` Q1 is the design position: the DLL's `ws2_32` imports resolve to the system DLL because
 larp rebinds only the *title's* import slots
 (`third_party/larp/crates/larp-loader/src/windows.rs:238-250`; no detour on any networking DLL,
-`crates/larp-loader/src/detour.rs:1-26`). We rely on that and verify it in M1 spike 6.
+`crates/larp-loader/src/detour.rs:1-26`). M1 spike 6 confirms it (result below).
 
 - Sockets bind an explicit `0.0.0.0:0` or `[::]:0` of the server address family, never a wildcard
   dual-stack bind (gotcha 10 in `docs/plan/research/third-party.md`).
-- **If spike 6 fails:** the client DLL reaches the server through a relay in the launcher process over
+- **Fallback, not needed after spike 6:** the client DLL would reach the server through a relay in the launcher process over
   loopback, behind the same `Transport` trait (`sixm-net/src/relay.rs` plus a launcher-side task). Cost
   is one extra hop of latency and two extra copies per datagram; nothing in `sixm-proto`, `sixm-sync`
   or `sixm-world` changes. ADR required before building it.
 
-#### Spike 6 probe (pending in-game verification)
+#### Spike 6 result
 
-The probe code is in place behind the `spike` feature: `sixm-net/src/probe.rs` runs a QUIC
-handshake and 60 s of 30 Hz echo datagrams on the `QuinnTransport` transport seam, `sixm-bot`
-exposes `--spike-listen <addr>` and `--spike-probe <addr>` when built with `--features spike`, and
-`sixm-client` runs the probe after the worker reaches `in_game` when `SIXM_SPIKE_NET=<ip>:<port>` is
-set. No in-game run has been recorded yet: R3 and Q1 are **pending in-game verification** on larp,
-larp-amd and ReVictory.
+Measured on 2026-12-22 on Windows 11, build 1.0.2.1. The echo server was `sixm-bot --spike-listen` on a
+second PC of the LAN, and the probe sent 60 s of datagrams at 30 Hz from `sixm-client.dll` in the
+game process:
 
-To run the measurement: start `sixm-bot --features spike -- --spike-listen <lan-ip>:<port>` on a
-second LAN host, run the negative control `sixm-bot --features spike -- --spike-probe
-<lan-ip>:<port>`, then launch each layer with the built `sixm-client.dll` and
-`SIXM_SPIKE_NET=<lan-ip>:<port>` set. Record the `spike6` summary line (handshake time, sent,
-received, ratio and `win32_error`) per layer.
+| Where the probe ran | Handshake | Sent | Received | Ratio | Win32 error |
+|---|---|---|---|---|---|
+| `sixm-bot` outside the game (control) | 10.9 ms | 1,800 | 1,800 | 1.000 | none |
+| larp-amd | 1,235.2 ms | 1,800 | 1,800 | 1.000 | none |
+| ReVictory (RDNA3) | 13.5 ms | 1,800 | 1,800 | 1.000 | none |
+| vodka-rdna (extra layer) | 60.3 ms | 1,800 | 1,800 | 1.000 | none |
+| larp | not measured | | | | |
+
+The server counted the same 1,800 echoes for each run. The DLL therefore reaches a server directly and
+the relay is not needed.
+
+- **larp is not measured.** It stops within 3 s of its start on the test machine (AMD RX 7900 XTX) with
+  a removed GPU device, also without our DLL, so the 60 s window cannot run. larp-amd and ReVictory ship
+  the same `net.rs` as larp, so the same result is expected there.
+- The probe starts while the game loads. One run per layer does not say why the larp-amd handshake took
+  1.2 s. The handshake timeout is 5 s, so it leaves room for that.
+
+To repeat it, build `sixm-bot` with `--features spike`, start `--spike-listen <lan-ip>:<port>` on a
+second host, run `--spike-probe <lan-ip>:<port>` as the control, then start a layer with
+`SIXM_SPIKE_NET=<lan-ip>:<port>` and read the `spike6` line of the client log.
 
 ## 3. Handshake and sessions
 
@@ -1636,7 +1648,7 @@ in M9" and a regression fails review.
 
 | # | Question | Answered by | What changes if the answer differs |
 |---|---|---|---|
-| 1 | Does the DLL's own QUIC reach a non-loopback server under larp, larp-amd and ReVictory? (`answers-A.md` Q1, R3) | M1 spike 6 | add the launcher relay and one hop of latency; the wire format stays |
+| 1 | Does the DLL's own QUIC reach a non-loopback server under larp, larp-amd and ReVictory? (`answers-A.md` Q1, R3) | M1 spike 6: yes on larp-amd and ReVictory, larp not measured (§2.3) | add the launcher relay and one hop of latency; the wire format stays |
 | 2 | How many peds and vehicles can the client actually render, and does the number depend on distance or density? (R4) | M2 measurement, published as `n_ped` and `n_vehicle` in build data | lower N; bandwidth and server CPU drop; the interest algorithm is unchanged |
 | 3 | Is the async spawn fast enough for the D1 2 s join budget, and does its latency grow with concurrent spawns? (R2) | M1 spike 5, M2 | a placeholder actor covers the gap, or the join budget is argued with M4 numbers |
 | 4 | What are the real maximum speeds per movement state and per vehicle class in 1.0.2.1? | M2 measurement | `Limits` in `SyncConfig` changes; a wrong value causes false take-backs, not corruption |
