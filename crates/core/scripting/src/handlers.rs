@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use mlua::{Function, Lua, Table, Value};
 
-use crate::call::Fault;
 use crate::generated::types::HandlerId;
 
 /// They live in a table of the state, so they count towards its memory and go with it.
@@ -29,10 +28,20 @@ impl Handlers {
     }
 
     /// The function behind a number, if this state has it.
-    pub(crate) fn get(&self, HandlerId(id): HandlerId) -> Result<Option<Function>, Fault> {
+    pub(crate) fn get(&self, HandlerId(id): HandlerId) -> mlua::Result<Option<Function>> {
         Ok(match self.functions.raw_get(id)? {
             Value::Function(function) => Some(function),
             _ => None,
         })
+    }
+
+    /// Forgets a function.
+    pub(crate) fn remove(&self, HandlerId(id): HandlerId) -> mlua::Result<()> {
+        self.functions.raw_set(id, Value::Nil)
+    }
+
+    /// The state they belong to.
+    pub(crate) fn lua(&self) -> Option<Lua> {
+        self.functions.weak_lua().try_upgrade()
     }
 }
