@@ -757,7 +757,8 @@ Determinism needs three prohibitions, all checkable:
 1. **No wall clock** below the app: every time read goes through `sixm_telemetry::clock::Clock`.
    Production injects `SystemClock`; a replay injects `VirtualClock`, advanced only by the driver.
    `cargo xtask lints` greps `crates/` for `Instant::now`, `SystemTime::now` and `SystemTime::elapsed`
-   outside `sixm-telemetry` and fails CI.
+   outside `sixm-telemetry` and fails CI. The few other files that may, such as the log rotation, are
+   in a list in `xtask/src/lints.rs`, each with the reason why a replay does not depend on it.
 2. **No unordered iteration** in state that a hash or a snapshot depends on: `sixm-world` is
    structure-of-arrays and `sixm-sync` indexes arrays (D15); a `HashMap` whose iteration order
    reaches the snapshot is a bug wherever it appears.
@@ -765,7 +766,9 @@ Determinism needs three prohibitions, all checkable:
    (a `probe` record kind) and the replayer must use the recorded seed.
 
 The determinism check: the driver hashes the world state every 30 ticks (FNV-1a over entity
-index, generation, position, heading, velocity, in sorted index order) and writes a digest file.
+index, generation, position, heading, velocity, in sorted index order) and writes a digest file:
+one line per digest with the tick, the hash, and `index:hash` for each entity
+(`sixm_world::digest`).
 Two replays of the same file must produce the same digest; CI stores one golden digest per
 recording. Any divergence names the first differing tick and entity.
 
@@ -907,7 +910,7 @@ consecutive seconds, the next step, the last good step) and the `summary.json` s
 `sixm-telemetry::loadtest` (P1); `apps/bot/src/loadtest.rs` only opens the connections and feeds it.
 
 `xtask/src/`: `exit_test.rs` (the D1 comparison CLI, uses `sixm-telemetry`), `lints.rs` (the
-no-wall-clock grep of the §7.5 rules). `xtask` gains a path dependency on `sixm-telemetry`.
+no-wall-clock grep of the §7.5 rules). With `exit_test.rs`, `xtask` gains a path dependency on `sixm-telemetry`.
 
 ### P2. Public interfaces
 
