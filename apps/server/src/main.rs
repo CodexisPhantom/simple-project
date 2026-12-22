@@ -20,6 +20,7 @@
 //! `main`.
 
 mod admission;
+mod api;
 mod args;
 mod config;
 mod link;
