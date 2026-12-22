@@ -1,12 +1,15 @@
-//! Security controls: limits, audit records, admission and rate limiting.
+//! Security controls: limits, audit records, admission, rate limiting and
+//! signed credentials.
 //!
 //! # Owns
 //! The crate-wide defaults ([`Limits`]) that every later control reads, the
 //! rate-limited audit emitter ([`AuditEmitter`]), the token-bucket
 //! [`RateLimiter`] used by event, control and join paths, the
 //! [`AdmissionPolicy`] for licensed, developer and offline modes (the D9
-//! 8-player developer cap) and the [`RedemptionCache`] for single-use join
-//! ticket nonces (security.md §1, §5.1, §7.2).
+//! 8-player developer cap), the [`RedemptionCache`] for single-use join
+//! ticket nonces (security.md §1, §5.1, §7.2), and the Ed25519 primitive, the
+//! fail-closed [`KeySet`] and the signed envelope every credential shares
+//! (security.md §7, §9).
 //!
 //! # Must not
 //! Perform I/O, touch the game, or depend on an adapter or app (layering rule
@@ -23,16 +26,22 @@
 //! (module `audit`), [`BucketKey`], [`EventId`], [`RateLimiter`],
 //! [`RatePolicy`] and [`ResourceId`] (module `rate`), [`AdmissionMode`],
 //! [`AdmissionPolicy`], [`AdmissionRefusal`], [`LicenseCertificate`] and
-//! [`PlayerCount`] (module `admission`), and [`RedemptionCache`] and
-//! [`ReplayError`] (module `redemption`).
+//! [`PlayerCount`] (module `admission`), [`RedemptionCache`] and
+//! [`ReplayError`] (module `redemption`), [`Fingerprint`], [`KeyId`],
+//! [`KeySet`], [`PublicKey`] and [`RegisteredKid`] (module `key`),
+//! [`SigningKey`] and [`verify_detached`] (module `signature`), and
+//! [`EnvelopeLayout`], [`Envelope`] and [`Validity`] (module `token`).
 #![forbid(unsafe_code)]
 
 pub mod admission;
 pub mod audit;
 pub mod config;
 pub mod error;
+pub mod key;
 pub mod rate;
 pub mod redemption;
+pub mod signature;
+pub mod token;
 
 pub use admission::{
     AdmissionMode, AdmissionPolicy, AdmissionRefusal, DEFAULT_MAX_PLAYERS, LicenseCertificate,
@@ -41,5 +50,8 @@ pub use admission::{
 pub use audit::{AuditEmitter, AuditKind, AuditRecord, AuditSubject};
 pub use config::Limits;
 pub use error::{Error, Result};
+pub use key::{Fingerprint, KeyAddress, KeyId, KeySet, PublicKey, RegisteredKid};
 pub use rate::{BucketKey, EventId, RateLimiter, RatePolicy, ResourceId};
 pub use redemption::{RedemptionCache, ReplayError};
+pub use signature::{SIGNATURE_LEN, SigningKey, verify_detached};
+pub use token::{Envelope, EnvelopeLayout, MAX_CLOCK_SKEW_SECS, Validity, clock_skew_secs};
