@@ -5,16 +5,19 @@ use std::time::Duration;
 
 use sixm_client_core::{ClientFrame, FrameStats, GameEnd, Held, NetEnd, Outgoing, PositionLogs};
 use sixm_common::Tick;
-use sixm_game_api::fake::{Controls, FakeGame};
+use sixm_game_api::fake::FakeGame;
 use sixm_game_api::{Game, Vec3};
+use sixm_proto::control::Seat;
 use sixm_proto::{ControlMessage, MAX_DATAGRAM_PAYLOAD, Welcome};
 use sixm_sync::EntityState;
 use sixm_telemetry::metrics::Counter;
+use sixm_telemetry::position_log::PositionLogStats;
 use sixm_telemetry::{Clock, SystemClock};
 use sixm_world::WorldDigest;
 
 use crate::report::Counts;
-use crate::scenario::Scenario;
+use crate::scenario::ride::{Car, View};
+use crate::scenario::{Act, Script, SeatAct};
 
 /// Where the ped appeared, and where it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,8 +30,9 @@ pub struct Trail {
 /// tick.
 pub struct Bot {
     clock: Arc<dyn Clock>,
-    session: u32,
-    scenario: Scenario,
+    script: Script,
+    /// What the script sees of the cars.
+    cars: Vec<Car>,
     started_us: i64,
     frame: ClientFrame,
     net: NetEnd,
@@ -41,6 +45,8 @@ pub struct Bot {
     /// Whether the last frame had an entity without news in time.
     is_stalled: bool,
     dropped: Counter,
+    /// What to say to the server on the control stream.
+    pub outbox: Vec<ControlMessage>,
     pub counts: Counts,
 }
 
@@ -48,7 +54,7 @@ impl Bot {
     /// Starts at the moment `welcome` arrives. `dropped` counts what the bot was too slow for.
     pub fn new(
         welcome: &Welcome,
-        scenario: Scenario,
+        script: Script,
         logs: PositionLogs,
         clock: Arc<dyn Clock>,
         dropped: Counter,
@@ -59,8 +65,8 @@ impl Bot {
         frame.log_into(logs);
         let (net, queues) = sixm_client_core::queues(dropped);
         Self {
-            session: welcome.session,
-            scenario,
+            script,
+            cars: Vec::new(),
             started_us: now.0,
             frame,
             net,
@@ -70,6 +76,7 @@ impl Bot {
             ticked: None,
             is_stalled: false,
             dropped,
+            outbox: Vec::new(),
             counts: Counts::default(),
             clock,
         }
@@ -103,18 +110,25 @@ impl Bot {
     }
 
     /// Simulates one tick, and writes the state update to send for it. `None` when there is
-    /// nothing to say: before the ped is there, or when this side has to wait for the server.
+    /// nothing to say: before the ped is there, or when this side has to wait for the server. What
+    /// it says besides is in the `outbox`.
     pub fn tick<'b>(&mut self, buffer: &'b mut [u8; MAX_DATAGRAM_PAYLOAD]) -> Option<&'b [u8]> {
         let now = self.clock.monotonic_us();
         self.counts.ticks += 1;
         let elapsed = u64::try_from(now.0 - self.started_us).unwrap_or(0);
         let elapsed = Duration::from_micros(elapsed);
         let ped = self.frame.own_ped().copied();
-        let controls = if ped.is_some_and(|ped| ped.is_own) {
-            self.scenario.controls(self.session, elapsed)
+        let act = if ped.is_some_and(|ped| ped.is_own) {
+            self.act(elapsed)
         } else {
-            Controls::default()
+            Act::default()
         };
+        match act.seat {
+            Some(SeatAct::Enter(vehicle, seat)) => self.frame.enter(vehicle, seat),
+            Some(SeatAct::Leave) => self.frame.leave(),
+            None => {}
+        }
+        let controls = act.controls;
         if let Some(ped) = ped {
             let [x, y, z] = ped.known.position;
             let clock = &self.clock;
@@ -130,19 +144,65 @@ impl Bot {
         let game = self.game.as_ref().map(|game| game as &dyn Game);
         let stats = self.frame.advance(game, &held, &mut self.queues);
         self.count(&stats);
+        if let Some(refusal) = self.frame.seat_refusal() {
+            self.counts.seat_denials += 1;
+            tracing::info!(?refusal, "no seat");
+        }
         self.ticked = stats.sent.or(self.ticked);
         self.follow_trail();
         let mut update = None;
         while let Some(outgoing) = self.net.try_next(buffer) {
             match outgoing {
                 Outgoing::Update(len) => update = Some(len),
-                // The fake game has every model and room for all: this is a bug.
                 Outgoing::Message(message) => {
-                    tracing::error!(?message, "an entity does not appear");
+                    if let ControlMessage::SpawnFailed { .. } = message {
+                        // The fake game has every model and room for all: this is a bug.
+                        tracing::error!(?message, "an entity does not appear");
+                    }
+                    self.outbox.push(message);
                 }
             }
         }
         update.map(|len| &buffer[..len])
+    }
+
+    /// What the player does in this tick.
+    fn act(&mut self, elapsed: Duration) -> Act {
+        if self.script.is_rider() {
+            self.look_for_cars();
+        }
+        let position = self.trail.map_or([0.0; 3], |trail| trail.end);
+        self.script.act(&View {
+            elapsed,
+            position,
+            seat: self.frame.seat(),
+            cars: &self.cars,
+        })
+    }
+
+    fn look_for_cars(&mut self) {
+        let session = self.frame.session();
+        let world = self.game.as_ref().map(Game::world);
+        // Where the game has it: the server is behind.
+        let position = |entity| {
+            let handle = session.remote().handle(entity)?;
+            let position = world?.vehicle(handle).ok()?.position().ok()?;
+            Some([position.x, position.y, position.z])
+        };
+        self.cars.clear();
+        let known = session.replica().own().chain(session.replica().remote());
+        for known in known {
+            let Some((_, EntityState::Vehicle(state))) = known.state else {
+                continue;
+            };
+            self.cars.push(Car {
+                entity: known.entity,
+                position: position(known.entity).unwrap_or(state.position),
+                is_driven: state.occupancy.get(Seat::Driver).is_some(),
+                has_passenger: state.occupancy.get(Seat::FrontRight).is_some(),
+            });
+        }
+        self.cars.sort_unstable_by_key(|car| car.entity.index());
     }
 
     fn count(&mut self, stats: &FrameStats) {
@@ -214,9 +274,21 @@ impl Bot {
     pub fn finish(self) -> (Counts, sixm_telemetry::Result<()>) {
         let mut counts = self.counts;
         counts.dropped = self.dropped.get();
+        counts.rides += self.script.rides();
         let finished = self.frame.into_logs().finish();
-        let finished = finished.map(|stats| counts.log = stats);
+        let finished = finished.map(|stats| {
+            counts.log = counts.log.into_iter().chain(stats).reduce(both);
+        });
         (counts, finished)
+    }
+}
+
+fn both(a: PositionLogStats, b: PositionLogStats) -> PositionLogStats {
+    PositionLogStats {
+        written: a.written + b.written,
+        dropped: a.dropped + b.dropped,
+        write_errors: a.write_errors + b.write_errors,
+        bytes: a.bytes + b.bytes,
     }
 }
 

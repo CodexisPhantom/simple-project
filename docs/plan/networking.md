@@ -736,6 +736,8 @@ interp_delay = clamp(2 × snapshot_interval + jitter_p95, 2 × interval, 5 × in
   yaw/pitch/roll. Beyond the newest sample: hold for peds, linear velocity extrapolation for up to
   100 ms for vehicles, because a car that keeps moving is a better lie than a car that stops. When a
   sample arrives after that, both blend into it over 100 ms.
+- A ped that is in a seat in one of two samples and outside in the other did not go the way between
+  them: it is shown at the first until the second.
 - A change of `interp_delay` is spread out: the render time runs at most 10 % slower or faster than
   time, so an entity never jumps because the link got worse.
 - Two samples more than 400 ms apart are not the ends of one movement (the entity was out of range, or
@@ -956,9 +958,11 @@ apps/bot/src/
   main.rs            wiring only
   args.rs            the command line
   run.rs             session bring-up, what a session does with each event, outcome
+  play.rs            one bot or several against a server, and the files of each
   live.rs            what comes next in real time: the network, the next tick
   bot.rs             one player without a socket: what it hears, what it says each tick
-  scenario.rs        scripted scenarios: idle, walk, vehicle_roundtrip, join_leave, load_step
+  scenario.rs        scripted scenarios: idle, walk, vehicle_roundtrip, join_leave, d1, load_step
+  scenario/ride.rs   two bots that share a car
   replay.rs          --replay driver: VirtualClock, ReplayTransport, digest, exit codes
   capture.rs         --record wiring
   report.rs          metrics.jsonl, summary.json, position-log teardown

@@ -4,7 +4,9 @@
 //! the time of day, or a recording. All of it happens in one task, in the order in which it is
 //! recorded, which is what makes a replay the same run.
 
+use std::ffi::OsStr;
 use std::future::pending;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +17,8 @@ use sixm_net::record::RecordError;
 use sixm_net::{Closed, ConnectionLike, Datagram, NetError, StreamReader, Transport};
 use sixm_proto::limits::MAX_CONTROL_FRAME;
 use sixm_proto::{
-    ControlMessage, Hello, MAX_DATAGRAM_PAYLOAD, PINNED_BITCODE_WIRE, Reject, alpn, read_control,
+    ControlMessage, Hello, MAX_DATAGRAM_PAYLOAD, PINNED_BITCODE_WIRE, Reject, Welcome, alpn,
+    read_control,
 };
 use sixm_telemetry::Clock;
 use sixm_telemetry::metrics::{Counter, Registry};
@@ -25,6 +28,7 @@ use tokio::time::timeout;
 use crate::args::Options;
 use crate::bot::Bot;
 use crate::report::Report;
+use crate::scenario::Script;
 
 /// How long the server may take to answer the `Hello`.
 const JOIN_LIMIT: Duration = Duration::from_secs(10);
@@ -48,6 +52,8 @@ pub enum RunError {
     PositionLog(#[from] sixm_telemetry::Error),
     #[error("cannot record: {0}")]
     Record(#[from] RecordError),
+    #[error("cannot write the files of the run: {0}")]
+    File(#[from] std::io::Error),
     #[error("the session ended after {after_s:.1} s: {end}")]
     Ended { after_s: f64, end: String },
 }
@@ -73,11 +79,11 @@ pub trait Driver {
     /// The time the bot goes by. It stands still while something is handled.
     fn clock(&self) -> Arc<dyn Clock>;
 
-    /// Runs the handshake, and moves the clock to its end.
+    /// Runs the handshake from the connection on, and moves the clock to its end.
     async fn handshake<F: Future>(&mut self, handshake: F) -> F::Output;
 
-    /// Begins the ticks of a session.
-    fn begin(&mut self, tick: Duration, stay: Duration);
+    /// Begins the ticks of the session `welcome` is for.
+    fn begin(&mut self, welcome: &Welcome, stay: Duration);
 
     /// Waits for what happens next, and moves the clock there.
     async fn next<C: ConnectionLike>(&mut self, conn: &C, messages: &mut Messages) -> Event;
@@ -89,15 +95,17 @@ pub trait Driver {
     async fn rest(&mut self, away: Duration) -> bool;
 }
 
-/// Plays `options` over `transport`.
+/// Plays `options` over `transport`, and counts in `registry` what is not in the report.
 pub async fn run<T: Transport>(
     transport: &T,
     driver: &mut impl Driver,
     options: &Options,
+    registry: &Registry,
 ) -> Result<Report, RunError> {
     let mut report = Report::default();
-    let dropped = Registry::new().counter("sixm_client_datagrams_dropped_total")?;
-    for visit in options.scenario.visits(options.duration) {
+    let dropped = registry.counter("sixm_client_datagrams_dropped_total")?;
+    let visits = options.scenario.visits(options.part, options.duration);
+    for visit in visits {
         play(transport, driver, options, visit.stay, dropped, &mut report).await?;
         if !driver.rest(visit.away).await {
             break;
@@ -115,9 +123,14 @@ async fn play<T: Transport>(
     dropped: Counter,
     report: &mut Report,
 ) -> Result<(), RunError> {
-    let conn = transport.connect(options.server, alpn()).await?;
     let hello = hello(options);
-    let joined = match driver.handshake(join(&conn, &hello, JOIN_LIMIT)).await {
+    let handshake = async {
+        let conn = transport.connect(options.server, alpn()).await?;
+        let joined = join(&conn, &hello, JOIN_LIMIT).await;
+        Ok::<_, NetError>((conn, joined))
+    };
+    let (conn, joined) = driver.handshake(handshake).await?;
+    let joined = match joined {
         Err(JoinError::Rejected(reject)) => return Err(refused(&conn, reject).await),
         joined => joined?,
     };
@@ -131,24 +144,23 @@ async fn play<T: Transport>(
         label: &options.name,
         start_unix_ms: clock.unix_ms(),
     };
-    let (owner, observer) = (&options.position_log, &options.observer_log);
+    let number = report.visits.len() + 1;
+    let file = |path: &Option<PathBuf>| path.as_deref().map(|path| of_visit(path, number));
+    let (owner, observer) = (file(&options.position_log), file(&options.observer_log));
     let logs = PositionLogs::create(owner.as_deref(), observer.as_deref(), &info)?;
     let mut bot = Bot::new(
         &welcome,
-        options.scenario,
+        Script::new(options.scenario, options.part, welcome.session),
         logs,
         Arc::clone(&clock),
         dropped,
     );
     bot.counts = std::mem::take(&mut report.counts);
 
-    // A bot asks for nothing. Its side of the stream stays open, or the server would end the session.
-    let (reader, _writer) = joined.stream.split();
+    // Its side of the stream stays open, or the server would end the session.
+    let (reader, mut writer) = joined.stream.split();
     let mut messages = Messages::new(reader);
-    driver.begin(
-        Duration::from_secs(1) / u32::from(welcome.tick_hz.max(1)),
-        stay,
-    );
+    driver.begin(&welcome, stay);
     let ended = loop {
         match driver.next(&conn, &mut messages).await {
             Event::Tick => {
@@ -162,6 +174,12 @@ async fn play<T: Transport>(
                             bot.counts.bytes_out += update.len() as u64;
                         }
                         Err(error) => tracing::debug!(%error, "datagram not sent"),
+                    }
+                }
+                for message in bot.outbox.drain(..) {
+                    if let Err(error) = writer.write_control(&message).await {
+                        // What became of the connection is told by its end.
+                        tracing::debug!(%error, ?message, "message not sent");
                     }
                 }
             }
@@ -183,6 +201,16 @@ async fn play<T: Transport>(
         return Err(RunError::Ended { after_s, end });
     }
     Ok(log?)
+}
+
+/// The file of the session with this number: a position log holds one.
+fn of_visit(path: &Path, number: usize) -> PathBuf {
+    if number == 1 {
+        return path.to_owned();
+    }
+    let part = |part: Option<&OsStr>| part.unwrap_or_default().display().to_string();
+    let (stem, extension) = (part(path.file_stem()), part(path.extension()));
+    path.with_file_name(format!("{stem}-{number}.{extension}"))
 }
 
 /// The server closes with the code of its `Reject` once that has arrived.
