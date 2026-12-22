@@ -74,12 +74,12 @@ All values are *initial, tune in M3/M9* unless derived here.
   without admitting a flood; *initial, tune in M3*). Each datagram is also capped at
   `MAX_DATAGRAM_PAYLOAD` (§2.2) before decode. Excess datagrams are dropped and counted, never queued:
   the receive queue is bounded (1 024 datagrams per connection, *initial*), and when full the oldest
-  queued `StateUpdate` is dropped, because a stale state update is worthless anyway (§2.1). Sustained
-  excess is a violation and feeds the disconnect counter of §7.3.
+  queued `StateUpdate` is dropped, because a stale state update is worthless anyway (§2.1). Each second
+  with an excess is one violation and feeds the disconnect counter of §7.3, so a flood ends after 20 s.
 - **Control-stream flood.** Every control frame is length-capped at 4 KiB before decode (the largest
   legitimate frame is a `Welcome`; names inside frames are capped at 64 bytes, §2.1 in
   `sixm-proto::limits`). Per-connection control rate buckets: `SeatRequest`/`SeatRelease` 4/s each,
-  burst 8; `SpawnFailed` 1/s, burst 2; `EntityCreateRequest` per §7.6. A frame over its bucket is
+  burst 8; `SpawnFailed` and `EntityCreateRequest` together 1/s, burst 2. A frame over its bucket is
   dropped and counted without a reply (a reply is an oracle, [security.md](security.md) §5.1); repeated
   excess feeds the same validation disconnect counter (§7.3).
 - **Per-connection memory after admission** is bounded by construction, not by trust:
@@ -495,7 +495,7 @@ Every `StateUpdate` record passes `Validator::receive` before it reaches the wor
 | Teleport | `dist(Δpos) ≤ max_speed × Δt + 2 m` | reject, count, take back on the 3rd in 30 ticks |
 | State change | `movement` and `seat` transitions are legal (no `in vehicle` without an occupancy row, no `dead` to `sprint` in one tick) | reject, count |
 | Monotonic tick | `tick > last_update_tick` and `tick ≥ server_tick − 15` | drop silently (stale or replayed) |
-| Future tick | `tick ≤ server_tick + 30` (1 s of future allowance, initial) and the `input` tick inside the update is non-decreasing per session | drop, count a violation |
+| Future tick | `tick ≤ server_tick + 30` (1 s of future allowance, initial) and the `input` tick inside the update is non-decreasing per session, compared with the newest update only: a datagram that others overtook is stale, not a violation | drop, count a violation |
 | Field range | quantized values inside their codec range; movement and seat enums inside their defined values; a handle resolves to an entity in the sender's bucket | reject, count a violation |
 | Health | any 8-bit value is in range by construction (the field cannot exceed 255 on the wire) | accepted and cosmetic only ([ADR-0030](decisions/0030-no-combat-sync-v1.md)); no gameplay effect, ever, in v1 |
 
@@ -883,6 +883,7 @@ crates/core/net/src/
   session.rs         Session, SessionRegistry, admission and the capacity cap
   auth.rs            TokenVerifier trait, DevAuth, central verifier later (M8)
   queue.rs           SPSC queues between the tokio thread and the simulation thread
+  inbox.rs           received datagrams of one client: flood limit, bounded, oldest dropped
   relay.rs           loopback relay, built only if M1 spike 6 fails
 
 crates/core/sync/src/
@@ -890,6 +891,7 @@ crates/core/sync/src/
   error.rs
   config.rs          SyncConfig: rates, N, limits, budgets, take-back thresholds
   ownership.rs       Owner, Ownership, OwnershipTable: claims, transfer, freeze
+  intake.rs          Intake: replays, direction allowlist and control buckets of one session
   validate.rs        Verdict, validate_update, speed/teleport/state checks
   interest.rs        InterestSet, selection with hysteresis and the bucket filter
   baseline.rs        BaselineRing, ack window, baseline lookup
