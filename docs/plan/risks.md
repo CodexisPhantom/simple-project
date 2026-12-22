@@ -14,7 +14,7 @@ spikes in [milestones.md](milestones.md).
 | R6 Linux client | No Linux players | Linux client is M10 and never blocks the MVP; if shared textures fail under Proton, no UI on Linux v1; answers-A Q6 | dev A | spike 12 |
 | R7 CEF inside a layer-run game | UI unusable, crashes, or CEF DLLs loaded as mods | CEF under `%LOCALAPPDATA%\SixM\cef\`, loaded by full path, lazy start ([ui.md](ui.md)) | dev A | spike 8 |
 | R8 Game build churn | Every game update breaks SixM | Build data per build, discovery by CodeView record, build id independent of layer patches ([ADR-0022](decisions/0022-build-identity.md)), build-diff tool in `xtask` | dev A | spike 2 (identity); M2 (diff tool) |
-| R9 Lua sandbox escape | Code execution on players' machines from a malicious server | Stripped stdlib, no bytecode, latest Lua patch, capability checks, fuzzed host functions ([ADR-0005](decisions/0005-scripting.md), [security.md](security.md)); wasmtime Later | dev B | spike 10 (sandbox in DLL); M6 fuzzing |
+| R9 Lua sandbox escape | Code execution on players' machines from a malicious server | Luau, no bytecode, latest release, capability checks, fuzzed host functions ([ADR-0038](decisions/0038-luau.md), [security.md](security.md)); wasmtime Later | dev B | spike 10 (sandbox in DLL); M6 fuzzing |
 
 Added by session B:
 

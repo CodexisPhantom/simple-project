@@ -162,7 +162,7 @@ diffs cheaply on the wire.
 | WIT | Lua | Conversion rule |
 |---|---|---|
 | `u8`, `u16`, `u32` | `integer` | range-checked; out of range is a host error, never a wrap |
-| `s64` | `integer` | exact, Lua 5.4 integers are 64-bit |
+| `u64`, `s64` | `number` | exact up to 2^53; beyond that a string such as `"0x06843da7060a026b"`, in both directions ([ADR-0038](decisions/0038-luau.md)). Entity ids have 32 bits |
 | `f32`, `f64` | `number` | `f32` narrowed on the way in; `NaN` and `inf` allowed locally, rejected by a schema |
 | `bool` | `boolean` | |
 | `string` | `string` | must be valid UTF-8; invalid UTF-8 is a host error, Lua strings are bytes |
@@ -176,7 +176,7 @@ diffs cheaply on the wire.
 | `tuple<A, B>` | two return values | only for `result`-free, two-result functions |
 | `scalar` variant (payloads) | plain Lua value | arms are `boolean` (carrying WIT `bool`), `int`, `float`, `text`, `position`, `entity`, `player`, `texts`, `ints`, `entities` |
 | `payload` record | table of named values | `{ fields: list<tuple<string, scalar>> }` in WIT, a key/value table in Lua |
-| a WIT `resource` handle | userdata with a metatable | only for state bags (`StateBag`), dropped with `__gc` |
+| a WIT `resource` handle | userdata with a metatable | only for state bags (`StateBag`), dropped with the state |
 
 Integer versus number in the stubs matters: `---@type integer` catches the `1.0`-versus-`1` mistake a
 developer makes after reading FiveM code that mixes them. The generator emits it from the WIT type,
@@ -287,109 +287,70 @@ separate server state, and `shared_scripts` load into both. Consequences, accept
 - A broken state is a broken resource, never a broken server: a Lua error that escapes a chunk stops
   that resource only. ([ADR-0020](decisions/0020-fault-policy.md) is the game-memory counterpart:
   never resume after a fault.)
-- Cost: memory per state. A bare Lua 5.4 state plus the stdlib we keep is a fixed cost per resource,
-  measured in M1 spike 10; until then every memory number below is derived from the budget, not from
-  a measurement.
+- Cost: memory per state. An empty state holds about 0.5 MB (`lua/state_idle`). Only
+  70 KB of it are objects; the rest are the pages Luau keeps per size of object, which fill first.
 
 `#![forbid(unsafe_code)]` in `sixm-scripting` (rule 4 of `00-context.md` §5.3). mlua is a prebuilt
 third-party library allowed by [ADR-0003](decisions/0003-rust-only.md); the FFI stays inside it.
 
 ### 4.2 Sandbox: the exact list
 
-Built with `Lua::new_with(StdLib::…, LuaOptions)`, then a strip pass and a re-add pass for the
-wrappers. Kept and removed, exhaustively:
+The state is [Luau](decisions/0038-luau.md) with a few guards in front (`sandbox.lua`). Everything that
+is not on the list below is then taken away, also what a later Luau adds.
 
 | Library | State | Detail |
 |---|---|---|
-| `base` | partial | function list below |
-| `coroutine` | kept, creation wrapped | `Wait` is built on it ([ADR-0021](decisions/0021-tick-without-fibers.md)). `create`/`wrap` go through a host counter: at most 64 live coroutines per state (§4.4 threads row), so `coroutine.create` cannot bypass the thread cap the scheduler enforces. `resume`/`yield`/`close`/`status`/`running`/`isyieldable` unchanged |
-| `table` | kept, whole | the memory cap is the backstop for `table.concat`; a single C call cannot be preempted (§4.2, last paragraph) |
-| `string` | kept minus `dump`, three functions wrapped | `string.dump` emits bytecode that `load` refuses; removed to close the pair. `rep` and `format` are pre-checked against a 1 MiB per-call result cap, and pattern arguments to `find`/`match`/`gmatch`/`gsub` are capped at 256 bytes (initial, tune in M6; derivation: the largest legitimate single string is a state-bag or KVP value, orders below 1 MiB, and no shipped pattern needs 256 bytes) |
-| `math` | kept, whole | `math.random` reseeded per state from the host RNG |
-| `utf8` | kept, whole | |
-| `os` | partial | kept: `time`, `date`, `clock`, `difftime`. Removed: `exit`, `execute`, `getenv`, `remove`, `rename`, `tmpname`, `setlocale` |
-| `io` | removed | no file access in v1; a resource reads its declared files with `LoadResourceFile` |
-| `package` | removed | no `require`, `loadlib`, `searchers`, `path`, `cpath`; scripts are declared in the manifest |
-| `debug` | partial | kept: `traceback`, a filtered `getinfo`. Removed: `sethook`, `gethook`, `getlocal`, `setlocal`, `setupvalue`, `getupvalue`, `upvalueid`, `upvaluejoin`, `setuservalue`, `getuservalue`, `getregistry`, `debug.setmetatable`, `debug.getmetatable` (the `base` `setmetatable`/`getmetatable` stay, for the resource's own tables only; see the metatable rule below) |
-| `ffi` | absent | not part of Lua 5.4 nor of mlua's std libraries; nothing to remove |
+| base | partial | `_G`, `_VERSION`, `assert`, `error`, `getmetatable`, `ipairs`, `next`, `pairs`, `pcall`, `rawequal`, `rawget`, `rawlen`, `rawset`, `select`, `setmetatable`, `tonumber`, `tostring`, `type`, `typeof`, `unpack`, `xpcall`, and the replaced ones below |
+| `string` | kept, two functions wrapped | `find` and `split` look for at most 256 bytes: they compare all of it at each position, and nothing can stop them |
+| `coroutine` | kept | at most 64 are alive per state (§4.4), however they are made; the one a script runs in counts. One that has ended or that nobody holds makes room |
+| `bit32`, `buffer`, `math`, `table`, `utf8`, `vector` | kept, whole | |
+| `os` | whole | Luau only has `time`, `date`, `clock`, `difftime` |
+| `debug` | kept | Luau only has `info` and `traceback`. `getinfo` is added for scripts that come from Lua: a level or a function in, and `currentline`, `source`, `short_src`, `what`, `name`, `nups` out |
+| `io`, `package`, `ffi` | absent | a resource reads its declared files with `LoadResourceFile` |
 
-`base`, function by function:
-
-- **Removed:** `dofile`, `loadfile` (no filesystem), `require` (no `package`), `load` (replaced),
-  `collectgarbage` (replaced), `print` (replaced).
+- **Removed from base:** `require` (scripts are declared in the manifest), `getfenv`, `setfenv`,
+  `newproxy`, `gcinfo`.
 - **Replaced:**
-  - `load(chunk, name?, mode?)` — accepts a string chunk only, forces `mode = "t"`, caps the chunk at
-    1 MiB (initial; a declared script file is loaded by the host, not by `load`), refuses a chunk
-    whose first byte is `\x1b` with `bytecode chunks are refused`, always loads with `_ENV` set to the
-    resource's global table, and refuses a function or table as `chunk`. A refusal is counted as a
-    sandbox violation.
-  - `collectgarbage(opt)` — allows `count`, `step`, `collect`, `incremental`, `generational`,
-    `isrunning`; refuses `stop`, `restart`, `setpause`, `setstepmul`, because a stopped collector
-    turns the memory cap into a wall for the whole resource.
-  - `print(...)` — joined with tabs, written to the resource log at info level, prefixed with the
-    resource name; the same sink as `log.wit`.
-- **Kept unchanged:** `assert`, `error`, `pcall`, `xpcall`, `select`, `type`, `next`, `pairs`,
-  `ipairs`, `tonumber`, `tostring`, `rawget`, `rawset`, `rawequal`, `rawlen`, `setmetatable`,
-  `getmetatable`, `warn`, `_G`, `_VERSION`.
+  - `load(chunk, name?)`, also as `loadstring`: a string of at most 64 KiB, text only, always with the
+    globals of the resource. Bytecode is refused with `bytecode chunks are refused`. The compiler is
+    one step that nothing can stop, which sets the size; the host loads declared files itself.
+  - `collectgarbage("count")`: nothing else. A stopped collector turns the memory cap into a wall, and
+    a full collection is one step, too.
+  - `print(...)`: joined with tabs, one line of the resource's log at info level.
 
-`debug.getinfo` is a filtered wrapper: it accepts a level or a function and returns only
-`currentline`, `source`, `short_src`, `what`, `name`, `namewhat`, `nups`. It never returns `func`,
-`activelines`, `ftransfer` or `ntransfer`, so a script cannot walk its own closures or read another
-frame's locals, while `debug.traceback()` still gives it its own trace.
+A refusal is an error at the calling line. It is counted as a sandbox violation and logged, at most
+once per second.
 
-Two rules keep the sandbox honest:
+The libraries can be written to, because FiveM scripts add their helpers to `string` and `table`. That
+is no way out: each resource has a state of its own, and the host never calls what a script can reach.
+The sandbox mode of Luau stays off, since it caches what a file read of the globals.
 
-- **The budget hook cannot be removed by a script.** `debug.sethook` is gone; the host sets the hook
-  on the state, and a coroutine created from it inherits the hook, so no coroutine escapes the
-  instruction budget.
-- **No path from a script to the FFI.** No `loadlib`, no `package`, no `ffi`, no serialized function
-  reaching `load`, no `io`. The remaining escape surface is a Lua VM bug, tracked as R9, mitigated by
-  pinned patch releases and by the fuzz targets of part 5 step 23
-  ([ADR-0007](decisions/0007-security.md)).
+**No guard is needed** where Luau has one: a size that does not fit the memory cap fails before
+anything is allocated (`string.rep`, `table.create`, `buffer.create`), the width in `string.format` has
+two digits, table functions go by what a table holds and not by its `__len`, and coroutines nest at
+most 200 deep.
 
-`load` refuses bytecode because bytecode is the standard way to feed a VM bytes that violate its
-invariants; D5 makes this explicit. The refusal is a logged, counted event rather than a silent
-`nil`, so a developer who ships a precompiled chunk sees why it fails.
+**What one call can still take.** The interrupt (§4.4) fires in loops, calls and each step of a
+pattern, but not inside another library function. The worst that fit into a client's state, from
+`benches/lua_call.rs`: sorting 131,072 numbers takes 17 ms, finding 256
+bytes in 1 MiB 11 ms, `load` of 64 KiB 7 ms and `string.rep` to 1 MiB 0.3 ms. The interrupt looks at the clock every
+8 times, so a script gets away with up to 8 of these, and is stopped after 5 such ticks.
 
-**Resource-exhaustion guards beyond the VM caps.** The memory cap (§4.3) and the instruction hook
-(§4.4) bound steady-state work, but four single calls can spend a resource's whole budget before
-either fires, so the sandbox re-add pass wraps them and checks *before* the C function runs:
+Payload conversion at every host boundary (§10.1, §10.2): the Lua-to-`Payload` walker is iterative and
+stops after 2,048 visited values (initial; derivation: 32 fields × a 64-element list is the largest
+legal payload, so a conversion that visits more is oversized by construction and must fail before it
+walks a million-entry table).
 
-- `string.rep(s, n)`: the wrapper computes `len(s) * n` and refuses a result over 1 MiB;
-  `string.format` with a width or precision that would produce a field over 1 MiB is refused the
-  same way. A refusal is a counted sandbox violation.
-- Pattern functions (`find`, `match`, `gmatch`, `gsub`): a pattern argument over 256 bytes is
-  refused. Lua patterns have no alternation and no repeated captures, so the classic exponential
-  regex blowup does not arise, but a long subject against a heavily starred pattern is still
-  quadratic-plus C time the instruction hook cannot interrupt.
-- `coroutine.create`/`coroutine.wrap`: counted live per state against the same 64 cap as scheduler
-  threads (§4.4); the count falls when a coroutine is closed, finishes, or errors. Nested
-  `coroutine.resume` depth is capped at 32 (initial; the scheduler resumes at depth 1, an export
-  chain adds at most its 8, and anything past 32 is a resume bomb, not a program).
-- Payload conversion at every host boundary (§10.1, §10.2): the Lua-to-`Payload` walker is
-  iterative and stops after 2,048 visited values (initial; derivation: 32 fields × a 64-element
-  list is the largest legal payload, so a conversion that visits more is oversized by construction
-  and must fail before it walks a million-entry table).
-
-Residual risk, stated plainly: one C call already running (a pattern match on a large in-memory
-string, a `table.concat` of an existing huge table) cannot be preempted by the instruction hook.
-The deadline is checked at the next hook firing and at every host boundary, so the overrun is
-bounded to that one call, and M6-005 benches the worst cases. The wrappers above keep the common
-bombs (`string.rep` to the memory cap in one call, format-width allocation) from reaching C at all.
-
-**Metatables and `__gc`.** A script may set metatables on its own tables. Host userdata (state-bag
-handles) carries a locked metatable (`__metatable` set): `setmetatable` on it fails and
-`getmetatable` returns the lock marker, so a script cannot replace the host's `__index` or `__gc`.
-Script `__gc` finalizers run under the same budget hook; at resource stop the host closes
-coroutines, forces one collection under a teardown deadline, logs a failing finalizer once per
-resource, and drops the state regardless — a finalizer that resurrects its table cannot resurrect
-the state, because the registry is dropped with it.
+**Metatables.** A script may set metatables on its own tables. Host userdata (state-bag handles) carries
+a locked metatable (`__metatable` set): `setmetatable` on it fails and `getmetatable` returns the lock
+marker. Luau has no `__gc`, so no script runs while the state is torn down.
 
 ### 4.3 Memory cap
 
 Enforced by mlua's memory limit, which installs a Lua allocator that returns `NULL` past the cap, so
-Lua raises `not enough memory` at the allocation site and the current coroutine dies with a normal
-Lua error that carries a trace. Per resource, per state:
+Lua raises `not enough memory` at the allocation site and the current coroutine dies. Lua has no trace
+of that error, so the report shows where the script last was when its memory had grown by a good part.
+Per resource, per state:
 
 | Limit | Value | Derivation | Status |
 |---|---|---|---|
@@ -397,7 +358,7 @@ Lua error that carries a trace. Per resource, per state:
 | all resources, server | 256 MiB | 16 × 16 MiB, the default cap times the number of resources a small server runs; more needs a per-resource grant and a total check | initial, tune in M9 |
 | per resource, client | 4 MiB | client scripting gets 32 MiB of B3 (150 MB extra RAM, [performance.md](performance.md)), and 8 concurrent client resources is the M6 target | initial, tune in M6 |
 | all resources, client | 32 MiB | 8 × 4 MiB ≈ 21% of 150 MB, leaving 118 MB for sync, net, world state and the rest | initial, tune in M6 |
-| baseline of one empty state | to measure | a Lua 5.4 state plus the kept stdlib; if it is not well below 4 MiB the client cap is wrong | M1 spike 10 |
+| baseline of one empty state | 0.5 MB | `lua/state_idle`, before the generated globals | measured |
 
 A resource asks for a different cap in `[limits] memory_mb` (§8); the operator's `server.cfg` bounds
 the sum, and a request above the operator's cap fails at start rather than at the first allocation.
@@ -407,10 +368,10 @@ hit is usually a spike, repeats are a leak).
 
 ### 4.4 CPU budget
 
-Two mechanisms, both needed. The instruction hook is the dispatcher, the clock is the truth. An
-instruction count alone cannot bound wall time (a host call, a string concat or a GC step costs far
-more than one instruction), and checking the clock on every instruction is too slow, so a hook
-strided to every N instructions compares both the counter and the clock against the resource's slice.
+The clock is the only measure. Luau calls an interrupt at each turn of a loop, each call and return and
+each step of a pattern, in coroutines as well; every eighth time it compares the clock with the time
+the resource has left. A count of instructions would not bound the time, since a host call or a string
+operation costs far more than one of them, and Luau does not count them.
 
 | Quantity | Server | Client | Derivation | Status |
 |---|---|---|---|---|
@@ -418,15 +379,14 @@ strided to every N instructions compares both the counter and the clock against 
 | wall time per tick | 33.3 ms | 16.7 ms at 60 fps | reciprocal of the rate | locked |
 | scripting slice, all resources | 4 ms | 0.4 ms | 25% of B5 (16.6 ms of CPU per tick, [performance.md](performance.md)), the other 75% covering netcode, world and I/O. Client: 40% of B1 (1 ms of added frame cost), the rest covering sync, interpolation and net decode | initial, tune in M9 and M1 spike 10 |
 | default per resource | 0.5 ms | 0.05 ms | server: 4 ms ÷ 8 default resources. Client: 0.4 ms ÷ 8 concurrent resources | initial |
-| instructions per tick per resource | 100,000 | 10,000 | slice ÷ the assumed cost of one Lua bytecode instruction. At 5 ns per instruction (an optimistic 200 M/s interpreter dispatch, **to measure**) 0.5 ms holds 100,000 and 0.05 ms holds 10,000. The number moves inversely with the measured cost | initial, set by M1 spike 10 |
-| hook stride | every 10,000 instructions | every 10,000 | 5 hook calls per server slice and one per client slice; at ~100 ns per call that is ≤ 0.5 µs per slice, ≤ 0.1% of 0.5 ms | initial |
-| deadline check | every hook call | every hook call | `Instant::now()` is ~20 ns; 5 calls per slice is noise | measured in M1 spike 10 |
+| clock check | every 8 interrupts | every 8 | 1,000,000 turns of a loop take 5 ms without an interrupt, 12 ms with this one and 24 ms with a check each time | measured, tune on Windows |
 | threads per resource | 64 | 64 | 64 × the 2 µs resume cost is 128 µs, 3% of the 4 ms slice | initial |
-| host call round trip | ≤ 1 µs | ≤ 1 µs | the client has 1 ms per frame; 100 host calls would take 100 µs, 10% of it. **Measured by M1 spike 10, not assumed** | M1 spike 10 |
+| host call round trip | ≤ 1 µs | ≤ 1 µs | the client has 1 ms per frame; 100 host calls would take 100 µs, 10% of it. Measured: 44 ns on an Apple silicon machine | measured; Windows in M1 spike 10 |
 
 Overrun handling, in order:
 
-1. the hook fires; `instructions >= budget` or `now > deadline`;
+1. the interrupt finds `now > deadline`. From here on it raises each time, so no `pcall` gets further
+   than the next loop, call or return;
 2. the resource's current coroutine is failed with a `ScriptError` of kind `budget-exceeded` carrying
    the trace and the `resource:file:line` of the running chunk;
 3. the host records `budget_exceeded` and does not reschedule that coroutine for the rest of the tick;
@@ -436,6 +396,9 @@ Overrun handling, in order:
    `TickReport { shortfall }`, so `sixm-scripting` never violates the D15 frame cost;
 5. 5 overruns in 30 ticks stops the resource with a diagnostic naming the chunk and the line
    (initial: a single spike is normal, a loop that recurs within a second is a bug).
+
+The compiler's time for a declared file counts for the tick, but not for the 0.5 ms of the resource:
+a long file could never start.
 
 A script cannot raise its own budget. `[limits] cpu_ms_per_tick` may lower it; raising it needs a
 `server.cfg` grant, so a resource author cannot smuggle a spin loop past the operator.
@@ -455,7 +418,7 @@ section exists: a thread is a queue entry, not a kernel stack.
 | client tick | driven by the game frame, not a timer, so scripting costs nothing while the game is not running | [ADR-0021](decisions/0021-tick-without-fibers.md) |
 | `Wait` outside a thread | a host error naming that fact, not a crash | |
 | a thread that errors | reported, dropped, never resumed | a dead thread leaves the queue |
-| teardown | resource stop closes every coroutine, `__gc` runs, the state drops | |
+| teardown | resource stop closes every coroutine, the state drops | |
 
 `Wait` is also how the client hides the async spawn (R2): the Lua `CreatePed` wrapper yields the
 calling coroutine until the spawn ticket reports ready or failed. The author writes the FiveM idiom,
@@ -620,9 +583,9 @@ shape and the semantics are identical.
 | `LoadResourceFile` | `LoadResourceFile` | Reads only the files listed in the manifest `files`; a path outside the list is an error, not a `nil` |
 | `SetResourceKvp`, `GetResourceKvp`, `DeleteResourceKvp` | same names, server only (§10.7) | The resource's own namespace only (no other resource's argument — FiveM's cross-resource form is not kept), quota-capped, behind `kvp.read`/`kvp.write` |
 | one global table per side | one state per resource | Resources cannot see each other's globals. Buys isolation, costs the "put a helper in a shared script and read it everywhere" trick; the replacement is `exports` |
-| Lua 5.4 | Lua 5.4 | Same version, same semantics, same scripts; only the sandbox and the typed layer differ |
+| Lua 5.4 | Luau | Most scripts run as they are. Not `goto`, `<const>`, `<close>`, the operators `& \| ~ << >>`, backtick hashes and `__gc` ([ADR-0038](decisions/0038-luau.md)) |
 | `require` | absent | Scripts are declared in the manifest; a directory of files is a script list, not a module loader. Added later if it is missed (§Open questions) |
-| `debug` library | filtered `debug` | `traceback` and a filtered `getinfo` only, so scripts keep their traces and cannot hook the VM |
+| `debug` library | small `debug` | `traceback`, `info` and a `getinfo` with fewer fields, so scripts keep their traces and cannot hook the VM |
 
 The UI rows share one shape: no function takes a page argument, because a resource declares one
 `ui_page` (§8) and so has exactly one page ([ui.md](ui.md) §2). The other difference a resource
@@ -710,8 +673,8 @@ dev overlay. The record:
 
 Developer mode only, loopback only, and honest about the trade-off: a Lua breakpoint suspends the
 server tick thread, because there is nowhere else to suspend. While stopped the world does not
-advance and clients see a frozen server; the console says so in one line. Implementation: mlua's line
-hook plus a breakpoint set, and a DAP listener in `sixm-scripting` serving `initialize`,
+advance and clients see a frozen server; the console says so in one line. Implementation: a breakpoint
+set (mlua has no line hook for Luau, so how to break is open, [ADR-0038](decisions/0038-luau.md)), and a DAP listener in `sixm-scripting` serving `initialize`,
 `setBreakpoints`, `continue`, `next`, `stepIn`, `stepOut`, `stackTrace`, `scopes`, `variables`;
 variables are read through mlua's stack introspection on the paused state. Rejected: a second
 instrumented VM (needs a deterministic tick replay, which is Later), and yielding the stopped thread
@@ -743,7 +706,7 @@ target of `sixm-server`.
 | `sixm resmon --json` | attaches to a dev server and prints the profiler stream | `sixm_scripting::profiler` |
 
 Lint's script parsing is the one third-party unknown here: **candidate** `full_moon` (a Lua parser in
-Rust), used only by `sixm lint`, never at runtime. If it cannot parse the 5.4 constructs we use, lint
+Rust), used only by `sixm lint`, never at runtime. If it cannot parse the Luau constructs we use, lint
 degrades to the checks that need no parser plus a warning, and the choice becomes a spike.
 
 ## 8. The manifest
@@ -931,7 +894,7 @@ errors instead of exhausting the stack; a call into a stopped resource is an err
 Arguments and returns cross as `Payload`s under the §8 caps, converted by the bounded walker of
 §4.2 — an oversized Lua table from the caller is `invalid-argument` at the call site, never a
 partial conversion. Budget accounting follows the executing state: while the callee runs, its
-instruction hook and memory cap apply and its slices are charged, but the caller's tick deadline
+time budget and memory cap apply and its slices are charged, but the caller's tick deadline
 still bounds the whole chain, so A→B→A cannot spend more wall time than one tick allows.
 
 ### 10.3 Commands
@@ -1103,7 +1066,7 @@ Four obligations in v1 keep the door open, all cheap:
    does not have.
 
 What the wasmtime backend adds: memory limits through `StoreLimits`, CPU through epoch interruption or
-fuel instead of an instruction hook, no `debug` library and no bytecode question at all, and Rust,
+fuel instead of an interrupt, no `debug` library and no bytecode question at all, and Rust,
 JS/TS, C# and C++ guests that are memory-safe by construction. It also removes R9 for those languages,
 which is why D14 lists it ([ADR-0014](decisions/0014-later-scope.md)). It is a placeholder milestone with no issues; the only M6 work is the seam
 and the `RecordBackend` test of part 5 step 20.
@@ -1121,10 +1084,10 @@ no `mod.rs`, one module per concept, `generated/` committed, `lib.rs` with the f
 src/
   lib.rs                      crate doc, pub use of the public API, no logic
   error.rs                    Error (thiserror) and pub type Result
-  config.rs                   Config: slices, caps, strides, documented defaults
+  config.rs                   Config: slices, caps, stride, documented defaults
   vm.rs                       one Lua state per resource: create, install, registry keys, drop
-  sandbox.rs                  the strip and re-add passes of §4.2, the load and collectgarbage wrappers
-  budget.rs                   instruction hook, deadline check, per-resource accounting
+  sandbox.rs, sandbox.lua     the list and the guards of §4.2
+  budget.rs                   interrupt, deadline check, per-resource accounting
   scheduler.rs                threads, due queue, deadlines, Wait, teardown
   events.rs                   local and net event registry, dispatch, RegisterNetEvent rules
   export.rs                   export registry, typed call, depth limit, yield rejection
@@ -1208,9 +1171,9 @@ pub struct Config {
     pub max_memory_client: u64,          // 4 MiB
     pub cpu_deadline_server: Duration,   // 0.5 ms per resource
     pub cpu_deadline_client: Duration,   // 0.05 ms per resource
-    pub instructions_server: u64,        // 100_000
-    pub instructions_client: u64,        // 10_000
-    pub hook_stride: u32,                // 10_000
+    pub slice_server: Duration,          // 4 ms, all resources
+    pub slice_client: Duration,          // 0.4 ms, all resources
+    pub check_stride: u32,               // 8
     pub max_threads_per_resource: u32,   // 64
     pub max_export_depth: u8,            // 8
     pub dev_mode: bool,
@@ -1243,6 +1206,28 @@ pub struct TickReport {
     pub threads_resumed: u32,
     pub threads_killed: u32,
     pub shortfall: Option<Duration>,   // slice spent with scripts still due
+}
+
+/// The time the resources of one side share in one tick.
+pub struct TickBudget { /* tick number, slice, report so far */ }
+impl TickBudget {
+    pub fn new(number: u64, slice: Duration) -> Self;
+    pub fn has_room(&self) -> bool;
+    pub fn finish(self) -> TickReport;
+}
+
+/// The state of one resource, with the sandbox and its limits. `LuaHost` owns one per resource.
+pub struct Vm { /* state, meter */ }
+pub enum Outcome { Finished, Deferred }
+impl Vm {
+    pub fn new(resource: &ResourceName, side: Side, config: &Config, clock: Arc<dyn Clock>)
+        -> Result<Self>;
+    pub fn run(&self, tick: &mut TickBudget, file: &str, source: &str)
+        -> Result<Outcome, Box<ScriptError>>;
+    pub fn is_hopeless(&self) -> bool;   // 5 overruns in 30 ticks, or 3 full states in 60 s
+    pub fn violations(&self) -> u64;
+    pub fn used_memory(&self) -> usize;
+    pub fn lua(&self) -> &Lua;           // for the generated glue
 }
 
 pub struct ScriptError { /* the fields of §7.4 */ }
@@ -1929,7 +1914,7 @@ sequenceDiagram
 
 1. The hook fires at the stride or the deadline check trips.
 2. `budget.rs` fails the running coroutine with `ScriptError` of kind `budget-exceeded` and message
-   `CPU budget exceeded: 100000 instructions in one tick`, capturing the trace at the hook, so the
+   `CPU budget exceeded (500µs per tick)`, capturing the trace in the interrupt, so the
    reported line is inside the loop, not at the handler that called it.
 3. The coroutine is dropped and not rescheduled this tick. The resource's other threads still run
    while the slice has room, so one bad loop does not starve its timers.
@@ -1975,7 +1960,7 @@ never as a missing file.
 | 1 | `wit/api` package skeleton (every interface with docs, `lua-names.toml`, `capabilities.toml`) and `cargo xtask codegen` v1: parse, validate, emit `version.rs` and `api.rs`, `--check` in CI | M | M6 | — |
 | 2 | `sixm-security::capability`: `Capability`, `CapabilitySet::effective`, `grant`/`revoke` parsing in `server.cfg` | S | M6 (M3 creates the crate) | — |
 | 3 | `sixm-resources::manifest`: model, `deny_unknown_fields`, validation with field-named errors, fixtures | S | M6 | 1 |
-| 4 | `sixm-scripting::vm` + `sandbox` + `budget`: state creation, stdlib strip, `load` and `collectgarbage` wrappers, memory cap, instruction hook, deadline, `ScriptError` mapping | M | M6 | 1, M1 spike 10 |
+| 4 | `sixm-scripting::vm` + `sandbox` + `budget`: state creation, library list, guards, memory cap, interrupt, deadline, `ScriptError` mapping | M | M6 | 1, M1 spike 10 |
 | 5 | codegen: Lua glue and `globals.rs` for `types`, `log`, `resources`, `timers`, plus `types/lua/sixm-api.lua` and `docs/api/*.md`; a hello-world resource runs on both sides | M | M6 | 4 |
 | 6 | `scheduler`: `CreateThread`, `Wait`, `SetTimeout`, `ClearTimeout`, due queue, teardown, on the server tick | M | M6 | 5 |
 | 7 | `events`, local: `AddEventHandler`, `RemoveEventHandler`, `TriggerEvent`, handler registry, per-handler error isolation | S | M6 | 6 |
@@ -1993,7 +1978,7 @@ never as a missing file.
 | 19 | hot reload: watcher, debounce, previous-package fallback, reload rate limit | S | M6 | 12 |
 | 20 | wasmtime seam: `ScriptBackend` over `LuaHost`, plus a `RecordBackend` implementing `handlers` in Rust and a test driving both through the same lifecycle, event and export paths | S | M6 | 12 |
 | 21 | headless resource tests: `sixm.test` module, `sixm-bot` fake-game `ClientApi`, `sixm test` runner, TAP output | M | M7 (moved from M6, [ADR-0018](decisions/0018-scripting-experience.md)) | 15, 18 |
-| 22 | DAP debugger: line hook, breakpoints, stepping, variables, loopback listener, world-pause warning | M | Later (moved; after M7) | 16 |
+| 22 | DAP debugger: a way to break in Luau, breakpoints, stepping, variables, loopback listener, world-pause warning | M | Later (moved; after M7) | 16 |
 | 23 | Fuzz targets for the host boundary, as the R9 mitigation: Lua argument conversion, state-bag keys and values, event payload decode, `load` refusal | S | M6 | 4, 8 |
 | 24 | Resource transfer at join (§4.6): advertisement, want list, reliable-stream fetch, per-file verify, content-addressed cache with LRU eviction; `fetch.rs` in `sixm-resources` | M | M6 (M6-027) | 3, 12; M3 transport |
 | 25 | Server-side KVP store (§10.7): `kvp.rs` in `sixm-resources`, `kvp.wit` glue, `kvp.read`/`kvp.write`, quotas, tmp+rename writes | M | M6 (M6-028) | 2, 5, 12 |
@@ -2012,7 +1997,7 @@ a regression fails a test instead of sitting unread in a report
 | 1 | the model over fixture WIT; a missing doc, a missing capability tag and a missing Lua name each fail with file and line | `codegen --check` fails after a hand edit; two renders are byte-identical | — | codegen ≤ 2 s for the package (developer loop) |
 | 2 | `Capability::parse` round trip, deny by default, unknown name | a `grant` line applies to a started resource | — | — |
 | 3 | one test per validation rule, each asserting the error names the key | fixtures: minimal, full, and ten invalid manifests | — | `manifest/parse` ≤ 1 ms for the full example |
-| 4 | every removed global is absent; `load` refuses bytecode and `b` mode; `collectgarbage("stop")` refused; the cap errors at the cap; the hook trips on a `while true` loop; `string.rep`/`string.format` past 1 MiB refused before allocation; pattern over 256 bytes refused; the 65th live coroutine refused; `setmetatable` on host userdata refused | a state that allocates past its cap reports `memory-exceeded` and the host survives | — | `lua/host_call` ≤ 1 µs; `lua/state_create` ≤ 1 ms; idle state memory measured and recorded; worst-case pattern match on a 1 MiB subject timed and recorded (residual risk, §4.2) |
+| 4 | every removed global is absent; `load` refuses bytecode and `b` mode; `collectgarbage("stop")` refused; the cap errors at the cap; the interrupt ends a `while true` loop and a slow pattern, and no `pcall` keeps them; a size past the cap fails before allocation; `find` and `split` over 256 bytes refused; the 65th live coroutine refused; `setmetatable` on host userdata refused | a state that allocates past its cap reports `memory-exceeded` and the host survives | — | `lua/host_call` ≤ 1 µs; `lua/state_create` ≤ 1 ms; idle state memory measured and recorded; the slowest calls that nothing can stop timed and recorded (§4.2) |
 | 5 | a `types` coercion per row of the §2.4 table, including integer range and UTF-8 refusal | hello-world resource prints and returns values on both sides | — | `lua/globals_install` ≤ 200 µs per state |
 | 6 | due-queue order, ties by creation, `Wait(0)` is the next tick, teardown closes threads | 100 threads at 30 Hz for one second keep their order and deadlines | — | `scheduler/resume_wait` ≤ 2 µs per switch; 64 threads resumed ≤ 128 µs |
 | 7 | add and remove, two handlers both fire, a failing handler does not stop the next | 1,000 local events do not leak handlers | — | `event/dispatch_local` ≤ 5 µs |
@@ -2055,7 +2040,7 @@ the bot's fake game cannot show the real carrier's jitter.
 
 | Part of this document | Spike or milestone | If the result is X, change Y |
 |---|---|---|
-| §4.3 caps, §4.4 stride, instruction budget and deadline cadence, §7.5 sampling, every per-call number | **M1 spike 10** (mlua in the client DLL: a state with the D5 sandbox, the memory cap and the instruction hook, ticking on the script thread, cost per call measured) | cost per call above 1 µs: raise the per-frame share or batch the generated getters; measured instruction cost above 5 ns: lower the instruction counts proportionally; the hook not inherited by coroutines: move the budget check to the resume path with a coarser stride; vendored Lua not building on the pinned toolchain: pin another `mlua`, and if that fails the backend choice reopens as an ADR |
+| §4.3 caps, §4.4 stride and deadlines, §7.5 sampling, every per-call number | **M1 spike 10** (mlua in the client DLL: a state with the D5 sandbox, the memory cap and the interrupt, ticking on the script thread, cost per call measured) | cost per call above 1 µs: raise the per-frame share or batch the generated getters; vendored Luau not building on the pinned toolchain: pin another `mlua`, and if that fails the backend choice reopens as an ADR |
 | §4.5 client tick rate | M1 spike 3 (code on a game script thread every tick) | if the carrier fires more than once per frame, the client budgets are per frame as written and the profiler reports per tick; if it fires less than once per frame, client budgets double and this table changes |
 | client `CreatePed` and `CreateVehicle` yielding wrappers (§6, step 15) | M1 spike 5 (spawn a ped and a vehicle) | if the async create needs a fiber (answers-A Q10), the wrappers become a polling idiom, §6's row changes, and the WIT ticket API is unaffected |
 | `wait` as a WIT operation (§11) | component-model async in the pinned wasmtime, later spike | if an async import is unusable, a guest returns a yield status and the scheduler resumes it, and `handlers` gains one entry point |
@@ -2063,26 +2048,22 @@ the bot's fake game cannot show the real carrier's jitter.
 | event CPU per tick (§10.1) | M9 scale | at 64 players, 64 × 64 = 4,096 events/s is 137 per tick × 5 µs = 683 µs, 17% of the slice: the validator needs a fast path or the default rate drops |
 | the whole net-event module (step 9) | M3 session and protocol version | if the protocol needs resource-scoped multiplexing, `sixm-proto` gains a channel id and step 9 grows a message class |
 | `ui.wit` shape (§2.3) | M1 spikes 7 and 8, then M7 | typed UI messages may need a per-message size cap like `files`; the interface stays, the caps change |
-| `sixm lint` script parsing (§7.8) | candidate `full_moon`, no spike yet | if it cannot parse the 5.4 constructs we use, lint keeps the manifest-only checks and the parser becomes a spike |
+| `sixm lint` script parsing (§7.8) | candidate `full_moon`, no spike yet | if it cannot parse the Luau constructs we use, lint keeps the manifest-only checks and the parser becomes a spike |
 | the generator's parser (§3.1) | candidate `wit-parser`, no spike | if it drags in too much, swap for `wit-bindgen-core` behind `codegen/wit_model.rs` |
 | resource signing (§8) | candidate `ed25519-dalek`, no spike | a different crate changes `signature.rs` only |
 
 ## Open questions
 
-1. What is the real cost of one Lua host call round trip (acquire the state, convert, dispatch, return)
-   under mlua with Lua 5.4 vendored? Every per-frame number in §4.4 assumes ≤ 1 µs. M1 spike 10.
-2. How many nanoseconds does one Lua 5.4 bytecode instruction cost on the target hardware, and does the
-   cost vary enough between a tight loop and a table-heavy loop that an instruction count is a poor
-   proxy for time? M1 spike 10 decides the stride and the counts; the deadline check exists because of
-   this uncertainty.
-3. Does mlua's memory limit interact correctly with `coroutine.close` and with userdata `__gc`, with no
-   leak and no double free after the cap is hit? M1 spike 10.
-4. Does the instruction hook fire inside coroutines made with `coroutine.create`, and can a script reach
-   an unhooked path through `coroutine.wrap`? M1 spike 10; if not, the budget check moves to the resume
-   path.
-5. What does a bare sandboxed state cost in RSS, including our wrappers and the generated globals, and
-   therefore how many client resources fit in 32 MiB? M1 spike 10 decides whether the 4 MiB per-resource
-   default is sane.
+1. What does a host call, a loop and an empty state cost on Windows, inside the game? The numbers in §4
+   come from an Apple silicon machine. M1 spike 10.
+2. Is 8 the right number of interrupts between two looks at the clock on Windows, where the clock
+   itself may cost more? M1 spike 10.
+3. Answered: after the memory cap is hit, the coroutine can be closed and the state goes on
+   (`tests/memory_cap.rs`). Luau has no `__gc`.
+4. Answered: the interrupt fires in every coroutine, also one of `coroutine.wrap`
+   (`tests/cpu_budget.rs`).
+5. Answered in part: an empty state holds 0.5 MB before the generated globals, so 8 client resources
+   start with 4 of their 32 MiB.
 6. Does the candidate `wit-parser` accept one package spread over a directory with a single `package`
    declaration, function types as parameters (`func(payload) -> ()`), and the `use types.{…}` form used
    in part 2? Unverified; settled by the first codegen commit.
@@ -2100,7 +2081,7 @@ the bot's fake game cannot show the real carrier's jitter.
 11. Does blocking the tick thread for the DAP debugger (§7.6) hold up in practice, or does the game
     client disconnect a frozen server first? Needs a real client, so it is answered when step 22 is
     built; the fallback is a per-resource pause, which needs a way to suspend a Lua state mid-frame.
-12. Can `full_moon` parse the Lua 5.4 constructs resources use, for `sixm lint`? Unverified; becomes a
+12. Can `full_moon` parse the Luau constructs resources use, for `sixm lint`? Unverified; becomes a
     spike if manifest-only lint is not enough.
 13. Do FiveM resources depend on `require` enough that removing the `package` library breaks the
     porting story? Answered by the same exercise as question 8; if yes, a per-resource module loader is
