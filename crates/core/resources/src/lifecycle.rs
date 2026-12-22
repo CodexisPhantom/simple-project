@@ -14,6 +14,7 @@ use sixm_security::admission::AdmissionMode;
 use sixm_security::capability::{Capability, CapabilitySet, Grant, GrantRule, MissingGrants, Side};
 use thiserror::Error;
 
+pub use self::reload::Reload;
 use crate::config::server_cfg::Action;
 use crate::error::Error;
 use crate::manifest::{LimitCaps, Manifest, ResourceName};
@@ -28,6 +29,9 @@ const DIGEST_CHARS: usize = 12;
 
 /// Runs the scripts of resources. The scripting host is one.
 pub trait Backend {
+    /// Reads the scripts of a package without running them, and says what is wrong with them.
+    fn check(&mut self, package: &ResourcePackage) -> Result<(), String>;
+
     /// Starts the scripts of a package. When that fails, nothing of the resource may be left.
     fn start(
         &mut self,
@@ -170,16 +174,16 @@ impl fmt::Display for Change {
 
 struct Started {
     id: ResourceId,
-    package: Arc<ResourcePackage>,
+    installed: Installed,
 }
 
 impl Started {
     fn name(&self) -> &ResourceName {
-        &self.package.manifest.name
+        self.installed.name()
     }
 
     fn needs(&self, name: &ResourceName) -> bool {
-        let mut dependencies = self.package.manifest.dependencies.iter();
+        let mut dependencies = self.installed.package.manifest.dependencies.iter();
         dependencies.any(|dependency| dependency.name == *name)
     }
 }
@@ -237,7 +241,7 @@ impl<B: Backend> Lifecycle<B> {
     /// The package a resource runs from.
     pub fn package(&self, name: &ResourceName) -> Option<&Arc<ResourcePackage>> {
         let started = self.running.iter().find(|it| it.name() == name);
-        started.map(|it| &it.package)
+        started.map(|it| &it.installed.package)
     }
 
     /// What happened since the last call, in order.
@@ -354,7 +358,7 @@ impl<B: Backend> Lifecycle<B> {
 
     fn start_with_dependencies(&mut self, name: &ResourceName) -> Result<(), LifecycleError> {
         let versions = self.running.iter().map(|started| {
-            let manifest = &started.package.manifest;
+            let manifest = &started.installed.package.manifest;
             (manifest.name.clone(), manifest.version.clone())
         });
         let order = match start_order(&self.store, name, &versions.collect()) {
@@ -393,20 +397,15 @@ impl<B: Backend> Lifecycle<B> {
     }
 
     fn start_one(&mut self, installed: &Installed) -> Result<(), LifecycleError> {
-        let Installed { package, signature } = installed;
+        let package = &installed.package;
         let manifest = &package.manifest;
         self.set(&manifest.name, ResourceState::Starting);
-        let policy = &self.policy;
-        let trusted = policy
-            .trust
-            .check(package, signature.as_ref(), policy.mode)?;
-        policy.limit_caps.check(&manifest.limits)?;
-        let capabilities = policy.capabilities(manifest)?;
+        let (trusted, capabilities) = self.policy.admit(installed)?;
         let started = self.backend.start(package, capabilities);
         let id = started.map_err(LifecycleError::Scripts)?;
         self.running.push(Started {
             id,
-            package: Arc::clone(package),
+            installed: installed.clone(),
         });
         self.changes.push(Change::Started {
             resource: manifest.name.clone(),
@@ -464,6 +463,14 @@ impl<B: Backend> Lifecycle<B> {
 }
 
 impl Policy {
+    /// Who vouches for a package that may run, and what it may do.
+    fn admit(&self, installed: &Installed) -> Result<(Trusted, CapabilitySet), LifecycleError> {
+        let Installed { package, signature } = installed;
+        let trusted = self.trust.check(package, signature.as_ref(), self.mode)?;
+        self.limit_caps.check(&package.manifest.limits)?;
+        Ok((trusted, self.capabilities(&package.manifest)?))
+    }
+
     /// What a resource gets, which is all it declares or an error. A restricted command is
     /// something it declares. It may also run the ones of others that the operator grants it, such
     /// as a chat does for its players.
@@ -497,5 +504,6 @@ impl Policy {
     }
 }
 
+mod reload;
 #[cfg(test)]
 mod tests;

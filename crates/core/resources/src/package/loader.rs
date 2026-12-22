@@ -85,10 +85,16 @@ pub fn load_dir_with_config(root: &Path, config: &Config) -> Result<ResourcePack
     }
 
     let mut files: Vec<Entry> = Vec::with_capacity(declared.len());
+    let mut contents = BTreeMap::new();
     let mut total_size: u64 = 0;
     for (path, key) in declared {
         let entry = match read_declared_file(root_path, path, config) {
-            Ok(entry) => entry,
+            Ok((entry, bytes)) => {
+                if config.keep_contents {
+                    contents.insert(path.to_owned(), bytes);
+                }
+                entry
+            }
             Err(Error::ReadFile { source, .. })
                 if source.kind() == std::io::ErrorKind::NotFound =>
             {
@@ -117,10 +123,11 @@ pub fn load_dir_with_config(root: &Path, config: &Config) -> Result<ResourcePack
         digest,
         files,
         manifest_raw,
+        contents,
     })
 }
 
-fn read_declared_file(root: &Path, path: &Utf8Path, config: &Config) -> Result<Entry> {
+fn read_declared_file(root: &Path, path: &Utf8Path, config: &Config) -> Result<(Entry, Vec<u8>)> {
     let (full_path, size) = digest::resolve_regular_file(root, path)?;
     if size > config.max_file_bytes {
         return Err(Error::FileTooLarge {
@@ -140,7 +147,7 @@ fn read_declared_file(root: &Path, path: &Utf8Path, config: &Config) -> Result<E
             max: config.max_file_bytes,
         });
     }
-    Entry::from_bytes(path.as_str(), &bytes)
+    Ok((Entry::from_bytes(path.as_str(), &bytes)?, bytes))
 }
 
 /// Resolve a manifest file list path to an entry using an explicit root (helper for tests and

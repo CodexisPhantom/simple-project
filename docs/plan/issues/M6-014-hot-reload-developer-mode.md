@@ -56,9 +56,5 @@ and the M6 exit criterion's "hot reload works". This is work-order step 19.
 - Spikes that can change this issue: none. M1-010 only changes what a reload costs.
 - Budget: none — the reload path is a developer path, but the 50 ms figure is asserted because a reload
   that blocks the tick would show up as a stutter in the in-game check.
-- Path note: [scripting.md](../scripting.md#1-crates-and-modules) gives `sixm-resources` a
-  `lifecycle.rs` but no watcher module, and no `notify`-style file-watching crate is named in the plan.
-  The watcher therefore has no planned path — open question for the owner, including whether the file
-  watching crate is a new workspace dependency.
-- The debounce and rate-limit constants are configuration, not magic numbers in two places: they belong in
-  `sixm-scripting::Config` (M6-005) or `sixm-resources::config`; the plan does not say which.
+- Answered: the watcher is `sixm-resources::watch`, which compares the folders and needs no file watching
+  crate. The two times are constants there. The thread that asks it is `apps/server/src/reload.rs`.
