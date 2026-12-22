@@ -17,6 +17,7 @@ use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 
 use crate::datagram::Datagram;
+use crate::record::{ConnectionRecorder, RecordHandle, RecordKind};
 use crate::stream::Stream;
 use crate::transport::{Closed, ConnectionLike, HalfOpen, Listener, ListenerBackend, Transport};
 use crate::{NetError, Result};
@@ -66,6 +67,7 @@ pub struct SimTransport<T> {
     inner: T,
     config: SimConfig,
     clock: Arc<dyn Clock>,
+    recorder: Option<RecordHandle>,
 }
 
 impl<T: Transport> SimTransport<T> {
@@ -75,7 +77,16 @@ impl<T: Transport> SimTransport<T> {
             inner,
             config,
             clock,
+            recorder: None,
         }
+    }
+
+    /// Records the connections that are made from now on as the side above sees them: what the
+    /// link loses on the way in is not in the recording, and what it loses on the way out is.
+    /// `inner` must not record as well.
+    pub fn with_recorder(mut self, recorder: RecordHandle) -> Self {
+        self.recorder = Some(recorder);
+        self
     }
 }
 
@@ -87,16 +98,15 @@ impl<T: Transport> Transport for SimTransport<T> {
             inner: self.inner.listen(addr).await?,
             config: self.config,
             clock: Arc::clone(&self.clock),
+            recorder: self.recorder.clone(),
         })))
     }
 
     async fn connect(&self, addr: SocketAddr, alpn: &[u8]) -> Result<Self::Conn> {
         let connection = self.inner.connect(addr, alpn).await?;
-        Ok(SimConnection::new(
-            connection,
-            self.config,
-            Arc::clone(&self.clock),
-        ))
+        let clock = Arc::clone(&self.clock);
+        let recorder = self.recorder.as_ref().map(RecordHandle::connection);
+        Ok(SimConnection::new(connection, self.config, clock, recorder))
     }
 }
 
@@ -104,6 +114,7 @@ struct SimListener<C> {
     inner: Listener<C>,
     config: SimConfig,
     clock: Arc<dyn Clock>,
+    recorder: Option<RecordHandle>,
 }
 
 impl<C: ConnectionLike> ListenerBackend<SimConnection<C>> for SimListener<C> {
@@ -111,7 +122,8 @@ impl<C: ConnectionLike> ListenerBackend<SimConnection<C>> for SimListener<C> {
         Box::pin(async {
             let connection = self.inner.accept().await?;
             let clock = Arc::clone(&self.clock);
-            Ok(SimConnection::new(connection, self.config, clock))
+            let recorder = self.recorder.as_ref().map(RecordHandle::connection);
+            Ok(SimConnection::new(connection, self.config, clock, recorder))
         })
     }
 
@@ -226,11 +238,17 @@ pub struct SimConnection<C> {
     up: Arc<Direction>,
     down: Arc<Direction>,
     tasks: Arc<Tasks>,
+    recorder: Option<ConnectionRecorder>,
 }
 
 impl<C: ConnectionLike> SimConnection<C> {
     /// Must run inside a tokio runtime, like the connection it wraps.
-    fn new(inner: C, config: SimConfig, clock: Arc<dyn Clock>) -> Self {
+    fn new(
+        inner: C,
+        config: SimConfig,
+        clock: Arc<dyn Clock>,
+        recorder: Option<ConnectionRecorder>,
+    ) -> Self {
         let up = Direction::new(Link::new(config.up, config.seed), &clock);
         // Another stream of random numbers for the other direction.
         let down = Direction::new(Link::new(config.down, !config.seed), &clock);
@@ -245,36 +263,17 @@ impl<C: ConnectionLike> SimConnection<C> {
             up,
             down,
             tasks: Arc::new(Tasks { sending, receiving }),
+            recorder,
         }
     }
 
-    fn delayed(&self, stream: Stream) -> Stream {
-        let (up, down) = (self.config.up.delay, self.config.down.delay);
-        let clock = &self.up.clock;
-        stream.map_io(|reader, writer| {
-            (
-                pipe::delay_reader(reader, down, clock),
-                pipe::delay_writer(writer, up, clock),
-            )
-        })
-    }
-}
-
-impl<C: ConnectionLike> ConnectionLike for SimConnection<C> {
-    fn max_datagram_payload(&self) -> usize {
-        self.inner.max_datagram_payload()
-    }
-
-    fn send_datagram(&self, payload: &[u8]) -> Result<()> {
-        if !self.tasks.sending() {
-            return self.inner.send_datagram(payload);
+    fn record(&self, kind: RecordKind, payload: &[u8]) {
+        if let Some(recorder) = &self.recorder {
+            recorder.record(kind, payload);
         }
-        let max = self.inner.max_datagram_payload();
-        self.up.push(Datagram::from_slice(payload, max)?);
-        Ok(())
     }
 
-    async fn recv_datagram(&self) -> Result<Datagram> {
+    async fn receive(&self) -> Result<Datagram> {
         if self.tasks.receiving.is_none() {
             return self.inner.recv_datagram().await;
         }
@@ -284,6 +283,41 @@ impl<C: ConnectionLike> ConnectionLike for SimConnection<C> {
             // It has ended, so this gives the error that says how.
             _ = self.closed() => self.inner.recv_datagram().await,
         }
+    }
+
+    fn delayed(&self, stream: Stream) -> Stream {
+        let (up, down) = (self.config.up.delay, self.config.down.delay);
+        let clock = &self.up.clock;
+        let delayed = stream.map_io(|reader, writer| {
+            (
+                pipe::delay_reader(reader, down, clock),
+                pipe::delay_writer(writer, up, clock),
+            )
+        });
+        delayed.recorded(self.recorder.clone())
+    }
+}
+
+impl<C: ConnectionLike> ConnectionLike for SimConnection<C> {
+    fn max_datagram_payload(&self) -> usize {
+        self.inner.max_datagram_payload()
+    }
+
+    fn send_datagram(&self, payload: &[u8]) -> Result<()> {
+        if self.tasks.sending() {
+            let max = self.inner.max_datagram_payload();
+            self.up.push(Datagram::from_slice(payload, max)?);
+        } else {
+            self.inner.send_datagram(payload)?;
+        }
+        self.record(RecordKind::DatagramOut, payload);
+        Ok(())
+    }
+
+    async fn recv_datagram(&self) -> Result<Datagram> {
+        let datagram = self.receive().await?;
+        self.record(RecordKind::DatagramIn, datagram.as_slice());
+        Ok(datagram)
     }
 
     async fn open_stream(&self) -> Result<Stream> {
