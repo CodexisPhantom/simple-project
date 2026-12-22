@@ -83,7 +83,8 @@ All values are *initial, tune in M3/M9* unless derived here.
   dropped and counted without a reply (a reply is an oracle, [security.md](security.md) §5.1); repeated
   excess feeds the same validation disconnect counter (§7.3).
 - **Per-connection memory after admission** is bounded by construction, not by trust:
-  baseline ring ≈ 61 KB plus 2.3 KB of encoder scratch (§3 Data), the bounded queues above, and the
+  baseline ring ≈ 61 KB plus 2.3 KB of encoder scratch (§3 Data), the bounded queues above, the
+  received datagrams QUIC holds until they are read (72 of full size, ≈ 83 KB, on both ends), and the
   handle table (4 096 slots, §5.3). Nothing a client sends can grow any of these: there is no
   client-sent length that allocates. A decode that would exceed its fixed buffer is dropped whole.
 
