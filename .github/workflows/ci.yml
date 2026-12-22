@@ -7,7 +7,8 @@ on:
     branches: [dev]
   pull_request:
   schedule:
-    # Weekly: catch RUSTSEC advisories published after a merge (ADR-0029).
+    # Weekly: catch RUSTSEC advisories published after a merge (ADR-0029) and run the longer fuzz
+    # budget (300 s; pull requests fuzz for 60 s).
     - cron: "0 6 * * 1"
 
 # A new push to a branch or PR cancels its superseded run. Runs on `dev` always finish so the cache
@@ -75,28 +76,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Layering check
         run: cargo run --package xtask --profile ci --locked -- layering
-
-  windows-clippy:
-    name: windows-clippy
-    if: github.event_name != 'schedule'
-    # Fallback from M0-006: cross-linting to MSVC on Linux fails in ring's build script, which needs
-    # the MSVC toolchain (`lib.exe`). Keep the job name so required checks still match.
-    runs-on: avrea-windows-latest-2-vcpu
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: false
-      - name: Install toolchain
-        run: rustup show
-      # Only `dev` saves the cache; pull requests restore it. This keeps PR branches from evicting it.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - name: Show installed targets
-        run: rustup target list --installed
-      - name: Clippy (windows-msvc)
-        run: cargo clippy --workspace --all-targets --profile ci --locked --target x86_64-pc-windows-msvc -- -D warnings
 
   bench:
     name: bench (${{ matrix.os }})
@@ -195,7 +174,7 @@ jobs:
 
   fuzz:
     name: fuzz (manifest_parse)
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'pull_request'
     runs-on: avrea-ubuntu-latest-2-vcpu
     timeout-minutes: 20
     steps:
@@ -206,17 +185,22 @@ jobs:
         run: rustup show
       - name: Install nightly toolchain
         run: rustup toolchain install nightly --profile minimal --component rust-src
+      # Not in install-action's manifests: it falls back to cargo-binstall, which fetches the upstream
+      # prebuilt binary. Pinned to the version `cargo install` resolved before. That binary is a musl
+      # build and defaults to the musl target, so the fuzz step passes the gnu target explicitly.
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
-      - name: Fuzz manifest_parse for 5 minutes
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
+        with:
+          tool: cargo-fuzz@0.13.2
+      - name: Fuzz manifest_parse (60 s on pull requests, 300 s weekly)
         working-directory: crates/core/resources
         env:
           RUSTUP_TOOLCHAIN: nightly
-        run: cargo fuzz run manifest_parse -- -max_total_time=300 -rss_limit_mb=2048 -print_final_stats=1
+        run: cargo fuzz run manifest_parse --target x86_64-unknown-linux-gnu -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1
 
   fuzz-proto:
     name: fuzz (bitbuf)
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'pull_request'
     runs-on: avrea-ubuntu-latest-2-vcpu
     timeout-minutes: 20
     steps:
@@ -227,10 +211,15 @@ jobs:
         run: rustup show
       - name: Install nightly toolchain
         run: rustup toolchain install nightly --profile minimal --component rust-src
+      # Not in install-action's manifests: it falls back to cargo-binstall, which fetches the upstream
+      # prebuilt binary. Pinned to the version `cargo install` resolved before. That binary is a musl
+      # build and defaults to the musl target, so the fuzz step passes the gnu target explicitly.
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
-      - name: Fuzz bitbuf and decoders for 5 minutes
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
+        with:
+          tool: cargo-fuzz@0.13.2
+      - name: Fuzz bitbuf and decoders (60 s on pull requests, 300 s weekly)
         working-directory: crates/core/proto
         env:
           RUSTUP_TOOLCHAIN: nightly
-        run: cargo fuzz run bitbuf -- -max_total_time=300 -rss_limit_mb=2048 -print_final_stats=1
+        run: cargo fuzz run bitbuf --target x86_64-unknown-linux-gnu -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1

@@ -23,7 +23,7 @@ step 16 merged, because they are the same hit: one crate, two targets, one CI jo
   event payload decode, and `load`'s refusal path.
 - A corpus seeded from the existing test fixtures (the §2.4 conversion table, the state-bag caps, the
   schema fixtures).
-- The CI job: a 5-minute budget per PR and a longer nightly run, the separate workspace that
+- The CI job: a 60 s budget per PR and a 300 s weekly run, the separate workspace that
   cargo-fuzz's nightly need forces ([security.md](../security.md#6-tests)).
 - The patch-release tracking note in `sixm-scripting`'s crate doc: the vendored Lua pin and where it is
   recorded ([security.md](../security.md#81-the-lua-sandbox-and-host-function-fuzzing-r9) item 4).
@@ -44,7 +44,7 @@ step 16 merged, because they are the same hit: one crate, two targets, one CI jo
   crossing the FFI unsafely, no write outside the package store root, no Lua call produced from a fuzzed
   payload, and no chunk name escaping the resource prefix.
 - A deliberately broken argument converter (a throwaway commit) makes `host_function` fail within the
-  5-minute budget, quoted in the pull request as proof the target bites.
+  60 s pull request budget, quoted in the pull request as proof the target bites.
 - The nightly job exists in `.github/workflows/` and its first scheduled run is green, linked in the issue.
 - `sixm-scripting`'s crate doc names the vendored Lua version and the place a patch bump is recorded.
 
