@@ -25,12 +25,14 @@
 //! targets in `fuzz/` (security.md §8.1).
 //!
 //! # Entry points
-//! [`LuaHost`] (module `host`), the resources of one side; [`api`], what the program around it
+//! [`LuaHost`] (module `host`), the resources of one side; [`ScriptBackend`], what a host for another
+//! language has to do as well; [`api`], what the program around it
 //! implements for them; [`Vm`] (module `vm`), the state of one resource; [`TickBudget`] and
 //! [`TickReport`] (module `budget`), what all of them use in a tick; [`Config`]; [`ScriptError`];
 //! [`convar::ConvarView`]. The `wit_layout` integration test checks the package in `wit/`.
 #![forbid(unsafe_code)]
 
+mod backend;
 pub mod budget;
 mod call;
 mod command;
@@ -56,6 +58,7 @@ mod state_bag;
 mod typed;
 pub mod vm;
 
+pub use backend::ScriptBackend;
 pub use budget::{TickBudget, TickReport};
 pub use command::CommandInfo;
 pub use config::Config;

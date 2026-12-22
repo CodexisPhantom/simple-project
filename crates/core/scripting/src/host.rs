@@ -219,6 +219,10 @@ impl LuaHost {
         Ok(())
     }
 
+    pub(crate) fn running(&self) -> &Running {
+        &self.running
+    }
+
     /// Drops what the host keeps for a resource.
     fn forget(&self, id: ResourceId) {
         self.served.timers.forget(id);
@@ -433,7 +437,7 @@ impl LuaHost {
     }
 
     /// Reports what went wrong in exports since the last time.
-    fn take_faults(&mut self) {
+    pub(crate) fn take_faults(&mut self) {
         for (id, error) in self.running.take_faults() {
             self.failed(id, error);
         }

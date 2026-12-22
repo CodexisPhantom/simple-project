@@ -125,12 +125,13 @@ impl Vm {
 
     /// Runs `thread` for a script of another resource, which waits for the answer. It has the time
     /// of this resource, but not beyond the end of the run of the other one, whose meter is `other`.
+    /// Without one the host itself asks.
     pub(crate) fn call(
         &self,
         tick: u64,
         thread: &Thread,
         arguments: MultiValue,
-        other: &Meter,
+        other: Option<&Meter>,
     ) -> std::result::Result<(Outcome, MultiValue), Box<ScriptError>> {
         // A state that waits for an export may be called itself. Its clock runs already.
         let is_inside = self.meter.is_running();
@@ -139,7 +140,8 @@ impl Vm {
         let started = self.meter.now();
         if !is_inside {
             let own = self.meter.after(most);
-            self.meter.begin_until(own.min(other.deadline()));
+            let end = other.map_or(own, |other| own.min(other.deadline()));
+            self.meter.begin_until(end);
         }
         let ran = go_on(thread, arguments);
         let ended = if is_inside {
@@ -149,7 +151,9 @@ impl Vm {
         };
         let took = self.meter.since(started);
         self.meter.counts().ended(micros(took), outer);
-        other.counts().lent(micros(took));
+        if let Some(other) = other {
+            other.counts().lent(micros(took));
+        }
         ran.map_err(|error| {
             let is_excused = ended.is_excused;
             let error = self.explain(error, ended, &Origin::EXPORT);
@@ -157,7 +161,9 @@ impl Vm {
                 // The other one began earlier, so its time is always over first. Who used most of
                 // it is to blame, and only that one.
                 ErrorKind::Budget if is_excused || took >= most / 2 => {
-                    other.excuse();
+                    if let Some(other) = other {
+                        other.excuse();
+                    }
                     if !is_excused {
                         self.meter.overran(tick);
                     }
