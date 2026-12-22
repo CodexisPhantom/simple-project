@@ -2,6 +2,9 @@
 
 use thiserror::Error;
 
+use crate::datagram::DatagramKind;
+use crate::handle::EntityHandle;
+
 /// Errors returned by fallible `sixm-proto` operations.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum Error {
@@ -87,6 +90,66 @@ pub enum Error {
         requested: u32,
         /// Bits remaining in the buffer.
         remaining: u32,
+    },
+    /// A datagram started with a kind this protocol version does not define.
+    #[error("unknown datagram kind {found}")]
+    UnknownDatagramKind {
+        /// The 3-bit kind read.
+        found: u8,
+    },
+    /// A datagram was given to the decoder of another kind.
+    #[error("expected a {expected:?} datagram, found {found:?}")]
+    WrongDatagramKind {
+        /// The kind the decoder reads.
+        expected: DatagramKind,
+        /// The kind read.
+        found: DatagramKind,
+    },
+    /// A datagram announced more records than
+    /// [`crate::MAX_RECORDS_PER_DATAGRAM`].
+    #[error("datagram announces {count} records, over the {max}-record cap")]
+    TooManyRecords {
+        /// Announced record count.
+        count: usize,
+        /// Maximum accepted count.
+        max: usize,
+    },
+    /// Bits remained after the last record, or padding was not zero.
+    #[error("{bits} unexpected bit(s) in datagram padding")]
+    TrailingBits {
+        /// Number of offending bits.
+        bits: u32,
+    },
+    /// A snapshot named itself as its baseline.
+    #[error("snapshot {seq} cannot be its own baseline")]
+    SelfBaseline {
+        /// The snapshot's sequence number.
+        seq: u16,
+    },
+    /// A record named a handle the receiver has no entity for.
+    #[error("record for unknown handle {handle:?}")]
+    UnknownHandle {
+        /// The handle read.
+        handle: EntityHandle,
+    },
+    /// A record left fields out, but the receiver has no baseline to take them
+    /// from.
+    #[error("partial record for {handle:?} without a baseline")]
+    MissingBaseline {
+        /// The record's handle.
+        handle: EntityHandle,
+    },
+    /// A record mask set a reserved bit or both position forms.
+    #[error("invalid record mask {mask:#010b}")]
+    InvalidRecordMask {
+        /// The mask read.
+        mask: u8,
+    },
+    /// A ped record carried one of the free movement codes.
+    #[error("invalid movement state {raw}")]
+    InvalidMovement {
+        /// The 5-bit code read.
+        raw: u8,
     },
     /// The `bitcode` payload was malformed or had trailing bytes.
     #[error("invalid bitcode payload: {reason}")]
