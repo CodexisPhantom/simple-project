@@ -187,7 +187,10 @@ a server-side change, not a client release.
 `0x14` banned), `server_protocol: u16`, `server_bitcode: u16`, `limit: u16`, `message: String`.
 A `Hello` that breaks the fixed layout is a `0x10`. The server closes with the same code once the peer
 has acknowledged the `Reject`, or after 1 s. Two closes carry no `Reject`: `0x20` when no complete
-`Hello` arrived in time, `0x21` when the source IP is over its connection rate (§2.4).
+`Hello` arrived in time, `0x21` when the source IP is over its connection rate (§2.4). An admitted
+session ends with `0x22` after too many rejections (§7.3), and with `0x23` when the client does not
+read its control stream and 512 messages wait: a lost `EntitySpawned` would leave the two ends with
+different handles.
 
 `Hello` validation is fail-closed and allocation-free: the fixed-layout reader checks the magic and
 every length field against the remaining bytes before reading a variable field, `ticket` is exactly
@@ -338,6 +341,9 @@ by assumption. `input` is 2×10 bits movement axis at 1/512, 2×12 bits camera a
 buttons, 32 bits client input tick: 92 bits. A full snapshot, which has no baseline, sends
 `baseline_seq = seq`. `ack_bits` bit *i* acks `ack_snapshot_seq - i`, so zero acks nothing. Padding
 bits are zero and a decoder refuses anything else.
+
+The records of an echo and of a state update have no baseline: every field is written. The entities a
+client simulates are in its echo and never in its snapshots, which is how it learns what is its own.
 
 ### 5.3 Ped record
 
@@ -901,6 +907,8 @@ crates/core/sync/src/
   validate.rs        Verdict, validate_update, speed/teleport/state checks
   create.rs          Creator: which entities may be created, by the config, scripts or clients (§7.6)
   environment.rs     Environment: time of day and weather per bucket (§4.1)
+  players.rs         Players: runs all of this for every player, bytes in and bytes out
+  replica.rs         Replica: the client's mirror of its handles, snapshots and echoes
   interest.rs        InterestSet, selection with hysteresis and the bucket filter, announcements
   baseline.rs        BaselineRing, ack window, baseline lookup
   delta.rs           write_record: one entity's delta against a baseline
@@ -1316,6 +1324,7 @@ interest_hz = 5            # §8
 require_same_build = true  # §11
 game_build = "1794606036-7e4cf638cd8febe3"  # the server's build, §11; unset = not checked, with a warning
 budget_bytes_per_s = 20480 # §10.3
+spawn_position = [0.0, 0.0, 0.0]  # where new players appear, in metres
 allow_client_create = false       # §7.6: client entity creation, default deny
 max_vehicles_per_bucket = 256     # §7.6, initial
 max_server_peds_per_bucket = 128  # §7.6, initial

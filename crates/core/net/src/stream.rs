@@ -22,10 +22,22 @@ pub(crate) type BoxWriter = Box<dyn AsyncWrite + Send + Unpin>;
 
 /// A reliable bidirectional stream with length-prefixed framing.
 pub struct Stream {
+    reader: StreamReader,
+    writer: StreamWriter,
+}
+
+/// The receiving half of a [`Stream`].
+pub struct StreamReader {
     reader: BoxReader,
-    writer: BoxWriter,
     max_frame: usize,
     pending_len: Option<usize>,
+    recorder: Option<ConnectionRecorder>,
+}
+
+/// The sending half of a [`Stream`].
+pub struct StreamWriter {
+    writer: BoxWriter,
+    max_frame: usize,
     recorder: Option<ConnectionRecorder>,
 }
 
@@ -39,17 +51,24 @@ impl Stream {
     /// Wraps a reader and writer with a custom maximum frame payload.
     pub fn with_max_frame(reader: BoxReader, writer: BoxWriter, max_frame: usize) -> Self {
         Self {
-            reader,
-            writer,
-            max_frame,
-            pending_len: None,
-            recorder: None,
+            reader: StreamReader {
+                reader,
+                max_frame,
+                pending_len: None,
+                recorder: None,
+            },
+            writer: StreamWriter {
+                writer,
+                max_frame,
+                recorder: None,
+            },
         }
     }
 
     /// Records every message of the stream from now on.
     pub(crate) fn recorded(mut self, recorder: Option<ConnectionRecorder>) -> Self {
-        self.recorder = recorder;
+        self.reader.recorder.clone_from(&recorder);
+        self.writer.recorder = recorder;
         self
     }
 
@@ -58,16 +77,44 @@ impl Stream {
         mut self,
         map: impl FnOnce(BoxReader, BoxWriter) -> (BoxReader, BoxWriter),
     ) -> Self {
-        (self.reader, self.writer) = map(self.reader, self.writer);
+        (self.reader.reader, self.writer.writer) = map(self.reader.reader, self.writer.writer);
         self
+    }
+
+    /// The two directions, for a caller that reads and writes at the same time: neither can be
+    /// cancelled to let the other go first.
+    pub fn split(self) -> (StreamReader, StreamWriter) {
+        (self.reader, self.writer)
     }
 
     /// Maximum payload length accepted by [`read_frame`](Self::read_frame) and
     /// [`write_frame`](Self::write_frame).
     pub fn max_frame(&self) -> usize {
-        self.max_frame
+        self.reader.max_frame
     }
 
+    /// See [`StreamWriter::write_frame`].
+    pub async fn write_frame(&mut self, payload: &[u8]) -> Result<()> {
+        self.writer.write_frame(payload).await
+    }
+
+    /// See [`StreamWriter::write_control`].
+    pub async fn write_control(&mut self, message: &ControlMessage) -> Result<()> {
+        self.writer.write_control(message).await
+    }
+
+    /// See [`StreamWriter::finish`].
+    pub async fn finish(&mut self) -> Result<()> {
+        self.writer.finish().await
+    }
+
+    /// See [`StreamReader::read_frame`].
+    pub async fn read_frame(&mut self, out: &mut [u8]) -> Result<usize> {
+        self.reader.read_frame(out).await
+    }
+}
+
+impl StreamWriter {
     /// Frames and writes one message.
     ///
     /// # Cancel safety
@@ -109,7 +156,9 @@ impl Stream {
         std::future::poll_fn(|cx| Pin::new(&mut self.writer).poll_shutdown(cx)).await?;
         Ok(())
     }
+}
 
+impl StreamReader {
     /// Reads one framed message into `out`, tolerating reads split at any byte
     /// boundary. An empty message yields `0` bytes.
     ///

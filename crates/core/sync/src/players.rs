@@ -1,0 +1,443 @@
+//! The players of a server: their place in the world, what they send and what they are sent.
+//!
+//! Each step of networking.md §5 to §8 has its own module. This one runs them in order for every
+//! player, and knows neither sockets nor threads: bytes and messages come in through
+//! [`Players::receive_datagram`] and [`Players::receive_control`], and go out through
+//! [`Players::notices`] and [`Players::send`].
+
+use sixm_common::{ClientId, EntityId, SessionId, Tick};
+use sixm_proto::echo::{EchoEncoder, EchoHeader};
+use sixm_proto::record::{Baseline, Record};
+use sixm_proto::update::StateUpdateDecoder;
+use sixm_proto::{ControlMessage, HandleTable, LeaveReason, MAX_DATAGRAM_PAYLOAD};
+use sixm_telemetry::metrics::Counter;
+use sixm_world::{EntityKind, PlayerRecord, World};
+
+use crate::baseline::BaselineRing;
+use crate::config::PlayersConfig;
+use crate::create::{Creation, Creator, kind_from_wire};
+use crate::intake::{Intake, Screened};
+use crate::interest::InterestSet;
+use crate::ownership::{Notice, OwnershipTable, simulator, spawn_ped};
+use crate::snapshot::{SnapshotBuilder, View};
+use crate::state::{EntityState, Occupants, claim};
+use crate::validate::{RejectReason, Update, Validator, Verdict};
+
+/// Notices one tick has room for without allocating.
+const NOTICES: usize = 1_024;
+
+/// One player and everything the server keeps for it.
+#[derive(Debug)]
+struct Player {
+    record: PlayerRecord,
+    name: String,
+    intake: Intake,
+    interest: InterestSet,
+    /// Not selected yet: a new player does not wait for its turn.
+    is_new: bool,
+    handles: HandleTable,
+    ring: BaselineRing,
+    builder: SnapshotBuilder,
+    /// The newest input tick received, for the echo.
+    input: Tick,
+}
+
+/// Every player of the server. It allocates when created and when a player joins.
+#[derive(Debug)]
+pub struct Players {
+    config: PlayersConfig,
+    table: OwnershipTable,
+    validator: Validator,
+    creator: Creator,
+    occupants: Occupants,
+    players: Vec<Player>,
+    notices: Vec<Notice>,
+    /// The updates of the datagram being read, and the entities of the one being written.
+    updates: Vec<Update>,
+    entities: Vec<EntityId>,
+}
+
+impl Players {
+    /// Nobody yet. `rejects` counts refused updates and messages.
+    pub fn new(config: PlayersConfig, creator: Creator, rejects: Counter) -> Self {
+        Self {
+            table: OwnershipTable::new(config.ownership),
+            validator: Validator::new(config.limits, rejects),
+            creator,
+            occupants: Occupants::default(),
+            players: Vec::new(),
+            notices: Vec::with_capacity(NOTICES),
+            updates: Vec::with_capacity(usize::from(u8::MAX)),
+            entities: Vec::with_capacity(config.snapshot.records()),
+            config,
+        }
+    }
+
+    /// How many there are.
+    pub fn len(&self) -> usize {
+        self.players.len()
+    }
+
+    /// Whether there is nobody.
+    pub fn is_empty(&self) -> bool {
+        self.players.is_empty()
+    }
+
+    /// The newest input tick of a player, 0 before its first state update.
+    pub fn input_tick(&self, client: ClientId) -> Tick {
+        self.index(client)
+            .map_or(Tick(0), |index| self.players[index].input)
+    }
+
+    /// Gives an admitted player a ped, and tells everyone about each other. `None` when the world
+    /// is full.
+    pub fn join(
+        &mut self,
+        world: &mut World,
+        session: SessionId,
+        name: &str,
+        now: Tick,
+    ) -> Option<ClientId> {
+        // The lowest free id, so that ids stay small and dense.
+        let client = (0..=u16::MAX)
+            .map(ClientId)
+            .find(|&id| self.players.iter().all(|other| other.record.client != id))?;
+        let mut record = PlayerRecord::new(client, session, self.config.spawn_position);
+        spawn_ped(world, &mut record, self.config.ped_model).ok()?;
+
+        let joined = |session: SessionId, name: &str| ControlMessage::PlayerJoined {
+            session: session.0,
+            name: name.to_owned(),
+        };
+        for other in &self.players {
+            self.notices.push(Notice {
+                client,
+                message: joined(other.record.session, &other.name),
+            });
+            self.notices.push(Notice {
+                client: other.record.client,
+                message: joined(session, name),
+            });
+        }
+        let snapshot = &self.config.snapshot;
+        self.players.push(Player {
+            record,
+            name: name.to_owned(),
+            intake: Intake::new(&self.config.limits, now),
+            interest: InterestSet::new(snapshot, self.config.interest),
+            is_new: true,
+            handles: HandleTable::new(),
+            ring: BaselineRing::new(snapshot),
+            builder: SnapshotBuilder::new(snapshot),
+            input: Tick(0),
+        });
+        Some(client)
+    }
+
+    /// Takes a player out of the world, and tells the others.
+    pub fn leave(&mut self, world: &mut World, client: ClientId, reason: LeaveReason, now: Tick) {
+        let Some(index) = self.index(client) else {
+            return;
+        };
+        let player = self.players.remove(index);
+        self.table.disconnect(world, player.record, now);
+        // Its id goes to the next player, who must not pay for this one.
+        self.validator.forget(client);
+        self.creator.forget(client);
+        self.notices.retain(|notice| notice.client != client);
+        let session = player.record.session.0;
+        for other in &self.players {
+            self.notices.push(Notice {
+                client: other.record.client,
+                message: ControlMessage::PlayerLeft { session, reason },
+            });
+        }
+    }
+
+    /// Handles a datagram of `client`. `false` when it broke the rules so often that its session
+    /// must end, with [`LeaveReason::Validation`].
+    #[must_use]
+    pub fn receive_datagram(
+        &mut self,
+        world: &mut World,
+        client: ClientId,
+        bytes: &[u8],
+        now: Tick,
+    ) -> bool {
+        let Some(index) = self.index(client) else {
+            return true;
+        };
+        let player = &mut self.players[index];
+        self.updates.clear();
+        match read_update(player, world, bytes, now, &mut self.updates) {
+            Screened::Pass => {}
+            Screened::Drop => return true,
+            Screened::Refuse(reason) => return self.refuse(client, now, reason),
+        }
+        let (table, notices) = (&mut self.table, &mut self.notices);
+        for update in &self.updates {
+            let verdict = self.validator.receive(world, table, update, now, notices);
+            if verdict == Verdict::Disconnect {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Handles a message of the control stream of `client`. The result is that of
+    /// [`receive_datagram`](Self::receive_datagram).
+    #[must_use]
+    pub fn receive_control(
+        &mut self,
+        world: &mut World,
+        client: ClientId,
+        message: &ControlMessage,
+        now: Tick,
+    ) -> bool {
+        let Some(index) = self.index(client) else {
+            return true;
+        };
+        let player = &mut self.players[index];
+        match player.intake.control(message, now) {
+            Screened::Pass => {}
+            Screened::Drop => return true,
+            Screened::Refuse(reason) => return self.refuse(client, now, reason),
+        }
+        match *message {
+            ControlMessage::SeatRequest { vehicle, seat } => {
+                let vehicle = EntityId::from_bits(vehicle);
+                self.table
+                    .request_seat(client, vehicle, seat, &mut self.notices);
+            }
+            ControlMessage::SeatRelease { vehicle, seat } => {
+                let vehicle = EntityId::from_bits(vehicle);
+                self.table.release_seat(world, client, vehicle, seat);
+            }
+            ControlMessage::EntityCreateRequest {
+                kind,
+                model,
+                position,
+                heading,
+            } => {
+                let creation = Creation {
+                    kind: kind_from_wire(kind),
+                    model,
+                    position,
+                    heading,
+                    bucket: player.record.bucket,
+                };
+                let (record, notices) = (&player.record, &mut self.notices);
+                self.creator.request(world, record, &creation, now, notices);
+            }
+            // Leaving the entity out for a while comes with the client that reports it (M4-007),
+            // and the resource messages with the transfer (M6-027).
+            _ => {}
+        }
+        true
+    }
+
+    /// To be called in a tick in which `client` sent more datagrams than it may. The result is
+    /// that of [`receive_datagram`](Self::receive_datagram).
+    #[must_use]
+    pub fn flooded(&mut self, client: ClientId, now: Tick) -> bool {
+        let Some(index) = self.index(client) else {
+            return true;
+        };
+        match self.players[index].intake.flooded(now) {
+            Screened::Refuse(reason) => self.refuse(client, now, reason),
+            Screened::Pass | Screened::Drop => true,
+        }
+    }
+
+    /// Runs the ownership pass, then selects again what each player whose turn it is sees. To be
+    /// called once per tick, after what was received in it.
+    pub fn tick(&mut self, world: &mut World, now: Tick) {
+        self.table.tick(world, now, &mut self.notices);
+        self.occupants.refresh(world);
+        for player in &mut self.players {
+            let client = player.record.client;
+            if !player.is_new && !player.interest.is_due(client, now) {
+                continue;
+            }
+            player.is_new = false;
+            player
+                .interest
+                .select(world, &self.occupants, &player.record);
+            let (handles, ring) = (&mut player.handles, &mut player.ring);
+            player
+                .interest
+                .announce(world, client, handles, ring, &mut self.notices);
+        }
+    }
+
+    /// Takes the messages for the control streams, oldest first. They go out before what
+    /// [`send`](Self::send) gives, which may name an entity they announce.
+    pub fn notices(&mut self) -> impl Iterator<Item = Notice> + '_ {
+        self.notices.drain(..)
+    }
+
+    /// Passes the datagrams of this tick to `send`: to every player an echo of what it simulates,
+    /// and a snapshot of the rest at the snapshot rate (networking.md §4).
+    pub fn send(&mut self, world: &World, now: Tick, mut send: impl FnMut(ClientId, &[u8])) {
+        for player in &mut self.players {
+            let client = player.record.client;
+            write_echo(world, &self.occupants, player, now, |datagram| {
+                send(client, datagram);
+            });
+            if !is_snapshot_tick(client, now, self.config.snapshot_hz) {
+                continue;
+            }
+            // What the player simulates itself comes back in the echo.
+            let remote = |entity: &&EntityId| simulator(world, **entity) != Some(client);
+            self.entities.clear();
+            self.entities
+                .extend(player.interest.members().iter().filter(remote));
+            let view = View {
+                world,
+                occupants: &self.occupants,
+                entities: &self.entities,
+                handles: &player.handles,
+            };
+            let header = player.builder.begin(now, player.ring.newest_acked());
+            let baseline = header.baseline.and_then(|seq| player.ring.baseline(seq));
+            let written = player.builder.write_datagrams(
+                &header,
+                &view,
+                |handle| baseline?.state(handle),
+                |datagram| send(client, datagram),
+            );
+            debug_assert!(written.is_ok(), "{written:?}");
+            player.ring.push(header.seq, player.builder.sent());
+        }
+    }
+
+    fn index(&self, client: ClientId) -> Option<usize> {
+        self.players
+            .iter()
+            .position(|player| player.record.client == client)
+    }
+
+    fn refuse(&mut self, client: ClientId, now: Tick, reason: RejectReason) -> bool {
+        self.validator.refuse(client, now, reason) != Verdict::Disconnect
+    }
+}
+
+/// Reads a state update into `updates`. Nothing of a datagram that cannot be read to its end is
+/// kept, not even its acks.
+fn read_update(
+    player: &mut Player,
+    world: &World,
+    bytes: &[u8],
+    now: Tick,
+    updates: &mut Vec<Update>,
+) -> Screened {
+    const UNREADABLE: Screened = Screened::Refuse(RejectReason::Range);
+    let Ok(mut decoder) = StateUpdateDecoder::new(bytes) else {
+        return UNREADABLE;
+    };
+    let header = *decoder.header();
+    let screened = player.intake.state_update(&header, now);
+    if screened != Screened::Pass {
+        return screened;
+    }
+    // Without a baseline: an owner writes its records in full.
+    let baseline = |handle| {
+        let kind = world.kind(player.handles.resolve(handle)?)?;
+        Some(match kind {
+            EntityKind::Ped => Baseline::Ped(None),
+            EntityKind::Vehicle => Baseline::Vehicle(None),
+        })
+    };
+    loop {
+        let (handle, state) = match decoder.next(baseline) {
+            Ok(Some(Record::Ped(handle, state))) => (handle, EntityState::Ped(state)),
+            Ok(Some(Record::Vehicle(handle, state))) => (handle, EntityState::Vehicle(state)),
+            Ok(None) => break,
+            Err(_) => return UNREADABLE,
+        };
+        if let Some(entity) = player.handles.resolve(handle) {
+            updates.push(Update {
+                client: player.record.client,
+                entity,
+                claim: claim(&state),
+                tick: header.tick,
+            });
+        }
+    }
+    player.ring.ack(header.ack);
+    player.input = header.input.tick;
+    Screened::Pass
+}
+
+/// What `player` simulates, as the server has it.
+fn write_echo(
+    world: &World,
+    occupants: &Occupants,
+    player: &Player,
+    now: Tick,
+    send: impl FnOnce(&[u8]),
+) {
+    let header = EchoHeader {
+        tick: now,
+        ack_snapshot_seq: player.ring.newest_acked().unwrap_or_default(),
+        ack_input_seq: player.input.0 as u16,
+    };
+    let mut buffer = [0; MAX_DATAGRAM_PAYLOAD];
+    let client = player.record.client;
+    let write = |buffer| {
+        let mut out = EchoEncoder::new(buffer, &header)?;
+        for &entity in player.interest.members() {
+            if simulator(world, entity) != Some(client) {
+                continue;
+            }
+            let state = EntityState::read(world, occupants, &player.handles, entity);
+            let Some((handle, state)) = player.handles.lookup(entity).zip(state) else {
+                continue;
+            };
+            let written = match state {
+                EntityState::Ped(ped) => out.write_ped(handle, &ped, None)?.is_some(),
+                EntityState::Vehicle(vehicle) => {
+                    out.write_vehicle(handle, &vehicle, None)?.is_some()
+                }
+            };
+            if !written {
+                break;
+            }
+        }
+        out.finish()
+    };
+    let written: sixm_proto::Result<&[u8]> = write(&mut buffer);
+    match written {
+        Ok(datagram) => send(datagram),
+        Err(error) => debug_assert!(false, "{error}"),
+    }
+}
+
+/// Spreads `hz` snapshots over the 30 ticks of a second, and the players over the ticks. At 20 Hz
+/// it is every tick where `(tick + client) % 3` is not zero.
+fn is_snapshot_tick(client: ClientId, now: Tick, hz: u16) -> bool {
+    let turn = u64::from(now.0) + u64::from(client.0);
+    let sent = |ticks: u64| ticks * u64::from(hz) / 30;
+    sent(turn + 1) > sent(turn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshots_are_spread_over_the_ticks() {
+        for client in 0..4 {
+            for tick in 0..60 {
+                let is_due = is_snapshot_tick(ClientId(client), Tick(tick), 20);
+                assert_eq!(is_due, !(tick + u32::from(client)).is_multiple_of(3));
+            }
+        }
+        for hz in [1, 7, 10, 20, 30, 60] {
+            let count = (0..300)
+                .filter(|&tick| is_snapshot_tick(ClientId(5), Tick(tick), hz))
+                .count();
+            assert_eq!(count, usize::from(hz.min(30)) * 10, "{hz} Hz");
+        }
+    }
+}

@@ -54,13 +54,19 @@ impl BaselineRing {
         snapshot.acked = false;
         snapshot.peds.clear();
         snapshot.vehicles.clear();
-        for Sent { handle, state, .. } in sent {
-            match state {
-                EntityState::Ped(ped) => push_within(&mut snapshot.peds, Ped::pack(*handle, ped)),
-                EntityState::Vehicle(vehicle) => {
-                    push_within(&mut snapshot.vehicles, Vehicle::pack(*handle, vehicle));
-                }
-            }
+        snapshot.add(sent);
+    }
+
+    /// Adds records to the snapshot `seq`, which a client receives in several datagrams, or keeps
+    /// a new one as [`push`](Self::push) does.
+    pub fn add(&mut self, seq: SnapshotSeq, sent: &[Sent]) {
+        match self
+            .snapshots
+            .iter_mut()
+            .find(|snapshot| snapshot.seq == Some(seq))
+        {
+            Some(snapshot) => snapshot.add(sent),
+            None => self.push(seq, sent),
         }
     }
 
@@ -127,6 +133,17 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    fn add(&mut self, sent: &[Sent]) {
+        for Sent { handle, state, .. } in sent {
+            match state {
+                EntityState::Ped(ped) => push_within(&mut self.peds, Ped::pack(*handle, ped)),
+                EntityState::Vehicle(vehicle) => {
+                    push_within(&mut self.vehicles, Vehicle::pack(*handle, vehicle));
+                }
+            }
+        }
+    }
+
     /// The state of an entity, `None` when the snapshot had no record of it.
     pub fn state(&self, handle: EntityHandle) -> Option<EntityState> {
         let ped = self.peds.iter().find(|ped| ped.handle == handle);
