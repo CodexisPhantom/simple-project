@@ -79,14 +79,19 @@ impl Environment {
         self.version.map(|_| self.weather)
     }
 
-    /// Advances the clock by `elapsed` and tells the game what changed: at most one call per
-    /// value, and none in most frames.
-    pub fn update(&mut self, world: &dyn World, elapsed: Duration) {
+    /// Advances the clock by `elapsed`, game or no game.
+    pub fn advance(&mut self, elapsed: Duration) {
+        if self.version.is_some() {
+            let minutes = self.minutes + elapsed.as_secs_f64() * self.clock_rate;
+            self.minutes = minutes.rem_euclid(DAY);
+        }
+    }
+
+    /// Tells the game what changed: at most one call per value, and none in most frames.
+    pub fn apply(&mut self, world: &dyn World) {
         if self.version.is_none() {
             return;
         }
-        let minutes = self.minutes + elapsed.as_secs_f64() * self.clock_rate;
-        self.minutes = minutes.rem_euclid(DAY);
         let minute = self.minutes as u16;
         self.minute_applied.apply("time of day", minute, |minute| {
             world.set_time_of_day(minute)

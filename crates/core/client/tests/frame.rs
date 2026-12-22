@@ -287,6 +287,37 @@ fn a_game_that_stood_still_goes_on_with_the_newest_datagrams() {
 }
 
 #[test]
+fn the_sky_of_the_game_is_that_of_the_server() {
+    let mut play = Play::new();
+    let say = |play: &mut Play, version, minute_of_day, weather| {
+        let message = ControlMessage::Environment {
+            version,
+            minute_of_day,
+            weather,
+        };
+        assert!(play.net.message(play.clock.monotonic_us(), message));
+    };
+    let sky = |play: &Play| (play.game.sky().minute_of_day, play.game.sky().weather);
+    play.tick(STILL);
+    assert_eq!(sky(&play), (None, None), "the server said nothing yet");
+    say(&mut play, 1, 600, 3);
+    play.frame();
+    assert_eq!(sky(&play), (Some(600), Some(3)));
+
+    // A minute of the game per second, however the frames come. The heartbeat waits for a frame.
+    play.clock.advance(2_500_000);
+    play.frame();
+    assert_eq!(sky(&play), (Some(602), Some(3)));
+    say(&mut play, 2, 700, 4);
+    play.clock.advance(3_000_000);
+    play.frame();
+    assert_eq!(sky(&play), (Some(703), Some(4)));
+    say(&mut play, 2, 5, 5);
+    play.frame();
+    assert_eq!(sky(&play), (Some(703), Some(4)), "not newer");
+}
+
+#[test]
 fn each_step_is_measured() {
     let mut play = Play::new();
     let stats = play.tick(STILL);

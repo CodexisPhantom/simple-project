@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use sixm_client_core::FrameStats;
+use sixm_game_api::fake::Sky;
 use sixm_net::record::ReplayOutcome;
 use sixm_net::sim::SimConfig;
 use sixm_telemetry::position_log::PositionLogStats;
@@ -43,6 +44,8 @@ pub struct Counts {
     pub rides: u64,
     /// Times it got no seat.
     pub seat_denials: u64,
+    /// The time of day and the weather in the game of the bot, at the end.
+    pub sky: Sky,
     /// Of a run in real time: a replay takes another time for each.
     pub slowest_frame: FrameStats,
     pub log: Option<PositionLogStats>,
@@ -191,6 +194,15 @@ impl Report {
             ("rides", counts.rides.into()),
             ("seat_denials", counts.seat_denials.into()),
         ]);
+        let Sky {
+            minute_of_day,
+            weather,
+        } = counts.sky;
+        let sky = [("minute_of_day", minute_of_day), ("weather", weather)];
+        fields.extend(
+            sky.into_iter()
+                .filter_map(|(name, it)| Some((name, it?.into()))),
+        );
         if let Some(SimConfig { up, down, seed }) = self.link {
             let rtt = u64::try_from((up.delay + down.delay).as_millis()).unwrap_or(u64::MAX);
             fields.extend([

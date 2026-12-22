@@ -2,6 +2,7 @@
 //! frame").
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use sixm_common::{EntityId, Tick};
 use sixm_game_api::Game;
@@ -9,14 +10,16 @@ use sixm_proto::control::Seat;
 use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::update::InputFrame;
 use sixm_proto::{ControlMessage, MAX_DATAGRAM_PAYLOAD, PedFlags, PedState, Welcome};
-use sixm_sync::{EntityState, seat_position};
+use sixm_sync::{EntityState, EnvironmentConfig, seat_position};
 use sixm_telemetry::position_log::EventKind;
 use sixm_telemetry::{Clock, MonotonicUs};
 
 use crate::entity::{Change, FrameMoves};
+use crate::environment::Environment;
 use crate::local::{Local, OwnPed};
 use crate::metrics::{ClientMetrics, Meter};
 use crate::ownership::{SeatRefusal, SeatState, Seats};
+use crate::pace::Pace;
 use crate::position_log::{ObserverLog, OwnerLog, PositionLogs};
 use crate::session::Session;
 
@@ -45,7 +48,7 @@ pub struct FrameStats {
     /// Reading what the server sent, in µs.
     pub inbound_us: u32,
     /// The own ped and the vehicle it drives: correcting them, reading them, and writing the state
-    /// update.
+    /// update. The time of day and the weather too.
     pub local_us: u32,
     /// The entities of the others: spawning and moving them.
     pub remote_us: u32,
@@ -72,28 +75,6 @@ impl FrameStats {
     }
 }
 
-/// Picks the frames that simulate a tick: a game has another rate, and one that changes.
-#[derive(Debug)]
-struct Pace {
-    tick_us: i64,
-    /// When the next tick is due. `None` before the first.
-    due_us: Option<i64>,
-}
-
-impl Pace {
-    fn is_due(&mut self, now: MonotonicUs) -> bool {
-        let due = self.due_us.unwrap_or(now.0);
-        // A frame that comes a little early is nearer than the one after it.
-        if now.0 < due - self.tick_us / 4 {
-            return false;
-        }
-        // From tick to tick and not from frame to frame, or the rate would be too low. What a slow
-        // game missed is not made up for.
-        self.due_us = Some((due + self.tick_us).max(now.0));
-        true
-    }
-}
-
 /// One session, from its `Welcome` on, a frame at a time.
 pub struct ClientFrame {
     clock: Arc<dyn Clock>,
@@ -101,6 +82,9 @@ pub struct ClientFrame {
     stopwatch: Arc<dyn Clock>,
     session: Session,
     pace: Pace,
+    environment: Environment,
+    /// When it was the time that `environment` says.
+    environment_at: MonotonicUs,
     local: Local,
     seats: Seats,
     seat_offsets: [[f32; 3]; SEAT_COUNT],
@@ -118,10 +102,10 @@ impl ClientFrame {
     pub fn new(welcome: &Welcome, clock: Arc<dyn Clock>, stopwatch: Arc<dyn Clock>) -> Self {
         Self {
             session: Session::new(welcome, clock.monotonic_us()),
-            pace: Pace {
-                tick_us: 1_000_000 / i64::from(welcome.tick_hz.max(1)),
-                due_us: None,
-            },
+            pace: Pace::new(welcome.tick_hz),
+            // No message says the rate of the server: a heartbeat corrects another one.
+            environment: Environment::new(EnvironmentConfig::default().clock_rate),
+            environment_at: clock.monotonic_us(),
             local: Local::default(),
             seats: Seats::default(),
             seat_offsets: [[0.0; 3]; SEAT_COUNT],
@@ -223,6 +207,15 @@ impl ClientFrame {
             ControlMessage::TimeSync { server_tick, .. } => {
                 self.session.time_sync(Tick(server_tick), at);
             }
+            ControlMessage::Environment {
+                version,
+                minute_of_day,
+                weather,
+            } => {
+                // It may have waited for a game that stood still.
+                self.advance_environment(at);
+                self.environment.receive(version, minute_of_day, weather);
+            }
             _ => {}
         }
     }
@@ -279,6 +272,7 @@ impl ClientFrame {
         let now = self.clock.monotonic_us();
         let started = self.stopwatch.monotonic_us();
         link.deliver(self);
+        self.advance_environment(now);
         stats.datagrams = std::mem::take(&mut self.datagrams);
         stats.unreadable = std::mem::take(&mut self.unreadable);
         let read = self.stopwatch.monotonic_us();
@@ -287,6 +281,7 @@ impl ClientFrame {
             let vehicle_m = self.seats.correct(game, &self.session);
             stats.corrected_m = stats.corrected_m.or(vehicle_m);
             self.settle_seat(game, now, link);
+            self.environment.apply(game.world());
         }
         // The ticks go on, whether there is something to say or not.
         let is_due = self.pace.is_due(now);
@@ -306,6 +301,14 @@ impl ClientFrame {
         stats.remote_us = between(said, shown);
         stats.outbound_us = between(shown, done);
         stats
+    }
+
+    fn advance_environment(&mut self, to: MonotonicUs) {
+        // Never back: a message can come after `to` was read.
+        if let Ok(elapsed @ 1..) = u64::try_from(to.0 - self.environment_at.0) {
+            self.environment.advance(Duration::from_micros(elapsed));
+            self.environment_at = to;
+        }
     }
 
     fn settle_seat(&mut self, game: &dyn Game, now: MonotonicUs, link: &mut impl Link) {
@@ -464,6 +467,11 @@ impl ClientFrame {
         &self.session
     }
 
+    /// The time of day and the weather of the server.
+    pub fn environment(&self) -> &Environment {
+        &self.environment
+    }
+
     /// The position logs so far.
     pub fn logs(&self) -> &PositionLogs {
         &self.logs
@@ -472,35 +480,5 @@ impl ClientFrame {
     /// Ends the session, and gives the position logs to finish.
     pub fn into_logs(self) -> PositionLogs {
         self.logs
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ticks_keep_their_rate_at_any_frame_rate() {
-        for (fps, expected) in [(30, 300), (45, 300), (60, 300), (144, 300), (20, 200)] {
-            let mut pace = Pace {
-                tick_us: 33_333,
-                due_us: None,
-            };
-            let frame_at = |frame: i64| MonotonicUs(5_000_000 + frame * 1_000_000 / fps);
-            let frames: Vec<_> = (0..10 * fps).map(frame_at).collect();
-            let ticks: Vec<_> = frames.into_iter().filter(|at| pace.is_due(*at)).collect();
-            assert!(
-                ticks.len().abs_diff(expected) <= 1,
-                "{} ticks at {fps} Hz",
-                ticks.len()
-            );
-            // Never later than one frame.
-            let gaps = ticks.windows(2).map(|pair| pair[1].0 - pair[0].0);
-            let widest = gaps.max().expect("ticks");
-            assert!(
-                widest <= 33_333 + 1_000_000 / fps,
-                "{widest} us at {fps} Hz"
-            );
-        }
     }
 }
