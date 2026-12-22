@@ -111,6 +111,16 @@ fn ped_flags(world: &World, ped: EntityId) -> PedFlags {
     flags
 }
 
+/// The seat of the world a control message names.
+pub(crate) fn seat(seat: Seat) -> sixm_world::Seat {
+    match seat {
+        Seat::Driver => sixm_world::Seat::Driver,
+        Seat::FrontRight => sixm_world::Seat::FrontRight,
+        Seat::RearLeft => sixm_world::Seat::RearLeft,
+        Seat::RearRight => sixm_world::Seat::RearRight,
+    }
+}
+
 fn movement(state: sixm_world::MovementState) -> MovementState {
     use sixm_world::MovementState as World;
     match state {
