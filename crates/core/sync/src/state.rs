@@ -73,6 +73,12 @@ impl Occupants {
         }
     }
 
+    /// The peds in `vehicle`.
+    pub fn aboard(&self, vehicle: EntityId) -> impl Iterator<Item = EntityId> + '_ {
+        let seats = self.seats.get(vehicle.index() as usize);
+        seats.into_iter().flatten().flatten().copied()
+    }
+
     /// The occupants of `vehicle` that the client knows. One it was not told about yet cannot be
     /// named; the seat is sent when it can.
     fn occupancy(&self, vehicle: EntityId, handles: &HandleTable) -> Occupancy {

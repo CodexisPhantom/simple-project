@@ -10,9 +10,12 @@ use scene::Scene;
 use sixm_common::Tick;
 use sixm_proto::ControlMessage;
 use sixm_proto::control::{Seat, TakebackReason};
-use sixm_sync::{Intake, Limits, Screened, Update, Validator, Verdict};
+use sixm_sync::{
+    Intake, InterestConfig, InterestSet, Limits, Occupants, Screened, SnapshotConfig, Update,
+    Validator, Verdict,
+};
 use sixm_telemetry::metrics::Registry;
-use sixm_world::StateClaim;
+use sixm_world::{EntityKind, Focus, StateClaim};
 use town::{ANA, BEN, CLEO, Town};
 
 thread_local! {
@@ -145,5 +148,29 @@ fn no_alloc_when_messages_are_refused() {
     let allocations = ALLOCATIONS.with(Cell::get) - before;
     assert_eq!(rejects.get(), refused);
     assert!(refused > 100, "{refused}");
+    assert_eq!(allocations, 0);
+}
+
+#[test]
+fn no_alloc_in_the_selection_of_a_set() {
+    let mut town = Town::new();
+    for index in 0..200 {
+        let kind = [EntityKind::Ped, EntityKind::Vehicle][index % 2];
+        let position = [index as f32 * 0.5 - 50.0, 5.0, 0.0];
+        town.world.spawn(kind, 1, position, 0.0, 0).expect("room");
+    }
+    let mut occupants = Occupants::default();
+    occupants.refresh(&town.world);
+    let mut set = InterestSet::new(&SnapshotConfig::default(), InterestConfig::default());
+    let mut viewer = town.players[0];
+    let before = ALLOCATIONS.with(Cell::get);
+    let mut changes = 0;
+    for step in 0..100 {
+        viewer.focus = Focus::Camera([step as f32 - 50.0, 0.0, 0.0]);
+        let diff = set.select(&town.world, &occupants, &viewer);
+        changes += diff.entered.len() + diff.left.len();
+    }
+    let allocations = ALLOCATIONS.with(Cell::get) - before;
+    assert!(changes > 100, "{changes}");
     assert_eq!(allocations, 0);
 }

@@ -26,3 +26,7 @@ harness = false
 [[bench]]
 name = "validate_update"
 harness = false
+
+[[bench]]
+name = "interest_select_2048"
+harness = false
