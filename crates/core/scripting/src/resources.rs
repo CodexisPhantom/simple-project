@@ -1,0 +1,199 @@
+//! What a script knows of the resources of its side, and the files and the orders it may ask for
+//! (scripting.md §9). [`LuaHost`] is what a [`Lifecycle`](sixm_resources::Lifecycle) runs.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use sixm_resources::config::server_cfg::Action;
+use sixm_resources::{Backend, ResourceName, ResourcePackage};
+use sixm_security::ResourceId;
+use sixm_security::capability::{CapabilitySet, Side};
+
+use crate::call::{Caller, HostResult, missing};
+use crate::convert::Bytes;
+use crate::generated::api::Resources;
+use crate::generated::types::{ErrorKind, HostError, ResourceState};
+use crate::host::{LuaHost, Script};
+use crate::running::Running;
+
+/// Orders that may wait for the end of a tick. A script that gives more is wrong.
+const MAX_ORDERS: usize = 64;
+
+/// What a script wants done to a resource. It is done after the tick: a resource cannot be taken
+/// down while it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Order {
+    /// The resource the script is of.
+    pub by: ResourceName,
+    /// What to do.
+    pub action: Action,
+    /// The resource to do it to.
+    pub resource: ResourceName,
+}
+
+pub(crate) struct LocalResources {
+    side: Side,
+    running: Weak<Running>,
+    /// What the lifecycle said. Empty in a host without one.
+    states: Mutex<BTreeMap<String, ResourceState>>,
+    orders: Mutex<Vec<Order>>,
+}
+
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl LocalResources {
+    pub(crate) fn new(side: Side, running: &Arc<Running>) -> Self {
+        Self {
+            side,
+            running: Arc::downgrade(running),
+            states: Mutex::default(),
+            orders: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn take_orders(&self) -> Vec<Order> {
+        std::mem::take(&mut lock(&self.orders))
+    }
+
+    fn state(&self, name: &str) -> ResourceState {
+        if let Some(&state) = lock(&self.states).get(name) {
+            return state;
+        }
+        let running = self.running.upgrade();
+        match running.and_then(|running| running.named(name)) {
+            Some(_) => ResourceState::Started,
+            None => ResourceState::Absent,
+        }
+    }
+
+    fn order(&self, caller: &Caller, action: Action, name: &str, what: &str) -> HostResult<()> {
+        if self.side == Side::Client {
+            return missing(what);
+        }
+        let unknown = || HostError::new(ErrorKind::NotFound, format!("there is no `{name}`"));
+        if self.state(name) == ResourceState::Absent {
+            return Err(unknown());
+        }
+        let resource = ResourceName::parse(name).map_err(|_| unknown())?;
+        let mut orders = lock(&self.orders);
+        if orders.len() == MAX_ORDERS {
+            let why = format!("{MAX_ORDERS} orders wait for the end of the tick already");
+            return Err(HostError::new(ErrorKind::RateLimited, why));
+        }
+        orders.push(Order {
+            by: caller.resource().clone(),
+            action,
+            resource,
+        });
+        Ok(())
+    }
+}
+
+impl Resources for LocalResources {
+    fn get_current_name(&self, caller: &Caller) -> HostResult<String> {
+        Ok(caller.resource().to_string())
+    }
+
+    fn get_state(&self, caller: &Caller, name: &str) -> HostResult<ResourceState> {
+        Ok(match self.state(name) {
+            // It runs its first lines, and nobody told this host.
+            ResourceState::Absent if caller.resource().as_str() == name => ResourceState::Starting,
+            state => state,
+        })
+    }
+
+    fn get_all(&self, _: &Caller) -> HostResult<Vec<(String, ResourceState)>> {
+        let states = lock(&self.states);
+        Ok(states
+            .iter()
+            .map(|(name, &it)| (name.clone(), it))
+            .collect())
+    }
+
+    fn load_file(&self, caller: &Caller, path: &str) -> HostResult<Bytes> {
+        let package = caller.package();
+        // A script is in the package too, and not for scripts to read.
+        let package = package.filter(|it| it.manifest.files.iter().any(|file| file == path));
+        match package.and_then(|package| package.read(path)) {
+            Some(Ok(bytes)) => Ok(Bytes(bytes)),
+            Some(Err(error)) => Err(HostError::new(ErrorKind::NotFound, error.to_string())),
+            None => {
+                let why = format!("`{path}` is not in the `files` of the manifest");
+                Err(HostError::new(ErrorKind::NotFound, why))
+            }
+        }
+    }
+
+    fn ensure(&self, caller: &Caller, name: &str) -> HostResult<()> {
+        self.order(caller, Action::Ensure, name, "resources.ensure")
+    }
+
+    fn start(&self, caller: &Caller, name: &str) -> HostResult<()> {
+        self.order(caller, Action::Start, name, "resources.start")
+    }
+
+    fn stop(&self, caller: &Caller, name: &str) -> HostResult<()> {
+        self.order(caller, Action::Stop, name, "resources.stop")
+    }
+
+    fn restart(&self, caller: &Caller, name: &str) -> HostResult<()> {
+        self.order(caller, Action::Restart, name, "resources.restart")
+    }
+}
+
+impl Backend for LuaHost {
+    fn start(
+        &mut self,
+        package: &Arc<ResourcePackage>,
+        capabilities: CapabilitySet,
+    ) -> Result<ResourceId, String> {
+        let manifest = &package.manifest;
+        let own = match self.side() {
+            Side::Server => &manifest.server_scripts,
+            Side::Client => &manifest.client_scripts,
+        };
+        let files: Vec<_> = manifest.shared_scripts.iter().chain(own).collect();
+        let sources = files.iter().map(|file| {
+            let source = package.read(file.as_str());
+            let source = source.ok_or_else(|| format!("{file} is not in the package"))?;
+            let source = source.map_err(|error| error.to_string())?;
+            String::from_utf8(source).map_err(|_| format!("{file} is not UTF-8"))
+        });
+        let sources = sources.collect::<Result<Vec<_>, _>>();
+        let sources = sources.map_err(|why| format!("{}: {why}", manifest.name))?;
+        let scripts = files.iter().zip(&sources);
+        let scripts = scripts.map(|(file, source)| Script {
+            file: file.as_str(),
+            source,
+        });
+        let scripts: Vec<_> = scripts.collect();
+        let started = self.start_from(manifest, capabilities, &scripts, Some(Arc::clone(package)));
+        started.map_err(|error| error.to_string())
+    }
+
+    fn stop(&mut self, id: ResourceId) {
+        self.stop(id);
+    }
+
+    fn take_ended(&mut self) -> Vec<(ResourceId, String)> {
+        std::mem::take(&mut self.ended)
+    }
+
+    fn note(&mut self, name: &ResourceName, state: &sixm_resources::ResourceState) {
+        use sixm_resources::ResourceState as Known;
+        let state = match state {
+            Known::Absent => {
+                lock(&self.served.resources.states).remove(name.as_str());
+                return;
+            }
+            Known::Starting => ResourceState::Starting,
+            Known::Started => ResourceState::Started,
+            Known::Stopping => ResourceState::Stopping,
+            Known::Stopped => ResourceState::Stopped,
+            Known::Failed(_) => ResourceState::Failed,
+        };
+        lock(&self.served.resources.states).insert(name.to_string(), state);
+    }
+}

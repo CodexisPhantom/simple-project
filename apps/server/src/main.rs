@@ -12,8 +12,9 @@
 //! crash reporting, the clock, the metrics and the console, `sixm-net` for the
 //! transport, the handshake and the session registry, `sixm-world` for the world
 //! the simulation thread ticks, `sixm-sync` for its players and what may be created in it,
-//! `sixm-proto` for the default port, `sixm-security` for the admission policy
-//! and `sixm-resources` for `server.cfg` (apps -> core).
+//! `sixm-proto` for the default port, `sixm-security` for the admission policy,
+//! `sixm-resources` for `server.cfg` and the lifecycle of the resources, and
+//! `sixm-scripting` for their scripts (apps -> core).
 //!
 //! # Entry points
 //! `main`.
@@ -24,6 +25,7 @@ mod config;
 mod link;
 mod listen;
 mod recording;
+mod resources;
 mod server_cfg;
 mod sim;
 mod spawns;
@@ -97,11 +99,13 @@ fn main() -> ExitCode {
         }
     };
 
-    // Nothing consumes it before the resource lifecycle (M6), but its mistakes are found now.
-    if let Err(error) = server_cfg::load(&path) {
-        eprintln!("error: {error}");
-        return ExitCode::from(1);
-    }
+    let server_cfg = match server_cfg::load(&path) {
+        Ok(server_cfg) => server_cfg,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+    };
 
     // License file loading and verification arrive with M8-012/M8-004; until
     // then no verified certificate is available, so `auto` resolves to
@@ -115,6 +119,14 @@ fn main() -> ExitCode {
         }
     };
     admission::log_effective_capacity(&policy);
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let (resources, operator) = match resources::resources(folder, server_cfg, policy.mode()) {
+        Ok(resources) => resources,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+    };
 
     let verifier = admission::build_verifier(&sections.admission);
     let settings = match sections.net.server_settings() {
@@ -163,9 +175,8 @@ fn main() -> ExitCode {
         }
     };
     let input = std::io::BufReader::new(std::io::stdin());
-    if let Err(error) =
-        console::metrics(Console::default(), metrics.reader()).spawn(input, std::io::stdout())
-    {
+    let console = console::metrics(Console::default(), metrics.reader());
+    if let Err(error) = operator.commands(console).spawn(input, std::io::stdout()) {
         tracing::warn!(%error, "there is no console");
     }
     let recording = match args
@@ -185,6 +196,7 @@ fn main() -> ExitCode {
         world,
         environment,
         players,
+        resources,
     };
     let served = SimThread::spawn(game, sim_metrics, recorder.clone())
         .map_err(NetError::from)

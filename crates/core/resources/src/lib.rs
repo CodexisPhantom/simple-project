@@ -5,11 +5,12 @@
 //! canonical path rules ([`package::digest`]), loading a package from a directory and resolving its
 //! file list ([`package::loader`]), the store roots, size caps and trust policy path ([`config`]),
 //! `server.cfg` with the convars it sets, package signatures ([`signature`]) and the operator's
-//! trust policy ([`trust`]). The dependency graph/lifecycle, archives, `lint`/`pack`/`scaffold` and
-//! transfer download belong to later issues.
+//! trust policy ([`trust`]), what is installed ([`store`]), what starts before what ([`order`]) and
+//! which resources run ([`lifecycle`]). Archives, `lint`/`pack`/`scaffold` and transfer download
+//! belong to later issues.
 //!
 //! # Must not
-//! Execute code from a package, read a path outside the package root, follow links, or accept an
+//! Execute code from a package (a [`Backend`] does), read a path outside the package root, follow links, or accept an
 //! unknown manifest key. Depend on `crates/adapters/` or `apps/` (layering rule 1). Use `unsafe`.
 //!
 //! # Depends on
@@ -21,20 +22,24 @@
 //! [`Config`], [`Error`]/[`Result`], [`Manifest`], [`ResourceName`], [`Capability`], [`SchemaType`],
 //! [`ResourcePackage`], [`PackageRoot`], [`PackageFile`], [`load_dir`], [`load_dir_with_config`],
 //! [`package::digest`], [`package::loader`], [`parse_server_cfg`], [`ServerConfig`],
-//! [`ConvarSet`], [`PackageSignature`] and [`TrustPolicy`].
+//! [`ConvarSet`], [`PackageSignature`], [`TrustPolicy`], [`Store`] and [`Lifecycle`].
 #![forbid(unsafe_code)]
 
 pub mod config;
 pub mod error;
+pub mod lifecycle;
 pub mod manifest;
+pub mod order;
 pub mod package;
 pub mod signature;
+pub mod store;
 pub mod trust;
 
 pub use config::Config;
 pub use config::convar::{ConvarError, ConvarSet};
 pub use config::server_cfg::{ConfigError, ServerConfig, parse_server_cfg};
 pub use error::{Error, Result};
+pub use lifecycle::{Backend, Change, Lifecycle, LifecycleError, Policy, ResourceState};
 pub use manifest::schema::{
     MAX_ENUM_LITERALS, MAX_FIELD_NAME_BYTES, MAX_LIST_ELEMENTS, MAX_PAYLOAD_BYTES,
     MAX_PAYLOAD_FIELDS, MAX_SCHEMA_DEPTH,
@@ -52,4 +57,5 @@ pub use package::digest::{
 pub use package::loader::{load_dir, load_dir_with_config};
 pub use package::{PackageFile, PackageRoot, ResourcePackage};
 pub use signature::PackageSignature;
+pub use store::{Installed, Store, Unusable};
 pub use trust::{TrustPolicy, Trusted};

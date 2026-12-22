@@ -251,6 +251,18 @@ fn is_link(metadata: &std::fs::Metadata) -> bool {
     false
 }
 
+/// Reads the file of an entry again. What is in it now has to be what the digest was made of.
+pub(super) fn read_again(root: &Path, entry: &Entry) -> Result<Vec<u8>> {
+    let (path, _) = resolve_regular_file(root, &entry.path)?;
+    let bytes = std::fs::read(&path).map_err(|source| Error::ReadFile { path, source })?;
+    if sha256(&bytes) != entry.sha256 {
+        return Err(Error::ChangedOnDisk {
+            path: entry.path.to_string(),
+        });
+    }
+    Ok(bytes)
+}
+
 /// Read one package file from `root`, reject links and compute its entry.
 pub fn read_entry(root: &Path, path: &Utf8Path) -> Result<Entry> {
     let (full_path, _) = resolve_regular_file(root, path)?;

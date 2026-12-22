@@ -26,9 +26,9 @@ pub struct ConfigError {
 /// What a line does to a resource once the server runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Start it, or restart it when it runs.
+    /// Start it when it does not run.
     Ensure,
-    /// Start it.
+    /// Start it, or restart it when it runs.
     Start,
     /// Stop it.
     Stop,
