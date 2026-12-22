@@ -403,7 +403,8 @@ leaves it ([services.md](services.md) §3.3). The model is **key pinning**:
 - The master list entry for a listed server carries that fingerprint; the client checks the
   presented certificate against it through a `quinn` `ServerCertVerifier`.
 - A direct connect to an address with no pinned fingerprint uses trust-on-first-use: the launcher
-  shows the fingerprint, the user confirms once, it is stored per `(host, port)`. A *changed*
+  shows the fingerprint, the user confirms once, it is stored per `(host, port)`. The first attempt is
+  refused and reports the fingerprint; the client connects again once it is pinned. A *changed*
   fingerprint on a known server is a hard stop with both values shown — that is the case that
   matters.
 - LAN: same mechanism, fingerprint copied from the server console or discovered by mDNS. No
@@ -729,7 +730,7 @@ checks; security owns what each check decides.
 // registered keys (services) use a u16 kid; self-certifying keys use an 8-byte key_id.
 pub struct RegisteredKid(u16);          // token/ticket/certificate `kid` field
 pub struct KeyId([u8; 8]);              // self-certifying: first 8 bytes of the fingerprint
-pub struct Fingerprint([u8; 32]);       // SHA-256(SubjectPublicKeyInfo)
+pub use sixm_net::Fingerprint;          // SHA-256(SubjectPublicKeyInfo), defined by sixm-net::identity
 pub struct PublicKey(/* a decoded, non-weak Ed25519 point */);
 impl PublicKey { pub fn from_bytes(bytes: &[u8; 32]) -> Result<Self>;
                  pub fn fingerprint(&self) -> Fingerprint; pub fn key_id(&self) -> KeyId; }
