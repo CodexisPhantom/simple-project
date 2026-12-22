@@ -486,7 +486,7 @@ rule 2).
 
 ### 7.3 Validation
 
-Every `StateUpdate` record passes `validate_update` before it reaches the world:
+Every `StateUpdate` record passes `Validator::receive` before it reaches the world:
 
 | Check | Rule | Failure |
 |---|---|---|
@@ -498,6 +498,10 @@ Every `StateUpdate` record passes `validate_update` before it reaches the world:
 | Future tick | `tick ≤ server_tick + 30` (1 s of future allowance, initial) and the `input` tick inside the update is non-decreasing per session | drop, count a violation |
 | Field range | quantized values inside their codec range; movement and seat enums inside their defined values; a handle resolves to an entity in the sender's bucket | reject, count a violation |
 | Health | any 8-bit value is in range by construction (the field cannot exceed 255 on the wire) | accepted and cosmetic only ([ADR-0030](decisions/0030-no-combat-sync-v1.md)); no gameplay effect, ever, in v1 |
+
+Updates of a former owner are dropped without a count while they may still be in flight or show that
+it agrees with the server again (§7.4). A ped that was `dead` may appear anywhere once, in the update
+that ends it or in the 2 s after.
 
 `max_speed` per kind and movement state comes from M2 measurements in `sixm-gta6` and lives in
 `SyncConfig` (initial: ped walk 3.0 m/s, sprint 8.0 m/s, vehicle 60 m/s; tune in M2). Resolved
@@ -1136,8 +1140,15 @@ impl OwnershipTable {
         -> Option<PlayerRecord>;
 }
 pub struct Notice { pub client: ClientId, pub message: ControlMessage }  // for the control stream
-pub enum Verdict { Accept, Reject(RejectReason), Takeback(TakebackReason) }
-pub fn validate_update(id: EntityId, claim: &StateClaim, limits: &Limits, last: &Accepted) -> Verdict;
+pub enum Verdict { Accept, Drop, Reject(RejectReason), Takeback(TakebackReason), Disconnect }
+pub struct Validator;                             // counts per entity and per client
+impl Validator {
+    pub fn new(limits: Limits, rejects: Counter) -> Self;
+    /// Checks one record against the world and, when every rule allows it, applies it.
+    pub fn receive(&mut self, world: &mut World, table: &mut OwnershipTable, update: &Update,
+                   now: Tick, out: &mut Vec<Notice>) -> Verdict;
+    pub fn forget(&mut self, client: ClientId);
+}
 
 // sixm-sync::interest
 pub struct InterestConfig { pub n_ped: usize, pub n_vehicle: usize,
@@ -1422,7 +1433,7 @@ sequenceDiagram
 
 **Ownership take-back.**
 
-1. `validate_update` sees the third speed violation in 30 ticks, or one teleport above the allowance.
+1. `Validator::receive` sees the third violation in 30 ticks (§7.3).
 2. `OwnershipTable::freeze` → `Frozen { until: tick + 60, wronged: true }`; the server sends
    `OwnershipRevoked { entity, reason: Speed }` to the offender and writes the server's last accepted
    state into the next snapshot for everyone in range.

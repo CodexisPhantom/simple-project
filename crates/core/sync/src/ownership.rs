@@ -166,6 +166,13 @@ impl OwnershipTable {
         });
     }
 
+    /// Whether `client` is the owner `entity` was last taken from. Its updates are then expected:
+    /// they are how it gets the entity back.
+    pub(crate) fn was_taken_from(&self, entity: EntityId, client: ClientId) -> bool {
+        let revoked = self.revoked.get(entity.index() as usize).copied().flatten();
+        revoked.is_some_and(|revoked| revoked.entity == entity && revoked.client == client)
+    }
+
     /// The ownership pass of one tick: silent owners, ended freezes, occupants, then the seat
     /// requests received since the last one.
     pub fn tick(&mut self, world: &mut World, now: Tick, out: &mut Vec<Notice>) {
