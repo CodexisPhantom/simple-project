@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mlua::Thread;
+use mlua::{Function, Thread, Value};
 use sixm_security::ResourceId;
 use sixm_telemetry::Clock;
 
@@ -18,6 +18,10 @@ use crate::generated::types::{ErrorKind, HandlerId, HostError, ThreadId, TimerId
 /// Timeouts one resource may have open. They are kept outside its memory.
 const MAX_TIMEOUTS: usize = 1024;
 
+/// Handlers of one resource that may wait for their turn. An event in a loop makes more in one tick
+/// than all ticks after it can run.
+const MAX_EVENTS: usize = 1024;
+
 /// When something is due in microseconds, and which was made first.
 type Place = (i64, u64);
 
@@ -27,6 +31,8 @@ pub(crate) enum Work {
     Thread(Thread),
     /// A function that becomes a coroutine when its time has come.
     Timeout(HandlerId),
+    /// A function that becomes a coroutine and gets the payload of an event.
+    Event(Function, Value),
 }
 
 pub(crate) struct Entry {
@@ -47,6 +53,8 @@ struct Queue {
     due: BTreeMap<Place, Entry>,
     /// Where the timeouts are, by the number their script knows.
     timeouts: BTreeMap<(ResourceId, TimerId), Place>,
+    /// How many handlers of events are due.
+    events: BTreeMap<ResourceId, usize>,
     made: u64,
     /// The time of the tick that runs. All of it happens at once, so a replay does the same.
     tick_us: Option<i64>,
@@ -60,6 +68,10 @@ struct Running {
 }
 
 impl Queue {
+    fn now(&self, clock: &dyn Clock) -> i64 {
+        self.tick_us.unwrap_or_else(|| clock.monotonic_us().0)
+    }
+
     /// `milliseconds` from now, and never in the tick that runs.
     fn after(&self, clock: &dyn Clock, milliseconds: u32) -> i64 {
         let wait = i64::from(milliseconds) * 1000;
@@ -125,15 +137,25 @@ impl Scheduler {
             return None;
         }
         let (_, entry) = queue.due.pop_first()?;
-        queue.timeouts.remove(&entry.timer());
+        match entry.work {
+            Work::Thread(_) => {}
+            Work::Timeout(_) => {
+                queue.timeouts.remove(&entry.timer());
+            }
+            Work::Event(..) => *queue.events.entry(entry.resource).or_default() -= 1,
+        }
         Some(entry)
     }
 
     /// Gives an entry back that the tick had no time for. It is still the next one.
     pub(crate) fn put_back(&self, entry: Entry) {
         let mut queue = self.queue();
-        if matches!(entry.work, Work::Timeout(_)) {
-            queue.timeouts.insert(entry.timer(), entry.place);
+        match entry.work {
+            Work::Thread(_) => {}
+            Work::Timeout(_) => {
+                queue.timeouts.insert(entry.timer(), entry.place);
+            }
+            Work::Event(..) => *queue.events.entry(entry.resource).or_default() += 1,
         }
         queue.due.insert(entry.place, entry);
     }
@@ -164,6 +186,29 @@ impl Scheduler {
         let mut queue = self.queue();
         queue.due.retain(|_, entry| entry.resource != resource);
         queue.timeouts.retain(|(of, _), _| *of != resource);
+        queue.events.remove(&resource);
+    }
+
+    /// Queues handlers with their payloads, all or none. They run in this tick, after what is due
+    /// already, and an endless chain of events takes the slice but no turn of anybody else.
+    pub(crate) fn add_events(
+        &self,
+        resource: ResourceId,
+        runs: Vec<(Function, Value)>,
+    ) -> HostResult<()> {
+        let mut queue = self.queue();
+        let open = queue.events.entry(resource).or_default();
+        if *open + runs.len() > MAX_EVENTS {
+            let why = format!("{open} handlers wait for their turn already");
+            return Err(HostError::new(ErrorKind::BudgetExceeded, why));
+        }
+        *open += runs.len();
+        let now = queue.now(&*self.clock);
+        for (function, payload) in runs {
+            let place = (now, queue.next_number());
+            queue.add(place, resource, Work::Event(function, payload));
+        }
+        Ok(())
     }
 }
 

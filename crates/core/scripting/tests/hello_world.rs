@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::Lines;
@@ -17,15 +17,15 @@ const HELLO: &str = r#"
     local name = GetCurrentResourceName()
     print("hello from", name)
     write("warn", "state: " .. GetResourceState(name))
+    AddEventHandler("hello:said", function(said)
+        print(said.by, said.at)
+    end)
     TriggerEvent("hello:said", { by = name, at = vector.create(1, 2, 3) })
     assert(GetGameTimer() >= 0)
 "#;
 
 /// The little a hello needs. The rest answers that nobody serves it.
-#[derive(Default)]
-struct World {
-    events: Mutex<Vec<(String, Payload)>>,
-}
+struct World;
 
 impl Resources for World {
     fn get_current_name(&self, caller: &Caller) -> HostResult<String> {
@@ -40,13 +40,7 @@ impl Resources for World {
         })
     }
 }
-impl Events for World {
-    fn trigger_local(&self, _: &Caller, event: &str, payload: Payload) -> HostResult<()> {
-        let mut events = self.events.lock().expect("events");
-        events.push((event.to_owned(), payload));
-        Ok(())
-    }
-}
+impl Events for World {}
 impl Commands for World {}
 impl Convars for World {}
 impl Entities for World {}
@@ -81,23 +75,20 @@ fn start(host: &mut LuaHost, source: &str) -> Result<ResourceId, Error> {
     )
 }
 
-fn greets(mut host: LuaHost, world: &World, side: Side) {
+fn greets(mut host: LuaHost, side: Side) {
     let lines = Lines::default();
-    let id = tracing::subscriber::with_default(lines.clone(), || start(&mut host, HELLO));
-    let id = id.expect("the resource starts");
+    let id = tracing::subscriber::with_default(lines.clone(), || {
+        let id = start(&mut host, HELLO).expect("the resource starts");
+        assert_eq!(host.tick().threads_resumed, 1);
+        id
+    });
     assert_eq!(host.side(), side);
     let expected = [
         "INFO hello from\thello resource=hello",
         "WARN state: starting resource=hello",
+        "INFO hello\tvector(1, 2, 3) resource=hello",
     ];
     assert_eq!(lines.taken(), expected);
-    let (x, y, z) = (1.0, 2.0, 3.0);
-    let fields = vec![
-        ("at".to_owned(), Scalar::Position(Vector3 { x, y, z })),
-        ("by".to_owned(), Scalar::Text("hello".to_owned())),
-    ];
-    let events = std::mem::take(&mut *world.events.lock().expect("events"));
-    assert_eq!(events, [("hello:said".to_owned(), Payload { fields })]);
 
     assert!(host.vm(id).is_some());
     assert!(host.stop(id));
@@ -106,21 +97,21 @@ fn greets(mut host: LuaHost, world: &World, side: Side) {
 
 #[test]
 fn a_resource_says_hello_on_a_server() {
-    let world = Arc::new(World::default());
-    let host = LuaHost::server(config(), Arc::new(SystemClock), world.clone());
-    greets(host, &world, Side::Server);
+    let world = Arc::new(World);
+    let host = LuaHost::server(config(), Arc::new(SystemClock), world);
+    greets(host, Side::Server);
 }
 
 #[test]
 fn the_same_resource_says_hello_on_a_client() {
-    let world = Arc::new(World::default());
-    let host = LuaHost::client(config(), Arc::new(SystemClock), world.clone());
-    greets(host, &world, Side::Client);
+    let world = Arc::new(World);
+    let host = LuaHost::client(config(), Arc::new(SystemClock), world);
+    greets(host, Side::Client);
 }
 
 #[test]
 fn each_side_has_its_own_functions() {
-    let world = Arc::new(World::default());
+    let world = Arc::new(World);
     let both = "assert(GetPlayers and TriggerServerEvent and Entity.state.get and CreatePed)";
     let on_server = "assert(GetResourceKvp and not SendNUIMessage)";
     let on_client = "assert(SendNUIMessage and not GetResourceKvp)";
@@ -136,7 +127,7 @@ fn each_side_has_its_own_functions() {
 
 #[test]
 fn a_script_that_fails_leaves_nothing() {
-    let world = Arc::new(World::default());
+    let world = Arc::new(World);
     let mut host = LuaHost::server(config(), Arc::new(SystemClock), world);
     let error = start(&mut host, "\nGetPlayers()").expect_err("it was not granted");
     let Error::Script(error) = error else {
