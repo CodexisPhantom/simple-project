@@ -1,0 +1,7 @@
+--!strict
+type Point = { x: number, y: number? }
+local function f<T>(a: T, ...: any): (T, number) return a, select("#", ...) end
+@native local function g() return `{f(1)} and {if true then 0x_ff else 1e3}` end
+for i = 10, 1, -1 do if i % 2 == 0 then continue end end
+local s, t = [==[long]==], { [1] = 2, a = 3; "four" } t.a += 1 s ..= "\u{1F600}\x41\z  b"
+repeat local x = #s // 2 until x > 0 return t
