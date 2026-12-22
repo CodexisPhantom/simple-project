@@ -1,18 +1,23 @@
 //! Package digest over the canonical entry list and the package path rules.
 //!
-//! The digest is SHA-256 over the canonical entry list `(path, sha256, size)` sorted by path, with
-//! the manifest's raw bytes included as the `resource.toml` entry ([scripting.md §3 Data],
-//! [security.md §10]). Each entry is encoded unambiguously as:
+//! The digest covers the canonical entry list `(path, sha256, size)`, with the manifest's raw bytes
+//! included as the `resource.toml` entry ([scripting.md §3 Data], [security.md §10]). Each entry is
+//! encoded unambiguously as:
 //!
 //! ```text
 //! path_len: u32 little-endian | path: UTF-8 | sha256: 32 bytes | size: u64 little-endian
 //! ```
 //!
+//! The digest is SHA-256 over the SHA-256 of each encoded entry ([`leaf`]), in ascending order. So
+//! somebody who gets only a part of the files checks them against the signed digest with nothing
+//! but the hashes of the other entries, which name neither a path nor what is in the file.
+//!
 //! Paths are canonical package-relative paths: never absolute, never containing `..`, `.`, an empty
 //! component, a backslash, a drive prefix or a NUL byte. Links are rejected when a path is resolved
-//! against a package directory. Sorting by path and rejecting duplicate entries makes the digest
-//! independent of directory enumeration and archive order.
+//! against a package directory. Sorting and rejecting duplicate entries makes the digest independent
+//! of directory enumeration and archive order.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -177,22 +182,72 @@ fn reject_duplicates(entries: &[Entry]) -> Result<()> {
 }
 
 fn hash_canonical_entries(entries: &[Entry]) -> Result<Digest> {
+    let leaves = entries.iter().map(leaf).collect::<Result<Vec<_>>>()?;
+    Ok(digest_leaves(leaves))
+}
+
+/// The hash of one entry, which stands for it in the package digest.
+pub fn leaf(entry: &Entry) -> Result<Digest> {
+    let path = entry.path.as_str();
+    let path_len = u32::try_from(path.len()).map_err(|_| Error::InvalidPath {
+        path: path.to_owned(),
+        reason: format!(
+            "path is {} bytes, longer than the u32 digest encoding limit",
+            path.len()
+        ),
+    })?;
     let mut hasher = Sha256::new();
-    for entry in entries {
-        let path = entry.path.as_str();
-        let path_len = u32::try_from(path.len()).map_err(|_| Error::InvalidPath {
-            path: path.to_owned(),
-            reason: format!(
-                "path is {} bytes, longer than the u32 digest encoding limit",
-                path.len()
-            ),
-        })?;
-        hasher.update(path_len.to_le_bytes());
-        hasher.update(path.as_bytes());
-        hasher.update(entry.sha256);
-        hasher.update(entry.size.to_le_bytes());
-    }
+    hasher.update(path_len.to_le_bytes());
+    hasher.update(path.as_bytes());
+    hasher.update(entry.sha256);
+    hasher.update(entry.size.to_le_bytes());
     Ok(hasher.finalize().into())
+}
+
+/// The package digest from the hash of every entry, in any order.
+pub fn digest_leaves(mut leaves: Vec<Digest>) -> Digest {
+    leaves.sort_unstable();
+    let mut hasher = Sha256::new();
+    leaves.iter().for_each(|leaf| hasher.update(leaf));
+    hasher.finalize().into()
+}
+
+/// Checks that every machine can store files with these paths side by side: Windows does not tell
+/// `A` from `a`, reads `con.lua` as a device and drops a dot at the end.
+pub fn check_portable<'a>(paths: impl Iterator<Item = &'a str>) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for path in paths {
+        let invalid = |reason: &str| Error::InvalidPath {
+            path: path.to_owned(),
+            reason: reason.to_owned(),
+        };
+        if path.contains(['<', '>', '"', '|', '?', '*']) || path.chars().any(char::is_control) {
+            return Err(invalid("a character is not allowed on Windows"));
+        }
+        for component in path.split('/') {
+            if component.ends_with(['.', ' ']) {
+                return Err(invalid("a name ends with a dot or a space"));
+            }
+            if is_device(component) {
+                return Err(invalid("a name is one of a device on Windows"));
+            }
+        }
+        if !seen.insert(path.to_lowercase()) {
+            return Err(invalid("another path differs only in upper and lower case"));
+        }
+    }
+    Ok(())
+}
+
+fn is_device(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or_default().trim_end();
+    let stem = stem.to_ascii_lowercase();
+    let numbered = |name: &str| {
+        let number = stem.strip_prefix(name);
+        number.is_some_and(|it| it.chars().count() == 1 && !it.starts_with('0'))
+    };
+    let devices = ["con", "prn", "aux", "nul", "conin$", "conout$"];
+    devices.contains(&stem.as_str()) || numbered("com") || numbered("lpt")
 }
 
 /// Resolve a validated package-relative path against `root`, rejecting links in any component and
@@ -252,7 +307,7 @@ fn is_link(metadata: &std::fs::Metadata) -> bool {
 }
 
 /// Reads the file of an entry again. What is in it now has to be what the digest was made of.
-pub(super) fn read_again(root: &Path, entry: &Entry) -> Result<Vec<u8>> {
+pub(crate) fn read_again(root: &Path, entry: &Entry) -> Result<Vec<u8>> {
     let (path, _) = resolve_regular_file(root, &entry.path)?;
     let bytes = std::fs::read(&path).map_err(|source| Error::ReadFile { path, source })?;
     if sha256(&bytes) != entry.sha256 {
@@ -281,8 +336,8 @@ mod tests {
     use camino::Utf8Path;
 
     use super::{
-        Entry, MANIFEST_ENTRY_PATH, canonical_entry_list, canonicalize_path, digest_entries,
-        digest_package, read_entry,
+        Entry, MANIFEST_ENTRY_PATH, canonical_entry_list, canonicalize_path, check_portable,
+        digest_entries, digest_leaves, digest_package, leaf, read_entry,
     };
     use crate::error::Error;
     use crate::package::loader::load_dir;
@@ -457,6 +512,48 @@ client_scripts = [\"client/main.lua\"]\nfiles = [\"data/contacts.json\"]\n";
         assert_eq!(manifest.size, b"manifest".len() as u64);
         assert_eq!(manifest.sha256, super::sha256(b"manifest"));
         assert!(entries[0].path.as_str() < entries[1].path.as_str());
+    }
+
+    #[test]
+    fn a_part_of_the_entries_and_the_hashes_of_the_others_give_the_digest() {
+        let files = ["client.lua", "server.lua", "z.txt"];
+        let files = files.map(|path| Entry::from_bytes(path, path.as_bytes()).unwrap());
+        let digest = digest_entries(&files).unwrap();
+        let known = [&files[2], &files[0]].map(|entry| leaf(entry).unwrap());
+        let withheld = leaf(&files[1]).unwrap();
+        assert_eq!(digest_leaves([&known[..], &[withheld]].concat()), digest);
+        assert_ne!(digest_leaves(known.to_vec()), digest);
+    }
+
+    #[test]
+    fn a_path_that_windows_cannot_store_is_found() {
+        let check = |paths: &[&str]| check_portable(paths.iter().copied());
+        check(&[
+            "ui/index.html",
+            "ui/console.lua",
+            "com.lua",
+            "com10.lua",
+            "a.b/c",
+        ])
+        .unwrap();
+        for bad in [
+            "con",
+            "ui/NUL.txt",
+            "com1.lua",
+            "lpt9",
+            "a./b",
+            "a ",
+            "a?b",
+            "a\u{1}",
+            "aux .lua",
+        ] {
+            assert!(check(&[bad]).is_err(), "{bad}");
+        }
+        let error = check(&["ui/A.lua", "UI/a.lua"]).unwrap_err();
+        assert!(
+            error.to_string().contains("upper and lower case"),
+            "{error}"
+        );
     }
 
     #[test]

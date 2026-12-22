@@ -7,8 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use semver::Version;
+use sixm_security::capability::{self, CapabilitySet, Grant};
 
 use crate::error::{Error, Result};
 use crate::package::digest::{MANIFEST_ENTRY_PATH, canonicalize_path};
@@ -253,6 +254,26 @@ impl Manifest {
             paths.insert(page);
         }
         paths.into_iter().collect()
+    }
+
+    /// The paths a client gets, which are all but those only the server runs.
+    pub fn client_paths(&self) -> BTreeSet<&Utf8Path> {
+        let scripts = self.shared_scripts.iter().chain(&self.client_scripts);
+        let paths = scripts.chain(&self.files).chain(&self.ui_page);
+        paths.map(Utf8PathBuf::as_path).collect()
+    }
+
+    /// The capabilities it declares that mean something on `side`. A restricted command is one, on
+    /// the server, where all commands run.
+    pub fn declared(&self, side: capability::Side) -> CapabilitySet {
+        let is_restricted = |it: &&CommandDecl| it.restricted && side == capability::Side::Server;
+        let commands = self.commands.iter().filter(is_restricted);
+        let commands = commands.map(|command| Grant::Command(command.name.clone()));
+        // A manifest has none of another name.
+        let named = self.capabilities.iter();
+        let named = named.filter_map(|name| capability::Capability::parse(name.as_str()).ok());
+        let declared: CapabilitySet = named.map(Grant::Capability).chain(commands).collect();
+        declared.on_side(side)
     }
 }
 
