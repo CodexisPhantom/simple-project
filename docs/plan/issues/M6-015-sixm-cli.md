@@ -16,17 +16,19 @@ profiler output. This is work-order step 18, with the logic in `sixm-resources` 
 
 ## Scope
 
-- `apps/cli/src/main.rs`, `command.rs`: clap parse, dispatch, exit codes.
+- `apps/cli/src/main.rs`, `args.rs`, `command.rs`: parse, dispatch, exit codes.
 - `apps/cli/src/command/new.rs` and `crates/core/resources/src/scaffold.rs`: the `basic`, `server` and `ui`
-  templates — `resource.toml`, two scripts, the manifest-typed stub, `.luarc.json`, a `tests/` file.
-- `apps/cli/src/command/dev.rs`: developer-mode server start, watching, hot reload, `resmon` printing.
+  templates — `resource.toml`, two scripts, the manifest-typed stub, `.luaurc`, a `tests/` file.
+- `apps/cli/src/command/dev.rs`: runs `sixm-server` with `--resource` and `--resmon`, which are new there.
+  The server watches, reloads and streams.
 - `apps/cli/src/command/lint.rs` and `crates/core/resources/src/lint.rs`: manifest validation, event name
   namespacing, capability plausibility, undeclared file reads, unused declared events, script syntax.
 - `apps/cli/src/command/pack.rs` and `crates/core/resources/src/bundle.rs`: the canonical `.sixm` archive,
   digest, read and write.
 - `apps/cli/src/command/types.rs`: installs `types/luau/*.d.luau` and the resource stub into the editor
   config.
-- `apps/cli/src/command/resmon.rs`: calls M6-013's NDJSON printer.
+- `apps/cli/src/command/resmon.rs`: prints M6-013's records from the stream of the server.
+- `apps/cli/src/command/kvp.rs`: `sixm kvp delete` (M6-028).
 
 ## Out of scope
 
@@ -35,12 +37,12 @@ profiler output. This is work-order step 18, with the logic in `sixm-resources` 
   ([scripting.md](../scripting.md#5-work-order)). The `Command::Test` variant lands with that issue.
 - The DAP debugger client: Later, work-order step 22.
 - Generating the stubs: M6-020. This issue installs them.
-- `full_moon` as the Lua parser: a candidate, not adopted here (below).
+- `full_moon` as the Lua parser: Luau itself reads the scripts (below).
 
 ## Acceptance criteria
 
 - `cargo test -p sixm-resources --test scaffold` renders all three templates, and each rendered resource
-  passes `validate` and the manifest-only lint checks.
+  loads and has no finding. `cargo test -p sixm-server --test resmon_stream` starts each on a server.
 - `cargo test -p sixm-resources --test pack_round_trip` packs a package, reads it back through
   `load_archive`, and asserts the digest matches; a tampered byte in the archive fails with the two
   digests in the message.
@@ -58,10 +60,6 @@ profiler output. This is work-order step 18, with the logic in `sixm-resources` 
 - Spikes that can change this issue: none.
 - Budget: none — the CLI is a developer tool; the pack figure is asserted because it is in the plan's test
   table.
-- Open question: `sixm lint`'s script-syntax check needs a Lua parser (candidate `full_moon`). The plan
-  says that if it cannot parse the 5.4 constructs we use, lint keeps the manifest-only checks and the
-  parser becomes a spike ([scripting.md](../scripting.md#78-the-sixm-cli)). This issue ships lint without
-  syntax checking unless the candidate is proven in the same pull request.
-- Open question: `sixm lint` is also asked for script warnings ("undeclared file reads") which need the
-  parsed chunk. Assumed manifest-only in v1, as above.
+- `sixm lint` asks Luau for the syntax (`sixm_scripting::syntax`), so it accepts what the host accepts.
+  The checks of names and capabilities work on the words of a script, not on a syntax tree.
 - No bench file is named for `sixm-resources`; the 50 ms pack figure is asserted in the integration test.

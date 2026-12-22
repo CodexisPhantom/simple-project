@@ -637,10 +637,14 @@ instead of `https://cfx-nui-<resource>/<callback>`, with nothing new to learn
 language server for Luau (LuaLS does not read its syntax): every function with its doc, real payload
 table types, enum literals as unions. `sixm types` sets `luau-lsp.types.definitionFiles` in the
 `.vscode/settings.json` of a resource when it is scaffolded, so autocomplete works on the first
-keystroke; `luau-lsp analyze` checks the same without an editor. A second file per resource types that
-resource's declared events, exports and commands; it comes with `sixm types`. A resource with a
-`ui_page` gets a third, `types/ui/<resource>.d.ts`, which declares the messages its page receives and
-the callbacks it may call, so a TypeScript page has the completion the Luau side has (§3.2).
+keystroke; `luau-lsp analyze` checks the same without an editor. A second file per resource,
+`types/luau/<resource>.d.luau`, has a type for each thing the manifest declares: `Event_said`,
+`Command_say`, `Export_count`, `Message_show`, `Callback_close`. A handler names it,
+`function(said: Event_said)`, since a definition file cannot tie a type to the name of an event. A
+resource with a `ui_page` gets a third, `types/ui/<resource>.d.ts`, which declares the messages its page
+receives and the callbacks it may call, so a page has the completion the Luau side has (§3.2). The files
+are in the folder of the resource and not in its package; `sixm types` writes them again after a change
+of the manifest.
 
 ### 7.2 Typed events
 
@@ -733,6 +737,10 @@ record:
 - `exports` (calls its exports answered), `errors` and `budget_exceeded` count from the start of the
   resource. A restart begins at zero.
 
+`sixm resmon` reads them from a developer's server that runs with `--resmon <loopback address>`, as
+`sixm dev` starts it: over TCP, each second a line per resource and an empty line at the end. Half a
+second after a reload the log has what the resource costs since, in one line.
+
 Only the CPU time and the rates are sampled in the tick. The rest is read when somebody asks. Spawn
 tickets join the record when scripts can spawn on the server.
 
@@ -758,23 +766,27 @@ all, and it is why the API traits have three implementations (server, client, bo
 
 ### 7.8 The `sixm` CLI
 
-`apps/cli`, thin per rule 6; the logic lives in `sixm-resources`, `sixm-scripting` and a library
-target of `sixm-server`.
+`apps/cli`, thin per rule 6; the logic lives in `sixm-resources` and `sixm-scripting`, and `sixm dev`
+runs the program `sixm-server` that is beside it.
 
 | Command | Does | Logic in |
 |---|---|---|
-| `sixm new <name> [--template basic\|server\|ui]` | writes a resource skeleton: `resource.toml`, two scripts, the manifest-typed stub, `.luarc.json`, a `tests/` file | `sixm_resources::scaffold` |
-| `sixm dev [--server <addr>]` | starts a developer-mode server, watches resources, hot reloads, prints `resmon` | `sixm-server` library + `lifecycle` |
-| `sixm lint [path]` | manifest validation, event name namespacing, capability plausibility, undeclared file reads, unused declared events, script syntax | `sixm_resources::lint` + a Lua parser |
-| `sixm pack [path] -o out.sixm` | canonical archive plus digest | `sixm_resources::bundle` |
-| `sixm sign out.sixm -k key` | ed25519 signature over the digest, written beside the archive | `sixm_resources::signature` |
-| `sixm types` | installs the definitions of both sides and the resource stub into the editor config | `sixm_resources::scaffold` |
+| `sixm new <name> [--template basic\|server\|ui]` | writes a resource skeleton: `resource.toml`, two scripts, the types of §7.1 with the settings of the editor, a `tests/` file | `sixm_resources::scaffold` |
+| `sixm dev [path] [--resmon <address>]` | runs a developer-mode server for one resource (`sixm-server --resource`), or for a folder with a `server.cfg`; it hot reloads and says what a resource costs after each reload | `sixm-server` |
+| `sixm lint [path]` | manifest validation, script syntax, and the scripts against the manifest: events, exports, commands and files it does not declare, capabilities that are missing, and what is declared and unused | `sixm_resources::lint`, `sixm_scripting::syntax` |
+| `sixm pack [path] [-o out.sixm]` | canonical archive plus digest | `sixm_resources::bundle` |
+| `sixm sign <path> -k key` | ed25519 signature over the digest, written into the folder or archive, and the lines an operator needs for it | `sixm_resources::signature` |
+| `sixm types [path]` | installs the definitions of both sides and the resource stub into the editor config | `sixm_resources::scaffold` |
 | `sixm test [path]` | headless resource tests (§7.7) | `sixm-bot` + `sixm-scripting` |
-| `sixm resmon --json` | attaches to a dev server and prints the profiler stream | `sixm_scripting::profiler` |
+| `sixm resmon [--json] [--server <address>]` | attaches to a `sixm dev` and prints the profiler stream | `sixm_scripting::profiler` |
+| `sixm kvp delete <resource> [--server <folder>]` | forgets what a resource stored (§10.7) | `sixm_resources::kvp` |
 
-Lint's script parsing is the one third-party unknown here: **candidate** `full_moon` (a Lua parser in
-Rust), used only by `sixm lint`, never at runtime. If it cannot parse the Luau constructs we use, lint
-degrades to the checks that need no parser plus a warning, and the choice becomes a spike.
+The exit code is 0, 1 when something is wrong, and 2 for a command line `sixm` does not understand.
+
+Luau itself says whether a script is one, so lint needs no second parser and cannot disagree with the
+host. For the rest it reads the words of a script, not its values: a name built at run time is out of
+its sight, and so is a function of the host that the package has another meaning for. It says nothing
+then. An error is what the host refuses whenever the line runs; a warning is what has no effect.
 
 ## 8. The manifest
 
@@ -1282,12 +1294,14 @@ src/
 
 ```
 src/
-  main.rs                     clap parse, dispatch, exit codes
+  main.rs                     exit codes
+  args.rs                     the command line, parsed by hand like that of the server
   command.rs                  the Command enum and its dispatch
   command/new.rs              scaffold
-  command/dev.rs              dev server, watcher, profiler stream
+  command/dev.rs              runs the server
   command/lint.rs             findings rendering
   command/pack.rs             pack and sign
+  command/kvp.rs              forget what a resource stored
   command/types.rs            editor stub installation
   command/test.rs             headless resource tests via sixm-bot
   command/resmon.rs           attach and print the profiler stream
@@ -1418,7 +1432,10 @@ pub struct ResourcePackage {
 }
 
 pub fn load_dir(root: &Path) -> Result<ResourcePackage>;
-pub fn load_archive(bytes: &[u8], trust: &TrustStore) -> Result<ResourcePackage>;
+/// The package and its signature, checked against the digest of the archive before the manifest is
+/// read. Whether it may start is for the trust policy of the lifecycle, as it is for a folder.
+pub fn load_archive(path: &Path, bytes: &[u8], config: &Config) -> Result<Installed>;
+pub fn pack(package: &ResourcePackage, signature: Option<&PackageSignature>) -> Result<Vec<u8>>;
 pub fn validate(manifest: &Manifest, root: &PackageRoot) -> Result<()>;
 
 pub struct Store { /* name and version to package and signature */ }
@@ -1966,9 +1983,13 @@ phone/
 ```
 
 **Packed archive `.sixm`** (`sixm pack`), for download and signing: a ZIP with `resource.toml` at the
-root and the files stored. The digest is SHA-256 over a canonical entry list `(path, sha256, size)`
+root and the files stored, in one fixed order, with one fixed date, and the digest as its comment. The
+same package gives the same bytes everywhere, and the reader takes only the bytes the writer gives, so
+nothing can hide between the files. An archive in the `resources` folder of a server is installed like a
+folder is. The digest is SHA-256 over a canonical entry list `(path, sha256, size)`
 sorted by path, with the manifest's raw bytes included. `sixm sign` signs that digest with ed25519 and
-writes `resource.sig` (`version`, `key-id`, `signature`, TOML) beside the manifest. The server verifies
+writes `resource.sig` (`version`, `key_id`, `signature`, TOML) beside the manifest, in the folder or in
+the archive. The server verifies
 against a trust store from `server.cfg` (`sv_trusted_key <key-id> <base64>`); an unsigned resource
 starts only in developer mode, with a warning. Reference archive layout:
 
@@ -2223,7 +2244,6 @@ the bot's fake game cannot show the real carrier's jitter.
 | event bandwidth share (§10.1) and replicated bag caps (§10.4) | M3 transport, M9 bandwidth budget | if the per-client budget cannot hold 128 kbit/s of events, the default rates drop or events move to the reliable stream with the snapshots |
 | event CPU per tick (§10.1) | M9 scale | at 64 players, 64 × 64 = 4,096 events/s is 137 per tick × 5 µs = 683 µs, 17% of the slice: the validator needs a fast path or the default rate drops |
 | `ui.wit` shape (§2.3) | M1 spikes 7 and 8, then M7 | typed UI messages may need a per-message size cap like `files`; the interface stays, the caps change |
-| `sixm lint` script parsing (§7.8) | candidate `full_moon`, no spike yet | if it cannot parse the Luau constructs we use, lint keeps the manifest-only checks and the parser becomes a spike |
 | the generator's parser (§3.1) | candidate `wit-parser`, no spike | if it drags in too much, swap for `wit-bindgen-core` behind `codegen/wit_model.rs` |
 | resource signing (§8) | candidate `ed25519-dalek`, no spike | a different crate changes `signature.rs` only |
 
@@ -2256,8 +2276,8 @@ the bot's fake game cannot show the real carrier's jitter.
 11. Does blocking the tick thread for the DAP debugger (§7.6) hold up in practice, or does the game
     client disconnect a frozen server first? Needs a real client, so it is answered when step 22 is
     built; the fallback is a per-resource pause, which needs a way to suspend a Lua state mid-frame.
-12. Can `full_moon` parse the Luau constructs resources use, for `sixm lint`? Unverified; becomes a
-    spike if manifest-only lint is not enough.
+12. ~~Can `full_moon` parse the Luau constructs resources use, for `sixm lint`?~~ Not needed: Luau
+    reads the scripts for lint too (§7.8).
 13. Do FiveM resources depend on `require` enough that removing the `package` library breaks the
     porting story? Answered by the same exercise as question 8; if yes, a per-resource module loader is
     added to `resources.wit` instead of the whole `package` library.
