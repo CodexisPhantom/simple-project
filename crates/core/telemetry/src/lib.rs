@@ -20,7 +20,7 @@
 //! # Entry points
 //! `Clock`, `SystemClock`, `VirtualClock`, `MonotonicUs` (module `clock`),
 //! `data_dir(role)`, `log_dir(role)`, `dump_dir(role)`, `dump_file_name(...)`,
-//! `crash_record_path(...)`, `status_dir()`, `session_dir(session_id)` and
+//! `crash_record_path(...)`, `status_dir()`, `launch_dir()`, `session_dir(session_id)` and
 //! `Role` (module `paths`), `Counter`, `Gauge`, `Histogram`, `Registry`, `Sample`,
 //! `MetricKind`, `MetricSpec`, `METRIC_TABLE` and `names` (module `metrics`,
 //! renderers in `metrics::export`), `CrashRecord` and
