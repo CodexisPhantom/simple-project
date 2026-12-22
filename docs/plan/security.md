@@ -279,8 +279,8 @@ compromised publisher account updated.
 |---|---|
 | Call a host function it did not declare | §5.3; the effective set is computed at load and immutable from Lua |
 | Escape the sandbox through a host function that trusts an argument | capability check first, then argument validation; fuzzed (§8.1, R9) |
-| Escape through the Lua VM or bytecode | stripped standard library, text chunks only, latest Lua patch release (R9, [ADR-0005](decisions/0005-scripting.md)) |
-| Burn CPU and starve the tick | per-state instruction budget per tick through the instruction-count hook; a resource that exhausts its budget is suspended for the rest of the tick, and stopped after N consecutive violations |
+| Escape through the Lua VM or bytecode | stripped standard library, text chunks only, latest Luau release (R9, [ADR-0038](decisions/0038-luau.md)) |
+| Burn CPU and starve the tick | per-state time budget per tick through an interrupt; a resource that exhausts its budget is suspended for the rest of the tick, and stopped after N consecutive violations |
 | Allocate until the server OOMs | mlua memory limit per state; a state that hits the limit fails the call, and stops after N failures |
 | Exfiltrate secrets over the network | absence in v1: there is no HTTP primitive to reach for ([scripting.md](scripting.md) §6, no `http.request` capability). Convars marked secret are never serialized to a client and are readable on the server only with `convar.read` |
 | Read another resource's files or state | one store root per package, path resolution rejects `..` and symlinks; exports are the only cross-resource API and both sides declare them |
@@ -434,10 +434,10 @@ are containment and consent, not prevention.**
 
 ### 8.1 The Lua sandbox and host-function fuzzing (R9)
 
-The sandbox itself is defined once in [ADR-0005](decisions/0005-scripting.md) and detailed in
-[scripting.md](scripting.md): no `io`, `os`, `debug`, `package.loadlib` or `ffi`; text chunks only;
-one state per resource; a memory limit; an instruction budget per tick. Security adds the
-verification obligations:
+The engine is Luau, which is made for scripts of strangers ([ADR-0038](decisions/0038-luau.md)). The
+sandbox is detailed in [scripting.md §4.2](scripting.md#42-sandbox-the-exact-list): no `io`, `package`
+or `ffi`; text chunks only; one state per resource; a memory limit; a time budget per tick. Security
+adds the verification obligations:
 
 1. **Absence, not denial, is preferred.** The client-side WIT surface contains no function that
    could read a secret, so there is no check to get wrong. Where a function must exist on both sides
@@ -448,10 +448,10 @@ verification obligations:
    cross the FFI boundary unsafely, and for any write outside the package store root.
 3. **The loader is fuzzed** with arbitrary text chunks, so a pathological chunk becomes a Lua error
    and not a process abort.
-4. **The vendored Lua is pinned to a patch release and tracked.** A CVE in Lua is a SixM security
+4. **The vendored Luau is pinned through `mlua` and tracked.** A CVE in Luau is a SixM security
    release; the codegen and `sixm` CLI checks must not assume a specific patch.
 5. **Host functions are written in Rust and `unsafe`-free** (`#![forbid(unsafe_code)]` on
-   `sixm-scripting`), so the unsafe surface is `mlua`'s vendored C and Chromium's for CEF. Those two
+   `sixm-scripting`), so the unsafe surface is `mlua`'s vendored C++ and Chromium's for CEF. Those two
    are the residual risk, stated as such.
 
 ## 9. Compromised central service
@@ -610,7 +610,7 @@ Owned by [ui.md](ui.md) §2; the security requirements it must satisfy are:
 | Impersonation via the game process | no reusable credential in the game process | `sixm-launcher`, `sixm-security` | M3, M5 | integration: the client process never holds the token; grep test on the crate's types |
 | Capability escalation | `requested ∩ granted`, immutable `CapabilitySet` per state, check inside the generated host function | `sixm-security` (`capability`), `sixm-scripting` | M6 | codegen test: an unannotated WIT function fails the build; unit: a denied call returns `CapabilityDenied` |
 | Sandbox escape via a host function | capability first, argument validation, fuzz | `sixm-scripting` | M6 | fuzz `host_function`, `lua_chunk` |
-| Lua CPU or memory exhaustion | instruction budget, memory limit, stop on exhaust | `sixm-scripting` | M6 | integration: a while-true resource is suspended, the tick keeps its budget |
+| Lua CPU or memory exhaustion | time budget, memory limit, stop on exhaust | `sixm-scripting` | M6 | integration: a while-true resource is suspended, the tick keeps its budget |
 | Resource tampering in transit or at rest | Ed25519 over the package digest (`resource.sig`) + per-file `sha256` | `sixm-resources` (`signature`, `package`) | M6 | fuzz `manifest_parse`; integration: one flipped byte refuses the package |
 | Untrusted publisher | operator trust policy names the accepted publisher keys and enabled digests | `sixm-resources` (`trust`) | M6 | unit: unknown `key_id` fails closed; policy edit invalidates the digest |
 | Malicious UI page | per-resource origin, blocked navigation, CSP, scheme allowlist | `sixm-ui-cef` (`origin`, `browser`) | M7 | integration: page attempts `fetch` to a remote host, request never leaves |
@@ -1046,7 +1046,7 @@ cargo-fuzz needs nightly and the project toolchain is pinned stable.
 | M1 spike 8 (CEF in the game) | Does Chromium's renderer sandbox survive inside a layer-run game, and does OSR give one renderer per origin? | If the sandbox is off, §11 item 7 becomes an accepted risk with items 1-6 as the whole isolation story; if one renderer per origin does not hold, the per-resource origin claim weakens and [ui.md](ui.md) open question 4 decides between per-resource browsers and frames |
 | M1 spike 12 (Proton) | The same question on Linux, plus where a refresh token can be stored without DPAPI | If the sandbox cannot run under Wine, Linux UI is off in v1 ([answers-A](../bootstrap/answers-A.md) Q6); refresh-token storage on Linux is M10-009 either way (open question 5) |
 | M1 spike 6 (QUIC under larp) | Whether the client DLL reaches the server directly | If traffic must go through a launcher relay, the TLS peer becomes the relay: server fingerprint verification moves to an application-layer check, and §7.3's model changes (marked here, decided in [networking.md](networking.md)) |
-| M1 spike 10 (mlua in the DLL) | The cost of the instruction-count hook | If the hook is too expensive per instruction, the CPU budget must be counted every N instructions, which changes the granularity of the stop policy (§6) |
+| M1 spike 10 (mlua in the DLL) | The cost of the interrupt on Windows | If a look at the clock is too expensive there, it happens less often, which changes the granularity of the stop policy (§6) |
 | M1 spike 11 (VIctory loader) | Nothing in v1; VIctory is M10 | No change |
 
 ## Open questions
@@ -1078,9 +1078,8 @@ cargo-fuzz needs nightly and the project toolchain is pinned stable.
    1.0.2.1 in M2, and check on the D1 trace whether legitimate movement exceeds the per-tick cap
    during a network hitch (M4-004; networking open question 15). Until then the rejection policy is
    deliberately non-punitive, and caps are tuned in M2/M4, not in this document.
-9. **Is the `debug` library compiled out of the vendored Lua** or only unregistered in the state
-   (M6, spike 10)? An unregistered-but-present library is one `require` away from any future code
-   path that registers the standard libraries differently.
+9. Answered: Luau's `debug` library has no function that reaches into another one's variables or sets
+   a hook ([ADR-0038](decisions/0038-luau.md)).
 10. Unsigned packages: resolved. Allowed only on a developer-mode server, which logs a warning per resource and tells each client in the handshake; clients show a "developer server" banner. A licensed server refuses unsigned resources.
 11. **Does one event validation cost 5 µs** as [scripting.md](scripting.md) §10.1 assumes? If a
     schema decode plus a bucket check is more expensive, the 64/s per-client cap has to drop before

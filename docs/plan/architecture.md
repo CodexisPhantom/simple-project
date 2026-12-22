@@ -252,7 +252,7 @@ Numbers are the initial split of the D15 1 ms game-thread budget; tuned in M4 an
    then move each remote entity to its interpolated state. Cost scales with the number of
    remote entities, capped by the per-build entity limit (R4).
 5. **Scripts** (0.30 ms): resume due Lua coroutines and dispatch events and UI callbacks, each
-   resource within its instruction budget ([scripting.md](scripting.md)). The scripting slice may
+   resource within its time budget ([scripting.md](scripting.md)). The scripting slice may
    grow to 0.40 ms by spending the reserve in step 7; 0.40 ms is the number
    [scripting.md](scripting.md) budgets against.
 6. **Outbound UI** (0.05 ms): queue UI messages for the browser.
