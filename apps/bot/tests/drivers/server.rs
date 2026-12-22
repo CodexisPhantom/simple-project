@@ -20,6 +20,9 @@ use tokio::sync::mpsc;
 
 const TICK: Duration = Duration::from_micros(33_333);
 
+/// As many as a server in developer mode has.
+pub const PLACES: usize = 8;
+
 /// A session and the one the same player left before it.
 pub type Join = (u32, Option<u32>);
 
@@ -43,19 +46,24 @@ struct Game {
     joins: Vec<Join>,
 }
 
-struct OpenPolicy;
+struct Places(usize);
 
-impl AdmissionPolicy for OpenPolicy {
+impl AdmissionPolicy for Places {
     fn mode(&self) -> AdmissionMode {
         AdmissionMode::Developer
     }
 
     fn capacity(&self) -> Option<usize> {
-        None
+        Some(self.0)
     }
 
-    fn admit(&self, _: &Hello, _: usize) -> Result<(), Rejection> {
-        Ok(())
+    fn admit(&self, _: &Hello, active: usize) -> Result<(), Rejection> {
+        if active < self.0 {
+            return Ok(());
+        }
+        Err(Rejection::Capacity {
+            limit: self.0 as u16,
+        })
     }
 }
 
@@ -97,7 +105,7 @@ impl Server {
             let registry = Arc::new(Mutex::new(SessionRegistry::new(
                 config,
                 Box::new(DevAuth::default()),
-                Box::new(OpenPolicy),
+                Box::new(Places(PLACES)),
                 Arc::new(SystemClock),
             )));
             let to_accept = Arc::clone(&game);
@@ -118,6 +126,10 @@ impl Server {
 
     pub fn joins(&self) -> Vec<Join> {
         lock(&self.game).joins.clone()
+    }
+
+    pub fn entities(&self) -> usize {
+        lock(&self.game).world.world().entities().count()
     }
 }
 
