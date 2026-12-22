@@ -1964,6 +1964,7 @@ version = "0.1.0"
 dependencies = [
  "rcgen",
  "serde",
+ "serde_json",
  "sixm-common",
  "sixm-net",
  "sixm-proto",
