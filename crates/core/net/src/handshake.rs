@@ -21,6 +21,10 @@ use crate::session::{BuildId, Rejection};
 pub const CLOSE_HANDSHAKE_TIMEOUT: u32 = 0x20;
 /// `CONNECTION_CLOSE` code for a source IP that opened too many connections.
 pub const CLOSE_RATE_LIMITED: u32 = 0x21;
+/// `CONNECTION_CLOSE` code for a client that broke the rules too often (networking.md §7.3).
+pub const CLOSE_VALIDATION: u32 = 0x22;
+/// `CONNECTION_CLOSE` code for a client that does not read what it is sent.
+pub const CLOSE_TOO_SLOW: u32 = 0x23;
 
 /// The gates that need nothing but the bytes: versions, then layout, then game build.
 ///
