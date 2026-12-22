@@ -33,6 +33,8 @@ pub const PENDING_EVENTS: usize = 256;
 
 /// The local ped is in the first place of the pool.
 const LOCAL: usize = 0;
+/// What everything starts with.
+const HEALTH: f32 = 100.0;
 /// Height of the view above the feet, in metres.
 const EYES: f32 = 1.7;
 /// A frame at 60 Hz. The fake spends nothing of it.
@@ -86,6 +88,8 @@ impl FakeGame {
             position,
             heading: Heading::default(),
             speed: 0.0,
+            velocity: Vec3::default(),
+            health: HEALTH,
             movement: MovementState::default(),
             seat: None,
         });
@@ -161,6 +165,7 @@ impl FakeGame {
         }
         body.movement = MovementState(blend);
         body.speed = blend * SPRINT_SPEED;
+        body.velocity = velocity;
         body.position.x += velocity.x * elapsed;
         body.position.y += velocity.y * elapsed;
         state.velocity = velocity;
@@ -223,6 +228,8 @@ impl FakeGame {
             position,
             heading,
             speed: 0.0,
+            velocity: Vec3::default(),
+            health: HEALTH,
             movement: MovementState::default(),
             seat: None,
         });

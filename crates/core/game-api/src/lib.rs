@@ -162,6 +162,18 @@ mod tests {
             Ok(0.0)
         }
 
+        fn velocity(&self) -> Result<Vec3> {
+            Ok(Vec3::default())
+        }
+
+        fn health(&self) -> Result<f32> {
+            Err(Error::NotInBuild { native: "slot" })
+        }
+
+        fn set_health(&self, _health: f32) -> Result<()> {
+            Err(Error::NotInBuild { native: "slot" })
+        }
+
         fn is_dead(&self) -> Result<bool> {
             Ok(false)
         }

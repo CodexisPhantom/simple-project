@@ -40,6 +40,12 @@ pub trait Entity: Send + Sync {
     fn set_heading(&self, heading: crate::Heading) -> Result<()>;
     /// The entity's speed in metres per second.
     fn speed(&self) -> Result<f32>;
+    /// The entity's velocity in metres per second.
+    fn velocity(&self) -> Result<crate::Vec3>;
+    /// The entity's health, as the game counts it.
+    fn health(&self) -> Result<f32>;
+    /// Sets the entity's health in this game, and in no other (ADR-0030).
+    fn set_health(&self, health: f32) -> Result<()>;
     /// Whether the game considers the entity dead.
     fn is_dead(&self) -> Result<bool>;
 }
