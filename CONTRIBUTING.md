@@ -1,5 +1,12 @@
 # Contributing
 
+## Project documents
+
+- [Code of conduct](CODE_OF_CONDUCT.md): expected behaviour, and how to report a violation.
+- [Security policy](SECURITY.md): how to report a vulnerability privately, never in a public issue.
+- [Governance](GOVERNANCE.md): who maintains the project, how decisions are made, who holds keys.
+- [Dependency review rule](#dependencies): what a new dependency must justify.
+
 ## Branches
 
 `dev` is the main branch; `main` only ever holds a release. Work on a feature branch cut from
