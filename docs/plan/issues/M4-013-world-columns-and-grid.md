@@ -15,7 +15,7 @@ validation, interest selection and snapshot building read, one write path for a 
 behind R4 ([§8](../networking.md#8-interest-management-r4)).
 
 That is networking work-order row 13, which no milestone-list issue named: it is the server-side substrate
-the other M4 issues stand on, and it is where the 80 B per entity figure of §3 is either true or not.
+the other M4 issues stand on, and it is where the 88 B per entity figure of §3 is either true or not.
 
 ## Scope
 
@@ -48,8 +48,8 @@ the other M4 issues stand on, and it is where the 80 B per entity figure of §3 
 
 ## Acceptance criteria
 
-- `cargo test -p sixm-world column_sizes` asserts the per-column byte costs and the 80 B padded total of
-  [§3](../networking.md#3-data), so 2 048 entities cost about 164 KB.
+- `cargo test -p sixm-world column_sizes` asserts the per-column byte costs and the 88 B padded total of
+  [§3](../networking.md#3-data), so 2 048 entities cost about 176 KB.
 - `cargo test -p sixm-world generation_reuse` covers reuse bumping the generation, a stale id yielding
   `None` from `kind`/`position`/`apply`, and the free list never handing out a live index.
 - `cargo test -p sixm-world grid_nearest_matches_bruteforce` compares `nearest` against a brute-force
@@ -73,6 +73,9 @@ the other M4 issues stand on, and it is where the 80 B per entity figure of §3 
   what makes recorded replays reproduce ([observability.md §7.5](../observability.md#75-replay-and-determinism)).
   This issue must not introduce a map whose iteration order reaches a snapshot.
 - M3-007's scope overlaps row 13 by design; if M3 lands the store without the columns, this issue adds them
-  and nothing else. Record next to the diff which columns came from which issue.
+  and nothing else. From M3-007: `generation`, `kind`, `model`, `position`,
+  `velocity`, `movement`, `health`, `flags`, `owner`, `bucket`, and `heading`, which `rotation`
+  replaces. From this issue: `rotation`, `speed`, `ownership_state`, `player`, `attached_to`, `seat`,
+  `last_update_tick`, `violations`.
 - Open question, recorded: with routing buckets in M6, is one flat grid per bucket, or one grid with a
   bucket filter? v1 has a single bucket, so this issue ships the flat grid and leaves the field for M6.
