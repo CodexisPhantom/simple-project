@@ -56,9 +56,8 @@ step 16 merged, because they are the same hit: one crate, two targets, one CI jo
 - Budget: none. The targets run out of process under cargo-fuzz.
 - Path note: [security.md](../security.md#1-crates-and-modules) shows a `fuzz/` directory for
   `sixm-security` and `sixm-resources` in their module trees, and
-  [scripting.md](../scripting.md#1-crates-and-modules) shows none for `sixm-scripting`. The scripting crate
-  therefore has no planned `fuzz/` path — open question for the owner, with the two candidates being
-  `crates/core/scripting/fuzz/` by symmetry or one workspace-wide fuzz crate.
+  [scripting.md](../scripting.md#1-crates-and-modules) showed none for `sixm-scripting`. Settled: the
+  targets are in `crates/core/scripting/fuzz/`, like those of the other crates.
 - Dependency note: step 23 depends on steps 4 and 8, so M6-005 (sandbox, budget) and M6-022 (schema
   decode). M6-020 is added because the generated glue is the surface being fuzzed; without it there is no
   host function to call.

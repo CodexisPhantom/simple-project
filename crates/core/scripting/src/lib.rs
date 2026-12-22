@@ -20,6 +20,10 @@
 //! events travel in. Planned:
 //! `sixm-game-api`.
 //!
+//! The vendored Luau is 0.748, which `mlua` 0.12.3 brings as `luau0-src` 0.24.1. `Cargo.lock` holds
+//! it, and an update for a hole in Luau is a change of that line and of this one, then a run of both
+//! targets in `fuzz/` (security.md §8.1).
+//!
 //! # Entry points
 //! [`LuaHost`] (module `host`), the resources of one side; [`api`], what the program around it
 //! implements for them; [`Vm`] (module `vm`), the state of one resource; [`TickBudget`] and
