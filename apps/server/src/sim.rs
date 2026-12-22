@@ -14,6 +14,7 @@ use sixm_net::queue::{Consumer, Producer, queue};
 use sixm_net::record::RecordHandle;
 use sixm_proto::ControlMessage;
 use sixm_scripting::{Outgoing, Received};
+use sixm_security::Principal;
 use sixm_sync::{Environment, Players};
 use sixm_telemetry::metrics::{Counter, Gauge, Histogram, PER_TICK_BOUNDS_US, Registry, names};
 use sixm_telemetry::{Clock, SystemClock};
@@ -56,6 +57,7 @@ pub struct SimMetrics {
     queue_depth: Gauge,
     dropped: Counter,
     event_rejects: Counter,
+    commands_denied: Counter,
 }
 
 impl SimMetrics {
@@ -70,6 +72,7 @@ impl SimMetrics {
             queue_depth: registry.gauge(names::SERVER_NET_QUEUE_DEPTH)?,
             dropped: registry.counter(names::SERVER_DATAGRAMS_DROPPED_TOTAL)?,
             event_rejects: registry.counter(names::SERVER_EVENT_REJECTS_TOTAL)?,
+            commands_denied: registry.counter(names::SERVER_COMMANDS_DENIED_TOTAL)?,
         })
     }
 
@@ -148,6 +151,8 @@ impl Simulation {
         self.admit(tick);
         // Before the snapshots, which take what the scripts did with them.
         self.resources.tick();
+        let denied = self.resources.take_refused_commands();
+        self.metrics.commands_denied.add(denied.into());
         for Outgoing { to, message } in self.resources.take_outgoing() {
             if let Some(link) = of_session(&mut self.clients, to) {
                 link.tell(message);
@@ -370,9 +375,10 @@ impl SimHandle {
         session: SessionId,
         previous: Option<SessionId>,
         name: String,
+        principal: Principal,
     ) -> NetLink {
         let clock = Arc::new(SystemClock);
-        let (client, net) = link(session, previous, name, clock, self.dropped);
+        let (client, net) = link(session, previous, name, principal, clock, self.dropped);
         // A join must not be lost.
         link::push(&self.joins, client).await;
         net
