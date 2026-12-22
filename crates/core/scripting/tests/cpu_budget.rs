@@ -2,11 +2,14 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use common::{Looks, run, with_clock};
+use common::{Looks, manifest, run, with_clock};
 use sixm_resources::ResourceName;
-use sixm_scripting::{Config, ErrorKind, Outcome, TickBudget, Vm};
+use sixm_scripting::api::{Convars, Entities, Players, Ui};
+use sixm_scripting::{Config, Error, ErrorKind, LuaHost, Outcome, Script, TickBudget, Vm};
+use sixm_security::CapabilitySet;
 use sixm_security::capability::Side;
 
 /// A script may run for 50 looks at the clock.
@@ -109,4 +112,29 @@ fn a_long_file_gets_its_time_after_the_compiler_had_its_own() {
     let outcome = vm.run(&mut tick, "server/main.lua", "for _ = 1, 100 do end");
     assert_eq!(outcome, Ok(Outcome::Finished));
     assert!(tick.finish().cpu > Duration::from_millis(10), "it counts");
+}
+
+struct Nobody;
+impl Convars for Nobody {}
+impl Entities for Nobody {}
+impl Players for Nobody {}
+impl Ui for Nobody {}
+
+/// A script that starts makes its threads and handlers, which takes longer than any tick after it.
+#[test]
+fn a_start_has_the_whole_slice() {
+    // 5 looks at the clock for a tick of a resource, and 40 for its start.
+    let mut host = LuaHost::client(Config::default(), Looks::new(10, 10), Arc::new(Nobody));
+    let mut start = |turns: &str| {
+        let source = format!("for _ = 1, {turns} do end");
+        let (file, source) = ("client/main.lua", &source);
+        let scripts = [Script { file, source }];
+        host.start(&manifest("races"), CapabilitySet::default(), &scripts)
+    };
+    start("200").expect("25 looks");
+    let Err(Error::Script(error)) = start("math.huge") else {
+        panic!("it does not end");
+    };
+    assert_eq!(error.kind, ErrorKind::Budget);
+    assert!(error.message.contains("(400µs to start)"), "{error}");
 }
