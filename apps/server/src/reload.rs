@@ -59,16 +59,26 @@ impl Reloader {
 
     fn look(&mut self, folders: Vec<(ResourceName, PathBuf)>) {
         self.watcher.watch(folders.iter().cloned());
-        for resource in self.watcher.look(SystemClock.monotonic_us()) {
+        let changed = self.watcher.look(SystemClock.monotonic_us());
+        if changed.is_empty() {
+            return;
+        }
+        let (store, unusable) = Store::read(self.operator.config());
+        for resource in changed {
             let found = folders.iter().find(|(name, _)| *name == resource);
             if let Some((_, folder)) = found {
-                self.reload(resource, folder);
+                self.reload(resource, folder, store.clone(), &unusable);
             }
         }
     }
 
-    fn reload(&self, resource: ResourceName, folder: &PathBuf) {
-        let (store, unusable) = Store::read(self.operator.config());
+    fn reload(
+        &self,
+        resource: ResourceName,
+        folder: &PathBuf,
+        store: Store,
+        unusable: &[Unusable],
+    ) {
         let is_it = |it: &&Unusable| it.folder.canonicalize().is_ok_and(|it| it == *folder);
         if let Some(Unusable { error, .. }) = unusable.iter().find(is_it) {
             tracing::error!("reload of {resource} failed, previous version is running: {error}");
