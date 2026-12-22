@@ -981,7 +981,15 @@ per-frame operation and the profiler counts it.
 directive fails the boot with a line number, because a typo in an operator's cfg is a startup error,
 not a silently ignored line. Convars: `set` is server-only and never leaves the process; `setr` is
 replicated and needs `convar.write`; a convar whose name matches `*_secret`, or that `server.cfg`
-lists with `secret`, is readable by no client script.
+lists with `secret`, is readable by no client script. The file is next to the config file of the
+server. A value with a blank or a `#` in it is quoted; `\"` and `\\` are the only escapes. Every
+convar that is not secret is public: any server script reads it without a grant.
+
+| Setting | Meaning |
+|---|---|
+| `sv_trusted_key <key-id> <base64>` | a publisher whose signatures are accepted |
+| `sv_dev_mode 0\|1` | developer mode for resources |
+| `sv_max_memory_mb`, `sv_max_cpu_ms_per_tick`, `sv_max_threads` | how far the `[limits]` of a resource may go; the §4 defaults without such a line |
 
 ### 10.7 Per-resource persistence: KVP (server side only)
 
@@ -1281,10 +1289,10 @@ impl Lifecycle {
     pub fn order_for_stop(&self, name: &ResourceName) -> Result<Vec<ResourceName>>;
 }
 
-pub struct ServerConfig { pub convars: ConvarSet, pub grants: Vec<GrantRule>, pub secrets: Vec<String>,
-    pub ensures: Vec<ResourceName> }
-/// One `grant` or `revoke` line, applied per resource at start.
-pub struct GrantRule { pub resource: ResourceName, pub capability: Capability, pub grant: bool }
+pub struct ServerConfig { pub convars: ConvarSet, pub resources: Vec<(Action, ResourceName)>,
+    pub grants: Vec<(ResourceName, GrantRule)>, pub aces: Vec<AceRule>,
+    pub memberships: Vec<Membership>, pub trusted_keys: Vec<TrustedKey>, pub limit_caps: LimitCaps,
+    pub dev_mode: Option<bool> }
 pub fn parse_server_cfg(text: &str) -> Result<ServerConfig, ConfigError>;
 
 pub fn lint(package: &ResourcePackage) -> Vec<LintFinding>;

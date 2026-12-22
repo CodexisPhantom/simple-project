@@ -13,7 +13,7 @@ use semver::Version;
 use crate::error::{Error, Result};
 use crate::package::digest::{MANIFEST_ENTRY_PATH, canonicalize_path};
 
-mod table;
+pub(crate) mod table;
 mod ui;
 
 pub mod command;
@@ -27,7 +27,7 @@ pub use command::CommandDecl;
 pub use dependency::DependencyReq;
 pub use event::{Direction, EventDecl};
 pub use export::{ExportDecl, Side};
-pub use limits::Limits;
+pub use limits::{LimitCaps, Limits};
 pub use schema::SchemaType;
 pub use ui::{UiDirection, UiMessage};
 

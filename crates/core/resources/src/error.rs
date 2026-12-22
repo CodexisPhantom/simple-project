@@ -99,6 +99,37 @@ pub enum Error {
         /// Maximum allowed size in bytes.
         max: u64,
     },
+    /// A package is not the one its signature is for.
+    #[error("{reason} (expected digest {expected}, actual digest {actual})")]
+    Signature {
+        /// What does not match.
+        reason: String,
+        /// The digest of the files that were signed, in hexadecimal.
+        expected: String,
+        /// The digest of the package.
+        actual: String,
+    },
+    /// The trust policy does not let a package start.
+    #[error("{package} may not start: {reason}")]
+    NotTrusted {
+        /// Its name and version.
+        package: String,
+        /// What the policy says.
+        reason: String,
+    },
+    /// A resource asks for more than the operator allows.
+    #[error(
+        "[limits] {field} = {asked} is above the cap of {cap}: \
+         `sv_max_{field} {asked}` in server.cfg allows it"
+    )]
+    LimitAboveCap {
+        /// The key in `[limits]`.
+        field: &'static str,
+        /// What the manifest says.
+        asked: f64,
+        /// The most this server allows.
+        cap: f64,
+    },
     /// The package contains more files than the configured cap.
     #[error("package has {count} files, over the {max}-file cap")]
     TooManyFiles {

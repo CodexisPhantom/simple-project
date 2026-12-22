@@ -20,8 +20,8 @@
 //! # Entry points
 //! [`profile`], [`all_profiles`], [`load_profile`], [`load_profiles`], [`LayerProfile`],
 //! [`LayerId`], [`locate::resolve_folders`], [`locate::exe_candidates`], [`detect::detect`],
-//! [`handoff::write_pending`], [`handoff::consume`], [`status::read`], [`status::watch`] and
-//! [`ConnectTarget`].
+//! [`detect::candidate_roots`], [`scan::scan`], [`handoff::write_pending`], [`handoff::consume`],
+//! [`status::read`], [`status::watch`] and [`ConnectTarget`].
 #![forbid(unsafe_code)]
 
 pub mod channel;
@@ -31,6 +31,7 @@ pub mod handoff;
 pub mod layer;
 pub mod locate;
 pub mod profile;
+pub mod scan;
 pub mod status;
 pub mod target;
 
@@ -45,5 +46,6 @@ pub use layer::{
 };
 pub use locate::{Environment, ModsFolders, exe_candidates, find_executable, resolve_folders};
 pub use profile::{all_profiles, load_profile, load_profiles, override_dir, parse_profile};
+pub use scan::{Scan, ScanLimits};
 pub use status::Status;
 pub use target::{AddressError, ConnectOrigin, ConnectTarget};

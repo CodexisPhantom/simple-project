@@ -1924,6 +1924,7 @@ dependencies = [
 name = "sixm-resources"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "camino",
  "criterion",
  "semver",
@@ -1938,6 +1939,11 @@ dependencies = [
 [[package]]
 name = "sixm-scripting"
 version = "0.1.0"
+dependencies = [
+ "sixm-resources",
+ "sixm-security",
+ "thiserror",
+]
 
 [[package]]
 name = "sixm-security"
@@ -1959,9 +1965,11 @@ version = "0.1.0"
 dependencies = [
  "rcgen",
  "serde",
+ "serde_json",
  "sixm-common",
  "sixm-net",
  "sixm-proto",
+ "sixm-resources",
  "sixm-security",
  "sixm-telemetry",
  "sixm-world",
