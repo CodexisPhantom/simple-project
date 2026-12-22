@@ -1945,6 +1945,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "rcgen",
+ "serde_json",
  "sixm-common",
  "sixm-game-api",
  "sixm-net",
@@ -1954,6 +1955,7 @@ dependencies = [
  "sixm-security",
  "sixm-sync",
  "sixm-telemetry",
+ "sixm-ui",
  "sixm-world",
  "thiserror",
  "tokio",

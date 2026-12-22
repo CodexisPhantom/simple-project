@@ -8,10 +8,11 @@ use sixm_common::EntityId;
 use sixm_game_api::{self as game_api, Entity, EntityHandle, Game, Heading, ModelKey, Vec3, World};
 use sixm_scripting::api::{
     self, Caller, Convars, Entities, EntityKind, ErrorKind, HostError, HostResult, Players,
-    SpawnRequest, SpawnStatus, SpawnTicket, Ui, Vector3,
+    SpawnRequest, SpawnStatus, SpawnTicket, Vector3,
 };
 use sixm_security::ResourceId;
 
+use super::pages::Pages;
 use super::spawns::{Request, Spawns, Stage, delete};
 use crate::ownership::{SEATS, seat_in_game};
 
@@ -28,6 +29,8 @@ const MAX_MET: usize = 256;
 pub(super) struct GameApi {
     game: Arc<dyn Game>,
     state: Mutex<State>,
+    /// `None` while this client shows none.
+    pages: Mutex<Option<Pages>>,
 }
 
 #[derive(Default)]
@@ -142,12 +145,19 @@ fn to_script(Vec3 { x, y, z }: Vec3) -> Vector3 {
 
 impl GameApi {
     pub fn new(game: Arc<dyn Game>) -> Self {
-        let state = Mutex::default();
-        Self { game, state }
+        Self {
+            game,
+            state: Mutex::default(),
+            pages: Mutex::default(),
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn pages(&self) -> MutexGuard<'_, Option<Pages>> {
+        self.pages.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn allow_only(&self, models: impl IntoIterator<Item = ModelKey>) {
@@ -338,4 +348,3 @@ impl Entities for GameApi {
 
 impl Convars for GameApi {}
 impl Players for GameApi {}
-impl Ui for GameApi {}
