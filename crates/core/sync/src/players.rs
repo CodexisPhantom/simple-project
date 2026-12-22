@@ -233,8 +233,14 @@ impl Players {
                 let (record, notices) = (&player.record, &mut self.notices);
                 self.creator.request(world, record, &creation, now, notices);
             }
-            // Leaving the entity out for a while comes with the client that reports it (M4-007),
-            // and the resource messages with the transfer (M6-027).
+            ControlMessage::SpawnFailed { entity } => {
+                let entity = EntityId::from_bits(entity);
+                // Only what it was told about: the rest it cannot have tried.
+                if player.handles.lookup(entity).is_some() {
+                    player.interest.exclude(entity, now);
+                }
+            }
+            // The resource messages come with the transfer (M6-027).
             _ => {}
         }
         true

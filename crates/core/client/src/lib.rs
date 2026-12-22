@@ -12,18 +12,23 @@
 //!
 //! # Depends on
 //! `sixm-game-api` for the game, `sixm-sync` for the state of the server, `sixm-proto` for its
-//! `Welcome`, `sixm-common` for ids and ticks, `sixm-telemetry` for the time. Planned: `sixm-net`.
+//! `Welcome`, `sixm-net` for the connection, `sixm-common` for ids and ticks, `sixm-telemetry` for
+//! the time.
 //!
 //! # Entry points
-//! [`Session`] (module `session`), one session from its `Welcome` on; [`RemoteEntities`] (module
+//! [`connect`](connect::connect) (module `connect`), up to the `Welcome`; [`Session`] (module
+//! `session`), one session from its `Welcome` on; [`RemoteEntities`] (module
 //! `entity`), the entities of the others in this game; [`Environment`] (module `environment`), the
 //! server's time of day and weather in it.
 #![forbid(unsafe_code)]
 
+mod body;
+pub mod connect;
 pub mod entity;
 pub mod environment;
 pub mod session;
 
-pub use entity::{FrameMoves, RemoteEntities};
+pub use connect::{ConnectError, ConnectState, connect};
+pub use entity::{Change, FrameMoves, RemoteEntities};
 pub use environment::Environment;
 pub use session::Session;

@@ -355,3 +355,39 @@ fn a_parked_car_is_seen() {
     assert_eq!((seen[0].entity, seen[0].model), (car, 7));
     assert_eq!(client.replica.own().count(), 1);
 }
+
+/// A client that cannot make a car appear is not told of it for 10 s, and then it is again.
+#[test]
+fn what_a_client_cannot_show_is_left_out_for_a_while() {
+    let mut server = Server::new();
+    let place = |server: &mut Server, x| {
+        let world = server.world.world_mut();
+        let spawned = world.spawn(EntityKind::Vehicle, 7, [x, 5.0, 0.0], 0.0, 0);
+        spawned.expect("room")
+    };
+    let (broken, fine) = (place(&mut server, 5.0), place(&mut server, 9.0));
+    let mut clients = [server.join(1, 0), server.join(2, 0)];
+    server.ticks(10, &mut clients);
+    let own = clients[0].replica.own().next().expect("its ped").entity;
+
+    for entity in [broken, own] {
+        let entity = entity.bits();
+        let failed = ControlMessage::SpawnFailed { entity };
+        let (id, now) = (clients[0].id, server.now);
+        let world = server.world.world_mut();
+        assert!(server.players.receive_control(world, id, &failed, now));
+    }
+    let failed_at = server.now;
+    server.ticks(10, &mut clients);
+    let knows = |client: &Client, entity| client.replica.get(entity).is_some();
+    assert!(!knows(&clients[0], broken));
+    assert!(knows(&clients[0], fine) && knows(&clients[1], broken));
+    assert!(knows(&clients[0], own), "what it simulates it must have");
+
+    while !knows(&clients[0], broken) {
+        server.ticks(1, &mut clients);
+    }
+    let ticks = server.now.0 - failed_at.0;
+    assert!((300..=310).contains(&ticks), "{ticks}");
+    assert_eq!(server.rejects.get(), 0);
+}

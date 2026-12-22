@@ -62,6 +62,8 @@ pub struct InterestConfig {
     pub hysteresis: f32,
     /// Ticks from one selection to the next.
     pub every_ticks: u32,
+    /// How long an entity is left out that the client could not make appear.
+    pub exclude_ticks: u32,
 }
 
 impl Default for InterestConfig {
@@ -70,6 +72,7 @@ impl Default for InterestConfig {
         Self {
             hysteresis: 1.2,
             every_ticks: 6,
+            exclude_ticks: 300,
         }
     }
 }
