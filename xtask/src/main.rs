@@ -2,7 +2,8 @@
 //!
 //! # Owns
 //! The layering check (`cargo xtask layering`), the no-wall-clock check (`cargo xtask lints`), the
-//! exit run of M3 (`cargo xtask soak`) and, later, codegen and packaging.
+//! exit run of M3 (`cargo xtask soak`), the verdict of D1 (`cargo xtask exit-test`) and, later,
+//! codegen and packaging.
 //!
 //! # Must not
 //! Be a dependency of any crate, or end up in a product binary.
@@ -16,6 +17,7 @@
 
 mod bench;
 mod codegen;
+mod exit_test;
 mod layering;
 mod lints;
 mod soak;
@@ -77,6 +79,16 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("exit-test") => {
+            let remaining: Vec<String> = args.collect();
+            match exit_test::run(&remaining) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some(command) => {
             eprintln!("error: unknown command `{command}`");
             usage();
@@ -95,6 +107,7 @@ fn usage() {
     eprintln!("  layering    check the layering rules from docs/plan/architecture.md");
     eprintln!("  lints       check that nothing below the apps reads the wall clock");
     eprintln!("  soak        run a server and eight bots for ten minutes and judge the result");
+    eprintln!("  exit-test   compare the position logs of a session with the thresholds of D1");
     eprintln!("  bench       compare criterion benchmarks against the stored baseline");
     eprintln!("  codegen     generate the scripting API outputs from wit/ (--check compares)");
 }
