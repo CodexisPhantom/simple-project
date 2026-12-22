@@ -6,8 +6,8 @@ use crate::version::{ProtocolVersion, decode_version, encode_version};
 
 pub use crate::generated::control::{
     AdvertisedFile, AdvertisedResource, BagScope, BagValue, CapKind, ControlMessage,
-    CreateDenyReason, DenyReason, EntityKind, LeaveReason, Owner, Reject, ResourceFileHeader,
-    ResourceWant, Seat, TakebackReason, TransferFailReason, WantFile, Welcome,
+    CreateDenyReason, DenyReason, EntityKind, LeaveReason, OperatorStatement, Owner, Reject,
+    ResourceFileHeader, ResourceWant, Seat, TakebackReason, TransferFailReason, WantFile, Welcome,
 };
 use crate::generated::control::{
     AdvertisedFileWire, AdvertisedResourceWire, ControlMessageWire, RejectWire, ResourceWantWire,
@@ -440,6 +440,33 @@ pub fn read_control(bytes: &[u8]) -> Result<ControlMessage> {
     Ok(wire.into_owned())
 }
 
+impl ResourceFileHeader {
+    /// The bytes of the first frame of a file stream.
+    pub fn frame(&self) -> Result<Vec<u8>> {
+        let encoded = bitcode::encode(self);
+        check_frame(&encoded)?;
+        Ok(encoded)
+    }
+
+    /// Reads the first frame of a file stream.
+    pub fn read(bytes: &[u8]) -> Result<Self> {
+        check_frame(bytes)?;
+        bitcode::decode(bytes).map_err(|source| Error::Bitcode {
+            reason: source.to_string(),
+        })
+    }
+}
+
+fn check_frame(bytes: &[u8]) -> Result<()> {
+    if bytes.len() > MAX_CONTROL_FRAME {
+        return Err(Error::ControlFrameTooLarge {
+            len: bytes.len(),
+            max: MAX_CONTROL_FRAME,
+        });
+    }
+    Ok(())
+}
+
 impl ControlMessageWire<'_> {
     fn into_owned(self) -> ControlMessage {
         match self {
@@ -513,7 +540,7 @@ impl ControlMessageWire<'_> {
                 weather,
             },
             Self::ResourceAdvertisement(resource) => {
-                ControlMessage::ResourceAdvertisement(resource.into_owned())
+                ControlMessage::ResourceAdvertisement(Box::new(resource.into_owned()))
             }
             Self::ResourceWantList { wants } => ControlMessage::ResourceWantList {
                 wants: wants
@@ -583,6 +610,8 @@ impl AdvertisedResourceWire<'_> {
                 .collect(),
             part: self.part,
             parts: self.parts,
+            withheld: self.withheld,
+            statement: self.statement,
         }
     }
 }

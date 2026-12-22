@@ -88,21 +88,25 @@ fn oversized_player_names_are_rejected_before_owned_conversion() {
 #[test]
 fn oversized_resource_names_are_rejected_before_owned_conversion() {
     for len in [MAX_NAME_BYTES + 1, 256] {
-        let bytes = wire_bytes(&ControlMessage::ResourceAdvertisement(AdvertisedResource {
-            name: "r".repeat(len),
-            version: "1.0.0".to_owned(),
-            package_digest: [1; 32],
-            key_id: None,
-            signature: None,
-            capabilities: vec!["game.read".to_owned()],
-            files: vec![AdvertisedFile {
-                path: "client.lua".to_owned(),
-                size: 10,
-                sha256: [2; 32],
-            }],
-            part: 1,
-            parts: 1,
-        }));
+        let bytes = wire_bytes(&ControlMessage::ResourceAdvertisement(Box::new(
+            AdvertisedResource {
+                name: "r".repeat(len),
+                version: "1.0.0".to_owned(),
+                package_digest: [1; 32],
+                key_id: None,
+                signature: None,
+                capabilities: vec!["game.read".to_owned()],
+                files: vec![AdvertisedFile {
+                    path: "client.lua".to_owned(),
+                    size: 10,
+                    sha256: [2; 32],
+                }],
+                part: 1,
+                parts: 1,
+                withheld: Vec::new(),
+                statement: None,
+            },
+        )));
         let (result, allocations) = count_allocations(|| read_control(&bytes));
         assert_eq!(
             result,
@@ -119,17 +123,21 @@ fn oversized_resource_names_are_rejected_before_owned_conversion() {
     }
 
     let long_capability = "c".repeat(MAX_NAME_BYTES + 1);
-    let bytes = wire_bytes(&ControlMessage::ResourceAdvertisement(AdvertisedResource {
-        name: "core".to_owned(),
-        version: "1.0.0".to_owned(),
-        package_digest: [1; 32],
-        key_id: None,
-        signature: None,
-        capabilities: vec![long_capability],
-        files: Vec::new(),
-        part: 1,
-        parts: 1,
-    }));
+    let bytes = wire_bytes(&ControlMessage::ResourceAdvertisement(Box::new(
+        AdvertisedResource {
+            name: "core".to_owned(),
+            version: "1.0.0".to_owned(),
+            package_digest: [1; 32],
+            key_id: None,
+            signature: None,
+            capabilities: vec![long_capability],
+            files: Vec::new(),
+            part: 1,
+            parts: 1,
+            withheld: Vec::new(),
+            statement: None,
+        },
+    )));
     assert_eq!(
         read_control(&bytes),
         Err(Error::NameTooLong {
