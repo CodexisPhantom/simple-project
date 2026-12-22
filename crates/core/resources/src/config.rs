@@ -1,8 +1,12 @@
-//! Store roots, size caps and the trust policy path for the resource store.
+//! What the operator decides: store roots, size caps and the trust policy path for the resource
+//! store, and the contents of `server.cfg` ([`server_cfg`], [`convar`]).
 //!
 //! Every limit this crate applies during manifest loading has its documented default in this file
 //! (`FileTooLarge`, `PackageTooLarge`, `TooManyFiles` and the manifest cap). The values are initial
 //! and deliberately conservative: a resource cannot raise them from `resource.toml`.
+
+pub mod convar;
+pub mod server_cfg;
 
 use std::path::PathBuf;
 

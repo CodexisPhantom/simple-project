@@ -1,8 +1,8 @@
 //! `[limits]` declarations and the §4 defaults.
 //!
 //! A manifest may lower its per-resource limits. A request above the server/client defaults needs an
-//! operator grant in `server.cfg`; that policy check belongs to M6-010, which can inspect
-//! [`Limits::above_defaults`]. This module only rejects values that cannot be limits at all.
+//! operator grant in `server.cfg`, which sets the [`LimitCaps`]. Parsing only rejects values that
+//! cannot be limits at all; [`LimitCaps::check`] is for the start of the resource.
 
 use super::table::{optional_float, optional_u32, reject_unknown_keys};
 use crate::error::{Error, Result};
@@ -52,6 +52,47 @@ impl Limits {
     }
 }
 
+/// How far the `[limits]` of a resource may go on this server. The defaults allow no raise.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LimitCaps {
+    /// Highest `memory_mb`.
+    pub memory_mb: u32,
+    /// Highest `cpu_ms_per_tick`.
+    pub cpu_ms_per_tick: f64,
+    /// Highest `threads`.
+    pub threads: u32,
+}
+
+impl Default for LimitCaps {
+    fn default() -> Self {
+        Self {
+            memory_mb: DEFAULT_MEMORY_MB,
+            cpu_ms_per_tick: DEFAULT_CPU_MS_PER_TICK,
+            threads: DEFAULT_THREADS,
+        }
+    }
+}
+
+impl LimitCaps {
+    /// Refuses limits above the caps, so that a resource fails when it starts and not when it
+    /// first needs what it asked for. The error names the `server.cfg` line that raises the cap.
+    pub fn check(&self, limits: &Limits) -> Result<()> {
+        let above = |field: &'static str, asked: f64, cap: f64| {
+            if asked <= cap {
+                return Ok(());
+            }
+            Err(Error::LimitAboveCap { field, asked, cap })
+        };
+        above("memory_mb", limits.memory_mb.into(), self.memory_mb.into())?;
+        above(
+            "cpu_ms_per_tick",
+            limits.cpu_ms_per_tick,
+            self.cpu_ms_per_tick,
+        )?;
+        above("threads", limits.threads.into(), self.threads.into())
+    }
+}
+
 pub(super) fn parse_limits(table: &toml::Table) -> Result<Limits> {
     reject_unknown_keys(
         table,
@@ -90,7 +131,7 @@ pub(super) fn parse_limits(table: &toml::Table) -> Result<Limits> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_CPU_MS_PER_TICK, DEFAULT_MEMORY_MB, DEFAULT_THREADS, Limits};
+    use super::{DEFAULT_CPU_MS_PER_TICK, DEFAULT_MEMORY_MB, DEFAULT_THREADS, LimitCaps, Limits};
     use crate::manifest::Manifest;
 
     fn base(extra: &str) -> String {
@@ -137,6 +178,39 @@ mod tests {
             manifest.limits.above_defaults(),
             vec!["memory_mb", "cpu_ms_per_tick", "threads"]
         );
+    }
+
+    #[test]
+    fn a_raise_above_the_cap_is_refused_with_the_cap() {
+        let caps = LimitCaps::default();
+        assert!(caps.check(&Limits::default()).is_ok());
+        let asks = Limits {
+            memory_mb: 64,
+            ..Limits::default()
+        };
+        let refused = caps.check(&asks).unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "[limits] memory_mb = 64 is above the cap of 16: \
+             `sv_max_memory_mb 64` in server.cfg allows it"
+        );
+        let raised = LimitCaps {
+            memory_mb: 64,
+            ..caps
+        };
+        assert!(raised.check(&asks).is_ok());
+        for asks in [
+            Limits {
+                cpu_ms_per_tick: 0.75,
+                ..Limits::default()
+            },
+            Limits {
+                threads: 65,
+                ..Limits::default()
+            },
+        ] {
+            assert!(raised.check(&asks).is_err(), "{asks:?}");
+        }
     }
 
     #[test]
