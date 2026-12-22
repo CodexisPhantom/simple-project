@@ -57,7 +57,7 @@ services crate to do it.
   `server_key` and verifies with another, and asserts the specific error (services tests row 3).
 - An expired ticket and an expired session token are refused at the boundary: 59 s past `expires_at`
   is accepted, 61 s is refused, driven by an injected clock.
-- Fuzz targets `token_decode` and `ticket_decode` run 5 minutes per pull request in CI with no panic;
+- Fuzz targets `token_decode` and `ticket_decode` run 60 s per pull request and 300 s on the weekly schedule in CI with no panic;
   both crates live in the separate nightly workspace described in
   [security.md §6](../security.md#6-tests).
 - Byte offsets in tests are the offsets of

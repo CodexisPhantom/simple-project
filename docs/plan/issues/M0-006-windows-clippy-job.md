@@ -1,5 +1,9 @@
 # Windows clippy job for `x86_64-pc-windows-msvc`
 
+> **Superseded.** The `windows-clippy` job was removed: it ran on a Windows runner, where `check (windows)`
+> already runs the same `cargo clippy` on an `x86_64-pc-windows-msvc` host. Kept as the record of why
+> cross-linting from Linux was tried and dropped.
+
 - Milestone: M0 — Foundation
 - Labels: owner/dev-a, area/ci, type/chore, platform/windows
 - Size: S
