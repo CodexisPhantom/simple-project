@@ -490,8 +490,13 @@ rule 2).
   sends `movement` and `flags` only. The server derives the ped transform from the vehicle transform and
   the seat offset, and so does every observer, so a seat costs one occupancy record and no per-tick ped
   record.
+  An update without baseline has every field, so the passenger repeats the transform the server sent
+  last, and the server reads only the rest.
 - **Leaving.** `SeatRelease { vehicle, seat }`: the passenger's ped becomes free and owned by its own
-  client again; the driver's release makes the vehicle `Free` and the server parks it.
+  client again; the driver's release makes the vehicle `Free` and the server parks it. The first
+  update after it may be 3 m from the seat (initial): the ped gets out beside the vehicle, which no
+  walking speed explains.
+- **Changing seats** is leaving, then asking for the other seat. The client sends both at once.
 
 ### 7.3 Validation
 

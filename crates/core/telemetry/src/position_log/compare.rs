@@ -644,7 +644,9 @@ pub fn compare(
 }
 
 fn kind_of(sample: &Sample) -> EntityKind {
-    if sample.flags.contains(SampleFlags::VEHICLE) {
+    // Who sits in a vehicle is as fast as it.
+    let is_ridden = sample.flags.contains(SampleFlags::IN_VEHICLE);
+    if is_ridden || sample.flags.contains(SampleFlags::VEHICLE) {
         EntityKind::Vehicle
     } else {
         EntityKind::Foot

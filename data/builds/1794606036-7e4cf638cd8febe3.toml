@@ -41,3 +41,9 @@ id = "0x030EFF3E882056A7"
 
 [natives.GET_ID_OF_THIS_THREAD]
 id = "0x9410969FAAADA3CB"
+
+[seats]                               # metres right, forward, up from the vehicle origin, e.g. [-0.4, 0.2, 0.3]
+driver = "to measure"
+front_right = "to measure"
+rear_left = "to measure"
+rear_right = "to measure"

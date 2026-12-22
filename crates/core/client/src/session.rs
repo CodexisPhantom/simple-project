@@ -3,6 +3,7 @@
 use sixm_common::{EntityId, Tick};
 use sixm_game_api::{ModelKey, World};
 use sixm_proto::control::EntityKind;
+use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::{ControlMessage, HandleTableError, Welcome};
 use sixm_sync::{InterpolationClock, Rates, Replica, SnapshotConfig};
 use sixm_telemetry::MonotonicUs;
@@ -75,9 +76,27 @@ impl Session {
         self.remote.remove(entity);
     }
 
+    /// See [`RemoteEntities::set_seat_offsets`].
+    pub fn set_seat_offsets(&mut self, offsets: [[f32; 3]; SEAT_COUNT]) {
+        self.remote.set_seat_offsets(offsets);
+    }
+
     /// Handles an `OwnershipRevoked`. A ped is the one of the player: this side simulates no other.
+    /// A vehicle goes back to where the server has it, and is shown from then on.
     pub fn revoked(&mut self, entity: EntityId) {
         self.remote.is_local(entity);
+        let known = self.replica.get(entity).and_then(|known| known.state);
+        self.remote.stop_driving(entity, known);
+    }
+
+    /// The player of this game drives `vehicle` from now on.
+    pub fn drive(&mut self, vehicle: EntityId) {
+        self.remote.drive(vehicle);
+    }
+
+    /// The player got out of the vehicle it drove. The server parks it.
+    pub fn park(&mut self, vehicle: EntityId) {
+        self.remote.stop_driving(vehicle, None);
     }
 
     /// Handles a `TimeSync` that arrived at `now`.
@@ -109,8 +128,8 @@ impl Session {
     pub fn show(&mut self, world: Option<&dyn World>, now: MonotonicUs) -> FrameMoves {
         let at = self.clock.render_time(now.0);
         match world {
-            Some(world) => self.remote.update(world, at, now),
-            None => self.remote.sample(at),
+            Some(world) => self.remote.update(world, &self.replica, at, now),
+            None => self.remote.sample(&self.replica, at),
         }
     }
 

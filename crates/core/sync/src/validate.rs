@@ -115,6 +115,8 @@ struct Track {
     violations: Recent<VIOLATIONS_TO_TAKE_BACK>,
     /// Until when a ped that stopped being dead may appear somewhere else, once.
     respawn_until: Option<Tick>,
+    /// Whether it was a ped in a seat at the last accepted update.
+    was_seated: bool,
 }
 
 /// Checks updates and writes the accepted ones to the world. It allocates when created and when a
@@ -172,19 +174,27 @@ impl Validator {
             return self.refuse(client, now, RejectReason::NotOwner);
         }
 
-        if world.attached_to(entity).is_some() {
+        let is_seated = world.attached_to(entity).is_some();
+        if is_seated {
             // It is where its vehicle is.
             claim.position = None;
         }
-        let respawn = self
-            .track(entity)
+        let track = self.track(entity);
+        let jump = if track
             .and_then(|track| track.respawn_until)
-            .is_some_and(|until| now < until);
+            .is_some_and(|until| now < until)
+        {
+            Jump::Respawn
+        } else if !is_seated && track.is_some_and(|track| track.was_seated) {
+            Jump::StepOut
+        } else {
+            Jump::None
+        };
         let elapsed = tick.0.wrapping_sub(last_tick.0);
         let checked = if tick > now.wrapping_add(self.limits.future_ticks) {
             Err(RejectReason::Future)
         } else {
-            check(world, entity, &claim, elapsed, respawn, &self.limits)
+            check(world, entity, &claim, elapsed, jump, &self.limits)
         };
         let checked = checked.and_then(|motion| {
             world
@@ -195,7 +205,7 @@ impl Validator {
         match checked {
             Ok(motion) => {
                 table.accept_update(world, entity, client, &claim);
-                self.accepted(entity, client, motion, now);
+                self.accepted(entity, client, motion, is_seated, now);
                 Verdict::Accept
             }
             Err(reason) => self.violation(world, table, update, now, reason, out),
@@ -259,7 +269,14 @@ impl Validator {
         }
     }
 
-    fn accepted(&mut self, entity: EntityId, client: ClientId, motion: Motion, now: Tick) {
+    fn accepted(
+        &mut self,
+        entity: EntityId,
+        client: ClientId,
+        motion: Motion,
+        is_seated: bool,
+        now: Tick,
+    ) {
         let respawn_ticks = self.limits.respawn_ticks;
         let in_flight = self.limits.stale_ticks;
         let track = self.track_or_new(entity, client);
@@ -268,6 +285,7 @@ impl Validator {
             track.sender = client;
             track.violations = Recent::NEVER;
         }
+        track.was_seated = is_seated;
         match motion {
             Motion::Usual => {}
             Motion::Respawn { moved: false } => {
@@ -303,6 +321,7 @@ impl Validator {
             former: None,
             violations: Recent::NEVER,
             respawn_until: None,
+            was_seated: false,
         };
         let track = self.tracks[slot].get_or_insert(fresh);
         if track.entity != entity {
@@ -310,6 +329,16 @@ impl Validator {
         }
         track
     }
+}
+
+/// A move no speed explains that an entity may make now, once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Jump {
+    None,
+    /// To anywhere: it is a ped that came back to life a moment ago.
+    Respawn,
+    /// To beside the vehicle it was in.
+    StepOut,
 }
 
 /// How an accepted update moved its entity.
@@ -322,13 +351,13 @@ enum Motion {
 }
 
 /// The rules on the state itself. `elapsed` is the number of ticks since the last accepted one,
-/// and `respawn` whether the ped came back to life a moment ago and did not move away yet.
+/// and `jump` what the entity may do besides.
 fn check(
     world: &World,
     entity: EntityId,
     claim: &StateClaim,
     elapsed: u32,
-    respawn: bool,
+    jump: Jump,
     limits: &Limits,
 ) -> Result<Motion, RejectReason> {
     let slot = entity.index() as usize;
@@ -371,9 +400,10 @@ fn check(
         EntityKind::Ped => limits.ped_speed(before).max(limits.ped_speed(after)),
     };
     let allowed = (max_speed * limits.speed_factor + limits.speed_slack) * seconds;
-    if distance <= allowed {
+    let steps_out = jump == Jump::StepOut && distance <= limits.step_out_m;
+    if distance <= allowed || steps_out {
         Ok(usual)
-    } else if revived || respawn {
+    } else if revived || jump == Jump::Respawn {
         Ok(Motion::Respawn { moved: true })
     } else if distance > max_speed * seconds + limits.teleport_allowance_m {
         Err(RejectReason::Teleport)

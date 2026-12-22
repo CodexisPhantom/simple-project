@@ -183,6 +183,11 @@ impl Replica {
         self.known.get(usize::from(handle.index()))?.as_ref()
     }
 
+    /// The entity a handle of the server names, for instance one in the occupancy of a vehicle.
+    pub fn resolve(&self, handle: EntityHandle) -> Option<EntityId> {
+        self.handles.resolve(handle)
+    }
+
     /// The entities this client simulates, by the newest echo.
     pub fn own(&self) -> impl Iterator<Item = &Known> {
         self.entities().filter(|known| self.is_own(known))

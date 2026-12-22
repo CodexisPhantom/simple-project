@@ -21,7 +21,8 @@
 //! between the network thread and the game thread; [`Session`] (module
 //! `session`), one session from its `Welcome` on; [`RemoteEntities`] (module
 //! `entity`), the entities of the others in this game; [`Environment`] (module `environment`), the
-//! server's time of day and weather in it; [`OwnerLog`] and [`ObserverLog`] (module
+//! server's time of day and weather in it; [`SeatState`] (module `ownership`), the seat of this
+//! player; [`OwnerLog`] and [`ObserverLog`] (module
 //! `position_log`), what the exit test compares.
 #![forbid(unsafe_code)]
 
@@ -31,6 +32,7 @@ pub mod entity;
 pub mod environment;
 pub mod frame;
 mod local;
+pub mod ownership;
 pub mod position_log;
 pub mod queue;
 mod sent;
@@ -41,6 +43,7 @@ pub use entity::{Change, FrameMoves, RemoteEntities};
 pub use environment::Environment;
 pub use frame::{ClientFrame, FrameStats, Held, Link};
 pub use local::OwnPed;
+pub use ownership::{SeatRefusal, SeatState};
 pub use position_log::{LogInfo, ObserverLog, OwnerLog, PositionLogs};
 pub use queue::{GameEnd, NetEnd, Outgoing, queues};
 pub use sent::{Sent, SentUpdates};

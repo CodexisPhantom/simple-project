@@ -14,6 +14,8 @@ use crate::scan::ScanParams;
 pub const BUILD_SCHEMA: u64 = 1;
 /// The marker for a field that no spike has measured yet.
 pub const TO_MEASURE: &str = "to measure";
+/// The keys of `[seats]`, in the order the seats have on the wire.
+const SEAT_NAMES: [&str; 4] = ["driver", "front_right", "rear_left", "rear_right"];
 const EMBEDDED_BUILD_RAW: &str =
     include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
 
@@ -80,7 +82,7 @@ pub struct NativeData {
 }
 
 /// One parsed build data file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BuildData {
     /// Schema version, currently [`BUILD_SCHEMA`].
     pub schema: u64,
@@ -96,6 +98,9 @@ pub struct BuildData {
     pub tick: TickData,
     /// Native id map.
     pub natives: BTreeMap<String, NativeData>,
+    /// Where the driver, the front right, the rear left and the rear right seat are from the origin
+    /// of a vehicle: right, forward and up in metres. `None` until they are measured.
+    pub seats: Option<[[f32; 3]; 4]>,
 }
 
 impl BuildData {
@@ -205,6 +210,7 @@ impl BuildData {
             scan,
             tick,
             natives,
+            seats: parse_seats(&root)?,
         })
     }
 
@@ -281,6 +287,32 @@ fn require_table<'a>(root: &'a toml::Table, name: &str) -> Result<&'a toml::Tabl
         Some(_) => Err(invalid_field(name, "expected a table")),
         None => Err(invalid_field(name, "missing")),
     }
+}
+
+/// Reads `[seats]`. All four are measured together: one alone would put a passenger in the driver.
+fn parse_seats(root: &toml::Table) -> Result<Option<[[f32; 3]; 4]>> {
+    if !root.contains_key("seats") {
+        return Ok(None);
+    }
+    let table = require_table(root, "seats")?;
+    let mut seats = [[0.0; 3]; 4];
+    for (seat, name) in seats.iter_mut().zip(SEAT_NAMES) {
+        let field = format!("seats.{name}");
+        match table.get(name) {
+            Some(toml::Value::String(text)) if text.trim() == TO_MEASURE => return Ok(None),
+            Some(toml::Value::Array(axes)) if axes.len() == seat.len() => {
+                for (out, axis) in seat.iter_mut().zip(axes) {
+                    let metres = axis.as_float().filter(|metres| metres.is_finite());
+                    let metres = metres
+                        .ok_or_else(|| invalid_field(field.as_str(), "expected three floats"))?;
+                    *out = metres as f32;
+                }
+            }
+            Some(_) => return Err(invalid_field(field, "expected three floats")),
+            None => return Err(invalid_field(field, "missing")),
+        }
+    }
+    Ok(Some(seats))
 }
 
 fn required_string(table: &toml::Table, field: &str) -> Result<String> {
@@ -396,6 +428,25 @@ mod tests {
             ["PLAYER_PED_ID", "GET_FRAME_COUNT", "GET_ID_OF_THIS_THREAD"]
         );
         assert_eq!(data.native_id("PLAYER_PED_ID"), Some(0x6471_f11f_f69d_8a77));
+    }
+
+    #[test]
+    fn seats_are_there_once_all_are_measured() {
+        let data = BuildData::parse(RAW).expect("the committed file");
+        assert_eq!(data.seats, None, "to measure");
+
+        let (rest, _) = RAW.split_once("[seats]").expect("the block is the last");
+        let with = |seats: &str| BuildData::parse(&format!("{rest}{seats}"));
+        assert_eq!(with("").expect("no block").seats, None);
+        let measured = "[seats]\ndriver = [-0.4, 0.2, 0.3]\nfront_right = [0.4, 0.2, 0.3]\n\
+                        rear_left = [-0.4, -0.8, 0.3]\nrear_right = [0.4, -0.8, 0.3]\n";
+        let seats = with(measured).expect("measured").seats.expect("four");
+        assert_eq!(seats[0], [-0.4, 0.2, 0.3]);
+        assert_eq!(seats[3], [0.4, -0.8, 0.3]);
+        for (from, to) in [("front_right", "front"), (", 0.3]", "]"), ("0.3]", "nan]")] {
+            let error = with(&measured.replacen(from, to, 1)).expect_err("broken");
+            assert!(matches!(error, Error::InvalidField { .. }), "{error}");
+        }
     }
 
     #[test]

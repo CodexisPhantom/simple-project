@@ -616,9 +616,10 @@ Per entity kind, the tool reports count, matched/gap counts, mean, p50, p95, p99
 worst samples with their ticks.
 
 Verdict against [ADR-0001](decisions/0001-mvp-scope.md): every matched sample must satisfy
-`d ≤ 0.5 m` on foot and `d ≤ 2 m` in a vehicle. Samples are excluded only inside a grace window
-after a spawn or an ownership change — `own_spawn_done` or `ownership_gained` plus 2 s, the same
-2 s the join budget uses — and every exclusion is printed. Two aggregate modes exist for tuning
+`d ≤ 0.5 m` on foot and `d ≤ 2 m` in a vehicle, for the vehicle and for who sits in it. The driver
+logs both. A passenger logs neither: where it is, only the driver knows. Samples are excluded only
+inside a grace window after a spawn or an ownership change — `own_spawn_done` or `ownership_gained`
+plus 2 s, the same 2 s the join budget uses — and every exclusion is printed. Two aggregate modes exist for tuning
 (`--report p99`, `--report histogram`); the exit test uses the strict one.
 
 Also checked, same run: zero `sixm_client_spawn_pins_leaked_total` on every participant, zero
