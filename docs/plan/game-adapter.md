@@ -395,6 +395,12 @@ sultan = "to measure"
 police = "to measure"
 player_ped = "to measure"             # default remote-ped model named by EntitySpawned
 
+[seats]                               # metres right, forward, up from the vehicle origin, e.g. [-0.4, 0.2, 0.3];
+driver = "to measure"                 # used by server and client alike, all zero until all four are measured
+front_right = "to measure"
+rear_left = "to measure"
+rear_right = "to measure"
+
 [suppression]                         # §14.1; capability slots, native name/id per slot is "to measure"
 ambient_peds = "to measure"
 ambient_traffic = "to measure"

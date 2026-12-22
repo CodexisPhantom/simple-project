@@ -9,8 +9,12 @@ use serde::Deserialize;
 use sixm_common::Result;
 use sixm_common::config::load_section;
 use sixm_proto::CreateDenyReason;
+use sixm_proto::state::SEAT_COUNT;
 use sixm_sync::{Creation, Creator};
 use sixm_world::{EntityKind, World};
+
+/// The keys of the `[seats]` table of the build data.
+const SEATS: [&str; SEAT_COUNT] = ["driver", "front_right", "rear_left", "rear_right"];
 
 /// One `[[spawn]]` entry.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -46,6 +50,30 @@ pub fn load_models(build_data: &Path) -> Result<Vec<(String, u64)>> {
         Some((name, id?))
     });
     Ok(measured.collect())
+}
+
+/// Reads where the seats of a vehicle are, in the order they have on the wire: right, forward and up
+/// in metres. `None` until all are measured.
+pub fn load_seats(build_data: &Path) -> Result<Option<[[f32; 3]; SEAT_COUNT]>> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Offset {
+        Measured([f32; 3]),
+        ToMeasure(String),
+    }
+    let seats: BTreeMap<String, Offset> = load_section(build_data, "seats")?;
+    let mut offsets = [[0.0; 3]; SEAT_COUNT];
+    for (offset, name) in offsets.iter_mut().zip(SEATS) {
+        match seats.get(name) {
+            Some(Offset::Measured(measured)) => *offset = *measured,
+            Some(Offset::ToMeasure(value)) => {
+                tracing::debug!(seat = name, value, "no place in the build data");
+                return Ok(None);
+            }
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(offsets))
 }
 
 /// Ids are written as the native ids are: 64 bits do not fit a TOML integer.
@@ -173,6 +201,24 @@ mod tests {
         assert_eq!(entries("none", "").expect("no entry"), []);
     }
 
+    #[test]
+    fn seats_are_used_once_all_are_measured() {
+        let file = std::env::temp_dir().join(format!("sixm-build-{}.toml", std::process::id()));
+        let load = |rear_right: &str| {
+            let data = format!(
+                "[seats]\ndriver = [-0.4, 0.2, 0.3]\nfront_right = [0.4, 0.2, 0.3]\n\
+                 rear_left = [-0.4, -0.8, 0.3]\nrear_right = {rear_right}\n"
+            );
+            std::fs::write(&file, data).expect("a file");
+            load_seats(&file)
+        };
+        let seats = load("[0.4, -0.8, 0.3]").expect("measured").expect("four");
+        assert_eq!((seats[0], seats[3]), ([-0.4, 0.2, 0.3], [0.4, -0.8, 0.3]));
+        assert_eq!(load("\"to measure\"").expect("a file"), None);
+        assert!(load("[0.4]").is_err());
+        std::fs::remove_file(&file).expect("the file");
+    }
+
     /// The file this repository ships has no measured model, which is not a reason to refuse it.
     #[test]
     fn the_build_data_of_this_repository_loads() {
@@ -184,6 +230,7 @@ mod tests {
                 .is_some_and(|extension| extension == "toml")
             {
                 load_models(&path).expect("models");
+                assert_eq!(load_seats(&path).expect("seats"), None, "to measure");
             }
         }
     }
