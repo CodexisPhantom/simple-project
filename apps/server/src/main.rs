@@ -27,6 +27,7 @@ mod link;
 mod listen;
 mod recording;
 mod reload;
+mod resmon;
 mod resources;
 mod server_cfg;
 mod sim;
@@ -122,7 +123,9 @@ fn main() -> ExitCode {
     };
     admission::log_effective_capacity(&policy);
     let folder = path.parent().unwrap_or(Path::new(""));
-    let (resources, operator) = match resources::resources(folder, server_cfg, policy.mode()) {
+    let more = args.resource.as_deref();
+    let resources = resources::resources(folder, server_cfg, policy.mode(), more);
+    let (resources, operator) = match resources {
         Ok(resources) => resources,
         Err(error) => {
             eprintln!("error: {error}");
@@ -180,6 +183,11 @@ fn main() -> ExitCode {
         && let Err(error) = reloader.spawn()
     {
         tracing::warn!(%error, "resources do not reload when their files change");
+    }
+    if let Some(address) = args.resmon
+        && let Err(error) = resmon::stream(operator.clone(), address)
+    {
+        tracing::warn!(%error, %address, "nothing streams what the resources cost");
     }
     let input = std::io::BufReader::new(std::io::stdin());
     let console = console::metrics(Console::default(), metrics.reader());

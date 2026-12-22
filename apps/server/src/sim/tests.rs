@@ -74,7 +74,7 @@ impl Pacer for FakeTime {
 pub fn no_resources() -> Resources {
     let nowhere = std::env::temp_dir().join("sixm-no-such-folder");
     let mode = sixm_security::admission::AdmissionMode::Developer;
-    let made = crate::resources::resources(&nowhere, ServerConfig::default(), mode);
+    let made = crate::resources::resources(&nowhere, ServerConfig::default(), mode, None);
     made.expect("nothing to read").0
 }
 
