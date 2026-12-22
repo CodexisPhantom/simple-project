@@ -28,7 +28,9 @@ async fn a_client_fetches_what_it_lacks_and_nothing_the_second_time() {
     assert_eq!(first.failed, []);
     assert_eq!(names(&first.ready), ["maps", "phone"]);
     assert_eq!(first.wanted(), 3 + 2 + 1);
-    let phone = &first.ready[1].package;
+    let mut ready = first.ready.iter().map(|it| &it.package);
+    let phone = ready.find(|it| it.manifest.name.as_str() == "phone");
+    let phone = phone.expect("it is there");
     assert_eq!(phone.digest, server.packages[0].package.digest);
     assert!(
         phone
