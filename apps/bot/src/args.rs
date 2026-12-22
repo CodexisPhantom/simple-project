@@ -5,28 +5,41 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use sixm_net::record::DEFAULT_MAX_MB;
+
+use crate::capture::MAX_NAME;
 use crate::scenario::Scenario;
 
 pub const USAGE: &str = "\
-usage: sixm-bot --server <addr> [--scenario idle|walk] [--duration <n>s|<n>m]
+usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave] [--duration <n>s|<n>m]
                 [--name <name>] [--position-log <path>]
+                [--record <path>] [--record-max-mb <n>]
+       sixm-bot --replay <path>
 
-  --server        address of the server, such as 127.0.0.1:30210
-  --scenario      what the player does (default: idle)
-  --duration      how long it stays (default: 60s)
-  --name          its name on a developer-mode server (default: bot-<process id>)
-  --position-log  file for where its ped was on each tick
+  --server         address of the server, such as 127.0.0.1:30210
+  --scenario       what the player does (default: idle); join_leave leaves twice and comes back
+                   after 5 s and after 35 s
+  --duration       how long it stays each time, in seconds or minutes (default: 60s)
+  --name           its name on a developer-mode server (default: bot-<process id>)
+  --position-log   file for where its ped was on each tick
+  --record         file for everything the bot receives and sends
+  --record-max-mb  largest size of that file, in MB (default: 256)
+  --replay         plays a recorded run again without a server, compares what the bot sends, and
+                   writes <path>.digest: a hash of what the bot knew, every 30 ticks
 
 with the `spike` feature: sixm-bot --spike-listen <addr> | --spike-probe <addr>
 
-exit code: 0 when the bot stayed for the whole duration, 1 when it did not, 2 for a wrong
-command line";
+exit code: 0 when the bot stayed for the whole duration, or did what it did in the recording; 1
+when it did not; 2 for a wrong command line; 3 when the recording has another file format, 4 when
+it speaks another protocol";
 
 /// What to do.
 #[derive(Debug, PartialEq)]
 pub enum Mode {
     Help,
     Play(Options),
+    /// Replays the recording at this path.
+    Replay(PathBuf),
     #[cfg(feature = "spike")]
     SpikeListen(SocketAddr),
     #[cfg(feature = "spike")]
@@ -41,18 +54,29 @@ pub struct Options {
     pub duration: Duration,
     pub name: String,
     pub position_log: Option<PathBuf>,
+    pub record: Option<PathBuf>,
+    /// Size cap of the recording, in MB.
+    pub record_max_mb: u64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            server: SocketAddr::from(([127, 0, 0, 1], 0)),
+            scenario: Scenario::Idle,
+            duration: Duration::from_secs(60),
+            name: format!("bot-{}", std::process::id()),
+            position_log: None,
+            record: None,
+            record_max_mb: DEFAULT_MAX_MB,
+        }
+    }
 }
 
 /// Parses the arguments after the program name. Both `--flag value` and `--flag=value` work.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, String> {
     let mut server = None;
-    let mut options = Options {
-        server: SocketAddr::from(([127, 0, 0, 1], 0)),
-        scenario: Scenario::Idle,
-        duration: Duration::from_secs(60),
-        name: format!("bot-{}", std::process::id()),
-        position_log: None,
-    };
+    let mut options = Options::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy().into_owned();
@@ -76,6 +100,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, String> {
             "--duration" => options.duration = duration(&value()?.to_string_lossy())?,
             "--name" => options.name = value()?.to_string_lossy().into_owned(),
             "--position-log" => options.position_log = Some(PathBuf::from(value()?)),
+            "--record" => options.record = Some(PathBuf::from(value()?)),
+            "--record-max-mb" => options.record_max_mb = megabytes(&value()?.to_string_lossy())?,
+            "--replay" => {
+                let path = PathBuf::from(value()?);
+                return alone(flag, args.next()).map(|()| Mode::Replay(path));
+            }
             #[cfg(feature = "spike")]
             "--spike-listen" | "--spike-probe" => {
                 let at = address(flag, &value()?)?;
@@ -83,16 +113,33 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, String> {
                     "--spike-listen" => Mode::SpikeListen(at),
                     _ => Mode::SpikeProbe(at),
                 };
-                return match args.next() {
-                    None => Ok(mode),
-                    Some(_) => Err(format!("{flag} goes alone")),
-                };
+                return alone(flag, args.next()).map(|()| mode);
             }
             _ => return Err(format!("unknown argument: {text}")),
         }
     }
     options.server = server.ok_or("--server is missing")?;
+    if options.record.is_some() && options.name.len() > MAX_NAME {
+        return Err(format!(
+            "--record needs a --name of at most {MAX_NAME} bytes"
+        ));
+    }
+    if options.position_log.is_some() && options.scenario == Scenario::JoinLeave {
+        return Err("a --position-log holds one session, and join_leave has three".to_owned());
+    }
     Ok(Mode::Play(options))
+}
+
+fn alone(flag: &str, next: Option<OsString>) -> Result<(), String> {
+    match next {
+        None => Ok(()),
+        Some(_) => Err(format!("{flag} goes alone")),
+    }
+}
+
+fn megabytes(value: &str) -> Result<u64, String> {
+    let number = value.parse().ok().filter(|&number| number > 0);
+    number.ok_or_else(|| format!("--record-max-mb needs a number, got `{value}`"))
 }
 
 fn address(flag: &str, value: &OsString) -> Result<SocketAddr, String> {
@@ -132,6 +179,9 @@ mod tests {
             "ann",
             "--position-log",
             "a.plog",
+            "--record=a.sixmrec",
+            "--record-max-mb",
+            "5",
         ];
         let expected = Options {
             server: "127.0.0.1:30210".parse().expect("address"),
@@ -139,6 +189,8 @@ mod tests {
             duration: Duration::from_secs(120),
             name: "ann".to_owned(),
             position_log: Some(PathBuf::from("a.plog")),
+            record: Some(PathBuf::from("a.sixmrec")),
+            record_max_mb: 5,
         };
         assert_eq!(run(&both), Ok(Mode::Play(expected)));
 
@@ -148,6 +200,7 @@ mod tests {
         assert_eq!(options.scenario, Scenario::Idle);
         assert_eq!(options.duration, Duration::from_secs(5));
         assert!(options.name.starts_with("bot-"));
+        assert_eq!((options.record, options.record_max_mb), (None, 256));
     }
 
     #[test]
@@ -157,6 +210,9 @@ mod tests {
             Err("unknown argument: --bogus".to_owned())
         );
         assert_eq!(run(&["-h"]), Ok(Mode::Help));
+        let replay = Mode::Replay(PathBuf::from("a.sixmrec"));
+        assert_eq!(run(&["--replay", "a.sixmrec"]), Ok(replay));
+        let long = "n".repeat(MAX_NAME + 1);
         for wrong in [
             &[][..],
             &["--server"],
@@ -164,6 +220,15 @@ mod tests {
             &["--server=1.1.1.1:1", "--scenario=fly"],
             &["--server=1.1.1.1:1", "--duration=0s"],
             &["--server=1.1.1.1:1", "--duration=long"],
+            &["--server=1.1.1.1:1", "--record-max-mb=0"],
+            &["--server=1.1.1.1:1", "--record=a", "--name", &long],
+            &[
+                "--server=1.1.1.1:1",
+                "--scenario=join_leave",
+                "--position-log=a",
+            ],
+            &["--replay"],
+            &["--replay", "a", "--server=1.1.1.1:1"],
         ] {
             assert!(run(wrong).is_err(), "{wrong:?}");
         }

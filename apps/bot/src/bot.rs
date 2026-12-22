@@ -12,6 +12,7 @@ use sixm_proto::{ControlMessage, MovementState, PedState, Welcome};
 use sixm_sync::{EntityState, Replica, SnapshotConfig};
 use sixm_telemetry::Clock;
 use sixm_telemetry::position_log::EventKind;
+use sixm_world::WorldDigest;
 
 use crate::clock::ServerClock;
 use crate::report::{Counts, PositionLog};
@@ -32,6 +33,13 @@ struct Avatar {
     is_own: bool,
 }
 
+/// Where the ped appeared, and where it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trail {
+    pub start: [f32; 3],
+    pub end: [f32; 3],
+}
+
 /// A player that was admitted.
 pub struct Bot {
     clock: Arc<dyn Clock>,
@@ -43,6 +51,9 @@ pub struct Bot {
     avatar: Option<Avatar>,
     /// The entity the server last took back.
     taken_back: Option<EntityId>,
+    trail: Option<Trail>,
+    /// The newest tick that was simulated.
+    ticked: Option<Tick>,
     log: Option<PositionLog>,
     pub counts: Counts,
 }
@@ -69,6 +80,8 @@ impl Bot {
             replica: Replica::new(&config),
             avatar: None,
             taken_back: None,
+            trail: None,
+            ticked: None,
             log,
             counts: Counts::default(),
             clock,
@@ -133,7 +146,9 @@ impl Bot {
     /// nothing to say: before the ped is there, or when this side has to wait for the server.
     pub fn tick<'b>(&mut self, buffer: &'b mut [u8]) -> Option<&'b [u8]> {
         let now_us = self.clock.monotonic_us().0;
+        self.counts.ticks += 1;
         let tick = self.server.next(now_us)?;
+        self.ticked = Some(tick);
         self.find_avatar(tick);
         let avatar = self.avatar.as_mut()?;
         let elapsed = u64::try_from(now_us - self.started_us).unwrap_or(0);
@@ -150,6 +165,11 @@ impl Bot {
         avatar.game.advance();
         let player = avatar.game.player().and_then(|player| player.state());
         let state = ped_state(&player.ok()?, &avatar.known);
+        let start = self.trail.map_or(state.position, |trail| trail.start);
+        self.trail = Some(Trail {
+            start,
+            end: state.position,
+        });
         if let Some(log) = self.log.as_ref().filter(|_| avatar.is_own) {
             log.sample(tick, avatar.entity, &state);
         }
@@ -168,6 +188,36 @@ impl Bot {
                 None
             }
         }
+    }
+
+    /// The newest tick that was simulated.
+    pub fn ticked(&self) -> Option<Tick> {
+        self.ticked
+    }
+
+    /// Where the ped was, if there was one.
+    pub fn trail(&self) -> Option<Trail> {
+        self.trail
+    }
+
+    /// A hash of what this side knows of the world.
+    pub fn digest(&self) -> WorldDigest {
+        let known = self.replica.own().chain(self.replica.remote());
+        let mut entities: Vec<_> = known
+            .filter_map(|known| {
+                let (_, state) = known.state?;
+                let (position, heading, velocity) = match state {
+                    // The way a ped faces is hashed as its heading.
+                    EntityState::Ped(ped) => (ped.position, ped.yaw, [ped.speed, 0.0, 0.0]),
+                    EntityState::Vehicle(vehicle) => {
+                        (vehicle.position, vehicle.rotation[0], vehicle.velocity)
+                    }
+                };
+                Some((known.entity, position, heading, velocity))
+            })
+            .collect();
+        entities.sort_unstable_by_key(|(entity, ..)| entity.index());
+        WorldDigest::new(self.ticked.unwrap_or(Tick(0)), entities)
     }
 
     /// Ends the position log.
