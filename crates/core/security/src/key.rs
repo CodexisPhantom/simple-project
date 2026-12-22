@@ -420,243 +420,250 @@ fn write_hex(formatter: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        AUTH_ARTIFACT_LIFETIME_SECS, AUTH_KID_MIN, KeyId, KeyList, KeyListEntry, KeyPurpose,
-        KeySet, LICENSE_ARTIFACT_LIFETIME_SECS, LICENSE_KID_MIN, PublicKey, PublicKeySet,
-        RETIRED_KEY_OVERLAP_SECS, RegisteredKid, auth_retired_at, license_retired_at,
-    };
-    use crate::error::Error;
-    use crate::signature::SigningKey;
+mod keys {
+    mod tests {
+        use super::super::{
+            AUTH_ARTIFACT_LIFETIME_SECS, AUTH_KID_MIN, KeyId, KeyList, KeyListEntry, KeyPurpose,
+            KeySet, LICENSE_ARTIFACT_LIFETIME_SECS, LICENSE_KID_MIN, PublicKey, PublicKeySet,
+            RETIRED_KEY_OVERLAP_SECS, RegisteredKid, auth_retired_at, license_retired_at,
+        };
+        use crate::error::Error;
+        use crate::signature::SigningKey;
 
-    fn key(seed: u8) -> SigningKey {
-        SigningKey::from_seed(&[seed; 32])
-    }
-
-    #[test]
-    fn either_key_of_a_set_verifies_and_is_named() {
-        let (old, new) = (key(1), key(2));
-        let mut keys = KeySet::new();
-        keys.insert(RegisteredKid(1), old.public_key()).unwrap();
-        keys.insert(RegisteredKid(2), new.public_key()).unwrap();
-        assert_eq!(keys.len(), 2);
-
-        let verified = keys.verify(RegisteredKid(1), b"m", &old.sign(b"m"));
-        assert_eq!(verified, Ok(&old.public_key()));
-        let verified = keys.verify(RegisteredKid(2), b"m", &new.sign(b"m"));
-        assert_eq!(verified, Ok(&new.public_key()));
-
-        // The addressed key is the only one tried.
-        let crossed = keys.verify(RegisteredKid(2), b"m", &old.sign(b"m"));
-        assert_eq!(crossed, Err(Error::InvalidSignature));
-    }
-
-    #[test]
-    fn removed_key_stops_verifying_on_the_next_call() {
-        let signer = key(1);
-        let signature = signer.sign(b"m");
-        let mut keys = KeySet::new();
-        keys.insert(RegisteredKid(1), signer.public_key()).unwrap();
-        keys.verify(RegisteredKid(1), b"m", &signature).unwrap();
-
-        assert_eq!(keys.remove(RegisteredKid(1)), Some(signer.public_key()));
-        assert!(keys.is_empty());
-        assert_eq!(
-            keys.verify(RegisteredKid(1), b"m", &signature),
-            Err(Error::UnknownKid(RegisteredKid(1)))
-        );
-    }
-
-    #[test]
-    fn retired_kid_stops_verifying() {
-        let old = key(0x11);
-        let new = key(0x22);
-        let mut keys = KeySet::new();
-        keys.insert(RegisteredKid(1), old.public_key()).unwrap();
-        keys.insert(RegisteredKid(2), new.public_key()).unwrap();
-
-        let last_issuance = 1_700_000_000;
-        let retired_at = auth_retired_at(last_issuance);
-        assert_eq!(
-            retired_at,
-            last_issuance + AUTH_ARTIFACT_LIFETIME_SECS + RETIRED_KEY_OVERLAP_SECS
-        );
-
-        let old_artifact = old.sign(b"session-token");
-        let new_artifact = new.sign(b"session-token");
-        let last_artifact_expiry = last_issuance + AUTH_ARTIFACT_LIFETIME_SECS;
-        assert!(last_artifact_expiry < retired_at);
-
-        // Both keys verify throughout the overlap window.
-        keys.verify(RegisteredKid(1), b"session-token", &old_artifact)
-            .unwrap();
-        keys.verify(RegisteredKid(2), b"session-token", &new_artifact)
-            .unwrap();
-
-        // After the deadline the old kid is removed from the embedded set.
-        assert_eq!(keys.remove(RegisteredKid(1)), Some(old.public_key()));
-        assert_eq!(
-            keys.verify(RegisteredKid(1), b"session-token", &old_artifact),
-            Err(Error::UnknownKid(RegisteredKid(1)))
-        );
-        keys.verify(RegisteredKid(2), b"session-token", &new_artifact)
-            .unwrap();
-    }
-
-    #[test]
-    fn unknown_kid_fails_closed() {
-        let newer = key(0x99);
-        let signature = newer.sign(b"artifact-from-a-newer-release");
-        let unknown = RegisteredKid(2);
-        assert_eq!(
-            PublicKeySet::embedded().verify(unknown, b"artifact-from-a-newer-release", &signature),
-            Err(Error::UnknownKid(unknown))
-        );
-    }
-
-    #[test]
-    fn unknown_identifiers_fail_closed_with_their_own_error() {
-        let signer = key(1);
-        let signature = signer.sign(b"m");
-
-        let mut registered = KeySet::new();
-        registered
-            .insert(RegisteredKid(1), signer.public_key())
-            .unwrap();
-        assert_eq!(
-            registered.verify(RegisteredKid(9), b"m", &signature),
-            Err(Error::UnknownKid(RegisteredKid(9)))
-        );
-
-        let mut anchors = KeySet::<KeyId>::new();
-        let id = anchors.insert_self_certifying(signer.public_key());
-        anchors.verify(id, b"m", &signature).unwrap();
-        let unknown = key(2).public_key().key_id();
-        assert_eq!(
-            anchors.verify(unknown, b"m", &signature),
-            Err(Error::UnknownKeyId(unknown))
-        );
-    }
-
-    #[test]
-    fn taken_kid_is_never_replaced() {
-        let mut keys = KeySet::new();
-        keys.insert(RegisteredKid(1), key(1).public_key()).unwrap();
-        keys.insert(RegisteredKid(1), key(1).public_key()).unwrap();
-        assert_eq!(
-            keys.insert(RegisteredKid(1), key(2).public_key()),
-            Err(Error::DuplicateKid(RegisteredKid(1)))
-        );
-        assert_eq!(keys.get(RegisteredKid(1)), Ok(&key(1).public_key()));
-    }
-
-    #[test]
-    fn undecodable_and_weak_keys_are_refused() {
-        // y = 2 is not on the curve; y = 1 is the identity, a small-order point.
-        for y in [2, 1] {
-            let mut bytes = [0; 32];
-            bytes[0] = y;
-            assert_eq!(PublicKey::from_bytes(&bytes), Err(Error::InvalidPublicKey));
+        fn key(seed: u8) -> SigningKey {
+            SigningKey::from_seed(&[seed; 32])
         }
-    }
 
-    #[test]
-    fn kid_ranges_split_auth_and_license_sets() {
-        assert_eq!(RegisteredKid(0).purpose(), None);
-        assert_eq!(RegisteredKid(AUTH_KID_MIN).purpose(), Some(KeyPurpose::Auth));
-        assert_eq!(
-            RegisteredKid(LICENSE_KID_MIN - 1).purpose(),
-            Some(KeyPurpose::Auth)
-        );
-        assert_eq!(
-            RegisteredKid(LICENSE_KID_MIN).purpose(),
-            Some(KeyPurpose::License)
-        );
-        assert_eq!(
-            RegisteredKid(u16::MAX).purpose(),
-            Some(KeyPurpose::License)
-        );
-        assert_eq!(KeyPurpose::Auth.first_kid(), AUTH_KID_MIN);
-        assert_eq!(KeyPurpose::License.first_kid(), LICENSE_KID_MIN);
-    }
+        #[test]
+        fn either_key_of_a_set_verifies_and_is_named() {
+            let (old, new) = (key(1), key(2));
+            let mut keys = KeySet::new();
+            keys.insert(RegisteredKid(1), old.public_key()).unwrap();
+            keys.insert(RegisteredKid(2), new.public_key()).unwrap();
+            assert_eq!(keys.len(), 2);
 
-    #[test]
-    fn retired_key_deadlines_follow_the_purpose_rule() {
-        assert_eq!(AUTH_ARTIFACT_LIFETIME_SECS, 900);
-        assert_eq!(LICENSE_ARTIFACT_LIFETIME_SECS, 365 * 24 * 60 * 60);
-        assert_eq!(RETIRED_KEY_OVERLAP_SECS, 86_400);
-        assert_eq!(auth_retired_at(1_000), 1_000 + 900 + 86_400);
-        assert_eq!(license_retired_at(2_000), 2_000 + 86_400);
-        assert_eq!(auth_retired_at(u64::MAX), u64::MAX);
-        assert_eq!(license_retired_at(u64::MAX), u64::MAX);
-    }
+            let verified = keys.verify(RegisteredKid(1), b"m", &old.sign(b"m"));
+            assert_eq!(verified, Ok(&old.public_key()));
+            let verified = keys.verify(RegisteredKid(2), b"m", &new.sign(b"m"));
+            assert_eq!(verified, Ok(&new.public_key()));
 
-    #[test]
-    fn embedded_has_both_purpose_separated_sets() {
-        let embedded = PublicKeySet::embedded();
-        assert_eq!(embedded.len(), 2);
-        assert_eq!(
-            embedded.ids().collect::<Vec<_>>(),
-            vec![RegisteredKid(AUTH_KID_MIN), RegisteredKid(LICENSE_KID_MIN)]
-        );
-    }
-
-    #[derive(serde::Deserialize)]
-    struct Fixture {
-        key: Vec<FixtureKey>,
-    }
-
-    #[derive(serde::Deserialize)]
-    struct FixtureKey {
-        purpose: String,
-        kid: u16,
-        seed: String,
-        public_key: String,
-    }
-
-    fn from_hex<const N: usize>(text: &str) -> [u8; N] {
-        assert_eq!(text.len(), 2 * N, "hex length");
-        std::array::from_fn(|index| {
-            u8::from_str_radix(&text[2 * index..2 * index + 2], 16).expect("hex digit")
-        })
-    }
-
-    #[test]
-    fn embedded_matches_checked_in_fixture() {
-        let fixture: Fixture = toml::from_str(include_str!("../tests/fixtures/embedded_keys.toml"))
-            .expect("embedded key fixture parses");
-        let embedded = PublicKeySet::embedded();
-        assert_eq!(fixture.key.len(), embedded.len());
-        for item in fixture.key {
-            let expected_purpose = match item.purpose.as_str() {
-                "auth" => KeyPurpose::Auth,
-                "license" => KeyPurpose::License,
-                other => panic!("unknown fixture purpose {other}"),
-            };
-            let kid = RegisteredKid(item.kid);
-            assert_eq!(kid.purpose(), Some(expected_purpose));
-            let derived = SigningKey::from_seed(&from_hex::<32>(&item.seed)).public_key();
-            assert_eq!(derived.as_bytes(), &from_hex::<32>(&item.public_key));
-            assert_eq!(embedded.get(kid), Ok(&derived));
+            // The addressed key is the only one tried.
+            let crossed = keys.verify(RegisteredKid(2), b"m", &old.sign(b"m"));
+            assert_eq!(crossed, Err(Error::InvalidSignature));
         }
-    }
 
-    #[test]
-    fn key_list_round_trips_and_validates() {
-        let list = KeyList::from_set(PublicKeySet::embedded());
-        assert_eq!(list.entries().len(), 2);
-        let encoded = list.encode();
-        let decoded = KeyList::decode(&encoded).unwrap();
-        assert_eq!(decoded, list);
-        let set = decoded.key_set().unwrap();
-        assert_eq!(set.len(), 2);
+        #[test]
+        fn removed_key_stops_verifying_on_the_next_call() {
+            let signer = key(1);
+            let signature = signer.sign(b"m");
+            let mut keys = KeySet::new();
+            keys.insert(RegisteredKid(1), signer.public_key()).unwrap();
+            keys.verify(RegisteredKid(1), b"m", &signature).unwrap();
 
-        assert!(KeyList::decode(&[0xff, 0xff]).is_err());
+            assert_eq!(keys.remove(RegisteredKid(1)), Some(signer.public_key()));
+            assert!(keys.is_empty());
+            assert_eq!(
+                keys.verify(RegisteredKid(1), b"m", &signature),
+                Err(Error::UnknownKid(RegisteredKid(1)))
+            );
+        }
 
-        let bad_kid = KeyList::from_entries(vec![KeyListEntry {
-            kid: 0,
-            public_key: *key(1).public_key().as_bytes(),
-        }]);
-        assert!(bad_kid.key_set().is_err());
+        #[test]
+        fn retired_kid_stops_verifying() {
+            let old = key(0x11);
+            let new = key(0x22);
+            let mut keys = KeySet::new();
+            keys.insert(RegisteredKid(1), old.public_key()).unwrap();
+            keys.insert(RegisteredKid(2), new.public_key()).unwrap();
+
+            let last_issuance = 1_700_000_000;
+            let retired_at = auth_retired_at(last_issuance);
+            assert_eq!(
+                retired_at,
+                last_issuance + AUTH_ARTIFACT_LIFETIME_SECS + RETIRED_KEY_OVERLAP_SECS
+            );
+
+            let old_artifact = old.sign(b"session-token");
+            let new_artifact = new.sign(b"session-token");
+            let last_artifact_expiry = last_issuance + AUTH_ARTIFACT_LIFETIME_SECS;
+            assert!(last_artifact_expiry < retired_at);
+
+            // Both keys verify throughout the overlap window.
+            keys.verify(RegisteredKid(1), b"session-token", &old_artifact)
+                .unwrap();
+            keys.verify(RegisteredKid(2), b"session-token", &new_artifact)
+                .unwrap();
+
+            // After the deadline the old kid is removed from the embedded set.
+            assert_eq!(keys.remove(RegisteredKid(1)), Some(old.public_key()));
+            assert_eq!(
+                keys.verify(RegisteredKid(1), b"session-token", &old_artifact),
+                Err(Error::UnknownKid(RegisteredKid(1)))
+            );
+            keys.verify(RegisteredKid(2), b"session-token", &new_artifact)
+                .unwrap();
+        }
+
+        #[test]
+        fn unknown_kid_fails_closed() {
+            let newer = key(0x99);
+            let signature = newer.sign(b"artifact-from-a-newer-release");
+            let unknown = RegisteredKid(2);
+            assert_eq!(
+                PublicKeySet::embedded().verify(
+                    unknown,
+                    b"artifact-from-a-newer-release",
+                    &signature
+                ),
+                Err(Error::UnknownKid(unknown))
+            );
+        }
+
+        #[test]
+        fn unknown_identifiers_fail_closed_with_their_own_error() {
+            let signer = key(1);
+            let signature = signer.sign(b"m");
+
+            let mut registered = KeySet::new();
+            registered
+                .insert(RegisteredKid(1), signer.public_key())
+                .unwrap();
+            assert_eq!(
+                registered.verify(RegisteredKid(9), b"m", &signature),
+                Err(Error::UnknownKid(RegisteredKid(9)))
+            );
+
+            let mut anchors = KeySet::<KeyId>::new();
+            let id = anchors.insert_self_certifying(signer.public_key());
+            anchors.verify(id, b"m", &signature).unwrap();
+            let unknown = key(2).public_key().key_id();
+            assert_eq!(
+                anchors.verify(unknown, b"m", &signature),
+                Err(Error::UnknownKeyId(unknown))
+            );
+        }
+
+        #[test]
+        fn taken_kid_is_never_replaced() {
+            let mut keys = KeySet::new();
+            keys.insert(RegisteredKid(1), key(1).public_key()).unwrap();
+            keys.insert(RegisteredKid(1), key(1).public_key()).unwrap();
+            assert_eq!(
+                keys.insert(RegisteredKid(1), key(2).public_key()),
+                Err(Error::DuplicateKid(RegisteredKid(1)))
+            );
+            assert_eq!(keys.get(RegisteredKid(1)), Ok(&key(1).public_key()));
+        }
+
+        #[test]
+        fn undecodable_and_weak_keys_are_refused() {
+            // y = 2 is not on the curve; y = 1 is the identity, a small-order point.
+            for y in [2, 1] {
+                let mut bytes = [0; 32];
+                bytes[0] = y;
+                assert_eq!(PublicKey::from_bytes(&bytes), Err(Error::InvalidPublicKey));
+            }
+        }
+
+        #[test]
+        fn kid_ranges_split_auth_and_license_sets() {
+            assert_eq!(RegisteredKid(0).purpose(), None);
+            assert_eq!(
+                RegisteredKid(AUTH_KID_MIN).purpose(),
+                Some(KeyPurpose::Auth)
+            );
+            assert_eq!(
+                RegisteredKid(LICENSE_KID_MIN - 1).purpose(),
+                Some(KeyPurpose::Auth)
+            );
+            assert_eq!(
+                RegisteredKid(LICENSE_KID_MIN).purpose(),
+                Some(KeyPurpose::License)
+            );
+            assert_eq!(RegisteredKid(u16::MAX).purpose(), Some(KeyPurpose::License));
+            assert_eq!(KeyPurpose::Auth.first_kid(), AUTH_KID_MIN);
+            assert_eq!(KeyPurpose::License.first_kid(), LICENSE_KID_MIN);
+        }
+
+        #[test]
+        fn retired_key_deadlines_follow_the_purpose_rule() {
+            assert_eq!(AUTH_ARTIFACT_LIFETIME_SECS, 900);
+            assert_eq!(LICENSE_ARTIFACT_LIFETIME_SECS, 365 * 24 * 60 * 60);
+            assert_eq!(RETIRED_KEY_OVERLAP_SECS, 86_400);
+            assert_eq!(auth_retired_at(1_000), 1_000 + 900 + 86_400);
+            assert_eq!(license_retired_at(2_000), 2_000 + 86_400);
+            assert_eq!(auth_retired_at(u64::MAX), u64::MAX);
+            assert_eq!(license_retired_at(u64::MAX), u64::MAX);
+        }
+
+        #[test]
+        fn embedded_has_both_purpose_separated_sets() {
+            let embedded = PublicKeySet::embedded();
+            assert_eq!(embedded.len(), 2);
+            assert_eq!(
+                embedded.ids().collect::<Vec<_>>(),
+                vec![RegisteredKid(AUTH_KID_MIN), RegisteredKid(LICENSE_KID_MIN)]
+            );
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            key: Vec<FixtureKey>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct FixtureKey {
+            purpose: String,
+            kid: u16,
+            seed: String,
+            public_key: String,
+        }
+
+        fn from_hex<const N: usize>(text: &str) -> [u8; N] {
+            assert_eq!(text.len(), 2 * N, "hex length");
+            std::array::from_fn(|index| {
+                u8::from_str_radix(&text[2 * index..2 * index + 2], 16).expect("hex digit")
+            })
+        }
+
+        #[test]
+        fn embedded_matches_checked_in_fixture() {
+            let fixture: Fixture =
+                toml::from_str(include_str!("../tests/fixtures/embedded_keys.toml"))
+                    .expect("embedded key fixture parses");
+            let embedded = PublicKeySet::embedded();
+            assert_eq!(fixture.key.len(), embedded.len());
+            for item in fixture.key {
+                let expected_purpose = match item.purpose.as_str() {
+                    "auth" => KeyPurpose::Auth,
+                    "license" => KeyPurpose::License,
+                    other => panic!("unknown fixture purpose {other}"),
+                };
+                let kid = RegisteredKid(item.kid);
+                assert_eq!(kid.purpose(), Some(expected_purpose));
+                let derived = SigningKey::from_seed(&from_hex::<32>(&item.seed)).public_key();
+                assert_eq!(derived.as_bytes(), &from_hex::<32>(&item.public_key));
+                assert_eq!(embedded.get(kid), Ok(&derived));
+            }
+        }
+
+        #[test]
+        fn key_list_round_trips_and_validates() {
+            let list = KeyList::from_set(PublicKeySet::embedded());
+            assert_eq!(list.entries().len(), 2);
+            let encoded = list.encode();
+            let decoded = KeyList::decode(&encoded).unwrap();
+            assert_eq!(decoded, list);
+            let set = decoded.key_set().unwrap();
+            assert_eq!(set.len(), 2);
+
+            assert!(KeyList::decode(&[0xff, 0xff]).is_err());
+
+            let bad_kid = KeyList::from_entries(vec![KeyListEntry {
+                kid: 0,
+                public_key: *key(1).public_key().as_bytes(),
+            }]);
+            assert!(bad_kid.key_set().is_err());
+        }
     }
 }
