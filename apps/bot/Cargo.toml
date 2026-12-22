@@ -17,6 +17,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
+sixm-client-core = { path = "../../crates/core/client", version = "0.1.0" }
 sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
 sixm-game-api = { path = "../../crates/core/game-api", version = "0.1.0", features = ["fake"] }
 sixm-net = { path = "../../crates/core/net", version = "0.1.0" }
