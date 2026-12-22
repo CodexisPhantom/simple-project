@@ -163,9 +163,11 @@ fn ten_thousand_real_ticks_do_not_drift() {
 #[test]
 fn sixty_real_ticks_keep_the_rate() {
     let (begun, _) = real_ticks(61);
-    let total = begun[60] - begun[0];
-    // Loose on purpose: a busy CI machine may start a tick late.
-    assert!((1_900_000..2_100_000).contains(&total), "{total} us");
+    let late = |tick: usize| begun[tick] - begun[0] - tick as i64 * 1_000_000 / 30;
+    // A busy CI machine starts ticks late, but in one second not all of them.
+    let [first, second] = [0..30, 30..60].map(|ticks| ticks.map(late).min().expect("ticks"));
+    let drift = second - first;
+    assert!(drift.abs() < 50_000, "{drift} us in a second");
 }
 
 /// Runs `ticks` whole ticks on the system clock. Returns when each began and how

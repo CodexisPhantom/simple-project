@@ -31,6 +31,8 @@ pub struct Counts {
     pub players_left: u64,
     /// Times the server took the ped back.
     pub take_backs: u64,
+    /// Those of them because it was not heard for too long.
+    pub silences: u64,
     /// Entities others simulate: now, and at most.
     pub remote: usize,
     pub most_remote: usize,
@@ -194,6 +196,7 @@ impl Report {
             ("players_joined", counts.players_joined.into()),
             ("players_left", counts.players_left.into()),
             ("take_backs", counts.take_backs.into()),
+            ("silences", counts.silences.into()),
             ("remote_max", counts.most_remote.into()),
             ("entered", counts.entered.into()),
             ("exited", counts.exited.into()),
