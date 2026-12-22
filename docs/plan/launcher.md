@@ -497,7 +497,8 @@ the client loads it by full path; layout, process model and the texture path are
   on the client (completed-file hash mismatch, signature failure, over-cap advertisement, truncated
   transfer), the client records the reason — resource name, file, expected and actual digest where
   applicable, and the cap or tier that failed — in its status file `last_error`
-  (`{ code, message, resource }`, Implementation plan, status file) and in the client log. The launcher shows that reason on the
+  (`{ code, message, resource }`, Implementation plan, status file) and in the client log. The code of
+  the transfer writes the same record to `cache/last_error.json`. The launcher shows that reason on the
   Home screen for the server profile it launched and in Diagnostics, verbatim with the resource
   named; it never retries the transfer itself and never hides the failure behind a generic
   "connection failed". The resource and its dependents do not start; other resources continue.

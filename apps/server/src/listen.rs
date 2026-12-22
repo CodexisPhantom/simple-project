@@ -10,7 +10,7 @@ use sixm_net::{
     ConnectionLike, NetConfig, NetError, QuinnTransport, Result, ServerIdentity, SessionRegistry,
     Transport, VerifiedIdentity,
 };
-use sixm_security::Principal;
+use sixm_security::{Principal, SigningKey};
 use sixm_telemetry::metrics::{Registry, export};
 use tokio::sync::oneshot;
 
@@ -23,7 +23,7 @@ const METRICS_PERIOD: Duration = Duration::from_secs(10);
 
 /// Listens on `bind` until the process is interrupted or the simulation thread ends.
 pub fn run(
-    config: NetConfig,
+    (config, identity): (NetConfig, ServerIdentity),
     bind: SocketAddr,
     registry: Mutex<SessionRegistry>,
     settings: ServerSettings,
@@ -31,7 +31,7 @@ pub fn run(
     (sim, sim_ended): (SimThread, oneshot::Receiver<()>),
     metrics: &Registry,
 ) -> Result<()> {
-    let mut transport = QuinnTransport::server(config, ephemeral_identity()?)?;
+    let mut transport = QuinnTransport::server(config, identity)?;
     if let Some(recorder) = recorder {
         transport = transport.with_recorder(recorder);
     }
@@ -111,21 +111,27 @@ async fn log_metrics(registry: &Registry) {
     }
 }
 
-/// A certificate for this process only.
+/// Where the seed is in the PKCS #8 form of an Ed25519 key (RFC 8410).
+const SEED: std::ops::Range<usize> = 16..48;
+
+/// A certificate for this process only, and its key.
 ///
 /// The stored identity key arrives with M8-012. Until then a client that pinned this server sees
 /// another fingerprint after every restart.
-fn ephemeral_identity() -> Result<ServerIdentity> {
+pub fn ephemeral_identity() -> Result<(ServerIdentity, SigningKey)> {
     let config = |error: rcgen::Error| NetError::Config(format!("server certificate: {error}"));
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).map_err(config)?;
     let certificate = rcgen::CertificateParams::new(vec!["sixm".to_owned()])
         .and_then(|params| params.self_signed(&key))
         .map_err(config)?;
     tracing::warn!("using a certificate made for this run; its fingerprint changes on restart");
-    Ok(ServerIdentity::from_der(
-        certificate.der().to_vec(),
-        key.serialize_der(),
-    ))
+    let private = key.serialize_der();
+    let seed = private.get(SEED).and_then(|seed| seed.try_into().ok());
+    let signing = seed.map(SigningKey::from_seed);
+    let signing = signing.filter(|it| it.public_key().as_bytes() == key.public_key_raw());
+    let signing = signing.ok_or_else(|| NetError::Config("server key: unknown form".to_owned()))?;
+    let certificate = ServerIdentity::from_der(certificate.der().to_vec(), private);
+    Ok((certificate, signing))
 }
 
 #[cfg(test)]
@@ -184,7 +190,7 @@ mod tests {
             let address = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
                 .and_then(|socket| socket.local_addr())
                 .expect("a free port");
-            let identity = ephemeral_identity().expect("certificate");
+            let (identity, _) = ephemeral_identity().expect("certificate");
             let transport = QuinnTransport::server(config, identity).expect("transport");
             let rows = Registry::new();
             let metrics = SimMetrics::register(&rows).expect("metrics");

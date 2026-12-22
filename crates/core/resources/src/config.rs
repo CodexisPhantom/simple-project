@@ -9,6 +9,7 @@ pub mod convar;
 pub mod server_cfg;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::manifest::MAX_MANIFEST_BYTES;
 
@@ -18,6 +19,13 @@ pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum files in one package (512, scripting.md §4.6).
 pub const MAX_PACKAGE_FILES: usize = 512;
+
+/// Maximum bytes the packages of one server may have together (256 MiB, scripting.md §4.6).
+pub const MAX_SERVER_BYTES: u64 = 256 * 1024 * 1024;
+/// How large the package cache of a client gets (512 MiB, scripting.md §4.6).
+pub const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+/// How long a file may stop coming before its stream is given up (scripting.md §4.6).
+pub const TRANSFER_STALL: Duration = Duration::from_secs(30);
 
 /// Where the local resource store, cache and trust policy live, and the caps loading enforces.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +51,12 @@ pub struct Config {
     /// Whether a package keeps the contents of its files in memory. It can then start again after
     /// somebody changed them, which a developer's server needs.
     pub keep_contents: bool,
+    /// Maximum total size of what a client gets of one server.
+    pub max_server_bytes: u64,
+    /// Size of the client's cache above which the package not used for longest goes.
+    pub max_cache_bytes: u64,
+    /// How long a file may stop coming, or a client stop reading one.
+    pub transfer_stall: Duration,
 }
 
 impl Default for Config {
@@ -58,6 +72,9 @@ impl Default for Config {
             max_package_bytes: MAX_PACKAGE_BYTES,
             max_package_files: MAX_PACKAGE_FILES,
             keep_contents: false,
+            max_server_bytes: MAX_SERVER_BYTES,
+            max_cache_bytes: MAX_CACHE_BYTES,
+            transfer_stall: TRANSFER_STALL,
         }
     }
 }
@@ -80,7 +97,10 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, MAX_FILE_BYTES, MAX_MANIFEST_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES};
+    use super::{
+        Config, MAX_CACHE_BYTES, MAX_FILE_BYTES, MAX_MANIFEST_BYTES, MAX_PACKAGE_BYTES,
+        MAX_PACKAGE_FILES, MAX_SERVER_BYTES,
+    };
 
     #[test]
     fn defaults_match_the_documented_caps() {
@@ -92,6 +112,11 @@ mod tests {
         assert_eq!(MAX_FILE_BYTES, 32 * 1024 * 1024);
         assert_eq!(MAX_PACKAGE_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_PACKAGE_FILES, 512);
+        assert_eq!(config.max_server_bytes, MAX_SERVER_BYTES);
+        assert_eq!(MAX_SERVER_BYTES, 256 * 1024 * 1024);
+        assert_eq!(config.max_cache_bytes, MAX_CACHE_BYTES);
+        assert_eq!(MAX_CACHE_BYTES, 512 * 1024 * 1024);
+        assert_eq!(config.transfer_stall.as_secs(), 30);
     }
 
     #[test]

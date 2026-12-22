@@ -3,11 +3,14 @@
 //! Neither side ever waits for the other. The simulation drops the snapshots a client is too slow
 //! for, and ends the session of one that does not read its control stream: a lost
 //! `EntitySpawned` would leave the two ends with different handles.
+//!
+//! The packages of a client are a matter of its network task alone (networking.md §4.2): the
+//! simulation says what there is to have, and never sees who asks for it.
 
 use std::borrow::Cow;
 use std::convert::Infallible;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use sixm_common::SessionId;
@@ -18,12 +21,15 @@ use sixm_net::queue::{Consumer, Producer, PushError, queue};
 use sixm_net::{Closed, ConnectionLike, NetError, Stream, StreamReader, StreamWriter};
 use sixm_proto::limits::MAX_CONTROL_FRAME;
 use sixm_proto::{ControlMessage, LeaveReason, read_control};
+use sixm_resources::config::TRANSFER_STALL;
+use sixm_resources::{Offer, Uploads};
 use sixm_scripting::Violation;
 use sixm_security::Principal;
 use sixm_telemetry::Clock;
 use sixm_telemetry::metrics::Counter;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
+use tokio::sync::watch;
 
 /// Control messages one client may have waiting to be written. A join takes one per entity around
 /// it and one per player.
@@ -161,15 +167,19 @@ pub struct NetLink {
     pub ending: oneshot::Receiver<Ending>,
     pub left: oneshot::Sender<LeaveReason>,
     pub ping: Arc<Ping>,
+    pub offers: watch::Receiver<Arc<Offer>>,
+    session: SessionId,
 }
 
-/// Connects a new session. `dropped` counts the datagrams lost in between.
+/// Connects a new session. `offers` are the packages clients get, and `dropped` counts the
+/// datagrams lost in between.
 pub fn link(
     session: SessionId,
     previous: Option<SessionId>,
     name: String,
     principal: Principal,
     clock: Arc<dyn Clock>,
+    offers: watch::Receiver<Arc<Offer>>,
     dropped: Counter,
 ) -> (ClientLink, NetLink) {
     let (inbox_writer, inbox) = inbox(clock, dropped);
@@ -201,6 +211,8 @@ pub fn link(
         ending: ending_out,
         left,
         ping,
+        offers,
+        session,
     };
     (client, net)
 }
@@ -210,11 +222,12 @@ impl NetLink {
     /// session.
     pub async fn run<C: ConnectionLike>(self, conn: &C, stream: Stream) -> Closed {
         let (reader, writer) = stream.split();
+        let uploads = Mutex::new(Uploads::new(conn, TRANSFER_STALL));
         let (code, reason) = tokio::select! {
             closed = conn.closed() => return leave(self.left, closed),
             ending = self.ending => ending.map_or((0, "server stopping".into()), Ending::code),
-            error = read_messages(reader, self.messages) => (0, error.into()),
-            error = write_messages(writer, self.control) => (0, error.into()),
+            error = read_messages(reader, self.messages, &uploads, self.session) => (0, error.into()),
+            error = write_messages(writer, self.control, self.offers, &uploads) => (0, error.into()),
             // Neither ends the session: `closed` and `ending` say why it is over.
             never = receive_datagrams(conn, self.inbox) => match never {},
             never = send_datagrams(conn, self.datagrams) => match never {},
@@ -240,6 +253,8 @@ fn leave(left: oneshot::Sender<LeaveReason>, closed: Closed) -> Closed {
 async fn read_messages(
     mut reader: StreamReader,
     messages: Producer<ControlMessage>,
+    uploads: &Mutex<Uploads>,
+    session: SessionId,
 ) -> &'static str {
     let mut frame = [0; MAX_CONTROL_FRAME];
     loop {
@@ -256,18 +271,70 @@ async fn read_messages(
                 return "malformed control message";
             }
         };
-        push(&messages, message).await;
+        if let Some(message) = about_packages(message, uploads, session) {
+            push(&messages, message).await;
+        }
     }
 }
 
-/// Writes to the control stream until it fails, and returns what to say then.
+/// Does what a client says of packages, and returns any other message.
+fn about_packages(
+    message: ControlMessage,
+    uploads: &Mutex<Uploads>,
+    session: SessionId,
+) -> Option<ControlMessage> {
+    let mut uploads = uploads.lock().unwrap_or_else(PoisonError::into_inner);
+    match message {
+        ControlMessage::ResourceWantList { wants } => {
+            let refused = uploads.want(&wants);
+            if refused > 0 {
+                tracing::debug!(
+                    session = session.0,
+                    refused,
+                    "asked for files it cannot have"
+                );
+            }
+        }
+        ControlMessage::ResourceTransferFailed {
+            digest,
+            file,
+            reason,
+            ..
+        } => {
+            if let Some(text) = uploads.failed(&digest, file.as_deref(), &reason) {
+                tracing::warn!(session = session.0, "a client does without {text}");
+            }
+        }
+        other => return Some(other),
+    }
+    None
+}
+
+/// Writes to the control stream until it fails, and returns what to say then. The client hears of
+/// the packages first, and again when there are others.
 async fn write_messages(
     mut writer: StreamWriter,
     mut control: Consumer<ControlMessage>,
+    mut offers: watch::Receiver<Arc<Offer>>,
+    uploads: &Mutex<Uploads>,
 ) -> &'static str {
-    while let Some(message) = control.recv().await {
-        if let Err(error) = writer.write_control(&message).await {
-            return stream_lost(&error).await;
+    offers.mark_changed();
+    loop {
+        let messages = tokio::select! {
+            Ok(()) = offers.changed() => {
+                let offer = Arc::clone(&offers.borrow_and_update());
+                let mut uploads = uploads.lock().unwrap_or_else(PoisonError::into_inner);
+                uploads.offer(&offer)
+            }
+            message = control.recv() => match message {
+                Some(message) => vec![message],
+                None => break,
+            },
+        };
+        for message in messages {
+            if let Err(error) = writer.write_control(&message).await {
+                return stream_lost(&error).await;
+            }
         }
     }
     // The simulation let go of the client, and `ending` says why.

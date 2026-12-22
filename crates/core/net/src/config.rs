@@ -9,6 +9,10 @@ use sixm_proto::{DEFAULT_PORT, alpn};
 /// handshake and one stream for control messages (networking.md §2.1).
 pub const MAX_CONCURRENT_BIDI_STREAMS: u32 = 2;
 
+/// Files of a resource package a server may have on their way to one client, each on a stream it
+/// opens (networking.md §4.2).
+pub const MAX_FILE_STREAMS: u32 = 4;
+
 /// Maximum half-open stubs allowed from one source IP (networking.md §2.4).
 pub const MAX_HALF_OPEN_PER_IP: usize = 8;
 
@@ -74,7 +78,7 @@ impl NetConfig {
 mod tests {
     use super::{
         DEFAULT_CAPACITY, HANDSHAKE_TIMEOUT, IDLE_TIMEOUT, MAX_CONCURRENT_BIDI_STREAMS,
-        MAX_HALF_OPEN_PER_IP, NetConfig,
+        MAX_FILE_STREAMS, MAX_HALF_OPEN_PER_IP, NetConfig,
     };
     use std::time::Duration;
 
@@ -96,6 +100,7 @@ mod tests {
         assert_eq!(config.handshake_timeout, HANDSHAKE_TIMEOUT);
         assert_eq!(config.idle_timeout, IDLE_TIMEOUT);
         assert_eq!(MAX_CONCURRENT_BIDI_STREAMS, 2);
+        assert_eq!(MAX_FILE_STREAMS, 4);
         assert_eq!(config.handshake_timeout, Duration::from_secs(5));
         assert_eq!(config.max_half_open(), 32);
         assert!(config.require_same_build);

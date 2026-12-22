@@ -462,11 +462,20 @@ and never sends `server_scripts` to a client.
 
 **Advertisement.** After admission (security.md flow A step 8), the server sends one resource
 list message on the reliable control stream. Per started resource it carries: name, version,
-package digest (SHA-256 over the canonical entry list, §3 Data), key-id and signature when the
-package is signed (M6-026), the effective client capability set the operator granted (§5), and the
-client file list: every `shared_scripts` and `client_scripts` entry and every `files` entry, each
-with its size and `sha256`. `server_scripts` entries are absent by construction — the list is built
-from the client side of the manifest only, so a server bug cannot leak server code through it.
+package digest (§3 Data), key-id and signature when the package is signed (M6-026) with the
+operator's statement for that key (below), the effective client capability set the operator granted
+(§5), and the client file list: the manifest, every `shared_scripts` and `client_scripts` entry, every
+`files` entry and the `ui_page`, each with its size and `sha256`. `server_scripts` are absent by
+construction — the list is built from the client side of the manifest only, so a server bug cannot
+leak server code through it. The manifest is sent whole, so a client can read the *names* of the
+server scripts, the declared events and the limits. For every file the client does not get, the
+advertisement has the hash of its entry (`withheld`). With these the client computes the package digest
+itself: a list of files that does not belong to the signed digest is refused before anything moves.
+
+A resource with nothing for a client — no shared or client script, no file, no page — is not
+advertised. The advertisements go in start order, so a package comes after what it depends on, and a
+dependency the client never heard of is one that has nothing for it. When a resource starts or stops
+later, the server advertises what is new.
 
 **Fetch.** The client checks its cache index (§4.6, Cache). For each advertised package whose
 digest is not cached-and-verified it sends a want list of missing or changed files, then receives
@@ -482,15 +491,29 @@ directory renamed to `cache/packages/<package-digest>/` in one atomic rename —
 file verified, the manifest re-validates (§8 path rules), and the signature check passes at its
 tier. A publisher key is trusted for this join when it comes from either: the client's local trust
 store (`%LOCALAPPDATA%\SixM\trust\publishers.toml`, written by the user or the launcher, never by
-the server), or the operator trust policy the server sends signed with its identity key (the same
-key the QUIC handshake pinned, security.md flow A) naming that key-id — the client then verifies
-the operator's statement and the publisher's signature separately, trusting neither alone
+the server), or the operator's statement in the advertisement: the server signs, with its identity key
+(the same key the QUIC handshake pinned, security.md flow A), that this publisher key is accepted for
+this name, version and digest. The client then verifies the statement and the publisher's signature
+separately, trusting neither alone
 (security.md §10). An advertised key-id trusted by neither source fails the package in licensed
 mode; a package with no signature at all fails in licensed mode when a trust source exists for
 that resource name, and otherwise is accepted on the authenticated server channel (the operator's
 server-side trust check of M6-026 ran before advertisement) with the accepted tier logged.
 Developer mode accepts unsigned packages with one warning, matching M6-026. A partially verified
-package is never promoted and never run; staging bytes are deleted on failure.
+package is never promoted and never run; staging bytes are deleted on failure. The capabilities of the
+advertisement have to be declared by the manifest that arrived: the operator can grant less than a
+package asks for, never more.
+
+The player's own list has the form of the operator's `trust.toml`. A `resources` list says that nobody
+else may sign these names, and that they have to be signed:
+
+```toml
+[[publisher]]
+key_id = "0d1f3a9c7b2e4418"
+public_key = "base64:32 bytes"
+name = "example team"
+resources = ["bank"]          # optional
+```
 
 **Caps** (protocol constants enforced by the client before allocating, not manifest fields — a
 resource cannot raise its own download cap; all initial, tune in M6):
@@ -1288,7 +1311,13 @@ src/
   watch.rs                    which folders of running resources changed (§7.3)
   config.rs                   server.cfg parsing: directives, convars, grants, secrets, add_ace/add_principal (§10.8)
   kvp.rs                      server-side KVP store: per-resource dir, tmp+rename writes, quotas (§10.7)
-  fetch.rs                    client side of §4.6: want list, stream receive, staging, promote, cache index/eviction
+  transfer.rs                 what both sides of §4.6 share: why a package fails
+  transfer/advert.rs          the advertisement: its pages, and what a client accepts
+  transfer/offer.rs           server side: what clients get, and the streams of files
+  fetch.rs                    client side: want list, stream receive, verify, promote
+  store/cache.rs              the client's cache: staging, promotion, index, eviction, last_error.json
+  trust.rs                    the operator's trust.toml
+  trust/client.rs             the player's publishers.toml and the operator's statement
   signature.rs                ed25519 sign and verify, trust store
   bundle.rs                   the .sixm archive: canonical layout, digest, read and write
   lint.rs                     manifest, package and capability findings
@@ -1991,8 +2020,9 @@ phone/
 root and the files stored, in one fixed order, with one fixed date, and the digest as its comment. The
 same package gives the same bytes everywhere, and the reader takes only the bytes the writer gives, so
 nothing can hide between the files. An archive in the `resources` folder of a server is installed like a
-folder is. The digest is SHA-256 over a canonical entry list `(path, sha256, size)`
-sorted by path, with the manifest's raw bytes included. `sixm sign` signs that digest with ed25519 and
+folder is. The digest covers one entry `(path, sha256, size)` per file, the manifest's raw bytes included:
+it is SHA-256 over the SHA-256 of each entry, sorted. Somebody who has only the client files checks them
+against it with the hashes of the other entries (§4.6). `sixm sign` signs that digest with ed25519 and
 writes `resource.sig` (`version`, `key_id`, `signature`, TOML) beside the manifest, in the folder or in
 the archive. The server verifies
 against a trust store from `server.cfg` (`sv_trusted_key <key-id> <base64>`); an unsigned resource

@@ -163,12 +163,28 @@ pub struct AdvertisedResource {
     pub signature: Option<Vec<u8>>,
     /// Effective client capability names.
     pub capabilities: Vec<String>,
-    /// Client-side files only; `server_scripts` never appear.
+    /// Client-side files and the manifest only; `server_scripts` never appear.
     pub files: Vec<AdvertisedFile>,
     /// One-based page number.
     pub part: u32,
     /// Total page count.
     pub parts: u32,
+    /// For each file the client does not get, the hash of its entry in the package entry list.
+    pub withheld: Vec<[u8; 32]>,
+    /// The operator's word for the publisher, when signed.
+    pub statement: Option<OperatorStatement>,
+}
+
+/// What the operator of a server says about a signed package: this publisher's key is accepted for
+/// it (security.md §10).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct OperatorStatement {
+    /// The server's identity key, whose fingerprint the client pinned.
+    pub server_key: [u8; 32],
+    /// The key of the publisher.
+    pub publisher_key: [u8; 32],
+    /// Ed25519 of the server key over the resource name, version, package digest and publisher key.
+    pub signature: Vec<u8>,
 }
 
 /// One wanted file inside a want list (networking.md §4.2 class 2).
@@ -218,6 +234,10 @@ pub enum TransferFailReason {
     OverCap(CapKind),
     /// The stream ended before the file was complete.
     Truncated,
+    /// The advertisement or the manifest breaks a rule.
+    Invalid,
+    /// The client could not store the package.
+    NotStored,
 }
 
 /// Header frame for one resource file stream (networking.md §4.2 class 3).
@@ -351,7 +371,7 @@ pub enum ControlMessage {
         weather: u16,
     },
     /// One page of a resource advertisement (networking.md §4.2 class 1).
-    ResourceAdvertisement(AdvertisedResource),
+    ResourceAdvertisement(Box<AdvertisedResource>),
     /// Files the client is missing for advertised packages (§4.2 class 2).
     ResourceWantList {
         /// One entry per wanted package.
@@ -560,6 +580,8 @@ pub(crate) struct AdvertisedResourceWire<'a> {
     pub files: Vec<AdvertisedFileWire<'a>>,
     pub part: u32,
     pub parts: u32,
+    pub withheld: Vec<[u8; 32]>,
+    pub statement: Option<OperatorStatement>,
 }
 
 #[derive(Decode)]
