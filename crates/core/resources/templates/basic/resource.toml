@@ -1,0 +1,21 @@
+manifest_version = 1
+name = "$NAME"
+version = "0.1.0"
+author = ""
+description = "Somebody says something, and everybody reads it"
+license = ""
+
+client_scripts = ["client/main.lua"]
+server_scripts = ["server/main.lua"]
+
+# What the scripts may do. The operator of a server has to grant it too.
+capabilities = ["net.trigger", "players.read"]
+
+[[commands]]
+name = "say"
+args = { text = "string:1..200" }
+
+[[events]]
+name = "$NAME:said"
+direction = "server_to_client"
+fields = { name = "string:1..64", text = "string:1..200" }

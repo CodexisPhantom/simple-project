@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use semver::Version;
 use sixm_security::admission::AdmissionMode;
 use sixm_security::{KeyId, PublicKey};
@@ -59,6 +61,18 @@ impl fmt::Display for Trusted {
             Self::Unsigned => f.write_str("not signed: only developer mode starts it"),
         }
     }
+}
+
+/// What an operator writes to start a package that `key` signed, for the publisher to pass on.
+pub fn lines_for_operator(package: &ResourcePackage, key: &PublicKey) -> String {
+    let (id, name) = (key.key_id(), &package.manifest.name);
+    format!(
+        "# server.cfg\nsv_trusted_key {id} {}\n\n# trust.toml\n[[enabled]]\nname = \"{name}\"\n\
+         version = \"{}\"\nkey_id = \"{id}\"\ndigest = \"sha256:{}\"\n",
+        STANDARD.encode(key.as_bytes()),
+        package.manifest.version,
+        hex_encode(&package.digest)
+    )
 }
 
 impl TrustPolicy {

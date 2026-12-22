@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use camino::{Utf8Path, Utf8PathBuf};
+use sixm_security::SigningKey;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -119,6 +120,35 @@ pub fn read_archive(path: &Path, config: &Config) -> Result<Installed> {
     }
     let full: PathBuf = std::fs::canonicalize(path).map_err(failed)?;
     load_archive(&full, &std::fs::read(&full).map_err(failed)?, config)
+}
+
+/// Reads the package at `path`, a folder or an archive, and gives it with its archive.
+pub fn archive_of(path: &Path, config: &Config) -> Result<(Installed, Vec<u8>)> {
+    let installed = Installed::read(path, config)?;
+    if let Some(signature) = &installed.signature {
+        // Nobody could start it, and only the operator who tries would learn why.
+        signature.check_files(&installed.package)?;
+    }
+    let archive = pack(&installed.package, installed.signature.as_ref())?;
+    Ok((installed, archive))
+}
+
+/// Signs the package at `path` in place: a folder gets a `resource.sig`, an archive is written
+/// again with one in it.
+pub fn sign(path: &Path, key: &SigningKey, config: &Config) -> Result<Installed> {
+    let mut installed = Installed::read(path, config)?;
+    let signature = PackageSignature::sign(&installed.package, key)?;
+    if path.is_file() {
+        let archive = pack(&installed.package, Some(&signature))?;
+        // The unsigned one stays whole until the other is.
+        let next = path.with_extension("sixm.tmp");
+        std::fs::write(&next, archive)?;
+        std::fs::rename(&next, path)?;
+    } else {
+        signature.write(path)?;
+    }
+    installed.signature = Some(signature);
+    Ok(installed)
 }
 
 fn malformed(reason: &str) -> Error {

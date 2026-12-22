@@ -30,6 +30,8 @@ pub struct Config {
     pub trust_policy_path: PathBuf,
     /// Where resources of a server keep their values ([`KvpStore`](crate::KvpStore)).
     pub kvp_root: PathBuf,
+    /// Folders and archives outside of the store root that are installed too.
+    pub more_packages: Vec<PathBuf>,
     /// Maximum `resource.toml` size in bytes.
     pub max_manifest_bytes: usize,
     /// Maximum size of one package file in bytes.
@@ -50,6 +52,7 @@ impl Default for Config {
             cache_root: PathBuf::from("cache").join("packages"),
             trust_policy_path: PathBuf::from("trust.toml"),
             kvp_root: PathBuf::from("kvp"),
+            more_packages: Vec::new(),
             max_manifest_bytes: MAX_MANIFEST_BYTES,
             max_file_bytes: MAX_FILE_BYTES,
             max_package_bytes: MAX_PACKAGE_BYTES,

@@ -1,0 +1,20 @@
+manifest_version = 1
+name = "$NAME"
+version = "0.1.0"
+author = ""
+description = "Counts, and still knows the number after a restart"
+license = ""
+
+server_scripts = ["server/main.lua", "server/status.lua"]
+
+# What the scripts may do. The operator of a server has to grant it too.
+capabilities = ["kvp.read", "kvp.write", "players.read"]
+
+[[commands]]
+name = "count"
+
+# Other resources call it with `exports["$NAME"]:count()`.
+[[exports]]
+name = "count"
+side = "server"
+returns = "u32"

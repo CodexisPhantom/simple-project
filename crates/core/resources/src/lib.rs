@@ -6,15 +6,16 @@
 //! file list ([`package::loader`]), the store roots, size caps and trust policy path ([`config`]),
 //! `server.cfg` with the convars it sets, package signatures ([`signature`]) and the operator's
 //! trust policy ([`trust`]), what is installed ([`store`]), what starts before what ([`order`]) and
-//! which resources run ([`lifecycle`]), and what resources keep across restarts ([`kvp`]). Archives, `lint`/`pack`/`scaffold` and transfer download
-//! belong to later issues.
+//! which resources run ([`lifecycle`]), what resources keep across restarts ([`kvp`]), the `.sixm`
+//! archive ([`bundle`]), and what the CLI does with a resource in the making ([`mod@lint`],
+//! [`mod@scaffold`]). Transfer to clients belongs to a later issue.
 //!
 //! # Must not
 //! Execute code from a package (a [`Backend`] does), read a path outside the package root, follow links, or accept an
 //! unknown manifest key. Depend on `crates/adapters/` or `apps/` (layering rule 1). Use `unsafe`.
 //!
 //! # Depends on
-//! `base64`, `camino`, `semver`, `sha2`, `thiserror`, `toml` and `tracing`, `sixm-telemetry` for its clock, and
+//! `base64`, `camino`, `semver`, `serde_json` for the settings of an editor, `sha2`, `thiserror`, `toml` and `tracing`, `sixm-telemetry` for its clock, and
 //! `sixm-security` for the event
 //! schemas a manifest's declarations turn into ([`EventDecl::declaration`]), the grants of
 //! `server.cfg`, and the keys and signatures of publishers.
@@ -23,7 +24,8 @@
 //! [`Config`], [`Error`]/[`Result`], [`Manifest`], [`ResourceName`], [`Capability`], [`SchemaType`],
 //! [`ResourcePackage`], [`PackageRoot`], [`PackageFile`], [`load_dir`], [`load_dir_with_config`],
 //! [`package::digest`], [`package::loader`], [`parse_server_cfg`], [`ServerConfig`],
-//! [`ConvarSet`], [`PackageSignature`], [`TrustPolicy`], [`Store`], [`Lifecycle`] and [`KvpStore`].
+//! [`ConvarSet`], [`PackageSignature`], [`TrustPolicy`], [`Store`], [`Lifecycle`], [`KvpStore`],
+//! [`pack`], [`read_archive`], [`lint()`], [`scaffold()`] and [`install_types`].
 #![forbid(unsafe_code)]
 
 pub mod bundle;
@@ -35,12 +37,13 @@ pub mod lint;
 pub mod manifest;
 pub mod order;
 pub mod package;
+pub mod scaffold;
 pub mod signature;
 pub mod store;
 pub mod trust;
 pub mod watch;
 
-pub use bundle::{load_archive, pack, read_archive};
+pub use bundle::{archive_of, load_archive, pack, read_archive, sign};
 pub use config::Config;
 pub use config::convar::{ConvarError, ConvarSet};
 pub use config::server_cfg::{ConfigError, ServerConfig, parse_server_cfg};
@@ -64,7 +67,8 @@ pub use package::digest::{
 };
 pub use package::loader::{load_dir, load_dir_with_config};
 pub use package::{PackageFile, PackageRoot, ResourcePackage};
-pub use signature::PackageSignature;
+pub use scaffold::{Template, install_types, scaffold};
+pub use signature::{PackageSignature, read_signing_key};
 pub use store::{Installed, Store, Unusable};
-pub use trust::{TrustPolicy, Trusted};
+pub use trust::{TrustPolicy, Trusted, lines_for_operator};
 pub use watch::Watcher;
