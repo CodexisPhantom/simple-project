@@ -12,6 +12,8 @@ use windows::Win32::Graphics::Direct3D12::{
     ID3D12CommandQueue, ID3D12DescriptorHeap, ID3D12Device,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+#[cfg(test)]
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetClientRect, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible,
@@ -207,6 +209,26 @@ impl PresentState {
     pub(crate) fn is_active(&self) -> bool {
         !self.retired
     }
+
+    #[cfg(test)]
+    fn fake_for_test(key: SwapChainKey) -> Self {
+        Self {
+            key,
+            queue: None,
+            device: None,
+            format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            width: 0,
+            height: 0,
+            buffer_count: 0,
+            rtv_heap: None,
+            rtv_start: 0,
+            rtv_step: 0,
+            pipeline: None,
+            pipeline_format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            stale: true,
+            retired: false,
+        }
+    }
 }
 
 struct Entry {
@@ -359,7 +381,7 @@ impl Registry {
         inner.entries.push(Entry {
             key,
             window,
-            state: None,
+            state: Some(Arc::new(Mutex::new(PresentState::fake_for_test(key)))),
             retired: false,
         });
     }

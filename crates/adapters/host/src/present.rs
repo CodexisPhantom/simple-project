@@ -441,15 +441,8 @@ fn on_swap_chain_created(
     );
 }
 
-fn attempt_overlay(swap_chain_raw: *mut std::ffi::c_void) -> bool {
-    if !overlay_visible() {
-        return false;
-    }
+fn attempt_overlay(swap_chain_raw: *mut std::ffi::c_void, state: Arc<Mutex<PresentState>>) -> bool {
     let Some(source) = frame_source() else {
-        metrics::record_composite_skip();
-        return false;
-    };
-    let Some(state) = present_state_for(swap_chain_raw) else {
         metrics::record_composite_skip();
         return false;
     };
@@ -497,12 +490,18 @@ unsafe extern "system" fn present_hook(
         // SAFETY: forwarding the original ABI arguments unchanged.
         return unsafe { original(this, sync_interval, flags) };
     };
-    if is_present_test(flags) {
-        // SAFETY: forwarding the original ABI arguments unchanged.
+    if is_present_test(flags) || !overlay_visible() {
+        // SAFETY: forwarding the original ABI arguments unchanged; a probe or
+        // hidden overlay makes no draw and touches no counters.
         return unsafe { original(this, sync_interval, flags) };
     }
+    let Some(state) = present_state_for(this) else {
+        // SAFETY: forwarding the original ABI arguments unchanged; an
+        // auxiliary or unknown swap chain draws nothing and is not counted.
+        return unsafe { original(this, sync_interval, flags) };
+    };
     metrics::record_present_call();
-    let _ = attempt_overlay(this);
+    let _ = attempt_overlay(this, state);
     // SAFETY: forwarding the original ABI arguments unchanged.
     unsafe { original(this, sync_interval, flags) }
 }
@@ -523,10 +522,16 @@ unsafe extern "system" fn present1_hook(
         // SAFETY: forwarding the original ABI arguments unchanged.
         return unsafe { original(this, sync_interval, flags, parameters) };
     };
-    if is_present_test(flags) {
-        // SAFETY: forwarding the original ABI arguments unchanged.
+    if is_present_test(flags) || !overlay_visible() {
+        // SAFETY: forwarding the original ABI arguments unchanged; a probe or
+        // hidden overlay makes no draw and touches no counters.
         return unsafe { original(this, sync_interval, flags, parameters) };
     }
+    let Some(state) = present_state_for(this) else {
+        // SAFETY: forwarding the original ABI arguments unchanged; an
+        // auxiliary or unknown swap chain draws nothing and is not counted.
+        return unsafe { original(this, sync_interval, flags, parameters) };
+    };
     let dirty_rect_count = if parameters.is_null() {
         0
     } else {
@@ -534,7 +539,7 @@ unsafe extern "system" fn present1_hook(
         unsafe { (*parameters).DirtyRectsCount }
     };
     metrics::record_present1(dirty_rect_count);
-    let drew = attempt_overlay(this);
+    let drew = attempt_overlay(this, state);
     if drew && !parameters.is_null() && dirty_rect_count > 0 {
         // SAFETY: non-null pointer passed by the caller to Present1.
         let mut adjusted = unsafe { *parameters };
@@ -664,6 +669,20 @@ mod tests {
         for ignored in 11..=15 {
             assert!(!registry.acts_on(ignored), "swap chain {ignored}");
         }
+    }
+
+    #[test]
+    fn aux_swap_chains_have_no_present_state_and_are_not_counted() {
+        let registry = Registry::new();
+        let game = WindowFacts::game_for_test(1920, 1080);
+        let aux = WindowFacts {
+            ex_style: WS_EX_TOOLWINDOW.0,
+            ..game
+        };
+        registry.register_fake(SwapChainKey::new(10, 1, 100), game);
+        registry.register_fake(SwapChainKey::new(11, 1, 101), aux);
+        assert!(registry.state_for_present(10, |_| game).is_some());
+        assert!(registry.state_for_present(11, |_| aux).is_none());
     }
 
     #[test]

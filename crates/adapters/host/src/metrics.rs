@@ -307,26 +307,50 @@ pub(crate) fn record_present1(dirty_rect_count: u32) {
     schedule_flush();
 }
 
+/// Map the layer's frame-generation environment switches to the backend label in the metrics line.
+pub(crate) fn parse_backend_label(
+    fg_backend: Option<&str>,
+    xess_fg: Option<&str>,
+    fsr_fg_proxy: Option<&str>,
+) -> &'static str {
+    if fg_backend.is_some_and(|value| value.trim().eq_ignore_ascii_case("ngx")) {
+        return "ngx";
+    }
+    if fg_backend.is_some_and(|value| value.trim().eq_ignore_ascii_case("streamline")) {
+        return "streamline";
+    }
+    let xess_on = xess_fg.is_some_and(|value| {
+        value
+            .trim()
+            .trim_end_matches(['x', 'X'])
+            .parse::<u32>()
+            .is_ok_and(|multiplier| (2..=6).contains(&multiplier))
+    });
+    let fsr_on = fsr_fg_proxy.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "on" | "true"
+        )
+    });
+    if xess_on {
+        "xess-fg-proxy"
+    } else if fsr_on {
+        "fsr-fg-proxy"
+    } else {
+        "off"
+    }
+}
+
 /// Cache the active frame-generation backend label once, for the window line.
 pub(crate) fn init_backend_label() {
-    let xess = std::env::var("LARP_XESS_FG")
-        .ok()
-        .is_some_and(|value| !matches!(value.trim(), "" | "0" | "off" | "false"));
-    let fsr = std::env::var("LARP_FSR_FG_PROXY")
-        .ok()
-        .is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "on" | "true"
-            )
-        });
-    let label = match std::env::var("LARP_FG_BACKEND").ok().as_deref() {
-        Some("ngx") => "ngx",
-        Some("streamline") => "streamline",
-        _ if xess => "xess-fg-proxy",
-        _ if fsr => "fsr-fg-proxy",
-        _ => "off",
-    };
+    let fg_backend = std::env::var("LARP_FG_BACKEND").ok();
+    let xess_fg = std::env::var("LARP_XESS_FG").ok();
+    let fsr_fg_proxy = std::env::var("LARP_FSR_FG_PROXY").ok();
+    let label = parse_backend_label(
+        fg_backend.as_deref(),
+        xess_fg.as_deref(),
+        fsr_fg_proxy.as_deref(),
+    );
     let _ = BACKEND.set(label.to_owned());
 }
 
@@ -363,8 +387,8 @@ fn maybe_flush(now: i64) {
 #[cfg(test)]
 mod tests {
     use super::{
-        B2_BUDGET_US, COMPOSITE_BUCKETS_US, PresentWindow, WindowSummary, percentile_from_buckets,
-        ticks_to_us,
+        B2_BUDGET_US, COMPOSITE_BUCKETS_US, PresentWindow, WindowSummary, parse_backend_label,
+        percentile_from_buckets, ticks_to_us,
     };
     use std::sync::atomic::Ordering;
 
@@ -452,5 +476,27 @@ mod tests {
         assert_eq!(window.present_calls.load(Ordering::Relaxed), 1);
         let summary = WindowSummary::default();
         assert_eq!(summary.composite_runs_per_present_permille(), 0);
+    }
+
+    #[test]
+    fn backend_label_maps_the_documented_switches() {
+        assert_eq!(parse_backend_label(None, None, None), "off");
+        assert_eq!(parse_backend_label(Some("ngx"), None, None), "ngx");
+        assert_eq!(
+            parse_backend_label(Some(" streamline "), None, None),
+            "streamline"
+        );
+        assert_eq!(parse_backend_label(None, Some("2"), None), "xess-fg-proxy");
+        assert_eq!(parse_backend_label(None, Some("4x"), None), "xess-fg-proxy");
+        assert_eq!(parse_backend_label(None, Some("6"), None), "xess-fg-proxy");
+        assert_eq!(parse_backend_label(None, Some("1"), None), "off");
+        assert_eq!(parse_backend_label(None, Some("off"), None), "off");
+        assert_eq!(parse_backend_label(None, None, Some("1")), "fsr-fg-proxy");
+        assert_eq!(parse_backend_label(None, None, Some("on")), "fsr-fg-proxy");
+        assert_eq!(parse_backend_label(None, None, Some("0")), "off");
+        assert_eq!(
+            parse_backend_label(None, Some("2"), Some("1")),
+            "xess-fg-proxy"
+        );
     }
 }
