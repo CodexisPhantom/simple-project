@@ -9,10 +9,10 @@
 
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use sixm_telemetry::Clock;
+use sixm_telemetry::{Clock, MonotonicUs};
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 
@@ -239,6 +239,9 @@ pub struct SimConnection<C> {
     down: Arc<Direction>,
     tasks: Arc<Tasks>,
     recorder: Option<ConnectionRecorder>,
+    /// When this side hears that the peer closed. Kept, because who waits for it may stop and wait
+    /// again in every tick.
+    closed_at: Arc<OnceLock<MonotonicUs>>,
 }
 
 impl<C: ConnectionLike> SimConnection<C> {
@@ -264,6 +267,7 @@ impl<C: ConnectionLike> SimConnection<C> {
             down,
             tasks: Arc::new(Tasks { sending, receiving }),
             recorder,
+            closed_at: Arc::default(),
         }
     }
 
@@ -342,7 +346,8 @@ impl<C: ConnectionLike> ConnectionLike for SimConnection<C> {
         if closed != Closed::Locally {
             let clock = self.down.clock.as_ref();
             let LinkConfig { delay, jitter, .. } = self.config.down;
-            pipe::sleep_until(clock, link::after(clock.monotonic_us(), delay + jitter)).await;
+            let heard = || link::after(clock.monotonic_us(), delay + jitter);
+            pipe::sleep_until(clock, *self.closed_at.get_or_init(heard)).await;
         }
         closed
     }
