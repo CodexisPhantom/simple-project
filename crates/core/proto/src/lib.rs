@@ -67,7 +67,7 @@ pub use limits::{
     MAX_CONTROL_FRAME, MAX_DATAGRAM_PAYLOAD, MAX_NAME_BYTES, MAX_RECORDS_PER_DATAGRAM,
     TARGET_DATAGRAM_PAYLOAD,
 };
-pub use quant::{AngleCodec, CoordCodec, MovementState, PED_SPEED_BITS, VelocityCodec};
+pub use quant::{AngleCodec, CoordCodec, MovementState, PED_SPEED_BITS, SpeedCodec, VelocityCodec};
 pub use record::{Baseline, Record};
 pub use snapshot::{SnapshotDecoder, SnapshotEncoder, SnapshotHeader, SnapshotSeq};
 pub use state::{Occupancy, PedFlags, PedState, SEAT_COUNT, VehicleFlags, VehicleState};
