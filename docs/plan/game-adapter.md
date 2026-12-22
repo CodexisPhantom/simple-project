@@ -213,16 +213,17 @@ the only mod. Every run found one candidate and logged the same identity:
 
 | Layer | Module name | `SizeOfImage` | Computed `BuildId` | Runs |
 |---|---|---|---|---|
-| larp (LarpCity build) | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `1794606036-7e4cf638cd8febe3` | 2 |
-| larp-amd | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `1794606036-7e4cf638cd8febe3` | 1 |
+| larp (LarpCity build) | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `1794606036-7e4cf638cd8febe3` | 3 |
+| larp-amd | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `1794606036-7e4cf638cd8febe3` | 3 |
 | ReVictory (RDNA3) | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `1794606036-7e4cf638cd8febe3` | 1 |
-| vodka-rdna (extra layer) | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `1794606036-7e4cf638cd8febe3` | 3 |
+| vodka-rdna (extra layer) | `larp-image-b99f876b74d4a77f.dll` | 184,995,840 | `1794606036-7e4cf638cd8febe3` | 4 |
 
 The image was already mapped at the first discovery attempt on every run, so the 100 ms retry never
 ran. The module name is `larp-image-` plus the first 16 hex digits of the packaged file's BLAKE3
-hash (`third_party/vodka/crates/larp-game/src/lib.rs:39`), as the prepare code predicts. Both larp
-runs ended within 3 s of the DLL load when the layer reported a removed GPU device, after the
-identity and the scan were logged; whether our DLL plays a part is not known.
+hash (`third_party/vodka/crates/larp-game/src/lib.rs:39`), as the prepare code predicts. All three
+larp runs ended within 3 s of the DLL load when the layer reported a removed GPU device
+(`0x887A0020`), after the identity and the scan were logged. Three control runs of larp without our
+DLL ended the same way on the test machine (AMD RX 7900 XTX), so the failure does not need SixM.
 
 ## 6. Build identity and refusal
 
@@ -274,7 +275,8 @@ ran under vodka-rdna on 2026-12-22. It logged one error line —
 status file. The game kept running. That run also showed a defect: the swap-chain creation detour
 was installed before the build check. It now goes in after the last refusal point. The layers create
 their D3D12 device 0.58 to 1.48 s after they load the DLL, so the detour is still in place first.
-REFUSAL-RERUN
+A second run of the same case with the corrected order logged the same error line and status, and no
+detour was installed.
 
 ## 7. Build data
 
@@ -327,7 +329,7 @@ cold_block_min = 24                   # id_window + 8 immediate + 2 opcode, must
 min_bound_natives = 6800              # refuse to start below this (6,800 initial, tune in M2)
 expected_natives = 6820               # 1.0.2.1 reference count, log only
 pdata_entries = 299257                # measured in game (§8), log only
-scan_time_ms = 18                     # median of six in-game runs (§8), log only
+scan_time_ms = 15                     # median of nine in-game runs (§8), log only
 
 [invoker]
 max_arg_cells = 32                    # nativePush64 caps at 32 cells, silently
@@ -529,10 +531,11 @@ ViceHook's reference result on 1.0.2.1 is 6,820 of 6,829 ids bound, every id uni
 that the client refuses to start rather than run with a partial map.
 
 Cost: one linear pass over the `.pdata` entries, roughly `entries × 80` bytes scanned. Measured
-in game on 2026-12-22 over six runs on four layers: 299,257 `.pdata` entries, 6,820 ids bound and the
-three required natives present every time. Scan times, worker thread: larp 66.5 and 11.7 ms, larp-amd
-15.4 ms, ReVictory 14.1 ms, vodka-rdna 19.9 and 33.0 ms; median 17.6 ms. The 66.5 ms run missed the
-`< 50 ms` target. It was the first start of that layer in the session; the cause was not measured.
+in game on 2026-12-22 over nine runs on four layers: 299,257 `.pdata` entries, 6,820 ids bound and the
+three required natives present every time. Scan times, worker thread: larp 66.5, 11.7 and 13.4 ms,
+larp-amd 15.4, 15.3 and 34.9 ms, ReVictory 14.1 ms, vodka-rdna 19.9 and 33.0 ms; median 15.4 ms. The
+66.5 ms run missed the `< 50 ms` target. It was the first start of that layer in the session; the
+cause was not measured.
 The scan runs once, on the worker thread, before the first detour, so it is not in a frame budget.
 
 `min_bound_natives` stays at 6,800. The bound count did not vary between runs or layers, so any
@@ -1435,7 +1438,7 @@ Each step is one or two issues of size S or M.
    with caller module/RVA and whether raw-input APIs are used. The in-game enumeration and the
    `WM_INPUT` verdict are `to measure` (no game run in this environment).
 10. What is the measured cost of one native call and of one scan on 1.0.2.1? The scan
-    binds 6,820 ids in a median of 17.6 ms (§8). The native call cost is still open and depends on
+    binds 6,820 ids in a median of 15.4 ms (§8). The native call cost is still open and depends on
     M1 spike 4; the budget in §9 is an initial figure.
 11. What are 1.0.2.1's headers SHA-256 and CodeView GUID and age? Resolved by
     M1 spike 2: timestamp `1794606036`, `headers_sha256`
