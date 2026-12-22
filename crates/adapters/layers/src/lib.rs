@@ -16,7 +16,8 @@
 //!
 //! # Entry points
 //! [`profile`], [`all_profiles`], [`load_profile`], [`load_profiles`], [`LayerProfile`],
-//! [`LayerId`], [`locate::resolve_folders`], [`locate::exe_candidates`] and [`detect::detect`].
+//! [`LayerId`], [`locate::resolve_folders`], [`locate::exe_candidates`], [`detect::detect`],
+//! [`detect::candidate_roots`] and [`scan::scan`].
 #![forbid(unsafe_code)]
 
 pub mod detect;
@@ -24,6 +25,7 @@ pub mod error;
 pub mod layer;
 pub mod locate;
 pub mod profile;
+pub mod scan;
 
 pub use detect::{Detection, FingerprintDigest, UnknownReason};
 pub use error::{Error, Result};
@@ -34,3 +36,4 @@ pub use layer::{
 };
 pub use locate::{Environment, ModsFolders, exe_candidates, find_executable, resolve_folders};
 pub use profile::{all_profiles, load_profile, load_profiles, override_dir, parse_profile};
+pub use scan::{Scan, ScanLimits};
