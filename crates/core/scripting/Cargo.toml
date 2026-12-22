@@ -26,6 +26,10 @@ name = "lua_call"
 harness = false
 
 [[bench]]
+name = "event"
+harness = false
+
+[[bench]]
 name = "scheduler"
 harness = false
 

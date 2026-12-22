@@ -6,7 +6,7 @@
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use mlua::chunk::{ChunkMode, Compiler};
-use mlua::{Lua, MultiValue, Thread, Value};
+use mlua::{Function, Lua, MultiValue, Thread, Value};
 use sixm_resources::ResourceName;
 use sixm_security::capability::{Capability, CapabilitySet, Side};
 use sixm_security::{AuditEmitter, AuditKind, AuditRecord, AuditSubject, ResourceId};
@@ -43,6 +43,13 @@ impl std::error::Error for HostError {}
 pub(crate) fn missing<T>(function: &str) -> HostResult<T> {
     let message = format!("this host does not serve `{function}`");
     Err(HostError::new(ErrorKind::NotFound, message))
+}
+
+/// Too many coroutines, or no memory for what the host wants to make in a state.
+pub(crate) fn too_much(error: mlua::Error) -> HostError {
+    let why = error.to_string();
+    let why = why.trim_start_matches("runtime error: ");
+    HostError::new(ErrorKind::BudgetExceeded, why)
 }
 
 /// The resource a call comes from.
@@ -100,23 +107,22 @@ impl Caller {
 
     /// Makes a coroutine of a function the script gave. The number is no longer good after that.
     pub(crate) fn thread(&self, handler: HandlerId) -> HostResult<Thread> {
-        let make = || {
-            let function = self.handlers.get(handler)?;
-            self.handlers.remove(handler)?;
-            Ok(match (self.handlers.lua(), function) {
-                (Some(lua), Some(function)) => Some(lua.create_thread(function)?),
-                _ => None,
-            })
-        };
-        let too_many = |error: mlua::Error| {
-            let why = error.to_string();
-            let why = why.trim_start_matches("runtime error: ");
-            HostError::new(ErrorKind::BudgetExceeded, why)
-        };
-        make().map_err(too_many)?.ok_or_else(|| {
+        let function = self.handlers.get(handler).map_err(too_much)?;
+        self.release(handler);
+        let function = function.ok_or_else(|| {
             let why = format!("there is no handler {}", handler.0);
             HostError::new(ErrorKind::InvalidArgument, why)
-        })
+        })?;
+        self.thread_of(&function)
+    }
+
+    /// Makes a coroutine of a function of this state.
+    pub(crate) fn thread_of(&self, function: &Function) -> HostResult<Thread> {
+        let lua = self.handlers.lua().ok_or_else(|| {
+            let why = "the resource has stopped";
+            HostError::new(ErrorKind::NotFound, why)
+        })?;
+        lua.create_thread(function.clone()).map_err(too_much)
     }
 
     /// Forgets a function the script gave.

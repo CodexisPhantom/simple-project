@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use mlua::chunk::ChunkMode;
-use mlua::{Lua, LuaOptions, StdLib, Thread, VmState};
+use mlua::{Lua, LuaOptions, MultiValue, StdLib, Thread, VmState};
 use sixm_resources::ResourceName;
 use sixm_security::capability::Side;
 use sixm_telemetry::Clock;
@@ -87,7 +87,7 @@ impl Vm {
             // The tick pays for the compiler, but a long file still gets its time to run.
             begin();
             let thread = main.and_then(|main| self.lua.create_thread(main))?;
-            match go_on(&thread)? {
+            match go_on(&thread, MultiValue::new())? {
                 Outcome::Yielded => {
                     let why = "attempt to yield from outside a coroutine";
                     Err(mlua::Error::runtime(why))
@@ -97,15 +97,16 @@ impl Vm {
         })
     }
 
-    /// Lets `thread` go on until it yields or ends.
+    /// Lets `thread` go on until it yields or ends. One that starts gets the `arguments`.
     pub(crate) fn resume(
         &self,
         tick: &mut TickBudget,
         thread: &Thread,
+        arguments: MultiValue,
     ) -> std::result::Result<Outcome, Box<ScriptError>> {
         self.within(tick, |begin| {
             begin();
-            go_on(thread)
+            go_on(thread, arguments)
         })
     }
 
@@ -207,8 +208,8 @@ impl Vm {
 }
 
 /// Lets a coroutine run once.
-fn go_on(thread: &Thread) -> mlua::Result<Outcome> {
-    thread.resume::<()>(())?;
+fn go_on(thread: &Thread, arguments: MultiValue) -> mlua::Result<Outcome> {
+    thread.resume::<()>(arguments)?;
     Ok(if thread.is_resumable() {
         Outcome::Yielded
     } else {

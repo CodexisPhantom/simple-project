@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use super::golden::{GeneratedFile, HEADER};
 use super::rust_api::{answer, is_lent};
 use super::source::{
-    SERVED_BY_HOST, Source, capability_variant, functions, mentioned, pascal, rust_type, snake,
+    SERVED_BY_HOST, SHARED_BY_HOST, Source, capability_variant, functions, mentioned, pascal,
+    rust_type, snake,
 };
 use super::wit_model::{Function, Interface};
 
@@ -51,6 +52,7 @@ fn render_globals(source: &Source<'_>) -> String {
          use std::sync::Arc;\n\n\
          use super::api::{{ClientApi, ServerApi}};\n\
          use crate::call::Functions;\n\
+         use crate::events::LocalEvents;\n\
          use crate::host::HostLog;\n\
          use crate::scheduler::Scheduler;\n"
     );
@@ -58,13 +60,16 @@ fn render_globals(source: &Source<'_>) -> String {
         output.push_str(&format!(
             "\n/// What a script on the {world} finds, on top of the sandbox. Of two functions with \
              one name the\n/// later one stays.\n\
-             pub(crate) fn {world}(\n    api: &Arc<dyn {api}>,\n    log: &Arc<HostLog>,\n    \
+             pub(crate) fn {world}(\n    api: &Arc<dyn {api}>,\n    \
+             events: &Arc<LocalEvents>,\n    log: &Arc<HostLog>,\n    \
              timers: &Arc<Scheduler>,\n) -> Functions {{\n    \
              let mut to = Functions::default();\n"
         ));
         for interface in source.imports(world) {
             let module = snake(&interface.name);
-            let is_local = SERVED_BY_HOST.contains(&interface.name.as_str());
+            let is_local = [SERVED_BY_HOST, SHARED_BY_HOST]
+                .concat()
+                .contains(&interface.name.as_str());
             let from = if is_local { module.as_str() } else { "api" };
             output.push_str(&format!(
                 "    super::{module}::install(&mut to, {from}.clone());\n"
