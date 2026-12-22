@@ -54,6 +54,26 @@ impl SnapshotConfig {
     }
 }
 
+/// How the entities a client is told about are selected (networking.md §8). How many they are is
+/// in [`SnapshotConfig`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InterestConfig {
+    /// How much farther than a newcomer a member may be and still keep its place.
+    pub hysteresis: f32,
+    /// Ticks from one selection to the next.
+    pub every_ticks: u32,
+}
+
+impl Default for InterestConfig {
+    /// The initial values of networking.md §8, to be tuned in M9.
+    fn default() -> Self {
+        Self {
+            hysteresis: 1.2,
+            every_ticks: 6,
+        }
+    }
+}
+
 /// The rules of ownership and seats (networking.md §7).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OwnershipConfig {
