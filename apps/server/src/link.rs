@@ -65,6 +65,8 @@ impl Ending {
 /// The side of the simulation. Dropping it closes the connection.
 pub struct ClientLink {
     pub session: SessionId,
+    /// The session the same player left a moment ago.
+    pub previous: Option<SessionId>,
     pub name: String,
     pub inbox: Inbox,
     pub messages: Consumer<ControlMessage>,
@@ -129,6 +131,7 @@ pub struct NetLink {
 /// Connects a new session. `dropped` counts the datagrams lost in between.
 pub fn link(
     session: SessionId,
+    previous: Option<SessionId>,
     name: String,
     clock: Arc<dyn Clock>,
     dropped: Counter,
@@ -141,6 +144,7 @@ pub fn link(
     let (left, left_out) = oneshot::channel();
     let client = ClientLink {
         session,
+        previous,
         name,
         inbox,
         messages,

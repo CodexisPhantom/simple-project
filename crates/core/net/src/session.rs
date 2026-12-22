@@ -182,6 +182,9 @@ pub struct Admission {
     pub session: Session,
     /// The identity established from the `Hello`.
     pub identity: VerifiedIdentity,
+    /// The session in which the same player left less than 30 s ago. It is not kept any longer:
+    /// the new one takes its place.
+    pub previous: Option<SessionId>,
 }
 
 #[derive(Debug, Clone)]
@@ -304,18 +307,46 @@ impl SessionRegistry {
 
         let session_id = SessionId(self.next_session);
         self.next_session = self.next_session.wrapping_add(1).max(1);
-        let player = PlayerId(self.next_player);
-        self.next_player = self.next_player.wrapping_add(1).max(1);
+        let token_hash = token_hash(&identity);
+        let previous = self.take_retained(&identity, token_hash);
+        let player = previous.as_ref().map_or_else(
+            || {
+                let player = PlayerId(self.next_player);
+                self.next_player = self.next_player.wrapping_add(1).max(1);
+                player
+            },
+            |session| session.player,
+        );
 
         let session = Session {
             id: session_id,
             player,
             entities: Vec::new(),
-            token_hash: token_hash(&identity),
+            token_hash,
             last_seen_tick: Tick(0),
         };
         self.active.insert(session_id, session.clone());
-        Ok(Admission { session, identity })
+        Ok(Admission {
+            session,
+            identity,
+            previous: previous.map(|session| session.id),
+        })
+    }
+
+    /// The newest session `identity` left within the retention window.
+    fn take_retained(&mut self, identity: &VerifiedIdentity, token_hash: u64) -> Option<Session> {
+        if identity.name.is_none() && identity.account.is_none() {
+            // Everyone without an identity has the same hash.
+            return None;
+        }
+        // An old entry may still wait for the next sweep.
+        self.sweep_retained();
+        let same = self.retained.values().map(|retained| &retained.session);
+        let id = same
+            .filter(|session| session.token_hash == token_hash)
+            .map(|session| session.id)
+            .max()?;
+        self.retained.remove(&id).map(|retained| retained.session)
     }
 
     /// Records the tick an active session was last heard from.

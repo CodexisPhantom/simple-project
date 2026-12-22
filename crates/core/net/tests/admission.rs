@@ -276,3 +276,40 @@ fn retained_session_does_not_hold_a_player_slot_and_expires_after_30s() {
     assert_eq!(sessions.retained_len(), 0);
     assert!(sessions.retained_session(ids[0]).is_none());
 }
+
+#[test]
+fn a_player_who_comes_back_within_30s_is_the_same_one() {
+    // Seconds away, the name it comes back with, and whether it is known.
+    for (away_us, name, is_known) in [
+        (5 * US_PER_SECOND, 1, true),
+        (30 * US_PER_SECOND - 1, 1, true),
+        (30 * US_PER_SECOND, 1, false),
+        (5 * US_PER_SECOND, 2, false),
+    ] {
+        let clock = Arc::new(VirtualClock::new(0, 0));
+        let clock_of_registry = Arc::clone(&clock) as Arc<dyn Clock>;
+        let mut sessions = registry(None, AdmissionMode::Developer, clock_of_registry);
+        let join = |sessions: &mut SessionRegistry, name| {
+            let address = peer(Ipv4Addr::LOCALHOST, 30210);
+            sessions.try_admit(&hello(name), address).expect("admitted")
+        };
+        let first = join(&mut sessions, 1);
+        assert_eq!(first.previous, None);
+        sessions.remove(first.session.id);
+        clock.advance(away_us);
+
+        let second = join(&mut sessions, name);
+        assert_ne!(second.session.id, first.session.id);
+        assert_eq!(
+            second.previous,
+            is_known.then_some(first.session.id),
+            "{away_us} µs away as {name}"
+        );
+        assert_eq!(second.session.player == first.session.player, is_known);
+
+        // The old session went with it: nobody else can take it up.
+        let third = join(&mut sessions, name);
+        assert_eq!(third.previous, None);
+        assert_ne!(third.session.player, second.session.player);
+    }
+}
