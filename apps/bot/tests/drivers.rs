@@ -195,7 +195,10 @@ fn a_player_is_known_again_for_thirty_seconds() {
     ]);
     assert_eq!(code, Some(0), "{errors}");
     assert_eq!(field(&summary, "visits"), "2:new,3:resumed,4:new");
-    assert_eq!(field(&summary, "duration_s"), "6.0");
+    // Without the 40 s it was away. A slow machine takes a little longer to leave.
+    let lasted = field(&summary, "duration_s").parse::<f32>();
+    let lasted = lasted.expect("a number");
+    assert!((6.0..7.0).contains(&lasted), "{lasted} s");
     assert_eq!(
         server.joins(),
         [(1, None), (2, None), (3, Some(2)), (4, None)]

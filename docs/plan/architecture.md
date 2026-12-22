@@ -239,10 +239,14 @@ Numbers are the initial split of the D15 1 ms game-thread budget; tuned in M4 an
 1. The game's script thread calls the tick carrier's handler. The detour compares the frame count;
    if this frame has already ticked, it calls the original and returns (fast path <= 1 µs,
    [ADR-0021](decisions/0021-tick-without-fibers.md)).
-2. **Inbound** (0.05 ms): drain the net-to-game SPSC queue. Snapshots were already decoded and
-   placed in the interpolation buffer by the net thread.
-3. **Local state** (0.10 ms): read the local player ped and vehicle (position, heading, velocity,
-   movement and animation state, seat) through `sixm-game-api`, push to the game-to-net queue.
+2. **Inbound** (0.05 ms): drain the net-to-game SPSC queue, control messages first, and decode the
+   snapshots into the interpolation buffer. The net thread does not decode: the buffers would then
+   need a lock, and a whole snapshot of 80 entities with its echo takes 7 µs. A game that stood
+   still loses the oldest datagrams, and never a control message.
+3. **Local state** (0.10 ms): move the own ped if the server has it more than 0.1 m from where the
+   update said it was, once per disagreement. Then, in the frames that simulate a tick, read the
+   local player ped and vehicle (position, heading, velocity, movement and animation state, seat)
+   through `sixm-game-api` and push the state update to the game-to-net queue.
 4. **Remote entities** (0.40 ms): advance spawn state machines (at most a few spawns per frame),
    then move each remote entity to its interpolated state. Cost scales with the number of
    remote entities, capped by the per-build entity limit (R4).
@@ -253,8 +257,9 @@ Numbers are the initial split of the D15 1 ms game-thread budget; tuned in M4 an
 6. **Outbound UI** (0.05 ms): queue UI messages for the browser.
 7. Call the original handler. Reserve: 0.10 ms.
 
-Off the game thread: the net thread sends local state at the snapshot rate and decodes inbound
-datagrams; the present hook composites dirty UI textures on every displayed frame
+Steps 2 to 4 are `ClientFrame::advance` (`crates/core/client/src/frame.rs`), which says how long each
+took. Off the game thread: the net thread moves datagrams and messages between the queues and the
+connection; the present hook composites dirty UI textures on every displayed frame
 ([ADR-0019](decisions/0019-present-hook.md), <= 0.05 ms CPU per present initial).
 
 ## One server tick
@@ -288,7 +293,7 @@ No step allocates in steady state: buffers are pooled per session (D15).
 | Game | SixM worker | discovery, build data load, detour install; exits after init | - |
 | Game | game script thread | client tick (carrier) | SPSC queues |
 | Game | present thread(s) | compositor in the present hook | single-slot handoff, mutex per swap chain |
-| Game | SixM net thread | tokio current-thread runtime: quinn, encode/decode | SPSC queues |
+| Game | SixM net thread | tokio current-thread runtime: quinn, control messages | SPSC queues |
 | Game | SixM log writer | non-blocking `tracing` appender | channel |
 | Game | CEF threads | browser, OSR paint callbacks | SPSC queues |
 | Server | tokio pool | quinn, services HTTPS, console | bounded queues to the sim thread |

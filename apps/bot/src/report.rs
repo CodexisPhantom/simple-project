@@ -1,10 +1,10 @@
-//! What a run leaves behind: a summary line, and the position logs (observability.md §6).
+//! What a run leaves behind: a summary line.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use sixm_client_core::{LogInfo, ObserverLog, OwnerLog};
+use sixm_client_core::FrameStats;
 use sixm_net::record::ReplayOutcome;
 use sixm_net::sim::SimConfig;
 use sixm_telemetry::position_log::PositionLogStats;
@@ -22,6 +22,8 @@ pub struct Counts {
     /// Datagrams that could not be read, for instance because they came before the announcement of
     /// an entity.
     pub unreadable: u64,
+    /// Datagrams that came faster than the bot ticks.
+    pub dropped: u64,
     pub time_syncs: u64,
     pub players_joined: u64,
     pub players_left: u64,
@@ -34,6 +36,10 @@ pub struct Counts {
     pub stalled: u64,
     /// The fewest states an entity had to be shown between (networking.md §9).
     pub least_depth: Option<usize>,
+    /// Times the ped had to go to where the server had it.
+    pub corrections: u64,
+    /// Of a run in real time: a replay takes another time for each.
+    pub slowest_frame: FrameStats,
     pub log: Option<PositionLogStats>,
 }
 
@@ -136,19 +142,21 @@ impl fmt::Display for Report {
             let [p50, p99, max] = jitter.figures();
             write!(
                 f,
-                " jitter_p50_us={p50} jitter_p99_us={p99} jitter_max_us={max}"
+                " jitter_p50_us={p50} jitter_p99_us={p99} jitter_max_us={max} frame_max_us={}",
+                counts.slowest_frame.cost_us()
             )?;
         }
         write!(
             f,
-            " datagrams_in={} bytes_in={} datagrams_out={} bytes_out={} unreadable={} \
+            " datagrams_in={} bytes_in={} datagrams_out={} bytes_out={} unreadable={} dropped={} \
              time_syncs={} players_joined={} players_left={} take_backs={} remote_max={} \
-             stalled={} depth_min={}",
+             stalled={} depth_min={} corrections={}",
             counts.datagrams_in,
             counts.bytes_in,
             counts.datagrams_out,
             counts.bytes_out,
             counts.unreadable,
+            counts.dropped,
             counts.time_syncs,
             counts.players_joined,
             counts.players_left,
@@ -156,6 +164,7 @@ impl fmt::Display for Report {
             counts.most_remote,
             counts.stalled,
             counts.least_depth.unwrap_or(0),
+            counts.corrections,
         )?;
         if let Some(SimConfig { up, down, seed }) = &self.link {
             let rtt = up.delay + down.delay;
@@ -200,44 +209,6 @@ impl fmt::Display for Report {
     }
 }
 
-/// The position logs of one session. Each is there if it was asked for.
-#[derive(Default)]
-pub struct PositionLogs {
-    /// Where the ped of the bot was.
-    pub owner: Option<OwnerLog>,
-    /// Where the bot saw the others.
-    pub observer: Option<ObserverLog>,
-}
-
-impl PositionLogs {
-    /// Creates the files.
-    pub fn create(
-        owner: Option<&Path>,
-        observer: Option<&Path>,
-        info: &LogInfo<'_>,
-    ) -> sixm_telemetry::Result<Self> {
-        Ok(Self {
-            owner: owner.map(|path| OwnerLog::create(path, info)).transpose()?,
-            observer: observer
-                .map(|path| ObserverLog::create(path, info))
-                .transpose()?,
-        })
-    }
-
-    /// Writes what is left and closes the files. Gives what is in both together.
-    pub fn finish(self) -> sixm_telemetry::Result<Option<PositionLogStats>> {
-        let owner = self.owner.map(OwnerLog::finish).transpose();
-        let observer = self.observer.map(ObserverLog::finish).transpose();
-        let both = owner?.into_iter().chain(observer?);
-        Ok(both.reduce(|a, b| PositionLogStats {
-            written: a.written + b.written,
-            dropped: a.dropped + b.dropped,
-            write_errors: a.write_errors + b.write_errors,
-            bytes: a.bytes + b.bytes,
-        }))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,12 +234,12 @@ mod tests {
         assert!(
             line.starts_with(
                 "session=3 duration_s=60.0 ticks=200 jitter_p50_us=100 jitter_p99_us=198 \
-                 jitter_max_us=200 datagrams_in=0 "
+                 jitter_max_us=200 frame_max_us=0 datagrams_in=0 "
             ),
             "{line}"
         );
         assert!(
-            line.ends_with(" take_backs=0 remote_max=2 stalled=0 depth_min=3"),
+            line.ends_with(" take_backs=0 remote_max=2 stalled=0 depth_min=3 corrections=0"),
             "{line}"
         );
 
