@@ -1329,7 +1329,7 @@ impl EventSchema {
     /// rejected message, never a host call with garbage.
     pub fn validate<'a>(&'a self, bytes: &'a [u8]) -> Result<Payload<'a>, SchemaViolation>;
     /// Encodes a payload built from Lua values, for the sending side of the same schema.
-    pub fn encode(&self, payload: &Payload) -> Result<Vec<u8>, SchemaViolation>;
+    pub fn encode(&self, values: &[(&str, Value)]) -> Result<EncodedPayload, SchemaViolation>;
 }
 
 /// Borrows from the wire bytes, so a refused or accepted payload allocates nothing.

@@ -1928,6 +1928,9 @@ dependencies = [
  "criterion",
  "semver",
  "sha2",
+ "sixm-common",
+ "sixm-net",
+ "sixm-security",
  "thiserror",
  "toml",
 ]

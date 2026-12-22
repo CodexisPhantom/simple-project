@@ -30,7 +30,7 @@
 //! [`AdmissionPolicy`], [`AdmissionRefusal`], [`LicenseCertificate`] and
 //! [`PlayerCount`] (module `admission`), [`RedemptionCache`] and
 //! [`ReplayError`] (module `redemption`), [`DeclaredEvents`],
-//! [`EventDeclaration`], [`EventSchema`], [`Payload`], [`Scalar`] and
+//! [`EventDeclaration`], [`EventSchema`], [`Payload`], [`Scalar`], [`Value`] and
 //! [`SchemaViolation`] (module `event`), [`Capability`], [`CapabilitySet`],
 //! [`GrantRule`] and [`MissingGrants`] (module `capability`), [`Fingerprint`], [`KeyId`],
 //! [`KeySet`], [`PublicKey`] and [`RegisteredKid`] (module `key`),
@@ -62,6 +62,7 @@ pub use capability::{
 pub use config::Limits;
 pub use error::{Error, Result};
 pub use event::decode::{ListValue, Payload, Scalar};
+pub use event::encode::{EncodedPayload, Value};
 pub use event::schema::{
     DeclarationError, ElementType, Field, FieldType, FloatKind, FloatRange, IntKind, IntRange,
     TextBounds,

@@ -2,9 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use sixm_security::{
+    ElementType, EventDeclaration, Field, FieldType, FloatRange, IntRange, RatePolicy, TextBounds,
+};
+
 use crate::error::{Error, Result};
 use crate::manifest::ResourceName;
-use crate::manifest::schema::{MAX_PAYLOAD_BYTES, SchemaType};
+use crate::manifest::schema::{FloatKind, IntKind, MAX_PAYLOAD_BYTES, SchemaType};
 use crate::manifest::table::{
     optional_array_tables, optional_fields, optional_u32, reject_unknown_keys, required_string,
 };
@@ -59,6 +63,102 @@ pub struct EventDecl {
     pub max_payload: u32,
     /// Field name to declared schema type.
     pub fields: BTreeMap<String, SchemaType>,
+}
+
+impl EventDecl {
+    /// The declaration as `sixm-security` checks and enforces it. The manifest grammar also spells
+    /// types that no event may carry, such as a list of booleans: they are refused here.
+    pub fn declaration(&self) -> Result<EventDeclaration> {
+        let fields = self.fields.iter().map(|(name, ty)| {
+            let (ty, optional) = match ty {
+                SchemaType::Optional(inner) => (inner.as_ref(), true),
+                ty => (ty, false),
+            };
+            let ty = field_type(ty).ok_or_else(|| Error::Manifest {
+                key: "events".to_owned(),
+                reason: format!(
+                    "event `{}`: field `{name}`: an event cannot carry this `{}`",
+                    self.name,
+                    ty.kind_name()
+                ),
+            })?;
+            Ok(Field {
+                name: name.clone(),
+                ty,
+                optional,
+            })
+        });
+        Ok(EventDeclaration {
+            name: self.name.clone(),
+            direction: match self.direction {
+                Direction::ClientToServer => sixm_security::Direction::ClientToServer,
+                Direction::ServerToClient => sixm_security::Direction::ServerToClient,
+            },
+            fields: fields.collect::<Result<_>>()?,
+            max_payload: Some(self.max_payload as usize),
+            rate: Some(RatePolicy::new(self.rate, self.burst)),
+        })
+    }
+}
+
+fn field_type(ty: &SchemaType) -> Option<FieldType> {
+    Some(match ty {
+        SchemaType::Bool => FieldType::Bool,
+        SchemaType::Float { kind, min, max } => {
+            let kind = match kind {
+                FloatKind::F32 => sixm_security::FloatKind::F32,
+                FloatKind::F64 => sixm_security::FloatKind::F64,
+            };
+            let full = FloatRange::full(kind);
+            FieldType::Float(FloatRange {
+                kind,
+                min: min.unwrap_or(full.min),
+                max: max.unwrap_or(full.max),
+            })
+        }
+        SchemaType::Player => FieldType::Player,
+        SchemaType::Vector3 => FieldType::Vector3,
+        SchemaType::Enum(literals) => FieldType::Enum(literals.clone()),
+        SchemaType::List(element) => FieldType::List(element_type(element)?),
+        SchemaType::Optional(_) => return None,
+        SchemaType::Int { .. } | SchemaType::String { .. } | SchemaType::Entity => {
+            match element_type(ty)? {
+                ElementType::Int(range) => FieldType::Int(range),
+                ElementType::Text(bounds) => FieldType::Text(bounds),
+                ElementType::Entity => FieldType::Entity,
+            }
+        }
+    })
+}
+
+fn element_type(ty: &SchemaType) -> Option<ElementType> {
+    Some(match ty {
+        SchemaType::Int { kind, min, max } => {
+            let kind = match kind {
+                IntKind::U8 => sixm_security::IntKind::U8,
+                IntKind::U16 => sixm_security::IntKind::U16,
+                IntKind::U32 => sixm_security::IntKind::U32,
+                IntKind::I64 => sixm_security::IntKind::I64,
+            };
+            let full = IntRange::full(kind);
+            // The parser keeps the bounds inside the type, so both fit.
+            let bound = |value: Option<i128>, full| match value {
+                Some(value) => i64::try_from(value).ok(),
+                None => Some(full),
+            };
+            ElementType::Int(IntRange {
+                kind,
+                min: bound(*min, full.min)?,
+                max: bound(*max, full.max)?,
+            })
+        }
+        SchemaType::String { min, max } => ElementType::Text(TextBounds {
+            min: min.unwrap_or(TextBounds::ANY.min),
+            max: max.unwrap_or(TextBounds::ANY.max),
+        }),
+        SchemaType::Entity => ElementType::Entity,
+        _ => return None,
+    })
 }
 
 pub(super) fn parse_events(
