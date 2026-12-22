@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sixm_resources::ResourceName;
+use sixm_resources::{Manifest, ResourceName};
 use sixm_scripting::{Config, Outcome, ScriptError, TickBudget, Vm};
 use sixm_security::capability::Side;
 use sixm_telemetry::{Clock, MonotonicUs, SystemClock};
@@ -107,4 +107,15 @@ impl Subscriber for Lines {
     }
     fn enter(&self, _: &Id) {}
     fn exit(&self, _: &Id) {}
+}
+
+/// The manifest of a resource that declares nothing.
+pub fn manifest(name: &str) -> Manifest {
+    declaring(name, "")
+}
+
+/// The same with more lines.
+pub fn declaring(name: &str, more: &str) -> Manifest {
+    let text = format!("manifest_version = 1\nname = \"{name}\"\nversion = \"1.0.0\"\n{more}");
+    Manifest::parse(&text).expect("a manifest")
 }

@@ -4,6 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use sixm_resources::ResourceName;
+use sixm_security::DeclarationError;
 use sixm_security::capability::Side;
 
 /// A failure of the host. What a script does wrong is a [`ScriptError`].
@@ -16,6 +17,17 @@ pub enum Error {
         resource: ResourceName,
         /// What Lua said.
         source: mlua::Error,
+    },
+    /// The manifest declares something no script can be given.
+    #[error(transparent)]
+    Manifest(#[from] sixm_resources::Error),
+    /// The arguments an export or a command declares break a limit.
+    #[error("{of}: {why}")]
+    Declaration {
+        /// What declares them.
+        of: String,
+        /// Which limit.
+        why: DeclarationError,
     },
     /// A script of a resource failed while the resource started.
     #[error(transparent)]

@@ -59,6 +59,7 @@ literals! {
         GameUnavailable = "game-unavailable",
         UnknownNative = "unknown-native",
         ExportYielded = "export-yielded",
+        ExportFailed = "export-failed",
         RateLimited = "rate-limited",
     }
 }

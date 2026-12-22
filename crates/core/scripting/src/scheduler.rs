@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mlua::{Function, Thread, Value};
+use mlua::{Function, MultiValue, Thread};
 use sixm_security::ResourceId;
 use sixm_telemetry::Clock;
 
@@ -20,7 +20,7 @@ const MAX_TIMEOUTS: usize = 1024;
 
 /// Handlers of one resource that may wait for their turn. An event in a loop makes more in one tick
 /// than all ticks after it can run.
-const MAX_EVENTS: usize = 1024;
+const MAX_HANDLERS: usize = 1024;
 
 /// When something is due in microseconds, and which was made first.
 type Place = (i64, u64);
@@ -31,8 +31,8 @@ pub(crate) enum Work {
     Thread(Thread),
     /// A function that becomes a coroutine when its time has come.
     Timeout(HandlerId),
-    /// A function that becomes a coroutine and gets the payload of an event.
-    Event(Function, Value),
+    /// The handler of an event or a command, which becomes a coroutine and gets the values.
+    Handler(Function, MultiValue),
 }
 
 pub(crate) struct Entry {
@@ -53,8 +53,8 @@ struct Queue {
     due: BTreeMap<Place, Entry>,
     /// Where the timeouts are, by the number their script knows.
     timeouts: BTreeMap<(ResourceId, TimerId), Place>,
-    /// How many handlers of events are due.
-    events: BTreeMap<ResourceId, usize>,
+    /// How many handlers wait for their turn.
+    handlers: BTreeMap<ResourceId, usize>,
     made: u64,
     /// The time of the tick that runs. All of it happens at once, so a replay does the same.
     tick_us: Option<i64>,
@@ -62,6 +62,7 @@ struct Queue {
 }
 
 struct Running {
+    resource: ResourceId,
     thread: Thread,
     /// When it goes on, once it said so.
     due_us: Option<i64>,
@@ -142,7 +143,7 @@ impl Scheduler {
             Work::Timeout(_) => {
                 queue.timeouts.remove(&entry.timer());
             }
-            Work::Event(..) => *queue.events.entry(entry.resource).or_default() -= 1,
+            Work::Handler(..) => *queue.handlers.entry(entry.resource).or_default() -= 1,
         }
         Some(entry)
     }
@@ -155,14 +156,15 @@ impl Scheduler {
             Work::Timeout(_) => {
                 queue.timeouts.insert(entry.timer(), entry.place);
             }
-            Work::Event(..) => *queue.events.entry(entry.resource).or_default() += 1,
+            Work::Handler(..) => *queue.handlers.entry(entry.resource).or_default() += 1,
         }
         queue.due.insert(entry.place, entry);
     }
 
     /// Notes that `thread` runs, so that it can wait.
-    pub(crate) fn enter(&self, thread: &Thread) {
+    pub(crate) fn enter(&self, resource: ResourceId, thread: &Thread) {
         self.queue().running = Some(Running {
+            resource,
             thread: thread.clone(),
             due_us: None,
         });
@@ -186,27 +188,27 @@ impl Scheduler {
         let mut queue = self.queue();
         queue.due.retain(|_, entry| entry.resource != resource);
         queue.timeouts.retain(|(of, _), _| *of != resource);
-        queue.events.remove(&resource);
+        queue.handlers.remove(&resource);
     }
 
-    /// Queues handlers with their payloads, all or none. They run in this tick, after what is due
+    /// Queues handlers with what they get, all or none. They run in this tick, after what is due
     /// already, and an endless chain of events takes the slice but no turn of anybody else.
-    pub(crate) fn add_events(
+    pub(crate) fn add_handlers(
         &self,
         resource: ResourceId,
-        runs: Vec<(Function, Value)>,
+        runs: Vec<(Function, MultiValue)>,
     ) -> HostResult<()> {
         let mut queue = self.queue();
-        let open = queue.events.entry(resource).or_default();
-        if *open + runs.len() > MAX_EVENTS {
+        let open = queue.handlers.entry(resource).or_default();
+        if *open + runs.len() > MAX_HANDLERS {
             let why = format!("{open} handlers wait for their turn already");
             return Err(HostError::new(ErrorKind::BudgetExceeded, why));
         }
         *open += runs.len();
         let now = queue.now(&*self.clock);
-        for (function, payload) in runs {
+        for (function, values) in runs {
             let place = (now, queue.next_number());
-            queue.add(place, resource, Work::Event(function, payload));
+            queue.add(place, resource, Work::Handler(function, values));
         }
         Ok(())
     }
@@ -234,10 +236,16 @@ impl Timers for Scheduler {
         let due = queue.after(&*self.clock, milliseconds);
         let running = queue.running.as_mut();
         // A coroutine a thread made is not known here: its yield goes to whoever resumed it.
-        match running.filter(|it| caller.runs(&it.thread)) {
+        // The resource comes first: Lua panics when coroutines of two states are compared.
+        let is_caller = |it: &&mut Running| it.resource == caller.id() && caller.runs(&it.thread);
+        match running.filter(is_caller) {
             Some(running) => {
                 running.due_us = Some(due);
                 Ok(())
+            }
+            None if caller.is_answering() => {
+                let why = "Wait in an export: whoever called it waits for the answer";
+                Err(HostError::new(ErrorKind::ExportYielded, why))
             }
             None => {
                 let why = "Wait works in a thread only; make one with CreateThread";

@@ -5,8 +5,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use common::roomy;
-use sixm_resources::ResourceName;
+use common::{manifest, roomy};
 use sixm_scripting::api::*;
 use sixm_scripting::{LuaHost, Script};
 use sixm_security::capability::{Capability, CapabilitySet, Grant};
@@ -36,10 +35,8 @@ impl Events for Ran {
         })
     }
 }
-impl Commands for Ran {}
 impl Convars for Ran {}
 impl Entities for Ran {}
-impl Exports for Ran {}
 impl Kvp for Ran {}
 impl Players for Ran {}
 impl Resources for Ran {}
@@ -69,9 +66,8 @@ fn a_hundred_threads_keep_their_order_and_deadlines() {
             end"
         );
         let file = "server/main.lua";
-        let name = ResourceName::parse(name).expect("name");
         let source = &source;
-        let started = host.start(&name, may_say(), &[Script { file, source }]);
+        let started = host.start(&manifest(name), may_say(), &[Script { file, source }]);
         started.expect("resource");
     }
 

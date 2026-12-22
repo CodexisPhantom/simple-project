@@ -12,7 +12,7 @@ Side: server and client.
 CallExport(resource_name: string, name: string, args: Payload?): Payload
 ```
 
-Calls a function registered by another resource on this side.
+Calls a function another resource on this side offers. The arguments go by the name of their parameter, or by position from `1`, and the answer is in `result`. In Luau, `exports.other:name(...)` is the short form and gives the answer itself.
 
 ## exports
 
@@ -20,4 +20,4 @@ Calls a function registered by another resource on this side.
 exports(name: string, handler: Handler | HandlerId): ExportId
 ```
 
-Registers a function under a name declared in the manifest.
+Offers a function under a name declared in the manifest. It gets the declared parameters in their order, answers at once, and may not wait.

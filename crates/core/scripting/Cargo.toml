@@ -30,6 +30,10 @@ name = "event"
 harness = false
 
 [[bench]]
+name = "export"
+harness = false
+
+[[bench]]
 name = "scheduler"
 harness = false
 

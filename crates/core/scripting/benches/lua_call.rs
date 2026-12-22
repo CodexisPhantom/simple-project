@@ -5,9 +5,13 @@
 //! unless `SIXM_BENCH_ALLOW_BUDGET_EXCESS=1` is set, which the CI bench job does.
 
 use std::hint::black_box;
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::manifest;
 use criterion::Criterion;
 use sixm_resources::ResourceName;
 use sixm_scripting::api::*;
@@ -41,10 +45,8 @@ impl Entities for Game {
         Ok(())
     }
 }
-impl Commands for Game {}
 impl Convars for Game {}
 impl Events for Game {}
-impl Exports for Game {}
 impl Players for Game {}
 impl Resources for Game {}
 impl StateBags for Game {}
@@ -54,12 +56,14 @@ impl Ui for Game {}
 fn generated_call() -> f64 {
     let clock = Arc::new(SystemClock);
     let mut host = LuaHost::client(Config::default(), clock, Arc::new(Game));
-    let name = ResourceName::parse("bench").expect("name");
     let granted = CapabilitySet::from_iter([Grant::Capability(Capability::GameWrite)]);
-    let id = host.start(&name, granted, &[]).expect("resource");
+    let id = host
+        .start(&manifest("bench"), granted, &[])
+        .expect("resource");
     let source = "local at = vector.create(1, 2, 3)
         for i = 1, ... do SetEntityCoords(i, at) end";
-    let lua = host.vm(id).expect("it runs").lua();
+    let vm = host.vm(id).expect("it runs");
+    let lua = vm.lua();
     let calls = lua.load(source).into_function().expect("chunk");
     let took = median(51, || calls.call::<()>(CALLS).expect("calls"));
     took.as_nanos() as f64 / f64::from(CALLS)

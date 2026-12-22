@@ -5,8 +5,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::Lines;
-use sixm_resources::ResourceName;
+use common::{Lines, manifest};
 use sixm_scripting::api::*;
 use sixm_scripting::{Config, Error, ErrorKind, LuaHost, Script};
 use sixm_security::capability::Side;
@@ -41,10 +40,8 @@ impl Resources for World {
     }
 }
 impl Events for World {}
-impl Commands for World {}
 impl Convars for World {}
 impl Entities for World {}
-impl Exports for World {}
 impl Kvp for World {}
 impl Players for World {}
 impl ServerEntities for World {}
@@ -62,14 +59,10 @@ fn config() -> Config {
     }
 }
 
-fn hello() -> ResourceName {
-    ResourceName::parse("hello").expect("name")
-}
-
 fn start(host: &mut LuaHost, source: &str) -> Result<ResourceId, Error> {
     let file = "shared/hello.lua";
     host.start(
-        &hello(),
+        &manifest("hello"),
         CapabilitySet::default(),
         &[Script { file, source }],
     )

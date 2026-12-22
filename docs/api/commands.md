@@ -20,7 +20,7 @@ Adds completion suggestions to a command.
 ExecuteCommand(source: PlayerId?, line: string): ()
 ```
 
-Runs a command line as if the given source typed it.
+Runs a command line as if the given source typed it. A restricted command needs `command.<name>` here too.
 
 ## RegisterCommand
 
@@ -28,4 +28,4 @@ Runs a command line as if the given source typed it.
 RegisterCommand(name: string, handler: Handler | HandlerId): CommandId
 ```
 
-Registers a command declared in the manifest.
+Registers a command declared in the manifest. The handler gets the player who typed it, or nothing for the console, then the declared arguments by name, then the line. Each time it runs it is a thread of its own, so it may wait. A restricted command needs `command.<name>`.
