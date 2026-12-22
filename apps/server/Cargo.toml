@@ -25,6 +25,7 @@ sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 sixm-world = { path = "../../crates/core/world", version = "0.1.0" }
 
 [dev-dependencies]
+base64 = { workspace = true }
 serde_json = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 
