@@ -14,33 +14,47 @@ use crate::capture::MAX_NAME;
 use crate::scenario::Scenario;
 
 pub const USAGE: &str = "\
-usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave] [--duration <n>s|<n>m]
-                [--name <name>]
+usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave|vehicle_roundtrip|d1]
+                [--bots <n>] [--duration <n>s|<n>m] [--name <name>] [--out <dir>]
                 [--position-log <path>] [--observer-log <path>]
                 [--record <path>] [--record-max-mb <n>]
                 [--rtt-ms <n>] [--loss <part>] [--seed <n>] [--protocol <major>.<minor>]
-       sixm-bot --replay <path>
+       sixm-bot --replay <path> [--allow-inexact]
 
   --server         address of the server, such as 127.0.0.1:30210
-  --scenario       what the player does (default: idle); join_leave leaves twice and comes back
-                   after 5 s and after 35 s
-  --duration       how long it stays each time, in seconds or minutes (default: 60s)
-  --name           its name on a developer-mode server (default: bot-<process id>)
+  --scenario       what the bots do (default: idle):
+                     walk               around a block
+                     join_leave         the first leaves and comes back 20 times, the last time
+                                        after 35 s; the others stay and see it. A server takes
+                                        10 connections a minute, so give it a --duration of 4s
+                                        at least
+                     vehicle_roundtrip  every two share a car that the server has: one drives, and
+                                        stops for the other to get in and out
+                     d1                 the exit test: two share a car, the others walk, and the
+                                        sixth leaves and comes back
+  --bots           how many (default: 1; 2 for join_leave and vehicle_roundtrip; 6 for d1)
+  --duration       how long one stays each time, in seconds or minutes (default: 60s)
+  --name           its name on a developer-mode server (default: bot-<process id>); of several bots,
+                   -1, -2 and so on are added to it
+  --out            directory for all that a run leaves; each bot gets a directory in it, with its
+                   position logs, its recording, metrics.jsonl and summary.json
   --position-log   file for where its ped was on each tick
   --observer-log   file for where it saw the others on each tick
   --record         file for everything the bot receives and sends
   --record-max-mb  largest size of that file, in MB (default: 256)
   --rtt-ms         simulated round trip to the server, in ms (default: 0)
-  --loss           part of the datagrams lost in each direction, from 0 to 1 (default: 0)
+  --loss           part of the datagrams lost in each direction, from 0 to 1 (default: 0); d1 has
+                   100 ms and 0.01 when neither is given
   --seed           decides which ones: the same seed loses the same (default: 0)
   --protocol       the protocol version it claims to speak, to see it refused
   --replay         plays a recorded run again without a server, compares what the bot sends, and
                    writes <path>.digest: a hash of what the bot knew, every 30 ticks
+  --allow-inexact  also plays a recording that is not complete, and only counts the differences
 
 with the `spike` feature: sixm-bot --spike-listen <addr> | --spike-probe <addr>
 
-exit code: 0 when the bot stayed for the whole duration, or did what it did in the recording; 1
-when it did not; 2 for a wrong command line; 3 when the recording has another file format, 4 when
+exit code: 0 when every bot stayed for the whole duration, or did what it did in the recording; 1
+when one did not; 2 for a wrong command line; 3 when the recording has another file format, 4 when
 it speaks another protocol";
 
 /// What to do.
@@ -48,19 +62,28 @@ it speaks another protocol";
 pub enum Mode {
     Help,
     Play(Box<Options>),
-    /// Replays the recording at this path.
-    Replay(PathBuf),
+    Replay {
+        path: PathBuf,
+        /// Whether a recording that lacks something will do.
+        allows_inexact: bool,
+    },
     #[cfg(feature = "spike")]
     SpikeListen(SocketAddr),
     #[cfg(feature = "spike")]
     SpikeProbe(SocketAddr),
 }
 
-/// One player.
+/// One player, or several that do the same scenario.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     pub server: SocketAddr,
     pub scenario: Scenario,
+    /// How many there are.
+    pub bots: u8,
+    /// Which of them this is, from 0 on.
+    pub part: u8,
+    /// Where everything goes that a run leaves.
+    pub out: Option<PathBuf>,
     pub duration: Duration,
     pub name: String,
     pub position_log: Option<PathBuf>,
@@ -77,6 +100,9 @@ impl Default for Options {
         Self {
             server: SocketAddr::from(([127, 0, 0, 1], 0)),
             scenario: Scenario::Idle,
+            bots: 1,
+            part: 0,
+            out: None,
             duration: Duration::from_secs(60),
             name: format!("bot-{}", std::process::id()),
             position_log: None,
@@ -89,11 +115,63 @@ impl Default for Options {
     }
 }
 
+impl Options {
+    /// Each bot of the run, with its own name, link and files.
+    pub fn each(&self) -> Vec<Self> {
+        (0..self.bots).map(|part| self.of(part)).collect()
+    }
+
+    fn of(&self, part: u8) -> Self {
+        let mut bot = Self {
+            part,
+            ..self.clone()
+        };
+        if self.bots > 1 {
+            bot.name = format!("{}-{}", self.name, part + 1);
+        }
+        // Otherwise all lose the same datagrams.
+        bot.link.seed = self.link.seed.wrapping_add(u64::from(part));
+        bot.out = self.out.as_ref().map(|out| out.join(&bot.name));
+        if let Some(out) = &bot.out {
+            bot.position_log = Some(out.join("owner.plog"));
+            bot.observer_log = Some(out.join("observer.plog"));
+            bot.record = Some(out.join("capture.sixmrec"));
+        }
+        bot
+    }
+
+    /// Checks what one flag alone does not tell.
+    fn check(&self) -> Result<(), String> {
+        let files = [&self.position_log, &self.observer_log, &self.record];
+        let has_files = files.iter().any(|file| file.is_some());
+        if has_files && self.bots > 1 {
+            return Err("several bots need --out, and not a file each".to_owned());
+        }
+        if has_files && self.out.is_some() {
+            return Err("--out already has the position logs and the recording".to_owned());
+        }
+        // Several bots differ in what comes after the name.
+        let longest = MAX_NAME - if self.bots > 1 { "-100".len() } else { 0 };
+        if (self.record.is_some() || self.out.is_some()) && self.name.len() > longest {
+            return Err(format!(
+                "a recording needs a --name of at most {longest} bytes"
+            ));
+        }
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+        if self.out.is_some() && !self.name.chars().all(is_plain) {
+            return Err(
+                "--out needs a --name of letters, digits, - and _: it names a directory".to_owned(),
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Parses the arguments after the program name. Both `--flag value` and `--flag=value` work.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, String> {
     let mut server = None;
     let mut options = Options::default();
-    let (mut rtt, mut loss, mut seed) = (Duration::ZERO, 0.0, 0);
+    let (mut bots, mut rtt, mut loss, mut seed) = (None, None, None, 0);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy().into_owned();
@@ -116,19 +194,29 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, String> {
             "--scenario" => options.scenario = value()?.to_string_lossy().parse()?,
             "--duration" => options.duration = duration(&value()?.to_string_lossy())?,
             "--name" => options.name = value()?.to_string_lossy().into_owned(),
+            "--bots" => bots = Some(number(flag, &value()?, |bots| (1..=100).contains(bots))?),
+            "--out" => options.out = Some(PathBuf::from(value()?)),
             "--position-log" => options.position_log = Some(PathBuf::from(value()?)),
             "--observer-log" => options.observer_log = Some(PathBuf::from(value()?)),
             "--record" => options.record = Some(PathBuf::from(value()?)),
             "--record-max-mb" => {
                 options.record_max_mb = number(flag, &value()?, |&megabytes| megabytes > 0)?;
             }
-            "--rtt-ms" => rtt = Duration::from_millis(number(flag, &value()?, |&ms| ms <= 10_000)?),
-            "--loss" => loss = number(flag, &value()?, |part| (0.0..=1.0).contains(part))?,
+            "--rtt-ms" => rtt = Some(number(flag, &value()?, |&ms| ms <= 10_000)?),
+            "--loss" => loss = Some(number(flag, &value()?, |part| (0.0..=1.0).contains(part))?),
             "--seed" => seed = number(flag, &value()?, |_| true)?,
             "--protocol" => options.protocol = protocol(&value()?.to_string_lossy())?,
             "--replay" => {
                 let path = PathBuf::from(value()?);
-                return alone(flag, args.next()).map(|()| Mode::Replay(path));
+                let mut next = args.next();
+                let allows_inexact = next.as_ref().is_some_and(|it| it == "--allow-inexact");
+                if allows_inexact {
+                    next = args.next();
+                }
+                return alone(flag, next).map(|()| Mode::Replay {
+                    path,
+                    allows_inexact,
+                });
             }
             #[cfg(feature = "spike")]
             "--spike-listen" | "--spike-probe" => {
@@ -143,16 +231,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, String> {
         }
     }
     options.server = server.ok_or("--server is missing")?;
-    options.link = SimConfig::symmetric(rtt, loss, seed);
-    if options.record.is_some() && options.name.len() > MAX_NAME {
-        return Err(format!(
-            "--record needs a --name of at most {MAX_NAME} bytes"
-        ));
-    }
-    let has_log = options.position_log.is_some() || options.observer_log.is_some();
-    if has_log && options.scenario == Scenario::JoinLeave {
-        return Err("a position log holds one session, and join_leave has three".to_owned());
-    }
+    options.bots = bots.unwrap_or(options.scenario.bots());
+    options.link = match (rtt, loss) {
+        (None, None) => options.scenario.link(seed),
+        (rtt, loss) => {
+            let rtt = Duration::from_millis(rtt.unwrap_or(0));
+            SimConfig::symmetric(rtt, loss.unwrap_or(0.0), seed)
+        }
+    };
+    options.check()?;
     Ok(Mode::Play(Box::new(options)))
 }
 
@@ -234,6 +321,9 @@ mod tests {
         let expected = Options {
             server: "127.0.0.1:30210".parse().expect("address"),
             scenario: Scenario::Walk,
+            bots: 1,
+            part: 0,
+            out: None,
             duration: Duration::from_secs(120),
             name: "ann".to_owned(),
             position_log: Some(PathBuf::from("a.plog")),
@@ -263,8 +353,13 @@ mod tests {
             Err("unknown argument: --bogus".to_owned())
         );
         assert_eq!(run(&["-h"]), Ok(Mode::Help));
-        let replay = Mode::Replay(PathBuf::from("a.sixmrec"));
-        assert_eq!(run(&["--replay", "a.sixmrec"]), Ok(replay));
+        let replay = |allows_inexact| Mode::Replay {
+            path: PathBuf::from("a.sixmrec"),
+            allows_inexact,
+        };
+        assert_eq!(run(&["--replay", "a.sixmrec"]), Ok(replay(false)));
+        let inexact = run(&["--replay", "a.sixmrec", "--allow-inexact"]);
+        assert_eq!(inexact, Ok(replay(true)));
         let long = "n".repeat(MAX_NAME + 1);
         for wrong in [
             &[][..],
@@ -279,21 +374,42 @@ mod tests {
             &["--server=1.1.1.1:1", "--loss=NaN"],
             &["--server=1.1.1.1:1", "--rtt-ms=-1"],
             &["--server=1.1.1.1:1", "--protocol=2"],
-            &[
-                "--server=1.1.1.1:1",
-                "--scenario=join_leave",
-                "--position-log=a",
-            ],
-            &[
-                "--server=1.1.1.1:1",
-                "--scenario=join_leave",
-                "--observer-log=a",
-            ],
+            &["--server=1.1.1.1:1", "--bots=0"],
+            &["--server=1.1.1.1:1", "--bots=101"],
+            &["--server=1.1.1.1:1", "--scenario=d1", "--position-log=a"],
+            &["--server=1.1.1.1:1", "--bots=2", "--record=a"],
+            &["--server=1.1.1.1:1", "--out=a", "--observer-log=b"],
+            &["--server=1.1.1.1:1", "--out=a", "--name=../b"],
+            &["--server=1.1.1.1:1", "--allow-inexact"],
             &["--replay"],
+            &["--replay", "a", "--allow-inexact", "--allow-inexact"],
             &["--replay", "a", "--server=1.1.1.1:1"],
         ] {
             assert!(run(wrong).is_err(), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn several_bots_have_a_name_a_link_and_a_directory_each() {
+        let args = ["--server=1.1.1.1:1", "--scenario=d1", "--name=ann"];
+        let Ok(Mode::Play(options)) = run(&[&args[..], &["--out=run", "--seed=7"]].concat()) else {
+            panic!("a valid command line");
+        };
+        let bots = options.each();
+        assert_eq!(bots.len(), 6);
+        let last = &bots[5];
+        assert_eq!((last.name.as_str(), last.part), ("ann-6", 5));
+        assert_eq!(last.link, SimConfig::exit_run(12));
+        let dir = PathBuf::from("run").join("ann-6");
+        assert_eq!(last.record, Some(dir.join("capture.sixmrec")));
+        assert_eq!(last.out, Some(dir));
+
+        let Ok(Mode::Play(options)) = run(&[&args[..], &["--rtt-ms=0", "--bots=1"]].concat())
+        else {
+            panic!("a valid command line");
+        };
+        assert_eq!(options.link.down, LinkConfig::default());
+        assert_eq!(options.each(), [*options]);
     }
 
     #[test]

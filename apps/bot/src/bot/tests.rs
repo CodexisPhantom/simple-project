@@ -12,9 +12,10 @@ use sixm_telemetry::metrics::{Counter, Registry};
 use sixm_telemetry::position_log::{
     PositionLogStats, SampleRole, Thresholds, compare, read_position_log,
 };
-use sixm_world::WorldTick;
+use sixm_world::{EntityKind, WorldTick};
 
 use super::*;
+use crate::scenario::Scenario;
 
 const TICK_US: i64 = 33_333;
 /// Ticks one way, unless a test needs more.
@@ -39,7 +40,7 @@ struct Link {
     bot: Bot,
     /// What is on its way, one entry per tick.
     down: VecDeque<Vec<ToBot>>,
-    up: VecDeque<Option<Vec<u8>>>,
+    up: VecDeque<(Option<Vec<u8>>, Vec<ControlMessage>)>,
     /// Whether what the bot sends gets lost.
     is_mute: bool,
 }
@@ -70,7 +71,9 @@ impl Server {
         self.join_from_afar(session, scenario, LATENCY)
     }
 
+    /// The first session is that of the first bot of the scenario, and so on.
     fn join_from_afar(&mut self, session: u32, scenario: Scenario, latency: usize) -> Link {
+        let script = Script::new(scenario, session as u8 - 1, session);
         let (world, name) = (self.world.world_mut(), format!("bot-{session}"));
         let client = self
             .players
@@ -92,9 +95,9 @@ impl Server {
         Link {
             client,
             welcome: welcome.clone(),
-            bot: Bot::new(&welcome, scenario, logs, self.clock.clone(), dropped),
+            bot: Bot::new(&welcome, script, logs, self.clock.clone(), dropped),
             down: (0..latency).map(|_| Vec::new()).collect(),
-            up: (0..latency).map(|_| None).collect(),
+            up: (0..latency).map(|_| (None, Vec::new())).collect(),
             is_mute: false,
         }
     }
@@ -114,10 +117,15 @@ impl Server {
             link.down.push_back(Vec::new());
             let mut buffer = [0; MAX_DATAGRAM_PAYLOAD];
             let update = link.bot.tick(&mut buffer).filter(|_| !link.is_mute);
-            link.up.push_back(update.map(<[u8]>::to_vec));
-            if let Some(update) = link.up.pop_front().expect("one per tick") {
-                let world = self.world.world_mut();
-                let players = &mut self.players;
+            let update = update.map(<[u8]>::to_vec);
+            let messages = std::mem::take(&mut link.bot.outbox);
+            link.up.push_back((update, messages));
+            let (update, messages) = link.up.pop_front().expect("one per tick");
+            let (world, players) = (self.world.world_mut(), &mut self.players);
+            for message in messages {
+                assert!(players.receive_control(world, link.client, &message, now));
+            }
+            if let Some(update) = update {
                 assert!(players.receive_datagram(world, link.client, &update, now));
             }
         }
@@ -293,4 +301,70 @@ fn a_bot_on_a_slow_connection_gets_its_ped_in_the_end() {
     let [x, y, _] = server.position(&links[0]);
     assert!(x.hypot(y) > 2.0, "it walks");
     assert_eq!(server.rejects.get(), 0);
+}
+
+#[test]
+fn two_bots_share_a_car_and_leave_nothing_in_it() {
+    let files = ["ride-1", "seen-1", "ride-2", "seen-2"].map(TempFile::new);
+    let mut server = Server::new();
+    let world = server.world.world_mut();
+    let car = world.spawn(EntityKind::Vehicle, 2, [8.0, 0.0, 0.0], 0.0, 0);
+    let car = car.expect("room");
+    let mut links = vec![
+        server.join(1, Scenario::VehicleRoundtrip),
+        server.join(2, Scenario::VehicleRoundtrip),
+        server.join(3, Scenario::Idle),
+    ];
+    links[0].log_into(&files[0], &files[1]);
+    links[1].log_into(&files[2], &files[3]);
+    let (mut together, mut farthest) = (0, 0.0_f32);
+    for tick in 0..2_400_u64 {
+        server.tick(&mut links);
+        if tick % 100 == 0 {
+            // For the rings of the logs, which are made for the pace of a session. How much a
+            // passenger writes is not known, so there is nothing to wait for.
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        links[2].bot.look_for_cars();
+        if let Some(seen) = links[2].bot.cars.first() {
+            together += u32::from(seen.is_driven && seen.has_passenger);
+        }
+        let [x, y, _] = server.world.world().position(car).expect("live");
+        farthest = farthest.max((x - 8.0).hypot(y));
+    }
+    assert_eq!(server.rejects.get(), 0);
+    assert!(farthest > 10.0, "{farthest} m");
+    assert!(together > 300, "{together} ticks");
+
+    // They leave wherever they are, and the car stays.
+    for link in links.drain(..2) {
+        let world = server.world.world_mut();
+        let now = server.now;
+        server
+            .players
+            .leave(world, link.client, sixm_proto::LeaveReason::Quit, now);
+        let (counts, finished) = link.bot.finish();
+        finished.expect("written");
+        assert!(counts.rides >= 2, "{counts:?}");
+        assert_eq!((counts.seat_denials, counts.take_backs), (0, 0));
+    }
+    for _ in 0..30 {
+        server.tick(&mut links);
+    }
+    let bot = &mut links[0].bot;
+    bot.look_for_cars();
+    let [seen] = bot.cars[..] else {
+        panic!("one car: {:?}", bot.cars);
+    };
+    assert!(!seen.is_driven && !seen.has_passenger, "{seen:?}");
+    assert_eq!(bot.frame.session().replica().remote().count(), 1);
+
+    let [ride_1, seen_1, ride_2, seen_2] = files;
+    for (owner, observer) in [(ride_1, seen_2), (ride_2, seen_1)] {
+        let logs = [owner, observer].map(|file| read_position_log(&file.0).expect("readable"));
+        let [owner, observer] = logs;
+        let result = compare(&owner, &[observer], Thresholds::default()).expect("comparable");
+        assert!(result.matched > 1_000, "{result}");
+        assert_eq!(result.violations, [], "{result}");
+    }
 }

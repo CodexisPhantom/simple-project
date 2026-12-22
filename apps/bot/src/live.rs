@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use sixm_net::record::RecordHandle;
 use sixm_net::{Closed, ConnectionLike};
+use sixm_proto::{ControlMessage, Welcome};
 use sixm_telemetry::{Clock, SystemClock, VirtualClock};
 use tokio::time::{Instant, sleep, sleep_until};
 
@@ -14,6 +15,23 @@ use crate::run::{Driver, Event, Messages};
 
 /// Time for the goodbye to leave: nothing says when it did.
 const CLOSE_FLUSH: Duration = Duration::from_millis(100);
+
+/// When a session was there. It ends with the goodbye, and not when the connection got lost.
+#[derive(Clone, Copy, Debug)]
+pub struct Stay {
+    pub session: u32,
+    /// Before the first packet.
+    pub from: Instant,
+    pub until: Option<Instant>,
+}
+
+/// When a bot heard that a player joined or left.
+#[derive(Clone, Copy, Debug)]
+pub struct Sighting {
+    pub session: u32,
+    pub is_there: bool,
+    pub at: Instant,
+}
 
 /// Waits for the network and for the next tick.
 pub struct LiveDriver {
@@ -26,22 +44,36 @@ pub struct LiveDriver {
     stay: Duration,
     /// The next tick of the session.
     number: u32,
+    /// When it began to connect.
+    connecting: Instant,
     pub jitter: Jitter,
+    pub stays: Vec<Stay>,
+    pub sightings: Vec<Sighting>,
 }
 
-impl LiveDriver {
-    /// `recorder` belongs to a recording that goes by the [`SystemClock`].
-    pub fn new(recorder: Option<RecordHandle>) -> Self {
+impl Default for LiveDriver {
+    fn default() -> Self {
         let now = SystemClock.monotonic_us();
         Self {
             clock: Arc::new(VirtualClock::new(now.0, SystemClock.unix_ms())),
-            recorder,
+            recorder: None,
             started: Instant::now(),
             tick: Duration::ZERO,
             stay: Duration::ZERO,
             number: 0,
+            connecting: Instant::now(),
             jitter: Jitter::default(),
+            stays: Vec::new(),
+            sightings: Vec::new(),
         }
+    }
+}
+
+impl LiveDriver {
+    /// Records the readings of the clock. `recorder` belongs to a recording that goes by the
+    /// [`SystemClock`].
+    pub fn record_into(&mut self, recorder: Option<RecordHandle>) {
+        self.recorder = recorder;
     }
 
     fn read_clock(&self) {
@@ -51,6 +83,19 @@ impl LiveDriver {
         };
         self.clock.advance(now.0 - self.clock.monotonic_us().0);
     }
+
+    fn note(&mut self, message: &ControlMessage) {
+        let (session, is_there) = match *message {
+            ControlMessage::PlayerJoined { session, .. } => (session, true),
+            ControlMessage::PlayerLeft { session, .. } => (session, false),
+            _ => return,
+        };
+        self.sightings.push(Sighting {
+            session,
+            is_there,
+            at: Instant::now(),
+        });
+    }
 }
 
 impl Driver for LiveDriver {
@@ -59,20 +104,30 @@ impl Driver for LiveDriver {
     }
 
     async fn handshake<F: Future>(&mut self, handshake: F) -> F::Output {
+        self.connecting = Instant::now();
         let output = handshake.await;
         self.read_clock();
         output
     }
 
-    fn begin(&mut self, tick: Duration, stay: Duration) {
-        (self.tick, self.stay) = (tick, stay);
+    fn begin(&mut self, welcome: &Welcome, stay: Duration) {
+        self.tick = Duration::from_secs(1) / u32::from(welcome.tick_hz.max(1));
+        self.stay = stay;
         (self.started, self.number) = (Instant::now(), 0);
+        self.stays.push(Stay {
+            session: welcome.session,
+            from: self.connecting,
+            until: None,
+        });
     }
 
     async fn next<C: ConnectionLike>(&mut self, conn: &C, messages: &mut Messages) -> Event {
         // From the start, so that lateness never adds up.
         let due = self.started + self.tick * self.number;
         if due >= self.started + self.stay {
+            if let Some(stay) = self.stays.last_mut() {
+                stay.until = Some(Instant::now());
+            }
             return Event::Leave;
         }
         loop {
@@ -82,6 +137,7 @@ impl Driver for LiveDriver {
                 biased;
                 message = messages.next() => if let Some(message) = message {
                     self.read_clock();
+                    self.note(&message);
                     return Event::Message(message);
                 },
                 Ok(datagram) = conn.recv_datagram() => {

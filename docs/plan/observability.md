@@ -510,7 +510,10 @@ One snapshot type, four writers:
    scripting.md's server console (D17); this document uses three verbs of it.
 4. **`sixm-bot`.** `metrics.jsonl`, one object per interval, in the run directory, plus a final
    `summary.json` (counts, p50/p99 per histogram, peak RAM), whose schema is
-   `sixm-telemetry::loadtest`'s (P1). Load tests parse it; no server needed.
+   `sixm-telemetry::loadtest`'s (P1). Load tests parse it; no server needed. `--out <dir>` names the
+   run directory; each bot of the run has a directory in it, also with its position logs and its
+   recording. `summary.json` has for each session how long it took until another bot of the run
+   heard of the join (from the first packet) and of the leave (from the goodbye), in ms.
 
 ## 6. The D1 position log
 
@@ -810,7 +813,7 @@ a different offset, so the server sees realistic rather than synthetic load. `--
 | `format_version` differs | refuse: `record format 2, this build reads 1`. Exit code 3. |
 | `protocol_version` differs | refuse before reading a single record: `recording speaks protocol 7, this build speaks 9; re-record with a build at protocol 7 or migrate the file`. Exit code 4. No best-effort decode — a wrong bit-packed layout is silent corruption (§7.2). |
 | game build differs | warn only: a client replay renders recorded positions, so physics differences change the rendering, not the data. A *server* capture replay across builds is refused, because the sim is build-sensitive. |
-| truncated file (bit0) | regression replay: refuse. Load replay: accept with a warning. |
+| truncated file (bit0) | regression replay: refuse. Load replay (`--allow-inexact`): accept with a warning, up to where it is cut. |
 | dropped records (bit1) | as above |
 | file shorter than the header, or a frame length overrun | refuse, name the byte offset |
 
@@ -925,9 +928,11 @@ src/record/replay.rs          ReplayTransport, divergence report
 src/main.rs                   dispatch
 src/args.rs                   the command line
 src/run.rs                    session bring-up, what a session does with each event, outcome
+src/play.rs                   one bot or several against a server, and the files of each
 src/live.rs                   what comes next in real time: the network, the next tick
 src/bot.rs                    one player without a socket
-src/scenario.rs               named scenarios: idle, walk, vehicle_roundtrip, join_leave, load_step
+src/scenario.rs               named scenarios: idle, walk, vehicle_roundtrip, join_leave, d1, load_step
+src/scenario/ride.rs          two bots that share a car
 src/replay.rs                 --replay driver: VirtualClock, ReplayTransport, digest, exit codes
 src/capture.rs                --record wiring
 src/report.rs                 metrics.jsonl, summary.json, position-log teardown

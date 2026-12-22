@@ -4,17 +4,18 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use sixm_common::{ClientId, SessionId, Tick};
+use sixm_common::{ClientId, EntityId, SessionId, Tick};
 use sixm_net::handshake::{ServerSettings, accept};
 use sixm_net::{
     AdmissionMode, AdmissionPolicy, ConnectionLike, DevAuth, NetConfig, QuinnConnection,
     QuinnTransport, Rejection, ServerIdentity, SessionRegistry, Transport,
 };
-use sixm_proto::{ControlMessage, Hello, LeaveReason};
+use sixm_proto::limits::MAX_CONTROL_FRAME;
+use sixm_proto::{ControlMessage, Hello, LeaveReason, read_control};
 use sixm_sync::{CreateConfig, Creator, ModelList, Players, PlayersConfig};
-use sixm_telemetry::SystemClock;
 use sixm_telemetry::metrics::Registry;
-use sixm_world::WorldTick;
+use sixm_telemetry::{Clock, MonotonicUs, SystemClock};
+use sixm_world::{EntityKind, WorldTick};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
@@ -22,6 +23,9 @@ const TICK: Duration = Duration::from_micros(33_333);
 
 /// As many as a server in developer mode has.
 pub const PLACES: usize = 8;
+
+/// Where the car of the server is.
+const CAR: [f32; 3] = [6.0, 3.0, 0.0];
 
 /// A session and the one the same player left before it.
 pub type Join = (u32, Option<u32>);
@@ -44,6 +48,21 @@ struct Game {
     now: Tick,
     clients: Vec<Client>,
     joins: Vec<Join>,
+    driven_m: f32,
+}
+
+/// For who is let in. A server takes ten connections a minute from one address, and a test has no
+/// time for that.
+struct FastClock;
+
+impl Clock for FastClock {
+    fn monotonic_us(&self) -> MonotonicUs {
+        MonotonicUs(SystemClock.monotonic_us().0 * 4)
+    }
+
+    fn unix_ms(&self) -> i64 {
+        SystemClock.unix_ms()
+    }
 }
 
 struct Places(usize);
@@ -82,12 +101,19 @@ impl Server {
             counter("denied"),
             counter("spawned"),
         );
+        let mut world = WorldTick::default();
+        // For the scenarios that need one.
+        world
+            .world_mut()
+            .spawn(EntityKind::Vehicle, 2, CAR, 0.0, 0)
+            .expect("room");
         let game = Arc::new(Mutex::new(Game {
-            world: WorldTick::default(),
+            world,
             players: Players::new(PlayersConfig::default(), creator, counter("rejects")),
             now: Tick(0),
             clients: Vec::new(),
             joins: Vec::new(),
+            driven_m: 0.0,
         }));
 
         let address = runtime.block_on(async {
@@ -106,7 +132,7 @@ impl Server {
                 config,
                 Box::new(DevAuth::default()),
                 Box::new(Places(PLACES)),
-                Arc::new(SystemClock),
+                Arc::new(FastClock),
             )));
             let to_accept = Arc::clone(&game);
             tokio::spawn(async move {
@@ -128,8 +154,16 @@ impl Server {
         lock(&self.game).joins.clone()
     }
 
-    pub fn entities(&self) -> usize {
-        lock(&self.game).world.world().entities().count()
+    pub fn peds(&self) -> usize {
+        let game = lock(&self.game);
+        let world = game.world.world();
+        let kinds = world.entities().map(|entity| world.kind(entity));
+        kinds.filter(|kind| *kind == Some(EntityKind::Ped)).count()
+    }
+
+    /// How far the car went.
+    pub fn driven_m(&self) -> f32 {
+        lock(&self.game).driven_m
     }
 }
 
@@ -151,7 +185,7 @@ async fn serve(
     let admission = accepted.admission;
     let session = admission.session.id;
     let name = admission.identity.name.unwrap_or_default();
-    let (_reader, mut writer) = accepted.stream.split();
+    let (mut reader, mut writer) = accepted.stream.split();
     let (control, mut messages) = mpsc::unbounded_channel();
     let id = lock(&game).join(session, admission.previous, &name, &conn, control);
 
@@ -169,11 +203,21 @@ async fn serve(
             assert!(players.receive_datagram(world, id, bytes, game.now));
         }
     };
+    let listen = async {
+        let mut frame = [0; MAX_CONTROL_FRAME];
+        while let Ok(len) = reader.read_frame(&mut frame).await {
+            let message = read_control(&frame[..len]).expect("a readable message");
+            let game = &mut *lock(&game);
+            let (world, now) = (game.world.world_mut(), game.now);
+            assert!(game.players.receive_control(world, id, &message, now));
+        }
+    };
     tokio::join!(
         async {
             receive.await;
             lock(&game).leave(id);
         },
+        listen,
         write
     );
     lock(&registry).remove(session);
@@ -220,6 +264,12 @@ impl Game {
         self.now += 1;
         let now = self.now;
         self.world.advance(now, []);
+        let world = self.world.world();
+        let is_car = |it: &EntityId| world.kind(*it) == Some(EntityKind::Vehicle);
+        let car = world.entities().find(is_car);
+        if let Some([x, y, _]) = car.and_then(|car| world.position(car)) {
+            self.driven_m = self.driven_m.max((x - CAR[0]).hypot(y - CAR[1]));
+        }
         self.players.tick(self.world.world_mut(), now);
         let clients = &self.clients;
         let find = |id| clients.iter().find(|client| client.id == id);
