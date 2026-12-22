@@ -24,7 +24,7 @@ profiler output. This is work-order step 18, with the logic in `sixm-resources` 
   namespacing, capability plausibility, undeclared file reads, unused declared events, script syntax.
 - `apps/cli/src/command/pack.rs` and `crates/core/resources/src/bundle.rs`: the canonical `.sixm` archive,
   digest, read and write.
-- `apps/cli/src/command/types.rs`: installs `types/lua/sixm-api.lua` and the resource stub into the editor
+- `apps/cli/src/command/types.rs`: installs `types/luau/*.d.luau` and the resource stub into the editor
   config.
 - `apps/cli/src/command/resmon.rs`: calls M6-013's NDJSON printer.
 

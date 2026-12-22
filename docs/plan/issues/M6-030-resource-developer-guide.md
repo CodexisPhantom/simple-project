@@ -10,7 +10,7 @@
 
 A FiveM developer should go from clone to a running, signed resource without reading the whole
 plan. The pieces exist as issues and generated docs — `sixm new`/`lint`/`pack`/`sign` (M6-015),
-LuaLS stubs (M6-020), `docs/api/*.md` generated from WIT — but no single hand-written guide ties
+Luau definitions (M6-020), `docs/api/*.md` generated from WIT — but no single hand-written guide ties
 them together, and generated API reference is not a tutorial. This issue writes that guide in
 `docs/`, hand-written where judgment is needed and linking generated material where it is not.
 
@@ -33,7 +33,7 @@ them together, and generated API reference is not a tutorial. This issue writes 
 - Every code snippet in the guide is a file that compiles or runs as written: snippets live as
   real files under `docs/guide/examples/` (a minimal resource, the phone example's manifest) so
   CI can `sixm lint` and `sixm pack` them, instead of prose-only code fences that rot.
-- Links, not copies: generated `docs/api/*.md` and `types/lua/sixm-api.lua` are referenced by
+- Links, not copies: generated `docs/api/*.md` and `types/luau/*.d.luau` are referenced by
   path; the guide never restates a function signature that codegen owns.
 
 ## Out of scope
