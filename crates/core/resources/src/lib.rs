@@ -3,9 +3,8 @@
 //! # Owns
 //! The declarative `resource.toml` model and its validation ([`manifest`]), the package digest and
 //! canonical path rules ([`package::digest`]), loading a package from a directory and resolving its
-//! file list ([`package::loader`]), and the store roots, size caps and trust policy path
-//! ([`config`]). This is M6-003; signing/trust, the dependency graph/lifecycle, `server.cfg`,
-//! `lint`/`pack`/`scaffold` and transfer download belong to later issues.
+//! file list ([`package::loader`]), the store roots, size caps and trust policy path ([`config`]),
+//! and `server.cfg` with the convars it sets. Signing/trust, the dependency graph/lifecycle, `lint`/`pack`/`scaffold` and transfer download belong to later issues.
 //!
 //! # Must not
 //! Execute code from a package, read a path outside the package root, follow links, or accept an
@@ -13,12 +12,13 @@
 //!
 //! # Depends on
 //! `camino`, `semver`, `sha2`, `thiserror` and `toml`, and `sixm-security` for the event schemas a
-//! manifest's declarations turn into ([`EventDecl::declaration`]).
+//! manifest's declarations turn into ([`EventDecl::declaration`]) and the grants of `server.cfg`.
 //!
 //! # Entry points
 //! [`Config`], [`Error`]/[`Result`], [`Manifest`], [`ResourceName`], [`Capability`], [`SchemaType`],
 //! [`ResourcePackage`], [`PackageRoot`], [`PackageFile`], [`load_dir`], [`load_dir_with_config`],
-//! [`package::digest`] and [`package::loader`].
+//! [`package::digest`], [`package::loader`], [`parse_server_cfg`], [`ServerConfig`] and
+//! [`ConvarSet`].
 #![forbid(unsafe_code)]
 
 pub mod config;
@@ -27,6 +27,8 @@ pub mod manifest;
 pub mod package;
 
 pub use config::Config;
+pub use config::convar::{ConvarError, ConvarSet};
+pub use config::server_cfg::{ConfigError, ServerConfig, parse_server_cfg};
 pub use error::{Error, Result};
 pub use manifest::schema::{
     MAX_ENUM_LITERALS, MAX_FIELD_NAME_BYTES, MAX_LIST_ELEMENTS, MAX_PAYLOAD_BYTES,
@@ -34,7 +36,7 @@ pub use manifest::schema::{
 };
 pub use manifest::{
     CAPABILITY_NAMES, Capability, CommandDecl, DependencyReq, Direction, EventDecl, ExportDecl,
-    Limits, MANIFEST_VERSION, MAX_CAPABILITIES, MAX_COMMANDS, MAX_EVENTS, MAX_EXPORTS,
+    LimitCaps, Limits, MANIFEST_VERSION, MAX_CAPABILITIES, MAX_COMMANDS, MAX_EVENTS, MAX_EXPORTS,
     MAX_MANIFEST_BYTES, MAX_SCRIPT_ENTRIES, Manifest, ResourceName, SchemaType, Side, UiDirection,
     UiMessage,
 };

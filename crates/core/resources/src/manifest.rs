@@ -27,7 +27,7 @@ pub use command::CommandDecl;
 pub use dependency::DependencyReq;
 pub use event::{Direction, EventDecl};
 pub use export::{ExportDecl, Side};
-pub use limits::Limits;
+pub use limits::{LimitCaps, Limits};
 pub use schema::SchemaType;
 pub use ui::{UiDirection, UiMessage};
 
