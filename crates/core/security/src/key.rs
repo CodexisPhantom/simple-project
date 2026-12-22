@@ -276,6 +276,28 @@ impl<Id: KeyAddress> KeySet<Id> {
 }
 
 impl KeySet<RegisteredKid> {
+    /// Verifies `signature` with `kid`, requiring it to belong to `purpose`.
+    ///
+    /// An unknown `kid` reports [`Error::UnknownKid`]; a known `kid` from the
+    /// other purpose range fails closed with [`Error::WrongKeyPurpose`].
+    pub fn verify_for(
+        &self,
+        purpose: KeyPurpose,
+        kid: RegisteredKid,
+        message: &[u8],
+        signature: &[u8; SIGNATURE_LEN],
+    ) -> Result<&PublicKey> {
+        let key = self.get(kid)?;
+        if kid.purpose() != Some(purpose) {
+            return Err(Error::WrongKeyPurpose {
+                kid,
+                expected: purpose,
+            });
+        }
+        verify_with(key, message, signature)?;
+        Ok(key)
+    }
+
     /// The public keys embedded in this release for both services sets.
     ///
     /// The fixture is checked in under `tests/fixtures/embedded_keys.toml`;

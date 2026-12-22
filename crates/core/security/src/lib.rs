@@ -71,8 +71,8 @@ pub use event::schema::{
 pub use event::violation::{FieldName, SchemaViolation, ViolationKind};
 pub use event::{DeclaredEvents, Direction, EventDeclaration, EventSchema, Lookup};
 pub use key::{
-    AUTH_ARTIFACT_LIFETIME_SECS, AUTH_KID_MIN, KeyAddress, KeyId, KeyList, KeyListEntry, KeyPurpose,
-    KeySet, LICENSE_ARTIFACT_LIFETIME_SECS, LICENSE_KID_MIN, PublicKey, PublicKeySet,
+    AUTH_ARTIFACT_LIFETIME_SECS, AUTH_KID_MIN, KeyAddress, KeyId, KeyList, KeyListEntry,
+    KeyPurpose, KeySet, LICENSE_ARTIFACT_LIFETIME_SECS, LICENSE_KID_MIN, PublicKey, PublicKeySet,
     RETIRED_KEY_OVERLAP_SECS, RegisteredKid, auth_retired_at, license_retired_at,
 };
 pub use rate::{BucketKey, EventId, RateLimiter, RatePolicy, ResourceId};
