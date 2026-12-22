@@ -398,9 +398,21 @@ impl KeyList {
         bitcode::encode(self)
     }
 
-    /// Decodes a wire key list.
+    /// Decodes a wire key list, requiring entries in strictly ascending `kid`
+    /// order with no duplicates.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        bitcode::decode(bytes).map_err(|error| Error::InvalidKeyList(error.to_string()))
+        let list: Self =
+            bitcode::decode(bytes).map_err(|error| Error::InvalidKeyList(error.to_string()))?;
+        if !list
+            .entries
+            .windows(2)
+            .all(|pair| pair[0].kid < pair[1].kid)
+        {
+            return Err(Error::InvalidKeyList(
+                "entries must be in strictly ascending kid order".to_owned(),
+            ));
+        }
+        Ok(list)
     }
 
     /// Validates every entry and builds a verifier key set from the list.
@@ -700,6 +712,38 @@ mod keys {
                 public_key: *key(1).public_key().as_bytes(),
             }]);
             assert!(bad_kid.key_set().is_err());
+        }
+
+        #[test]
+        fn key_list_decode_requires_strictly_ascending_unique_kids() {
+            let entry = |kid| KeyListEntry {
+                kid,
+                public_key: *key(1).public_key().as_bytes(),
+            };
+
+            let unsorted = KeyList {
+                entries: vec![entry(32768), entry(1)],
+            };
+            assert!(matches!(
+                KeyList::decode(&unsorted.encode()),
+                Err(Error::InvalidKeyList(_))
+            ));
+
+            let duplicate = KeyList {
+                entries: vec![entry(1), entry(1)],
+            };
+            assert!(matches!(
+                KeyList::decode(&duplicate.encode()),
+                Err(Error::InvalidKeyList(_))
+            ));
+
+            let sorted = KeyList::from_entries(vec![entry(32768), entry(1)]);
+            assert_eq!(
+                sorted.entries().iter().map(|e| e.kid).collect::<Vec<_>>(),
+                vec![1, 32768]
+            );
+            let duplicates = KeyList::from_entries(vec![entry(1), entry(1)]);
+            assert!(duplicates.key_set().is_err());
         }
     }
 }
