@@ -12,7 +12,9 @@ use sixm_net::{
 };
 use sixm_proto::limits::MAX_CONTROL_FRAME;
 use sixm_proto::{ControlMessage, Hello, LeaveReason, read_control};
-use sixm_sync::{CreateConfig, Creator, ModelList, Players, PlayersConfig};
+use sixm_sync::{
+    CreateConfig, Creator, Environment, EnvironmentConfig, ModelList, Players, PlayersConfig,
+};
 use sixm_telemetry::metrics::Registry;
 use sixm_telemetry::{Clock, MonotonicUs, SystemClock};
 use sixm_world::{EntityKind, WorldTick};
@@ -26,6 +28,9 @@ pub const PLACES: usize = 8;
 
 /// Where the car of the server is.
 const CAR: [f32; 3] = [6.0, 3.0, 0.0];
+
+/// The one weather of the server.
+pub const WEATHER: u16 = 3;
 
 /// A session and the one the same player left before it.
 pub type Join = (u32, Option<u32>);
@@ -45,6 +50,7 @@ struct Client {
 struct Game {
     world: WorldTick,
     players: Players,
+    environment: Environment,
     now: Tick,
     clients: Vec<Client>,
     joins: Vec<Join>,
@@ -107,9 +113,16 @@ impl Server {
             .world_mut()
             .spawn(EntityKind::Vehicle, 2, CAR, 0.0, 0)
             .expect("room");
+        // A heartbeat every 5 s, for a test to see some.
+        let sky = EnvironmentConfig {
+            weather: WEATHER,
+            heartbeat_ticks: 150,
+            ..EnvironmentConfig::default()
+        };
         let game = Arc::new(Mutex::new(Game {
             world,
             players: Players::new(PlayersConfig::default(), creator, counter("rejects")),
+            environment: Environment::new(sky, Tick(0)),
             now: Tick(0),
             clients: Vec::new(),
             joins: Vec::new(),
@@ -245,6 +258,7 @@ impl Game {
         let world = self.world.world_mut();
         let id = self.players.join(world, session, previous, name, self.now);
         let id = id.expect("room");
+        let _ = control.send(self.environment.enter(0, self.now));
         self.clients.push(Client {
             id,
             conn: conn.clone(),
@@ -276,6 +290,13 @@ impl Game {
         for notice in self.players.notices() {
             if let Some(client) = find(notice.client) {
                 let _ = client.control.send(notice.message);
+            }
+        }
+        let mut announcements = Vec::new();
+        self.environment.tick(now, &mut announcements);
+        for (_, message) in announcements {
+            for client in clients {
+                let _ = client.control.send(message.clone());
             }
         }
         if now.0.is_multiple_of(30) {
