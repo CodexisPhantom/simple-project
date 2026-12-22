@@ -5,8 +5,8 @@
 //! same controls at the same times always give the same positions.
 //!
 //! It is as strict as a game where that finds bugs: a handle of a deleted entity is refused, the
-//! pool can be full, a spawn takes until the next frame. It has no physics: a vehicle moves only
-//! when it is told where it is.
+//! pool can be full, a spawn takes until the next frame. It has no physics: the vehicle the local
+//! player drives goes where the player looks, and any other moves only when it is told where it is.
 
 mod entity;
 
@@ -26,6 +26,8 @@ use entity::{Body, FakeEntity, Place, lock};
 pub const POOL: usize = 1_024;
 /// Speed of the local ped at full sprint, in m/s.
 pub const SPRINT_SPEED: f32 = 7.0;
+/// Speed of the vehicle the local player drives, with the stick all the way, in m/s.
+pub const DRIVE_SPEED: f32 = 15.0;
 /// Input events kept for a reader. Beyond that the oldest are lost.
 pub const PENDING_EVENTS: usize = 256;
 
@@ -129,17 +131,34 @@ impl FakeGame {
         let elapsed = now.saturating_sub(state.advanced_us).max(0) as f32 / 1e6;
         state.advanced_us = now;
         state.frame += 1;
-        let (controls, captured) = (state.controls, state.captured);
+        let (mut controls, captured) = (state.controls, state.captured);
+        if captured {
+            controls.move_axis = [0.0; 2];
+        }
         // Deleted, like any other ped can be.
         let Some(body) = &mut state.places[LOCAL].body else {
             return;
         };
-        let (blend, velocity) = if captured || body.seat.is_some() {
+        if let Some((vehicle, Seat::Driver)) = body.seat {
+            let (blend, velocity) = walk(&controls, DRIVE_SPEED);
+            state.drive(
+                vehicle,
+                controls.heading,
+                blend * DRIVE_SPEED,
+                velocity,
+                elapsed,
+            );
+            state.velocity = velocity;
+            return;
+        }
+        let (blend, velocity) = if body.seat.is_some() {
             (0.0, Vec3::default())
         } else {
-            body.heading = controls.heading;
-            walk(&controls)
+            walk(&controls, SPRINT_SPEED)
         };
+        if body.seat.is_none() && !captured {
+            body.heading = controls.heading;
+        }
         body.movement = MovementState(blend);
         body.speed = blend * SPRINT_SPEED;
         body.position.x += velocity.x * elapsed;
@@ -216,8 +235,8 @@ fn spawn_id(index: usize, generation: u32) -> SpawnId {
     SpawnId(generation.wrapping_mul(POOL as u32) | index as u32)
 }
 
-/// The part of the sprint speed that `controls` ask for, and the velocity.
-fn walk(controls: &Controls) -> (f32, Vec3) {
+/// The part of the `top` speed that `controls` ask for, and the velocity.
+fn walk(controls: &Controls, top: f32) -> (f32, Vec3) {
     let [right, forward] = controls.move_axis;
     let length = right.hypot(forward);
     if !length.is_finite() || length == 0.0 {
@@ -226,7 +245,7 @@ fn walk(controls: &Controls) -> (f32, Vec3) {
     let blend = length.min(1.0);
     // Heading 0 looks along +y, and turns to the left.
     let (sin, cos) = controls.heading.0.to_radians().sin_cos();
-    let speed = blend * SPRINT_SPEED / length;
+    let speed = blend * top / length;
     let velocity = Vec3 {
         x: (right * cos - forward * sin) * speed,
         y: (right * sin + forward * cos) * speed,

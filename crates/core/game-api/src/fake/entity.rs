@@ -96,6 +96,31 @@ impl State {
             .for_each(&mut change);
     }
 
+    /// Moves a vehicle and everyone in it for `elapsed` seconds. One that stands does not turn.
+    pub fn drive(
+        &mut self,
+        vehicle: EntityHandle,
+        heading: Heading,
+        speed: f32,
+        velocity: Vec3,
+        elapsed: f32,
+    ) {
+        let Some(body) = self.find(vehicle).ok().and_then(|it| self.body_mut(it)) else {
+            return;
+        };
+        body.speed = speed;
+        if speed == 0.0 {
+            return;
+        }
+        body.heading = heading;
+        body.position.x += velocity.x * elapsed;
+        body.position.y += velocity.y * elapsed;
+        let position = body.position;
+        self.for_occupants(vehicle, |occupant| {
+            (occupant.position, occupant.heading) = (position, heading);
+        });
+    }
+
     /// Takes an entity out of the world. Whoever sat in it stands where it was.
     pub fn delete(&mut self, handle: EntityHandle) -> Result<()> {
         let index = self.find(handle)?;

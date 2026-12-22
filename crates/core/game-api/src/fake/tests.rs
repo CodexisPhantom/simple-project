@@ -191,6 +191,51 @@ fn occupants_go_where_their_vehicle_goes() {
 }
 
 #[test]
+fn the_driver_moves_the_vehicle_and_all_in_it() {
+    let (clock, game) = game();
+    let car = spawn(&game, &clock, EntityKind::Vehicle);
+    let other = spawn(&game, &clock, EntityKind::Ped);
+    let (vehicle, other) = (game.world().vehicle(car), game.world().ped(other));
+    let (vehicle, other) = (vehicle.expect("a vehicle"), other.expect("a ped"));
+    let me = game.world().ped(Player::ped(&game).expect("a ped"));
+    let me = me.expect("a ped");
+    other
+        .put_in_vehicle(car, Seat::FrontRight)
+        .expect("a free seat");
+    game.steer(Controls {
+        move_axis: [0.0, 1.0],
+        heading: Heading(0.0),
+    });
+    let second = || {
+        clock.advance(1_000_000);
+        game.advance();
+        vehicle.position().expect("exists")
+    };
+
+    // Only a driver drives.
+    me.put_in_vehicle(car, Seat::RearLeft).expect("a free seat");
+    assert_eq!(second(), Vec3::default());
+    me.put_in_vehicle(car, Seat::Driver).expect("a free seat");
+    let there = second();
+    assert_eq!(
+        there,
+        Vec3 {
+            y: DRIVE_SPEED,
+            ..Vec3::default()
+        }
+    );
+    assert_eq!(vehicle.speed(), Ok(DRIVE_SPEED));
+    for ped in [me, other] {
+        assert_eq!(ped.position(), Ok(there));
+    }
+
+    // Who captured the input holds nothing down.
+    game.input().capture().expect("captured");
+    assert_eq!(second(), there);
+    assert_eq!(vehicle.speed(), Ok(0.0));
+}
+
+#[test]
 fn events_wait_for_their_reader_and_never_grow_its_buffer() {
     let (_, game) = game();
     for key in 0..PENDING_EVENTS as u16 + 2 {
