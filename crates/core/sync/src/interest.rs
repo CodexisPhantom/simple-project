@@ -1,0 +1,189 @@
+//! Which entities a client is told about: the nearest of each kind, and always the ones it is
+//! itself involved with (networking.md §8).
+
+use sixm_common::{ClientId, EntityId, Tick};
+use sixm_world::{EntityKind, Neighbor, PlayerRecord, World};
+
+use crate::config::{InterestConfig, SnapshotConfig};
+use crate::ownership::simulator_at;
+use crate::state::Occupants;
+
+/// What changed in a set. Every entity that entered needs an `EntitySpawned` before its first
+/// record, and every one that left an `EntityExit`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InterestDiff {
+    /// New in the set.
+    pub entered: Vec<EntityId>,
+    /// No longer in it, or no longer in the world.
+    pub left: Vec<EntityId>,
+}
+
+/// The entities one client is told about. It allocates when created, and later only for a client
+/// that owns more than its share of entities.
+#[derive(Debug)]
+pub struct InterestSet {
+    config: InterestConfig,
+    n_ped: usize,
+    n_vehicle: usize,
+    members: Vec<EntityId>,
+    /// The set being built, then the one before.
+    other: Vec<EntityId>,
+    diff: InterestDiff,
+    neighbors: Vec<Neighbor>,
+    ranked: Vec<Neighbor>,
+}
+
+impl InterestSet {
+    /// An empty set. The numbers of entities come from `snapshot`, so that a set always fits the
+    /// snapshots built from it.
+    pub fn new(snapshot: &SnapshotConfig, config: InterestConfig) -> Self {
+        let room = snapshot.records();
+        Self {
+            config,
+            n_ped: snapshot.n_ped,
+            n_vehicle: snapshot.n_vehicle,
+            members: Vec::with_capacity(room),
+            other: Vec::with_capacity(room),
+            diff: InterestDiff {
+                entered: Vec::with_capacity(room),
+                left: Vec::with_capacity(room),
+            },
+            neighbors: Vec::with_capacity(room),
+            ranked: Vec::with_capacity(2 * room),
+        }
+    }
+
+    /// Whether the set of `client` is to be selected again at `now`: 5 times per second, with the
+    /// clients spread over the ticks in between.
+    pub fn is_due(&self, client: ClientId, now: Tick) -> bool {
+        let turn = now.0.wrapping_add(u32::from(client.0));
+        turn.is_multiple_of(self.config.every_ticks.max(1))
+    }
+
+    /// The entities of the set, most important first.
+    pub fn members(&self) -> &[EntityId] {
+        &self.members
+    }
+
+    /// Selects the set again and returns what changed.
+    pub fn select(
+        &mut self,
+        world: &World,
+        occupants: &Occupants,
+        viewer: &PlayerRecord,
+    ) -> &InterestDiff {
+        self.other.clear();
+        self.add_involved(world, occupants, viewer);
+        let involved = self.other.len();
+        for (kind, limit) in [
+            (EntityKind::Ped, self.n_ped),
+            (EntityKind::Vehicle, self.n_vehicle),
+        ] {
+            let of_kind = |entity: &&EntityId| world.kind(**entity) == Some(kind);
+            let taken = self.other[..involved].iter().filter(of_kind).count();
+            self.add_nearest(world, viewer, kind, limit.saturating_sub(taken));
+        }
+        std::mem::swap(&mut self.members, &mut self.other);
+
+        self.diff.entered.clear();
+        self.diff.left.clear();
+        let (now, before) = (&self.members, &self.other);
+        let entered = now.iter().filter(|entity| !before.contains(entity));
+        self.diff.entered.extend(entered);
+        let left = before.iter().filter(|entity| !now.contains(entity));
+        self.diff.left.extend(left);
+        &self.diff
+    }
+
+    /// The client's ped, everything it simulates, and the vehicle it sits in with all aboard:
+    /// a passenger needs the car before it needs a stranger 40 m away.
+    fn add_involved(&mut self, world: &World, occupants: &Occupants, viewer: &PlayerRecord) {
+        let ped = viewer.ped.filter(|&ped| world.is_live(ped));
+        let vehicle = ped
+            .and_then(|ped| world.attached_to(ped))
+            .filter(|&vehicle| world.is_live(vehicle));
+        let aboard = vehicle
+            .into_iter()
+            .flat_map(|vehicle| occupants.aboard(vehicle));
+        let simulated =
+            (0..world.slot_count()).filter_map(|slot| simulator_at(world, slot, viewer.client));
+        for entity in ped
+            .into_iter()
+            .chain(vehicle)
+            .chain(aboard)
+            .chain(simulated)
+        {
+            if world.is_live(entity) && !self.other.contains(&entity) {
+                self.other.push(entity);
+            }
+        }
+    }
+
+    /// Fills the set with the `room` best entities of `kind`.
+    ///
+    /// A member competes as if it were closer by the hysteresis factor. If the last place goes to
+    /// distance `r`, newcomers get in up to `r` and members stay up to 1.2 `r`. Without a crowd
+    /// `r` is the size of a grid cell, the distance the grid sees in every direction.
+    fn add_nearest(&mut self, world: &World, viewer: &PlayerRecord, kind: EntityKind, room: usize) {
+        if room == 0 {
+            return;
+        }
+        let focus = viewer.focus_point(world);
+        let reach = world.grid().cell_size_m().powi(2);
+        let closer = self.config.hysteresis.max(1.0).powi(2);
+        self.ranked.clear();
+        for &entity in &self.members {
+            if world.kind(entity) != Some(kind) || world.bucket(entity) != Some(viewer.bucket) {
+                continue;
+            }
+            // Asked directly: at 1.2 r it may be out of the cells the grid searches.
+            let Some(position) = world.position(entity) else {
+                continue;
+            };
+            let square: f32 = (0..3)
+                .map(|axis| (position[axis] - focus[axis]).powi(2))
+                .sum();
+            self.ranked.push(Neighbor {
+                entity,
+                distance_sq: square / closer,
+            });
+        }
+        self.find_newcomers(world, viewer, kind, focus);
+        self.ranked.extend(&self.neighbors);
+        let selected = &self.other;
+        self.ranked.retain(|candidate| {
+            candidate.distance_sq <= reach && !selected.contains(&candidate.entity)
+        });
+        self.ranked.sort_unstable();
+        self.other
+            .extend(self.ranked.iter().take(room).map(|found| found.entity));
+    }
+
+    /// Leaves the nearest entities that are not in the set yet in `neighbors`.
+    fn find_newcomers(
+        &mut self,
+        world: &World,
+        viewer: &PlayerRecord,
+        kind: EntityKind,
+        focus: [f32; 3],
+    ) {
+        let limit = match kind {
+            EntityKind::Ped => self.n_ped,
+            EntityKind::Vehicle => self.n_vehicle,
+        };
+        let mut want = limit;
+        loop {
+            let found = world.grid().nearest(focus, kind, want, &mut self.neighbors);
+            self.neighbors
+                .retain(|near| world.bucket(near.entity) == Some(viewer.bucket));
+            // The grid knows no buckets: entities of another one may have taken places.
+            if self.neighbors.len() >= limit || found < want {
+                break;
+            }
+            want *= 2;
+        }
+        let members = &self.members;
+        self.neighbors
+            .retain(|near| !members.contains(&near.entity));
+    }
+}
