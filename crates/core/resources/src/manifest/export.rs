@@ -1,11 +1,14 @@
 //! `[[exports]]` declarations: name, side, parameter schema and return type.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+
+use sixm_security::Field;
 
 use crate::error::{Error, Result};
+use crate::manifest::event::{fields, pairs};
 use crate::manifest::schema::SchemaType;
 use crate::manifest::table::{
-    optional_array_tables, optional_fields, optional_schema_type, reject_unknown_keys,
+    optional_array_tables, optional_schema_type, ordered_fields, reject_unknown_keys,
     required_string,
 };
 
@@ -46,10 +49,37 @@ pub struct ExportDecl {
     pub name: String,
     /// Side on which the export is registered.
     pub side: Side,
-    /// Declared parameter fields.
-    pub params: BTreeMap<String, SchemaType>,
+    /// Declared parameters, in the order a caller gives them.
+    pub params: Vec<(String, SchemaType)>,
     /// Declared return type, if the export returns a value.
     pub returns: Option<SchemaType>,
+}
+
+/// The name of the one field in the payload an export answers with.
+pub const RETURNED: &str = "result";
+
+impl ExportDecl {
+    /// The parameters as `sixm-security` checks them, in their order.
+    pub fn param_fields(&self) -> Result<Vec<Field>> {
+        fields(
+            pairs(&self.params),
+            || format!("export `{}`", self.name),
+            "exports",
+        )
+    }
+
+    /// The payload it answers with, as `sixm-security` checks it: [`RETURNED`], or nothing.
+    pub fn return_fields(&self) -> Result<Vec<Field>> {
+        let returns = self.returns.iter();
+        let returns: Vec<_> = returns
+            .map(|ty| (RETURNED.to_owned(), ty.clone()))
+            .collect();
+        fields(
+            pairs(&returns),
+            || format!("export `{}`", self.name),
+            "exports",
+        )
+    }
 }
 
 pub(super) fn parse_exports(table: &toml::Table) -> Result<Vec<ExportDecl>> {
@@ -93,7 +123,7 @@ fn parse_export(table: &toml::Table, context: &str) -> Result<ExportDecl> {
         key: "exports".to_owned(),
         reason: format!("{context} `{name}`: {reason}"),
     })?;
-    let params = optional_fields(table, "params", &format!("{context} `{name}`"))?;
+    let params = ordered_fields(table, "params", &format!("{context} `{name}`"))?;
     let returns = optional_schema_type(table, "returns", &format!("{context} `{name}`"))?;
     Ok(ExportDecl {
         name,
@@ -157,6 +187,18 @@ mod tests {
         assert_eq!(export.side, Side::Server);
         assert_eq!(export.params.len(), 1);
         assert!(export.returns.is_some());
+    }
+
+    #[test]
+    fn parameters_keep_the_order_of_the_manifest() {
+        let manifest = Manifest::parse(&base(
+            "[[exports]]\nname = \"pay\"\nside = \"server\"\n\
+             params = { to = \"player\", amount = \"u32\", note = \"string:0..64\" }\n",
+        ))
+        .unwrap();
+        let params = manifest.exports[0].params.iter();
+        let names: Vec<_> = params.map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["to", "amount", "note"]);
     }
 
     #[test]

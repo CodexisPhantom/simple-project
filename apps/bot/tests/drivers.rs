@@ -269,10 +269,20 @@ fn six_bots_play_the_exit_test() {
     let bots: Vec<_> = (1..=6)
         .map(|bot| json(&format!("{out}/bot-{bot}/summary.json")))
         .collect();
+    // What a bot saw, and when: a failure on a machine of the CI leaves nothing else.
+    let story = |bot: usize| {
+        let capture = format!("{out}/bot-{}/capture.sixmrec", bot + 1);
+        let replay = Command::new(env!("CARGO_BIN_EXE_sixm-bot"))
+            .args(["--replay", &capture])
+            .env("SIXM_LOG_CONSOLE", "1")
+            .output();
+        let output = replay.expect("the bot starts");
+        String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
+    };
     // On a slow machine a bot can be silent for so long that the server simulates its ped for a while,
     // and gives it no seat.
     let was_silent = bots.iter().any(|bot| bot["take_backs"] != 0);
-    for bot in &bots {
+    for (index, bot) in bots.iter().enumerate() {
         let link = [&bot["rtt_ms"], &bot["loss"], &bot["inexact"]].map(ToString::to_string);
         assert_eq!(link, ["100", "0.01", "false"]);
         assert!(bot["seat_denials"] == 0 || was_silent, "{summary}");
@@ -285,7 +295,11 @@ fn six_bots_play_the_exit_test() {
         // The other five, and the car. A ped the server simulates is one more.
         let own = u64::from(bot["take_backs"] != 0);
         let remote = bot["remote_max"].as_u64().expect("a number");
-        assert!((6..=6 + own).contains(&remote), "{remote}: {summary}");
+        assert!(
+            (6..=6 + own).contains(&remote),
+            "{remote}: {summary}\n{}",
+            story(index)
+        );
         assert_eq!(bot["metrics"]["sixm_client_record_dropped_total"], 0);
         let snapshots = &bot["metrics"]["sixm_client_snapshot_bytes"];
         assert!(snapshots["count"].as_u64() > Some(200), "{snapshots}");

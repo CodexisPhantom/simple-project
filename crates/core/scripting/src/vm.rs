@@ -87,7 +87,7 @@ impl Vm {
             // The tick pays for the compiler, but a long file still gets its time to run.
             begin();
             let thread = main.and_then(|main| self.lua.create_thread(main))?;
-            match go_on(&thread, MultiValue::new())? {
+            match go_on(&thread, MultiValue::new())?.0 {
                 Outcome::Yielded => {
                     let why = "attempt to yield from outside a coroutine";
                     Err(mlua::Error::runtime(why))
@@ -106,8 +106,56 @@ impl Vm {
     ) -> std::result::Result<Outcome, Box<ScriptError>> {
         self.within(tick, |begin| {
             begin();
-            go_on(thread, arguments)
+            Ok(go_on(thread, arguments)?.0)
         })
+    }
+
+    /// Runs `thread` for a script of another resource, which waits for the answer. It has the time
+    /// of this resource, but not beyond the end of the run of the other one, whose meter is `other`.
+    pub(crate) fn call(
+        &self,
+        tick: u64,
+        thread: &Thread,
+        arguments: MultiValue,
+        other: &Meter,
+    ) -> std::result::Result<(Outcome, MultiValue), Box<ScriptError>> {
+        // A state that waits for an export may be called itself. Its clock runs already.
+        let is_inside = self.meter.is_running();
+        let most = self.config.cpu_deadline(self.side);
+        let started = self.meter.now();
+        if !is_inside {
+            let own = self.meter.after(most);
+            self.meter.begin_until(own.min(other.deadline()));
+        }
+        let ran = go_on(thread, arguments);
+        let ended = if is_inside {
+            Ended::default()
+        } else {
+            self.meter.end()
+        };
+        let took = self.meter.since(started);
+        ran.map_err(|error| {
+            let is_excused = ended.is_excused;
+            let error = self.explain(error, ended);
+            match error.kind {
+                // The other one began earlier, so its time is always over first. Who used most of
+                // it is to blame, and only that one.
+                ErrorKind::Budget if is_excused || took >= most / 2 => {
+                    other.excuse();
+                    if !is_excused {
+                        self.meter.overran(tick);
+                    }
+                }
+                ErrorKind::MemoryLimit => self.meter.was_full(),
+                _ => {}
+            }
+            Box::new(error)
+        })
+    }
+
+    /// What the state may use, and has used in the current run.
+    pub(crate) fn meter(&self) -> &Arc<Meter> {
+        &self.meter
     }
 
     /// Calls `work` with the time of one script, which starts when `work` says so.
@@ -125,8 +173,10 @@ impl Vm {
         let ended = self.meter.end();
         tick.charge(self.meter.since(started), ran.is_ok());
         ran.map_err(|error| {
+            let is_excused = ended.is_excused;
             let error = self.explain(error, ended);
             match error.kind {
+                ErrorKind::Budget if is_excused => {}
                 ErrorKind::Budget => self.meter.overran(tick.number()),
                 ErrorKind::MemoryLimit => self.meter.was_full(),
                 _ => {}
@@ -143,6 +193,11 @@ impl Vm {
     /// Calls the sandbox refused so far.
     pub fn violations(&self) -> u64 {
         self.meter.refusals()
+    }
+
+    /// Where its scripts run.
+    pub fn side(&self) -> Side {
+        self.side
     }
 
     /// Bytes the state holds.
@@ -207,14 +262,15 @@ impl Vm {
     }
 }
 
-/// Lets a coroutine run once.
-fn go_on(thread: &Thread, arguments: MultiValue) -> mlua::Result<Outcome> {
-    thread.resume::<()>(arguments)?;
-    Ok(if thread.is_resumable() {
+/// Lets a coroutine run once. What it yields or returns comes with it.
+fn go_on(thread: &Thread, arguments: MultiValue) -> mlua::Result<(Outcome, MultiValue)> {
+    let values = thread.resume(arguments)?;
+    let outcome = if thread.is_resumable() {
         Outcome::Yielded
     } else {
         Outcome::Finished
-    })
+    };
+    Ok((outcome, values))
 }
 
 fn is_out_of_memory(error: &mlua::Error) -> bool {

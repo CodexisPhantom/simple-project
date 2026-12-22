@@ -28,8 +28,9 @@ command handlers are invoked through.
   `command.<name>` grant check, `ExecuteCommand`, `AddCommandSuggestion`. The *player* ACE check for
   a restricted command with a player source is M6-029's; this issue's check is the resource grant,
   and the console source path must stay callable when M6-029 lands on top.
-- `crates/core/scripting/src/host.rs`: `call_export` and `run_command`, both inside `xpcall`, both
-  counted in the profiler row.
+- `crates/core/scripting/src/host.rs`: `run_command`. An error of a handler is caught, and noted for
+  the resource that has it. `call_export` of the backend trait comes with M6-024, and the profiler row
+  with M6-013.
 - `crates/core/scripting/benches/export.rs`: `export/call` and `command/parse`.
 
 ## Out of scope
@@ -45,7 +46,7 @@ command handlers are invoked through.
   caller's own line, the depth limit errors at 9 with the depth in the message, `Wait` inside a handler
   is `export-yielded`, a stopped target errors carrying its state, and an unknown name lists what the
   target declares.
-- Two-state test: resource A calls B, B's handler runs inside `xpcall` on A's thread, the return value is
+- Two-state test: resource A calls B, B's handler runs while A's thread waits for it, the return value is
   validated against `returns`, and B's error reaches A with B's `resource:file:line` while A keeps its
   own trace.
 - Conversion bound: A passes a table with more than 2,048 values (or a deeply nested table) to an
@@ -56,10 +57,12 @@ command handlers are invoked through.
   accepted, a wrong one rejected), a restricted command without its grant refused, and
   `ExecuteCommand` reaching the registered handler.
 - A bot-driven test (`cargo test -p sixm-server --test command_chat`) sends a chat command from a
-  `sixm-bot` client and observes the handler.
+  `sixm-bot` client and observes the handler. A line of the chat is a net event, so this one waits for
+  M6-007.
 - `cargo bench -p sixm-scripting --bench export` asserts `export/call` <= 5 µs and `command/parse`
   <= 5 µs in their bodies ([scripting.md](../scripting.md#6-tests-and-benchmarks) steps 10 and 11).
-- Steady-state allocation: an export call at 8 deep performs no allocation beyond the payload (B8).
+- Steady state: calls 8 deep leave nothing behind. A call needs a coroutine and its payload, so it does
+  allocate.
 
 ## Notes / references
 
@@ -70,6 +73,5 @@ command handlers are invoked through.
   ([scripting.md](../scripting.md#1-crates-and-modules)); it is placed in `benches/export.rs` because the
   two registries share the file's setup. If M0-004 wants one bench file per concern, add
   `benches/command.rs` — open question.
-- Open question: `export-yielded` needs the callee's coroutine to be told apart from a normal handler
-  call; the plan puts the check in `export.rs` without saying how the state carries the flag. Recorded
-  rather than guessed.
+- Settled: a resource counts the exports it answers now, and `Wait` refuses while that is not 0. A bare
+  `coroutine.yield()` is seen when the coroutine of the call did not end.

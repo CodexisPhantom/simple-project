@@ -51,9 +51,12 @@ export type TimerId = integer
 -- commands
 --- Adds completion suggestions to a command.
 declare function AddCommandSuggestion(name: string, values: { string }): ()
---- Runs a command line as if the given source typed it.
+--- Runs a command line as if the given source typed it. A restricted command needs
+--- `command.<name>` here too.
 declare function ExecuteCommand(source: PlayerId?, line: string): ()
---- Registers a command declared in the manifest.
+--- Registers a command declared in the manifest. The handler gets the player who typed it, or
+--- nothing for the console, then the declared arguments by name, then the line. Each time it
+--- runs it is a thread of its own, so it may wait. A restricted command needs `command.<name>`.
 declare function RegisterCommand(name: string, handler: Handler | HandlerId): CommandId
 
 -- convars
@@ -118,10 +121,13 @@ declare function TriggerEvent(event: string, payload: Payload?): ()
 declare function TriggerServerEvent(event: string, payload: Payload?): ()
 
 -- exports
---- Calls a function registered by another resource on this side.
+--- Calls a function another resource on this side offers. The arguments go by the name of their
+--- parameter, or by position from `1`, and the answer is in `result`. In Luau,
+--- `exports.other:name(...)` is the short form and gives the answer itself.
 declare function CallExport(resource_name: string, name: string, args: Payload?): Payload
---- Registers a function under a name declared in the manifest.
-declare function exports(name: string, handler: Handler | HandlerId): ExportId
+--- Offers a function under a name declared in the manifest. It gets the declared parameters in
+--- their order, answers at once, and may not wait.
+declare exports: ((name: string, handler: Handler | HandlerId) -> ExportId) & { [string]: { [string]: (...any) -> any } }
 
 -- log
 --- Writes one message at the given level.

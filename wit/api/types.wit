@@ -39,7 +39,10 @@ interface types {
         memory-exceeded,
         game-unavailable,
         unknown-native,
+        /// An export waited, and whoever called it needs the answer at once.
         export-yielded,
+        /// An export ended with an error of its own.
+        export-failed,
         rate-limited,
     }
 
