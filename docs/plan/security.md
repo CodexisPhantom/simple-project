@@ -1045,7 +1045,7 @@ cargo-fuzz needs nightly and the project toolchain is pinned stable.
 |---|---|---|
 | M1 spike 8 (CEF in the game) | Does Chromium's renderer sandbox survive inside a layer-run game, and does OSR give one renderer per origin? | If the sandbox is off, §11 item 7 becomes an accepted risk with items 1-6 as the whole isolation story; if one renderer per origin does not hold, the per-resource origin claim weakens and [ui.md](ui.md) open question 4 decides between per-resource browsers and frames |
 | M1 spike 12 (Proton) | The same question on Linux, plus where a refresh token can be stored without DPAPI | If the sandbox cannot run under Wine, Linux UI is off in v1 ([answers-A](../bootstrap/answers-A.md) Q6); refresh-token storage on Linux is M10-009 either way (open question 5) |
-| M1 spike 6 (QUIC under larp) | Whether the client DLL reaches the server directly | If traffic must go through a launcher relay, the TLS peer becomes the relay: server fingerprint verification moves to an application-layer check, and §7.3's model changes (marked here, decided in [networking.md](networking.md)) |
+| M1 spike 6 (QUIC under larp) | Whether the client DLL reaches the server directly. It does ([networking.md](networking.md) §2.3) | If traffic must go through a launcher relay, the TLS peer becomes the relay: server fingerprint verification moves to an application-layer check, and §7.3's model changes (marked here, decided in [networking.md](networking.md)) |
 | M1 spike 10 (mlua in the DLL) | The cost of the interrupt on Windows | If a look at the clock is too expensive there, it happens less often, which changes the granularity of the stop policy (§6) |
 | M1 spike 11 (VIctory loader) | Nothing in v1; VIctory is M10 | No change |
 
