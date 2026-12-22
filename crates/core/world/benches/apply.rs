@@ -18,7 +18,8 @@ fn apply_update(c: &mut Criterion) {
         .expect("spawn the benchmark entity");
     let claim = StateClaim {
         position: Some([1.25, 2.5, 3.75]),
-        heading: Some(0.5),
+        rotation: Some([0.5, 0.0, 0.0]),
+        speed: Some(0.25),
         velocity: Some([0.25, 0.0, 0.0]),
         movement: Some(MovementState::Walk),
         health: Some(200),

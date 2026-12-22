@@ -21,6 +21,12 @@ pub enum Error {
         /// The handle that failed to resolve.
         entity: EntityId,
     },
+    /// A number was NaN or infinite, so it names no place in the world.
+    #[error("{field} is not finite")]
+    NotFinite {
+        /// The offending field.
+        field: &'static str,
+    },
 }
 
 /// The result type used by fallible `sixm-world` operations.
