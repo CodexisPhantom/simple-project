@@ -77,6 +77,24 @@ jobs:
       - name: Layering check
         run: cargo run --package xtask --profile ci --locked -- layering
 
+  lints:
+    name: lints
+    if: github.event_name != 'schedule'
+    runs-on: avrea-ubuntu-latest-2-vcpu
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      # Only `dev` saves the cache; pull requests restore it. This keeps PR branches from evicting it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - name: No wall clock below the apps
+        run: cargo run --package xtask --profile ci --locked -- lints
+
   bench:
     name: bench (${{ matrix.os }})
     if: github.event_name != 'schedule'
