@@ -747,7 +747,7 @@ Snapshot      80 + 7 × 83 + 3 × 132 = 80 + 581 + 396 = 1 057 bits = 132 B (133
 Echo          80 + 83 + 132 = 295 bits = 37 B
                37 B × 30 Hz                            = 1 110 B/s
 Control, TimeSync, 8 players                          ≤   200 B/s
-Downstream per client                                 = 3 950 B/s ≈ 31.6 kbit/s
+Downstream per client                                 = 3 950 B/s ≈ 31.6 kbit/s (3 970 B/s with padding)
 
 StateUpdate   160 + 83 + 132 = 375 bits = 47 B
                47 B × 30 Hz                            = 1 410 B/s
@@ -1143,18 +1143,19 @@ impl InterestSet {
 // sixm-sync::baseline and snapshot
 pub struct BaselineRing;                          // 32 snapshots of per-entity state, newest first
 impl BaselineRing {
-    pub fn push(&mut self, seq: SnapshotSeq, entries: &[BaselineEntry]) -> Result<()>;
+    pub fn push(&mut self, seq: SnapshotSeq, sent: &[Sent]);
     pub fn ack(&mut self, window: AckWindow);
-    pub fn baseline(&self, seq: SnapshotSeq, id: EntityId) -> Option<&BaselineEntry>;
     pub fn newest_acked(&self) -> Option<SnapshotSeq>;
+    pub fn baseline(&self, seq: SnapshotSeq) -> Option<&Snapshot>;   // then Snapshot::state(handle)
+    pub fn remove(&mut self, handle: EntityHandle);                  // on EntityExit
 }
 pub struct SnapshotBuilder;
 impl SnapshotBuilder {
     pub fn begin(&mut self, tick: Tick, baseline: Option<SnapshotSeq>) -> SnapshotHeader;
     /// One builder per client. `send` gets each datagram; `sent` then lists the states the client
     /// will hold, which the ring keeps.
-    pub fn write_datagrams<'b>(&mut self, header: &SnapshotHeader, view: &View<'_>,
-                               baseline: impl Fn(EntityId) -> Option<&'b EntityState>,
+    pub fn write_datagrams(&mut self, header: &SnapshotHeader, view: &View<'_>,
+                               baseline: impl Fn(EntityHandle) -> Option<EntityState>,
                                send: impl FnMut(&[u8])) -> Result<SnapshotStats>;
     pub fn sent(&self) -> &[Sent];
 }
@@ -1252,8 +1253,9 @@ impl ClientFrame {
 struct with pointers plus an ECS archetype set, is the concrete reason for SoA in D15.
 
 **Per-client encoder state:** 2 × `MAX_DATAGRAM_PAYLOAD` scratch = 2 304 B, plus a `BaselineRing` of 32
-snapshots × up to 80 entries × 24 B ≈ 61 KB. At 128 clients that is ≈ 8 MB of baseline history, the
-dominant server RAM cost of this design, which is why the ring is 32 and not 128 (initial, tune in M9).
+snapshots × up to 80 entries × 24 B ≈ 61 KB: 64 peds of 20 B and 16 vehicles of 36 B, kept as wire codes.
+At 128 clients that is ≈ 8 MB of baseline history, the dominant server RAM cost of this design, which is
+why the ring is 32 and not 128 (initial, tune in M9).
 
 **Handshake bytes on the wire** (developer mode, no token):
 
