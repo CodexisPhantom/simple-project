@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>phone</title>
+    <style>
+      body { margin: 0; background: transparent; }
+      main { position: fixed; right: 2rem; bottom: 2rem; width: 18rem; padding: 1rem; color: #f2f2f2; background: #1b1d21; font: 1rem system-ui, sans-serif; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <ol id="messages"></ol>
+      <form id="new">
+        <label>Player <input name="to" type="number" min="1" required></label>
+        <label>Message <input name="text" maxlength="280" required></label>
+        <button>Send</button>
+      </form>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>
