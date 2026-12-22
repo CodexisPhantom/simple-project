@@ -62,7 +62,7 @@ pub use admission::{
 };
 pub use audit::{AuditEmitter, AuditKind, AuditRecord, AuditSubject};
 pub use capability::{
-    Capability, CapabilitySet, Grant, GrantRule, MissingGrants, Side, UnknownCapability,
+    Capability, CapabilitySet, Grant, GrantRule, MissingGrants, NEEDED_BY, Side, UnknownCapability,
 };
 pub use config::Limits;
 pub use error::{Error, Result};
