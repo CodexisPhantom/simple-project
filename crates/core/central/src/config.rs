@@ -10,6 +10,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use sixm_security::RegisteredKid;
 use sixm_telemetry::Role;
 use zeroize::Zeroizing;
 
@@ -418,6 +419,12 @@ impl Config {
         })?;
         let mut kids = BTreeSet::new();
         for key in &self.signing_keys {
+            if RegisteredKid(key.kid).purpose().is_none() {
+                return Err(Error::InvalidConfig {
+                    field: "signing_keys",
+                    reason: format!("kid {} is reserved", key.kid),
+                });
+            }
             if !kids.insert(key.kid) {
                 return Err(Error::InvalidConfig {
                     field: "signing_keys",
@@ -680,6 +687,15 @@ mod tests {
         );
         let error = Config::from_toml_str(&text, Path::new("test.toml")).unwrap_err();
         assert!(error.to_string().contains("duplicate kid 1"), "{error}");
+    }
+
+    #[test]
+    fn reserved_kid_zero_is_refused() {
+        let secret = "11".repeat(32);
+        let text =
+            format!("[services]\n[[services.signing_keys]]\nkid = 0\nsecret = \"{secret}\"\n");
+        let error = Config::from_toml_str(&text, Path::new("test.toml")).unwrap_err();
+        assert!(error.to_string().contains("kid 0 is reserved"), "{error}");
     }
 
     #[test]

@@ -1800,6 +1800,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sixm-security",
  "sixm-telemetry",
  "sqlx-core",
  "sqlx-postgres",
@@ -1953,6 +1954,7 @@ dependencies = [
 name = "sixm-security"
 version = "0.1.0"
 dependencies = [
+ "bitcode",
  "criterion",
  "ed25519-dalek",
  "serde",
@@ -1961,6 +1963,7 @@ dependencies = [
  "sixm-proto",
  "sixm-telemetry",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@
 //! players while the services are unreachable (security.md §7.2).
 
 use crate::error::{Error, Result};
-use crate::key::{KeySet, PUBLIC_KEY_LEN, RegisteredKid};
+use crate::key::{KeyPurpose, KeySet, PUBLIC_KEY_LEN, RegisteredKid};
 use crate::redemption::RedemptionCache;
 use crate::signature::SigningKey;
 use crate::token::{EnvelopeLayout, MAX_CLOCK_SKEW_SECS, Validity};
@@ -57,7 +57,7 @@ impl TicketClaims {
         now: u64,
         skew_secs: u64,
     ) -> Result<Self> {
-        let ticket = LAYOUT.open(bytes, keys, now, skew_secs)?;
+        let ticket = LAYOUT.open(bytes, keys, KeyPurpose::Auth, now, skew_secs)?;
         let claims = Self {
             kid: ticket.kid(),
             validity: ticket.validity(),

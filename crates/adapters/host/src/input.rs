@@ -12,7 +12,7 @@
 pub mod capture;
 
 use std::ffi::{CStr, c_void};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{BOOL, ERROR_DEVICE_NOT_CONNECTED, ERROR_SUCCESS, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -92,15 +92,50 @@ impl ReleaseTrigger {
     }
 }
 
-// Bit 0 is the UI sink attachment and bit 1 is active capture. Bit 2 is a transient drop guard so
-// a new subscriber cannot attach until the old subscriber has finished clearing the queue. One
-// state word keeps subscription drop and capture from racing into a captured state with no sink
-// left to release it.
-const SINK_ATTACHED_BIT: u8 = 0b001;
-const CAPTURED_BIT: u8 = 0b010;
-const SINK_CLOSING_BIT: u8 = 0b100;
-static STATE: AtomicU8 = AtomicU8::new(0);
-static LAST_RELEASE_TRIGGER: AtomicU8 = AtomicU8::new(0);
+// Bit 0 is the UI sink attachment, bit 1 is active capture and bit 2 is a transient drop guard
+// so a new subscriber cannot attach until the old subscriber has finished clearing the queue.
+// Bits 3-5 hold the last release trigger, bits 6-37 the UI epoch and bits 38-63 the capture
+// generation. One state word keeps subscription drop, capture, release and the trigger record
+// from racing into an inconsistent state.
+const SINK_ATTACHED_BIT: u64 = 0b001;
+const CAPTURED_BIT: u64 = 0b010;
+const SINK_CLOSING_BIT: u64 = 0b100;
+const FLAGS_MASK: u64 = SINK_ATTACHED_BIT | CAPTURED_BIT | SINK_CLOSING_BIT;
+const TRIGGER_SHIFT: u32 = 3;
+const TRIGGER_MASK: u64 = 0b111 << TRIGGER_SHIFT;
+const UI_EPOCH_SHIFT: u32 = 6;
+const UI_EPOCH_MASK: u64 = 0xFFFF_FFFF << UI_EPOCH_SHIFT;
+const CAPTURE_GEN_SHIFT: u32 = 38;
+const CAPTURE_GEN_MAX: u64 = 0x03FF_FFFF;
+const CAPTURE_GEN_MASK: u64 = CAPTURE_GEN_MAX << CAPTURE_GEN_SHIFT;
+static STATE: AtomicU64 = AtomicU64::new(0);
+
+fn ui_epoch(state: u64) -> u32 {
+    ((state & UI_EPOCH_MASK) >> UI_EPOCH_SHIFT) as u32
+}
+
+fn bump_ui_epoch(state: u64) -> u64 {
+    let next = ui_epoch(state).wrapping_add(1);
+    (state & !UI_EPOCH_MASK) | (u64::from(next) << UI_EPOCH_SHIFT)
+}
+
+fn bump_capture_generation(state: u64) -> u64 {
+    let next = ((state & CAPTURE_GEN_MASK) >> CAPTURE_GEN_SHIFT).wrapping_add(1) & CAPTURE_GEN_MAX;
+    (state & !CAPTURE_GEN_MASK) | (next << CAPTURE_GEN_SHIFT)
+}
+
+fn set_trigger(state: u64, trigger: ReleaseTrigger) -> u64 {
+    (state & !TRIGGER_MASK) | (u64::from(trigger.code()) << TRIGGER_SHIFT)
+}
+
+fn trigger_from_state(state: u64) -> Option<ReleaseTrigger> {
+    let code = ((state & TRIGGER_MASK) >> TRIGGER_SHIFT) as u8;
+    ReleaseTrigger::from_code(code)
+}
+
+fn released_state(state: u64, trigger: ReleaseTrigger) -> u64 {
+    set_trigger(bump_capture_generation(state) & !CAPTURED_BIT, trigger)
+}
 
 // Trampoline addresses (0 = not installed); written before the detour is enabled and read with
 // Acquire by both the hooks and our own `poll_real_*` path.
@@ -134,7 +169,7 @@ pub fn captured() -> bool {
 
 /// The trigger that last released an active capture, if any.
 pub fn last_release_trigger() -> Option<ReleaseTrigger> {
-    ReleaseTrigger::from_code(LAST_RELEASE_TRIGGER.load(Ordering::Acquire))
+    trigger_from_state(STATE.load(Ordering::Acquire))
 }
 
 /// Whether the input detours were installed by [`install`].
@@ -157,13 +192,9 @@ pub fn capture() -> Result<()> {
         if state & CAPTURED_BIT != 0 {
             return Ok(());
         }
+        let next = bump_capture_generation(state) | CAPTURED_BIT;
         if STATE
-            .compare_exchange_weak(
-                state,
-                state | CAPTURED_BIT,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
+            .compare_exchange_weak(state, next, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
             tracing::info!(target: LOG_TARGET, "input capture acquired");
@@ -176,15 +207,23 @@ pub fn capture() -> Result<()> {
 ///
 /// Idempotent: releasing when not captured is a no-op that does not overwrite the last trigger.
 pub fn release(trigger: ReleaseTrigger) -> Result<()> {
-    if STATE.fetch_and(!CAPTURED_BIT, Ordering::AcqRel) & CAPTURED_BIT == 0 {
-        return Ok(());
+    loop {
+        let state = STATE.load(Ordering::Acquire);
+        if state & CAPTURED_BIT == 0 {
+            return Ok(());
+        }
+        let next = released_state(state, trigger);
+        if STATE
+            .compare_exchange_weak(state, next, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            log_release(trigger);
+            return Ok(());
+        }
     }
-    record_release(trigger);
-    Ok(())
 }
 
-fn record_release(trigger: ReleaseTrigger) {
-    LAST_RELEASE_TRIGGER.store(trigger.code(), Ordering::Release);
+fn log_release(trigger: ReleaseTrigger) {
     tracing::info!(target: LOG_TARGET, trigger = trigger.as_str(), "input capture released");
     if diag::enabled() {
         diag::log_summary();
@@ -196,8 +235,18 @@ fn record_release(trigger: ReleaseTrigger) {
 /// Lock-free and allocation-free so it is safe under the loader lock; it cannot log there
 /// (observability.md §3.5), so it only records the trigger for diagnostics.
 pub fn on_process_detach() {
-    if STATE.fetch_and(!CAPTURED_BIT, Ordering::AcqRel) & CAPTURED_BIT != 0 {
-        LAST_RELEASE_TRIGGER.store(ReleaseTrigger::ProcessShutdown.code(), Ordering::Release);
+    loop {
+        let state = STATE.load(Ordering::Acquire);
+        if state & CAPTURED_BIT == 0 {
+            return;
+        }
+        let next = released_state(state, ReleaseTrigger::ProcessShutdown);
+        if STATE
+            .compare_exchange_weak(state, next, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return;
+        }
     }
 }
 
@@ -938,6 +987,10 @@ mod tests {
             self.keys[vk as usize] = 0x80;
         }
 
+        fn release_key(&mut self, vk: i32) {
+            self.keys[vk as usize] = 0;
+        }
+
         fn set_pad_buttons(&mut self, buttons: u16) {
             self.pad_buttons = buttons;
         }
@@ -1222,6 +1275,89 @@ mod tests {
             assert_eq!(last_release_trigger(), Some(trigger));
         }
 
+        drop(subscription);
+    }
+
+    #[test]
+    fn release_does_not_replay_swallowed_keys() {
+        let _guard = lock_tests();
+        let _ = release(ReleaseTrigger::UiClose);
+        let mut subscription = subscribe().expect("subscribe");
+        let event_producer = producer().expect("producer");
+        let mut fake = FakePollTable::new();
+
+        capture().expect("capture");
+        fake.press(VK_A);
+        assert_eq!(game_async_key_state(&fake, VK_A), 0);
+        assert_eq!(game_key_state(&fake, VK_A), 0);
+        let mut keyboard = [0xFFu8; KEYBOARD_STATE_LEN];
+        assert!(game_keyboard_state(&fake, &mut keyboard));
+        assert_eq!(keyboard[VK_A as usize], 0);
+        assert_eq!(
+            event_producer.forward(InputEvent::KeyDown(Key(VK_A as u16))),
+            Forwarding::UiSink
+        );
+
+        fake.release_key(VK_A);
+        assert_eq!(game_async_key_state(&fake, VK_A), 0);
+        assert_eq!(game_key_state(&fake, VK_A), 0);
+        let mut keyboard = [0xFFu8; KEYBOARD_STATE_LEN];
+        assert!(game_keyboard_state(&fake, &mut keyboard));
+        assert_eq!(keyboard[VK_A as usize], 0);
+        assert_eq!(
+            event_producer.forward(InputEvent::KeyUp(Key(VK_A as u16))),
+            Forwarding::UiSink
+        );
+
+        release(ReleaseTrigger::UiClose).expect("release");
+        assert_eq!(game_async_key_state(&fake, VK_A), 0);
+        assert_eq!(game_key_state(&fake, VK_A), 0);
+        let mut keyboard = [0xFFu8; KEYBOARD_STATE_LEN];
+        assert!(game_keyboard_state(&fake, &mut keyboard));
+        assert_eq!(keyboard[VK_A as usize], 0);
+        assert_eq!(
+            event_producer.forward(InputEvent::KeyDown(Key(VK_A as u16))),
+            Forwarding::Game
+        );
+
+        let mut out = Vec::with_capacity(QUEUE_CAPACITY);
+        assert_eq!(subscription.drain(&mut out), 2);
+        assert_eq!(
+            out,
+            [
+                InputEvent::KeyDown(Key(VK_A as u16)),
+                InputEvent::KeyUp(Key(VK_A as u16))
+            ]
+        );
+        drop(event_producer);
+        drop(subscription);
+    }
+
+    #[test]
+    fn stale_release_cannot_overwrite_a_newer_trigger() {
+        let _guard = lock_tests();
+        let subscription = subscribe().expect("subscribe");
+
+        capture().expect("capture");
+        let stale_capture_state = super::STATE.load(Ordering::Acquire);
+        release(ReleaseTrigger::ResourceStop).expect("first release");
+        assert_eq!(last_release_trigger(), Some(ReleaseTrigger::ResourceStop));
+
+        capture().expect("capture");
+        release(ReleaseTrigger::ConnectionLoss).expect("second release");
+        assert_eq!(last_release_trigger(), Some(ReleaseTrigger::ConnectionLoss));
+        let stale_next = super::released_state(stale_capture_state, ReleaseTrigger::UiClose);
+        assert!(
+            super::STATE
+                .compare_exchange(
+                    stale_capture_state,
+                    stale_next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+        );
+        assert_eq!(last_release_trigger(), Some(ReleaseTrigger::ConnectionLoss));
         drop(subscription);
     }
 

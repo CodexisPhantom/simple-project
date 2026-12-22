@@ -33,7 +33,8 @@
 //! [`EventDeclaration`], [`EventSchema`], [`Payload`], [`Scalar`], [`Value`] and
 //! [`SchemaViolation`] (module `event`), [`Capability`], [`CapabilitySet`],
 //! [`GrantRule`] and [`MissingGrants`] (module `capability`), [`Fingerprint`], [`KeyId`],
-//! [`KeySet`], [`PublicKey`] and [`RegisteredKid`] (module `key`),
+//! [`KeySet`], [`PublicKey`], [`RegisteredKid`], [`PublicKeySet`], [`KeyList`] and
+//! [`RETIRED_KEY_OVERLAP_SECS`] (module `key`),
 //! [`SigningKey`] and [`verify_detached`] (module `signature`), and
 //! [`EnvelopeLayout`], [`Envelope`], [`Validity`], [`SessionClaims`],
 //! [`TicketClaims`] and [`LicenseClaims`] (module `token`).
@@ -69,7 +70,11 @@ pub use event::schema::{
 };
 pub use event::violation::{FieldName, SchemaViolation, ViolationKind};
 pub use event::{DeclaredEvents, Direction, EventDeclaration, EventSchema, Lookup};
-pub use key::{KeyAddress, KeyId, KeySet, PublicKey, RegisteredKid};
+pub use key::{
+    AUTH_ARTIFACT_LIFETIME_SECS, AUTH_KID_MIN, KeyAddress, KeyId, KeyList, KeyListEntry,
+    KeyPurpose, KeySet, LICENSE_ARTIFACT_LIFETIME_SECS, LICENSE_KID_MIN, PublicKey, PublicKeySet,
+    RETIRED_KEY_OVERLAP_SECS, RegisteredKid, auth_retired_at, license_retired_at,
+};
 pub use rate::{BucketKey, EventId, RateLimiter, RatePolicy, ResourceId};
 pub use redemption::{RedemptionCache, ReplayError};
 pub use signature::{SIGNATURE_LEN, SigningKey, verify_detached};
