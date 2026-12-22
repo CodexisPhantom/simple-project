@@ -1924,6 +1924,7 @@ dependencies = [
 name = "sixm-resources"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "camino",
  "criterion",
  "semver",

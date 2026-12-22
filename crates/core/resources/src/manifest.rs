@@ -13,7 +13,7 @@ use semver::Version;
 use crate::error::{Error, Result};
 use crate::package::digest::{MANIFEST_ENTRY_PATH, canonicalize_path};
 
-mod table;
+pub(crate) mod table;
 mod ui;
 
 pub mod command;
