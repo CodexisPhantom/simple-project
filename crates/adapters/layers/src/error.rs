@@ -1,10 +1,15 @@
 //! The one error type of `sixm-layers`.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use thiserror::Error;
+use uuid::Uuid;
 
-/// Errors returned by profile parsing, folder resolution and fingerprint scoring.
+use crate::target::AddressError;
+
+/// Errors returned by profile parsing, folder resolution, fingerprint scoring, and
+/// by the launch and status files.
 #[derive(Debug, Error)]
 pub enum Error {
     /// A profile file is not valid TOML or does not match the strict schema.
@@ -46,6 +51,43 @@ pub enum Error {
     MissingInstallFolder {
         /// Profile name.
         profile: &'static str,
+    },
+    /// The launch file is not the JSON its schema describes.
+    #[error("invalid launch file: {0}")]
+    LaunchFile(#[source] serde_json::Error),
+    /// The status file is not the JSON its schema describes.
+    #[error("invalid status file: {0}")]
+    StatusFile(#[source] serde_json::Error),
+    /// A file has the schema of another version of SixM.
+    #[error("{file} has schema {found}, this version reads {expected}")]
+    SchemaVersion {
+        /// Which file.
+        file: &'static str,
+        /// The version it has.
+        found: u32,
+        /// The version that can be read.
+        expected: u32,
+    },
+    /// The launch file was written too long ago, or too far in the future, to be
+    /// for this start.
+    #[error("the launch file is {} s away from now, it may no longer be used", .age.as_secs())]
+    StaleLaunch {
+        /// Distance between its date and now.
+        age: Duration,
+    },
+    /// The launch file names no valid server.
+    #[error("invalid server address: {0}")]
+    Address(#[from] AddressError),
+    /// The client that reports was not started by this launch.
+    #[error(
+        "the client answers launch {}, not {expected}",
+        .found.map_or_else(|| "none".to_owned(), |nonce| nonce.to_string())
+    )]
+    NonceMismatch {
+        /// The nonce that was written.
+        expected: Uuid,
+        /// The nonce in the status file.
+        found: Option<Uuid>,
     },
     /// An underlying I/O operation failed.
     #[error("io error: {0}")]
