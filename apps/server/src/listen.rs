@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use sixm_common::Tick;
 use sixm_net::handshake::{ServerSettings, accept};
+use sixm_net::record::RecordHandle;
 use sixm_net::{
     ConnectionLike, NetConfig, NetError, QuinnTransport, Result, ServerIdentity, SessionRegistry,
     Transport,
@@ -20,8 +21,12 @@ pub fn run(
     bind: SocketAddr,
     registry: Mutex<SessionRegistry>,
     settings: ServerSettings,
+    recorder: Option<RecordHandle>,
 ) -> Result<()> {
-    let transport = QuinnTransport::server(config, ephemeral_identity()?)?;
+    let mut transport = QuinnTransport::server(config, ephemeral_identity()?)?;
+    if let Some(recorder) = recorder {
+        transport = transport.with_recorder(recorder);
+    }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
