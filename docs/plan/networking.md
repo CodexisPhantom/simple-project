@@ -936,6 +936,7 @@ crates/core/client/src/
   config.rs          ClientConfig
   environment.rs     the server's time of day and weather applied to the game (§4.1)
   connect.rs         ConnectState machine over sixm-net
+  body.rs            how an entity gets into the game and out of it: spawns in flight, retries
   session.rs         Session: server parameters, replica, tick clock
   entity.rs          RemoteEntities: table, spawn and despawn through game-api, moves per frame
   ownership.rs       Client-side ownership and seat state
@@ -1178,7 +1179,7 @@ impl Validator {
 }
 
 // sixm-sync::interest
-pub struct InterestConfig { pub hysteresis: f32, pub every_ticks: u32 }   // N is in SnapshotConfig
+pub struct InterestConfig { pub hysteresis: f32, pub every_ticks: u32, pub exclude_ticks: u32 }   // N is in SnapshotConfig
 pub struct InterestSet;
 impl InterestSet {
     pub fn new(snapshot: &SnapshotConfig, config: InterestConfig) -> Self;
@@ -1361,7 +1362,7 @@ allowed_models = ["sultan", "police"]            # §7.6: operator list; unset =
    first snapshot. The game thread never blocks; it polls `ClientFrame::advance`.
 
 Failures: a TLS failure returns `NetError::Transport`, retried by the launcher three times 1 s apart
-(initial). A `Reject` returns `ConnectError::Rejected { code, message }`, shown verbatim by the launcher
+(initial). A `Reject` is one variant of `ConnectError` per code, with the server's message, shown verbatim by the launcher
 and logged. No retry on a rejection: neither the versions nor the capacity change by retrying.
 
 ```mermaid
@@ -1412,8 +1413,10 @@ sequenceDiagram
 5. The ped is simulated by its owner from then on; the observer interpolates (§9) and only calls
    display-side game-api functions.
 6. Failure: model request fails or the create task leaks a pin (R2) → the client logs, retries once,
-   then reports `SpawnFailed` on the control stream; the server removes the entity from that client's
-   interest set and does not retry for 10 s.
+   then reports `SpawnFailed` on the control stream, at most once per second (§2.4); the server removes
+   the entity from that client's interest set and does not retry for 10 s. What the client simulates
+   itself, its own ped first, stays in the set whatever it reports. A spawn that completes after the
+   client gave it up is deleted.
 
 **Server spawns a vehicle (config, server script, or client request).**
 
