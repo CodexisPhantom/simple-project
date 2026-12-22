@@ -13,6 +13,8 @@ use sixm_net::{
 };
 use sixm_proto::limits::MAX_CONTROL_FRAME;
 use sixm_proto::{ControlMessage, Hello, LeaveReason, read_control};
+use sixm_scripting::{LuaHost, Received, Violation};
+use sixm_security::{EventId, ResourceId};
 use sixm_sync::{
     CreateConfig, Creator, Environment, EnvironmentConfig, ModelList, Players, PlayersConfig,
 };
@@ -21,6 +23,8 @@ use sixm_telemetry::{Clock, MonotonicUs, SystemClock};
 use sixm_world::{EntityKind, WorldTick};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
+
+use crate::scripts::echo;
 
 const TICK: Duration = Duration::from_micros(33_333);
 
@@ -44,6 +48,7 @@ pub struct Server {
 
 struct Client {
     id: ClientId,
+    session: SessionId,
     conn: QuinnConnection,
     control: mpsc::UnboundedSender<ControlMessage>,
     inbox: Inbox,
@@ -53,6 +58,7 @@ struct Game {
     world: WorldTick,
     players: Players,
     environment: Environment,
+    scripts: LuaHost,
     now: Tick,
     clients: Vec<Client>,
     joins: Vec<Join>,
@@ -125,6 +131,7 @@ impl Server {
             world,
             players: Players::new(PlayersConfig::default(), creator, counter("rejects")),
             environment: Environment::new(sky, Tick(0)),
+            scripts: echo(),
             now: Tick(0),
             clients: Vec::new(),
             joins: Vec::new(),
@@ -206,6 +213,7 @@ async fn serve(
     let (mut arrived, inbox) = inbox(Arc::new(SystemClock), dropped);
     let client = |id| Client {
         id,
+        session,
         conn: conn.clone(),
         control,
         inbox,
@@ -227,6 +235,23 @@ async fn serve(
         while let Ok(len) = reader.read_frame(&mut frame).await {
             let message = read_control(&frame[..len]).expect("a readable message");
             let game = &mut *lock(&game);
+            if let ControlMessage::NetEvent {
+                resource,
+                event,
+                payload,
+            } = message
+            {
+                let (resource, event) = (ResourceId(resource), EventId(event));
+                let received = game.scripts.receive(session, resource, event, &payload);
+                if let Received::Disconnect(violation) = received {
+                    let reason = match violation {
+                        Violation::Rate => "too many net events",
+                        Violation::Schema => "event schema violations",
+                    };
+                    conn.close_with(CLOSE_VALIDATION, reason);
+                }
+                continue;
+            }
             let (world, now) = (game.world.world_mut(), game.now);
             assert!(game.players.receive_control(world, id, &message, now));
         }
@@ -266,6 +291,7 @@ impl Game {
         let client = client(id);
         let _ = client.control.send(self.environment.enter(0, self.now));
         self.clients.push(client);
+        self.scripts.join(session);
         id
     }
 
@@ -273,7 +299,8 @@ impl Game {
     fn leave(&mut self, id: ClientId) {
         let world = self.world.world_mut();
         self.players.leave(world, id, LeaveReason::Quit, self.now);
-        self.clients.retain(|client| client.id != id);
+        let gone = self.clients.extract_if(.., |client| client.id == id);
+        gone.for_each(|client| self.scripts.leave(client.session));
     }
 
     fn tick(&mut self) {
@@ -301,6 +328,14 @@ impl Game {
             self.driven_m = self.driven_m.max((x - CAR[0]).hypot(y - CAR[1]));
         }
         self.players.tick(self.world.world_mut(), now);
+        self.scripts.tick();
+        for outgoing in self.scripts.take_outgoing() {
+            let mut clients = self.clients.iter();
+            let client = clients.find(|client| Some(client.session) == outgoing.to);
+            if let Some(client) = client {
+                let _ = client.control.send(outgoing.message);
+            }
+        }
         let clients = &self.clients;
         let find = |id| clients.iter().find(|client| client.id == id);
         for notice in self.players.notices() {

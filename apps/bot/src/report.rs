@@ -49,6 +49,9 @@ pub struct Counts {
     pub rides: u64,
     /// Datagrams and leaps that no player can do.
     pub cheats: u64,
+    /// Net events it sent, and those it got.
+    pub events_out: u64,
+    pub events_in: u64,
     /// Times it got no seat.
     pub seat_denials: u64,
     /// The time of day and the weather in the game of the bot, at the end.
@@ -208,6 +211,12 @@ impl Report {
         ]);
         if counts.cheats > 0 {
             fields.push(("cheats", counts.cheats.into()));
+        }
+        if counts.events_out > 0 {
+            fields.extend([
+                ("events_out", counts.events_out.into()),
+                ("events_in", counts.events_in.into()),
+            ]);
         }
         let Sky {
             minute_of_day,
