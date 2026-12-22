@@ -45,8 +45,8 @@ impl From<PlayerCount> for usize {
 
 /// The admission-facing view of a license certificate.
 ///
-/// The signed 135-byte certificate layout arrives in M3-019; admission only
-/// reads `max_players`, with `0` meaning uncapped (services.md §3.2).
+/// The signed certificate is [`LicenseClaims`](crate::LicenseClaims); admission
+/// only reads `max_players`, with `0` meaning uncapped (services.md §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LicenseCertificate {
     /// License player cap; `0` means uncapped.

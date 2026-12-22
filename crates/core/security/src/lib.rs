@@ -33,7 +33,8 @@
 //! [`SchemaViolation`] (module `event`), [`Fingerprint`], [`KeyId`],
 //! [`KeySet`], [`PublicKey`] and [`RegisteredKid`] (module `key`),
 //! [`SigningKey`] and [`verify_detached`] (module `signature`), and
-//! [`EnvelopeLayout`], [`Envelope`] and [`Validity`] (module `token`).
+//! [`EnvelopeLayout`], [`Envelope`], [`Validity`], [`SessionClaims`],
+//! [`TicketClaims`] and [`LicenseClaims`] (module `token`).
 #![forbid(unsafe_code)]
 
 pub mod admission;
@@ -65,4 +66,7 @@ pub use key::{Fingerprint, KeyAddress, KeyId, KeySet, PublicKey, RegisteredKid};
 pub use rate::{BucketKey, EventId, RateLimiter, RatePolicy, ResourceId};
 pub use redemption::{RedemptionCache, ReplayError};
 pub use signature::{SIGNATURE_LEN, SigningKey, verify_detached};
+pub use token::license::{LICENSE_CERTIFICATE_LEN, LicenseClaims};
+pub use token::session::{SESSION_TOKEN_LEN, SessionClaims};
+pub use token::ticket::{JOIN_TICKET_LEN, TicketClaims};
 pub use token::{Envelope, EnvelopeLayout, MAX_CLOCK_SKEW_SECS, Validity, clock_skew_secs};
