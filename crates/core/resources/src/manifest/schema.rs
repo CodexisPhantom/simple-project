@@ -6,8 +6,6 @@
 //! serialized payload at most [`MAX_PAYLOAD_BYTES`] bytes. The nesting depth of a declaration is
 //! capped too, so an adversarial manifest cannot exhaust the parser's stack.
 
-use std::collections::BTreeMap;
-
 use crate::error::{Error, Result};
 
 /// Maximum fields in one payload declaration (32, scripting.md §8).
@@ -361,12 +359,13 @@ fn parse_enum(inner: &str) -> std::result::Result<SchemaType, String> {
     Ok(SchemaType::Enum(literals))
 }
 
-/// Parse a `fields`/`params`/`args` table into a schema map, enforcing the whole-payload caps.
+/// Parse a `fields`/`params`/`args` table into the declared types, in the order they are written,
+/// enforcing the whole-payload caps.
 pub fn parse_fields(
     value: &toml::Value,
     key: &str,
     context: &str,
-) -> Result<BTreeMap<String, SchemaType>> {
+) -> Result<Vec<(String, SchemaType)>> {
     let table = value.as_table().ok_or_else(|| Error::Manifest {
         key: key.to_owned(),
         reason: format!("{context}: expected a table of field name to schema type"),
@@ -380,7 +379,7 @@ pub fn parse_fields(
             ),
         });
     }
-    let mut fields = BTreeMap::new();
+    let mut fields = Vec::with_capacity(table.len());
     for (name, raw) in table {
         if name.len() > MAX_FIELD_NAME_BYTES {
             return Err(Error::Manifest {
@@ -399,7 +398,7 @@ pub fn parse_fields(
             key: key.to_owned(),
             reason: format!("{context}: field `{name}`: {reason}"),
         })?;
-        fields.insert(name.clone(), ty);
+        fields.push((name.clone(), ty));
     }
     Ok(fields)
 }

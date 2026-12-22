@@ -183,8 +183,17 @@ pub(crate) fn optional_fields(
     key: &str,
     context: &str,
 ) -> Result<std::collections::BTreeMap<String, crate::manifest::schema::SchemaType>> {
+    Ok(ordered_fields(table, key, context)?.into_iter().collect())
+}
+
+/// The same, for what a caller gives by position: the order of the manifest counts.
+pub(crate) fn ordered_fields(
+    table: &toml::Table,
+    key: &str,
+    context: &str,
+) -> Result<Vec<(String, crate::manifest::schema::SchemaType)>> {
     match table.get(key) {
-        None => Ok(std::collections::BTreeMap::new()),
+        None => Ok(Vec::new()),
         Some(value) => crate::manifest::schema::parse_fields(value, key, context),
     }
 }

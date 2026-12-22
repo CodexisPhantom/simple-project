@@ -46,7 +46,7 @@ sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-toki
 sqlx-postgres = { version = "0.8.6", default-features = false, features = ["json", "migrate"] }
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "preserve_order", "serde", "std"] }
 retour = "0.4.0-alpha.4"
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",
