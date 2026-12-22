@@ -17,33 +17,21 @@ const TICK_US: i64 = 33_333;
 #[derive(Default)]
 struct Ran(Mutex<Vec<(String, i64)>>);
 
-impl Events for Ran {
-    fn trigger_client_event(
-        &self,
-        _: &Caller,
-        event: &str,
-        _: Option<PlayerId>,
-        payload: Payload,
-    ) -> HostResult<Receipt> {
-        let [(_, Scalar::Int(wait))] = payload.fields[..] else {
-            panic!("{payload:?}");
-        };
-        self.0.lock().expect("ran").push((event.to_owned(), wait));
-        Ok(Receipt {
-            accepted: 0,
-            refused: 0,
-        })
+impl Kvp for Ran {
+    fn set(&self, _: &Caller, thread: &str, wait: &str) -> HostResult<()> {
+        let ran = (thread.to_owned(), wait.parse().expect("a number"));
+        self.0.lock().expect("ran").push(ran);
+        Ok(())
     }
 }
 impl Convars for Ran {}
 impl Entities for Ran {}
-impl Kvp for Ran {}
 impl Players for Ran {}
 impl ServerEntities for Ran {}
 impl StateBags for Ran {}
 
 fn may_say() -> CapabilitySet {
-    CapabilitySet::from_iter([Grant::Capability(Capability::NetTrigger)])
+    CapabilitySet::from_iter([Grant::Capability(Capability::KvpWrite)])
 }
 
 #[test]
@@ -58,7 +46,7 @@ fn a_hundred_threads_keep_their_order_and_deadlines() {
                 CreateThread(function()
                     local wait = (index * 7) % 50 * 3
                     while true do
-                        TriggerClientEvent(string.format('{name}%02d', index), nil, {{ wait = wait }})
+                        SetResourceKvp(string.format('{name}%02d', index), tostring(wait))
                         Wait(wait)
                     end
                 end)

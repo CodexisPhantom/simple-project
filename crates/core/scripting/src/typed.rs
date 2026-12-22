@@ -3,8 +3,8 @@
 
 use sixm_common::EntityId;
 use sixm_security::{
-    DeclarationError, ElementType, Field, FieldType, Limits, PayloadSchema, PlayerId,
-    SchemaViolation, Value, ViolationKind,
+    DeclarationError, ElementType, EncodedPayload, Field, FieldType, Limits, Payload,
+    PayloadSchema, PlayerId, SchemaViolation, Value, ViolationKind,
 };
 
 use crate::generated::types::{self, Scalar};
@@ -30,23 +30,7 @@ impl Signature {
     /// optional one that is missing. A number becomes what the field says it is. The error says
     /// which value does not fit, and why.
     pub(crate) fn check(&self, given: &[(String, Scalar)]) -> Result<Vec<Option<Scalar>>, String> {
-        let type_of = |name: &str| {
-            let field = self.fields.iter().find(|field| field.name == name);
-            field.map(|field| &field.ty)
-        };
-        let lists = given.iter().map(|(name, value)| {
-            let is_entities = type_of(name) == Some(&FieldType::List(ElementType::Entity));
-            elements(value, is_entities)
-        });
-        let lists: Vec<Vec<Value<'_>>> = lists.collect();
-        let values = given.iter().zip(&lists).map(|((name, value), list)| {
-            let value = to_check(value, type_of(name), list);
-            (name.as_str(), value)
-        });
-        let values: Vec<(&str, Value<'_>)> = values.collect();
-
-        let payload = self.schema.encode(&values);
-        let payload = payload.map_err(|violation| explain(&violation, given))?;
+        let payload = encode(&self.fields, given, |values| self.schema.encode(values))?;
         // It was read once to check it. The values come from there, so that nothing differs.
         let checked = self.schema.validate(payload.as_bytes());
         let checked = checked.map_err(|violation| explain(&violation, given))?;
@@ -54,6 +38,40 @@ impl Signature {
         let values = fields.map(|field| Some(from_check(checked.get(&field.name)?, &field.ty)));
         Ok(values.collect())
     }
+}
+
+/// Writes values in any order with `write`, each as the type its field has. The error says which one
+/// does not fit, and why.
+pub(crate) fn encode(
+    fields: &[Field],
+    given: &[(String, Scalar)],
+    write: impl FnOnce(&[(&str, Value<'_>)]) -> Result<EncodedPayload, SchemaViolation>,
+) -> Result<EncodedPayload, String> {
+    let type_of = |name: &str| {
+        let field = fields.iter().find(|field| field.name == name);
+        field.map(|field| &field.ty)
+    };
+    let lists = given.iter().map(|(name, value)| {
+        let is_entities = type_of(name) == Some(&FieldType::List(ElementType::Entity));
+        elements(value, is_entities)
+    });
+    let lists: Vec<Vec<Value<'_>>> = lists.collect();
+    let values = given.iter().zip(&lists).map(|((name, value), list)| {
+        let value = to_check(value, type_of(name), list);
+        (name.as_str(), value)
+    });
+    let values: Vec<(&str, Value<'_>)> = values.collect();
+    write(&values).map_err(|violation| explain(&violation, given))
+}
+
+/// The values of a payload that was checked, for a script.
+pub(crate) fn decoded(fields: &[Field], checked: &Payload<'_>) -> types::Payload {
+    let values = fields.iter().filter_map(|field| {
+        let value = from_check(checked.get(&field.name)?, &field.ty);
+        Some((field.name.clone(), value))
+    });
+    let fields = values.collect();
+    types::Payload { fields }
 }
 
 /// What a value of a script is called in a message.

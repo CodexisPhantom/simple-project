@@ -1,4 +1,5 @@
-//! The events of a resource: who handles them, and how they get there (scripting.md §4.7).
+//! The events of a resource: who handles them, and how they get there (scripting.md §4.7). What the
+//! other side sends comes through [`NetEvents`].
 //!
 //! A handler is a thread that starts when its event fires. It is not called on the spot: it would run
 //! inside a call of its own state to the host, where a guest in WebAssembly cannot be entered.
@@ -9,19 +10,21 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use mlua::{Function, MultiValue};
 use sixm_proto::limits::MAX_NAME_BYTES;
 use sixm_security::ResourceId;
+use sixm_security::capability::Side;
 
 use crate::call::{Caller, HostResult, too_much};
 use crate::convert::IntoScript;
 use crate::generated::api::Events;
 use crate::generated::types::{ErrorKind, HandlerId, HostError, Payload, PlayerId, Receipt};
+use crate::net::NetEvents;
 use crate::scheduler::Scheduler;
 
 /// Handlers one resource may have. A script that adds one per tick finds out before it is slow.
 const MAX_HANDLERS: usize = 1024;
 
-/// The events of all resources of a side. The network ones go to the program around the host.
+/// The events of all resources of a side.
 pub(crate) struct LocalEvents {
-    network: Arc<dyn Events>,
+    net: NetEvents,
     scheduler: Arc<Scheduler>,
     handlers: Mutex<BTreeMap<ResourceId, Subscribed>>,
 }
@@ -30,9 +33,9 @@ pub(crate) struct LocalEvents {
 type Subscribed = HashMap<String, Vec<HandlerId>>;
 
 impl LocalEvents {
-    pub(crate) fn new(network: Arc<dyn Events>, scheduler: Arc<Scheduler>) -> Self {
+    pub(crate) fn new(net: NetEvents, scheduler: Arc<Scheduler>) -> Self {
         Self {
-            network,
+            net,
             scheduler,
             handlers: Mutex::default(),
         }
@@ -40,6 +43,19 @@ impl LocalEvents {
 
     fn handlers(&self) -> MutexGuard<'_, BTreeMap<ResourceId, Subscribed>> {
         self.handlers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Those that go from one side to the other.
+    pub(crate) fn net(&self) -> &NetEvents {
+        &self.net
+    }
+
+    /// An event from the other side that a resource handles and does not receive.
+    pub(crate) fn unregistered(&self, resource: ResourceId) -> Option<String> {
+        let handlers = self.handlers();
+        let mut events = handlers.get(&resource)?.keys();
+        let event = events.find(|event| self.net.is_unheard(resource, event));
+        event.cloned()
     }
 
     /// How many handlers a resource has.
@@ -50,11 +66,18 @@ impl LocalEvents {
     /// Drops the handlers of a resource.
     pub(crate) fn forget(&self, resource: ResourceId) {
         self.handlers().remove(&resource);
+        self.net.forget(resource);
     }
 
     /// Fires `event` in the resource of `caller`. Its handlers are those of this moment, so one
-    /// that goes now still gets this event.
-    pub(crate) fn fire(&self, caller: &Caller, event: &str, payload: &Payload) -> HostResult<()> {
+    /// that goes now still gets this event. `source` is the client that sent it.
+    pub(crate) fn fire(
+        &self,
+        caller: &Caller,
+        event: &str,
+        payload: &Payload,
+        source: Option<PlayerId>,
+    ) -> HostResult<()> {
         let functions = {
             let handlers = self.handlers();
             let Some(ids) = handlers.get(&caller.id()).and_then(|it| it.get(event)) else {
@@ -70,7 +93,8 @@ impl LocalEvents {
         // The tables are in the state, where they count, and each handler has its own.
         let runs = functions.into_iter().map(|function| {
             let payload = payload.clone().into_script(&lua)?;
-            Ok((function, MultiValue::from_vec(vec![payload])))
+            let source = source.into_script(&lua)?;
+            Ok((function, MultiValue::from_vec(vec![payload, source])))
         });
         let runs: Vec<(Function, MultiValue)> =
             runs.collect::<mlua::Result<_>>().map_err(too_much)?;
@@ -132,11 +156,11 @@ impl Events for LocalEvents {
     }
 
     fn trigger_local(&self, caller: &Caller, event: &str, payload: Payload) -> HostResult<()> {
-        self.fire(caller, event, &payload)
+        self.fire(caller, event, &payload, None)
     }
 
     fn register_net_event(&self, caller: &Caller, event: &str) -> HostResult<()> {
-        self.network.register_net_event(caller, event)
+        self.net.register(caller, event)
     }
 
     fn trigger_server_event(
@@ -145,7 +169,11 @@ impl Events for LocalEvents {
         event: &str,
         payload: Payload,
     ) -> HostResult<()> {
-        self.network.trigger_server_event(caller, event, payload)
+        if caller.side() == Side::Server {
+            let why = "only a client sends events to the server";
+            return Err(HostError::new(ErrorKind::InvalidArgument, why));
+        }
+        self.net.send_to_server(caller, event, &payload)
     }
 
     fn trigger_client_event(
@@ -155,7 +183,10 @@ impl Events for LocalEvents {
         target: Option<PlayerId>,
         payload: Payload,
     ) -> HostResult<Receipt> {
-        let network = &self.network;
-        network.trigger_client_event(caller, event, target, payload)
+        if caller.side() == Side::Client {
+            let why = "only the server sends events to clients";
+            return Err(HostError::new(ErrorKind::InvalidArgument, why));
+        }
+        self.net.send_to_clients(caller, event, target, &payload)
     }
 }

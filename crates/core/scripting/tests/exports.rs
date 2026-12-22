@@ -15,7 +15,6 @@ use sixm_telemetry::SystemClock;
 struct World;
 impl Convars for World {}
 impl Entities for World {}
-impl Events for World {}
 impl Kvp for World {}
 impl Players for World {}
 impl ServerEntities for World {}
