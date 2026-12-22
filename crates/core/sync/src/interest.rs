@@ -21,6 +21,13 @@ pub struct InterestDiff {
     pub left: Vec<EntityId>,
 }
 
+/// Entities one client cannot show, before the list of them grows.
+const EXCLUDED: usize = 16;
+
+fn is_excluded(excluded: &[(EntityId, Tick)], entity: EntityId) -> bool {
+    excluded.iter().any(|(other, _)| *other == entity)
+}
+
 /// The entities one client is told about. It allocates when created, and later only for a client
 /// that owns more than its share of entities.
 #[derive(Debug)]
@@ -34,6 +41,8 @@ pub struct InterestSet {
     diff: InterestDiff,
     neighbors: Vec<Neighbor>,
     ranked: Vec<Neighbor>,
+    /// What the client cannot show, and until when it is left out.
+    excluded: Vec<(EntityId, Tick)>,
 }
 
 impl InterestSet {
@@ -52,6 +61,7 @@ impl InterestSet {
                 left: Vec::with_capacity(room),
             },
             neighbors: Vec::with_capacity(room),
+            excluded: Vec::with_capacity(EXCLUDED),
             ranked: Vec::with_capacity(2 * room),
         }
     }
@@ -68,6 +78,16 @@ impl InterestSet {
         &self.members
     }
 
+    /// Leaves `entity` out from the next selection on, for as long as the configuration says: the
+    /// client could not make it appear. What the client itself simulates stays.
+    ///
+    /// There are few at a time, because a client may only report one per second.
+    pub fn exclude(&mut self, entity: EntityId, now: Tick) {
+        let until = now.wrapping_add(self.config.exclude_ticks);
+        self.excluded.retain(|(other, _)| *other != entity);
+        self.excluded.push((entity, until));
+    }
+
     /// Selects the set again and returns what changed.
     pub fn select(
         &mut self,
@@ -75,6 +95,8 @@ impl InterestSet {
         occupants: &Occupants,
         viewer: &PlayerRecord,
     ) -> &InterestDiff {
+        let now = world.now();
+        self.excluded.retain(|(_, until)| now < *until);
         self.other.clear();
         self.add_involved(world, occupants, viewer);
         let involved = self.other.len();
@@ -151,13 +173,12 @@ impl InterestSet {
             .flat_map(|vehicle| occupants.aboard(vehicle));
         let simulated =
             (0..world.slot_count()).filter_map(|slot| simulator_at(world, slot, viewer.client));
-        for entity in ped
-            .into_iter()
-            .chain(vehicle)
-            .chain(aboard)
-            .chain(simulated)
-        {
-            if world.is_live(entity) && !self.other.contains(&entity) {
+        let with = |is_mine| move |entity| (entity, is_mine);
+        let ped = ped.into_iter().map(with(true));
+        let around = vehicle.into_iter().chain(aboard).map(with(false));
+        for (entity, is_mine) in ped.chain(around).chain(simulated.map(with(true))) {
+            let is_shown = is_mine || !is_excluded(&self.excluded, entity);
+            if is_shown && world.is_live(entity) && !self.other.contains(&entity) {
                 self.other.push(entity);
             }
         }
@@ -194,9 +215,11 @@ impl InterestSet {
         }
         self.find_newcomers(world, viewer, kind, focus);
         self.ranked.extend(&self.neighbors);
-        let selected = &self.other;
+        let (selected, excluded) = (&self.other, &self.excluded);
         self.ranked.retain(|candidate| {
-            candidate.distance_sq <= reach && !selected.contains(&candidate.entity)
+            candidate.distance_sq <= reach
+                && !selected.contains(&candidate.entity)
+                && !is_excluded(excluded, candidate.entity)
         });
         self.ranked.sort_unstable();
         self.other
@@ -215,6 +238,8 @@ impl InterestSet {
             EntityKind::Ped => self.n_ped,
             EntityKind::Vehicle => self.n_vehicle,
         };
+        // They would take the places of others among the nearest.
+        let limit = limit + self.excluded.len();
         let mut want = limit;
         loop {
             let found = world.grid().nearest(focus, kind, want, &mut self.neighbors);
