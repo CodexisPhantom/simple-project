@@ -124,7 +124,7 @@ impl<'a> Payload<'a> {
 }
 
 /// Index of `name` in fields sorted by name.
-fn find(fields: &[Field], name: &str) -> Option<usize> {
+pub(super) fn find(fields: &[Field], name: &str) -> Option<usize> {
     fields
         .binary_search_by(|field| field.name.as_str().cmp(name))
         .ok()
@@ -155,13 +155,10 @@ pub(super) fn decode<'a>(
     let payload = decoder.payload;
     for (field, value) in fields.iter().zip(&payload.values) {
         if value.is_none() && !field.optional {
-            let mut name = FieldName::EMPTY;
-            // A declared name fits: the schema checked its length.
-            name.push(&field.name);
-            return Err(SchemaViolation {
-                field: name,
-                kind: ViolationKind::MissingField,
-            });
+            return Err(SchemaViolation::field(
+                &field.name,
+                ViolationKind::MissingField,
+            ));
         }
     }
     Ok(payload)
@@ -334,11 +331,7 @@ impl<'a> Reader<'a> {
     }
 
     fn list(&mut self, element: ElementType) -> Decoded<Scalar<'a>> {
-        let (expected, name) = match element {
-            ElementType::Int(range) => (int_tag(range.kind), range.kind.name()),
-            ElementType::Text(_) => (tag::TEXT, "string"),
-            ElementType::Entity => (tag::ENTITY, "entity"),
-        };
+        let (expected, name) = element.tag_and_name();
         let found = self.u8()?;
         if found != expected {
             return Err(ViolationKind::WrongType {
@@ -423,7 +416,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-const fn int_tag(kind: IntKind) -> u8 {
+pub(super) const fn int_tag(kind: IntKind) -> u8 {
     match kind {
         IntKind::U8 => tag::U8,
         IntKind::U16 => tag::U16,

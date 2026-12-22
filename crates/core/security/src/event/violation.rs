@@ -21,6 +21,13 @@ impl FieldName {
         len: 0,
     };
 
+    /// A whole dotted name, cut to the cap.
+    pub(super) fn of(name: &str) -> Self {
+        let mut field = Self::EMPTY;
+        field.push(&name[..name.floor_char_boundary(MAX_EVENT_FIELD_NAME)]);
+        field
+    }
+
     /// The name; empty when the refusal is about the payload as a whole.
     pub fn as_str(&self) -> &str {
         // Only whole `&str`s are appended, so this never falls back.
@@ -87,6 +94,13 @@ impl SchemaViolation {
             kind,
         }
     }
+
+    pub(super) fn field(name: &str, kind: ViolationKind) -> Self {
+        Self {
+            field: FieldName::of(name),
+            kind,
+        }
+    }
 }
 
 impl fmt::Display for SchemaViolation {
@@ -110,10 +124,11 @@ impl std::error::Error for SchemaViolation {}
 /// The reasons a payload is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ViolationKind {
-    /// The payload is longer than the event declares; nothing was read.
+    /// The payload is longer than the event declares. Nothing was read, or the
+    /// named field is the one that does not fit.
     #[error("{len} bytes, over the {max}-byte maximum")]
     PayloadTooLarge {
-        /// Received length.
+        /// Length received, or reached.
         len: usize,
         /// Declared maximum.
         max: usize,
@@ -185,6 +200,9 @@ pub enum ViolationKind {
     /// An enum index names no declared literal.
     #[error("no enum literal has index {0}")]
     UnknownLiteral(u8),
+    /// A string to send is none of the declared literals.
+    #[error("not one of the declared literals")]
+    NotALiteral,
     /// A list has more elements than a list may hold.
     #[error("{count} elements, over the {max}-element maximum")]
     TooManyElements {
