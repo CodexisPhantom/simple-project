@@ -162,6 +162,40 @@ impl Default for EnvironmentConfig {
     }
 }
 
+/// Everything the server decides for its players.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayersConfig {
+    /// Snapshots per second, 30 at most.
+    pub snapshot_hz: u16,
+    /// What a snapshot holds.
+    pub snapshot: SnapshotConfig,
+    /// Who sees what.
+    pub interest: InterestConfig,
+    /// Who simulates what.
+    pub ownership: OwnershipConfig,
+    /// What an update may claim.
+    pub limits: Limits,
+    /// Where a new player appears.
+    pub spawn_position: [f32; 3],
+    /// Model id of the ped of a player.
+    pub ped_model: u64,
+}
+
+impl Default for PlayersConfig {
+    /// 20 snapshots per second (networking.md §4), and the defaults of the rest.
+    fn default() -> Self {
+        Self {
+            snapshot_hz: 20,
+            snapshot: SnapshotConfig::default(),
+            interest: InterestConfig::default(),
+            ownership: OwnershipConfig::default(),
+            limits: Limits::default(),
+            spawn_position: [0.0; 3],
+            ped_model: 0,
+        }
+    }
+}
+
 /// Ticks per second of the simulation (networking.md §4).
 pub(crate) const TICK_HZ: f32 = 30.0;
 
