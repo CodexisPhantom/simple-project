@@ -147,6 +147,12 @@ impl Replica {
         }
     }
 
+    /// What is known of one entity.
+    pub fn get(&self, entity: EntityId) -> Option<&Known> {
+        let handle = self.handles.lookup(entity)?;
+        self.known.get(usize::from(handle.index()))?.as_ref()
+    }
+
     /// The entities this client simulates, by the newest echo.
     pub fn own(&self) -> impl Iterator<Item = &Known> {
         self.entities().filter(|known| self.is_own(known))

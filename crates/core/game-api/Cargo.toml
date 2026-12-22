@@ -7,8 +7,14 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = []
+# A game that is not there, for bots and tests.
+fake = ["dep:sixm-telemetry"]
+
 [dependencies]
 sixm-common = { path = "../common", version = "0.1.0" }
+sixm-telemetry = { path = "../telemetry", version = "0.1.0", optional = true }
 thiserror = { workspace = true }
 
 # The workspace lint table cannot be inherited alongside the cargo lint that

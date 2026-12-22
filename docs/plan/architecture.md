@@ -84,6 +84,7 @@ flowchart BT
   sync[sixm-sync] --> proto
   sync --> world
   gameapi[sixm-game-api] --> common
+  gameapi -. "fake feature" .-> telemetry
   security[sixm-security] --> proto
   resources[sixm-resources] --> security
   scripting[sixm-scripting] --> resources
