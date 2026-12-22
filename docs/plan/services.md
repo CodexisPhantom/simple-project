@@ -1263,8 +1263,9 @@ links a fake game it would not use here, so that request is withdrawn (M8-010 no
   cover the QUIC session between the client DLL and the game server. **If that fails:** the launcher opens a
   loopback IPC channel and relays the session, the same relay [launcher.md](launcher.md) describes for its
   connect target; it is no longer on the ticket path. That is an ADR plus one step in M8 (open question 9).
-  The spike 6 probe is implemented; in-game verification is pending and no result is recorded yet
-  (networking.md §2.3).
+  **Result:** the relay is not needed. The DLL reaches a LAN server directly under larp-amd, ReVictory and
+  vodka-rdna; larp is not measured ([networking.md](networking.md) §2.3). HTTPS would use the same
+  `ws2_32` path, but it was not tested and v1 does not need it.
 - **Hosting and TLS: resolved (open question 1).** TLS terminates in-process with `rustls`; there is
   no reverse proxy and `X-Forwarded-For` is never trusted. Production packaging of the services
   (binary, systemd unit, TLS/ACME wiring, database provisioning) is M10-010, not an M8 hosting
@@ -1300,8 +1301,8 @@ links a fake game it would not use here, so that request is withdrawn (M8-010 no
    account data beyond the `AccountId` their server already logged from a ticket (§7, §10).
 9. **Client-side outbound networking under larp (M1 spike 6).** Resolved for the services: the launcher
    requests the join ticket ([security.md](security.md) §7.2), so no HTTPS call leaves the game process and
-   the ticket relay described in part 7 is not needed. What stays open is the QUIC session itself; if spike 6
-   fails there, the launcher relay is the fallback (an ADR plus one step in M8).
+   the ticket relay described in part 7 is not needed. The QUIC session itself also works without a relay
+   (spike 6, [networking.md](networking.md) §2.3).
 10. **Developer-mode local ids (M3).** Proposed: client-generated, stored in the client config dir, unsigned,
     optionally protected by a shared `join_secret`. Signing them with the server's identity key would make
     them unforgeable but still local. Needs the owner's call before step 3.
