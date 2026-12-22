@@ -52,12 +52,12 @@ pub mod version;
 
 pub use bitbuf::{BitReader, BitWriter};
 pub use control::{
-    AdvertisedFile, AdvertisedResource, CapKind, ControlMessage, CreateDenyReason, DenyReason,
-    EntityKind, HELLO_MAGIC, HELLO_MAX_BYTES, Hello, JOIN_TICKET_BYTES, LeaveReason,
-    MAX_DEV_NAME_BYTES, Owner, REJECT_AUTH, REJECT_BANNED, REJECT_BUILD, REJECT_CAPACITY,
-    REJECT_PROTOCOL, Reject, RejectCode, ResourceFileHeader, ResourceWant, Seat, TakebackReason,
-    TransferFailReason, WantFile, Welcome, frame_control, read_control, read_hello,
-    read_hello_versions,
+    AdvertisedFile, AdvertisedResource, BagScope, BagValue, CapKind, ControlMessage,
+    CreateDenyReason, DenyReason, EntityKind, HELLO_MAGIC, HELLO_MAX_BYTES, Hello,
+    JOIN_TICKET_BYTES, LeaveReason, MAX_DEV_NAME_BYTES, Owner, REJECT_AUTH, REJECT_BANNED,
+    REJECT_BUILD, REJECT_CAPACITY, REJECT_PROTOCOL, Reject, RejectCode, ResourceFileHeader,
+    ResourceWant, Seat, TakebackReason, TransferFailReason, WantFile, Welcome, frame_control,
+    read_control, read_hello, read_hello_versions,
 };
 pub use datagram::{DatagramDecoder, DatagramEncoder, DatagramHeader, DatagramKind};
 pub use echo::{EchoDecoder, EchoEncoder, EchoHeader};
