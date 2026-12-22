@@ -57,7 +57,7 @@ command handlers are invoked through.
   accepted, a wrong one rejected), a restricted command without its grant refused, and
   `ExecuteCommand` reaching the registered handler.
 - A bot-driven test (`cargo test -p sixm-server --test command_chat`) sends a chat command from a
-  `sixm-bot` client and observes the handler. A line of the chat is a net event, so this one waits for
+  client over `sixm-net` and observes the handler. A line of the chat is a net event, so this one waits for
   M6-007.
 - `cargo bench -p sixm-scripting --bench export` asserts `export/call` <= 5 µs and `command/parse`
   <= 5 µs in their bodies ([scripting.md](../scripting.md#6-tests-and-benchmarks) steps 10 and 11).
