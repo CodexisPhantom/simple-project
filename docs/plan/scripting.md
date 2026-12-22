@@ -1219,8 +1219,11 @@ Four obligations in v1 keep the door open, all cheap:
 What the wasmtime backend adds: memory limits through `StoreLimits`, CPU through epoch interruption or
 fuel instead of an interrupt, no `debug` library and no bytecode question at all, and Rust,
 JS/TS, C# and C++ guests that are memory-safe by construction. It also removes R9 for those languages,
-which is why D14 lists it ([ADR-0014](decisions/0014-later-scope.md)). It is a placeholder milestone with no issues; the only M6 work is the seam
-and the `RecordBackend` test of part 5 step 20.
+which is why D14 lists it ([ADR-0014](decisions/0014-later-scope.md)). It is a placeholder milestone
+with no issues; the only M6 work is the seam and the `RecordBackend` test of part 5 step 20. That is
+`tests/backends`: one suite for the lifecycle, events, exports, commands and callbacks, run on `LuaHost`
+and on a host whose resources are Rust. Two functions of `handlers` have no counterpart in Luau:
+`on-stop` and `on-tick` are called in the second one only.
 
 ## Implementation plan
 
@@ -1253,7 +1256,8 @@ src/
   profiler.rs                 counters, EWMA, snapshots, NDJSON export
   diagnostics.rs              ScriptError construction, chunk-name mapping, trace rewriting
   debugger.rs                 DAP listener and line-hook bridge (dev mode, later milestone)
-  host.rs                     LuaHost: owns the states, implements ScriptBackend, wires the api traits
+  backend.rs                  ScriptBackend, which every host of scripts implements, and LuaHost as one
+  host.rs                     LuaHost: owns the states, wires the api traits
   call.rs, glue.lua           one call into the host: caller, capability check, audit, errors as text
   convert.rs, payload.rs      the conversions of §2.4
   handlers.rs                 the functions a script gave to the host
@@ -1344,15 +1348,16 @@ pub struct Config {
     pub dev_mode: bool,
 }
 
-pub trait ScriptBackend {
-    fn start(&mut self, package: &ResourcePackage, capabilities: &CapabilitySet)
-        -> Result<ResourceId>;
-    fn stop(&mut self, resource: ResourceId) -> Result<()>;
-    fn tick(&mut self, now: TickInstant) -> TickReport;
-    fn dispatch_event(&mut self, route: &EventRoute, payload: &Payload) -> Result<Dispatch>;
-    fn call_export(&mut self, target: ResourceId, name: &str, args: &Payload) -> Result<Payload>;
-    fn run_command(&mut self, target: ResourceId, ctx: &CommandContext) -> Result<()>;
-    fn snapshot(&self) -> ProfilerSnapshot;
+/// What a program needs of the host of its scripts. `Backend` is of `sixm-resources`, which
+/// may not know this crate: `check`, `start`, `stop`, `take_ended` and `note`, for a `Lifecycle`.
+pub trait ScriptBackend: Backend {
+    fn tick(&mut self) -> TickReport;
+    fn dispatch_event(&mut self, resource: ResourceId, event: &str, payload: &Payload,
+        source: Option<PlayerId>) -> HostResult<()>;
+    fn call_export(&mut self, resource: ResourceId, name: &str, args: Payload)
+        -> HostResult<Payload>;
+    fn run_command(&mut self, source: Option<PlayerId>, line: &str) -> HostResult<()>;
+    fn snapshot(&self) -> Vec<ResourceProfile>;
 }
 
 pub struct LuaHost { /* states, registries, budgets */ }
@@ -1411,7 +1416,6 @@ impl Vm {
 }
 
 pub struct ScriptError { /* the fields of §7.4 */ }
-pub struct ProfilerSnapshot { pub at: TickInstant, pub resources: Vec<ResourceProfile> }
 pub struct ResourceProfile { /* the fields of §7.5 */ }
 ```
 
