@@ -13,15 +13,18 @@
 //! Use `unsafe`.
 //!
 //! # Depends on
-//! `sixm-common` only.
+//! `sixm-common`, and `sixm-telemetry` for the clock of the fake.
 //!
 //! # Entry points
-//! The traits listed above, `Error` and `Result`.
+//! The traits listed above, `Error` and `Result`; `FakeGame` (module `fake`, behind the `fake`
+//! feature), which implements all of them without a game.
 #![forbid(unsafe_code)]
 
 pub mod camera;
 pub mod entity;
 pub mod error;
+#[cfg(feature = "fake")]
+pub mod fake;
 pub mod frame;
 pub mod game;
 pub mod geometry;
