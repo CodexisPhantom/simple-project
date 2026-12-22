@@ -1037,7 +1037,8 @@ anything before it.
 | In-game | `sixm-client` in the layer | the client process holds no credential; a UI page reaches no network, no other origin and no file (§11 item 5) |
 
 Fuzz targets 1-3 land with step 3/5 (M3), 4-6 with M6 (step 15), 7 with M7. Each target runs a
-60 s budget per PR and a 300 s run on the weekly schedule; the `fuzz` crates are separate workspaces because
+60 s budget per PR and a 300 s run on the weekly schedule, targets 5 and 6 four times as long because
+each of their runs starts a whole host; the `fuzz` crates are separate workspaces because
 cargo-fuzz needs nightly and the project toolchain is pinned stable.
 
 ### 7. Spike dependencies

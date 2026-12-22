@@ -1265,6 +1265,7 @@ src/
     version.rs                generated: API version constant
 tests/                        through the public API only
 benches/                      lua_call.rs, scheduler.rs, event.rs, state.rs, vm.rs, export.rs, tick.rs
+fuzz/                         a workspace of its own: host_function, lua_chunk (security.md §8.1)
 ```
 
 `crates/core/resources` — `sixm-resources`:
@@ -2213,7 +2214,7 @@ a regression fails a test instead of sitting unread in a report
 | 20 | `RecordBackend` passes the shared lifecycle, event and export suite | the same event and export integration tests run against both backends | — | — |
 | 21 | the runner finds and orders spec files; a failing spec sets the exit code | a server spec asserts state; a client spec drives the fake game | `sixm test` for the example resource in CI | — |
 | 22 | breakpoint set, hit, resume, step | a paused server resumes on `continue` and the tick catches up | — | — |
-| 23 | the fuzz corpus runs clean for 10 minutes per target in CI | a fuzzed payload never produces a Lua call, and a fuzzed chunk name never escapes the resource prefix | — | — |
+| 23 | the fuzz targets run clean for 4 minutes per PR and 20 minutes per week in CI | a fuzzed payload never produces a Lua call, and a fuzzed chunk name never escapes the resource prefix | — | — |
 | 24 | caps checked on the advertisement before any byte; hash mismatch deletes staging and starts nothing; tampered cache rehashes and refetches once | server advertises, bot client fetches only missing files, promotes, starts its client script; second join fetches nothing | bot joins twice: first join transfers, second transfers zero bytes | fetch of a 1 MiB package over loopback inside the join timeout; no allocation on the tick thread (transfer runs off-tick) |
 | 25 | quota boundaries per key, per resource and total; write survives a simulated crash (tmp+rename); another resource cannot name this store | script sets a key, server restarts, script reads it back | — | — |
 | 26 | deny wins over allow regardless of order; transitive groups; cycle in `add_principal` resolves without hanging; console source bypasses ACE, player source does not | bot with `identifier:dev:` principal + `command.kick` allow runs the restricted command; without it, refused and counted | bot scenario for both halves | `ace/check` is set membership over the resolved set; asserted ≤ 1 µs alongside `lua/host_call` |
