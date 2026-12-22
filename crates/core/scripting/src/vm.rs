@@ -16,6 +16,9 @@ use crate::sandbox;
 /// Between the message of an error and its trace.
 const TRACE: &str = "\nstack traceback:\n";
 
+/// How an error of the host starts when the resource lacks a capability.
+const DENIED: &str = "capability-denied: ";
+
 /// Whether a script ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
@@ -140,6 +143,9 @@ impl Vm {
             // What a script caught is not what ended it.
             match ended.refusal.filter(|it| message.ends_with(&it.0)) {
                 Some((refusal, place)) => (place, ErrorKind::Sandbox, refusal),
+                None if message.starts_with(DENIED) => {
+                    (place, ErrorKind::CapabilityDenied, message)
+                }
                 None => (place, ErrorKind::Runtime, message),
             }
         };
