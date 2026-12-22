@@ -1,23 +1,15 @@
-//! What a run leaves behind: a summary line, and the position log (observability.md §6).
+//! What a run leaves behind: a summary line, and the position logs (observability.md §6).
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sixm_common::{EntityId, Tick};
+use sixm_client_core::{LogInfo, ObserverLog, OwnerLog};
 use sixm_net::record::ReplayOutcome;
 use sixm_net::sim::SimConfig;
-use sixm_proto::version::encode_version;
-use sixm_proto::{PROTOCOL, PedState};
-use sixm_telemetry::position_log::{
-    EventKind, EventSample, PeerId, PositionLogHeader, PositionLogStats, PositionLogWriter, Sample,
-    SampleFlags, SampleRole, SessionId,
-};
+use sixm_telemetry::position_log::PositionLogStats;
 
 use crate::bot::Trail;
-
-/// Seat of a sample that is not in a vehicle.
-const NO_SEAT: u8 = 255;
 
 /// What was counted during a run.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -208,65 +200,41 @@ impl fmt::Display for Report {
     }
 }
 
-/// Where the ped of the bot was. Bots write the role of the owner only.
-pub struct PositionLog(PositionLogWriter);
+/// The position logs of one session. Each is there if it was asked for.
+#[derive(Default)]
+pub struct PositionLogs {
+    /// Where the ped of the bot was.
+    pub owner: Option<OwnerLog>,
+    /// Where the bot saw the others.
+    pub observer: Option<ObserverLog>,
+}
 
-impl PositionLog {
-    /// Creates the file.
+impl PositionLogs {
+    /// Creates the files.
     pub fn create(
-        path: &Path,
-        name: &str,
-        welcome: &sixm_proto::Welcome,
-        start_unix_ms: i64,
+        owner: Option<&Path>,
+        observer: Option<&Path>,
+        info: &LogInfo<'_>,
     ) -> sixm_telemetry::Result<Self> {
-        let header = PositionLogHeader {
-            role: SampleRole::Owner,
-            protocol_version: u32::from(encode_version(PROTOCOL)),
-            tick_rate_hz: u32::from(welcome.tick_hz),
-            game_build: None,
-            first_tick: welcome.server_tick,
-            // The server names no run yet that the logs of its players could share (M4-009).
-            session: SessionId(0),
-            peer: PeerId(welcome.session as u16),
-            start_unix_ms,
-            label: name.to_owned(),
-        };
-        PositionLogWriter::create(path, header).map(Self)
+        Ok(Self {
+            owner: owner.map(|path| OwnerLog::create(path, info)).transpose()?,
+            observer: observer
+                .map(|path| ObserverLog::create(path, info))
+                .transpose()?,
+        })
     }
 
-    /// Writes where the ped is in `tick`.
-    pub fn sample(&self, tick: Tick, entity: EntityId, ped: &PedState) {
-        self.0.sample(&Sample {
-            tick: tick.0,
-            entity_index: entity.index(),
-            entity_generation: u32::from(entity.generation()),
-            flags: SampleFlags::OWNER_IS_SELF,
-            seat: NO_SEAT,
-            position: ped.position,
-            heading_rad: ped.yaw,
-            speed_mps: ped.speed,
-        });
-    }
-
-    /// Writes what happened to the ped.
-    pub fn event(&self, tick: Tick, entity: EntityId, event: EventKind) {
-        self.0.event(&EventSample {
-            event,
-            tick: tick.0,
-            entity_index: entity.index(),
-            entity_generation: u32::from(entity.generation()),
-            other_peer: 0,
-        });
-    }
-
-    #[cfg(test)]
-    pub fn writer(&self) -> &PositionLogWriter {
-        &self.0
-    }
-
-    /// Writes what is left and closes the file.
-    pub fn finish(self) -> sixm_telemetry::Result<PositionLogStats> {
-        self.0.finish()
+    /// Writes what is left and closes the files. Gives what is in both together.
+    pub fn finish(self) -> sixm_telemetry::Result<Option<PositionLogStats>> {
+        let owner = self.owner.map(OwnerLog::finish).transpose();
+        let observer = self.observer.map(ObserverLog::finish).transpose();
+        let both = owner?.into_iter().chain(observer?);
+        Ok(both.reduce(|a, b| PositionLogStats {
+            written: a.written + b.written,
+            dropped: a.dropped + b.dropped,
+            write_errors: a.write_errors + b.write_errors,
+            bytes: a.bytes + b.bytes,
+        }))
     }
 }
 

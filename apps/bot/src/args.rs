@@ -15,7 +15,8 @@ use crate::scenario::Scenario;
 
 pub const USAGE: &str = "\
 usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave] [--duration <n>s|<n>m]
-                [--name <name>] [--position-log <path>]
+                [--name <name>]
+                [--position-log <path>] [--observer-log <path>]
                 [--record <path>] [--record-max-mb <n>]
                 [--rtt-ms <n>] [--loss <part>] [--seed <n>] [--protocol <major>.<minor>]
        sixm-bot --replay <path>
@@ -26,6 +27,7 @@ usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave] [--duration <n
   --duration       how long it stays each time, in seconds or minutes (default: 60s)
   --name           its name on a developer-mode server (default: bot-<process id>)
   --position-log   file for where its ped was on each tick
+  --observer-log   file for where it saw the others on each tick
   --record         file for everything the bot receives and sends
   --record-max-mb  largest size of that file, in MB (default: 256)
   --rtt-ms         simulated round trip to the server, in ms (default: 0)
@@ -62,6 +64,7 @@ pub struct Options {
     pub duration: Duration,
     pub name: String,
     pub position_log: Option<PathBuf>,
+    pub observer_log: Option<PathBuf>,
     pub record: Option<PathBuf>,
     /// Size cap of the recording, in MB.
     pub record_max_mb: u64,
@@ -77,6 +80,7 @@ impl Default for Options {
             duration: Duration::from_secs(60),
             name: format!("bot-{}", std::process::id()),
             position_log: None,
+            observer_log: None,
             record: None,
             record_max_mb: DEFAULT_MAX_MB,
             link: SimConfig::symmetric(Duration::ZERO, 0.0, 0),
@@ -113,6 +117,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, String> {
             "--duration" => options.duration = duration(&value()?.to_string_lossy())?,
             "--name" => options.name = value()?.to_string_lossy().into_owned(),
             "--position-log" => options.position_log = Some(PathBuf::from(value()?)),
+            "--observer-log" => options.observer_log = Some(PathBuf::from(value()?)),
             "--record" => options.record = Some(PathBuf::from(value()?)),
             "--record-max-mb" => {
                 options.record_max_mb = number(flag, &value()?, |&megabytes| megabytes > 0)?;
@@ -144,8 +149,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, String> {
             "--record needs a --name of at most {MAX_NAME} bytes"
         ));
     }
-    if options.position_log.is_some() && options.scenario == Scenario::JoinLeave {
-        return Err("a --position-log holds one session, and join_leave has three".to_owned());
+    let has_log = options.position_log.is_some() || options.observer_log.is_some();
+    if has_log && options.scenario == Scenario::JoinLeave {
+        return Err("a position log holds one session, and join_leave has three".to_owned());
     }
     Ok(Mode::Play(Box::new(options)))
 }
@@ -216,6 +222,7 @@ mod tests {
             "ann",
             "--position-log",
             "a.plog",
+            "--observer-log=b.plog",
             "--record=a.sixmrec",
             "--record-max-mb",
             "5",
@@ -230,6 +237,7 @@ mod tests {
             duration: Duration::from_secs(120),
             name: "ann".to_owned(),
             position_log: Some(PathBuf::from("a.plog")),
+            observer_log: Some(PathBuf::from("b.plog")),
             record: Some(PathBuf::from("a.sixmrec")),
             record_max_mb: 5,
             link: SimConfig::exit_run(7),
@@ -275,6 +283,11 @@ mod tests {
                 "--server=1.1.1.1:1",
                 "--scenario=join_leave",
                 "--position-log=a",
+            ],
+            &[
+                "--server=1.1.1.1:1",
+                "--scenario=join_leave",
+                "--observer-log=a",
             ],
             &["--replay"],
             &["--replay", "a", "--server=1.1.1.1:1"],

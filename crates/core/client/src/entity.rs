@@ -153,14 +153,14 @@ impl RemoteEntities {
     pub fn receive(&mut self, received: &Received<'_>) {
         self.newest = self.newest.max(received.tick);
         for sent in received.records {
-            if received.is_echo {
+            if received.is_echo() {
                 self.is_local(sent.entity);
             }
             let Some(remote) = self.find(sent.entity) else {
                 continue;
             };
             remote.seen = remote.seen.max(received.tick);
-            if received.is_echo {
+            if received.is_echo() {
                 remote.buffer.clear();
                 remote.shown = None;
             } else {
@@ -253,6 +253,13 @@ impl RemoteEntities {
     pub fn shown(&self) -> impl Iterator<Item = (EntityId, Shown)> {
         let shown = |remote: &'_ Remote| Some((remote.entity, remote.shown?));
         self.entities.iter().filter_map(shown)
+    }
+
+    /// Like [`shown`](Self::shown), of those a player sees: the ones that are in the game.
+    pub fn visible(&self) -> impl Iterator<Item = (EntityId, Shown)> {
+        let is_there = |remote: &&Remote| matches!(remote.body, Body::There(_));
+        let shown = |remote: &'_ Remote| Some((remote.entity, remote.shown?));
+        self.entities.iter().filter(is_there).filter_map(shown)
     }
 
     /// What an entity is in the game. `None` while it is not there.

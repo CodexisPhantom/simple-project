@@ -938,6 +938,7 @@ crates/core/client/src/
   environment.rs     the server's time of day and weather applied to the game (§4.1)
   connect.rs         ConnectState machine over sixm-net
   body.rs            how an entity gets into the game and out of it: spawns in flight, retries
+  position_log.rs    what the exit test compares: own and shown positions per tick
   session.rs         Session: server parameters, replica, tick clock
   entity.rs          RemoteEntities: table, spawn and despawn through game-api, moves per frame
   ownership.rs       Client-side ownership and seat state

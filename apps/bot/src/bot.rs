@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sixm_client_core::{Change, Session};
+use sixm_client_core::{Change, OwnerLog, Session};
 use sixm_common::{EntityId, Tick};
 use sixm_game_api::fake::{Controls, FakeGame, SPRINT_SPEED};
 use sixm_game_api::{Game, ModelKey, PlayerState, Vec3};
@@ -15,7 +15,7 @@ use sixm_telemetry::position_log::EventKind;
 use sixm_telemetry::{Clock, MonotonicUs};
 use sixm_world::WorldDigest;
 
-use crate::report::{Counts, PositionLog};
+use crate::report::{Counts, PositionLogs};
 use crate::scenario::Scenario;
 
 /// Fastest that is still a walk or a run, in m/s, well inside what the server allows for them
@@ -55,7 +55,7 @@ pub struct Bot {
     ticked: Option<Tick>,
     /// Whether the last frame had an entity without news in time.
     is_stalled: bool,
-    log: Option<PositionLog>,
+    logs: PositionLogs,
     pub counts: Counts,
 }
 
@@ -64,7 +64,7 @@ impl Bot {
     pub fn new(
         welcome: &Welcome,
         scenario: Scenario,
-        log: Option<PositionLog>,
+        logs: PositionLogs,
         clock: Arc<dyn Clock>,
     ) -> Self {
         let now = clock.monotonic_us();
@@ -78,7 +78,7 @@ impl Bot {
             trail: None,
             ticked: None,
             is_stalled: false,
-            log,
+            logs,
             counts: Counts::default(),
             clock,
         }
@@ -129,8 +129,13 @@ impl Bot {
         self.counts.bytes_in += datagram.len() as u64;
         // One that names an entity whose announcement is on its way cannot be read yet.
         let now = self.clock.monotonic_us();
-        if self.client.receive(datagram, now).is_err() {
-            self.counts.unreadable += 1;
+        match self.client.receive(datagram, now) {
+            Ok(echo) => {
+                if let (Some(log), Some(echo)) = (&mut self.logs.owner, echo) {
+                    log.echoed(echo, now);
+                }
+            }
+            Err(_) => self.counts.unreadable += 1,
         }
         let remote = self.client.replica().remote().count();
         if remote != self.counts.remote {
@@ -169,9 +174,6 @@ impl Bot {
             start,
             end: state.position,
         });
-        if let Some(log) = self.log.as_ref().filter(|_| avatar.is_own) {
-            log.sample(tick, avatar.entity, &state);
-        }
 
         let input = InputFrame {
             move_axis: controls.move_axis,
@@ -180,6 +182,9 @@ impl Bot {
             tick,
         };
         let owned = [(avatar.entity, EntityState::Ped(state))];
+        if let Some(log) = self.logs.owner.as_mut().filter(|_| avatar.is_own) {
+            log.sent(tick, now, &owned);
+        }
         match self
             .client
             .replica()
@@ -198,7 +203,15 @@ impl Bot {
     fn look(&mut self, now: MonotonicUs) {
         let game = self.avatar.as_ref().map(|avatar| avatar.game.world());
         let moves = self.client.show(game, now);
+        if let Some(log) = &mut self.logs.observer {
+            let rtt = self.logs.owner.as_ref().and_then(OwnerLog::rtt_us);
+            log.frame(&self.client, now, rtt);
+        }
+        let server_tick = self.client.clock().server_time(now.0).tick;
         for change in self.client.changes() {
+            if let Some(log) = &self.logs.observer {
+                log.change(server_tick, change);
+            }
             match change {
                 Change::Appeared { entity, after_us } => {
                     tracing::info!(?entity, after_us, "an entity appeared");
@@ -254,8 +267,7 @@ impl Bot {
     /// Ends the position log.
     pub fn finish(self) -> (Counts, sixm_telemetry::Result<()>) {
         let mut counts = self.counts;
-        let finished = self.log.map(PositionLog::finish).transpose();
-        let finished = finished.map(|stats| counts.log = stats);
+        let finished = self.logs.finish().map(|stats| counts.log = stats);
         (counts, finished)
     }
 
@@ -297,7 +309,7 @@ impl Bot {
                 }
             }
         };
-        if let (Some(log), Some(event)) = (&self.log, event) {
+        if let (Some(log), Some(event)) = (&self.logs.owner, event) {
             log.event(tick, entity, event);
         }
     }

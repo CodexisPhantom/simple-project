@@ -90,6 +90,12 @@ impl TickClock {
         }
     }
 
+    /// The time of the server minus the time here, in µs, as far as it is known.
+    pub fn offset_us(&self) -> i64 {
+        let origin = i64::from(self.origin.0) * self.tick_us;
+        origin + self.offset_us
+    }
+
     /// The next tick to simulate. To be called once per tick; `None` when this side ran ahead and
     /// has to wait for one.
     pub fn next(&mut self, now_us: i64) -> Option<Tick> {

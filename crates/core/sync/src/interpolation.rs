@@ -167,7 +167,7 @@ impl InterpolationBuffer {
             return Some((*first, Source::Between));
         };
         let part = at.since(*tick) / TickTime::from(*next).since(*tick);
-        let state = interpolate(first, second, part, Discrete::First);
+        let state = between(first, second, part);
         Some((state, Source::Between))
     }
 }
@@ -177,6 +177,12 @@ impl InterpolationBuffer {
 enum Discrete {
     First,
     Second,
+}
+
+/// The state at `part` of the way from `first` to `second`, from 0 to 1. What has nothing in
+/// between, such as flags, is that of `first`.
+pub fn between(first: &EntityState, second: &EntityState, part: f32) -> EntityState {
+    interpolate(first, second, part, Discrete::First)
 }
 
 /// The state at `part` of the way from `first` to `second`.
@@ -314,6 +320,24 @@ impl InterpolationClock {
     /// How far [`render_time`](Self::render_time) is behind the newest arrivals.
     pub fn delay_ms(&self) -> f32 {
         self.delay_ms
+    }
+
+    /// The time of the server at `now_us`, as it arrives here: behind by the shortest way a
+    /// datagram took.
+    pub fn server_time(&self, now_us: i64) -> TickTime {
+        self.ticks.at(now_us, 0)
+    }
+
+    /// The time of the server minus the time here, in µs.
+    pub fn offset_us(&self) -> i64 {
+        self.ticks.offset_us()
+    }
+
+    /// By how much that may be wrong, in µs: how late the best of the last arrivals was. `None`
+    /// before the first.
+    pub fn uncertainty_us(&self) -> Option<u32> {
+        let late = &self.late[..self.arrivals.min(ARRIVALS)];
+        late.iter().copied().min()
     }
 
     /// The next tick to simulate, see [`TickClock::next`].

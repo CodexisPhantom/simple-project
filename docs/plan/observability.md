@@ -554,7 +554,7 @@ than it saves: see the size estimate below).
 | 48 | 2 | peer id |
 | 50 | 2 | sample period in ticks (1) |
 | 52 | 8 | start unix ms |
-| 60 | 4 | reserved |
+| 60 | 4 | records the writer lost, written when the file is closed; more than 0 and the comparison refuses the log |
 | 64 | 64 | label, UTF-8, NUL-padded |
 
 `SAMPLE`, kind 1:
@@ -578,7 +578,9 @@ than it saves: see the size estimate below).
 5 ownership_gained, 6 ownership_lost, 7 disconnect, 8 reconnect), 2 reserved, tick u32, entity
 index u32, generation u32, other peer id u64, 8 reserved. This is what makes the D1 "join or leave
 visible within 2 s" check computable from the same two files: `observer.join_visible(peer).tick −
-owner.own_spawn_done.tick ≤ 60` (2 s × 30 Hz).
+owner.own_spawn_done.tick ≤ 60` (2 s × 30 Hz). For an owner that was there first, the time counts from
+the observer's own start, the first tick of its header. The other peer may be 0: the protocol does not
+tell an observer whose ped it sees, and the entity id is enough.
 
 `CLOCK`, kind 3: kind, 3 reserved, tick u32, offset µs i64, RTT µs u16, uncertainty µs u16,
 4 reserved, local monotonic µs u64.
@@ -589,12 +591,21 @@ Every record is 32 bytes so the reader is a fixed stride over a memory map and t
 Owner samples are written at the tick rate (30 Hz), independent of the 30 Hz `StateUpdate` and the
 20 Hz snapshot rates: the log follows the simulation, not the wire.
 
+Both roles are written by `crates/core/client/src/position_log.rs`, for the client and the bot alike:
+
+- An owner learns the tick of its sample from the echo ([networking.md §7](networking.md)): the server
+  names the update it had in that tick. Its own count of ticks is off by the way to the server, which
+  at a sprint is more than the threshold. A tick without a new update is left out, and so is the one
+  after a lost echo, since nothing says in which of the two the update came.
+- An observer shows moments between two ticks. For each whole tick that went by between two frames it
+  writes where the entity passed on the straight line between the two.
+
 Size, 30-minute test: an owner writes its ped and, when driving, its vehicle: 2 records/tick →
 30 × 2 × 32 B = 1.9 kB/s → **3.5 MB per 30 min**. An observer writes the 10 entities in its
 interest set (7 peds + 3 vehicles, [networking.md §10.2](networking.md)): 30 × 10 × 32 B =
-9.6 kB/s → **17 MB per 30 min**. A bot writes the owner role only (it owns its own ped; its
-rendered view is nobody's evidence): 3.5 MB — one role per file keeps the header's `role` byte
-honest. Total for the D1 run ≈ 3.5 + 17 + 6 × 3.5 ≈ **42 MB**, written by a writer thread, never
+9.6 kB/s → **17 MB per 30 min**. One role per file keeps the header's `role` byte honest. In the D1
+run a bot writes the owner role only: 3.5 MB. It can write what it saw as well (`--observer-log`), to
+test the comparison without a game. Total for the D1 run ≈ 3.5 + 17 + 6 × 3.5 ≈ **42 MB**, written by a writer thread, never
 compressed.
 
 ### 6.3 Comparison and the D1 thresholds
