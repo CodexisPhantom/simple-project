@@ -1,0 +1,242 @@
+//! Threads and timeouts: what a script wants to go on with later (scripting.md §4.5).
+//!
+//! A thread is a coroutine and an entry in a queue, with no stack of the system behind it. The queue
+//! is one for all resources of a side, so whoever has waited longest is next, also when a tick had no
+//! time left for it.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use mlua::Thread;
+use sixm_security::ResourceId;
+use sixm_telemetry::Clock;
+
+use crate::call::{Caller, HostResult};
+use crate::generated::api::Timers;
+use crate::generated::types::{ErrorKind, HandlerId, HostError, ThreadId, TimerId};
+
+/// Timeouts one resource may have open. They are kept outside its memory.
+const MAX_TIMEOUTS: usize = 1024;
+
+/// When something is due in microseconds, and which was made first.
+type Place = (i64, u64);
+
+/// What is due.
+pub(crate) enum Work {
+    /// A coroutine that waits, or did not start yet.
+    Thread(Thread),
+    /// A function that becomes a coroutine when its time has come.
+    Timeout(HandlerId),
+}
+
+pub(crate) struct Entry {
+    pub(crate) resource: ResourceId,
+    pub(crate) work: Work,
+    /// Its place, which it keeps when a tick has no time for it.
+    place: Place,
+}
+
+pub(crate) struct Scheduler {
+    clock: Arc<dyn Clock>,
+    started_us: i64,
+    queue: Mutex<Queue>,
+}
+
+#[derive(Default)]
+struct Queue {
+    due: BTreeMap<Place, Entry>,
+    /// Where the timeouts are, by the number their script knows.
+    timeouts: BTreeMap<(ResourceId, TimerId), Place>,
+    made: u64,
+    /// The time of the tick that runs. All of it happens at once, so a replay does the same.
+    tick_us: Option<i64>,
+    running: Option<Running>,
+}
+
+struct Running {
+    thread: Thread,
+    /// When it goes on, once it said so.
+    due_us: Option<i64>,
+}
+
+impl Queue {
+    /// `milliseconds` from now, and never in the tick that runs.
+    fn after(&self, clock: &dyn Clock, milliseconds: u32) -> i64 {
+        let wait = i64::from(milliseconds) * 1000;
+        match self.tick_us {
+            Some(now) => now + wait.max(1),
+            None => clock.monotonic_us().0 + wait,
+        }
+    }
+
+    fn next_number(&mut self) -> u64 {
+        self.made += 1;
+        self.made
+    }
+
+    fn add(&mut self, place: Place, resource: ResourceId, work: Work) {
+        let entry = Entry {
+            resource,
+            work,
+            place,
+        };
+        self.due.insert(place, entry);
+    }
+}
+
+/// The number a script gets. It repeats after 2^32 of them, long after the first is over.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a script has 32 bits for it"
+)]
+fn short(number: u64) -> u32 {
+    number as u32
+}
+
+impl Scheduler {
+    pub(crate) fn new(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            started_us: clock.monotonic_us().0,
+            clock,
+            queue: Mutex::default(),
+        }
+    }
+
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a tick. What waits from here on waits from this moment.
+    pub(crate) fn begin(&self) {
+        let now = self.clock.monotonic_us().0;
+        self.queue().tick_us = Some(now);
+    }
+
+    pub(crate) fn end(&self) {
+        self.queue().tick_us = None;
+    }
+
+    /// Takes the next entry that is due in this tick.
+    pub(crate) fn next(&self) -> Option<Entry> {
+        let mut queue = self.queue();
+        let now = queue.tick_us?;
+        let (place, _) = queue.due.first_key_value()?;
+        if place.0 > now {
+            return None;
+        }
+        let (_, entry) = queue.due.pop_first()?;
+        queue.timeouts.remove(&entry.timer());
+        Some(entry)
+    }
+
+    /// Gives an entry back that the tick had no time for. It is still the next one.
+    pub(crate) fn put_back(&self, entry: Entry) {
+        let mut queue = self.queue();
+        if matches!(entry.work, Work::Timeout(_)) {
+            queue.timeouts.insert(entry.timer(), entry.place);
+        }
+        queue.due.insert(entry.place, entry);
+    }
+
+    /// Notes that `thread` runs, so that it can wait.
+    pub(crate) fn enter(&self, thread: &Thread) {
+        self.queue().running = Some(Running {
+            thread: thread.clone(),
+            due_us: None,
+        });
+    }
+
+    /// Notes that it stopped. One that `yielded` goes on when it said, or in the next tick when a
+    /// script yielded by itself.
+    pub(crate) fn leave(&self, entry: &Entry, yielded: bool) {
+        let mut queue = self.queue();
+        let Some(running) = queue.running.take().filter(|_| yielded) else {
+            return;
+        };
+        let due = running.due_us;
+        let due = due.unwrap_or_else(|| queue.after(&*self.clock, 0));
+        let place = (due, entry.place.1);
+        queue.add(place, entry.resource, Work::Thread(running.thread));
+    }
+
+    /// Drops everything of a resource.
+    pub(crate) fn forget(&self, resource: ResourceId) {
+        let mut queue = self.queue();
+        queue.due.retain(|_, entry| entry.resource != resource);
+        queue.timeouts.retain(|(of, _), _| *of != resource);
+    }
+}
+
+impl Entry {
+    fn timer(&self) -> (ResourceId, TimerId) {
+        (self.resource, TimerId(short(self.place.1)))
+    }
+}
+
+impl Timers for Scheduler {
+    fn create_thread(&self, caller: &Caller, handler: HandlerId) -> HostResult<ThreadId> {
+        // Made at once, so that one too many fails here and not in a later tick.
+        let thread = caller.thread(handler)?;
+        let mut queue = self.queue();
+        let place = (queue.after(&*self.clock, 0), queue.next_number());
+        queue.add(place, caller.id(), Work::Thread(thread));
+        Ok(ThreadId(short(place.1)))
+    }
+
+    /// The glue yields once this has answered.
+    fn wait(&self, caller: &Caller, milliseconds: u32) -> HostResult<()> {
+        let mut queue = self.queue();
+        let due = queue.after(&*self.clock, milliseconds);
+        let running = queue.running.as_mut();
+        // A coroutine a thread made is not known here: its yield goes to whoever resumed it.
+        match running.filter(|it| caller.runs(&it.thread)) {
+            Some(running) => {
+                running.due_us = Some(due);
+                Ok(())
+            }
+            None => {
+                let why = "Wait works in a thread only; make one with CreateThread";
+                Err(HostError::new(ErrorKind::InvalidArgument, why))
+            }
+        }
+    }
+
+    fn set_timeout(
+        &self,
+        caller: &Caller,
+        milliseconds: u32,
+        handler: HandlerId,
+    ) -> HostResult<TimerId> {
+        let of = caller.id();
+        let mut queue = self.queue();
+        let all = (of, TimerId(0))..=(of, TimerId(u32::MAX));
+        if queue.timeouts.range(all).count() >= MAX_TIMEOUTS {
+            let why = format!("{MAX_TIMEOUTS} timeouts are open");
+            return Err(HostError::new(ErrorKind::BudgetExceeded, why));
+        }
+        let place = (queue.after(&*self.clock, milliseconds), queue.next_number());
+        let timer = TimerId(short(place.1));
+        queue.add(place, of, Work::Timeout(handler));
+        queue.timeouts.insert((of, timer), place);
+        Ok(timer)
+    }
+
+    /// One that is over, or was never there, is no error: a script cannot know which came first.
+    fn clear_timeout(&self, caller: &Caller, timer: TimerId) -> HostResult<()> {
+        let mut queue = self.queue();
+        let entry = queue.timeouts.remove(&(caller.id(), timer));
+        if let Some(Entry {
+            work: Work::Timeout(handler),
+            ..
+        }) = entry.and_then(|place| queue.due.remove(&place))
+        {
+            caller.release(handler);
+        }
+        Ok(())
+    }
+
+    fn now(&self, _: &Caller) -> HostResult<u64> {
+        let since = self.clock.monotonic_us().0.saturating_sub(self.started_us);
+        Ok(u64::try_from(since).unwrap_or(0) / 1000)
+    }
+}

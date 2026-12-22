@@ -40,13 +40,15 @@ client uses to hide the asynchronous spawn (M6-011, R2).
 - `cargo test -p sixm-scripting --test scheduler` asserts due-queue order, ties broken by creation
   order, `Wait(0)` resuming on the next tick and never in the same tick, a `Wait(100)` at 30 Hz resuming
   between 100 and 133 ms later, `Wait` outside a thread being a host error, a thread that errors being
-  dropped and never resumed, and teardown closing every coroutine with `__gc` run.
+  dropped and never resumed, and teardown closing every coroutine. Luau has no `__gc`
+  ([ADR-0038](../decisions/0038-luau.md)): the test looks at what the host holds.
 - `cargo test -p sixm-scripting --test scheduler_100` runs 100 threads at 30 Hz for one second and
   asserts order and deadlines are kept, and that no thread is resumed twice in one tick.
 - `cargo bench -p sixm-scripting --bench scheduler` asserts in its body that one resume-then-wait switch
   is <= 2 µs and that 64 resumes stay <= 128 µs
   ([scripting.md](../scripting.md#6-tests-and-benchmarks) step 6), which is 3% of the server slice.
-- The thread cap is enforced: a test creating 65 threads gets a host error on the 65th.
+- The thread cap of 64 is enforced: the file itself is one while it runs, so a test that creates 64
+  threads from it gets a host error on the 64th.
 - `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` green.
 
 ## Notes / references

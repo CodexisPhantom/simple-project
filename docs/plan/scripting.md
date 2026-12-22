@@ -409,8 +409,10 @@ Overrun handling, in order:
    the resource's other threads still run while the slice has room, so one bad loop does not starve
    its timers;
 4. when the slice is spent, the tick stops scheduling scripts and returns
-   `TickReport { shortfall }`, so `sixm-scripting` never violates the D15 frame cost;
-5. 5 overruns in 30 ticks stops the resource with a diagnostic naming the chunk and the line
+   `TickReport { shortfall }`. What was still due is first in the next tick. A script that starts has
+   the whole time of its resource, so a tick can go over the slice by that much (0.05 ms on a client):
+   with the rest of the slice only, the last script of a tick would be killed for what others used;
+5. 5 overruns in 30 ticks stops the resource, right after the diagnostic naming the chunk and the line
    (initial: a single spike is normal, a loop that recurs within a second is a bug).
 
 The compiler's time for a declared file counts for the tick, but not for the 0.5 ms of the resource:
@@ -429,10 +431,13 @@ section exists: a thread is a queue entry, not a kernel stack.
 |---|---|---|
 | `Wait(0)` | resumes on the next tick, never in the same tick | FiveM semantics; a `Wait(0)` loop becomes 30 iterations/s instead of a spin |
 | `Wait(ms)` | earliest resume is `start + ms`, rounded up to a tick boundary | a 100 ms wait at 30 Hz resumes between 100 and 133 ms later |
-| tick order | deadline order, ties broken by creation order | deterministic, so a recorded session replays |
+| tick order | deadline order over all resources, ties broken by creation order | deterministic, so a recorded session replays, and nobody starves when a tick ends early |
 | per-tick work | each due coroutine is resumed at most once, up to the thread cap, inside the slice | bounded worst case per tick |
 | client tick | driven by the game frame, not a timer, so scripting costs nothing while the game is not running | [ADR-0021](decisions/0021-tick-without-fibers.md) |
-| `Wait` outside a thread | a host error naming that fact, not a crash | |
+| `Wait` outside a thread | a host error naming that fact, not a crash | also in a coroutine a thread made, whose yield would go to that thread |
+| `coroutine.yield()` in a thread | like `Wait(0)` | |
+| `SetTimeout` | becomes a thread when it is due, so it may wait; at most 1,024 are open per resource | they are kept outside the memory of the state |
+| time | a wait counts from the start of the tick it is called in | all of a tick is one moment, so a replay does the same |
 | a thread that errors | reported, dropped, never resumed | a dead thread leaves the queue |
 | teardown | resource stop closes every coroutine, the state drops | |
 
@@ -1223,8 +1228,11 @@ impl LuaHost {
     pub fn start(&mut self, resource: &ResourceName, capabilities: CapabilitySet,
         scripts: &[Script<'_>]) -> Result<ResourceId>;
     pub fn stop(&mut self, resource: ResourceId) -> bool;
+    /// What is due goes on, each thread once, until the slice is over.
+    pub fn tick(&mut self) -> TickReport;
+    /// The latest errors of threads since the last call.
+    pub fn take_errors(&mut self) -> Vec<ScriptError>;
     pub fn resource_state(&self, id: ResourceId) -> ResourceState;
-    pub fn errors_since(&self, id: ResourceId, mark: ErrorMark) -> Vec<ScriptError>;
 }
 
 pub struct TickReport {

@@ -9,6 +9,8 @@ local function settle(is_done, ...)
     error((...), 3)
 end
 
+local yield = coroutine.yield
+
 -- `Entity.state.get` is `get` in a table in a table.
 local function resolve(path)
     local place, name = globals, path
@@ -23,7 +25,15 @@ end
 
 for index, path in names do
     local place, name = resolve(path)
-    place[name] = function(...)
-        return settle(call(index, ...))
+    if path == "Wait" then
+        -- The host noted when to go on. Only the thread itself can stop.
+        place[name] = function(...)
+            settle(call(index, ...))
+            yield()
+        end
+    else
+        place[name] = function(...)
+            return settle(call(index, ...))
+        end
     end
 end
