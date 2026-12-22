@@ -199,7 +199,8 @@ mod tests {
         let identity = ephemeral_identity().expect("certificate");
         let transport = QuinnTransport::server(config.clone(), identity).expect("transport");
         let metrics = SimMetrics::register(&Registry::new()).expect("metrics");
-        let (sim, _) = SimThread::spawn(metrics, None).expect("simulation");
+        let (sim, _) =
+            SimThread::spawn(sixm_world::World::new(), metrics, None).expect("simulation");
         let (sessions, settings) = (Arc::clone(&registry), Arc::new(ServerSettings::default()));
         let handle = sim.handle();
         let server =

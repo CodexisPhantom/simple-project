@@ -2,11 +2,11 @@
 //!
 //! The shared config file keeps one section per owner (M0-002); the server reads
 //! `[net]` for the developer-mode player cap and build check and `[admission]`
-//! for the admission mode and developer-auth switch. Fields omitted from a
+//! for the admission mode and developer-auth switch, and the `[[spawn]]` entries. Fields omitted from a
 //! section take the documented defaults.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -14,6 +14,9 @@ use sixm_net::handshake::ServerSettings;
 use sixm_net::{InvalidBuildId, NetConfig};
 use sixm_proto::DEFAULT_PORT;
 use sixm_security::admission::{AdmissionMode, DEFAULT_MAX_PLAYERS};
+use sixm_sync::CreateConfig;
+
+use crate::spawns::SpawnEntry;
 
 /// `[net]` settings consumed by the admission and handshake gates.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -36,11 +39,22 @@ pub struct NetSettings {
     pub n_ped: u16,
     /// Remote vehicles in a client's interest set.
     pub n_vehicle: u16,
+    /// Build data file whose `[models]` may be created. Relative to the folder of the config.
+    pub build_data: Option<PathBuf>,
+    /// The only models that may be created, by name; unset allows all of the build data.
+    pub allowed_models: Option<Vec<String>>,
+    /// Let clients ask for entities (networking.md §7.6).
+    pub allow_client_create: bool,
+    /// Vehicles in one routing bucket.
+    pub max_vehicles_per_bucket: usize,
+    /// Peds in one routing bucket, without those of players.
+    pub max_server_peds_per_bucket: usize,
 }
 
 impl Default for NetSettings {
     fn default() -> Self {
         let told = ServerSettings::default();
+        let create = CreateConfig::default();
         Self {
             bind: SocketAddr::from((Ipv4Addr::UNSPECIFIED, DEFAULT_PORT)),
             game_build: None,
@@ -50,11 +64,26 @@ impl Default for NetSettings {
             n_vehicle: told.n_vehicle,
             max_players: DEFAULT_MAX_PLAYERS,
             require_same_build: true,
+            build_data: None,
+            allowed_models: None,
+            allow_client_create: create.allow_client_create,
+            max_vehicles_per_bucket: create.vehicles_per_bucket,
+            max_server_peds_per_bucket: create.peds_per_bucket,
         }
     }
 }
 
 impl NetSettings {
+    /// Which entities may be created.
+    pub fn create_config(&self) -> CreateConfig {
+        CreateConfig {
+            vehicles_per_bucket: self.max_vehicles_per_bucket,
+            peds_per_bucket: self.max_server_peds_per_bucket,
+            allow_client_create: self.allow_client_create,
+            ..CreateConfig::default()
+        }
+    }
+
     /// What the handshake tells every client. The tick rate is not a setting (D15).
     pub fn server_settings(&self) -> Result<ServerSettings, InvalidBuildId> {
         let build = self.game_build.as_deref().map(str::parse).transpose()?;
@@ -116,16 +145,18 @@ impl Default for AdmissionSettings {
 }
 
 /// The server-owned sections of the shared config file.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ServerSections {
     /// `[net]` section.
     pub net: NetSettings,
     /// `[admission]` section.
     pub admission: AdmissionSettings,
+    /// `[[spawn]]` entries.
+    pub spawns: Vec<SpawnEntry>,
 }
 
 impl ServerSections {
-    /// Loads `[net]` and `[admission]` from `path`.
+    /// Loads `[net]`, `[admission]` and `[[spawn]]` from `path`.
     ///
     /// An absent section yields its defaults; a missing file is
     /// [`sixm_common::Error::ConfigNotFound`].
@@ -133,7 +164,12 @@ impl ServerSections {
         let path = path.as_ref();
         let net = sixm_common::config::load_section(path, "net")?;
         let admission = sixm_common::config::load_section(path, "admission")?;
-        Ok(Self { net, admission })
+        let spawns = sixm_common::config::load_section(path, "spawn")?;
+        Ok(Self {
+            net,
+            admission,
+            spawns,
+        })
     }
 }
 
