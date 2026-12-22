@@ -10,11 +10,22 @@ publish = false
 [features]
 default = []
 # Opt-in M1 spike 6 probe helpers; deleted at M1 exit (M1-013).
-spike = ["dep:sixm-net", "sixm-net/spike"]
+spike = ["sixm-net/spike"]
 
 [dependencies]
-sixm-net = { path = "../../crates/core/net", version = "0.1.0", optional = true, default-features = false }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
+sixm-game-api = { path = "../../crates/core/game-api", version = "0.1.0", features = ["fake"] }
+sixm-net = { path = "../../crates/core/net", version = "0.1.0" }
+sixm-proto = { path = "../../crates/core/proto", version = "0.1.0" }
+sixm-sync = { path = "../../crates/core/sync", version = "0.1.0" }
 sixm-telemetry = { version = "0.1.0", path = "../../crates/core/telemetry" }
+
+[dev-dependencies]
+sixm-world = { path = "../../crates/core/world", version = "0.1.0" }
 
 [lints]
 workspace = true
