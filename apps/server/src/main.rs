@@ -10,7 +10,7 @@
 //! # Depends on
 //! `sixm-common` for config loading and logging setup, `sixm-telemetry` for
 //! crash reporting and the clock, `sixm-net` for the transport, the handshake and
-//! the session registry, `sixm-proto` for the default port and `sixm-security` for the admission policy (apps -> core).
+//! the session registry, `sixm-world` for the world the simulation thread ticks, `sixm-proto` for the default port and `sixm-security` for the admission policy (apps -> core).
 //!
 //! # Entry points
 //! `main`.
@@ -20,16 +20,19 @@ mod args;
 mod config;
 mod listen;
 mod recording;
+mod sim;
 
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use sixm_common::{Config, Error, Role};
-use sixm_net::record::Recording;
-use sixm_net::{NetConfig, SessionRegistry};
+use sixm_net::record::{CaptureRole, RecordMetrics, Recording};
+use sixm_net::{NetConfig, NetError, SessionRegistry};
 use sixm_telemetry::SystemClock;
+use sixm_telemetry::metrics::Registry;
 
 use crate::config::ServerSections;
+use crate::sim::{SimMetrics, SimThread};
 
 fn main() -> ExitCode {
     sixm_telemetry::crash::panic_hook::install(Role::Server);
@@ -116,9 +119,19 @@ fn main() -> ExitCode {
         Arc::new(SystemClock),
     ));
 
+    let metrics = Registry::new();
+    let registered = SimMetrics::register(&metrics)
+        .and_then(|sim| Ok((sim, RecordMetrics::register(&metrics, CaptureRole::Server)?)));
+    let (sim_metrics, record_metrics) = match registered {
+        Ok(registered) => registered,
+        Err(error) => {
+            eprintln!("error: metrics: {error}");
+            return ExitCode::from(1);
+        }
+    };
     let recording = match args
         .record
-        .map(|path| recording::start(&path, args.record_max_mb, &settings))
+        .map(|path| recording::start(&path, args.record_max_mb, &settings, record_metrics))
         .transpose()
     {
         Ok(recording) => recording,
@@ -129,7 +142,19 @@ fn main() -> ExitCode {
     };
     let recorder = recording.as_ref().map(Recording::handle);
 
-    let served = listen::run(net_config, sections.net.bind, registry, settings, recorder);
+    let served = SimThread::spawn(sim_metrics, recorder.clone())
+        .map_err(NetError::from)
+        .and_then(|sim| {
+            listen::run(
+                net_config,
+                sections.net.bind,
+                registry,
+                settings,
+                recorder,
+                sim,
+                &metrics,
+            )
+        });
     if let Some(recording) = recording {
         recording::finish(recording);
     }
