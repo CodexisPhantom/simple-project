@@ -8,6 +8,7 @@ mod server;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 use sixm_net::record::format::{FRAME_HEADER_BYTES, HEADER_BYTES};
@@ -35,6 +36,13 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Waits until no other test has bots that play. Several of them in real time on a machine with two
+/// cores would only show how slow it is.
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn start(args: &[&str]) -> Child {
@@ -90,6 +98,7 @@ fn last_update(recording: &[u8]) -> usize {
 
 #[test]
 fn a_recorded_walk_is_the_same_when_it_is_replayed() {
+    let _alone = alone();
     let (server, dir) = (Server::start(), TempDir::new("walk"));
     let address = server.address.to_string();
     let file = dir.file("out.sixmrec");
@@ -257,6 +266,7 @@ fn a_player_is_known_again_for_thirty_seconds() {
 
 #[test]
 fn six_bots_play_the_exit_test() {
+    let _alone = alone();
     let (server, dir) = (Server::start(), TempDir::new("d1"));
     let address = server.address.to_string();
     let out = dir.file("run");
@@ -335,6 +345,7 @@ fn story(out: &str, bot: usize) -> String {
 /// A flood lasts for 20 s before the server ends it.
 #[test]
 fn modified_clients_do_no_harm() {
+    let _alone = alone();
     let (server, dir) = (Server::start(), TempDir::new("cheats"));
     let address = server.address.to_string();
     let out = dir.file("run");
@@ -382,6 +393,7 @@ fn modified_clients_do_no_harm() {
 /// Bots 1 and 2 use all they may. What the others do costs them their session, and nobody else.
 #[test]
 fn net_events_have_a_rate_and_a_schema() {
+    let _alone = alone();
     let (server, dir) = (Server::start(), TempDir::new("events"));
     let address = server.address.to_string();
     let out = dir.file("run");
@@ -419,6 +431,7 @@ fn net_events_have_a_rate_and_a_schema() {
 
 #[test]
 fn the_ninth_player_is_refused_and_changes_nothing() {
+    let _alone = alone();
     let server = Server::start();
     let address = server.address.to_string();
     let bots: Vec<_> = (0..PLACES)
