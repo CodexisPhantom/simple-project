@@ -6,21 +6,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{Looks, declaring, manifest, roomy};
+use sixm_resources::{Backend, ResourceName};
 use sixm_scripting::api::*;
 use sixm_scripting::{Error, ErrorKind, LuaHost, Script, ScriptError};
 use sixm_security::{CapabilitySet, ResourceId};
 use sixm_telemetry::SystemClock;
 
-/// Knows one resource that does not run.
 struct World;
-impl Resources for World {
-    fn get_state(&self, _: &Caller, name: &str) -> HostResult<ResourceState> {
-        Ok(match name {
-            "bank" => ResourceState::Stopped,
-            _ => ResourceState::Absent,
-        })
-    }
-}
 impl Convars for World {}
 impl Entities for World {}
 impl Events for World {}
@@ -55,8 +47,12 @@ const CONTACTS: &str = r#"
     side = "client"
 "#;
 
+/// A host that knows of one resource that does not run.
 fn host() -> LuaHost {
-    LuaHost::server(roomy(), Arc::new(SystemClock), Arc::new(World))
+    let mut host = LuaHost::server(roomy(), Arc::new(SystemClock), Arc::new(World));
+    let bank = ResourceName::parse("bank").expect("a name");
+    host.note(&bank, &sixm_resources::ResourceState::Stopped);
+    host
 }
 
 fn start(

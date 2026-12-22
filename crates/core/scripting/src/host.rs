@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use mlua::MultiValue;
-use sixm_resources::{Manifest, ResourceName};
+use sixm_resources::{Manifest, ResourceName, ResourcePackage};
 use sixm_security::capability::{CapabilitySet, Side};
 use sixm_security::{AuditEmitter, ResourceId};
 use sixm_telemetry::Clock;
@@ -17,9 +17,10 @@ use crate::config::Config;
 use crate::error::{Error, Result, ScriptError};
 use crate::events::LocalEvents;
 use crate::export::LocalExports;
-use crate::generated::api::{ClientApi, Events, Log, Players, Resources, ServerApi};
+use crate::generated::api::{ClientApi, Events, Log, Players, ServerApi};
 use crate::generated::globals;
 use crate::generated::types::{LogLevel, Payload, PlayerId, Scalar};
+use crate::resources::{LocalResources, Order};
 use crate::running::{Resource, Running};
 use crate::scheduler::{Entry, Scheduler, Work};
 use crate::vm::{Outcome, Vm};
@@ -46,6 +47,7 @@ pub(crate) struct Served {
     pub(crate) events: Arc<LocalEvents>,
     pub(crate) exports: Arc<LocalExports>,
     pub(crate) log: Arc<HostLog>,
+    pub(crate) resources: Arc<LocalResources>,
     pub(crate) timers: Arc<Scheduler>,
 }
 
@@ -53,7 +55,6 @@ pub(crate) struct Served {
 struct Program {
     network: Arc<dyn Events>,
     players: Arc<dyn Players>,
-    states: Arc<dyn Resources>,
 }
 
 /// The scripting host of one side. A server script cannot reach the API of a client, nor the
@@ -63,10 +64,12 @@ pub struct LuaHost {
     clock: Arc<dyn Clock>,
     side: Side,
     functions: Arc<Functions>,
-    served: Served,
+    pub(crate) served: Served,
     audit: Arc<Mutex<AuditEmitter>>,
     running: Arc<Running>,
     errors: VecDeque<ScriptError>,
+    /// Those the host stopped, and why, until the lifecycle asks.
+    pub(crate) ended: Vec<(ResourceId, String)>,
     last: u32,
 }
 
@@ -76,7 +79,6 @@ impl LuaHost {
         let program = Program {
             network: api.clone(),
             players: api.clone(),
-            states: api.clone(),
         };
         let functions = |served: &Served| globals::server(&api, served);
         Self::new(config, clock, Side::Server, program, functions)
@@ -87,7 +89,6 @@ impl LuaHost {
         let program = Program {
             network: api.clone(),
             players: api.clone(),
-            states: api.clone(),
         };
         let functions = |served: &Served| globals::client(&api, served);
         Self::new(config, clock, Side::Client, program, functions)
@@ -104,11 +105,13 @@ impl LuaHost {
         let timers = Arc::new(Scheduler::new(Arc::clone(&clock)));
         let queue = || Arc::clone(&timers);
         let max_depth = config.max_export_depth;
+        let resources = Arc::new(LocalResources::new(side, &running));
         let served = Served {
             commands: Arc::new(LocalCommands::new(&running, queue(), program.players)),
             events: Arc::new(LocalEvents::new(program.network, queue())),
-            exports: Arc::new(LocalExports::new(&running, program.states, max_depth)),
+            exports: Arc::new(LocalExports::new(&running, resources.clone(), max_depth)),
             log: Arc::new(HostLog),
+            resources,
             timers,
         };
         Self {
@@ -120,6 +123,7 @@ impl LuaHost {
             clock,
             running,
             errors: VecDeque::new(),
+            ended: Vec::new(),
             last: 0,
         }
     }
@@ -137,12 +141,25 @@ impl LuaHost {
         capabilities: CapabilitySet,
         scripts: &[Script<'_>],
     ) -> Result<ResourceId> {
+        self.start_from(manifest, capabilities, scripts, None)
+    }
+
+    /// The same, and the scripts can read the files of `package`.
+    pub(crate) fn start_from(
+        &mut self,
+        manifest: &Manifest,
+        capabilities: CapabilitySet,
+        scripts: &[Script<'_>],
+        package: Option<Arc<ResourcePackage>>,
+    ) -> Result<ResourceId> {
         let id = ResourceId(self.last + 1);
         let resource = &manifest.name;
         let declared = Declared::of(manifest, self.side)?;
-        let vm = Vm::new(resource, self.side, &self.config, Arc::clone(&self.clock))?;
+        let config = self.config.with(&manifest.limits, self.side);
+        let vm = Vm::new(resource, self.side, &config, Arc::clone(&self.clock))?;
         let audit = Arc::clone(&self.audit);
-        let caller = Caller::new(id, resource.clone(), declared, capabilities, audit, &vm);
+        let caller = Caller::new(id, manifest, declared, capabilities, audit, &vm);
+        let caller = caller.map(|caller| caller.reading(package));
         let caller = caller.map(Arc::new).and_then(|caller| {
             self.functions.install(vm.lua(), Arc::clone(&caller))?;
             Ok(caller)
@@ -284,11 +301,18 @@ impl LuaHost {
         if self.vm(id).is_some_and(|vm| vm.is_hopeless()) {
             tracing::error!(%resource, "stopped, since it went over its limits again and again");
             self.stop(id);
+            let why = format!("it went over its limits again and again: {error}");
+            self.ended.push((id, why));
         }
         if self.errors.len() == MAX_ERRORS {
             self.errors.pop_front();
         }
         self.errors.push_back(error);
+    }
+
+    /// What scripts want done to resources, in order. The program does it, or not.
+    pub fn take_orders(&mut self) -> Vec<Order> {
+        self.served.resources.take_orders()
     }
 
     /// The latest errors of threads since the last call, oldest first.

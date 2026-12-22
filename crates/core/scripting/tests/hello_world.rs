@@ -26,19 +26,6 @@ const HELLO: &str = r#"
 /// The little a hello needs. The rest answers that nobody serves it.
 struct World;
 
-impl Resources for World {
-    fn get_current_name(&self, caller: &Caller) -> HostResult<String> {
-        Ok(caller.resource().to_string())
-    }
-    fn get_state(&self, caller: &Caller, name: &str) -> HostResult<ResourceState> {
-        let is_caller = caller.resource().as_str() == name;
-        Ok(if is_caller {
-            ResourceState::Starting
-        } else {
-            ResourceState::Absent
-        })
-    }
-}
 impl Events for World {}
 impl Convars for World {}
 impl Entities for World {}

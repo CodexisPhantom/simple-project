@@ -88,18 +88,6 @@ impl Players for Echo {
         Err(HostError::new(ErrorKind::NotFound, message))
     }
 }
-impl Resources for Echo {
-    fn get_all(&self, _: &Caller) -> HostResult<Vec<(String, ResourceState)>> {
-        let named = |name: &str, state| (name.to_owned(), state);
-        Ok(vec![
-            named("chat", ResourceState::Started),
-            named("races", ResourceState::Failed),
-        ])
-    }
-    fn load_file(&self, _: &Caller, _: &str) -> HostResult<Bytes> {
-        Ok(Bytes(vec![0xff, 0, 0x41]))
-    }
-}
 impl ServerEntities for Echo {
     fn create(&self, _: &Caller, request: SpawnRequest) -> HostResult<EntityId> {
         self.note(format!("{request:?}"))?;
@@ -242,11 +230,6 @@ fn strings_are_utf_8() {
 }
 
 #[test]
-fn a_file_is_one_string_whatever_is_in_it() {
-    run("assert(LoadResourceFile('map.bin') == '\\xff\\0A')");
-}
-
-#[test]
 fn lists_have_no_holes_and_no_names() {
     let suggested = |list: &str| {
         let mut host = LuaHost::server(roomy(), Arc::new(SystemClock), Arc::new(Echo::default()));
@@ -290,14 +273,6 @@ fn lists_have_no_holes_and_no_names() {
             "values: expected a list, got string",
         ),
     ]);
-}
-
-#[test]
-fn named_values_are_a_table_with_names() {
-    run("
-        local states = ListResources()
-        assert(states.chat == 'started' and states.races == 'failed' and #states == 0)
-    ");
 }
 
 #[test]
