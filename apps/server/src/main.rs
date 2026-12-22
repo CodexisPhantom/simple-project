@@ -9,18 +9,19 @@
 //!
 //! # Depends on
 //! `sixm-common` for config loading and logging setup, `sixm-telemetry` for
-//! crash reporting and the clock, `sixm-net` for the session registry and
-//! `sixm-security` for the admission policy (apps -> core).
+//! crash reporting and the clock, `sixm-net` for the transport, the handshake and
+//! the session registry, `sixm-proto` for the default port and `sixm-security` for the admission policy (apps -> core).
 //!
 //! # Entry points
 //! `main`.
 
 mod admission;
 mod config;
+mod listen;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use sixm_common::{Config, Error, Role};
 use sixm_net::{NetConfig, SessionRegistry};
@@ -111,13 +112,33 @@ fn main() -> ExitCode {
     admission::log_effective_capacity(&policy);
 
     let verifier = admission::build_verifier(&sections.admission);
-    let net_config = NetConfig::from(&sections.net);
-    let _registry = SessionRegistry::new(
-        net_config,
+    let settings = match sections.net.server_settings() {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("error: [net] game_build: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    if sections.net.require_same_build && settings.build.is_none() {
+        tracing::warn!("[net] game_build is not set: the game build of clients is not checked");
+    }
+    let mut net_config = NetConfig::from(&sections.net);
+    if let Some(capacity) = policy.capacity() {
+        net_config.capacity = usize::try_from(capacity).unwrap_or(usize::MAX);
+    }
+    let registry = Mutex::new(SessionRegistry::new(
+        net_config.clone(),
         Box::new(verifier),
         Box::new(policy),
         Arc::new(SystemClock),
-    );
+    ));
 
-    ExitCode::SUCCESS
+    match listen::run(net_config, sections.net.bind, registry, settings) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, "server stopped");
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
 }

@@ -30,6 +30,7 @@ workspace = true
 [dev-dependencies]
 criterion = { workspace = true }
 rcgen = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 sixm-world = { path = "../world", version = "0.1.0" }
 
 [[bench]]

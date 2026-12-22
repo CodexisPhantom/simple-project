@@ -1893,6 +1893,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1940,12 +1941,15 @@ dependencies = [
 name = "sixm-server"
 version = "0.1.0"
 dependencies = [
+ "rcgen",
  "serde",
  "sixm-common",
  "sixm-net",
+ "sixm-proto",
  "sixm-security",
  "sixm-telemetry",
  "thiserror",
+ "tokio",
  "tracing",
 ]
 

@@ -175,6 +175,20 @@ impl Hello {
     }
 }
 
+/// Reads only the magic and the two version fields of a `Hello`: protocol, then `bitcode`.
+///
+/// The rest of the layout belongs to the version these fields name, so the compatibility decision
+/// is taken on them alone, whatever follows.
+pub fn read_hello_versions(bytes: &[u8]) -> Result<(ProtocolVersion, u16)> {
+    let mut cursor = Cursor::new(bytes);
+    let magic = cursor.read_u32("magic")?;
+    if magic != HELLO_MAGIC {
+        return Err(Error::BadMagic { found: magic });
+    }
+    let protocol = decode_version(cursor.read_u16("protocol")?);
+    Ok((protocol, cursor.read_u16("bitcode")?))
+}
+
 /// Fixed-layout `Hello` reader entry point.
 pub fn read_hello(bytes: &[u8]) -> Result<Hello> {
     Hello::decode(bytes)

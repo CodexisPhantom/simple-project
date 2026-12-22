@@ -6,7 +6,7 @@ use crate::datagram::DatagramKind;
 use crate::handle::EntityHandle;
 
 /// Errors returned by fallible `sixm-proto` operations.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum Error {
     /// A fixed-layout `Hello` ended before the field being read.
     #[error("truncated hello while reading {field}")]

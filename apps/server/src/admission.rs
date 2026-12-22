@@ -92,7 +92,7 @@ mod tests {
         };
         let net = NetSettings {
             max_players: 8,
-            require_same_build: true,
+            ..NetSettings::default()
         };
         let policy = build_policy(&settings, &net, Some(LicenseCertificate::new(12)))
             .expect("licensed policy");

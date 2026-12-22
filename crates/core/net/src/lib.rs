@@ -5,6 +5,7 @@
 //! QUIC implementation behind it ([`QuinnTransport`] and [`QuinnConnection`]), the
 //! datagram payload cap and allocation-free receive buffer ([`Datagram`]), the
 //! reliable length-prefixed stream channel ([`Stream`]) (networking.md §2, D16),
+//! the `Hello`/`Welcome`/`Reject` exchange and its gate order (module `handshake`),
 //! the admission gate, the 30 s post-disconnect retention and the per-IP
 //! connection rate bucket (networking.md §2.4, §3). Half-open stub caps and
 //! the handshake timeout are owned by the transport listener ([`quic`]). The
@@ -30,7 +31,7 @@
 //! and [`Listener`] (module `transport`), [`QuinnTransport`], [`QuinnConnection`],
 //! [`ServerIdentity`] and [`CertificateVerifier`] (module `quic`), [`Datagram`]
 //! and [`clamp_datagram_payload`] (module `datagram`), [`Stream`] (module
-//! `stream`), [`AdmissionMode`], [`TokenVerifier`], [`DevAuth`], [`AuthRefusal`]
+//! `stream`), [`handshake::accept`] and [`handshake::join`] (module `handshake`), [`AdmissionMode`], [`TokenVerifier`], [`DevAuth`], [`AuthRefusal`]
 //! and [`VerifiedIdentity`] (module `auth`), [`Session`], [`SessionRegistry`],
 //! [`AdmissionPolicy`], [`Admission`], [`Rejection`], [`ConnectionRefusal`],
 //! [`PlayerId`] and [`BuildId`] (module `session`), and the `probe` module behind
@@ -41,6 +42,7 @@ pub mod auth;
 pub mod config;
 pub mod datagram;
 pub mod error;
+pub mod handshake;
 #[cfg(feature = "spike")]
 pub mod probe;
 pub mod quic;
@@ -55,7 +57,7 @@ pub use error::{NetError, Result};
 pub use quic::{CertificateVerifier, QuinnConnection, QuinnTransport, ServerIdentity};
 pub use session::{
     Admission, AdmissionPolicy, BuildId, CONNECTIONS_PER_MINUTE_PER_IP, ConnectionRefusal,
-    PlayerId, Rejection, SESSION_RETENTION_SECS, Session, SessionRegistry,
+    InvalidBuildId, PlayerId, Rejection, SESSION_RETENTION_SECS, Session, SessionRegistry,
 };
 pub use stream::Stream;
-pub use transport::{ConnectionLike, Listener, Transport};
+pub use transport::{Closed, ConnectionLike, HalfOpen, Listener, Transport};

@@ -58,6 +58,9 @@ pub enum NetError {
         /// Bytes actually read before the stream ended.
         got: usize,
     },
+    /// A message could not be encoded or decoded.
+    #[error("protocol error: {0}")]
+    Proto(#[from] sixm_proto::Error),
     /// The per-IP half-open stub cap was reached.
     #[error("too many half-open connections from {ip}: limit {limit}")]
     HalfOpenPerIp {
