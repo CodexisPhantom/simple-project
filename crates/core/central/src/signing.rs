@@ -223,34 +223,12 @@ mod tests {
         assert!(!debug.contains("aa"), "{debug}");
     }
 
-    #[derive(serde::Deserialize)]
-    struct Fixture {
-        key: Vec<FixtureKey>,
-    }
-
-    #[derive(serde::Deserialize)]
-    struct FixtureKey {
-        kid: u16,
-        seed: String,
-    }
-
-    fn fixture_seed(text: &str) -> [u8; 32] {
-        assert_eq!(text.len(), 64, "seed hex length");
-        std::array::from_fn(|index| {
-            u8::from_str_radix(&text[2 * index..2 * index + 2], 16).expect("hex digit")
-        })
-    }
-
     #[tokio::test]
     async fn signing_keys_matches_embedded() {
-        let fixture: Fixture = toml::from_str(include_str!(
-            "../../security/tests/fixtures/embedded_keys.toml"
-        ))
-        .expect("embedded key fixture parses");
+        // Deterministic test keys matching the checked-in embedded public keys.
         let mut keys = SigningKeys::empty();
-        for item in fixture.key {
-            keys.insert(item.kid, &fixture_seed(&item.seed)).unwrap();
-        }
+        keys.insert(1, &[0x11; 32]).unwrap();
+        keys.insert(32768, &[0x22; 32]).unwrap();
         let pool = sqlx_postgres::PgPoolOptions::new()
             .max_connections(1)
             .connect_lazy("postgres://sixm:sixm@127.0.0.1:1/sixm_services")

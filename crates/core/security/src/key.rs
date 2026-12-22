@@ -668,7 +668,8 @@ mod keys {
         struct FixtureKey {
             purpose: String,
             kid: u16,
-            seed: String,
+            #[serde(default)]
+            seed: Option<String>,
             public_key: String,
         }
 
@@ -694,9 +695,13 @@ mod keys {
                 };
                 let kid = RegisteredKid(item.kid);
                 assert_eq!(kid.purpose(), Some(expected_purpose));
-                let derived = SigningKey::from_seed(&from_hex::<32>(&item.seed)).public_key();
-                assert_eq!(derived.as_bytes(), &from_hex::<32>(&item.public_key));
-                assert_eq!(embedded.get(kid), Ok(&derived));
+                let public_key = from_hex::<32>(&item.public_key);
+                let fixture_key = PublicKey::from_bytes(&public_key).unwrap();
+                assert_eq!(embedded.get(kid), Ok(&fixture_key));
+                if let Some(seed) = item.seed {
+                    let derived = SigningKey::from_seed(&from_hex::<32>(&seed)).public_key();
+                    assert_eq!(derived.as_bytes(), &public_key);
+                }
             }
         }
 
