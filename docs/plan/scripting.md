@@ -180,7 +180,7 @@ diffs cheaply on the wire.
 | `tuple<A, B>` | none | besides the pairs above, codegen refuses it |
 | `scalar` variant (payloads) | plain Lua value | arms are `boolean` (carrying WIT `bool`), `int`, `float`, `text`, `position`, `entity`, `player`, `texts`, `ints`, `entities` |
 | `payload` record | table of named values | `{ fields: list<tuple<string, scalar>> }` in WIT, a key/value table in Lua, sorted by name; `nil` is an empty one, and a nested table is refused with the dotted name to write instead |
-| a WIT `resource` handle | userdata with a metatable | only for state bags (`StateBag`), dropped with the state |
+| a WIT `resource` handle | table with a locked metatable | only for state bags (`Entity(id).state`), dropped with the state |
 
 A call with more arguments than the function takes is an error. A script for FiveM passes the values of
 an event one after the other, and all but the first would be lost without a word.
@@ -239,7 +239,8 @@ functions of a side are made once per host; a state gets one Rust function that 
 and a Luau wrapper per name that raises an error as text with the line that called.
 
 A trait has a default body for each function that answers `not-found: this host does not serve …`, so
-a host implements what it has. The host itself serves `log` and `timers`; `print` is the one of the
+a host implements what it has. The host itself serves what needs nothing from outside, such as `log`,
+`timers`, `events` and `state-bags`; `print` is the one of the
 sandbox (§4.2), which takes any number of values.
 
 There is one definition file per side, because `CreatePed` answers a ticket on a client and an entity
@@ -260,8 +261,7 @@ trigger-server-event = "TriggerServerEvent"
 trigger-client-event = "TriggerClientEvent"
 
 [interface.state-bags]
-# A function exposed as a method on a table instead of a global:
-get = "Entity.state.get"        # reached as Entity(id).state[key]
+get = "GetStateBagValue"        # Entity(id).state[key] calls it
 
 [interface.ui]
 send = "SendNUIMessage"
@@ -357,7 +357,7 @@ stops after 2,048 visited values (initial; derivation: 32 fields × a 64-element
 legal payload, so a conversion that visits more is oversized by construction and must fail before it
 walks a million-entry table).
 
-**Metatables.** A script may set metatables on its own tables. Host userdata (state-bag handles) carries
+**Metatables.** A script may set metatables on its own tables. What the host hands out as a state bag carries
 a locked metatable (`__metatable` set): `setmetatable` on it fails and `getmetatable` returns the lock
 marker. Luau has no `__gc`, so no script runs while the state is torn down.
 
@@ -989,30 +989,55 @@ another player.
 
 ### 10.4 State bags
 
-Three scopes, three owners: `Entity(id).state`, `Player(id).state`, `GlobalState`. A write is local
-unless marked replicated (`state.foo = { value = 1, replicated = true }`, or
-`SetStateBagValue(..., replicated)`). Replicated writes are queued, deduplicated per key, and carried
-as reliable control messages in `bitcode` ([ADR-0016](decisions/0016-base-stack.md)), never in the
-quantized snapshot path. Caps, so one resource cannot push a megabyte into a delta:
+Three scopes, three owners: `Entity(id).state`, `Player(id).state`, `GlobalState`. All resources of a
+side share them. A write is local unless marked replicated:
+
+```lua
+local state = Entity(car).state
+state.note = "mine"                                -- stays on this side
+state.fuel = { value = 40, replicated = true }     -- goes to the other side
+state.fuel = nil                                   -- cleared, wherever it is
+SetStateBagValue({ kind = "entity", entity = car }, "fuel", 40, true)
+```
+
+What is replicated is carried as reliable `StateBag` control messages in `bitcode`
+([ADR-0016](decisions/0016-base-stack.md)), never in the quantized snapshot path. It goes out at the end
+of the tick, each key once, with the value it has then; writing what is there already sends nothing.
+Caps, so one resource cannot push a megabyte into a delta. They hold for the whole bag, local values
+included, and an error names the key and the limit:
 
 | Limit | Value | Derivation | Status |
 |---|---|---|---|
-| replicated bytes per entity | 8 KiB | 8× a full player snapshot; past that the resource wants its own message, not a bag | initial, tune with the M9 numbers |
-| replicated keys per entity | 64 | 64 × a 128 B average is the 8 KiB cap | initial |
-| key length | 64 B | | |
+| bytes per bag, keys included | 8 KiB | 8× a full player snapshot; past that the resource wants its own message, not a bag | initial, tune with the M9 numbers |
+| keys per bag | 64 | 64 × a 128 B average is the 8 KiB cap | initial |
+| key length | 1 to 64 B | | |
 | single value | 1 KiB | the same bound as a payload field | |
+| bags per side | 4 096 | the 2 048 entities of a world twice, so that made-up ids cannot fill the memory | initial |
 
-The server owns replicated bag authority: a client may write only bags of entities it owns (D6, [ADR-0006](decisions/0006-netcode-authority.md)); a
-write for a foreign entity is dropped and counted.
+The server owns replicated bag authority (D6, [ADR-0006](decisions/0006-netcode-authority.md)). A client
+replicates only for an entity it simulates; a write for a foreign one is dropped and counted, and the
+client hears the value that holds, because it may have lost the entity a moment ago. `GlobalState` and
+`Player(id).state` are replicated by the server alone. What a client sends counts with its net events
+against the 64/s of security.md §5.1. The client host keeps to that itself: a key that has no permit
+goes out in a later frame, with its newest value.
+
+Who sees a bag: everyone sees `GlobalState`, the players in the same routing bucket see a player's, and
+those that were told of an entity see the entity's. The bag of an entity or a player goes with it, on
+both sides, and what a resource wrote goes when it stops.
 
 ### 10.5 Routing buckets
 
-`SetPlayerRoutingBucket(player, bucket)` (server, `routing.bucket`). A bucket is a `u32`, bucket 0 is
-the default world. Buckets partition interest management: players in different buckets never receive
-each other's entities, and a bucket's entities are not replicated across it. State bags and events are
-not partitioned (a `GlobalState` is global by definition), which is documented because script authors
-assume otherwise. Moving a player between buckets forces a full resync for that client, so it is not a
-per-frame operation and the profiler counts it.
+`SetPlayerRoutingBucket(player, bucket)` (server, `routing.bucket`). Bucket 0 is the default world, and
+the last one is 65,535: the world has 16 bits for it, and a larger number is an error. Buckets partition
+interest management: players in different buckets never receive each other's entities, and the state of an
+entity or a player goes where they go. `GlobalState`, events, and the list of players are not partitioned
+(a `GlobalState` is global by definition), which is documented because script authors assume otherwise.
+
+A player moves at the end of the tick, with its ped and without a vehicle: what it simulated stays behind,
+empty and still, for the players there. In the same tick everybody in both buckets is told who is there
+and who is not, and the player gets the time and the weather of its new bucket. That is a full resync for
+that client, so it is not a per-frame operation, and `sixm_server_bucket_moves_total` counts it. A player
+who comes back within the rejoin window is in the bucket it left.
 
 ### 10.6 Convars and `server.cfg`
 
@@ -1495,11 +1520,9 @@ pub trait Players: Send + Sync {
     /* one method per function of the interface */
 }
 
-/// The traits a server implements: all of `world server` but `log` and `timers`.
-pub trait ServerApi: Commands + Convars + Entities + Events + Exports + Kvp + Players + Resources
-    + ServerEntities + StateBags {}
-pub trait ClientApi: Commands + Convars + Entities + Events + Exports + Players + Resources
-    + StateBags + Ui {}
+/// The traits a server implements: all of `world server` but what the host serves itself.
+pub trait ServerApi: Convars + Entities + Kvp + Players + ServerEntities {}
+pub trait ClientApi: Convars + Entities + Players + Ui {}
 
 /// The resource a call comes from: a script cannot claim to be another one.
 pub struct Caller { /* id, resource, side, capabilities */ }
