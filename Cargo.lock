@@ -1920,6 +1920,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sixm-cli"
+version = "0.1.0"
+dependencies = [
+ "sixm-resources",
+ "sixm-scripting",
+ "sixm-security",
+ "sixm-telemetry",
+]
+
+[[package]]
 name = "sixm-client"
 version = "0.1.0"
 dependencies = [
@@ -2051,6 +2061,7 @@ dependencies = [
  "camino",
  "criterion",
  "semver",
+ "serde_json",
  "sha2",
  "sixm-common",
  "sixm-net",
