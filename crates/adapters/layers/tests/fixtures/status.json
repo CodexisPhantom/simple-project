@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "phase": "in_game",
+  "pid": 15152,
+  "started_unix_ms": 1767225598000,
+  "written_unix_ms": 1767225610000,
+  "dll_path": "C:\\Users\\u\\AppData\\Local\\larp\\mods\\sixm-client.dll",
+  "dll_version": "0.1.0",
+  "commit": "7434e5c",
+  "host_profile": "larp",
+  "game_build": { "pe_timestamp": 1794606036, "image_hash": "sha256:9f2c" },
+  "protocol_version": 1,
+  "loader_state": "initialised",
+  "log_dir": "C:\\Users\\u\\AppData\\Local\\SixM\\logs\\client",
+  "dump_dir": "C:\\Users\\u\\AppData\\Local\\SixM\\dumps",
+  "log_file": "sixm-client-15152.2026-01-01.log"
+}
