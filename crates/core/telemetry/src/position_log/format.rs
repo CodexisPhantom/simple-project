@@ -76,6 +76,15 @@ pub fn encode_header(header: &PositionLogHeader) -> HeaderBytes {
     bytes
 }
 
+/// Where the header has the number of records that are missing. The writer knows it at the end, and
+/// an older file has 0 there.
+pub const LOST_OFFSET: usize = 60;
+
+/// The records that are missing in the file, by its header.
+pub fn decode_lost(header: &HeaderBytes) -> u32 {
+    read_u32(header, LOST_OFFSET)
+}
+
 /// Decodes and validates a 128-byte header, naming the byte offset on failure.
 pub fn decode_header(bytes: &[u8]) -> Result<PositionLogHeader> {
     if bytes.len() < MAGIC.len() {
