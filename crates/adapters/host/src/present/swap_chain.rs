@@ -12,6 +12,8 @@ use windows::Win32::Graphics::Direct3D12::{
     ID3D12CommandQueue, ID3D12DescriptorHeap, ID3D12Device,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+#[cfg(test)]
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetClientRect, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible,
@@ -207,6 +209,26 @@ impl PresentState {
     pub(crate) fn is_active(&self) -> bool {
         !self.retired
     }
+
+    #[cfg(test)]
+    fn fake_for_test(key: SwapChainKey) -> Self {
+        Self {
+            key,
+            queue: None,
+            device: None,
+            format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            width: 0,
+            height: 0,
+            buffer_count: 0,
+            rtv_heap: None,
+            rtv_start: 0,
+            rtv_step: 0,
+            pipeline: None,
+            pipeline_format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            stale: true,
+            retired: false,
+        }
+    }
 }
 
 struct Entry {
@@ -258,23 +280,28 @@ impl Registry {
         window: WindowFacts,
         state: Arc<Mutex<PresentState>>,
     ) -> Vec<Arc<Mutex<PresentState>>> {
-        let mut inner = self.lock();
-        let mut retired = Vec::new();
-        for entry in &mut inner.entries {
-            if !entry.retired && entry.key.hwnd == key.hwnd {
-                if let Some(old) = entry.state.take() {
-                    old.lock().unwrap_or_else(PoisonError::into_inner).retire();
-                    retired.push(old);
+        let retired = {
+            let mut inner = self.lock();
+            let mut retired = Vec::new();
+            for entry in &mut inner.entries {
+                if !entry.retired && entry.key.hwnd == key.hwnd {
+                    if let Some(old) = entry.state.take() {
+                        retired.push(old);
+                    }
+                    entry.retired = true;
                 }
-                entry.retired = true;
             }
+            inner.entries.push(Entry {
+                key,
+                window,
+                state: Some(state),
+                retired: false,
+            });
+            retired
+        };
+        for old in &retired {
+            old.lock().unwrap_or_else(PoisonError::into_inner).retire();
         }
-        inner.entries.push(Entry {
-            key,
-            window,
-            state: Some(state),
-            retired: false,
-        });
         retired
     }
 
@@ -359,7 +386,7 @@ impl Registry {
         inner.entries.push(Entry {
             key,
             window,
-            state: None,
+            state: Some(Arc::new(Mutex::new(PresentState::fake_for_test(key)))),
             retired: false,
         });
     }
@@ -387,10 +414,31 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
-    use super::{Registry, SwapChainKey, WindowFacts};
+    use super::{PresentState, Registry, SwapChainKey, WindowFacts};
+    use std::sync::{Arc, Mutex, PoisonError};
     use windows::Win32::UI::WindowsAndMessaging::{
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
+
+    #[test]
+    fn register_retires_the_replaced_hwnd_state() {
+        let registry = Registry::new();
+        let game = WindowFacts::game_for_test(1920, 1080);
+        registry.register_fake(SwapChainKey::new(7, 1, 100), game);
+        let old_state = registry.state_for(7).expect("old game state");
+        let new_key = SwapChainKey::new(8, 1, 100);
+        let new_state = Arc::new(Mutex::new(PresentState::fake_for_test(new_key)));
+        let retired = registry.register(new_key, game, new_state);
+        assert_eq!(retired.len(), 1);
+        assert!(
+            old_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retired
+        );
+        assert!(registry.state_for(7).is_none());
+        assert!(registry.state_for(8).is_some());
+    }
 
     #[test]
     fn registry_retires_old_entries_when_retired() {
