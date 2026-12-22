@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sixm_client_core::{LogInfo, PositionLogs};
+use sixm_client_core::{ClientMetrics, LogInfo, PositionLogs};
 use sixm_net::handshake::{JoinError, join};
 use sixm_net::record::RecordError;
 use sixm_net::{Closed, ConnectionLike, Datagram, NetError, StreamReader, Transport};
@@ -104,9 +104,18 @@ pub async fn run<T: Transport>(
 ) -> Result<Report, RunError> {
     let mut report = Report::default();
     let dropped = registry.counter("sixm_client_datagrams_dropped_total")?;
+    let metrics = ClientMetrics::register(registry)?;
     let visits = options.scenario.visits(options.part, options.duration);
     for visit in visits {
-        play(transport, driver, options, visit.stay, dropped, &mut report).await?;
+        play(
+            transport,
+            driver,
+            options,
+            visit.stay,
+            (dropped, metrics),
+            &mut report,
+        )
+        .await?;
         if !driver.rest(visit.away).await {
             break;
         }
@@ -120,7 +129,7 @@ async fn play<T: Transport>(
     driver: &mut impl Driver,
     options: &Options,
     stay: Duration,
-    dropped: Counter,
+    (dropped, metrics): (Counter, ClientMetrics),
     report: &mut Report,
 ) -> Result<(), RunError> {
     let hello = hello(options);
@@ -155,6 +164,7 @@ async fn play<T: Transport>(
         Arc::clone(&clock),
         dropped,
     );
+    bot.count_into(metrics);
     bot.counts = std::mem::take(&mut report.counts);
 
     // Its side of the stream stays open, or the server would end the session.

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 pub mod export;
 pub mod registry;
+pub mod sampler;
 
 pub use registry::{METRIC_TABLE, MetricKind, MetricSpec, MetricsReader, Registry, names};
 

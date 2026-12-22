@@ -105,12 +105,13 @@ impl Session {
     }
 
     /// Handles a datagram that arrived at `now`. One that names an entity whose announcement is
-    /// still on its way cannot be read. Gives what an echo acknowledges.
+    /// still on its way cannot be read. Gives the tick the server was in, and of an echo what it
+    /// acknowledges.
     pub fn receive(
         &mut self,
         datagram: &[u8],
         now: MonotonicUs,
-    ) -> sixm_proto::Result<Option<Echoed>> {
+    ) -> sixm_proto::Result<(Tick, Option<Echoed>)> {
         let received = self.replica.receive(datagram)?;
         let tick = received.tick;
         let echoed = received.input.map(|input| Echoed { tick, input });
@@ -120,7 +121,7 @@ impl Session {
             self.clock.observe_arrival(received.tick, now.0);
         }
         self.remote.receive(&received);
-        Ok(echoed)
+        Ok((tick, echoed))
     }
 
     /// Shows the entities of the others at `now`, in `world` or, without one, nowhere. To be

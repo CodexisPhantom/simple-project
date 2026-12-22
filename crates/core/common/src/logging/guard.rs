@@ -197,6 +197,12 @@ impl LoggingGuard {
         self.metrics.registry.snapshot(out);
     }
 
+    /// The registry with the logging counters, for the other metrics of the process: they are in
+    /// [`metrics_snapshot`](Self::metrics_snapshot) too.
+    pub fn registry(&self) -> &Registry {
+        &self.metrics.registry
+    }
+
     /// The log file in use, if file logging is active.
     pub fn log_file(&self) -> Option<&Path> {
         self.log_file.as_deref()
