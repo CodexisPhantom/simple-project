@@ -1,0 +1,277 @@
+//! One call from a script into the host: who calls, what it may do, and how it is answered.
+//!
+//! The generated functions are a check, the arguments and the call. What those three words mean
+//! is here (scripting.md §3.2 and §5).
+
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
+use mlua::chunk::{ChunkMode, Compiler};
+use mlua::{Lua, MultiValue, Value};
+use sixm_resources::ResourceName;
+use sixm_security::capability::{Capability, CapabilitySet, Side};
+use sixm_security::{AuditEmitter, AuditKind, AuditRecord, AuditSubject, ResourceId};
+
+use crate::convert::{self, FromScript, IntoScript};
+use crate::generated::types::{ErrorKind, HostError};
+use crate::handlers::Handlers;
+
+/// Makes the functions of the host globals. Compiled once: that takes as long as running it.
+static GLUE: LazyLock<mlua::Result<Vec<u8>>> =
+    LazyLock::new(|| Compiler::new().compile(include_str!("glue.lua")));
+
+/// What a function of the host answers.
+pub type HostResult<T> = Result<T, HostError>;
+
+impl HostError {
+    /// An error a script can catch.
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self { kind, message }
+    }
+}
+
+/// `kind: message`, which is what the script gets.
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.kind.as_str(), self.message)
+    }
+}
+
+impl std::error::Error for HostError {}
+
+/// The answer of a function nobody serves on this host.
+pub(crate) fn missing<T>(function: &str) -> HostResult<T> {
+    let message = format!("this host does not serve `{function}`");
+    Err(HostError::new(ErrorKind::NotFound, message))
+}
+
+/// The resource a call comes from.
+pub struct Caller {
+    id: ResourceId,
+    resource: ResourceName,
+    side: Side,
+    capabilities: CapabilitySet,
+    audit: Arc<Mutex<AuditEmitter>>,
+}
+
+impl Caller {
+    pub(crate) fn new(
+        id: ResourceId,
+        resource: ResourceName,
+        side: Side,
+        capabilities: CapabilitySet,
+        audit: Arc<Mutex<AuditEmitter>>,
+    ) -> Self {
+        Self {
+            id,
+            resource,
+            side,
+            capabilities,
+            audit,
+        }
+    }
+
+    /// Its handle for as long as it runs.
+    pub fn id(&self) -> ResourceId {
+        self.id
+    }
+
+    /// Its name.
+    pub fn resource(&self) -> &ResourceName {
+        &self.resource
+    }
+
+    /// Where it runs.
+    pub fn side(&self) -> Side {
+        self.side
+    }
+
+    /// What it was granted, for the grants no single function stands for, such as `command.kick`.
+    pub fn capabilities(&self) -> &CapabilitySet {
+        &self.capabilities
+    }
+
+    fn needs(&self, capability: Capability) -> HostResult<()> {
+        if self.capabilities.grants(capability) {
+            return Ok(());
+        }
+        let name = self.resource.as_str();
+        let subject = AuditSubject::Resource(self.id);
+        let kind = AuditKind::CapabilityDenied;
+        let record = AuditRecord::new(kind, subject, Some(name), capability.as_str());
+        // A script that tries in a loop makes one record.
+        let mut audit = self.audit.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(record) = audit.emit(record) {
+            tracing::warn!(
+                target: "audit",
+                kind = ?record.kind,
+                resource = name,
+                capability = record.detail,
+                count = record.count,
+                "a call was denied"
+            );
+        }
+        let message = format!("`{capability}` is not granted to `{name}`");
+        Err(HostError::new(ErrorKind::CapabilityDenied, message))
+    }
+}
+
+/// Why a call has no answer.
+#[derive(Debug)]
+pub(crate) enum Fault {
+    /// An argument that does not fit, and which part of it.
+    Argument { path: String, why: String },
+    /// What the host said.
+    Host(HostError),
+    /// Lua itself failed, which no script catches when it is out of memory.
+    Lua(mlua::Error),
+}
+
+impl Fault {
+    pub(crate) fn argument(why: impl Into<String>) -> Self {
+        let (path, why) = (String::new(), why.into());
+        Self::Argument { path, why }
+    }
+
+    /// Adds where the value was that did not fit: `request`, then `at`, then `x`.
+    pub(crate) fn at(self, place: &str) -> Self {
+        match self {
+            Self::Argument { path, why } => {
+                let is_inner = !path.is_empty() && !path.starts_with('[');
+                let dot = if is_inner { "." } else { "" };
+                let path = format!("{place}{dot}{path}");
+                Self::Argument { path, why }
+            }
+            other => other,
+        }
+    }
+}
+
+impl From<HostError> for Fault {
+    fn from(error: HostError) -> Self {
+        Self::Host(error)
+    }
+}
+
+impl From<mlua::Error> for Fault {
+    fn from(error: mlua::Error) -> Self {
+        Self::Lua(error)
+    }
+}
+
+/// What a generated function comes back with.
+pub(crate) type Answer = Result<Value, Fault>;
+
+/// A generated function with the API it calls.
+type Run = Box<dyn Fn(&mut Call<'_>) -> Answer + Send + Sync>;
+
+/// Every function of one side. All states of a host share them, so that a new state is cheap.
+#[derive(Default)]
+pub(crate) struct Functions {
+    names: Vec<&'static str>,
+    run: Vec<Run>,
+}
+
+/// What the calls of one state share.
+pub(crate) struct Host {
+    pub(crate) caller: Caller,
+    pub(crate) handlers: Handlers,
+}
+
+impl Functions {
+    /// Adds a function that answers with `run`. One of the same name goes.
+    pub(crate) fn add<A: ?Sized + Send + Sync + 'static>(
+        &mut self,
+        name: &'static str,
+        api: &Arc<A>,
+        run: fn(&A, &mut Call<'_>) -> Answer,
+    ) {
+        let api = Arc::clone(api);
+        let run: Run = Box::new(move |call| run(&api, call));
+        match self.names.iter().position(|it| *it == name) {
+            Some(index) => self.run[index] = run,
+            None => {
+                self.names.push(name);
+                self.run.push(run);
+            }
+        }
+    }
+
+    /// Makes them globals of a state that belongs to `caller`.
+    pub(crate) fn install(self: &Arc<Self>, lua: &Lua, caller: Caller) -> mlua::Result<()> {
+        let handlers = Handlers::new(lua)?;
+        let host = Host { caller, handlers };
+        let functions = Arc::clone(self);
+        let names = lua.create_sequence_from(self.names.iter().copied())?;
+        // One function for all of them: making one per name is most of the time of a new state.
+        let call = lua.create_function(move |lua, mut arguments: MultiValue| {
+            let index = arguments.pop_front().and_then(|it| it.as_usize());
+            let run = index.and_then(|it| functions.run.get(it.checked_sub(1)?));
+            let run = run.ok_or_else(|| mlua::Error::runtime("no such function"))?;
+            let taken = 0;
+            let mut call = Call {
+                lua,
+                host: &host,
+                arguments,
+                taken,
+            };
+            let error = match run(&mut call) {
+                Ok(answer) => return Ok((true, answer)),
+                Err(Fault::Lua(error)) => return Err(error),
+                Err(Fault::Host(error)) => error,
+                Err(Fault::Argument { path, why }) => {
+                    HostError::new(ErrorKind::InvalidArgument, format!("{path}: {why}"))
+                }
+            };
+            let text = lua.create_string(error.to_string())?;
+            Ok((false, Value::String(text)))
+        })?;
+        let glue = GLUE.as_ref().map_err(Clone::clone)?;
+        let glue = lua.load(glue.as_slice()).set_mode(ChunkMode::Binary);
+        glue.set_name("=[sixm]").call((names, call))
+    }
+}
+
+/// A call that runs.
+pub(crate) struct Call<'a> {
+    lua: &'a Lua,
+    host: &'a Host,
+    arguments: MultiValue,
+    taken: usize,
+}
+
+impl<'a> Call<'a> {
+    /// The check. It comes before anything of the script is read.
+    pub(crate) fn needs(&self, capability: Capability) -> Result<(), Fault> {
+        Ok(self.host.caller.needs(capability)?)
+    }
+
+    /// The next argument.
+    pub(crate) fn argument<T: FromScript>(&mut self, name: &str) -> Result<T, Fault> {
+        let value = self.arguments.pop_front().unwrap_or(Value::Nil);
+        self.taken += 1;
+        T::from_script(value, self.host).map_err(|fault| fault.at(name))
+    }
+
+    /// Who calls, once every argument is read. What is left would be ignored without a word, such
+    /// as the arguments a script for FiveM puts after the name of an event.
+    pub(crate) fn caller(&self) -> Result<&'a Caller, Fault> {
+        if let Some(index) = self.arguments.iter().position(|it| !it.is_nil()) {
+            let (most, given) = (self.taken, self.taken + index + 1);
+            let kind = convert::kind(&self.arguments[index]);
+            let why = format!("takes at most {most} arguments, got {kind} as number {given}");
+            return Err(HostError::new(ErrorKind::InvalidArgument, why).into());
+        }
+        Ok(&self.host.caller)
+    }
+
+    /// Answers with a value.
+    pub(crate) fn reply(&self, answer: impl IntoScript) -> Answer {
+        Ok(answer.into_script(self.lua)?)
+    }
+
+    /// Answers with nothing.
+    pub(crate) fn done(&self) -> Answer {
+        Ok(Value::Nil)
+    }
+}
