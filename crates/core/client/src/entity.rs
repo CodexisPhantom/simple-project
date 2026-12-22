@@ -4,12 +4,16 @@ use std::collections::VecDeque;
 
 use sixm_common::{EntityId, Tick};
 use sixm_game_api::{Entity, EntityHandle, Heading, ModelKey, Result, Vec3, World};
-use sixm_proto::PedFlags;
-use sixm_proto::control::EntityKind;
-use sixm_sync::{EntityState, InterpolationBuffer, Received, Shown, Source, TickTime};
+use sixm_proto::control::{EntityKind, Seat};
+use sixm_proto::state::SEAT_COUNT;
+use sixm_proto::{Occupancy, PedFlags};
+use sixm_sync::{
+    EntityState, InterpolationBuffer, Received, Replica, Shown, Source, TickTime, seat_position,
+};
 use sixm_telemetry::MonotonicUs;
 
 use crate::body::{Body, Stage, Step};
+use crate::ownership::{SEATS, seat_in_game};
 
 /// An entity no datagram had for this long is not there any more, whatever became of its
 /// `EntityExit`: 60 snapshots (networking.md §8).
@@ -28,6 +32,30 @@ struct Remote {
     shown: Option<Shown>,
     /// The game refused the last move. Said once, not in every frame.
     is_refused: bool,
+    /// The player of this game drives it: whatever a snapshot says of it is from before.
+    is_driven_here: bool,
+    /// Who sits in it.
+    occupancy: Occupancy,
+    /// The vehicle it sits in.
+    seat: Option<(EntityId, Seat)>,
+    /// Where the game was told to put it.
+    put_in: Option<(EntityHandle, Seat)>,
+}
+
+impl Remote {
+    /// The game moves it, and not what the server says. One that is not in the game yet still needs
+    /// a place to appear in.
+    fn leave_to_game(&mut self) {
+        if !matches!(self.body, Body::Absent { .. } | Body::Coming { .. }) {
+            self.buffer.clear();
+            self.shown = None;
+        }
+    }
+
+    fn is_attached(&self) -> bool {
+        let state = self.shown.map(|shown| shown.state);
+        matches!(state, Some(EntityState::Ped(ped)) if ped.flags.contains(PedFlags::ATTACHED))
+    }
 }
 
 /// An entity that came into the game, or went.
@@ -74,6 +102,8 @@ pub struct RemoteEntities {
     /// Entities that do not appear, for the server.
     failed: VecDeque<EntityId>,
     changes: Vec<Change>,
+    /// Where the seats of a vehicle are.
+    seat_offsets: [[f32; 3]; SEAT_COUNT],
 }
 
 impl RemoteEntities {
@@ -87,7 +117,14 @@ impl RemoteEntities {
             newest: Tick(0),
             failed: VecDeque::new(),
             changes: Vec::new(),
+            seat_offsets: [[0.0; 3]; SEAT_COUNT],
         }
+    }
+
+    /// Takes where the seats of a vehicle are, from the build data: to the right, forward and up
+    /// from its origin, in metres.
+    pub fn set_seat_offsets(&mut self, offsets: [[f32; 3]; SEAT_COUNT]) {
+        self.seat_offsets = offsets;
     }
 
     /// Never asks the game for a model that is not one of `models`: those of the build data.
@@ -119,6 +156,10 @@ impl RemoteEntities {
             seen: self.newest,
             shown: None,
             is_refused: false,
+            is_driven_here: false,
+            occupancy: Occupancy::EMPTY,
+            seat: None,
+            put_in: None,
         });
     }
 
@@ -148,6 +189,25 @@ impl RemoteEntities {
         }
     }
 
+    /// The player of this game drives this vehicle from now on. The game moves it.
+    pub fn drive(&mut self, vehicle: EntityId) {
+        if let Some(remote) = self.find(vehicle) {
+            remote.is_driven_here = true;
+            remote.leave_to_game();
+        }
+    }
+
+    /// The player does not drive this vehicle any more: it goes where the server says. `state` is
+    /// where that is, when the server has it somewhere else than this game.
+    pub fn stop_driving(&mut self, vehicle: EntityId, state: Option<(Tick, EntityState)>) {
+        if let Some(remote) = self.find(vehicle)
+            && std::mem::replace(&mut remote.is_driven_here, false)
+            && let Some((tick, state)) = state
+        {
+            remote.buffer.push(tick, &state);
+        }
+    }
+
     /// Takes the states of a datagram. Entities that come back in an echo are simulated here, and
     /// not shown from what the server says.
     pub fn receive(&mut self, received: &Received<'_>) {
@@ -161,9 +221,11 @@ impl RemoteEntities {
             };
             remote.seen = remote.seen.max(received.tick);
             if received.is_echo() {
-                remote.buffer.clear();
-                remote.shown = None;
-            } else {
+                if let EntityState::Vehicle(vehicle) = sent.state {
+                    remote.occupancy = vehicle.occupancy;
+                }
+                remote.leave_to_game();
+            } else if !remote.is_driven_here {
                 remote.buffer.push(received.tick, &sent.state);
             }
         }
@@ -171,9 +233,15 @@ impl RemoteEntities {
 
     /// Moves every entity to where it was at `at`, and lets the ones that are not in the game yet
     /// come. To be called once per frame.
-    pub fn update(&mut self, world: &dyn World, at: TickTime, now: MonotonicUs) -> FrameMoves {
+    pub fn update(
+        &mut self,
+        world: &dyn World,
+        replica: &Replica,
+        at: TickTime,
+        now: MonotonicUs,
+    ) -> FrameMoves {
         self.drop_unseen();
-        let mut moves = self.sample(at);
+        let mut moves = self.sample(replica, at);
         let is_coming = |remote: &&Remote| matches!(remote.body, Body::Coming { .. });
         let in_flight = self.entities.iter().filter(is_coming).count();
         self.stage.begin(world, in_flight);
@@ -199,6 +267,9 @@ impl RemoteEntities {
                 Ok(is_moved) => {
                     moves.moved += usize::from(is_moved);
                     remote.is_refused = false;
+                    if is_moved {
+                        remote.put_in = None;
+                    }
                 }
                 Err(error) => {
                     moves.refused += 1;
@@ -209,7 +280,68 @@ impl RemoteEntities {
                 }
             }
         }
+        self.fill_seats(world);
         moves
+    }
+
+    /// Puts the peds that sit somewhere into their vehicles. The game carries them from then on.
+    fn fill_seats(&mut self, world: &dyn World) {
+        for index in 0..self.entities.len() {
+            let remote = &self.entities[index];
+            let (Body::There(ped), Some((vehicle, seat))) = (remote.body, remote.seat) else {
+                continue;
+            };
+            let Some(place) = self.handle(vehicle).map(|vehicle| (vehicle, seat)) else {
+                continue;
+            };
+            if remote.put_in == Some(place) {
+                continue;
+            }
+            let put = world.ped(ped);
+            let put = put.and_then(|ped| ped.put_in_vehicle(place.0, seat_in_game(seat)));
+            match put {
+                Ok(()) => self.entities[index].put_in = Some(place),
+                // Who sat there before may still get out in this frame.
+                Err(error) => tracing::debug!(?vehicle, ?seat, %error, "not in its seat yet"),
+            }
+        }
+    }
+
+    /// Finds who sits where. The server says so in the vehicle, and nothing about where a seat is:
+    /// its occupant is shown where the vehicle is shown.
+    fn find_seats(&mut self, replica: &Replica) {
+        for remote in &mut self.entities {
+            remote.seat = None;
+        }
+        for index in 0..self.entities.len() {
+            let Remote {
+                entity: vehicle,
+                occupancy,
+                shown,
+                ..
+            } = self.entities[index];
+            if occupancy == Occupancy::EMPTY {
+                continue;
+            }
+            for (seat, offset) in SEATS.into_iter().zip(self.seat_offsets) {
+                let occupant = occupancy.get(seat).and_then(|ped| replica.resolve(ped));
+                let Some(remote) = occupant.and_then(|ped| self.find(ped)) else {
+                    continue;
+                };
+                if !remote.is_attached() {
+                    continue;
+                }
+                remote.seat = Some((vehicle, seat));
+                if let Some(EntityState::Vehicle(vehicle)) = shown.map(|shown| shown.state)
+                    && let Some(Shown { state, .. }) = &mut remote.shown
+                    && let EntityState::Ped(ped) = state
+                {
+                    let yaw = vehicle.rotation[0];
+                    ped.position = seat_position(vehicle.position, yaw, offset);
+                    ped.yaw = yaw;
+                }
+            }
+        }
     }
 
     /// Takes the entities out of the game that no datagram had for a while. The announcement
@@ -234,11 +366,14 @@ impl RemoteEntities {
     }
 
     /// Finds where every entity was at `at`, without a game to show it in.
-    pub fn sample(&mut self, at: TickTime) -> FrameMoves {
+    pub fn sample(&mut self, replica: &Replica, at: TickTime) -> FrameMoves {
         let mut moves = FrameMoves::default();
         for remote in &mut self.entities {
             remote.shown = remote.buffer.sample(at);
             let Some(shown) = remote.shown else { continue };
+            if let EntityState::Vehicle(vehicle) = shown.state {
+                remote.occupancy = vehicle.occupancy;
+            }
             moves.shown += 1;
             moves.stalled += usize::from(shown.source.is_stalled());
             if shown.source != Source::Oldest {
@@ -246,6 +381,7 @@ impl RemoteEntities {
                 moves.depth = Some(moves.depth.map_or(depth, |least| least.min(depth)));
             }
         }
+        self.find_seats(replica);
         moves
     }
 
@@ -269,6 +405,18 @@ impl RemoteEntities {
             Body::There(handle) => Some(handle),
             _ => None,
         }
+    }
+
+    /// The entity that is `handle` in the game.
+    pub fn named(&self, handle: EntityHandle) -> Option<EntityId> {
+        let mut entities = self.entities.iter();
+        let remote = entities.find(|it| it.body == Body::There(handle))?;
+        Some(remote.entity)
+    }
+
+    /// The vehicle an entity was shown in by the last frame, and its seat.
+    pub fn seat(&self, entity: EntityId) -> Option<(EntityId, Seat)> {
+        self.entities.iter().find(|it| it.entity == entity)?.seat
     }
 
     /// Takes what came into the game and what went, since the last call.

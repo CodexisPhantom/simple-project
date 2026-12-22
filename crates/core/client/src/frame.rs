@@ -5,13 +5,17 @@ use std::sync::Arc;
 
 use sixm_common::{EntityId, Tick};
 use sixm_game_api::Game;
+use sixm_proto::control::Seat;
+use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::update::InputFrame;
-use sixm_proto::{ControlMessage, MAX_DATAGRAM_PAYLOAD, Welcome};
-use sixm_sync::EntityState;
+use sixm_proto::{ControlMessage, MAX_DATAGRAM_PAYLOAD, PedFlags, PedState, Welcome};
+use sixm_sync::{EntityState, seat_position};
+use sixm_telemetry::position_log::EventKind;
 use sixm_telemetry::{Clock, MonotonicUs};
 
 use crate::entity::{Change, FrameMoves};
 use crate::local::{Local, OwnPed};
+use crate::ownership::{SeatRefusal, SeatState, Seats};
 use crate::position_log::PositionLogs;
 use crate::session::Session;
 
@@ -39,7 +43,8 @@ pub struct Held {
 pub struct FrameStats {
     /// Reading what the server sent, in µs.
     pub inbound_us: u32,
-    /// The own ped: correcting it, reading it, and writing the state update.
+    /// The own ped and the vehicle it drives: correcting them, reading them, and writing the state
+    /// update.
     pub local_us: u32,
     /// The entities of the others: spawning and moving them.
     pub remote_us: u32,
@@ -52,7 +57,8 @@ pub struct FrameStats {
     pub unreadable: u32,
     /// The tick this frame simulated and wrote an update for. Not every frame has one.
     pub sent: Option<Tick>,
-    /// How far the own ped was moved to where the server has it, in metres.
+    /// How far the own ped, or the vehicle it drives, was moved to where the server has it, in
+    /// metres.
     pub corrected_m: Option<f32>,
     /// The entities of the others.
     pub moves: FrameMoves,
@@ -95,6 +101,8 @@ pub struct ClientFrame {
     session: Session,
     pace: Pace,
     local: Local,
+    seats: Seats,
+    seat_offsets: [[f32; 3]; SEAT_COUNT],
     logs: PositionLogs,
     /// How long an update and its echo took, with up to a tick on the server.
     rtt_us: Option<u32>,
@@ -113,6 +121,8 @@ impl ClientFrame {
                 due_us: None,
             },
             local: Local::default(),
+            seats: Seats::default(),
+            seat_offsets: [[0.0; 3]; SEAT_COUNT],
             logs: PositionLogs::default(),
             rtt_us: None,
             datagrams: 0,
@@ -125,6 +135,36 @@ impl ClientFrame {
     /// Writes down where entities are, from now on.
     pub fn log_into(&mut self, logs: PositionLogs) {
         self.logs = logs;
+    }
+
+    /// Takes where the seats of a vehicle are, from the build data: to the right, forward and up
+    /// from its origin, in metres. All zero until then.
+    pub fn set_seat_offsets(&mut self, offsets: [[f32; 3]; SEAT_COUNT]) {
+        self.seat_offsets = offsets;
+        self.session.set_seat_offsets(offsets);
+    }
+
+    /// Asks the server for a seat. The ped walks on until the answer is there. Who sits somewhere
+    /// else gives that seat up. Does nothing while an answer is awaited.
+    pub fn enter(&mut self, vehicle: EntityId, seat: Seat) {
+        let now = self.clock.monotonic_us();
+        self.seats.ask(vehicle, seat, &mut self.session, now);
+    }
+
+    /// Leaves the vehicle, or stops waiting for one.
+    pub fn leave(&mut self) {
+        self.seats.leave(&mut self.session);
+    }
+
+    /// Where the player is with a seat. The prompt of a vehicle hides while this is
+    /// [`Asking`](SeatState::Asking), and shows no more when it is not.
+    pub fn seat(&self) -> SeatState {
+        self.seats.state()
+    }
+
+    /// Takes why the last attempt failed, to show it once.
+    pub fn seat_refusal(&mut self) -> Option<SeatRefusal> {
+        self.seats.refusal()
     }
 
     /// Handles a message of the control stream that arrived at `at`. They have to come in the order
@@ -142,14 +182,35 @@ impl ClientFrame {
                 }
             }
             ControlMessage::EntityExit { entity } => {
-                self.session.exited(EntityId::from_bits(entity));
+                let entity = EntityId::from_bits(entity);
+                self.seats.exited(entity, &mut self.session);
+                self.session.exited(entity);
             }
             ControlMessage::OwnershipRevoked { entity, reason } => {
                 tracing::warn!(entity, ?reason, "OwnershipRevoked");
                 let entity = EntityId::from_bits(entity);
                 self.session.revoked(entity);
-                self.local.taken_back(entity);
+                if self.seats.revoked(entity) {
+                    self.event(at, entity, EventKind::OwnershipLost);
+                } else {
+                    self.local.taken_back(entity);
+                }
                 self.follow(at);
+            }
+            ControlMessage::SeatGranted { vehicle, seat, .. } => {
+                let vehicle = EntityId::from_bits(vehicle);
+                tracing::info!(?vehicle, ?seat, "SeatGranted");
+                if self.seats.granted(vehicle, seat, &mut self.session) {
+                    self.event(at, vehicle, EventKind::OwnershipGained);
+                }
+            }
+            ControlMessage::SeatDenied {
+                vehicle,
+                seat,
+                reason,
+            } => {
+                let vehicle = EntityId::from_bits(vehicle);
+                self.seats.denied(vehicle, seat, reason);
             }
             ControlMessage::TimeSync { server_tick, .. } => {
                 self.session.time_sync(Tick(server_tick), at);
@@ -175,9 +236,19 @@ impl ClientFrame {
             self.rtt_us = u32::try_from(at.0 - sent.at.0).ok();
         }
         if let Some(log) = &mut self.logs.owner {
-            log.echoed(echo, sent);
+            // For a round trip after a ped got in or out, the server moves it already, or still. What
+            // was sent then was not used.
+            let is_attached = |ped: &OwnPed| ped.known.flags.contains(PedFlags::ATTACHED);
+            let is_attached = self.local.ped().is_some_and(is_attached);
+            log.echoed(echo, sent.filter(|sent| sent.seat.is_some() == is_attached));
         }
-        self.local.reconcile(echo, self.session.replica());
+        let replica = self.session.replica();
+        self.local.reconcile(echo, replica);
+        if let Some(vehicle) = self.seats.driven()
+            && let Some(by) = self.local.reconcile_vehicle(echo, replica, vehicle)
+        {
+            self.seats.correction = Some(by);
+        }
     }
 
     /// Runs one frame, after the game simulated its own. `game` is `None` while there is none to
@@ -195,7 +266,12 @@ impl ClientFrame {
         stats.datagrams = std::mem::take(&mut self.datagrams);
         stats.unreadable = std::mem::take(&mut self.unreadable);
         let read = self.stopwatch.monotonic_us();
-        stats.corrected_m = game.and_then(|game| self.local.correct(game));
+        if let Some(game) = game {
+            stats.corrected_m = self.local.correct(game);
+            let vehicle_m = self.seats.correct(game, &self.session);
+            stats.corrected_m = stats.corrected_m.or(vehicle_m);
+            self.settle_seat(game, now, link);
+        }
         // The ticks go on, whether there is something to say or not.
         let is_due = self.pace.is_due(now);
         let tick = is_due.then(|| self.session.next_tick(now)).flatten();
@@ -215,7 +291,18 @@ impl ClientFrame {
         stats
     }
 
-    /// Tells the server where the own ped is in `tick`. `None` when there is nothing to say: before
+    fn settle_seat(&mut self, game: &dyn Game, now: MonotonicUs, link: &mut impl Link) {
+        let is_own = self.local.ped().is_some_and(|ped| ped.is_own);
+        self.seats.settle(game, is_own, &mut self.session, now);
+        for message in self.seats.outbox() {
+            if let ControlMessage::SeatRelease { .. } = message {
+                self.local.step_out();
+            }
+            link.send_message(message);
+        }
+    }
+
+    /// Tells the server where the own ped is in `tick`, and the vehicle it drives. `None` when there is nothing to say: before
     /// the ped is there.
     fn update(
         &mut self,
@@ -225,20 +312,25 @@ impl ClientFrame {
         held: &Held,
         link: &mut impl Link,
     ) -> Option<Tick> {
-        let (ped, state) = self.local.state(game)?;
+        let seat = self.seats.seat();
+        let (ped, state) = self.local.state(game, seat.is_some())?;
         let input = InputFrame {
             move_axis: held.move_axis,
             camera: [state.yaw, 0.0],
             buttons: held.buttons,
             tick,
         };
-        let owned = [(ped.entity, EntityState::Ped(state))];
-        if ped.is_own {
-            self.local.sent.push(tick, now, &owned);
-        }
+        let ped_state = (ped.entity, EntityState::Ped(state));
+        let vehicle = self.seats.vehicle(game, &self.session, now);
+        let both =
+            vehicle.map(|(entity, vehicle)| [ped_state, (entity, EntityState::Vehicle(vehicle))]);
+        let owned = both
+            .as_ref()
+            .map_or(std::slice::from_ref(&ped_state), |it| it);
+        self.remember(tick, now, owned, seat, ped.is_own);
         let mut buffer = [0; MAX_DATAGRAM_PAYLOAD];
         let replica = self.session.replica();
-        match replica.write_update(&mut buffer, tick, input, &owned) {
+        match replica.write_update(&mut buffer, tick, input, owned) {
             Ok(update) => {
                 link.send_update(now, update);
                 Some(tick)
@@ -247,6 +339,48 @@ impl ClientFrame {
                 tracing::error!(%error, "state update not written");
                 None
             }
+        }
+    }
+
+    /// Keeps what was said of the entities this side simulates, for the echo and the log. A
+    /// passenger knows less than the driver of where it is, so that is not kept.
+    fn remember(
+        &mut self,
+        tick: Tick,
+        now: MonotonicUs,
+        said: &[(EntityId, EntityState)],
+        seat: Option<Seat>,
+        is_own: bool,
+    ) {
+        let driven = self.seats.driven();
+        match *said {
+            [
+                (ped, EntityState::Ped(state)),
+                (vehicle, EntityState::Vehicle(car)),
+            ] if driven == Some(vehicle) => {
+                let (yaw, offset) = (car.rotation[0], self.seat_offsets[Seat::Driver as usize]);
+                let ped_state = PedState {
+                    position: seat_position(car.position, yaw, offset),
+                    yaw,
+                    flags: state.flags.with(PedFlags::ATTACHED),
+                    ..state
+                };
+                let states = [
+                    (ped, EntityState::Ped(ped_state)),
+                    (vehicle, EntityState::Vehicle(car)),
+                ];
+                let first = usize::from(!is_own);
+                self.local.sent.push(tick, now, &states[first..], seat);
+            }
+            [ped] if is_own && seat.is_none() => self.local.sent.push(tick, now, &[ped], seat),
+            _ => self.local.sent.push(tick, now, &[], seat),
+        }
+    }
+
+    fn event(&self, at: MonotonicUs, entity: EntityId, event: EventKind) {
+        if let Some(log) = &self.logs.owner {
+            let tick = self.session.clock().server_time(at.0).tick;
+            log.event(tick, entity, event);
         }
     }
 
@@ -273,13 +407,17 @@ impl ClientFrame {
     }
 
     fn follow(&mut self, at: MonotonicUs) {
-        let Some((entity, event)) = self.local.follow(self.session.replica()) else {
-            return;
-        };
-        tracing::info!(?entity, ?event, "the own ped");
-        if let Some(log) = &self.logs.owner {
-            let tick = self.session.clock().server_time(at.0).tick;
-            log.event(tick, entity, event);
+        let changed = self.local.follow(self.session.replica());
+        if let Some(ped) = self.local.ped()
+            && let Some((tick, _)) =
+                (self.session.replica().get(ped.entity)).and_then(|it| it.state)
+        {
+            let is_attached = ped.known.flags.contains(PedFlags::ATTACHED);
+            self.seats.follow(is_attached, tick, &mut self.session);
+        }
+        if let Some((entity, event)) = changed {
+            tracing::info!(?entity, ?event, "the own ped");
+            self.event(at, entity, event);
         }
     }
 
