@@ -8,7 +8,7 @@ use sixm_common::{ClientId, EntityId, Tick};
 use sixm_proto::CoordCodec;
 use sixm_proto::control::TakebackReason;
 use sixm_telemetry::metrics::Counter;
-use sixm_world::{EntityKind, MovementState, StateClaim, World};
+use sixm_world::{EntityKind, MovementState, Ownership, StateClaim, World};
 
 use crate::config::{Limits, REJECTIONS_TO_DISCONNECT, TICK_HZ, VIOLATIONS_TO_TAKE_BACK};
 use crate::ownership::{Notice, OwnershipTable, simulator};
@@ -191,6 +191,7 @@ impl Validator {
             Jump::None
         };
         let elapsed = tick.0.wrapping_sub(last_tick.0);
+        let elapsed = elapsed.min(self.explained(world, entity, last_tick, now));
         let checked = if tick > now.wrapping_add(self.limits.future_ticks) {
             Err(RejectReason::Future)
         } else {
@@ -209,6 +210,20 @@ impl Validator {
                 Verdict::Accept
             }
             Err(reason) => self.violation(world, table, update, now, reason, out),
+        }
+    }
+
+    /// The most ticks since `last_tick` that may explain how far an entity is now.
+    ///
+    /// An owner that is silent for longer loses the entity, so more time explains nothing. One that
+    /// still has it was not heard because the server stood still, and the player went on.
+    fn explained(&self, world: &World, entity: EntityId, last_tick: Tick, now: Tick) -> u32 {
+        let usual = self.limits.stale_ticks;
+        let is_held = world.ownership(entity) == Some(Ownership::Held);
+        if is_held && last_tick < now {
+            usual.max(now.0.wrapping_sub(last_tick.0))
+        } else {
+            usual
         }
     }
 
@@ -350,8 +365,8 @@ enum Motion {
     Respawn { moved: bool },
 }
 
-/// The rules on the state itself. `elapsed` is the number of ticks since the last accepted one,
-/// and `jump` what the entity may do besides.
+/// The rules on the state itself. `elapsed` is the number of ticks the entity had to get there, and
+/// `jump` what it may do besides.
 fn check(
     world: &World,
     entity: EntityId,
@@ -393,8 +408,7 @@ fn check(
         .map(|axis| (position[axis] - from[axis]).powi(2))
         .sum();
     let distance = square.sqrt();
-    // An owner that is silent for longer loses the entity, so more time explains nothing.
-    let seconds = elapsed.min(limits.stale_ticks) as f32 / TICK_HZ;
+    let seconds = elapsed as f32 / TICK_HZ;
     let max_speed = match kind {
         EntityKind::Vehicle => limits.vehicle_speed,
         EntityKind::Ped => limits.ped_speed(before).max(limits.ped_speed(after)),

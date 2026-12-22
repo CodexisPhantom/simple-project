@@ -143,7 +143,7 @@ fn validate_checks_speed_per_kind_and_movement() {
     assert_eq!(drive(80.0), Verdict::Reject(RejectReason::Speed));
 }
 
-/// Lost updates leave more time for the same way, up to the time after which the owner is silent.
+/// Lost updates leave more time for the same way.
 #[test]
 fn validate_checks_speed_over_the_time_since_the_last_update() {
     let mut town = Checked::new();
@@ -151,9 +151,37 @@ fn validate_checks_speed_over_the_time_since_the_last_update() {
     town.town.now += 9;
     let claim = town.step(ANA, 8.0 * 10.0 * TICK);
     assert_eq!(town.send(ANA, claim), Verdict::Accept);
+}
 
-    town.town.now += 299;
-    let claim = town.step(ANA, 8.0 * 300.0 * TICK);
+/// The server stood still and judged nobody meanwhile, so the owner still has its ped.
+#[test]
+fn a_pause_of_the_server_is_no_offence_of_a_player() {
+    let mut town = Checked::new();
+    town.turns_into(ANA, MovementState::Sprint);
+    town.town.now += 59;
+    let too_far = town.step(ANA, 8.0 * 90.0 * TICK);
+    assert_eq!(
+        town.send(ANA, too_far),
+        Verdict::Reject(RejectReason::Teleport)
+    );
+    let claim = town.step(ANA, 8.0 * 60.0 * TICK);
+    assert_eq!(town.send(ANA, claim), Verdict::Accept);
+}
+
+/// While the server had it, it stood still: that time is no head start for who gets it back.
+#[test]
+fn the_time_without_an_owner_explains_no_distance() {
+    let mut town = Checked::new();
+    town.turns_into(ANA, MovementState::Sprint);
+    let ped = town.town.ped(ANA);
+    town.town.ticks(16, &[]);
+    assert_eq!(simulator(&town.town.world, ped), None, "silent");
+    let still = town.step(ANA, 0.0);
+    while simulator(&town.town.world, ped).is_none() {
+        assert_eq!(town.send(ANA, still), Verdict::Drop);
+        town.town.ticks(1, &[]);
+    }
+    let claim = town.step(ANA, 8.0 * 30.0 * TICK);
     assert_eq!(
         town.send(ANA, claim),
         Verdict::Reject(RejectReason::Teleport)
@@ -305,7 +333,7 @@ fn a_ped_that_leaves_its_seat_may_step_out() {
 /// Farther than an idle ped gets since its last update, but not a teleport.
 fn jump(town: &mut Checked, client: ClientId) -> Verdict {
     let last = town.town.world.last_update_tick(town.town.ped(client));
-    let elapsed = (town.town.now.0 + 1 - last.expect("live").0).min(15);
+    let elapsed = town.town.now.0 + 1 - last.expect("live").0;
     let claim = town.step(client, 4.25 * elapsed as f32 * TICK + 0.2);
     town.send(client, claim)
 }
@@ -353,7 +381,9 @@ fn spread_violations_do_not_freeze() {
     let mut town = Checked::new();
     for _ in 0..8 {
         assert_eq!(jump(&mut town, ANA), Verdict::Reject(RejectReason::Speed));
-        town.town.now += 14;
+        town.town.now += 13;
+        let still = town.step(ANA, 0.0);
+        assert_eq!(town.send(ANA, still), Verdict::Accept);
     }
 }
 
