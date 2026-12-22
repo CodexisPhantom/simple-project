@@ -5,10 +5,12 @@
 //! never waits. Payloads are recorded after QUIC decryption, so a capture needs no keys, and it
 //! holds other players' data: recording is off unless an operator asks for it.
 //!
-//! [`RecordReader`] validates a file and yields its frames. The layout lives in [`format`].
+//! [`RecordReader`] validates a file and yields its frames; [`Replay`] plays them back. The layout
+//! lives in [`format`].
 
 pub mod format;
 pub mod reader;
+pub mod replay;
 pub mod writer;
 
 use std::io;
@@ -17,6 +19,7 @@ use thiserror::Error;
 
 pub use format::{CaptureRole, FORMAT_VERSION, Flags, MAX_PAYLOAD, RecordHeader, RecordKind};
 pub use reader::{Frame, RecordReader};
+pub use replay::{Divergence, Replay, ReplayConnection, ReplayOutcome, ReplayTransport, Step};
 pub use writer::{
     ConnectionRecorder, RING_RECORDS, RecordHandle, RecordMetrics, RecordSummary, Recording,
 };
@@ -79,6 +82,15 @@ pub enum RecordError {
         /// Where it is.
         offset: u64,
     },
+    /// The recorder lost something, so a replay would diverge for no fault of the pipeline.
+    #[error("the recording is incomplete ({flags:?}), a regression replay needs all of it")]
+    Incomplete {
+        /// What the header admits to.
+        flags: Flags,
+    },
+    /// Only the client's side of a session can be replayed.
+    #[error("this is a server recording, a replay needs a client's")]
+    ServerCapture,
 }
 
 impl RecordError {
