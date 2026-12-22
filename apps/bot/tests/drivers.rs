@@ -182,7 +182,13 @@ fn a_recorded_walk_is_the_same_when_it_is_replayed() {
         let (code, inexact, errors) = run(&["--replay", &file, "--allow-inexact"]);
         assert_eq!(code, Some(0), "{errors}");
         assert_eq!(field(&inexact, "inexact"), "true");
-        assert_eq!(field(&inexact, "ticks"), field(&summary, "ticks"), "{name}");
+        let ticks = |of| field(of, "ticks").parse::<u64>().expect("a number");
+        // The record that was cut may have been the last tick.
+        let lost = ticks(&summary) - ticks(&inexact);
+        assert!(
+            lost <= u64::from(name == "cut"),
+            "{name}: {lost} ticks lost"
+        );
     }
     refused(
         changed("label", &|bytes| bytes[64] = b'S'),
