@@ -10,3 +10,12 @@
 [submodule "third_party/vodka-rdna"]
 	path = third_party/vodka-rdna
 	url = https://github.com/VGLALALA/vodka-rdna
+[submodule "third_party/gta-vi-data-dumps"]
+	path = third_party/gta-vi-data-dumps
+	url = https://github.com/DurtyFree/gta-vi-data-dumps
+[submodule "third_party/gta6-hash-database"]
+	path = third_party/gta6-hash-database
+	url = https://github.com/NotHGM/gta6-hash-database
+[submodule "third_party/SixNG"]
+	path = third_party/SixNG
+	url = https://github.com/holdmysocks/SixNG
