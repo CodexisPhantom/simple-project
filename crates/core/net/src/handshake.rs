@@ -25,6 +25,8 @@ pub const CLOSE_RATE_LIMITED: u32 = 0x21;
 pub const CLOSE_VALIDATION: u32 = 0x22;
 /// `CONNECTION_CLOSE` code for a client that does not read what it is sent.
 pub const CLOSE_TOO_SLOW: u32 = 0x23;
+/// `CONNECTION_CLOSE` code for a client that a script of the server kicked.
+pub const CLOSE_KICKED: u32 = 0x24;
 
 /// The gates that need nothing but the bytes: versions, then layout, then game build.
 ///

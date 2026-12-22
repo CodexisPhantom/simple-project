@@ -319,6 +319,10 @@ impl ConnectionLike for QuinnConnection {
         self.conn.remote_address()
     }
 
+    fn rtt(&self) -> Duration {
+        self.conn.rtt()
+    }
+
     fn close_with(&self, code: u32, reason: &str) {
         self.conn.close(code.into(), reason.as_bytes());
     }

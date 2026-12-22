@@ -1,0 +1,73 @@
+//! A client of the real server that reads and writes the control stream, and holds nothing back.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use sixm_net::handshake::join;
+use sixm_net::{
+    CertificateVerifier, Closed, ConnectionLike, NetConfig, QuinnConnection, QuinnTransport,
+    Stream, Transport,
+};
+use sixm_proto::limits::MAX_CONTROL_FRAME;
+use sixm_proto::{ControlMessage, Hello, PINNED_BITCODE_WIRE, PROTOCOL, alpn, read_control};
+
+/// Longer than anything takes that a test waits for.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+struct AnyCertificate;
+
+impl CertificateVerifier for AnyCertificate {
+    fn verify(&self, _: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+pub struct Client {
+    pub session: u32,
+    conn: QuinnConnection,
+    stream: Stream,
+}
+
+impl Client {
+    pub async fn join(address: &str, name: &str) -> Self {
+        let transport = QuinnTransport::client(NetConfig::default(), Arc::new(AnyCertificate));
+        let address = address.parse().expect("an address");
+        let conn = transport.expect("client").connect(address, alpn()).await;
+        let conn = conn.expect("connect");
+        let hello = Hello {
+            protocol: PROTOCOL,
+            bitcode: PINNED_BITCODE_WIRE,
+            client_version: 1,
+            game_build_timestamp: 0,
+            game_build_hash: 0,
+            dev_name: Some(name.to_owned()),
+            ticket: None,
+        };
+        let joined = join(&conn, &hello, PATIENCE).await.expect("joined");
+        Self {
+            session: joined.welcome.session,
+            conn,
+            stream: joined.stream,
+        }
+    }
+
+    pub async fn hear(&mut self) -> ControlMessage {
+        let mut frame = [0; MAX_CONTROL_FRAME];
+        let read = tokio::time::timeout(PATIENCE, self.stream.read_frame(&mut frame));
+        let len = read.await.expect("a message in time").expect("read");
+        read_control(&frame[..len]).expect("control message")
+    }
+
+    pub async fn send(&mut self, message: &ControlMessage) {
+        self.stream.write_control(message).await.expect("sent");
+    }
+
+    /// The code and the reason the server ends the session with.
+    pub async fn ended(&self) -> (u32, String) {
+        let closed = tokio::time::timeout(PATIENCE, self.conn.closed()).await;
+        match closed.expect("the server ends it") {
+            Closed::ByPeer { code, reason } => (code.try_into().expect("a code"), reason),
+            other => panic!("{other:?}"),
+        }
+    }
+}

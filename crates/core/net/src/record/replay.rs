@@ -14,6 +14,7 @@ use std::io::{BufReader, Read};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use sixm_proto::limits::TARGET_DATAGRAM_PAYLOAD;
 use tokio::sync::watch;
@@ -564,6 +565,11 @@ impl ConnectionLike for ReplayConnection {
 
     fn remote_address(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// A recording does not have it.
+    fn rtt(&self) -> Duration {
+        Duration::ZERO
     }
 
     fn close_with(&self, _: u32, _: &str) {
