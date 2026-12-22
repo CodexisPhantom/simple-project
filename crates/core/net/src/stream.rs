@@ -8,6 +8,7 @@ use std::io;
 use std::pin::Pin;
 
 use sixm_proto::limits::MAX_CONTROL_FRAME;
+use sixm_proto::{ControlMessage, frame_control};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::record::{ConnectionRecorder, RecordKind};
@@ -81,6 +82,17 @@ impl Stream {
             recorder.record(RecordKind::StreamOut, payload);
         }
         Ok(())
+    }
+
+    /// Encodes and writes one control message.
+    ///
+    /// # Cancel safety
+    ///
+    /// Not cancellation safe, like [`write_frame`](Self::write_frame).
+    pub async fn write_control(&mut self, message: &ControlMessage) -> Result<()> {
+        let mut frame = [0u8; MAX_CONTROL_FRAME];
+        let len = frame_control(message, &mut frame)?;
+        self.write_frame(&frame[..len]).await
     }
 
     /// Ends the sending side and waits until the peer has received everything written to it.

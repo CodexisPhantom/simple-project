@@ -4,7 +4,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use sixm_net::handshake::ServerSettings;
-use sixm_net::record::{CaptureRole, RecordConfig, RecordError, RecordHeader, Recording};
+use sixm_net::record::{
+    CaptureRole, RecordConfig, RecordError, RecordHeader, RecordMetrics, Recording,
+};
 use sixm_telemetry::{Clock, SystemClock};
 
 /// Starts recording into `path`.
@@ -12,6 +14,7 @@ pub fn start(
     path: &Path,
     max_mb: u64,
     settings: &ServerSettings,
+    metrics: RecordMetrics,
 ) -> Result<Recording, RecordError> {
     let clock = SystemClock;
     let part = |text: &str| text.parse().unwrap_or(0);
@@ -30,9 +33,8 @@ pub fn start(
         // The setting names 8 bytes of the hash; the rest stays zero.
         header.image_hash[..8].copy_from_slice(&build.hash.to_be_bytes());
     }
-    // The metrics registry reaches the server with M3-006; the summary covers the counters.
     let config = RecordConfig { max_mb };
-    let recording = Recording::create(path, &config, &header, Arc::new(clock), None)?;
+    let recording = Recording::create(path, &config, &header, Arc::new(clock), Some(metrics))?;
     tracing::warn!(
         path = %path.display(),
         max_mb,
