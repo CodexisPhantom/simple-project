@@ -6,6 +6,7 @@
 //! datagram payload cap and allocation-free receive buffer ([`Datagram`]), the
 //! reliable length-prefixed stream channel ([`Stream`]) (networking.md §2, D16),
 //! the netcode recording of what crosses that seam (module `record`),
+//! the bounded queues to and from the simulation thread (module `queue`),
 //! the `Hello`/`Welcome`/`Reject` exchange and its gate order (module `handshake`),
 //! the admission gate, the 30 s post-disconnect retention and the per-IP
 //! connection rate bucket (networking.md §2.4, §3). Half-open stub caps and
@@ -33,7 +34,7 @@
 //! [`ServerIdentity`] and [`CertificateVerifier`] (module `quic`), [`Datagram`]
 //! and [`clamp_datagram_payload`] (module `datagram`), [`Stream`] (module
 //! `stream`), [`handshake::accept`] and [`handshake::join`] (module `handshake`),
-//! [`record::Recording`] and [`record::RecordReader`] (module `record`), [`AdmissionMode`], [`TokenVerifier`], [`DevAuth`], [`AuthRefusal`]
+//! [`queue::queue`] (module `queue`), [`record::Recording`] and [`record::RecordReader`] (module `record`), [`AdmissionMode`], [`TokenVerifier`], [`DevAuth`], [`AuthRefusal`]
 //! and [`VerifiedIdentity`] (module `auth`), [`Session`], [`SessionRegistry`],
 //! [`AdmissionPolicy`], [`Admission`], [`Rejection`], [`ConnectionRefusal`],
 //! [`PlayerId`] and [`BuildId`] (module `session`), and the `probe` module behind
@@ -47,6 +48,7 @@ pub mod error;
 pub mod handshake;
 #[cfg(feature = "spike")]
 pub mod probe;
+pub mod queue;
 pub mod quic;
 pub mod record;
 pub mod session;
