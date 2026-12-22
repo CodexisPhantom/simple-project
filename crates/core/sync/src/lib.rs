@@ -3,8 +3,8 @@
 //! # Owns
 //! Entity ownership, interest management, snapshot and delta production, interpolation (D6). So
 //! far: which entities may be created, who owns each one and sits where, which updates of an owner
-//! are believed, which entities a client is told about, and the snapshot it is sent, against the
-//! last one it acked.
+//! are believed, which entities a client is told about, the snapshot it is sent, against the last
+//! one it acked, and the time of day and weather of each bucket.
 //!
 //! # Must not
 //! Perform I/O or own the transport; that is `sixm-net`.
@@ -20,17 +20,18 @@
 //! # Entry points
 //! [`OwnershipTable`], [`Notice`], [`simulator`] and [`spawn_ped`] (module `ownership`);
 //! [`Intake`] and [`Screened`] (module `intake`);
-//! [`Creator`], [`Creation`] and [`ModelList`] (module `create`);
+//! [`Creator`], [`Creation`] and [`ModelList`] (module `create`); [`Environment`] (module `environment`);
 //! [`Validator`], [`Update`] and [`Verdict`] (module `validate`); [`InterestSet`]
 //! and [`InterestDiff`] (module `interest`);
 //! [`SnapshotBuilder`], [`View`] and [`SnapshotStats`] (module `snapshot`); [`BaselineRing`]
 //! (module `baseline`); [`EntityState`] and [`Occupants`] (module `state`); [`SnapshotConfig`],
-//! [`InterestConfig`], [`CreateConfig`], [`OwnershipConfig`] and [`Limits`] (module `config`).
+//! [`InterestConfig`], [`CreateConfig`], [`EnvironmentConfig`], [`OwnershipConfig`] and [`Limits`] (module `config`).
 #![forbid(unsafe_code)]
 
 pub mod baseline;
 pub mod config;
 pub mod create;
+pub mod environment;
 pub mod intake;
 pub mod interest;
 pub mod ownership;
@@ -39,8 +40,11 @@ pub mod state;
 pub mod validate;
 
 pub use baseline::BaselineRing;
-pub use config::{CreateConfig, InterestConfig, Limits, OwnershipConfig, SnapshotConfig};
+pub use config::{
+    CreateConfig, EnvironmentConfig, InterestConfig, Limits, OwnershipConfig, SnapshotConfig,
+};
 pub use create::{Creation, Creator, ModelList, kind_from_wire};
+pub use environment::Environment;
 pub use intake::{Intake, Screened};
 pub use interest::{InterestDiff, InterestSet};
 pub use ownership::{Notice, OwnershipTable, simulator, spawn_ped};

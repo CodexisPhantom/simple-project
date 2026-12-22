@@ -2,7 +2,8 @@
 //!
 //! The shared config file keeps one section per owner (M0-002); the server reads
 //! `[net]` for the developer-mode player cap and build check and `[admission]`
-//! for the admission mode and developer-auth switch, and the `[[spawn]]` entries. Fields omitted from a
+//! for the admission mode and developer-auth switch, the `[[spawn]]` entries
+//! and the `[environment]` everyone starts in. Fields omitted from a
 //! section take the documented defaults.
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -14,7 +15,7 @@ use sixm_net::handshake::ServerSettings;
 use sixm_net::{InvalidBuildId, NetConfig};
 use sixm_proto::DEFAULT_PORT;
 use sixm_security::admission::{AdmissionMode, DEFAULT_MAX_PLAYERS};
-use sixm_sync::CreateConfig;
+use sixm_sync::{CreateConfig, EnvironmentConfig};
 
 use crate::spawns::SpawnEntry;
 
@@ -144,6 +145,47 @@ impl Default for AdmissionSettings {
     }
 }
 
+/// `[environment]` settings: the clock and the weather at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct EnvironmentSettings {
+    /// Minutes since midnight, 0 to 1439.
+    pub minute_of_day: u16,
+    /// Index into the `[weather]` table of the build data.
+    pub weather: u16,
+    /// Minutes of the game per real second; 0 stops the clock.
+    pub clock_rate: f32,
+}
+
+impl Default for EnvironmentSettings {
+    fn default() -> Self {
+        let config = EnvironmentConfig::default();
+        Self {
+            minute_of_day: config.minute_of_day,
+            weather: config.weather,
+            clock_rate: config.clock_rate,
+        }
+    }
+}
+
+impl EnvironmentSettings {
+    /// The settings for the simulation, or what is wrong with them.
+    pub fn config(&self) -> Result<EnvironmentConfig, &'static str> {
+        if self.minute_of_day >= 24 * 60 {
+            return Err("minute_of_day is not below 1440");
+        }
+        if !self.clock_rate.is_finite() || self.clock_rate < 0.0 {
+            return Err("clock_rate is not a positive number");
+        }
+        Ok(EnvironmentConfig {
+            minute_of_day: self.minute_of_day,
+            weather: self.weather,
+            clock_rate: self.clock_rate,
+            ..EnvironmentConfig::default()
+        })
+    }
+}
+
 /// The server-owned sections of the shared config file.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ServerSections {
@@ -153,10 +195,12 @@ pub struct ServerSections {
     pub admission: AdmissionSettings,
     /// `[[spawn]]` entries.
     pub spawns: Vec<SpawnEntry>,
+    /// `[environment]` section.
+    pub environment: EnvironmentSettings,
 }
 
 impl ServerSections {
-    /// Loads `[net]`, `[admission]` and `[[spawn]]` from `path`.
+    /// Loads `[net]`, `[admission]`, `[[spawn]]` and `[environment]` from `path`.
     ///
     /// An absent section yields its defaults; a missing file is
     /// [`sixm_common::Error::ConfigNotFound`].
@@ -165,10 +209,12 @@ impl ServerSections {
         let net = sixm_common::config::load_section(path, "net")?;
         let admission = sixm_common::config::load_section(path, "admission")?;
         let spawns = sixm_common::config::load_section(path, "spawn")?;
+        let environment = sixm_common::config::load_section(path, "environment")?;
         Ok(Self {
             net,
             admission,
             spawns,
+            environment,
         })
     }
 }
@@ -188,7 +234,8 @@ pub fn resolve_mode(setting: AdmissionModeSetting, has_certificate: bool) -> Adm
 #[cfg(test)]
 mod tests {
     use super::{
-        AdmissionModeSetting, AdmissionSettings, NetSettings, ServerSections, resolve_mode,
+        AdmissionModeSetting, AdmissionSettings, EnvironmentSettings, NetSettings, ServerSections,
+        resolve_mode,
     };
     use sixm_net::handshake::ServerSettings;
     use sixm_net::{BuildId, NetConfig};
@@ -281,6 +328,35 @@ mod tests {
             ..NetSettings::default()
         };
         assert!(wrong.server_settings().is_err());
+    }
+
+    #[test]
+    fn the_environment_section_is_checked() {
+        let text = "[environment]\nminute_of_day = 1439\nweather = 3\nclock_rate = 0.0\n";
+        let path = temp_file("environment", text);
+        let settings = ServerSections::load(&path)
+            .expect("load sections")
+            .environment;
+        std::fs::remove_file(&path).ok();
+        let config = settings.config().expect("valid");
+        assert_eq!((config.minute_of_day, config.weather), (1_439, 3));
+
+        for wrong in [
+            EnvironmentSettings {
+                minute_of_day: 1_440,
+                ..settings
+            },
+            EnvironmentSettings {
+                clock_rate: f32::NAN,
+                ..settings
+            },
+            EnvironmentSettings {
+                clock_rate: -1.0,
+                ..settings
+            },
+        ] {
+            assert!(wrong.config().is_err(), "{wrong:?}");
+        }
     }
 
     #[test]

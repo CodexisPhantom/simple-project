@@ -11,8 +11,12 @@
 //! Use `unsafe`.
 //!
 //! # Depends on
-//! Planned: `sixm-game-api`, `sixm-sync`, `sixm-net`, `sixm-proto`, `sixm-common`. None yet.
+//! `sixm-game-api` for the game. Planned: `sixm-sync`, `sixm-net`, `sixm-proto`, `sixm-common`.
 //!
 //! # Entry points
-//! None yet.
+//! [`Environment`] (module `environment`), the server's time of day and weather in this game.
 #![forbid(unsafe_code)]
+
+pub mod environment;
+
+pub use environment::Environment;
