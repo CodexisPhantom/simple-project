@@ -225,10 +225,14 @@ jobs:
         run: cargo fuzz run bitbuf --target x86_64-unknown-linux-gnu -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1
 
   fuzz-security:
-    name: fuzz (event_payload)
+    name: fuzz (${{ matrix.target }})
     if: github.event_name == 'schedule' || github.event_name == 'pull_request'
     runs-on: avrea-ubuntu-latest-2-vcpu
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [event_payload, ticket_decode, token_decode]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -244,8 +248,8 @@ jobs:
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-fuzz@0.13.2
-      - name: Fuzz event_payload (60 s on pull requests, 300 s weekly)
+      - name: Fuzz ${{ matrix.target }} (60 s on pull requests, 300 s weekly)
         working-directory: crates/core/security
         env:
           RUSTUP_TOOLCHAIN: nightly
-        run: cargo fuzz run event_payload --target x86_64-unknown-linux-gnu -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1
+        run: cargo fuzz run ${{ matrix.target }} --target x86_64-unknown-linux-gnu -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1
