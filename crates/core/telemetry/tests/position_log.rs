@@ -693,7 +693,7 @@ fn compare_pairs_by_session_id_and_warns_instead_of_refusing() {
 }
 
 #[test]
-fn compare_splits_vehicle_kind_and_reports_missing_owner_tick() {
+fn compare_gap_is_a_missing_owner_tick_and_kinds_are_apart() {
     let temp = TempDir::new("compare-vehicle");
     let mut owner_records = Vec::new();
     let mut observer_records = Vec::new();
@@ -763,6 +763,57 @@ fn compare_splits_vehicle_kind_and_reports_missing_owner_tick() {
     assert_eq!(gap.entity_index, 3);
     assert_eq!(gap.entity_generation, 1);
     assert_eq!(gap.side, GapSide::OwnerMissing);
+}
+
+#[test]
+fn compare_thresholds_hold_for_a_single_sample() {
+    let temp = TempDir::new("compare-thresholds");
+    let car = SampleFlags::VEHICLE;
+    for (flags, x, violations) in [
+        (SampleFlags::default(), 0.49, 0),
+        (SampleFlags::default(), 0.51, 1),
+        (car, 1.99, 0),
+        (car, 2.01, 1),
+    ] {
+        let log = |role: SampleRole, peer, x| {
+            // The one tick is among others that match.
+            let samples = (0..100).map(|tick| {
+                let x = if tick == 50 { x } else { 0.0 };
+                Record::Sample(foot_sample(tick, 1, flags, [x, 0.0, 0.0]))
+            });
+            let path = temp.join(role.as_str());
+            write_log(&path, header(role, 14, peer), &samples.collect::<Vec<_>>())
+        };
+        let owner = log(SampleRole::Owner, 1, 0.0);
+        let observer = log(SampleRole::Observer, 2, x);
+        let comparison =
+            position_log::compare(&owner, &[observer], Thresholds::default()).expect("compare");
+        assert_eq!(comparison.violations.len(), violations, "{x} m");
+    }
+}
+
+/// What exceeds a tick is refused by the exit test, which reads the number here.
+#[test]
+fn compare_clock_gives_the_worst_uncertainty() {
+    let temp = TempDir::new("compare-clock");
+    let clock = |tick, uncertainty_us| {
+        Record::Clock(ClockSample {
+            tick,
+            uncertainty_us,
+            ..golden_clock()
+        })
+    };
+    let owner = write_log(&temp.join("owner"), header(SampleRole::Owner, 14, 1), &[]);
+    let observer = write_log(
+        &temp.join("observer"),
+        header(SampleRole::Observer, 14, 2),
+        &[clock(0, 400), clock(30, 33_334), clock(60, 900)],
+    );
+    let comparison =
+        position_log::compare(&owner, &[observer], Thresholds::default()).expect("compare");
+    assert_eq!(comparison.clock_worst_us, 33_334);
+    let text = comparison.to_string();
+    assert!(text.contains("clock_worst_us=33334"), "{text}");
 }
 
 #[test]
@@ -937,4 +988,95 @@ fn compare_deduplicates_grace_exclusions_across_observers() {
             .count(),
         60
     );
+}
+
+#[test]
+fn compare_join_counts_from_the_start_of_an_observer_that_came_later() {
+    let temp = TempDir::new("compare-late-observer");
+    let event = |event, tick| {
+        Record::Event(EventSample {
+            event,
+            tick,
+            entity_index: 1,
+            entity_generation: 1,
+            other_peer: 0,
+        })
+    };
+    let owner = write_log(
+        &temp.join("owner.plog"),
+        header(SampleRole::Owner, 13, 1),
+        &[event(EventKind::OwnSpawnDone, 100)],
+    );
+    for (seen_at, within) in [(1_050, true), (1_061, false)] {
+        let observer = write_log(
+            &temp.join("observer.plog"),
+            PositionLogHeader {
+                first_tick: 1_000,
+                ..header(SampleRole::Observer, 13, 2)
+            },
+            &[event(EventKind::JoinVisible, seen_at)],
+        );
+        let comparison =
+            position_log::compare(&owner, &[observer], Thresholds::default()).expect("compare");
+        assert_eq!(
+            comparison.join.len(),
+            1,
+            "the owner is found without a peer"
+        );
+        let join = comparison.join[0];
+        assert_eq!(join.delta_ticks, i64::from(seen_at) - 1_000);
+        assert_eq!(join.within, within);
+    }
+}
+
+/// A tick that is missing because of the writer looks like any gap, so no number is given.
+#[test]
+fn write_error_incomplete() {
+    let temp = TempDir::new("incomplete");
+    let sample = foot_sample(200, 1, SampleFlags::default(), [0.0; 3]);
+    let owner_path = temp.join("owner.plog");
+    let owner = write_log(
+        &owner_path,
+        header(SampleRole::Owner, 13, 1),
+        &[Record::Sample(sample)],
+    );
+    let observer = write_log(
+        &temp.join("observer.plog"),
+        header(SampleRole::Observer, 13, 2),
+        &[Record::Sample(sample)],
+    );
+    assert_eq!(owner.lost(), 0);
+    let observers = [observer];
+    position_log::compare(&owner, &observers, Thresholds::default()).expect("both complete");
+
+    let mut bytes = fs::read(&owner_path).expect("read back");
+    bytes[60..64].copy_from_slice(&5_u32.to_le_bytes());
+    write_bytes(&owner_path, &bytes);
+    let owner = read_position_log(&owner_path).expect("still readable");
+    let refused = position_log::compare(&owner, &observers, Thresholds::default());
+    let error = refused.expect_err("incomplete").to_string();
+    assert_eq!(error, "owner log incomplete: peer 1 lost 5 records");
+}
+
+/// More than fits the ring, faster than any disk.
+#[test]
+fn a_writer_that_falls_behind_says_so_in_the_file() {
+    let temp = TempDir::new("behind");
+    let path = temp.join("owner.plog");
+    let writer =
+        PositionLogWriter::create(&path, header(SampleRole::Owner, 13, 1)).expect("create");
+    let mut sent = 0_u64;
+    while writer.dropped() == 0 {
+        writer.sample(&foot_sample(
+            sent as u32,
+            1,
+            SampleFlags::default(),
+            [0.0; 3],
+        ));
+        sent += 1;
+    }
+    let stats = writer.finish().expect("finish");
+    let log = read_position_log(&path).expect("readable");
+    assert_eq!(u64::from(log.lost()), stats.dropped);
+    assert_eq!(log.len() as u64 + stats.dropped, sent);
 }

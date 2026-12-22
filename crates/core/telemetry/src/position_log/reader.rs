@@ -23,6 +23,7 @@ pub fn read_position_log(path: &Path) -> Result<PositionLogReader> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PositionLogReader {
     header: PositionLogHeader,
+    lost: u32,
     records: Vec<Record>,
 }
 
@@ -30,6 +31,7 @@ impl PositionLogReader {
     /// Parses and validates a complete position log from `bytes`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let header = format::decode_header(bytes)?;
+        let lost = bytes.first_chunk().map_or(0, format::decode_lost);
         let mut records = Vec::new();
         let mut offset = HEADER_SIZE;
         while offset < bytes.len() {
@@ -46,12 +48,21 @@ impl PositionLogReader {
             records.push(record);
             offset += RECORD_SIZE;
         }
-        Ok(Self { header, records })
+        Ok(Self {
+            header,
+            lost,
+            records,
+        })
     }
 
     /// The validated header.
     pub fn header(&self) -> &PositionLogHeader {
         &self.header
+    }
+
+    /// Records the writer could not write. A log without them proves nothing about their ticks.
+    pub fn lost(&self) -> u32 {
+        self.lost
     }
 
     /// Every decoded record in file order.

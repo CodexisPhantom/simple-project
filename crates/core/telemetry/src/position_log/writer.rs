@@ -6,10 +6,10 @@
 //! stopped writer or a closed channel drops and counts the record instead of
 //! blocking the caller. [`PositionLogWriter::create`] writes the 128-byte
 //! header before returning, and [`PositionLogWriter::finish`] drains the ring
-//! and joins the thread.
+//! and joins the thread. If records were lost, the header says how many.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -73,6 +73,8 @@ pub struct PositionLogWriter {
     sender: Option<SyncSender<RecordBytes>>,
     handle: Option<JoinHandle<()>>,
     shared: Arc<WriterShared>,
+    /// The file, to say in its header what is missing.
+    file: Option<File>,
 }
 
 impl PositionLogWriter {
@@ -85,7 +87,10 @@ impl PositionLogWriter {
             fs::create_dir_all(parent)?;
         }
         let file = File::create(path)?;
-        Self::start_with_sink(Box::new(file), &header, RING_CAPACITY)
+        let second = file.try_clone()?;
+        let mut writer = Self::start_with_sink(Box::new(file), &header, RING_CAPACITY)?;
+        writer.file = Some(second);
+        Ok(writer)
     }
 
     fn start_with_sink(
@@ -127,6 +132,7 @@ impl PositionLogWriter {
             sender: Some(sender),
             handle: Some(handle),
             shared,
+            file: None,
         })
     }
 
@@ -198,6 +204,19 @@ impl PositionLogWriter {
         {
             self.shared
                 .record_error("writer thread panicked".to_owned());
+        }
+        let stats = self.shared.snapshot();
+        let lost = u32::try_from(stats.dropped + stats.write_errors).unwrap_or(u32::MAX);
+        if let Some(mut file) = self.file.take()
+            && lost > 0
+        {
+            // On a full disk too: these bytes are in the file already.
+            let marked = file
+                .seek(SeekFrom::Start(format::LOST_OFFSET as u64))
+                .and_then(|_| file.write_all(&lost.to_le_bytes()));
+            if let Err(error) = marked {
+                self.shared.record_error(error.to_string());
+            }
         }
     }
 }
