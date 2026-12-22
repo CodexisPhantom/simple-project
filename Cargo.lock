@@ -2063,6 +2063,7 @@ dependencies = [
  "criterion",
  "mlua",
  "sixm-common",
+ "sixm-proto",
  "sixm-resources",
  "sixm-security",
  "sixm-telemetry",

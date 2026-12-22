@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 
 use criterion::Criterion;
 use sixm_resources::ResourceName;
-use sixm_scripting::{Config, TickBudget, Vm};
+use sixm_scripting::api::*;
+use sixm_scripting::{Config, LuaHost, TickBudget, Vm};
 use sixm_security::capability::Side;
+use sixm_security::{Capability, CapabilitySet, Grant};
 use sixm_telemetry::SystemClock;
 
 const CALLS: u32 = 10_000;
@@ -29,6 +31,38 @@ fn vm() -> Vm {
         Arc::new(SystemClock),
     )
     .expect("state")
+}
+
+/// Moves everything without a word.
+struct Game;
+impl Entities for Game {
+    fn set_coords(&self, _: &Caller, entity: EntityId, at: Vector3) -> HostResult<()> {
+        black_box((entity, at));
+        Ok(())
+    }
+}
+impl Commands for Game {}
+impl Convars for Game {}
+impl Events for Game {}
+impl Exports for Game {}
+impl Players for Game {}
+impl Resources for Game {}
+impl StateBags for Game {}
+impl Ui for Game {}
+
+/// The time of one `SetEntityCoords`: the check, two arguments and the call.
+fn generated_call() -> f64 {
+    let clock = Arc::new(SystemClock);
+    let mut host = LuaHost::client(Config::default(), clock, Arc::new(Game));
+    let name = ResourceName::parse("bench").expect("name");
+    let granted = CapabilitySet::from_iter([Grant::Capability(Capability::GameWrite)]);
+    let id = host.start(&name, granted, &[]).expect("resource");
+    let source = "local at = vector.create(1, 2, 3)
+        for i = 1, ... do SetEntityCoords(i, at) end";
+    let lua = host.vm(id).expect("it runs").lua();
+    let calls = lua.load(source).into_function().expect("chunk");
+    let took = median(51, || calls.call::<()>(CALLS).expect("calls"));
+    took.as_nanos() as f64 / f64::from(CALLS)
 }
 
 /// The median of a few runs.
@@ -98,11 +132,13 @@ fn main() {
         let took = median(51, || calls.call::<()>(CALLS).expect("calls"));
         let one = took.as_nanos() as f64 / f64::from(CALLS);
         println!("lua/host_call: {one:.0} ns (budget: <= {CALL_BUDGET_NS} ns)");
+        let generated = generated_call();
+        println!("lua/generated_call: {generated:.0} ns (budget: <= {CALL_BUDGET_NS} ns)");
         uninterruptible(&vm);
         overrun(&vm);
         let is_lenient = std::env::var("SIXM_BENCH_ALLOW_BUDGET_EXCESS").is_ok_and(|it| it == "1");
-        if one > CALL_BUDGET_NS && !is_lenient {
-            eprintln!("lua/host_call is over its budget");
+        if one.max(generated) > CALL_BUDGET_NS && !is_lenient {
+            eprintln!("a call into the host is over its budget");
             std::process::exit(1);
         }
     }
