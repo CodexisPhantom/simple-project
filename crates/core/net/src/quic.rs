@@ -171,13 +171,7 @@ impl Transport for QuinnTransport {
                 return Err(NetError::Config("ALPN must not be empty".to_owned()));
             }
             let client_config = build_client_config(&config, &alpn, verifier)?;
-            // Bind explicitly to the target's address family; never a wildcard
-            // dual-stack bind (networking.md §2.3, third-party.md gotcha 10).
-            let bind_addr = match addr {
-                SocketAddr::V4(_) => SocketAddr::from(([0, 0, 0, 0], 0)),
-                SocketAddr::V6(_) => SocketAddr::from(([0u16; 8], 0)),
-            };
-            let socket = bind_udp_socket(bind_addr)?;
+            let socket = bind_udp_socket(client_bind_address(addr))?;
             let runtime = quinn::default_runtime().ok_or_else(|| {
                 NetError::Config("no tokio runtime available for quinn".to_owned())
             })?;
@@ -674,6 +668,15 @@ where
     NetError::Transport(format!("{context}: {error}"))
 }
 
+/// Where a client of `server` binds: explicitly to the address family of the server, never a
+/// wildcard dual-stack bind (networking.md §2.3, third-party.md gotcha 10).
+fn client_bind_address(server: SocketAddr) -> SocketAddr {
+    match server {
+        SocketAddr::V4(_) => SocketAddr::from(([0, 0, 0, 0], 0)),
+        SocketAddr::V6(_) => SocketAddr::from(([0u16; 8], 0)),
+    }
+}
+
 pub(crate) fn bind_udp_socket(addr: SocketAddr) -> Result<UdpSocket> {
     let domain = if addr.is_ipv6() {
         Domain::IPV6
@@ -688,6 +691,11 @@ pub(crate) fn bind_udp_socket(addr: SocketAddr) -> Result<UdpSocket> {
     Ok(socket.into())
 }
 
+/// Received datagrams of full size a connection keeps until they are read: what a server sends in
+/// a second, with two datagrams per snapshot (networking.md §4). With room for two, a pause of
+/// 100 ms lost some of them.
+const RECEIVED_WAITING: usize = 72;
+
 fn transport_config(config: &NetConfig) -> Result<quinn::TransportConfig> {
     let mut transport = quinn::TransportConfig::default();
     transport.max_concurrent_bidi_streams(MAX_CONCURRENT_BIDI_STREAMS.into());
@@ -695,9 +703,9 @@ fn transport_config(config: &NetConfig) -> Result<quinn::TransportConfig> {
     let idle_timeout = quinn::IdleTimeout::try_from(config.idle_timeout)
         .map_err(|error| NetError::Config(format!("invalid idle timeout: {error}")))?;
     transport.max_idle_timeout(Some(idle_timeout));
-    // Bound per-connection datagram buffering while leaving room for the
-    // IP/UDP/QUIC overhead added to a MAX_DATAGRAM_PAYLOAD frame.
-    transport.datagram_receive_buffer_size(Some(sixm_proto::MAX_DATAGRAM_PAYLOAD * 2));
+    // What arrives while this process stands still waits here. Bounded, and the oldest goes first.
+    let waiting = RECEIVED_WAITING * sixm_proto::MAX_DATAGRAM_PAYLOAD;
+    transport.datagram_receive_buffer_size(Some(waiting));
     Ok(transport)
 }
 
@@ -836,7 +844,7 @@ mod tests {
 
     use super::{
         CertificateVerifier, HalfOpenGate, QuinnConnection, bind_udp_socket, build_client_config,
-        crypto_provider, transport_error,
+        client_bind_address, crypto_provider, transport_error,
     };
     use crate::NetError;
     use crate::transport::ConnectionLike;
@@ -876,6 +884,18 @@ mod tests {
             error.io_error().and_then(std::io::Error::raw_os_error),
             Some(10013)
         );
+    }
+
+    #[test]
+    fn a_client_binds_in_the_address_family_of_its_server() {
+        for (server, bind) in [
+            ("192.168.1.20:30120", "0.0.0.0:0"),
+            ("127.0.0.1:30120", "0.0.0.0:0"),
+            ("[fd00::20]:30120", "[::]:0"),
+        ] {
+            let address = client_bind_address(server.parse().expect("an address"));
+            assert_eq!(address.to_string(), bind, "for {server}");
+        }
     }
 
     #[test]
