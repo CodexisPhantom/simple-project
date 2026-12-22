@@ -116,6 +116,8 @@ pub struct Report {
     pub replay: Option<Replayed>,
     /// The metrics at the end.
     pub metrics: Option<Value>,
+    /// The most memory the process had, with the other bots in it. Only Linux tells.
+    pub peak_ram_mb: Option<i64>,
 }
 
 impl Report {
@@ -247,6 +249,7 @@ impl Report {
         json.insert("visits".to_owned(), visits.collect());
         if let Some(metrics) = &self.metrics {
             json.insert("metrics".to_owned(), metrics.clone());
+            json.insert("peak_ram_mb".to_owned(), self.peak_ram_mb.into());
         }
         json
     }
