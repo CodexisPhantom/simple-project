@@ -19,7 +19,7 @@ half and would be two M-sized steps in one issue if the two were merged.
 ## Scope
 
 - `crates/core/scripting/src/events.rs`: the local registry, `AddEventHandler`, `RemoveEventHandler`,
-  `TriggerEvent`, dispatch to every handler, each in its own `xpcall`, the handler count in the profiler
+  `TriggerEvent`, dispatch to every handler, each a thread of its own, the handler count for the profiler
   row.
 - The resource lifecycle hooks `onResourceStart`/`onResourceStop` delivered as local events to the other
   resources' handlers, called from M6-004's start and stop.
@@ -47,7 +47,8 @@ half and would be two M-sized steps in one issue if the two were merged.
 - `onResourceStart` and `onResourceStop` reach another resource's handler once per transition, asserted
   through M6-004's lifecycle in an integration test.
 - `cargo bench -p sixm-scripting --bench event` asserts `event/dispatch_local` <= 5 µs in its body.
-- Steady-state allocation: dispatching an event with a static payload allocates 0 (B8).
+- Dispatch leaves nothing behind: the state holds as much after 1 000 events as after 200. It does
+  allocate: a handler is a coroutine with a table of its own, both in the memory of the state.
 
 ## Notes / references
 
