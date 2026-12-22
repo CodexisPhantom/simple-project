@@ -12,28 +12,40 @@
 //! `sixm-game-api` for the fake game, `sixm-net` for the connection and the handshake (and, behind
 //! the opt-in `spike` feature, the M1 spike 6 probe and echo listener), `sixm-sync` for what a
 //! client knows of the server's world, `sixm-proto` for the messages, `sixm-common` for ids and
-//! logging, `sixm-telemetry` for the clock and the position log.
+//! logging, `sixm-telemetry` for the clock and the position log, `sixm-world` for the digest of a
+//! replay.
 //!
 //! # Entry points
-//! `main`. The exit code is 0 when the bot stayed for the whole duration, 1 when it did not and 2
-//! for a wrong command line; the summary is one line on stdout.
+//! `main`. The summary is one line on stdout, and the exit code says how it went:
+//!
+//! - 0: the bot stayed for the whole duration, or a replay did what was recorded.
+//! - 1: it did not, or a file could not be used.
+//! - 2: the command line is wrong.
+//! - 3: the recording to replay has another file format.
+//! - 4: it speaks another protocol.
 
 mod args;
 mod bot;
+mod capture;
 mod clock;
+mod live;
+mod replay;
 mod report;
 mod run;
 mod scenario;
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use sixm_common::Role;
 use sixm_common::logging::{self, LogSettings};
+use sixm_net::record::Recording;
 use sixm_net::{CertificateVerifier, NetConfig, NetError, QuinnTransport};
-use sixm_telemetry::SystemClock;
+use tokio::runtime::Builder;
 
 use crate::args::{Mode, Options, USAGE};
+use crate::live::LiveDriver;
 use crate::report::Report;
 use crate::run::RunError;
 
@@ -47,16 +59,74 @@ impl CertificateVerifier for AnyCertificate {
     }
 }
 
+/// Plays against a server.
 fn play(options: &Options) -> Result<Report, RunError> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
         .map_err(NetError::from)?;
-    runtime.block_on(async {
-        let transport = QuinnTransport::client(NetConfig::default(), Arc::new(AnyCertificate))?;
-        run::run(&transport, options, Arc::new(SystemClock)).await
-    })
+    let record = options.record.as_deref();
+    let recording = record
+        .map(|path| capture::start(path, options))
+        .transpose()?;
+    let recorder = recording.as_ref().map(Recording::handle);
+    let mut driver = LiveDriver::new(recorder.clone());
+    let played = runtime.block_on(async {
+        let mut transport = QuinnTransport::client(NetConfig::default(), Arc::new(AnyCertificate))?;
+        if let Some(recorder) = recorder {
+            transport = transport.with_recorder(recorder);
+        }
+        run::run(&transport, &mut driver, options).await
+    });
+    let recorded = recording.map(capture::finish);
+    let mut report = played?;
+    report.jitter = Some(driver.jitter);
+    report.recorded = recorded;
+    Ok(report)
+}
+
+/// Prints the report of a run.
+fn played(result: Result<Report, RunError>) -> ExitCode {
+    match result {
+        Ok(report) => {
+            println!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// Replays a recording, and prints the report and what differs.
+fn replayed(path: &Path) -> ExitCode {
+    let runtime = Builder::new_current_thread().enable_time().build();
+    let result = match runtime {
+        Ok(runtime) => runtime.block_on(replay::replay(path)),
+        Err(error) => Err(RunError::from(NetError::from(error)).into()),
+    };
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    println!("{report}");
+    let changed = report.replay.as_ref().and_then(|it| it.changed.as_ref());
+    if let Some(changed) = changed {
+        eprintln!("note: not the digest that was there before: {changed}");
+    }
+    let first = report.replay.and_then(|replayed| replayed.outcome.first);
+    match first {
+        Some(divergence) => {
+            eprintln!("error: not what was recorded: {divergence}");
+            ExitCode::from(1)
+        }
+        None => ExitCode::SUCCESS,
+    }
 }
 
 fn main() -> ExitCode {
@@ -74,30 +144,8 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
-        Mode::Play(options) => {
-            // The console only: a load test starts hundreds of bots (observability.md §2.1).
-            let settings = LogSettings {
-                file: false,
-                ..LogSettings::default()
-            };
-            let _guard = match logging::init(Role::Bot, &settings) {
-                Ok(guard) => guard,
-                Err(error) => {
-                    eprintln!("error: failed to initialise logging: {error}");
-                    return ExitCode::from(1);
-                }
-            };
-            match play(&options) {
-                Ok(report) => {
-                    println!("{report}");
-                    ExitCode::SUCCESS
-                }
-                Err(error) => {
-                    eprintln!("error: {error}");
-                    ExitCode::from(1)
-                }
-            }
-        }
+        Mode::Play(options) => with_logs(|| played(play(&options))),
+        Mode::Replay(path) => with_logs(|| replayed(&path)),
         #[cfg(feature = "spike")]
         Mode::SpikeListen(addr) => match sixm_net::probe::run_echo_server_blocking(addr) {
             Ok(()) => ExitCode::SUCCESS,
@@ -108,6 +156,21 @@ fn main() -> ExitCode {
         },
         #[cfg(feature = "spike")]
         Mode::SpikeProbe(target) => run_spike_probe(target),
+    }
+}
+
+fn with_logs(run: impl FnOnce() -> ExitCode) -> ExitCode {
+    // The console only: a load test starts hundreds of bots (observability.md §2.1).
+    let settings = LogSettings {
+        file: false,
+        ..LogSettings::default()
+    };
+    match logging::init(Role::Bot, &settings) {
+        Ok(_guard) => run(),
+        Err(error) => {
+            eprintln!("error: failed to initialise logging: {error}");
+            ExitCode::from(1)
+        }
     }
 }
 
