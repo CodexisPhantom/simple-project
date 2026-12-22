@@ -2,8 +2,10 @@
 
 use thiserror::Error;
 
+use crate::event::schema::DeclarationError;
+use crate::event::violation::SchemaViolation;
 use crate::key::{KeyId, RegisteredKid};
-use crate::rate::BucketKey;
+use crate::rate::{BucketKey, EventId};
 
 /// Errors returned by fallible `sixm-security` operations.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -66,6 +68,35 @@ pub enum Error {
         /// The verifier's clock, Unix seconds.
         now: u64,
     },
+    /// A resource declares an event that breaks a rule.
+    #[error("event `{event}`: {reason}")]
+    InvalidEvent {
+        /// The declared event name.
+        event: String,
+        /// The rule it breaks.
+        reason: DeclarationError,
+    },
+    /// A resource declares one event name twice.
+    #[error("event `{event}` is declared twice")]
+    DuplicateEvent {
+        /// The declared event name.
+        event: String,
+    },
+    /// No declaration has this name.
+    #[error("event `{event}` is not declared")]
+    UndeclaredEvent {
+        /// The name asked for.
+        event: String,
+    },
+    /// A message names an event id nobody declared.
+    #[error("event id {} is not declared", .0.0)]
+    UndeclaredEventId(EventId),
+    /// A message travels against the declared direction of its event.
+    #[error("event id {} is not sent in this direction", .0.0)]
+    WrongDirection(EventId),
+    /// A payload does not match the schema of its event.
+    #[error(transparent)]
+    Schema(#[from] SchemaViolation),
 }
 
 /// The result type used by fallible `sixm-security` operations.
