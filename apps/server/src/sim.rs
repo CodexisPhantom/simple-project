@@ -13,6 +13,7 @@ use sixm_common::{SessionId, Tick};
 use sixm_net::queue::{Consumer, Producer, PushError, queue};
 use sixm_net::record::RecordHandle;
 use sixm_proto::ControlMessage;
+use sixm_sync::Environment;
 use sixm_telemetry::metrics::{Counter, Gauge, Histogram, PER_TICK_BOUNDS_US, Registry, names};
 use sixm_telemetry::{Clock, SystemClock};
 use sixm_world::{World, WorldTick};
@@ -30,6 +31,8 @@ const MAX_BACKLOG: i64 = TICK_HZ as i64;
 const JOIN_QUEUE: usize = 64;
 /// Control messages one client may have waiting to be written.
 const CONTROL_QUEUE: usize = 64;
+/// The routing bucket of every player, until scripts can move them (M6).
+const BUCKET: u16 = 0;
 
 /// A client that finished its handshake, and the way to its control stream.
 struct Client {
@@ -83,6 +86,9 @@ impl Pacer for SystemClock {
 /// The world and everything one tick touches.
 struct Simulation {
     world: WorldTick,
+    environment: Environment,
+    /// Environment messages of this tick, by bucket.
+    announcements: Vec<(u16, ControlMessage)>,
     clients: Vec<Client>,
     joins: Consumer<Client>,
     tick: Arc<AtomicU32>,
@@ -109,11 +115,22 @@ impl Simulation {
         self.metrics
             .queue_depth
             .set(i64::try_from(self.joins.len()).unwrap_or(i64::MAX));
-        self.clients.extend(self.joins.drain());
+        for client in self.joins.drain() {
+            // Its queue is empty, or its connection ended already: the next one finds out.
+            client.control.push(self.environment.enter(BUCKET, tick));
+            self.clients.push(client);
+        }
 
         // Client updates arrive with their validation (M4-004): an unchecked one
         // must not reach the world.
         self.world.advance(tick, std::iter::empty());
+
+        self.environment.tick(tick, &mut self.announcements);
+        for (_, message) in self.announcements.drain(..) {
+            for client in &self.clients {
+                client.control.push(message.clone());
+            }
+        }
 
         self.clients.retain(|client| {
             // Spread over the second by session, so that ticks stay even.
@@ -222,10 +239,11 @@ pub struct SimThread {
 }
 
 impl SimThread {
-    /// Starts the thread on `world`. The receiver resolves when the
+    /// Starts the thread on `world`, under the sky of `environment`. The receiver resolves when the
     /// thread ends, which before [`SimThread`] is dropped means that it failed.
     pub fn spawn(
         world: World,
+        environment: Environment,
         metrics: SimMetrics,
         recorder: Option<RecordHandle>,
     ) -> std::io::Result<(Self, oneshot::Receiver<()>)> {
@@ -237,6 +255,8 @@ impl SimThread {
         };
         let mut simulation = Simulation {
             world: WorldTick::new(world),
+            environment,
+            announcements: Vec::with_capacity(1),
             clients: Vec::new(),
             joins: new_clients,
             tick: Arc::clone(&handle.tick),

@@ -1825,6 +1825,10 @@ dependencies = [
 [[package]]
 name = "sixm-client-core"
 version = "0.1.0"
+dependencies = [
+ "sixm-game-api",
+ "tracing",
+]
 
 [[package]]
 name = "sixm-common"

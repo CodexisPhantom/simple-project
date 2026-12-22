@@ -152,6 +152,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use sixm_common::Tick;
     use sixm_net::handshake::{Joined, ServerSettings, join};
     use sixm_net::{
         CertificateVerifier, ConnectionLike, DevAuth, NetConfig, QuinnConnection, QuinnTransport,
@@ -160,8 +161,10 @@ mod tests {
     use sixm_proto::limits::MAX_CONTROL_FRAME;
     use sixm_proto::{ControlMessage, Hello, PINNED_BITCODE_WIRE, PROTOCOL, alpn, read_control};
     use sixm_security::admission::AdmissionPolicy;
+    use sixm_sync::{Environment, EnvironmentConfig};
     use sixm_telemetry::SystemClock;
     use sixm_telemetry::metrics::Registry;
+    use sixm_world::World;
     use tokio::task::JoinHandle;
     use tokio::time::Instant;
 
@@ -199,8 +202,9 @@ mod tests {
         let identity = ephemeral_identity().expect("certificate");
         let transport = QuinnTransport::server(config.clone(), identity).expect("transport");
         let metrics = SimMetrics::register(&Registry::new()).expect("metrics");
+        let environment = Environment::new(EnvironmentConfig::default(), Tick(0));
         let (sim, _) =
-            SimThread::spawn(sixm_world::World::new(), metrics, None).expect("simulation");
+            SimThread::spawn(World::new(), environment, metrics, None).expect("simulation");
         let (sessions, settings) = (Arc::clone(&registry), Arc::new(ServerSettings::default()));
         let handle = sim.handle();
         let server =
@@ -254,10 +258,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_client_is_told_the_server_tick_once_per_second() {
+    async fn a_client_is_told_the_environment_then_the_tick_once_per_second() {
         let mut session = session().await;
         let mut heard = Vec::new();
-        for _ in 0..4 {
+        for index in 0..5 {
             let mut frame = [0u8; MAX_CONTROL_FRAME];
             let read = session.joined.stream.read_frame(&mut frame);
             let len = tokio::time::timeout(Duration::from_secs(5), read)
@@ -265,6 +269,13 @@ mod tests {
                 .expect("a message in time")
                 .expect("read");
             let message = read_control(&frame[..len]).expect("control message");
+            if index == 0 {
+                assert!(
+                    matches!(message, ControlMessage::Environment { .. }),
+                    "{message:?}"
+                );
+                continue;
+            }
             let ControlMessage::TimeSync { server_tick, .. } = message else {
                 panic!("{message:?}");
             };
