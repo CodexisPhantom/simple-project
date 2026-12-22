@@ -8,6 +8,7 @@ use mlua::{MultiValue, Value};
 use sixm_resources::manifest::ExportDecl;
 use sixm_resources::manifest::export::RETURNED;
 
+use crate::budget::Meter;
 use crate::call::{Caller, HostResult, too_much};
 use crate::convert::{FromScript, IntoScript};
 use crate::error::{Error, Result, ScriptError};
@@ -196,16 +197,32 @@ impl Exports for LocalExports {
         name: &str,
         args: Payload,
     ) -> HostResult<Payload> {
+        let absent = || self.absent(caller, resource_name);
+        let running = self.running.upgrade().ok_or_else(absent)?;
+        let target = running.named(resource_name).ok_or_else(absent)?;
+        self.ask(&running, &target, name, args, Some(caller.meter()))
+    }
+}
+
+impl LocalExports {
+    /// Calls an export of `target`. `by` is the meter of the script that waits for the answer,
+    /// `None` when the host itself asks.
+    pub(crate) fn ask(
+        &self,
+        running: &Running,
+        target: &Resource,
+        name: &str,
+        args: Payload,
+        by: Option<&Meter>,
+    ) -> HostResult<Payload> {
         let (_inside, depth) = Inside::new(&self.depth);
         if depth > self.max_depth {
             let max = self.max_depth;
             let why = format!("exports call each other {depth} deep, and {max} is the most");
             return Err(HostError::new(ErrorKind::InvalidArgument, why));
         }
-        let absent = || self.absent(caller, resource_name);
-        let running = self.running.upgrade().ok_or_else(absent)?;
-        let target = running.named(resource_name).ok_or_else(absent)?;
         let to = &target.caller;
+        let resource = to.resource();
 
         let exports = &to.declared().exports;
         let export = exports.iter().find(|export| export.name == name);
@@ -216,7 +233,7 @@ impl Exports for LocalExports {
         let handler = HandlerId(export.handler.load(Ordering::Relaxed));
         let function = to.handlers().get(handler).map_err(too_much)?;
         let function = function.ok_or_else(|| {
-            let why = format!("`{resource_name}` declares `{name}` and did not register it");
+            let why = format!("`{resource}` declares `{name}` and did not register it");
             HostError::new(ErrorKind::NotFound, why)
         })?;
 
@@ -227,15 +244,15 @@ impl Exports for LocalExports {
         let ran = {
             let _inside = Inside::new(to.answering());
             let tick = running.tick();
-            target.vm.call(tick, &thread, arguments, caller.meter())
+            target.vm.call(tick, &thread, arguments, by)
         };
         match ran {
             Ok((Outcome::Finished, returned)) => {
                 to.meter().counts().exports.add();
-                answer(export, &target, returned)
+                answer(export, target, returned)
             }
             Ok(_) => {
-                let why = format!("`{name}` of `{resource_name}` yielded, and it has to answer");
+                let why = format!("`{name}` of `{resource}` yielded, and it has to answer");
                 Err(HostError::new(ErrorKind::ExportYielded, why))
             }
             Err(error) => {
