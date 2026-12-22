@@ -1,3 +1,6 @@
+crates/core/scripting/src/generated.rs text eol=lf
 crates/core/scripting/src/generated/** text eol=lf
 crates/core/security/src/generated/** text eol=lf
+docs/api/** text eol=lf
+types/luau/** text eol=lf
 *.sixmrec binary

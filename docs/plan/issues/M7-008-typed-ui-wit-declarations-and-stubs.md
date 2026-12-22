@@ -28,7 +28,7 @@ generator and lands the stubs. The generator is
 - `crates/core/scripting/src/generated/ui.rs`, `globals.rs`, `types.rs`, `api.rs`: regenerated and
   committed ([architecture.md](../architecture.md#conventions-inside-every-crate) convention 8: generated
   code committed, `--check` in CI).
-- `types/lua/sixm-api.lua`: the `---@meta` class for `SixM.Ui` and the per-resource stub entry.
+- `types/luau/sixm-client.d.luau`: the functions of `ui` and the per-resource stub entry.
 - `docs/api/ui.md`: generated API documentation.
 - The page-side type declaration: `types/ui/<resource>.d.ts`, one declaration per declared `ui_callbacks`
   message and callback, generated from the same WIT
@@ -46,7 +46,7 @@ generator and lands the stubs. The generator is
 
 - `cargo xtask codegen --check` passes and the generated files are committed; the CI job that runs it is
   green on the pull request.
-- The generated `sixm-api.lua` contains one class for the UI interface with every function and the payload
+- The generated `sixm-client.d.luau` contains every function of the UI interface and the payload
   type, asserted by a codegen golden test (the `codegen/golden.rs` comparison), so a name change is a diff
   a reviewer sees.
 - The Lua names are the FiveM names wherever the shape is the same (D17) — `SendNUIMessage(value)`,

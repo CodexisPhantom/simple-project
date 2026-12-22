@@ -367,6 +367,7 @@ pub(crate) fn parse_name_map(root: &Path, rel: &str) -> BTreeMap<(String, String
     let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("reading {rel}: {error}"));
     let mut map = BTreeMap::new();
     let mut section: Option<String> = None;
+    let mut is_type = false;
 
     for (index, raw) in text.lines().enumerate() {
         let line_no = index + 1;
@@ -382,11 +383,16 @@ pub(crate) fn parse_name_map(root: &Path, rel: &str) -> BTreeMap<(String, String
             let Some((kind, name)) = inner.split_once('.') else {
                 panic!("{rel}:{line_no}: expected `[interface.<name>]`, got `[{inner}]`");
             };
-            assert_eq!(
-                kind, "interface",
+            // The names of type members are the generator's to check.
+            is_type = kind == "type";
+            assert!(
+                is_type || kind == "interface",
                 "{rel}:{line_no}: expected `[interface.<name>]`, got `[{inner}]`"
             );
             section = Some(name.trim().to_string());
+            continue;
+        }
+        if is_type {
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {

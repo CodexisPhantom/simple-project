@@ -128,7 +128,7 @@ flowchart BT
 Not crates, although names for them appear in subsystem docs: `sixm-fake-game` (rejected in
 [networking.md](networking.md); `FakeGame` lives behind a feature of `sixm-game-api`),
 `sixm-crash-writer` (a separate process only if M1 spike 1 forces it, see
-[observability.md](observability.md)), and `sixm-api.lua` / `sixm-report-<date>.zip` (generated
+[observability.md](observability.md)), and the `.d.luau` files / `sixm-report-<date>.zip` (generated
 files, not packages). `sixm-server` also exposes a thin library target so `sixm-cli dev` can start
 a developer-mode server ([scripting.md](scripting.md)); the logic stays in the crates above.
 

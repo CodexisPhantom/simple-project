@@ -17,6 +17,9 @@ pub enum Error {
         /// What Lua said.
         source: mlua::Error,
     },
+    /// A script of a resource failed while the resource started.
+    #[error(transparent)]
+    Script(Box<ScriptError>),
 }
 
 /// The result of the host's own work.
