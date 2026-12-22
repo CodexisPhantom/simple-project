@@ -25,9 +25,5 @@ pub fn load(config: &Path) -> Result<ServerConfig, String> {
         resources = parsed.resources.len(),
         "server.cfg read"
     );
-    if !parsed.resources.is_empty() {
-        // The lifecycle that acts on these lines comes with M6.
-        tracing::warn!("this version does not start resources yet");
-    }
     Ok(parsed)
 }

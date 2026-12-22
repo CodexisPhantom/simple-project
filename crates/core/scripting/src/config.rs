@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use sixm_resources::Limits;
 use sixm_security::capability::Side;
 
 /// The limits of the scripting host. The defaults are the initial values of scripting.md.
@@ -48,6 +49,32 @@ impl Default for Config {
 }
 
 impl Config {
+    /// What one resource may use. Whether it may ask for that much is for the lifecycle to say. The
+    /// `[limits]` of a manifest are those of a server: on a client they only lower.
+    pub(crate) fn with(&self, limits: &Limits, side: Side) -> Self {
+        let mut config = self.clone();
+        let usual = Limits::default();
+        if limits.memory_mb != usual.memory_mb {
+            let memory = u64::from(limits.memory_mb) << 20;
+            config.max_memory_server = memory;
+            config.max_memory_client = memory.min(self.max_memory_client);
+        }
+        if limits.cpu_ms_per_tick != usual.cpu_ms_per_tick {
+            let deadline = Duration::try_from_secs_f64(limits.cpu_ms_per_tick / 1000.0);
+            // Too large for a duration, and the slice of the host bounds it.
+            let deadline = deadline.unwrap_or(Duration::MAX).min(self.slice(side));
+            config.cpu_deadline_server = deadline;
+            config.cpu_deadline_client = deadline.min(self.cpu_deadline_client);
+        }
+        if limits.threads != usual.threads {
+            config.max_threads_per_resource = match side {
+                Side::Server => limits.threads,
+                Side::Client => limits.threads.min(self.max_threads_per_resource),
+            };
+        }
+        config
+    }
+
     /// Bytes a state on `side` may hold.
     pub fn max_memory(&self, side: Side) -> u64 {
         match side {

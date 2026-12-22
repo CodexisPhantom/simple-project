@@ -20,6 +20,7 @@ use sixm_world::{World, WorldTick};
 use tokio::sync::oneshot;
 
 use crate::link::{self, ClientLink, Ending, NetLink, link};
+use crate::resources::Resources;
 
 /// Name of the simulation thread.
 pub const THREAD_NAME: &str = "sixm-sim";
@@ -40,6 +41,7 @@ pub struct Game {
     pub world: World,
     pub environment: Environment,
     pub players: Players,
+    pub resources: Resources,
 }
 
 /// The simulation's rows of the metric table (observability.md §5.3).
@@ -90,6 +92,7 @@ struct Simulation {
     world: WorldTick,
     environment: Environment,
     players: Players,
+    resources: Resources,
     /// Environment messages of this tick, by bucket.
     announcements: Vec<(u16, ControlMessage)>,
     clients: Vec<(ClientId, ClientLink)>,
@@ -125,6 +128,8 @@ impl Simulation {
         // First out, then in: a player may be back within one tick.
         self.part(tick);
         self.admit(tick);
+        // Before the snapshots, which take what the scripts did with them.
+        self.resources.tick();
 
         let world = self.world.world_mut();
         self.players.tick(world, tick);
@@ -345,6 +350,7 @@ impl SimThread {
             world: WorldTick::new(game.world),
             environment: game.environment,
             players: game.players,
+            resources: game.resources,
             announcements: Vec::with_capacity(1),
             clients: Vec::new(),
             joins: new_clients,
@@ -360,7 +366,10 @@ impl SimThread {
             .spawn(move || {
                 // Dropped on return and on panic alike.
                 let _alive = alive;
+                // The scripts belong to this thread from their first line on.
+                simulation.resources.boot();
                 simulation.run(&SystemClock, &stopped, Simulation::step);
+                simulation.resources.stop();
             })?;
         let sim = Self {
             handle,

@@ -19,6 +19,7 @@ const WATCH_SECONDS: RangeInclusive<u64> = 1..=3600;
 const DEFAULT_WATCH_SECONDS: u64 = 1;
 
 type Run = dyn FnMut(&[&str], &mut Session<'_>) -> io::Result<()> + Send;
+type Otherwise = dyn FnMut(&str, &mut Session<'_>) -> io::Result<bool> + Send;
 
 struct Command {
     name: &'static str,
@@ -30,6 +31,7 @@ struct Command {
 #[derive(Default)]
 pub struct Console {
     commands: Vec<Command>,
+    otherwise: Option<Box<Otherwise>>,
 }
 
 /// What a running command has: a place to print, and a way to know that it should stop.
@@ -75,6 +77,16 @@ impl Console {
         self
     }
 
+    /// Gives a line with another first word to `run`, which returns whether it knew the word.
+    #[must_use]
+    pub fn otherwise(
+        mut self,
+        run: impl FnMut(&str, &mut Session<'_>) -> io::Result<bool> + Send + 'static,
+    ) -> Self {
+        self.otherwise = Some(Box::new(run));
+        self
+    }
+
     /// Runs the commands read from `input` on threads of their own, until it ends.
     ///
     /// The threads are not joined: the one that reads cannot be woken while it waits for a line.
@@ -110,10 +122,15 @@ impl Console {
             return Ok(());
         };
         let arguments: Vec<_> = words.collect();
-        match self.commands.iter_mut().find(|known| known.name == name) {
-            Some(command) => (command.run)(&arguments, session),
-            None => session.print(&self.usage()),
+        if let Some(command) = self.commands.iter_mut().find(|known| known.name == name) {
+            return (command.run)(&arguments, session);
         }
+        if let Some(otherwise) = &mut self.otherwise
+            && otherwise(line, session)?
+        {
+            return Ok(());
+        }
+        session.print(&self.usage())
     }
 
     fn usage(&self) -> String {
@@ -278,6 +295,24 @@ mod tests {
             session.print(&words.join("+"))
         });
         assert_eq!(typed(console, b"  say  a   b \n"), "a+b\n");
+    }
+
+    #[test]
+    fn a_line_with_another_word_goes_on_as_it_was_typed() {
+        let console = Console::default()
+            .command("say", "<words>", |_, session| session.print("said"))
+            .otherwise(|line, session| {
+                let is_known = line.starts_with("phone");
+                if is_known {
+                    session.print(line)?;
+                }
+                Ok(is_known)
+            });
+        let text = typed(console, b"say x\nphone  dial \"a  b\"\nchat\n");
+        assert!(
+            text.starts_with("said\nphone  dial \"a  b\"\nunknown command"),
+            "{text}"
+        );
     }
 
     fn watch(console: Console) -> (Sender<String>, Screen, thread::JoinHandle<()>) {

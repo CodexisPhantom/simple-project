@@ -149,7 +149,7 @@ mod tests {
     use tokio::time::Instant;
 
     use super::{ephemeral_identity, serve};
-    use crate::sim::tests::players;
+    use crate::sim::tests::{no_resources, players};
     use crate::sim::{Game, SimMetrics, SimThread};
 
     struct AnyCertificate;
@@ -188,6 +188,7 @@ mod tests {
                 world: World::new(),
                 environment: Environment::new(EnvironmentConfig::default(), Tick(0)),
                 players: players(&rows),
+                resources: no_resources(),
             };
             let (sim, _) = SimThread::spawn(game, metrics, None).expect("simulation");
             let (sessions, settings) = (Arc::clone(&registry), Arc::new(ServerSettings::default()));

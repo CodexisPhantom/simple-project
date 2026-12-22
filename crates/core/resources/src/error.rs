@@ -109,6 +109,18 @@ pub enum Error {
         /// The digest of the package.
         actual: String,
     },
+    /// A file is not the one the package was loaded with.
+    #[error("{path} changed since the package was read")]
+    ChangedOnDisk {
+        /// The file inside the package.
+        path: String,
+    },
+    /// Two folders of the store hold the same version of a resource.
+    #[error("{package} is installed twice; only one of the folders is used")]
+    InstalledTwice {
+        /// Its name and version.
+        package: String,
+    },
     /// The trust policy does not let a package start.
     #[error("{package} may not start: {reason}")]
     NotTrusted {
