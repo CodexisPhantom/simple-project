@@ -3,18 +3,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use sixm_client_core::Session;
 use sixm_common::{EntityId, Tick};
 use sixm_game_api::fake::{Controls, FakeGame, SPRINT_SPEED};
 use sixm_game_api::{Game, ModelKey, PlayerState, Vec3};
 use sixm_proto::control::EntityKind;
 use sixm_proto::update::InputFrame;
 use sixm_proto::{ControlMessage, MovementState, PedState, Welcome};
-use sixm_sync::{EntityState, Replica, SnapshotConfig};
-use sixm_telemetry::Clock;
+use sixm_sync::EntityState;
 use sixm_telemetry::position_log::EventKind;
+use sixm_telemetry::{Clock, MonotonicUs};
 use sixm_world::WorldDigest;
 
-use crate::clock::ServerClock;
 use crate::report::{Counts, PositionLog};
 use crate::scenario::Scenario;
 
@@ -46,14 +46,15 @@ pub struct Bot {
     session: u32,
     scenario: Scenario,
     started_us: i64,
-    server: ServerClock,
-    replica: Replica,
+    client: Session,
     avatar: Option<Avatar>,
     /// The entity the server last took back.
     taken_back: Option<EntityId>,
     trail: Option<Trail>,
     /// The newest tick that was simulated.
     ticked: Option<Tick>,
+    /// Whether the last frame had an entity without news in time.
+    is_stalled: bool,
     log: Option<PositionLog>,
     pub counts: Counts,
 }
@@ -66,22 +67,17 @@ impl Bot {
         log: Option<PositionLog>,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        let config = SnapshotConfig {
-            n_ped: usize::from(welcome.n_ped),
-            n_vehicle: usize::from(welcome.n_vehicle),
-            ..SnapshotConfig::default()
-        };
-        let now = clock.monotonic_us().0;
+        let now = clock.monotonic_us();
         Self {
             session: welcome.session,
             scenario,
-            started_us: now,
-            server: ServerClock::new(welcome.tick_hz, Tick(welcome.server_tick), now),
-            replica: Replica::new(&config),
+            started_us: now.0,
+            client: Session::new(welcome, now),
             avatar: None,
             taken_back: None,
             trail: None,
             ticked: None,
+            is_stalled: false,
             log,
             counts: Counts::default(),
             clock,
@@ -97,12 +93,12 @@ impl Bot {
                 model,
             } => {
                 let entity = EntityId::from_bits(entity);
-                if let Err(error) = self.replica.spawned(entity, kind, model) {
+                if let Err(error) = self.client.spawned(entity, kind, model) {
                     tracing::error!(?entity, %error, "entity not taken");
                 }
             }
             ControlMessage::EntityExit { entity } => {
-                self.replica.exited(EntityId::from_bits(entity));
+                self.client.exited(EntityId::from_bits(entity));
             }
             ControlMessage::PlayerJoined { session, name } => {
                 self.counts.players_joined += 1;
@@ -119,8 +115,8 @@ impl Bot {
             }
             ControlMessage::TimeSync { server_tick, .. } => {
                 self.counts.time_syncs += 1;
-                self.server
-                    .heard(Tick(server_tick), self.clock.monotonic_us().0);
+                let now = self.clock.monotonic_us();
+                self.client.time_sync(Tick(server_tick), now);
             }
             other => tracing::debug!(message = ?other, "not used by a bot"),
         }
@@ -131,10 +127,11 @@ impl Bot {
         self.counts.datagrams_in += 1;
         self.counts.bytes_in += datagram.len() as u64;
         // One that names an entity whose announcement is on its way cannot be read yet.
-        if self.replica.receive(datagram).is_err() {
+        let now = self.clock.monotonic_us();
+        if self.client.receive(datagram, now).is_err() {
             self.counts.unreadable += 1;
         }
-        let remote = self.replica.remote().count();
+        let remote = self.client.replica().remote().count();
         if remote != self.counts.remote {
             self.counts.remote = remote;
             tracing::info!(entities = remote, "remote entities");
@@ -145,13 +142,14 @@ impl Bot {
     /// Simulates one tick, and writes the state update to send for it. `None` when there is
     /// nothing to say: before the ped is there, or when this side has to wait for the server.
     pub fn tick<'b>(&mut self, buffer: &'b mut [u8]) -> Option<&'b [u8]> {
-        let now_us = self.clock.monotonic_us().0;
+        let now = self.clock.monotonic_us();
         self.counts.ticks += 1;
-        let tick = self.server.next(now_us)?;
+        self.look(now);
+        let tick = self.client.next_tick(now)?;
         self.ticked = Some(tick);
         self.find_avatar(tick);
         let avatar = self.avatar.as_mut()?;
-        let elapsed = u64::try_from(now_us - self.started_us).unwrap_or(0);
+        let elapsed = u64::try_from(now.0 - self.started_us).unwrap_or(0);
         let elapsed = Duration::from_micros(elapsed);
         let controls = if avatar.is_own {
             self.scenario.controls(self.session, elapsed)
@@ -181,13 +179,30 @@ impl Bot {
             tick,
         };
         let owned = [(avatar.entity, EntityState::Ped(state))];
-        match self.replica.write_update(buffer, tick, input, &owned) {
+        match self
+            .client
+            .replica()
+            .write_update(buffer, tick, input, &owned)
+        {
             Ok(update) => Some(update),
             Err(error) => {
                 tracing::error!(%error, "state update not written");
                 None
             }
         }
+    }
+
+    /// Finds where the others are to be shown, as a client does in each frame. There is no game to
+    /// show them in.
+    fn look(&mut self, now: MonotonicUs) {
+        let moves = self.client.show(None, now);
+        let was_stalled = std::mem::replace(&mut self.is_stalled, moves.stalled > 0);
+        if self.is_stalled && !was_stalled {
+            tracing::warn!(entities = moves.stalled, "stall: no news in time");
+        }
+        self.counts.stalled += moves.stalled as u64;
+        let least = self.counts.least_depth.into_iter().chain(moves.depth).min();
+        self.counts.least_depth = least;
     }
 
     /// The newest tick that was simulated.
@@ -200,12 +215,14 @@ impl Bot {
         self.trail
     }
 
-    /// A hash of what this side knows of the world.
+    /// A hash of the world as this side shows it.
     pub fn digest(&self) -> WorldDigest {
-        let known = self.replica.own().chain(self.replica.remote());
-        let mut entities: Vec<_> = known
-            .filter_map(|known| {
-                let (_, state) = known.state?;
+        let own = self.client.replica().own();
+        let own = own.filter_map(|known| Some((known.entity, known.state?.1)));
+        let remote = self.client.remote().shown();
+        let mut entities: Vec<_> = own
+            .chain(remote.map(|(entity, shown)| (entity, shown.state)))
+            .map(|(entity, state)| {
                 let (position, heading, velocity) = match state {
                     // The way a ped faces is hashed as its heading.
                     EntityState::Ped(ped) => (ped.position, ped.yaw, [ped.speed, 0.0, 0.0]),
@@ -213,7 +230,7 @@ impl Bot {
                         (vehicle.position, vehicle.rotation[0], vehicle.velocity)
                     }
                 };
-                Some((known.entity, position, heading, velocity))
+                (entity, position, heading, velocity)
             })
             .collect();
         entities.sort_unstable_by_key(|(entity, ..)| entity.index());
@@ -230,15 +247,13 @@ impl Bot {
 
     /// Follows who simulates the ped, which the echo says.
     fn find_avatar(&mut self, tick: Tick) {
-        let own = self
-            .replica
-            .own()
-            .find(|known| known.kind == EntityKind::Ped);
+        let replica = self.client.replica();
+        let own = replica.own().find(|known| known.kind == EntityKind::Ped);
         let own = own.map(|known| known.entity);
         // A slow connection may lose the ped before the first echo of it arrives.
         let entity = self.avatar.as_ref().map(|avatar| avatar.entity);
         let entity = entity.or(own).or(self.taken_back);
-        let known = entity.and_then(|entity| self.replica.get(entity));
+        let known = entity.and_then(|entity| replica.get(entity));
         let Some((known, EntityState::Ped(state))) =
             known.and_then(|known| Some((known, known.state?.1)))
         else {

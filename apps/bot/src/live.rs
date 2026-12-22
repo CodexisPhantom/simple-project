@@ -77,17 +77,17 @@ impl Driver for LiveDriver {
         }
         loop {
             tokio::select! {
-                () = sleep_until(due) => {
-                    self.jitter.record(due.elapsed());
-                    self.number += 1;
-                    self.read_clock();
-                    return Event::Tick;
-                }
+                // As in a frame of a client: first what arrived, then the tick. Otherwise a pause
+                // of the machine looks like one of the network.
+                biased;
                 message = messages.next() => if let Some(message) = message {
                     self.read_clock();
                     return Event::Message(message);
                 },
-                Ok(datagram) = conn.recv_datagram() => return Event::Datagram(datagram),
+                Ok(datagram) = conn.recv_datagram() => {
+                    self.read_clock();
+                    return Event::Datagram(datagram);
+                }
                 closed = conn.closed() => return Event::Ended(match closed {
                     Closed::ByPeer { code, reason } => {
                         format!("the server closed the connection (code 0x{code:02X}): {reason}")
@@ -95,6 +95,12 @@ impl Driver for LiveDriver {
                     Closed::Locally => "closed here".to_owned(),
                     Closed::Lost(why) => why,
                 }),
+                () = sleep_until(due) => {
+                    self.jitter.record(due.elapsed());
+                    self.number += 1;
+                    self.read_clock();
+                    return Event::Tick;
+                }
             }
         }
     }
