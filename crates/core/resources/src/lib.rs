@@ -12,8 +12,8 @@
 //! unknown manifest key. Depend on `crates/adapters/` or `apps/` (layering rule 1). Use `unsafe`.
 //!
 //! # Depends on
-//! `camino`, `semver`, `sha2`, `thiserror` and `toml`. (`sixm-security`'s capability type lands
-//! with M6-019; manifest capability names are validated here until that crate exists.)
+//! `camino`, `semver`, `sha2`, `thiserror` and `toml`, and `sixm-security` for the event schemas a
+//! manifest's declarations turn into ([`EventDecl::declaration`]).
 //!
 //! # Entry points
 //! [`Config`], [`Error`]/[`Result`], [`Manifest`], [`ResourceName`], [`Capability`], [`SchemaType`],

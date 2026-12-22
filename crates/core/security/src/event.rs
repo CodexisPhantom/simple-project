@@ -8,6 +8,7 @@
 //! does [`EventSchema::validate`] read the payload.
 
 pub mod decode;
+pub mod encode;
 pub mod schema;
 pub mod violation;
 
@@ -19,6 +20,7 @@ use crate::error::{Error, Result};
 use crate::rate::{BucketKey, EventId, RatePolicy, ResourceId};
 
 use decode::Payload;
+use encode::{EncodedPayload, Value};
 use schema::{DeclarationError, Field, check_field};
 use violation::{SchemaViolation, ViolationKind};
 
@@ -143,6 +145,18 @@ impl EventSchema {
             }));
         }
         decode::decode(&self.fields, payload)
+    }
+
+    /// Encodes named values, in any order, into a payload that
+    /// [`validate`](Self::validate) accepts. A field of a nested table goes by its
+    /// dotted name. Allocates nothing.
+    pub fn encode(
+        &self,
+        values: &[(&str, Value<'_>)],
+    ) -> std::result::Result<EncodedPayload, SchemaViolation> {
+        let payload = encode::encode(&self.fields, values, self.max_payload)?;
+        self.validate(payload.as_bytes())?;
+        Ok(payload)
     }
 }
 

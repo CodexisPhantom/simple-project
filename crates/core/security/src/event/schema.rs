@@ -7,6 +7,8 @@
 use sixm_proto::limits::{MAX_EVENT_DEPTH, MAX_EVENT_FIELD_NAME, MAX_EVENT_LIST};
 use thiserror::Error;
 
+use super::decode::{int_tag, tag};
+
 /// Maximum literals in one enum, the cap `resource.toml` parsing applies too.
 pub const MAX_ENUM_LITERALS: usize = 64;
 
@@ -124,6 +126,17 @@ pub enum ElementType {
     Text(TextBounds),
     /// Entity ids.
     Entity,
+}
+
+impl ElementType {
+    /// The tag that announces the elements, and the name of their type.
+    pub(super) const fn tag_and_name(self) -> (u8, &'static str) {
+        match self {
+            Self::Int(range) => (int_tag(range.kind), range.kind.name()),
+            Self::Text(_) => (tag::TEXT, "string"),
+            Self::Entity => (tag::ENTITY, "entity"),
+        }
+    }
 }
 
 /// The declared type of one field.

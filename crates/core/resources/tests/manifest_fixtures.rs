@@ -2,7 +2,10 @@
 
 use std::time::{Duration, Instant};
 
+use sixm_common::SessionId;
+use sixm_net::PlayerId;
 use sixm_resources::{Manifest, UiDirection};
+use sixm_security::{DeclaredEvents, RatePolicy, ResourceId, Scalar, Value};
 
 const MINIMAL: &str = include_str!("fixtures/minimal.toml");
 const FULL: &str = include_str!("fixtures/full.toml");
@@ -167,4 +170,47 @@ fn unknown_keys_fixture_covers_every_table() {
             "{target}: {message}"
         );
     }
+}
+
+/// The declarations of a manifest are what the sender encodes and the receiver checks.
+#[test]
+fn declared_events_are_enforced_and_an_undeclared_one_is_refused_at_start() {
+    let declare = |text: &str| {
+        let manifest = Manifest::parse(text).expect("fixture parses");
+        let events: Result<Vec<_>, _> = manifest.events.iter().map(|e| e.declaration()).collect();
+        events
+    };
+    let limits = sixm_security::Limits::default();
+    let events = declare(FULL).expect("every type can be sent");
+    let events = DeclaredEvents::declare(ResourceId(1), events, &limits).expect("valid");
+
+    let id = events.id("phone:send").expect("declared");
+    let found = events
+        .lookup(id, sixm_security::Direction::ClientToServer, SessionId(1))
+        .expect("a client may send it");
+    assert_eq!(*found.schema.rate(), RatePolicy::new(8, 16));
+    assert_eq!(found.schema.max_payload(), 512);
+    let to = ("to", Value::Player(PlayerId(2)));
+    let sent = found.schema.encode(&[to, ("text", Value::Text("hi"))]);
+    let sent = sent.expect("within the bounds");
+    let received = found
+        .schema
+        .validate(sent.as_bytes())
+        .expect("the same schema");
+    assert_eq!(received.get("text"), Some(Scalar::Text("hi")));
+    let error = found.schema.encode(&[to, ("text", Value::Text(""))]);
+    assert_eq!(
+        error.expect_err("too short").to_string(),
+        "field `text`: 0 bytes, outside 1..280"
+    );
+
+    let error = events.id("phone:hangup").expect_err("not in the manifest");
+    assert!(error.to_string().contains("phone:hangup"), "{error}");
+
+    let optional = FULL.replace("string:1..280", "optional<list<u8:1..9>>");
+    let fields = &declare(&optional).expect("an optional list")[0].fields;
+    assert!(fields[0].name == "text" && fields[0].optional, "{fields:?}");
+    let unsendable = FULL.replace("string:1..280", "list<bool>");
+    let error = declare(&unsendable).expect_err("a list of booleans");
+    assert!(error.to_string().contains("field `text`"), "{error}");
 }
