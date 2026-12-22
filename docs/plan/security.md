@@ -256,7 +256,7 @@ the check unforgeable:
 1. The effective set is `requested ∩ granted`, computed at resource load: a requested capability with
    no grant fails the start and prints the missing list, and a grant nobody requested is a lint
    warning. Fail closed, never "probably fine".
-2. Every generated host function calls `grants.allows(CAP)` before touching an argument, so a new WIT
+2. Every generated host function calls `capabilities.check(CAP)` before touching an argument, so a new WIT
    function cannot be added without a capability tag — `cargo xtask codegen` fails otherwise.
 3. Each Lua state owns its `CapabilitySet`. No API reads or mutates another resource's set, and no API lets
    Lua mutate its own; grants come from `server.cfg` (`grant`/`revoke`) and the developer-mode
@@ -800,13 +800,18 @@ impl RateLimiter { pub fn take(&mut self, key: BucketKey, policy: &RatePolicy, n
 pub enum Capability { /* the seventeen named capabilities in scripting.md §5 (incl. kvp.read/kvp.write
                         and players.ban; plus per-command command.<name>),
                         parsed from wit/capabilities.toml */ }
+pub struct GrantRule { pub grant: Grant, pub allow: bool }   // one `grant` or `revoke` line
 pub struct CapabilitySet { /* capability bits plus per-command grants */ }
 impl CapabilitySet {
-    pub fn effective(requested: &CapabilitySet, granted: &CapabilitySet) -> Result<Self>;
+    /// The defaults, then the developer-mode grant, then the `server.cfg` lines in order.
+    pub fn granted(declared: &Self, side: Side, mode: AdmissionMode, rules: &[GrantRule]) -> Self;
+    /// `Err` holds every missing name and prints the `grant` lines to paste.
+    pub fn effective(declared: &Self, granted: &Self) -> Result<Self, MissingGrants>;
     pub fn grant(&mut self, capability: Capability);
     pub fn revoke(&mut self, capability: Capability);
-    pub fn allows(&self, capability: Capability) -> bool;
-    pub fn allows_command(&self, name: &str) -> bool;
+    pub fn grants(&self, capability: Capability) -> bool;
+    pub fn check(&self, capability: Capability) -> Result<()>;
+    pub fn grants_command(&self, name: &str) -> bool;
 }
 
 // sixm-security::audit
