@@ -342,6 +342,9 @@ buttons, 32 bits client input tick: 92 bits. A full snapshot, which has no basel
 `baseline_seq = seq`. `ack_bits` bit *i* acks `ack_snapshot_seq - i`, so zero acks nothing. Padding
 bits are zero and a decoder refuses anything else.
 
+The records of an echo and of a state update have no baseline: every field is written. The entities a
+client simulates are in its echo and never in its snapshots, which is how it learns what is its own.
+
 ### 5.3 Ped record
 
 An entity is written only if at least one field differs from its acked baseline, so an idle ped costs
