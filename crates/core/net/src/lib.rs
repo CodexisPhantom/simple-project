@@ -36,7 +36,8 @@
 //! [`PinnedServer`] and [`Fingerprint`] (module `identity`), [`Datagram`]
 //! and [`clamp_datagram_payload`] (module `datagram`), [`Stream`] (module
 //! `stream`), [`handshake::accept`] and [`handshake::join`] (module `handshake`),
-//! [`queue::queue`] (module `queue`), [`record::Recording`] and [`record::RecordReader`] (module `record`), [`AdmissionMode`], [`TokenVerifier`], [`DevAuth`], [`AuthRefusal`]
+//! [`queue::queue`] (module `queue`), [`record::Recording`], [`record::RecordReader`] and
+//! [`record::Replay`] (module `record`), [`AdmissionMode`], [`TokenVerifier`], [`DevAuth`], [`AuthRefusal`]
 //! and [`VerifiedIdentity`] (module `auth`), [`Session`], [`SessionRegistry`],
 //! [`AdmissionPolicy`], [`Admission`], [`Rejection`], [`ConnectionRefusal`],
 //! [`PlayerId`] and [`BuildId`] (module `session`), and the `probe` module behind
