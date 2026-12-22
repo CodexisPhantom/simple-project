@@ -31,7 +31,7 @@ mod stream;
 /// not decide how much memory is taken.
 const MAX_CONNECTIONS: u32 = 1_024;
 
-/// One inbound record that the pipeline may now receive.
+/// One inbound record that the pipeline may now receive, or one reading of its clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Step {
     /// The tick it was recorded on.
@@ -40,7 +40,8 @@ pub struct Step {
     pub time_us: u64,
     /// Microseconds since the step before: what to advance the clock by.
     pub elapsed_us: i64,
-    /// [`RecordKind::DatagramIn`] or [`RecordKind::StreamIn`].
+    /// [`RecordKind::DatagramIn`], [`RecordKind::StreamIn`], or [`RecordKind::Clock`] where the
+    /// pipeline read its clock and got this time.
     pub kind: RecordKind,
     /// The connection it belongs to, in the order the client made them.
     pub connection: u32,
@@ -225,7 +226,7 @@ impl Replay {
         }
     }
 
-    /// Releases the next inbound record. `None` at the end of the recording, which closes the
+    /// Goes to the next clock reading or inbound record, which it releases. `None` at the end of the recording, which closes the
     /// connections once the pipeline has read what is left.
     ///
     /// The clock is the caller's: advance it by [`Step::elapsed_us`], then run the pipeline.
@@ -283,6 +284,7 @@ impl State {
             match record.kind {
                 RecordKind::DatagramIn => connection.datagrams.push_back(index),
                 RecordKind::StreamIn => connection.stream.push_message(&record.payload),
+                RecordKind::Clock => {}
                 _ => continue,
             }
             let step = Step {
@@ -293,7 +295,7 @@ impl State {
                 connection: record.connection,
             };
             (self.tick, self.time_us) = (record.tick, record.time_us);
-            self.delivered += 1;
+            self.delivered += u64::from(record.kind != RecordKind::Clock);
             return Some(step);
         }
         self.ended = true;
