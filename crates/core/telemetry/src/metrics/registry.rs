@@ -66,6 +66,10 @@ pub mod names {
     pub const CLIENT_POSITION_LOG_ERRORS_TOTAL: &str = "sixm_client_position_log_errors_total";
     /// Recorder dropped records.
     pub const CLIENT_RECORD_DROPPED_TOTAL: &str = "sixm_client_record_dropped_total";
+    /// Recorder ring size in records.
+    pub const CLIENT_RECORD_RING_RECORDS: &str = "sixm_client_record_ring_records";
+    /// Recorder file size cap in bytes.
+    pub const CLIENT_RECORD_CAP_BYTES: &str = "sixm_client_record_cap_bytes";
     /// Overlay pass cost in µs.
     pub const CLIENT_OVERLAY_COST_US: &str = "sixm_client_overlay_cost_us";
 
@@ -91,6 +95,10 @@ pub mod names {
     pub const SERVER_SCRIPT_CPU_US_PER_TICK: &str = "sixm_server_script_cpu_us_per_tick";
     /// Server recorder dropped records.
     pub const SERVER_RECORD_DROPPED_TOTAL: &str = "sixm_server_record_dropped_total";
+    /// Server recorder ring size in records.
+    pub const SERVER_RECORD_RING_RECORDS: &str = "sixm_server_record_ring_records";
+    /// Server recorder file size cap in bytes.
+    pub const SERVER_RECORD_CAP_BYTES: &str = "sixm_server_record_cap_bytes";
     /// Server validation rejects.
     pub const SERVER_VALIDATION_REJECTS_TOTAL: &str = "sixm_server_validation_rejects_total";
     /// Entity creations denied by policy (labelled by `reason`).
@@ -235,6 +243,18 @@ pub const METRIC_TABLE: &[MetricSpec] = &[
         None,
     ),
     spec(
+        names::CLIENT_RECORD_RING_RECORDS,
+        MetricKind::Gauge,
+        "records",
+        None,
+    ),
+    spec(
+        names::CLIENT_RECORD_CAP_BYTES,
+        MetricKind::Gauge,
+        "bytes",
+        None,
+    ),
+    spec(
         names::CLIENT_OVERLAY_COST_US,
         MetricKind::Histogram,
         "us",
@@ -284,6 +304,18 @@ pub const METRIC_TABLE: &[MetricSpec] = &[
         names::SERVER_RECORD_DROPPED_TOTAL,
         MetricKind::Counter,
         "records",
+        None,
+    ),
+    spec(
+        names::SERVER_RECORD_RING_RECORDS,
+        MetricKind::Gauge,
+        "records",
+        None,
+    ),
+    spec(
+        names::SERVER_RECORD_CAP_BYTES,
+        MetricKind::Gauge,
+        "bytes",
         None,
     ),
     spec(
