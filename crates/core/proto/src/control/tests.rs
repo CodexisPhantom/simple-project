@@ -1,6 +1,6 @@
 use super::{
-    ControlMessage, CreateDenyReason, EntityKind, HELLO_MAGIC, HELLO_MAX_BYTES, Hello,
-    JOIN_TICKET_BYTES, LeaveReason, MAX_DEV_NAME_BYTES, MAX_NAME_BYTES, Owner, REJECT_AUTH,
+    BagScope, BagValue, ControlMessage, CreateDenyReason, EntityKind, HELLO_MAGIC, HELLO_MAX_BYTES,
+    Hello, JOIN_TICKET_BYTES, LeaveReason, MAX_DEV_NAME_BYTES, MAX_NAME_BYTES, Owner, REJECT_AUTH,
     REJECT_BANNED, REJECT_BUILD, REJECT_CAPACITY, REJECT_PROTOCOL, Reject, RejectCode,
     ResourceFileHeader, Seat, TransferFailReason, read_control, read_hello,
 };
@@ -359,6 +359,16 @@ fn every_other_control_variant_round_trips() {
             resource: 3,
             event: 255,
             payload: vec![0xA5; MAX_EVENT_PAYLOAD],
+        },
+        ControlMessage::StateBag {
+            bag: BagScope::Entity(9),
+            key: "netWorth".to_owned(),
+            value: Some(BagValue::Texts(vec!["a".to_owned(), String::new()])),
+        },
+        ControlMessage::StateBag {
+            bag: BagScope::Global,
+            key: "round".to_owned(),
+            value: None,
         },
     ];
     for message in messages {

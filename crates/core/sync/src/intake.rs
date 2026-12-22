@@ -98,8 +98,9 @@ impl Intake {
             | ControlMessage::ResourceAdvertisement(_)
             | ControlMessage::ResourceStarted { .. }
             | ControlMessage::ResourceStopped { .. }
-            // Has its own checks, before it would get here.
-            | ControlMessage::NetEvent { .. } => {
+            // Have their own checks, before they would get here.
+            | ControlMessage::NetEvent { .. }
+            | ControlMessage::StateBag { .. } => {
                 return Screened::Refuse(RejectReason::Direction);
             }
         };

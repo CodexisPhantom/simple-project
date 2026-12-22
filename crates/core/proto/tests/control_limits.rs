@@ -4,10 +4,10 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use sixm_proto::limits::MAX_EVENT_PAYLOAD;
+use sixm_proto::limits::{MAX_BAG_VALUE, MAX_EVENT_PAYLOAD};
 use sixm_proto::{
-    AdvertisedFile, AdvertisedResource, ControlMessage, Error, MAX_CONTROL_FRAME, MAX_NAME_BYTES,
-    ResourceWant, TransferFailReason, WantFile, read_control,
+    AdvertisedFile, AdvertisedResource, BagScope, BagValue, ControlMessage, Error,
+    MAX_CONTROL_FRAME, MAX_NAME_BYTES, ResourceWant, TransferFailReason, WantFile, read_control,
 };
 
 thread_local! {
@@ -223,4 +223,26 @@ fn an_event_payload_has_its_own_cap() {
     let (result, allocations) = count_allocations(|| read_control(&bytes));
     assert_eq!(result, too_large);
     assert!(allocations <= 16, "{allocations} allocations");
+}
+
+#[test]
+fn a_state_bag_has_a_cap_on_keys_and_on_values() {
+    let bag = |key: usize, text: usize| ControlMessage::StateBag {
+        bag: BagScope::Player(1),
+        key: "k".repeat(key),
+        value: Some(BagValue::Text("v".repeat(text))),
+    };
+    let largest = bag(MAX_NAME_BYTES, MAX_BAG_VALUE);
+    assert_eq!(read_control(&wire_bytes(&largest)), Ok(largest));
+    let long_key = read_control(&bitcode::encode(&bag(MAX_NAME_BYTES + 1, 1)));
+    assert!(
+        matches!(long_key, Err(Error::NameTooLong { .. })),
+        "{long_key:?}"
+    );
+    let long_value = read_control(&bitcode::encode(&bag(1, MAX_BAG_VALUE + 1)));
+    let too_large = Error::BagValueTooLarge {
+        len: MAX_BAG_VALUE + 1,
+        max: MAX_BAG_VALUE,
+    };
+    assert_eq!(long_value, Err(too_large));
 }
