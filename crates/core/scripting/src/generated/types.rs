@@ -61,6 +61,7 @@ literals! {
         ExportYielded = "export-yielded",
         ExportFailed = "export-failed",
         RateLimited = "rate-limited",
+        StorageFailed = "storage-failed",
     }
 }
 

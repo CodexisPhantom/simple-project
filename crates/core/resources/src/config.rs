@@ -28,6 +28,8 @@ pub struct Config {
     pub cache_root: PathBuf,
     /// Path to the operator trust policy (`trust.toml`, next to `server.cfg`).
     pub trust_policy_path: PathBuf,
+    /// Where resources of a server keep their values ([`KvpStore`](crate::KvpStore)).
+    pub kvp_root: PathBuf,
     /// Maximum `resource.toml` size in bytes.
     pub max_manifest_bytes: usize,
     /// Maximum size of one package file in bytes.
@@ -44,6 +46,7 @@ impl Default for Config {
             store_root: PathBuf::from("resources"),
             cache_root: PathBuf::from("cache").join("packages"),
             trust_policy_path: PathBuf::from("trust.toml"),
+            kvp_root: PathBuf::from("kvp"),
             max_manifest_bytes: MAX_MANIFEST_BYTES,
             max_file_bytes: MAX_FILE_BYTES,
             max_package_bytes: MAX_PACKAGE_BYTES,
@@ -54,13 +57,15 @@ impl Default for Config {
 
 impl Config {
     /// A config rooted at `root`: resource store is `root/resources`, the client cache is
-    /// `root/cache/packages`, and the trust policy is `root/trust.toml`.
+    /// `root/cache/packages`, the trust policy is `root/trust.toml`, and what resources keep is in
+    /// `root/kvp`.
     pub fn for_root(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
         Self {
             store_root: root.join("resources"),
             cache_root: root.join("cache").join("packages"),
             trust_policy_path: root.join("trust.toml"),
+            kvp_root: root.join("kvp"),
             ..Self::default()
         }
     }

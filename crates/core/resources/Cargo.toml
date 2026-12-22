@@ -14,8 +14,10 @@ semver = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
+tracing = { workspace = true }
 
 sixm-security = { path = "../security", version = "0.1.0" }
+sixm-telemetry = { path = "../telemetry", version = "0.1.0" }
 
 [lints]
 workspace = true
