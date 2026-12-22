@@ -952,6 +952,7 @@ crates/core/client/src/
   entity.rs          RemoteEntities: table, spawn and despawn through game-api, moves per frame
   ownership.rs       Client-side ownership and seat state
   frame.rs           ClientFrame: one call per game frame, drains queues, drives game-api; the bot too
+  metrics.rs         ClientMetrics: entities, snapshot sizes and the rates of the link
   queue.rs           SPSC queues between the net thread and the game thread
 
 apps/bot/src/

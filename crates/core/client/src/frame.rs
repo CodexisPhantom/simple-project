@@ -15,8 +15,9 @@ use sixm_telemetry::{Clock, MonotonicUs};
 
 use crate::entity::{Change, FrameMoves};
 use crate::local::{Local, OwnPed};
+use crate::metrics::{ClientMetrics, Meter};
 use crate::ownership::{SeatRefusal, SeatState, Seats};
-use crate::position_log::PositionLogs;
+use crate::position_log::{ObserverLog, OwnerLog, PositionLogs};
 use crate::session::Session;
 
 /// What brings the messages of the server, and takes those for it. It never waits.
@@ -108,6 +109,7 @@ pub struct ClientFrame {
     rtt_us: Option<u32>,
     datagrams: u32,
     unreadable: u32,
+    meter: Option<Meter>,
 }
 
 impl ClientFrame {
@@ -127,6 +129,7 @@ impl ClientFrame {
             rtt_us: None,
             datagrams: 0,
             unreadable: 0,
+            meter: None,
             clock,
             stopwatch,
         }
@@ -135,6 +138,11 @@ impl ClientFrame {
     /// Writes down where entities are, from now on.
     pub fn log_into(&mut self, logs: PositionLogs) {
         self.logs = logs;
+    }
+
+    /// Counts the entities and the traffic of this session into `metrics`, from now on.
+    pub fn count_into(&mut self, metrics: ClientMetrics) {
+        self.meter = Some(Meter::new(metrics));
     }
 
     /// Takes where the seats of a vehicle are, from the build data: to the right, forward and up
@@ -222,11 +230,19 @@ impl ClientFrame {
     /// Handles a datagram that arrived at `at`.
     pub fn on_datagram(&mut self, datagram: &[u8], at: MonotonicUs) {
         self.datagrams += 1;
+        if let Some(meter) = &mut self.meter {
+            meter.received(datagram.len());
+        }
         // One that names an entity whose announcement is on its way cannot be read yet.
-        let Ok(echo) = self.session.receive(datagram, at) else {
+        let Ok((tick, echo)) = self.session.receive(datagram, at) else {
             self.unreadable += 1;
             return;
         };
+        if echo.is_none()
+            && let Some(meter) = &mut self.meter
+        {
+            meter.snapshot(tick, datagram.len());
+        }
         self.follow(at);
         let Some(echo) = echo else {
             return;
@@ -282,6 +298,7 @@ impl ClientFrame {
         stats.moves = self.session.show(game.map(Game::world), now);
         let shown = self.stopwatch.monotonic_us();
         self.report(now, link);
+        self.count(now);
         let done = self.stopwatch.monotonic_us();
         let between = |a: MonotonicUs, b: MonotonicUs| u32::try_from(b.0 - a.0).unwrap_or(0);
         stats.inbound_us = between(started, read);
@@ -333,6 +350,9 @@ impl ClientFrame {
         match replica.write_update(&mut buffer, tick, input, owned) {
             Ok(update) => {
                 link.send_update(now, update);
+                if let Some(meter) = &mut self.meter {
+                    meter.sent(update.len());
+                }
                 Some(tick)
             }
             Err(error) => {
@@ -404,6 +424,19 @@ impl ClientFrame {
                 log.change(server_tick, change);
             }
         }
+    }
+
+    fn count(&mut self, now: MonotonicUs) {
+        let Some(meter) = &mut self.meter else {
+            return;
+        };
+        let remote = self.session.replica().remote().count();
+        let drawn = self.session.remote().visible().count();
+        let owner = self.logs.owner.as_ref().map(OwnerLog::stats);
+        let observer = self.logs.observer.as_ref().map(ObserverLog::stats);
+        let errors = owner.into_iter().chain(observer);
+        let errors = errors.map(|stats| stats.write_errors).sum();
+        meter.frame(now, remote, drawn, errors);
     }
 
     fn follow(&mut self, at: MonotonicUs) {
