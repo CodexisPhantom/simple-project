@@ -2,6 +2,7 @@
 
 use thiserror::Error;
 
+use crate::key::{KeyId, RegisteredKid};
 use crate::rate::BucketKey;
 
 /// Errors returned by fallible `sixm-security` operations.
@@ -15,6 +16,55 @@ pub enum Error {
         /// Microseconds until one permit is available again; `i64::MAX` when
         /// the policy never refills.
         retry_after_us: i64,
+    },
+    /// The signature does not verify: the message, the signature or the key
+    /// differs from what was signed.
+    #[error("invalid signature")]
+    InvalidSignature,
+    /// The bytes are not a usable Ed25519 public key.
+    #[error("invalid public key")]
+    InvalidPublicKey,
+    /// No trusted services key has this `kid`.
+    #[error("unknown kid {0}")]
+    UnknownKid(RegisteredKid),
+    /// No trusted self-certifying key has this identifier.
+    #[error("unknown key_id {0}")]
+    UnknownKeyId(KeyId),
+    /// The `kid` already names a different trusted key.
+    #[error("kid {0} already names another key")]
+    DuplicateKid(RegisteredKid),
+    /// A fixed-width artifact had another length; no field was read.
+    #[error("wrong length: expected {expected} bytes, got {actual}")]
+    WrongLength {
+        /// The documented length of the artifact.
+        expected: usize,
+        /// The length received.
+        actual: usize,
+    },
+    /// The artifact's version byte is not the one this build reads.
+    #[error("unsupported version {actual}, expected {expected}")]
+    UnsupportedVersion {
+        /// The version this build reads.
+        expected: u8,
+        /// The version byte received.
+        actual: u8,
+    },
+    /// The artifact is past its expiry and the clock-skew allowance.
+    #[error("expired at {expires_at}, now {now}")]
+    Expired {
+        /// Signed expiry, Unix seconds.
+        expires_at: u64,
+        /// The verifier's clock, Unix seconds.
+        now: u64,
+    },
+    /// The artifact was issued further in the future than the clock-skew
+    /// allowance.
+    #[error("issued at {issued_at}, now {now}")]
+    NotYetValid {
+        /// Signed issue time, Unix seconds.
+        issued_at: u64,
+        /// The verifier's clock, Unix seconds.
+        now: u64,
     },
 }
 
