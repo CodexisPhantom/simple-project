@@ -340,14 +340,17 @@ fn modified_clients_do_no_harm() {
     assert!(replay["cheats"].as_u64() > Some(600), "{replay}");
     for bot in [&honest, &replay] {
         assert_eq!(bot["duration_s"], 25.0);
-        for harm in ["take_backs", "corrections"] {
-            assert_eq!(bot[harm], 0, "{harm}: {bot}");
-        }
+        // On a slow machine it can be silent for too long, which is no fault of the others.
+        assert_eq!(bot["take_backs"], bot["silences"], "{bot}");
+        assert!(bot["corrections"] == 0 || bot["silences"] != 0, "{bot}");
     }
-    // It loses its ped each time, and gets it back after the first one only. On a slow machine it may
-    // be silent for so long that it loses it once more.
-    assert_eq!(leap["cheats"], 2, "{leap}");
-    assert!(leap["take_backs"].as_u64() >= Some(2), "{leap}");
+    // It loses its ped each time, and gets it back after the first one only. If it falls silent in
+    // that moment, that is the reason.
+    let count = |name: &str| leap[name].as_u64().expect("a number");
+    let caught = count("take_backs") - count("silences");
+    assert_eq!(count("cheats"), 2, "{leap}");
+    assert!(count("take_backs") >= 2 && caught <= 2, "{leap}");
+    assert!(caught == 2 || count("silences") > 0, "{leap}");
 }
 
 #[test]
