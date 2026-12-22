@@ -14,7 +14,7 @@ use crate::capture::MAX_NAME;
 use crate::scenario::Scenario;
 
 pub const USAGE: &str = "\
-usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave|vehicle_roundtrip|d1|cheats]
+usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave|vehicle_roundtrip|d1|cheats|events]
                 [--bots <n>] [--duration <n>s|<n>m] [--name <name>] [--out <dir>]
                 [--position-log <path>] [--observer-log <path>]
                 [--record <path>] [--record-max-mb <n>]
@@ -36,8 +36,12 @@ usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave|vehicle_roundtr
                                         its session after 20 s, the third sends an old update
                                         again and again, and the fourth leaps. Needs a --duration
                                         of 30s at least
+                     events             all send net events to the resource echo of the server
+                                        (apps/bot/tests/echo): the first two as many as they may,
+                                        the third far too many, and the fourth garbage; the server
+                                        ends the sessions of these two
   --bots           how many (default: 1; 2 for join_leave and vehicle_roundtrip;
-                   6 for d1; 4 for cheats)
+                   6 for d1; 4 for cheats and events)
   --duration       how long one stays each time, in seconds or minutes (default: 60s)
   --name           its name on a developer-mode server (default: bot-<process id>); of several bots,
                    -1, -2 and so on are added to it
@@ -58,7 +62,7 @@ usage: sixm-bot --server <addr> [--scenario idle|walk|join_leave|vehicle_roundtr
 
 with the `spike` feature: sixm-bot --spike-listen <addr> | --spike-probe <addr>
 
-exit code: 0 when every bot stayed for the whole duration (and a flood did not), or did what it did in the recording; 1
+exit code: 0 when every bot stayed for the whole duration (and those that the server has to end did not), or did what it did in the recording; 1
 when one did not; 2 for a wrong command line; 3 when the recording has another file format, 4 when
 it speaks another protocol";
 
