@@ -7,7 +7,7 @@
 //! been used (`MAX_GENERATION`), the next reuse would make an old handle name a live entity
 //! again, so that index is retired instead of returned to the free list.
 
-use sixm_common::{ClientId, EntityId};
+use sixm_common::{ClientId, EntityId, Tick};
 
 use crate::error::{Error, Result};
 
@@ -63,6 +63,47 @@ pub enum Owner {
     Server,
     /// The named client owns and simulates the entity.
     Client(ClientId),
+}
+
+/// Where an entity stands in the ownership cycle (networking.md §7.1).
+///
+/// The holder itself is the [`Owner`] column: repeating it here would let the two disagree and
+/// would grow this column from 8 to 12 bytes. This crate stores the state; `sixm-sync` decides it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Ownership {
+    /// Nobody simulates the entity and any client may claim it.
+    #[default]
+    Free,
+    /// The entity's [`Owner`] simulates it.
+    Held,
+    /// The entity's [`Owner`] is handing it over.
+    Transferring {
+        /// The client receiving the entity.
+        to: ClientId,
+        /// The tick the transfer was granted on.
+        tick: Tick,
+    },
+    /// The server took the entity back and holds its displayed state.
+    Frozen {
+        /// The first tick on which the freeze is over.
+        until: Tick,
+        /// Whether the freeze follows a violation by the previous owner.
+        wronged: bool,
+    },
+}
+
+/// A seat of a vehicle (networking.md §7.2).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Seat {
+    /// The driver, who owns the vehicle.
+    Driver,
+    /// The front passenger.
+    FrontRight,
+    /// The rear left passenger.
+    RearLeft,
+    /// The rear right passenger.
+    RearRight,
 }
 
 /// The generational slot table behind [`crate::World`].
