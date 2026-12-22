@@ -4,11 +4,10 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use sixm_common::Tick;
-use sixm_proto::limits::MAX_CONTROL_FRAME;
 use sixm_proto::version::ProtocolVersion;
 use sixm_proto::{
     ControlMessage, HELLO_MAX_BYTES, Hello, PINNED_BITCODE_WIRE, PROTOCOL, Reject, Welcome,
-    frame_control, read_hello_versions,
+    read_hello_versions,
 };
 use thiserror::Error;
 use tokio::time::{Instant, timeout, timeout_at};
@@ -156,7 +155,7 @@ pub async fn accept<C: ConnectionLike>(
         datagram_cap: u16::try_from(conn.max_datagram_payload()).unwrap_or(u16::MAX),
         routing_bucket: settings.routing_bucket,
     });
-    if let Err(error) = write_control(&mut stream, &welcome).await {
+    if let Err(error) = stream.write_control(&welcome).await {
         // The peer left between its `Hello` and our answer: give the slot back.
         lock(registry).remove(session);
         return Err(error.into());
@@ -240,7 +239,7 @@ async fn refuse<C: ConnectionLike>(
     );
     let message = ControlMessage::Reject(reject.clone());
     let delivery = async {
-        write_control(&mut stream, &message).await?;
+        stream.write_control(&message).await?;
         stream.finish().await
     };
     match timeout(REJECT_FLUSH, delivery).await {
@@ -249,10 +248,4 @@ async fn refuse<C: ConnectionLike>(
         Err(_) => tracing::debug!("reject not acknowledged in time"),
     }
     conn.close_with(u32::from(reject.code), "rejected");
-}
-
-async fn write_control(stream: &mut Stream, message: &ControlMessage) -> Result<(), NetError> {
-    let mut frame = [0u8; MAX_CONTROL_FRAME];
-    let len = frame_control(message, &mut frame)?;
-    stream.write_frame(&frame[..len]).await
 }
