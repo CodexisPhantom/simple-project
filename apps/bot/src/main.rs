@@ -27,7 +27,6 @@
 mod args;
 mod bot;
 mod capture;
-mod clock;
 mod live;
 mod replay;
 mod report;
