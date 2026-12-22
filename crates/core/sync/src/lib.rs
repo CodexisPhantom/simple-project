@@ -18,6 +18,8 @@
 //! creations.
 //!
 //! # Entry points
+//! [`Players`] (module `players`), which runs all the others for the players of a server;
+//! [`Replica`] and [`Known`] (module `replica`), what a client knows of that server;
 //! [`OwnershipTable`], [`Notice`], [`simulator`] and [`spawn_ped`] (module `ownership`);
 //! [`Intake`] and [`Screened`] (module `intake`);
 //! [`Creator`], [`Creation`] and [`ModelList`] (module `create`); [`Environment`] (module `environment`);
@@ -25,7 +27,8 @@
 //! and [`InterestDiff`] (module `interest`);
 //! [`SnapshotBuilder`], [`View`] and [`SnapshotStats`] (module `snapshot`); [`BaselineRing`]
 //! (module `baseline`); [`EntityState`] and [`Occupants`] (module `state`); [`SnapshotConfig`],
-//! [`InterestConfig`], [`CreateConfig`], [`EnvironmentConfig`], [`OwnershipConfig`] and [`Limits`] (module `config`).
+//! [`InterestConfig`], [`CreateConfig`], [`EnvironmentConfig`],
+//! [`OwnershipConfig`], [`PlayersConfig`] and [`Limits`] (module `config`).
 #![forbid(unsafe_code)]
 
 pub mod baseline;
@@ -35,19 +38,24 @@ pub mod environment;
 pub mod intake;
 pub mod interest;
 pub mod ownership;
+pub mod players;
+pub mod replica;
 pub mod snapshot;
 pub mod state;
 pub mod validate;
 
 pub use baseline::BaselineRing;
 pub use config::{
-    CreateConfig, EnvironmentConfig, InterestConfig, Limits, OwnershipConfig, SnapshotConfig,
+    CreateConfig, EnvironmentConfig, InterestConfig, Limits, OwnershipConfig, PlayersConfig,
+    SnapshotConfig,
 };
 pub use create::{Creation, Creator, ModelList, kind_from_wire};
 pub use environment::Environment;
 pub use intake::{Intake, Screened};
 pub use interest::{InterestDiff, InterestSet};
 pub use ownership::{Notice, OwnershipTable, simulator, spawn_ped};
+pub use players::Players;
+pub use replica::{Known, Replica};
 pub use snapshot::{Sent, SnapshotBuilder, SnapshotStats, View};
 pub use state::{EntityState, Occupants};
 pub use validate::{RejectReason, Update, Validator, Verdict};

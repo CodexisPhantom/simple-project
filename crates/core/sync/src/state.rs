@@ -6,7 +6,7 @@ use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::{
     HandleTable, MovementState, Occupancy, PedFlags, PedState, VehicleFlags, VehicleState,
 };
-use sixm_world::{EntityKind, Ownership, World};
+use sixm_world::{EntityKind, Ownership, StateClaim, World};
 
 /// The replicated state of one entity.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,6 +117,33 @@ fn ped_flags(world: &World, ped: EntityId) -> PedFlags {
     flags
 }
 
+/// What the owner of an entity says of it. Its flags and occupants are for the server to decide,
+/// see [`ped_flags`]; a vehicle has no occupants in a claim.
+pub(crate) fn claim(state: &EntityState) -> StateClaim {
+    match state {
+        EntityState::Ped(ped) => StateClaim {
+            position: Some(ped.position),
+            rotation: Some([ped.yaw, 0.0, 0.0]),
+            speed: Some(ped.speed),
+            movement: Some(sixm_world::MovementState::ALL[ped.movement as usize]),
+            health: Some(ped.health),
+            flags: Some(ped.flags.wire()),
+            ..StateClaim::default()
+        },
+        EntityState::Vehicle(vehicle) => {
+            let square: f32 = vehicle.velocity.iter().map(|axis| axis * axis).sum();
+            StateClaim {
+                position: Some(vehicle.position),
+                rotation: Some(vehicle.rotation),
+                velocity: Some(vehicle.velocity),
+                speed: Some(square.sqrt()),
+                flags: Some(vehicle.flags.wire()),
+                ..StateClaim::default()
+            }
+        }
+    }
+}
+
 /// The seat of the world a control message names.
 pub(crate) fn seat(seat: Seat) -> sixm_world::Seat {
     match seat {
@@ -149,7 +176,7 @@ fn movement(state: sixm_world::MovementState) -> MovementState {
 mod tests {
     use super::*;
     use sixm_common::Tick;
-    use sixm_world::{Owner, StateClaim};
+    use sixm_world::Owner;
 
     fn spawn(world: &mut World, kind: EntityKind) -> EntityId {
         world.spawn(kind, 1, [1.0, 2.0, 3.0], 0.5, 0).expect("room")
@@ -206,6 +233,34 @@ mod tests {
             sixm_world::MovementState::ALL.map(movement),
             MovementState::ALL
         );
+    }
+
+    /// What an owner reads from the world and sends back changes nothing.
+    #[test]
+    fn a_claim_covers_what_the_owner_sends() {
+        let mut world = World::new();
+        let owned = [EntityKind::Ped, EntityKind::Vehicle].map(|kind| spawn(&mut world, kind));
+        let (occupants, handles) = (Occupants::default(), HandleTable::new());
+        for entity in owned {
+            let sent = StateClaim {
+                position: Some([4.0, 5.0, 6.0]),
+                rotation: Some([1.0, 0.0, 0.0]),
+                velocity: Some([3.0, 4.0, 0.0]),
+                speed: Some(5.0),
+                movement: Some(sixm_world::MovementState::Run),
+                health: Some(77),
+                flags: Some(1),
+            };
+            world.apply(entity, &sent, Tick(1)).expect("live");
+            let read = |world: &World| EntityState::read(world, &occupants, &handles, entity);
+            let before = read(&world).expect("live");
+            let kind = world.kind(entity).expect("live");
+            let other = spawn(&mut world, kind);
+            world.apply(other, &claim(&before), Tick(2)).expect("live");
+            let copy = EntityState::read(&world, &occupants, &handles, other);
+            assert_eq!(copy, Some(before));
+            assert_eq!(world.speed(other), Some(5.0));
+        }
     }
 
     #[test]
