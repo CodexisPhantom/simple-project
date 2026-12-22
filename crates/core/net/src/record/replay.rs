@@ -158,6 +158,8 @@ impl Shared {
 /// The driver's side of a replay.
 pub struct Replay {
     header: RecordHeader,
+    /// Whether nothing of the recording is missing.
+    is_exact: bool,
     shared: Arc<Shared>,
 }
 
@@ -168,13 +170,27 @@ impl Replay {
         Self::load(RecordReader::open(path)?)
     }
 
+    /// Like [`open`](Self::open), and also takes a recording that lacks something, up to where it
+    /// is cut short. What it lacks shows as divergences, so this is for load, and proves nothing.
+    pub fn open_inexact(path: &Path) -> std::result::Result<Self, RecordError> {
+        Self::read(RecordReader::open(path)?, true)
+    }
+
     /// Like [`open`](Self::open), from a reader. A recording that lacks anything is refused, for
     /// what it lacks would show as a divergence.
     pub fn load<R: Read>(
+        reader: RecordReader<BufReader<R>>,
+    ) -> std::result::Result<Self, RecordError> {
+        Self::read(reader, false)
+    }
+
+    fn read<R: Read>(
         mut reader: RecordReader<BufReader<R>>,
+        allows_inexact: bool,
     ) -> std::result::Result<Self, RecordError> {
         let header = reader.header().clone();
-        if !header.flags.is_empty() {
+        let mut is_exact = header.flags.is_empty();
+        if !is_exact && !allows_inexact {
             return Err(RecordError::Incomplete {
                 flags: header.flags,
             });
@@ -185,8 +201,14 @@ impl Replay {
         let (mut records, mut connection) = (Vec::new(), 0);
         loop {
             let offset = reader.offset();
-            let Some(frame) = reader.next_frame()? else {
-                break;
+            let frame = match reader.next_frame() {
+                Ok(Some(frame)) => frame,
+                Ok(None) => break,
+                Err(RecordError::Truncated { .. }) if allows_inexact => {
+                    is_exact = false;
+                    break;
+                }
+                Err(error) => return Err(error),
             };
             if frame.kind == RecordKind::Marker {
                 connection = marked_connection(frame.payload).unwrap_or(connection);
@@ -211,7 +233,16 @@ impl Replay {
             state: Mutex::new(state),
             changed: watch::Sender::new(()),
         });
-        Ok(Self { header, shared })
+        Ok(Self {
+            header,
+            is_exact,
+            shared,
+        })
+    }
+
+    /// Whether the recording is complete. Only then a divergence means anything.
+    pub fn is_exact(&self) -> bool {
+        self.is_exact
     }
 
     /// The header of the recording.
