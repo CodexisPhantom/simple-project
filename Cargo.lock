@@ -1844,6 +1844,7 @@ dependencies = [
  "sixm-proto",
  "sixm-sync",
  "sixm-telemetry",
+ "sixm-world",
  "thiserror",
  "tokio",
  "tracing",

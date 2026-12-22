@@ -110,7 +110,7 @@ fn owner_samples_have_the_tick_of_the_server() {
     let mut sent = SentUpdates::default();
     for input in 50..60_u32 {
         let state = EntityState::Ped(ped(input as f32));
-        sent.push(Tick(input), MonotonicUs(0), &[(entity, state)]);
+        sent.push(Tick(input), MonotonicUs(0), &[(entity, state)], None);
     }
     let mut echo = |tick, input| {
         let tick = Tick(tick);

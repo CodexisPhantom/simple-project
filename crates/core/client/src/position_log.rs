@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use sixm_common::{EntityId, Tick};
+use sixm_proto::control::Seat;
 use sixm_proto::version::encode_version;
 use sixm_proto::{PROTOCOL, PedFlags, Welcome};
 use sixm_sync::{EntityState, Shown, Source, between};
@@ -88,7 +89,13 @@ impl OwnerLog {
         let is_new = last
             .is_some_and(|last| last.input != echo.input && last.tick.wrapping_add(1) == echo.tick);
         for (entity, state) in sent.filter(|_| is_new).iter().flat_map(|sent| &sent.states) {
-            let sample = sample(echo.tick, *entity, state, SampleFlags::OWNER_IS_SELF);
+            let sample = sample(
+                echo.tick,
+                *entity,
+                state,
+                sent.and_then(|sent| sent.seat),
+                SampleFlags::OWNER_IS_SELF,
+            );
             self.writer.sample(&sample);
         }
     }
@@ -150,7 +157,9 @@ impl ObserverLog {
                     } else {
                         SampleFlags::default()
                     };
-                    self.writer.sample(&sample(tick, entity, state, flags));
+                    let (_, seat) = session.remote().seat(entity).unzip();
+                    self.writer
+                        .sample(&sample(tick, entity, state, seat, flags));
                 });
             }
         }
@@ -269,7 +278,14 @@ fn event_sample(tick: Tick, entity: EntityId, event: EventKind) -> EventSample {
     }
 }
 
-fn sample(tick: Tick, entity: EntityId, state: &EntityState, flags: SampleFlags) -> Sample {
+/// `seat` is that of a ped.
+fn sample(
+    tick: Tick,
+    entity: EntityId,
+    state: &EntityState,
+    seat: Option<Seat>,
+    flags: SampleFlags,
+) -> Sample {
     let (position, heading_rad, speed_mps, seen) = match state {
         EntityState::Ped(ped) => {
             let is_seated = ped.flags.contains(PedFlags::ATTACHED);
@@ -291,8 +307,10 @@ fn sample(tick: Tick, entity: EntityId, state: &EntityState, flags: SampleFlags)
         entity_index: entity.index(),
         entity_generation: u32::from(entity.generation()),
         flags: flags | seen,
-        // Seats come with the vehicles (M4-008).
-        seat: NO_SEAT,
+        seat: match (state, seat) {
+            (EntityState::Ped(_), Some(seat)) => seat as u8,
+            _ => NO_SEAT,
+        },
         position,
         heading_rad,
         speed_mps,
