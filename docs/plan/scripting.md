@@ -651,13 +651,18 @@ undeclared event is a start error, not a runtime surprise.
 
 ### 7.3 Hot reload
 
-Developer mode only (`sv_dev_mode 1`, or a server without a license key, D9, [ADR-0009](decisions/0009-server-licensing.md)). A file watcher over each
-started resource's package; a change debounces 200 ms (a save that writes three files restarts once),
-then that resource restarts. Rules:
+Developer mode only (`sv_dev_mode 1`, or a server without a license key, D9, [ADR-0009](decisions/0009-server-licensing.md)). A thread
+(`sixm_resources::Watcher`) looks at the folder of each started resource 20 times a second. It compares
+names, sizes and times instead of asking the system for events, which get lost on network folders and in
+containers, and it needs no dependency. A change debounces 200 ms (a save that writes three files restarts
+once), then that resource restarts, at most once in 500 ms. The log says `phone reloaded in 41 ms`. Rules:
 
-- a failed reload keeps the previous instance running and logs the error; the operator sees the new
-  code's diagnostic while the old code keeps serving. A live dev server should not go dark on a typo;
-- a change to `resource.toml` reloads the manifest first and restarts only if it parses;
+- the scripts are compiled, and the manifest, the trust and the grants checked, before anything stops. A
+  mistake found there leaves the running instance alone, with its threads and its state. The log has the
+  diagnostic and `reload of phone failed, previous version is running`;
+- when a script fails as it starts, the package from before starts again. Its files on disk are the new
+  ones already, so in developer mode a package keeps its contents in memory (`Config::keep_contents`);
+- a restart takes along what depends on the resource, and gives it a new id, like `restart` does;
 - state bags the resource set are dropped on reload, so no stale schema survives a reload;
 - the watcher watches resource packages only, never the server's own config; a `server.cfg` change
   needs a restart and says so.
@@ -1263,6 +1268,7 @@ src/
   store.rs                    the installed set, name to package, version selection
   order.rs                    dependency graph, topological order, cycle detection
   lifecycle.rs                ensure/start/stop/restart state machine and its events
+  watch.rs                    which folders of running resources changed (§7.3)
   config.rs                   server.cfg parsing: directives, convars, grants, secrets, add_ace/add_principal (§10.8)
   kvp.rs                      server-side KVP store: per-resource dir, tmp+rename writes, quotas (§10.7)
   fetch.rs                    client side of §4.6: want list, stream receive, staging, promote, cache index/eviction
