@@ -5,6 +5,7 @@
 //! QUIC implementation behind it ([`QuinnTransport`] and [`QuinnConnection`]), the
 //! datagram payload cap and allocation-free receive buffer ([`Datagram`]), the
 //! reliable length-prefixed stream channel ([`Stream`]) (networking.md §2, D16),
+//! the pinned server keys and trust on first use (module `identity`),
 //! the netcode recording of what crosses that seam (module `record`),
 //! the `Hello`/`Welcome`/`Reject` exchange and its gate order (module `handshake`),
 //! the admission gate, the 30 s post-disconnect retention and the per-IP
@@ -14,7 +15,7 @@
 //! feature.
 //!
 //! # Must not
-//! Name `quinn` types outside `quic.rs`. Define the wire message layout; that is
+//! Name `quinn` types outside `quic.rs`; `identity.rs` only reads certificates with its `rustls`. Define the wire message layout; that is
 //! `sixm-proto`. Know the game or the world. Depend on `sixm-security` or
 //! `sixm-server` (rules 1 and D16); the server supplies the admission policy
 //! through [`AdmissionPolicy`]. Use `unsafe`.
@@ -30,7 +31,8 @@
 //! [`NetError`] and [`Result`] (module `error`), [`NetConfig`] (module
 //! `config`), [`Transport`], [`ConnectionLike`]
 //! and [`Listener`] (module `transport`), [`QuinnTransport`], [`QuinnConnection`],
-//! [`ServerIdentity`] and [`CertificateVerifier`] (module `quic`), [`Datagram`]
+//! [`ServerIdentity`] and [`CertificateVerifier`] (module `quic`), [`PinStore`],
+//! [`PinnedServer`] and [`Fingerprint`] (module `identity`), [`Datagram`]
 //! and [`clamp_datagram_payload`] (module `datagram`), [`Stream`] (module
 //! `stream`), [`handshake::accept`] and [`handshake::join`] (module `handshake`),
 //! [`record::Recording`] and [`record::RecordReader`] (module `record`), [`AdmissionMode`], [`TokenVerifier`], [`DevAuth`], [`AuthRefusal`]
@@ -45,6 +47,7 @@ pub mod config;
 pub mod datagram;
 pub mod error;
 pub mod handshake;
+pub mod identity;
 #[cfg(feature = "spike")]
 pub mod probe;
 pub mod quic;
@@ -57,6 +60,10 @@ pub use auth::{AdmissionMode, AuthRefusal, DevAuth, TokenVerifier, VerifiedIdent
 pub use config::NetConfig;
 pub use datagram::{Datagram, clamp_datagram_payload};
 pub use error::{NetError, Result};
+pub use identity::{
+    Fingerprint, IdentityError, InvalidFingerprint, Pin, PinFileError, PinStore, PinnedServer,
+    ServerAddress,
+};
 pub use quic::{CertificateVerifier, QuinnConnection, QuinnTransport, ServerIdentity};
 pub use session::{
     Admission, AdmissionPolicy, BuildId, CONNECTIONS_PER_MINUTE_PER_IP, ConnectionRefusal,

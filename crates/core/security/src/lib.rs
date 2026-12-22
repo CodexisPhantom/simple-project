@@ -20,7 +20,7 @@
 //! # Depends on
 //! `sixm-common` for shared ids ([`sixm_common::SessionId`]), `sixm-proto` for
 //! the wire caps ([`sixm_proto::limits`]), `sixm-net` for the admission seam
-//! and `sixm-telemetry` for the injected [`sixm_telemetry::Clock`].
+//! and the key fingerprint, and `sixm-telemetry` for the injected [`sixm_telemetry::Clock`].
 //!
 //! # Entry points
 //! [`Error`] and [`Result`] (module `error`), [`Limits`] (module `config`),
@@ -68,10 +68,11 @@ pub use event::schema::{
 };
 pub use event::violation::{FieldName, SchemaViolation, ViolationKind};
 pub use event::{DeclaredEvents, Direction, EventDeclaration, EventSchema, Lookup};
-pub use key::{Fingerprint, KeyAddress, KeyId, KeySet, PublicKey, RegisteredKid};
+pub use key::{KeyAddress, KeyId, KeySet, PublicKey, RegisteredKid};
 pub use rate::{BucketKey, EventId, RateLimiter, RatePolicy, ResourceId};
 pub use redemption::{RedemptionCache, ReplayError};
 pub use signature::{SIGNATURE_LEN, SigningKey, verify_detached};
+pub use sixm_net::Fingerprint;
 pub use token::license::{LICENSE_CERTIFICATE_LEN, LicenseClaims};
 pub use token::session::{SESSION_TOKEN_LEN, SessionClaims};
 pub use token::ticket::{JOIN_TICKET_LEN, TicketClaims};
