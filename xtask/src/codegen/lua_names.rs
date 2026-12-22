@@ -1,8 +1,9 @@
 //! Models for the hand-curated metadata under `wit/`: `lua-names.toml` and
 //! `capabilities.toml`.
 //!
-//! Both files are `[interface.<name>]` tables of `function = "value"` lines. The parser keeps
-//! the source line of every entry so validation failures can point at the exact line.
+//! Both files are `[interface.<name>]` tables of `function = "value"` lines, and the names have
+//! `[type.<name>]` tables of `member = "value"` lines too. The parser keeps the source line of
+//! every entry so validation failures can point at the exact line.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -21,12 +22,14 @@ pub struct Entry {
 pub struct NameMap {
     path: String,
     entries: BTreeMap<String, BTreeMap<String, Entry>>,
+    members: BTreeMap<String, BTreeMap<String, Entry>>,
 }
 
 impl NameMap {
     pub fn parse(path: &str, text: &str) -> Result<Self, Finding> {
         let mut entries: BTreeMap<String, BTreeMap<String, Entry>> = BTreeMap::new();
-        let mut section: Option<String> = None;
+        let mut members: BTreeMap<String, BTreeMap<String, Entry>> = BTreeMap::new();
+        let mut section: Option<(bool, String)> = None;
 
         for (index, raw) in text.lines().enumerate() {
             let line_no = index + 1;
@@ -45,17 +48,21 @@ impl NameMap {
                     return Err(Finding::new(
                         path,
                         line_no,
-                        format!("expected `[interface.<name>]`, got `[{inner}]`"),
+                        format!(
+                            "expected `[interface.<name>]` or `[type.<name>]`, got `[{inner}]`"
+                        ),
                     ));
                 };
-                if kind != "interface" || name.trim().is_empty() {
+                if !matches!(kind, "interface" | "type") || name.trim().is_empty() {
                     return Err(Finding::new(
                         path,
                         line_no,
-                        format!("expected `[interface.<name>]`, got `[{inner}]`"),
+                        format!(
+                            "expected `[interface.<name>]` or `[type.<name>]`, got `[{inner}]`"
+                        ),
                     ));
                 }
-                section = Some(name.trim().to_string());
+                section = Some((kind == "type", name.trim().to_string()));
                 continue;
             }
 
@@ -66,7 +73,7 @@ impl NameMap {
                     format!("expected `key = \"value\"`, got `{line}`"),
                 ));
             };
-            let Some(section_name) = section.as_deref() else {
+            let Some((is_type, section_name)) = &section else {
                 return Err(Finding::new(
                     path,
                     line_no,
@@ -92,7 +99,8 @@ impl NameMap {
                 value: quoted.to_string(),
                 line: line_no,
             };
-            if entries
+            let table = if *is_type { &mut members } else { &mut entries };
+            if table
                 .entry(section_name.to_string())
                 .or_default()
                 .insert(key.to_string(), entry)
@@ -109,6 +117,7 @@ impl NameMap {
         Ok(Self {
             path: path.to_string(),
             entries,
+            members,
         })
     }
 
@@ -130,6 +139,22 @@ impl NameMap {
             functions
                 .iter()
                 .map(move |(function, entry)| ((interface.as_str(), function.as_str()), entry))
+        })
+    }
+
+    /// What a script calls a field, literal or arm of a type.
+    pub fn member(&self, type_name: &str, member: &str) -> Option<&Entry> {
+        self.members
+            .get(type_name)
+            .and_then(|members| members.get(member))
+    }
+
+    /// Every entry of the `[type.<name>]` tables.
+    pub fn members(&self) -> impl Iterator<Item = ((&str, &str), &Entry)> {
+        self.members.iter().flat_map(|(type_name, members)| {
+            members
+                .iter()
+                .map(move |(member, entry)| ((type_name.as_str(), member.as_str()), entry))
         })
     }
 
