@@ -1119,15 +1119,23 @@ pub enum Rejection {
 }
 
 // sixm-sync::ownership and validate
+/// The state itself is in the world's columns; the table decides it.
 pub struct OwnershipTable;
 impl OwnershipTable {
-    pub fn owner(&self, id: EntityId) -> Owner;
-    pub fn state(&self, id: EntityId) -> &Ownership;
-    pub fn claim(&mut self, id: EntityId, client: ClientId, tick: Tick) -> Result<Grant, Denial>;
-    pub fn release(&mut self, id: EntityId, client: ClientId, tick: Tick) -> Released;
-    pub fn freeze(&mut self, id: EntityId, reason: TakebackReason, tick: Tick) -> Takeback;
-    pub fn tick(&mut self, now: Tick, out: &mut Vec<(EntityId, TakebackReason)>);
+    pub fn new(config: OwnershipConfig) -> Self;
+    pub fn accept_update(&mut self, world: &mut World, id: EntityId, client: ClientId,
+                         update: &StateClaim) -> bool;
+    /// Answered by the next `tick`, so that the order of arrival decides nothing.
+    pub fn request_seat(&mut self, client: ClientId, vehicle: EntityId, seat: Seat, out: &mut Vec<Notice>);
+    pub fn release_seat(&mut self, world: &mut World, client: ClientId, vehicle: EntityId, seat: Seat);
+    pub fn freeze(&mut self, world: &mut World, id: EntityId, reason: TakebackReason, now: Tick,
+                  out: &mut Vec<Notice>);
+    pub fn tick(&mut self, world: &mut World, now: Tick, out: &mut Vec<Notice>);
+    pub fn disconnect(&mut self, world: &mut World, record: PlayerRecord, now: Tick) -> Option<EntityId>;
+    pub fn rejoin(&mut self, previous: SessionId, client: ClientId, session: SessionId, now: Tick)
+        -> Option<PlayerRecord>;
 }
+pub struct Notice { pub client: ClientId, pub message: ControlMessage }  // for the control stream
 pub enum Verdict { Accept, Reject(RejectReason), Takeback(TakebackReason) }
 pub fn validate_update(id: EntityId, claim: &StateClaim, limits: &Limits, last: &Accepted) -> Verdict;
 
