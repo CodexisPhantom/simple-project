@@ -7,5 +7,11 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[dependencies]
+thiserror = { workspace = true }
+
+sixm-resources = { path = "../resources", version = "0.1.0" }
+sixm-security = { path = "../security", version = "0.1.0" }
+
 [lints]
 workspace = true
