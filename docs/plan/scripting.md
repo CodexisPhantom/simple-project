@@ -872,11 +872,25 @@ stateDiagram-v2
     Started --> Starting: restart with a new package
 ```
 
-`ensure` starts a resource only if it is not already started; `start` always passes through `Stopping`
-and `Stopped` first; `restart` is `stop` then `start` with the same resource id, so a handle a script
-held fails loudly instead of pointing at a dead state. Stop order is the reverse of start order, and a
-resource with dependents refuses to stop unless the operator passes `--force`, which stops the
-dependents first in reverse dependency order.
+`ensure` starts a resource only if it is not already started; `start` of one that runs is a
+`restart`, which is `stop` then `start` with a new resource id, so a handle a script held fails loudly
+instead of pointing at a dead state. Stop order is the reverse of start order, and a resource with
+dependents refuses to stop unless the operator passes `--force`, which stops the dependents first in
+reverse dependency order.
+
+What a resource depends on runs for as long as it does. That gives four more rules:
+
+- A start that fails takes back what it started, and leaves alone what ran before.
+- `restart` takes the dependents along: they stop before it and start after it. When it does not come
+  back, they are `Failed` with its reason.
+- A resource that ends by itself (§4.4) takes its dependents down with it.
+- Of several installed versions, the newest that fits all requirements starts. One that runs is never
+  replaced for the sake of another resource: that is a conflict, which names who wants what.
+
+The console reads the store anew for each of the four commands, on its own thread, so a changed package
+counts from its next start on. A script that calls `Ensure`, `Start`, `Stop` or `Restart` gives an
+order: it is carried out after the tick, and how it went is in the log and in `GetResourceState`. At
+most 64 orders wait. `Stop` from a script has no `--force`.
 
 ## 10. Events, exports, commands, state bags, routing buckets, convars
 
@@ -1144,6 +1158,7 @@ src/
   events.rs                   event handlers, local dispatch, RegisterNetEvent rules
   export.rs                   export registry, typed call, depth limit, yield rejection
   command.rs                  command registry, typed arguments, command grants
+  resources.rs                states, files and orders for scripts; LuaHost as the backend of Lifecycle
   typed.rs                    what the manifest declares, checked against the values given
   running.rs                  the resources that run, and what went wrong in them
   state_bag.rs                entity, player and global bags, dirty tracking, caps, metatables
@@ -1271,6 +1286,8 @@ impl LuaHost {
     pub fn run_command(&self, source: Option<PlayerId>, line: &str) -> Result<(), HostError>;
     /// What a console can offer, by name.
     pub fn commands(&self) -> Vec<CommandInfo>;
+    /// What scripts want done to resources.
+    pub fn take_orders(&mut self) -> Vec<Order>;
     pub fn resource_state(&self, id: ResourceId) -> ResourceState;
 }
 
@@ -1329,22 +1346,43 @@ pub fn load_dir(root: &Path) -> Result<ResourcePackage>;
 pub fn load_archive(bytes: &[u8], trust: &TrustStore) -> Result<ResourcePackage>;
 pub fn validate(manifest: &Manifest, root: &PackageRoot) -> Result<()>;
 
-pub struct Store { /* name and version to package */ }
+pub struct Store { /* name and version to package and signature */ }
 impl Store {
-    pub fn insert(&mut self, package: ResourcePackage) -> Result<()>;
-    pub fn get(&self, name: &ResourceName, req: &DependencyReq) -> Option<&ResourcePackage>;
-    pub fn start_order(&self, roots: &[ResourceName]) -> Result<Vec<ResourceName>>;
+    /// Every folder of the store root that holds a package, and those that hold none.
+    pub fn read(config: &Config) -> (Self, Vec<Unusable>);
+    pub fn insert(&mut self, package: ResourcePackage, signature: Option<PackageSignature>)
+        -> Result<()>;
+}
+/// The packages to start for `root`, each after all it depends on.
+pub fn start_order(store: &Store, root: &ResourceName, running: &BTreeMap<ResourceName, Version>)
+    -> Result<Vec<Installed>, OrderError>;
+
+pub enum ResourceState { Absent, Starting, Started, Stopping, Stopped, Failed(String) }
+
+/// What runs the scripts: `LuaHost`, or what a test wants. Defined here, so that this crate does not
+/// depend on `sixm-scripting`.
+pub trait Backend {
+    fn start(&mut self, package: &Arc<ResourcePackage>, capabilities: CapabilitySet)
+        -> Result<ResourceId, String>;
+    fn stop(&mut self, id: ResourceId);
+    fn take_ended(&mut self) -> Vec<(ResourceId, String)>;
+    fn note(&mut self, name: &ResourceName, state: &ResourceState);
 }
 
-pub enum ResourceState { Absent, Starting, Started, Stopping, Stopped, Failed(Failure) }
-
-pub struct Lifecycle { /* store, backend, states */ }
-impl Lifecycle {
-    pub fn ensure(&mut self, name: &ResourceName) -> Result<()>;
-    pub fn start(&mut self, name: &ResourceName) -> Result<()>;
-    pub fn stop(&mut self, name: &ResourceName, force: bool) -> Result<()>;
-    pub fn restart(&mut self, name: &ResourceName) -> Result<()>;
-    pub fn order_for_stop(&self, name: &ResourceName) -> Result<Vec<ResourceName>>;
+pub struct Lifecycle<B> { /* backend, policy, store, states */ }
+impl<B: Backend> Lifecycle<B> {
+    pub fn new(backend: B, policy: Policy) -> Self;
+    pub fn install(&mut self, store: Store);
+    pub fn ensure(&mut self, name: &ResourceName) -> Result<(), LifecycleError>;
+    pub fn start(&mut self, name: &ResourceName) -> Result<(), LifecycleError>;
+    pub fn stop(&mut self, name: &ResourceName, force: bool) -> Result<(), LifecycleError>;
+    pub fn restart(&mut self, name: &ResourceName) -> Result<(), LifecycleError>;
+    pub fn stop_all(&mut self);
+    /// Takes note of the resources that ended by themselves.
+    pub fn sweep(&mut self);
+    pub fn order_for_stop(&self, name: &ResourceName) -> Result<Vec<ResourceName>, LifecycleError>;
+    /// What started and stopped, one line each for the operator.
+    pub fn take_changes(&mut self) -> Vec<Change>;
 }
 
 pub struct ServerConfig { pub convars: ConvarSet, pub resources: Vec<(Action, ResourceName)>,
@@ -1894,7 +1932,7 @@ which forces a domain to be split rather than a file to grow.
    the caps. The first problem gives `Failed(manifest)`, naming the key and the reason.
 5. Capability check: requested must be a subset of granted. A missing set gives `Failed(capability)`,
    and the console prints the `grant` lines to paste.
-6. Dependency resolution: `Store::start_order(["phone"])` returns a topological order of the
+6. Dependency resolution: `order::start_order` returns a topological order of the
    not-yet-started dependencies. A cycle gives `Failed(dependency-cycle)` listing it; a version
    conflict gives `Failed(dependency-version)` naming both requirements.
 7. Each dependency starts recursively from step 2. If a dependency fails, the dependent becomes
@@ -1915,7 +1953,8 @@ which forces a domain to be split rather than a file to grow.
 
 Handled failures: steps 2 to 7 and 9. Every one leaves no half-started state, because the rollback
 covers registries, the state and the dependency chain, and `GetResourceState` reports `failed` with the
-reason on the console.
+reason on the console. The names in `Failed(...)` above say which step it was; the code keeps the
+text of the reason.
 
 **4.2 Net event round trip with a schema violation**
 
