@@ -465,7 +465,8 @@ impl<B: Backend> Lifecycle<B> {
 
 impl Policy {
     /// What a resource gets, which is all it declares or an error. A restricted command is
-    /// something it declares.
+    /// something it declares. It may also run the ones of others that the operator grants it, such
+    /// as a chat does for its players.
     fn capabilities(&self, manifest: &Manifest) -> Result<CapabilitySet, LifecycleError> {
         let commands = manifest
             .commands
@@ -484,10 +485,15 @@ impl Policy {
         let rules: Vec<_> = rules.map(|(_, rule)| rule.clone()).collect();
         let granted = CapabilitySet::granted(&declared, Side::Server, self.mode, &rules);
         let effective = CapabilitySet::effective(&declared, &granted);
-        effective.map_err(|missing| LifecycleError::NotGranted {
+        let mut effective = effective.map_err(|missing| LifecycleError::NotGranted {
             resource: manifest.name.clone(),
             missing,
-        })
+        })?;
+        let of_commands = rules
+            .iter()
+            .filter(|rule| matches!(rule.grant, Grant::Command(_)));
+        of_commands.for_each(|rule| effective.apply(rule));
+        Ok(effective)
     }
 }
 
