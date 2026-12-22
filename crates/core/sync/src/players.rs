@@ -83,6 +83,12 @@ impl Players {
         self.players.is_empty()
     }
 
+    /// The newest input tick of a player, 0 before its first state update.
+    pub fn input_tick(&self, client: ClientId) -> Tick {
+        self.index(client)
+            .map_or(Tick(0), |index| self.players[index].input)
+    }
+
     /// Gives an admitted player a ped, and tells everyone about each other. `None` when the world
     /// is full.
     pub fn join(
