@@ -141,6 +141,23 @@ impl<'a> BitWriter<'a> {
         u32::try_from(self.bit_len).unwrap_or(u32::MAX)
     }
 
+    /// Bits left before the buffer is full.
+    #[inline]
+    pub fn free_bits(&self) -> u32 {
+        let free = self.buf.len().saturating_mul(8) - self.bit_len;
+        u32::try_from(free).unwrap_or(u32::MAX)
+    }
+
+    /// Sets a field at bit `at` that was written as zero earlier, for a header
+    /// value only known at the end. The bits must lie within the written part.
+    pub(crate) fn fill_zeroed_bits(&mut self, at: u32, value: u32, bits: u8) {
+        for bit in 0..usize::from(bits) {
+            let position = at as usize + bit;
+            debug_assert!(position < self.bit_len);
+            self.buf[position / 8] |= (((value >> bit) & 1) as u8) << (position % 8);
+        }
+    }
+
     /// Finishes writing and returns the used bytes, including the partial last byte.
     ///
     /// The returned slice has `ceil(bit_len / 8)` bytes. Its unused trailing bits are zero.

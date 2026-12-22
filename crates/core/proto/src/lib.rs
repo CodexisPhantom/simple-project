@@ -27,17 +27,27 @@
 //! [`RejectCode`], [`ControlMessage`], [`frame_control`], [`read_control`] and
 //! the control payload types (module `control`); [`BitWriter`] and [`BitReader`]
 //! (module `bitbuf`); [`CoordCodec`], [`AngleCodec`], [`VelocityCodec`],
-//! [`MovementState`] and [`PED_SPEED_BITS`] (module `quant`); [`Error`],
+//! [`MovementState`] and [`PED_SPEED_BITS`] (module `quant`); [`PedState`],
+//! [`VehicleState`] and [`Occupancy`] (module `state`); [`Record`] and
+//! [`Baseline`] (module `record`); [`DatagramKind`] (module `datagram`) and the
+//! encoder and decoder of each kind (modules `snapshot`, `update`, `echo`);
+//! [`Error`],
 //! [`ProtoError`] and [`Result`] (module `error`).
 #![forbid(unsafe_code)]
 
 pub mod bitbuf;
 pub mod control;
+pub mod datagram;
+pub mod echo;
 pub mod error;
 mod generated;
 pub mod handle;
 pub mod limits;
 pub mod quant;
+pub mod record;
+pub mod snapshot;
+pub mod state;
+pub mod update;
 pub mod version;
 
 pub use bitbuf::{BitReader, BitWriter};
@@ -48,6 +58,8 @@ pub use control::{
     REJECT_PROTOCOL, Reject, RejectCode, ResourceFileHeader, ResourceWant, Seat, TakebackReason,
     TransferFailReason, WantFile, Welcome, frame_control, read_control, read_hello,
 };
+pub use datagram::{DatagramDecoder, DatagramEncoder, DatagramHeader, DatagramKind};
+pub use echo::{EchoDecoder, EchoEncoder, EchoHeader};
 pub use error::{Error, ProtoError, Result};
 pub use handle::{EntityHandle, HandleTable, HandleTableError, MAX_HANDLES};
 pub use limits::{
@@ -55,6 +67,12 @@ pub use limits::{
     TARGET_DATAGRAM_PAYLOAD,
 };
 pub use quant::{AngleCodec, CoordCodec, MovementState, PED_SPEED_BITS, VelocityCodec};
+pub use record::{Baseline, Record};
+pub use snapshot::{SnapshotDecoder, SnapshotEncoder, SnapshotHeader, SnapshotSeq};
+pub use state::{Occupancy, PedFlags, PedState, SEAT_COUNT, VehicleFlags, VehicleState};
+pub use update::{
+    AckWindow, InputFrame, StateUpdateDecoder, StateUpdateEncoder, StateUpdateHeader,
+};
 pub use version::{
     BUILD_DATA_SCHEMA, DEFAULT_PORT, Incompatible, PINNED_BITCODE, PINNED_BITCODE_WIRE, PROTOCOL,
     ProtocolVersion, alpn, check_compatible, decode_version, encode_version,
