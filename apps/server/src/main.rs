@@ -10,7 +10,8 @@
 //! # Depends on
 //! `sixm-common` for config loading and logging setup, `sixm-telemetry` for
 //! crash reporting and the clock, `sixm-net` for the transport, the handshake and
-//! the session registry, `sixm-world` for the world the simulation thread ticks, `sixm-proto` for the default port and `sixm-security` for the admission policy (apps -> core).
+//! the session registry, `sixm-world` for the world the simulation thread ticks, `sixm-proto` for the default port,
+//! `sixm-security` for the admission policy and `sixm-resources` for `server.cfg` (apps -> core).
 //!
 //! # Entry points
 //! `main`.
@@ -20,6 +21,7 @@ mod args;
 mod config;
 mod listen;
 mod recording;
+mod server_cfg;
 mod sim;
 
 use std::process::ExitCode;
@@ -83,6 +85,12 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+
+    // Nothing consumes it before the resource lifecycle (M6), but its mistakes are found now.
+    if let Err(error) = server_cfg::load(&path) {
+        eprintln!("error: {error}");
+        return ExitCode::from(1);
+    }
 
     // License file loading and verification arrive with M8-012/M8-004; until
     // then no verified certificate is available, so `auto` resolves to
