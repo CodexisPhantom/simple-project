@@ -30,3 +30,7 @@ harness = false
 [[bench]]
 name = "interest_select_2048"
 harness = false
+
+[[bench]]
+name = "interp_sample"
+harness = false
