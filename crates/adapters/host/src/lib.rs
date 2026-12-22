@@ -48,6 +48,8 @@ pub mod metrics;
 pub mod present;
 pub mod profile;
 #[cfg(feature = "spike")]
+mod sampler;
+#[cfg(feature = "spike")]
 pub mod status;
 
 #[cfg(feature = "spike")]

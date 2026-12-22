@@ -24,6 +24,7 @@ use crate::error::{Result, last_error};
 use crate::ffi;
 use crate::present;
 use crate::profile;
+use crate::sampler;
 use crate::status::{ClientStatus, GameBuild, LoaderState, Phase};
 
 /// The single-instance mutex name (answers-A Q15, Kerosene's lesson).
@@ -209,6 +210,9 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         "sixm client worker started"
     );
     guard.flush();
+    // For as long as the process lives. Without it the game goes on, and only the numbers miss.
+    let _sampler = sampler::start(&guard, config.metrics_interval_ms)
+        .inspect_err(|error| tracing::warn!(%error, "no metrics line"));
 
     let dump_dir = host_config.dump_dir.clone();
     let log_file = guard
