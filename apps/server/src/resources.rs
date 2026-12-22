@@ -16,10 +16,10 @@ use sixm_resources::{
     Config, KvpLimits, KvpStore, Lifecycle, LifecycleError, Policy, ResourceName, ServerConfig,
     Store, TrustPolicy, Unusable,
 };
-use sixm_scripting::{Config as ScriptConfig, LuaHost, Outgoing, Received};
+use sixm_scripting::{Config as ScriptConfig, LuaHost, Outgoing, Received, profiler};
 use sixm_security::admission::AdmissionMode;
 use sixm_security::{EventId, ResourceId};
-use sixm_telemetry::console::Session;
+use sixm_telemetry::console::{Form, Session};
 use sixm_telemetry::{Console, SystemClock};
 
 use crate::api::Api;
@@ -39,6 +39,8 @@ enum Ask {
         force: bool,
         store: Store,
     },
+    /// Say what each resource costs.
+    Profile(Form),
     /// Run this line, if a resource has the command.
     Line(String),
 }
@@ -231,13 +233,14 @@ impl Resources {
         kicks.map(|(client, reason)| (client, Ending::Kicked(reason)))
     }
 
-    /// One tick of all scripts, after what the operator asked for and before what they did.
-    pub fn tick(&mut self) {
+    /// One tick of all scripts, after what the operator asked for and before what they did. Returns
+    /// the time they took.
+    pub fn tick(&mut self) -> Duration {
         while let Ok(Request { ask, answer }) = self.requests.try_recv() {
             // Whoever does not wait any more knows it from the log.
             let _ = answer.try_send(self.answer(ask));
         }
-        self.lifecycle.backend().tick();
+        let report = self.lifecycle.backend().tick();
         self.lifecycle.sweep();
         for order in self.lifecycle.backend().take_orders() {
             let (by, resource) = (&order.by, &order.resource);
@@ -246,6 +249,7 @@ impl Resources {
             self.told(result);
         }
         self.told(Ok(()));
+        report.cpu
     }
 
     /// Stops all of them, in the reverse of the order they started in.
@@ -268,6 +272,16 @@ impl Resources {
                     action => self.lifecycle.act(action, &resource),
                 };
                 Some(self.told(result))
+            }
+            Ask::Profile(form) => {
+                let profiles = self.lifecycle.backend().profile();
+                Some(match form {
+                    Form::Table => profiler::table(&profiles),
+                    Form::Json => {
+                        let lines = profiles.iter().map(|it| it.json_line() + "\n");
+                        lines.collect()
+                    }
+                })
             }
             Ask::Line(line) => {
                 let host = self.lifecycle.backend();
@@ -329,6 +343,13 @@ impl Operator {
                 "<resource>: stops it and starts it again, with what needs it",
                 act(Action::Restart, false),
             )
+            .numbers("resmon", "what each resource costs; Enter ends watch", {
+                let operator = Arc::clone(&operator);
+                move |form| match operator.ask(Ask::Profile(form)) {
+                    Ok(text) => text.unwrap_or_default(),
+                    Err(why) => why,
+                }
+            })
             .otherwise(move |text, session| {
                 match line.ask(Ask::Line(text.to_owned())) {
                     Ok(None) => return Ok(false),

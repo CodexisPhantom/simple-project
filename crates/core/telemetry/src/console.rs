@@ -23,7 +23,7 @@ type Otherwise = dyn FnMut(&str, &mut Session<'_>) -> io::Result<bool> + Send;
 
 struct Command {
     name: &'static str,
-    help: &'static str,
+    help: String,
     run: Box<Run>,
 }
 
@@ -63,18 +63,52 @@ impl Console {
     /// Adds a command. `help` starts with its arguments, if it takes some.
     #[must_use]
     pub fn command(
-        mut self,
+        self,
         name: &'static str,
         help: &'static str,
         run: impl FnMut(&[&str], &mut Session<'_>) -> io::Result<()> + Send + 'static,
     ) -> Self {
+        self.add(name, help.to_owned(), Box::new(run))
+    }
+
+    fn add(mut self, name: &'static str, help: String, run: Box<Run>) -> Self {
         debug_assert!(self.commands.iter().all(|command| command.name != name));
-        self.commands.push(Command {
-            name,
-            help,
-            run: Box::new(run),
-        });
+        self.commands.push(Command { name, help, run });
         self
+    }
+
+    /// Adds a command that prints what `show` returns: as a table, the same every few seconds, or as
+    /// JSON.
+    #[must_use]
+    pub fn numbers(
+        self,
+        name: &'static str,
+        help: &'static str,
+        mut show: impl FnMut(Form) -> String + Send + 'static,
+    ) -> Self {
+        let run = move |arguments: &[&str], session: &mut Session<'_>| {
+            let period = match arguments {
+                [] => None,
+                ["json"] => return session.print(&show(Form::Json)),
+                ["watch"] => Some(DEFAULT_WATCH_SECONDS),
+                ["watch", seconds] => match seconds.parse() {
+                    Ok(seconds) if WATCH_SECONDS.contains(&seconds) => Some(seconds),
+                    _ => {
+                        let (first, last) = (WATCH_SECONDS.start(), WATCH_SECONDS.end());
+                        return session.print(&format!("seconds go from {first} to {last}"));
+                    }
+                },
+                _ => return session.print(&format!("{name} {SHOW_HELP}{help}")),
+            };
+            loop {
+                session.print(&show(Form::Table))?;
+                match period {
+                    Some(seconds) if !session.wait(Duration::from_secs(seconds)) => {}
+                    _ => return Ok(()),
+                }
+            }
+        };
+        self.add(name, format!("{SHOW_HELP}{help}"), Box::new(run))
     }
 
     /// Gives a line with another first word to `run`, which returns whether it knew the word.
@@ -159,36 +193,27 @@ fn read_lines(input: impl BufRead, lines: &SyncSender<String>) {
     }
 }
 
-const METRICS_HELP: &str = "[json | watch [seconds]]: what this process measures; Enter ends watch";
+/// How a command that shows numbers is asked for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// For the operator.
+    Table,
+    /// For a program: JSON, a record per line.
+    Json,
+}
+
+const SHOW_HELP: &str = "[json | watch [seconds]]: ";
 
 /// Adds the `metrics` command: a table, the same table every few seconds, or one line of JSON.
 #[must_use]
 pub fn metrics(console: Console, metrics: MetricsReader) -> Console {
     let mut samples = Vec::new();
-    console.command("metrics", METRICS_HELP, move |arguments, session| {
-        let period = match arguments {
-            [] => None,
-            ["json"] => {
-                metrics.snapshot(&mut samples);
-                return session.print(&export::json_line(&samples));
-            }
-            ["watch"] => Some(DEFAULT_WATCH_SECONDS),
-            ["watch", seconds] => match seconds.parse() {
-                Ok(seconds) if WATCH_SECONDS.contains(&seconds) => Some(seconds),
-                _ => {
-                    let (first, last) = (WATCH_SECONDS.start(), WATCH_SECONDS.end());
-                    return session.print(&format!("seconds go from {first} to {last}"));
-                }
-            },
-            _ => return session.print(&format!("metrics {METRICS_HELP}")),
-        };
-        loop {
-            metrics.snapshot(&mut samples);
-            session.print(&export::table(&samples))?;
-            match period {
-                Some(seconds) if !session.wait(Duration::from_secs(seconds)) => {}
-                _ => return Ok(()),
-            }
+    let help = "what this process measures; Enter ends watch";
+    console.numbers("metrics", help, move |form| {
+        metrics.snapshot(&mut samples);
+        match form {
+            Form::Table => export::table(&samples),
+            Form::Json => export::json_line(&samples),
         }
     })
 }
@@ -268,7 +293,7 @@ mod tests {
         let text = typed(console, b"\n   \nstop now\n");
         assert!(text.starts_with("unknown command"), "{text}");
         assert!(
-            text.contains(&format!("\n  metrics {METRICS_HELP}\n")),
+            text.contains(&format!("\n  metrics {SHOW_HELP}what this")),
             "{text}"
         );
         assert_eq!(text.matches("unknown").count(), 1, "{text}");

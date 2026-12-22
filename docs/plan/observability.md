@@ -1232,9 +1232,9 @@ regression fails review:
 7. Is one `Clock` injection enough for bit-exact replay, or does float interpolation in `sixm-sync`
    need an explicitly ordered evaluation to be reproducible across machines (FMA contraction,
    `-C target-cpu`)? M3, first cross-machine digest comparison.
-8. Is a per-resource `sixm_server_script_cpu_us_per_tick` histogram cheap enough to record inside
-   the tick, or must the scripting profiler aggregate and publish once per second? M6, with
-   scripting.md.
+8. Script CPU per resource: resolved. `sixm_server_script_cpu_us_per_tick` is one record per tick, the sum
+   over all resources, so its cost does not grow with them. Per resource there is an average, not a
+   histogram, in `resmon` ([scripting.md](scripting.md) §7.5).
 9. Server minidump: resolved, [ADR-0028](decisions/0028-server-crash-record.md). Crash record
    always, no SixM-written server dump in v1; Linux core dumps are the operator's choice (§3.6).
    Revisit in M9 only on repeated non-actionable native faults.

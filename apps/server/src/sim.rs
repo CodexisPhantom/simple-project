@@ -48,6 +48,7 @@ pub struct Game {
 #[derive(Clone, Copy)]
 pub struct SimMetrics {
     tick_us: Histogram,
+    scripts_us: Histogram,
     overruns: Counter,
     rate_hz: Gauge,
     players: Gauge,
@@ -65,6 +66,8 @@ impl SimMetrics {
     pub fn register(registry: &Registry) -> sixm_telemetry::Result<Self> {
         Ok(Self {
             tick_us: registry.histogram(names::SERVER_TICK_US, PER_TICK_BOUNDS_US)?,
+            scripts_us: registry
+                .histogram(names::SERVER_SCRIPT_CPU_US_PER_TICK, PER_TICK_BOUNDS_US)?,
             overruns: registry.counter(names::SERVER_TICK_OVERRUNS_TOTAL)?,
             rate_hz: registry.gauge(names::SERVER_TICK_RATE_HZ)?,
             players: registry.gauge(names::SERVER_PLAYERS)?,
@@ -153,7 +156,9 @@ impl Simulation {
         self.part(tick);
         self.admit(tick);
         // Before the snapshots, which take what the scripts did with them.
-        self.resources.tick();
+        let cpu = self.resources.tick();
+        let cpu_us = u64::try_from(cpu.as_micros()).unwrap_or(u64::MAX);
+        self.metrics.scripts_us.record(cpu_us);
         let denied = self.resources.take_refused_commands();
         self.metrics.commands_denied.add(denied.into());
         self.change_buckets(tick);
