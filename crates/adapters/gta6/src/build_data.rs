@@ -82,7 +82,7 @@ pub struct NativeData {
 }
 
 /// One parsed build data file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BuildData {
     /// Schema version, currently [`BUILD_SCHEMA`].
     pub schema: u64,
