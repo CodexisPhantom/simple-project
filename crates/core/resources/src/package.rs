@@ -5,11 +5,12 @@
 //! and sorted; the manifest raw bytes are kept separately and included in the digest as the
 //! `resource.toml` entry by [`digest`].
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
 use crate::manifest::Manifest;
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 
 pub mod digest;
 pub mod loader;
@@ -51,6 +52,8 @@ pub struct ResourcePackage {
     pub files: Vec<PackageFile>,
     /// Raw `resource.toml` bytes used for the digest and future signing.
     pub manifest_raw: Vec<u8>,
+    /// The contents of `files`, when the configuration says to keep them. Empty otherwise.
+    pub contents: BTreeMap<Utf8PathBuf, Vec<u8>>,
 }
 
 impl ResourcePackage {
@@ -62,6 +65,9 @@ impl ResourcePackage {
     /// The contents of a file of the package, which have to be those it was loaded with. `None`
     /// when the manifest does not name the file.
     pub fn read(&self, path: &str) -> Option<Result<Vec<u8>>> {
+        if let Some(kept) = self.contents.get(Utf8Path::new(path)) {
+            return Some(Ok(kept.clone()));
+        }
         let file = self.files.iter().find(|file| file.path == path)?;
         Some(digest::read_again(self.root.path(), file))
     }

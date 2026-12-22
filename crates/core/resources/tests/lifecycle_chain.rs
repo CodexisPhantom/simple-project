@@ -38,6 +38,10 @@ impl Drop for Folder {
 struct Log(Vec<String>);
 
 impl Backend for Log {
+    fn check(&mut self, _: &ResourcePackage) -> Result<(), String> {
+        Ok(())
+    }
+
     fn start(
         &mut self,
         package: &Arc<ResourcePackage>,

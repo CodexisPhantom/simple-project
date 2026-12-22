@@ -5,25 +5,26 @@
 
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use sixm_common::{EntityId, SessionId};
 use sixm_proto::{BagScope, BagValue, ControlMessage};
 use sixm_resources::config::server_cfg::Action;
 use sixm_resources::{
-    Config, KvpLimits, KvpStore, Lifecycle, LifecycleError, Policy, ResourceName, ServerConfig,
-    Store, TrustPolicy, Unusable,
+    Config, KvpLimits, KvpStore, Lifecycle, LifecycleError, Policy, Reload, ResourceName,
+    ServerConfig, Store, TrustPolicy, Unusable,
 };
 use sixm_scripting::{Config as ScriptConfig, LuaHost, Outgoing, Received, profiler};
 use sixm_security::admission::AdmissionMode;
 use sixm_security::{EventId, ResourceId};
 use sixm_telemetry::console::{Form, Session};
-use sixm_telemetry::{Console, SystemClock};
+use sixm_telemetry::{Clock, Console, SystemClock};
 
 use crate::api::Api;
 use crate::link::{ClientLink, Ending};
+use crate::reload::{Folders, Reloader};
 
 /// Requests that may wait for the next tick.
 const REQUESTS: usize = 16;
@@ -31,12 +32,17 @@ const REQUESTS: usize = 16;
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Something for the simulation thread to do between two ticks.
-enum Ask {
+pub(crate) enum Ask {
     /// Do this to a resource, with what is installed now.
     Act {
         action: Action,
         resource: ResourceName,
         force: bool,
+        store: Store,
+    },
+    /// Start this resource again if `store` has a new version of it.
+    Reload {
+        resource: ResourceName,
         store: Store,
     },
     /// Say what each resource costs.
@@ -58,12 +64,17 @@ pub struct Resources {
     /// What `server.cfg` says to do first, in order.
     boot: Vec<(Action, ResourceName)>,
     requests: Receiver<Request>,
+    /// Where those that run are, for the watcher.
+    folders: Arc<Folders>,
 }
 
 /// The side the console holds.
+#[derive(Clone)]
 pub struct Operator {
     config: Config,
     requests: SyncSender<Request>,
+    folders: Weak<Folders>,
+    mode: AdmissionMode,
 }
 
 /// Reads the packages, and says which folders hold none.
@@ -83,7 +94,7 @@ pub fn resources(
     server_cfg: ServerConfig,
     mode: AdmissionMode,
 ) -> Result<(Resources, Operator), String> {
-    let config = Config::for_root(folder);
+    let mut config = Config::for_root(folder);
     let path = &config.trust_policy_path;
     let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let mut trust = match std::fs::read_to_string(path) {
@@ -111,6 +122,7 @@ pub fn resources(
              identifier:dev:<name> keeps nobody out who takes that name"
         );
     }
+    config.keep_contents = mode == AdmissionMode::Developer;
     let policy = Policy {
         mode,
         grants: server_cfg.grants,
@@ -131,15 +143,19 @@ pub fn resources(
     let mut lifecycle = Lifecycle::new(host, policy);
     lifecycle.install(installed(&config).0);
     let (sender, requests) = sync_channel(REQUESTS);
+    let folders = Arc::new(Folders::default());
+    let operator = Operator {
+        config,
+        requests: sender,
+        folders: Arc::downgrade(&folders),
+        mode,
+    };
     let resources = Resources {
         lifecycle,
         api,
         boot: server_cfg.resources,
         requests,
-    };
-    let operator = Operator {
-        config,
-        requests: sender,
+        folders,
     };
     Ok((resources, operator))
 }
@@ -273,6 +289,28 @@ impl Resources {
                 };
                 Some(self.told(result))
             }
+            Ask::Reload { resource, store } => {
+                let clock = SystemClock;
+                let started = clock.monotonic_us();
+                let result = self.lifecycle.reload(&resource, store);
+                self.told(Ok(()));
+                let took = (clock.monotonic_us().0 - started.0) / 1000;
+                let is_running = self.lifecycle.package(&resource).is_some();
+                Some(match result {
+                    // It stopped meanwhile.
+                    Err(_) | Ok(Reload::Unchanged) => String::new(),
+                    Ok(Reload::Done) => format!("{resource} reloaded in {took} ms"),
+                    Ok(Reload::Partly(error)) => {
+                        format!("{resource} reloaded in {took} ms, but not what needs it: {error}")
+                    }
+                    Ok(Reload::Failed(error)) if is_running => {
+                        format!("reload of {resource} failed, previous version is running: {error}")
+                    }
+                    Ok(Reload::Failed(error)) => {
+                        format!("reload of {resource} failed, and it does not run: {error}")
+                    }
+                })
+            }
             Ask::Profile(form) => {
                 let profiles = self.lifecycle.backend().profile();
                 Some(match form {
@@ -298,7 +336,12 @@ impl Resources {
     /// Logs what happened, and returns it for the operator.
     fn told(&mut self, result: Result<(), LifecycleError>) -> String {
         let mut text = String::new();
-        for change in self.lifecycle.take_changes() {
+        let changes = self.lifecycle.take_changes();
+        if !changes.is_empty() {
+            let running = self.lifecycle.running();
+            self.folders.set(running.map(|it| &*it.package));
+        }
+        for change in changes {
             tracing::info!("{change}");
             text.push_str(&format!("{change}\n"));
         }
@@ -311,6 +354,20 @@ impl Resources {
 }
 
 impl Operator {
+    /// What reloads resources whose files change, in developer mode only.
+    pub fn reloader(&self) -> Option<Reloader> {
+        (self.mode == AdmissionMode::Developer).then(|| Reloader::new(self.clone()))
+    }
+
+    pub(crate) fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Where the resources that run are, until the server stops.
+    pub(crate) fn folders(&self) -> Option<Arc<Folders>> {
+        self.folders.upgrade()
+    }
+
     /// Adds `ensure`, `start`, `stop` and `restart`, and the commands of the resources.
     pub fn commands(self, console: Console) -> Console {
         let operator = Arc::new(self);
@@ -383,7 +440,7 @@ impl Operator {
         }
     }
 
-    fn ask(&self, ask: Ask) -> Result<Option<String>, String> {
+    pub(crate) fn ask(&self, ask: Ask) -> Result<Option<String>, String> {
         let (answer, answered) = sync_channel(1);
         let sent = self.requests.try_send(Request { ask, answer });
         sent.map_err(|error| match error {
