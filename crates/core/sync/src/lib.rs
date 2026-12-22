@@ -23,7 +23,8 @@
 //! [`Replica`] and [`Known`] (module `replica`), what a client knows of that server;
 //! [`InterpolationBuffer`] and [`InterpolationClock`] (module `interpolation`), where and when it
 //! shows that; [`TickClock`] and [`TickTime`] (module `clock`), the time of the server;
-//! [`OwnershipTable`], [`Notice`], [`simulator`] and [`spawn_ped`] (module `ownership`);
+//! [`OwnershipTable`], [`Notice`], [`simulator`], [`spawn_ped`] and [`seat_position`] (module
+//! `ownership`);
 //! [`Intake`] and [`Screened`] (module `intake`);
 //! [`Creator`], [`Creation`] and [`ModelList`] (module `create`); [`Environment`] (module `environment`);
 //! [`Validator`], [`Update`] and [`Verdict`] (module `validate`); [`InterestSet`]
@@ -60,7 +61,7 @@ pub use environment::Environment;
 pub use intake::{Intake, Screened};
 pub use interest::{InterestDiff, InterestSet};
 pub use interpolation::{InterpolationBuffer, InterpolationClock, Rates, Shown, Source, between};
-pub use ownership::{Notice, OwnershipTable, simulator, spawn_ped};
+pub use ownership::{Notice, OwnershipTable, seat_position, simulator, spawn_ped};
 pub use players::Players;
 pub use replica::{Known, Received, Replica};
 pub use snapshot::{Sent, SnapshotBuilder, SnapshotStats, View};
