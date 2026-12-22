@@ -44,16 +44,6 @@ fn payload(number: i64) -> Vec<u8> {
     payload.expect("it fits").as_bytes().to_vec()
 }
 
-/// The id the server gave to `phone`.
-async fn phone(client: &mut Client) -> u32 {
-    loop {
-        if let ControlMessage::ResourceStarted { resource, name } = client.hear().await {
-            assert_eq!(name, "phone");
-            return resource;
-        }
-    }
-}
-
 fn dial(resource: u32, number: i64) -> ControlMessage {
     ControlMessage::NetEvent {
         resource,
@@ -70,7 +60,7 @@ async fn a_client_reaches_the_handler_and_gets_no_further_than_it_may() {
     let address = server.address();
 
     let mut ann = Client::join(&address, "ann").await;
-    let phone = phone(&mut ann).await;
+    let phone = ann.resource("phone").await;
     ann.send(&dial(phone, 112)).await;
     let answer = loop {
         if let ControlMessage::NetEvent { event, payload, .. } = ann.hear().await {

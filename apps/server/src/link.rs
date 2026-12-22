@@ -19,6 +19,7 @@ use sixm_net::{Closed, ConnectionLike, NetError, Stream, StreamReader, StreamWri
 use sixm_proto::limits::MAX_CONTROL_FRAME;
 use sixm_proto::{ControlMessage, LeaveReason, read_control};
 use sixm_scripting::Violation;
+use sixm_security::Principal;
 use sixm_telemetry::Clock;
 use sixm_telemetry::metrics::Counter;
 use tokio::sync::oneshot;
@@ -98,6 +99,8 @@ pub struct ClientLink {
     /// The session the same player left a moment ago.
     pub previous: Option<SessionId>,
     pub name: String,
+    /// Who it is for the operator's rules.
+    pub principal: Principal,
     pub inbox: Inbox,
     pub messages: Consumer<ControlMessage>,
     pub ping: Arc<Ping>,
@@ -165,6 +168,7 @@ pub fn link(
     session: SessionId,
     previous: Option<SessionId>,
     name: String,
+    principal: Principal,
     clock: Arc<dyn Clock>,
     dropped: Counter,
 ) -> (ClientLink, NetLink) {
@@ -179,6 +183,7 @@ pub fn link(
         session,
         previous,
         name,
+        principal,
         inbox,
         messages,
         ping: Arc::clone(&ping),

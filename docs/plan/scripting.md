@@ -983,7 +983,9 @@ another player.
 - A wrong argument answers with the usage: `phone <sub: dial|hangup> [number: u32]`.
 - A name belongs to the first resource that registers it, until that resource stops.
 - A script that calls `ExecuteCommand` for a restricted command needs the grant for it as well, so a
-  resource cannot get through another what it was not given.
+  resource cannot get through another what it was not given. The chat gets one line for each restricted
+  command that players may type, such as `grant chat command.kick`: the operator trusts it to say who
+  typed what. This grant needs nothing in the manifest of the chat.
 
 ### 10.4 State bags
 
@@ -1080,7 +1082,7 @@ command (§10.3). That decision is an ACE check, in FiveM's shape and deliberate
 
 ```text
 # server.cfg
-add_ace identifier:account:123456789012345678901234567890 group.admin allow
+add_principal identifier:account:123456789012345678901234567890 group.admin
 add_principal identifier:account:123456789012345678901234567890 group.mod
 add_ace group.mod command.kick allow
 add_ace group.admin command.kick allow
@@ -1106,8 +1108,9 @@ add_ace identifier:account:999999999999999999999999999999 command.kick deny
 - **The check.** `IsPlayerAceAllowed(player, ace)` (server only, `players.read`) answers for any
   connected player from that player's effective set. A restricted command typed by a player runs
   only when the resource holds `command.<name>` (§10.3) **and** `IsPlayerAceAllowed(source, "command.<name>")`
-  is true; a refusal is dropped, counted, and answered in chat with a plain "not allowed" (the
-  player is the one asking, so this is no oracle). The **console always passes**: command source
+  is true. A refusal is counted, logged at most once per second, and the error `capability-denied` for
+  the script that called `ExecuteCommand(source, line)`: the chat is a resource, and it answers its
+  player (who is the one asking, so this is no oracle). The **console always passes**: command source
   `none` (the operator at the server) skips the ACE check, because the console is already the
   trusted boundary — a resource still needs its `command.<name>` grant to have registered the
   handler at all.
