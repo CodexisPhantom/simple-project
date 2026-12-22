@@ -443,6 +443,10 @@ impl ConnectionLike for StallingPeer {
         SocketAddr::from((LOOPBACK, 1))
     }
 
+    fn rtt(&self) -> Duration {
+        Duration::ZERO
+    }
+
     fn close_with(&self, code: u32, _: &str) {
         *self.0.lock().expect("code") = Some(code);
     }

@@ -336,6 +336,10 @@ impl<C: ConnectionLike> ConnectionLike for SimConnection<C> {
         self.inner.remote_address()
     }
 
+    fn rtt(&self) -> Duration {
+        self.inner.rtt() + self.config.up.delay + self.config.down.delay
+    }
+
     fn close_with(&self, code: u32, reason: &str) {
         self.inner.close_with(code, reason);
     }
