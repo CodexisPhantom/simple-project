@@ -14,7 +14,7 @@
 //! unknown manifest key. Depend on `crates/adapters/` or `apps/` (layering rule 1). Use `unsafe`.
 //!
 //! # Depends on
-//! `base64`, `camino`, `semver`, `sha2`, `thiserror` and `toml`, `sixm-telemetry` for its clock, and
+//! `base64`, `camino`, `semver`, `sha2`, `thiserror`, `toml` and `tracing`, `sixm-telemetry` for its clock, and
 //! `sixm-security` for the event
 //! schemas a manifest's declarations turn into ([`EventDecl::declaration`]), the grants of
 //! `server.cfg`, and the keys and signatures of publishers.

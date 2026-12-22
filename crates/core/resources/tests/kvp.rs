@@ -73,6 +73,7 @@ fn values_outlive_the_server_and_belong_to_one_resource() {
     store.set(&shop, "till", "42").expect("room");
     store.delete(&shop, "till").expect("deleted");
     store.delete(&shop, "till").expect("nothing to delete");
+    store.flush();
 
     for mut store in [store, disk.open(roomy())] {
         assert_eq!(value(&mut store, "bank", "owner").as_deref(), Some("bob"));
@@ -98,6 +99,7 @@ fn no_key_names_a_path() {
             .set(&name("bank"), key, key)
             .expect("a key like others");
     }
+    store.flush();
     let mut again = disk.open(roomy());
     for key in keys {
         assert_eq!(value(&mut again, "bank", key).as_deref(), Some(key));
@@ -142,6 +144,7 @@ fn each_cap_is_named() {
     store
         .set(&bank, "b", &text(98))
         .expect("a hundred together");
+    store.flush();
 
     // What a store finds on the disk counts like what it wrote.
     let mut store = disk.open(limits);
@@ -205,6 +208,33 @@ fn a_write_that_a_dying_server_did_not_finish_never_happened() {
     let error = store.get(&bank, "a").unwrap_err();
     assert!(matches!(error, KvpError::Damaged(_)), "{error}");
     store.set(&bank, "a", "new").expect("room");
+    store.flush();
     let mut store = disk.open(roomy());
     assert_eq!(value(&mut store, "bank", "a").as_deref(), Some("new"));
+}
+
+#[test]
+fn what_the_disk_refuses_is_told_with_the_next_write() {
+    let disk = Disk::new();
+    let (bank, shop) = (name("bank"), name("shop"));
+    let mut store = disk.open(roomy());
+    // A file where the folder of the resource should be.
+    std::fs::create_dir_all(&disk.root).expect("the root");
+    std::fs::write(disk.root.join("bank"), "").expect("a file");
+    store
+        .set(&bank, "a", "1")
+        .expect("the disk has not said a word");
+    store.set(&shop, "a", "1").expect("room");
+    store.flush();
+
+    store
+        .set(&shop, "a", "2")
+        .expect("it is not about the shop");
+    let error = store.set(&bank, "a", "2").unwrap_err();
+    assert!(matches!(error, KvpError::Lost(_)), "{error}");
+    std::fs::remove_file(disk.root.join("bank")).expect("removed");
+    store.set(&bank, "a", "2").expect("it is told once");
+    drop(store);
+    let mut store = disk.open(roomy());
+    assert_eq!(value(&mut store, "bank", "a").as_deref(), Some("2"));
 }
