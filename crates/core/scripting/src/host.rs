@@ -1,23 +1,26 @@
 //! The resources of one side, each in a state of its own, and their ticks (scripting.md §4.1 and
 //! §4.5).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use mlua::MultiValue;
-use sixm_resources::ResourceName;
+use sixm_resources::{Manifest, ResourceName};
 use sixm_security::capability::{CapabilitySet, Side};
 use sixm_security::{AuditEmitter, ResourceId};
 use sixm_telemetry::Clock;
 
 use crate::budget::{TickBudget, TickReport};
-use crate::call::{Caller, Functions, HostResult};
+use crate::call::{Caller, Declared, Functions, HostResult};
+use crate::command::{CommandInfo, LocalCommands};
 use crate::config::Config;
 use crate::error::{Error, Result, ScriptError};
 use crate::events::LocalEvents;
-use crate::generated::api::{ClientApi, Log, ServerApi};
+use crate::export::LocalExports;
+use crate::generated::api::{ClientApi, Events, Log, Players, Resources, ServerApi};
 use crate::generated::globals;
-use crate::generated::types::{LogLevel, Payload, Scalar};
+use crate::generated::types::{LogLevel, Payload, PlayerId, Scalar};
+use crate::running::{Resource, Running};
 use crate::scheduler::{Entry, Scheduler, Work};
 use crate::vm::{Outcome, Vm};
 
@@ -37,6 +40,22 @@ pub struct Script<'a> {
     pub source: &'a str,
 }
 
+/// The interfaces the host serves itself.
+pub(crate) struct Served {
+    pub(crate) commands: Arc<LocalCommands>,
+    pub(crate) events: Arc<LocalEvents>,
+    pub(crate) exports: Arc<LocalExports>,
+    pub(crate) log: Arc<HostLog>,
+    pub(crate) timers: Arc<Scheduler>,
+}
+
+/// What the host asks the program around it for that.
+struct Program {
+    network: Arc<dyn Events>,
+    players: Arc<dyn Players>,
+    states: Arc<dyn Resources>,
+}
+
 /// The scripting host of one side. A server script cannot reach the API of a client, nor the
 /// other way round: a host has one of the two.
 pub struct LuaHost {
@@ -44,57 +63,64 @@ pub struct LuaHost {
     clock: Arc<dyn Clock>,
     side: Side,
     functions: Arc<Functions>,
+    served: Served,
     audit: Arc<Mutex<AuditEmitter>>,
-    scheduler: Arc<Scheduler>,
-    events: Arc<LocalEvents>,
-    resources: BTreeMap<ResourceId, Resource>,
+    running: Arc<Running>,
     errors: VecDeque<ScriptError>,
     last: u32,
-    ticks: u64,
-}
-
-/// A resource that runs.
-struct Resource {
-    vm: Vm,
-    caller: Arc<Caller>,
 }
 
 impl LuaHost {
     /// The host of a server.
     pub fn server(config: Config, clock: Arc<dyn Clock>, api: Arc<dyn ServerApi>) -> Self {
-        let scheduler = Arc::new(Scheduler::new(Arc::clone(&clock)));
-        let events = Arc::new(LocalEvents::new(api.clone(), Arc::clone(&scheduler)));
-        let functions = globals::server(&api, &events, &Arc::new(HostLog), &scheduler);
-        Self::new(config, clock, Side::Server, functions, (scheduler, events))
+        let program = Program {
+            network: api.clone(),
+            players: api.clone(),
+            states: api.clone(),
+        };
+        let functions = |served: &Served| globals::server(&api, served);
+        Self::new(config, clock, Side::Server, program, functions)
     }
 
     /// The host of a player's game.
     pub fn client(config: Config, clock: Arc<dyn Clock>, api: Arc<dyn ClientApi>) -> Self {
-        let scheduler = Arc::new(Scheduler::new(Arc::clone(&clock)));
-        let events = Arc::new(LocalEvents::new(api.clone(), Arc::clone(&scheduler)));
-        let functions = globals::client(&api, &events, &Arc::new(HostLog), &scheduler);
-        Self::new(config, clock, Side::Client, functions, (scheduler, events))
+        let program = Program {
+            network: api.clone(),
+            players: api.clone(),
+            states: api.clone(),
+        };
+        let functions = |served: &Served| globals::client(&api, served);
+        Self::new(config, clock, Side::Client, program, functions)
     }
 
     fn new(
         config: Config,
         clock: Arc<dyn Clock>,
         side: Side,
-        functions: Functions,
-        (scheduler, events): (Arc<Scheduler>, Arc<LocalEvents>),
+        program: Program,
+        functions: impl FnOnce(&Served) -> Functions,
     ) -> Self {
+        let running = Arc::new(Running::default());
+        let timers = Arc::new(Scheduler::new(Arc::clone(&clock)));
+        let queue = || Arc::clone(&timers);
+        let max_depth = config.max_export_depth;
+        let served = Served {
+            commands: Arc::new(LocalCommands::new(&running, queue(), program.players)),
+            events: Arc::new(LocalEvents::new(program.network, queue())),
+            exports: Arc::new(LocalExports::new(&running, program.states, max_depth)),
+            log: Arc::new(HostLog),
+            timers,
+        };
         Self {
             config,
             side,
-            functions: Arc::new(functions),
+            functions: Arc::new(functions(&served)),
+            served,
             audit: Arc::new(Mutex::new(AuditEmitter::new(Arc::clone(&clock)))),
             clock,
-            scheduler,
-            events,
-            resources: BTreeMap::new(),
+            running,
             errors: VecDeque::new(),
             last: 0,
-            ticks: 0,
         }
     }
 
@@ -103,19 +129,20 @@ impl LuaHost {
         self.side
     }
 
-    /// Makes a state for `resource` and runs `scripts` in it, in order. Each has the time a
-    /// resource gets in one tick. When one fails, nothing of the resource is left.
+    /// Makes a state for the resource of `manifest` and runs `scripts` in it, in order. Each has the
+    /// time a resource gets in one tick. When one fails, nothing of the resource is left.
     pub fn start(
         &mut self,
-        resource: &ResourceName,
+        manifest: &Manifest,
         capabilities: CapabilitySet,
         scripts: &[Script<'_>],
     ) -> Result<ResourceId> {
         let id = ResourceId(self.last + 1);
-        let side = self.side;
-        let vm = Vm::new(resource, side, &self.config, Arc::clone(&self.clock))?;
+        let resource = &manifest.name;
+        let declared = Declared::of(manifest, self.side)?;
+        let vm = Vm::new(resource, self.side, &self.config, Arc::clone(&self.clock))?;
         let audit = Arc::clone(&self.audit);
-        let caller = Caller::new(id, resource.clone(), side, capabilities, audit, vm.lua());
+        let caller = Caller::new(id, resource.clone(), declared, capabilities, audit, &vm);
         let caller = caller.map(Arc::new).and_then(|caller| {
             self.functions.install(vm.lua(), Arc::clone(&caller))?;
             Ok(caller)
@@ -126,25 +153,33 @@ impl LuaHost {
         })?;
         for script in scripts {
             // A start is not a tick, so there is always room.
-            let mut whole = TickBudget::new(self.ticks, self.config.slice(side));
-            if let Err(error) = vm.run(&mut whole, script.file, script.source) {
-                self.scheduler.forget(id);
-                self.events.forget(id);
+            let mut whole = TickBudget::new(self.running.tick(), self.config.slice(self.side));
+            let ran = vm.run(&mut whole, script.file, script.source);
+            self.take_faults();
+            if let Err(error) = ran {
+                self.forget(id);
                 return Err(Error::Script(error));
             }
         }
         self.last = id.0;
         self.announce(STARTED, resource);
-        self.resources.insert(id, Resource { vm, caller });
+        let vm = Arc::new(vm);
+        self.running.add(Resource { vm, caller });
         Ok(id)
+    }
+
+    /// Drops what the host keeps for a resource.
+    fn forget(&self, id: ResourceId) {
+        self.served.timers.forget(id);
+        self.served.events.forget(id);
+        self.served.commands.forget(id);
     }
 
     /// Drops the state of a resource with its threads, timeouts and handlers. False when it does
     /// not run.
     pub fn stop(&mut self, resource: ResourceId) -> bool {
-        self.scheduler.forget(resource);
-        self.events.forget(resource);
-        let Some(stopped) = self.resources.remove(&resource) else {
+        self.forget(resource);
+        let Some(stopped) = self.running.remove(resource) else {
             return false;
         };
         self.announce(STOPPED, stopped.caller.resource());
@@ -156,43 +191,55 @@ impl LuaHost {
         let name = Scalar::Text(resource.to_string());
         let fields = vec![("resource".to_owned(), name)];
         let payload = Payload { fields };
-        let told = self.resources.iter().filter_map(|(id, it)| {
-            let error = self.events.fire(&it.caller, event, &payload).err()?;
-            Some((*id, it.vm.host_error(&error)))
-        });
-        for (id, error) in told.collect::<Vec<_>>() {
-            self.failed(id, error);
+        for Resource { vm, caller } in self.running.all() {
+            if let Err(error) = self.served.events.fire(&caller, event, &payload) {
+                self.failed(caller.id(), vm.host_error(&error));
+            }
         }
+    }
+
+    /// Runs a line of the console, or of a player's chat, as the command it names.
+    pub fn run_command(&self, source: Option<PlayerId>, line: &str) -> HostResult<()> {
+        self.served.commands.run(None, source, line)
+    }
+
+    /// The commands of all resources, by name.
+    pub fn commands(&self) -> Vec<CommandInfo> {
+        self.served.commands.all()
     }
 
     /// How many handlers of events a resource has.
     pub fn event_handlers(&self, resource: ResourceId) -> usize {
-        self.events.count(resource)
+        self.served.events.count(resource)
     }
 
     /// The state of a resource that runs.
-    pub fn vm(&self, resource: ResourceId) -> Option<&Vm> {
-        self.resources.get(&resource).map(|it| &it.vm)
+    pub fn vm(&self, resource: ResourceId) -> Option<Arc<Vm>> {
+        self.running.get(resource).map(|it| it.vm)
     }
 
     /// One tick of a server, or one frame of a client: what is due goes on, each thread once,
     /// until the time all scripts share is over.
     pub fn tick(&mut self) -> TickReport {
-        self.ticks += 1;
-        let mut budget = TickBudget::new(self.ticks, self.config.slice(self.side));
-        self.scheduler.begin();
-        while let Some(entry) = self.scheduler.next() {
+        let number = self.running.next_tick();
+        let mut budget = TickBudget::new(number, self.config.slice(self.side));
+        let scheduler = Arc::clone(&self.served.timers);
+        scheduler.begin();
+        while let Some(entry) = scheduler.next() {
             // Asked first, or a timeout would become a thread for nothing.
             if !budget.asks_room() {
-                self.scheduler.put_back(entry);
+                scheduler.put_back(entry);
                 break;
             }
             let id = entry.resource;
-            if let Err(error) = self.go_on(&mut budget, &entry) {
+            let ran = self.go_on(&mut budget, &entry);
+            // Of the exports it called, which failed first.
+            self.take_faults();
+            if let Err(error) = ran {
                 self.failed(id, *error);
             }
         }
-        self.scheduler.end();
+        scheduler.end();
         budget.finish()
     }
 
@@ -202,31 +249,39 @@ impl LuaHost {
         budget: &mut TickBudget,
         entry: &Entry,
     ) -> std::result::Result<(), Box<ScriptError>> {
-        let Some(Resource { vm, caller }) = self.resources.get(&entry.resource) else {
+        let Some(Resource { vm, caller }) = self.running.get(entry.resource) else {
             return Ok(());
         };
         let mut arguments = MultiValue::new();
+        let scheduler = &self.served.timers;
         let thread = match &entry.work {
             Work::Thread(thread) => Ok(thread.clone()),
             Work::Timeout(handler) => caller.thread(*handler),
-            Work::Event(function, payload) => {
-                arguments.push_back(payload.clone());
+            Work::Handler(function, values) => {
+                arguments.clone_from(values);
                 caller.thread_of(function)
             }
         };
         let thread = thread.map_err(|error| Box::new(vm.host_error(&error)))?;
-        self.scheduler.enter(&thread);
+        scheduler.enter(entry.resource, &thread);
         let ran = vm.resume(budget, &thread, arguments);
         let yielded = matches!(ran, Ok(Outcome::Yielded));
-        self.scheduler.leave(entry, yielded);
+        scheduler.leave(entry, yielded);
         ran.map(|_| ())
+    }
+
+    /// Reports what went wrong in exports since the last time.
+    fn take_faults(&mut self) {
+        for (id, error) in self.running.take_faults() {
+            self.failed(id, error);
+        }
     }
 
     /// Reports the error of a thread, which is over, and stops a resource that does not learn.
     fn failed(&mut self, id: ResourceId, error: ScriptError) {
         let resource = &error.resource;
         tracing::error!(%resource, trace = error.trace, "{error}");
-        if self.vm(id).is_some_and(Vm::is_hopeless) {
+        if self.vm(id).is_some_and(|vm| vm.is_hopeless()) {
             tracing::error!(%resource, "stopped, since it went over its limits again and again");
             self.stop(id);
         }

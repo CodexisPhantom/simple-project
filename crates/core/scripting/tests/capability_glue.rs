@@ -7,8 +7,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{Lines, roomy};
-use sixm_resources::ResourceName;
+use common::{Lines, manifest, roomy};
 use sixm_scripting::api::*;
 use sixm_scripting::{Error, ErrorKind, LuaHost, Script};
 use sixm_security::{Capability, CapabilitySet, Grant};
@@ -16,11 +15,9 @@ use sixm_telemetry::SystemClock;
 
 /// Whoever gets through is told that nobody serves the function.
 struct Nobody;
-impl Commands for Nobody {}
 impl Convars for Nobody {}
 impl Entities for Nobody {}
 impl Events for Nobody {}
-impl Exports for Nobody {}
 impl Kvp for Nobody {}
 impl Players for Nobody {}
 impl Resources for Nobody {}
@@ -64,11 +61,10 @@ fn call(capability: Capability, granted: CapabilitySet, source: &str) -> (Error,
     } else {
         LuaHost::server(config, clock, Arc::new(Nobody))
     };
-    let name = ResourceName::parse("races").expect("name");
     let file = "main.lua";
     let lines = Lines::default();
     let started = tracing::subscriber::with_default(lines.clone(), || {
-        host.start(&name, granted, &[Script { file, source }])
+        host.start(&manifest("races"), granted, &[Script { file, source }])
     });
     (started.expect_err("nobody serves it"), lines.taken())
 }

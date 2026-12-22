@@ -6,11 +6,14 @@ use crate::convert::Bytes;
 
 /// Console and chat commands.
 pub trait Commands: Send + Sync {
-    /// Runs a command line as if the given source typed it.
+    /// Runs a command line as if the given source typed it. A restricted command needs
+    /// `command.<name>` here too.
     fn execute(&self, caller: &Caller, source: Option<PlayerId>, line: &str) -> HostResult<()> {
         missing("commands.execute")
     }
-    /// Registers a command declared in the manifest.
+    /// Registers a command declared in the manifest. The handler gets the player who typed it, or
+    /// nothing for the console, then the declared arguments by name, then the line. Each time it
+    /// runs it is a thread of its own, so it may wait. A restricted command needs `command.<name>`.
     fn register(&self, caller: &Caller, name: &str, handler: HandlerId) -> HostResult<CommandId> {
         missing("commands.register")
     }
@@ -137,11 +140,14 @@ pub trait Events: Send + Sync {
 
 /// Functions another resource can call.
 pub trait Exports: Send + Sync {
-    /// Calls a function registered by another resource on this side.
+    /// Calls a function another resource on this side offers. The arguments go by the name of their
+    /// parameter, or by position from `1`, and the answer is in `result`. In Luau,
+    /// `exports.other:name(...)` is the short form and gives the answer itself.
     fn call(&self, caller: &Caller, resource_name: &str, name: &str, args: Payload) -> HostResult<Payload> {
         missing("exports.call")
     }
-    /// Registers a function under a name declared in the manifest.
+    /// Offers a function under a name declared in the manifest. It gets the declared parameters in
+    /// their order, answers at once, and may not wait.
     fn register(&self, caller: &Caller, name: &str, handler: HandlerId) -> HostResult<ExportId> {
         missing("exports.register")
     }
@@ -300,9 +306,9 @@ pub trait Ui: Send + Sync {
 }
 
 /// Everything a script on the server reaches outside its host (`world server`).
-pub trait ServerApi: Commands + Convars + Entities + Events + Exports + Kvp + Players + Resources + ServerEntities + StateBags {}
-impl<T: Commands + Convars + Entities + Events + Exports + Kvp + Players + Resources + ServerEntities + StateBags> ServerApi for T {}
+pub trait ServerApi: Convars + Entities + Events + Kvp + Players + Resources + ServerEntities + StateBags {}
+impl<T: Convars + Entities + Events + Kvp + Players + Resources + ServerEntities + StateBags> ServerApi for T {}
 
 /// Everything a script on the client reaches outside its host (`world client`).
-pub trait ClientApi: Commands + Convars + Entities + Events + Exports + Players + Resources + StateBags + Ui {}
-impl<T: Commands + Convars + Entities + Events + Exports + Players + Resources + StateBags + Ui> ClientApi for T {}
+pub trait ClientApi: Convars + Entities + Events + Players + Resources + StateBags + Ui {}
+impl<T: Convars + Entities + Events + Players + Resources + StateBags + Ui> ClientApi for T {}

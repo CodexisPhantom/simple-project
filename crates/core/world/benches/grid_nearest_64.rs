@@ -28,13 +28,10 @@ fn grid_nearest(c: &mut Criterion) {
     let mut out: Vec<Neighbor> = Vec::with_capacity(64);
     for (name, spacing) in [("grid_nearest_64", 25.0), ("grid_nearest_64_crowded", 4.0)] {
         let world = world(spacing);
-        c.bench_function(name, |b| {
-            b.iter(|| {
-                world
-                    .grid()
-                    .nearest(black_box([3.0, 7.0, 1.0]), EntityKind::Ped, 64, &mut out)
-            });
-        });
+        let mut query = |at| world.grid().nearest(at, EntityKind::Ped, 64, &mut out);
+        query([3.0, 7.0, 1.0]);
+        c.bench_function(name, |b| b.iter(|| query(black_box([3.0, 7.0, 1.0]))));
+        // Not only what the bench left: a filter skips it.
         assert_eq!(out.len(), 64);
     }
 }

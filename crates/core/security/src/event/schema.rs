@@ -163,7 +163,8 @@ pub enum FieldType {
 }
 
 impl FieldType {
-    pub(super) const fn name(&self) -> &'static str {
+    /// The name the schema language has for it, without its bounds.
+    pub const fn name(&self) -> &'static str {
         match self {
             Self::Bool => "bool",
             Self::Int(range) => range.kind.name(),

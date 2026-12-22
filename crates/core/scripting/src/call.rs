@@ -3,17 +3,23 @@
 //! The generated functions are a check, the arguments and the call. What those three words mean
 //! is here (scripting.md §3.2 and §5).
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use mlua::chunk::{ChunkMode, Compiler};
 use mlua::{Function, Lua, MultiValue, Thread, Value};
-use sixm_resources::ResourceName;
+use sixm_resources::manifest::ExportDecl;
+use sixm_resources::{Manifest, ResourceName};
 use sixm_security::capability::{Capability, CapabilitySet, Side};
 use sixm_security::{AuditEmitter, AuditKind, AuditRecord, AuditSubject, ResourceId};
 
+use crate::budget::Meter;
+use crate::command::Command;
 use crate::convert::{self, FromScript, IntoScript};
+use crate::export::Export;
 use crate::generated::types::{ErrorKind, HandlerId, HostError};
 use crate::handlers::Handlers;
+use crate::vm::Vm;
 
 /// Makes the functions of the host globals. Compiled once: that takes as long as running it.
 static GLUE: LazyLock<mlua::Result<Vec<u8>>> =
@@ -59,26 +65,72 @@ pub struct Caller {
     side: Side,
     capabilities: CapabilitySet,
     audit: Arc<Mutex<AuditEmitter>>,
+    declared: Declared,
+    meter: Arc<Meter>,
     handlers: Handlers,
+    /// How many of its exports run now, one inside the other.
+    answering: AtomicU8,
+}
+
+/// What the manifest of a resource offers on one side.
+#[derive(Debug)]
+pub(crate) struct Declared {
+    pub(crate) exports: Vec<Export>,
+    pub(crate) commands: Vec<Command>,
+}
+
+impl Declared {
+    pub(crate) fn of(manifest: &Manifest, side: Side) -> crate::error::Result<Self> {
+        let is_here = |export: &&ExportDecl| match export.side {
+            sixm_resources::manifest::Side::Server => side == Side::Server,
+            sixm_resources::manifest::Side::Client => side == Side::Client,
+        };
+        let exports = manifest.exports.iter().filter(is_here);
+        let commands = manifest.commands.iter();
+        Ok(Self {
+            exports: exports.map(Export::declare).collect::<Result<_, _>>()?,
+            commands: commands.map(Command::declare).collect::<Result<_, _>>()?,
+        })
+    }
 }
 
 impl Caller {
     pub(crate) fn new(
         id: ResourceId,
         resource: ResourceName,
-        side: Side,
+        declared: Declared,
         capabilities: CapabilitySet,
         audit: Arc<Mutex<AuditEmitter>>,
-        lua: &Lua,
+        vm: &Vm,
     ) -> mlua::Result<Self> {
         Ok(Self {
             id,
             resource,
-            side,
+            side: vm.side(),
             capabilities,
             audit,
-            handlers: Handlers::new(lua)?,
+            declared,
+            meter: Arc::clone(vm.meter()),
+            handlers: Handlers::new(vm.lua())?,
+            answering: AtomicU8::new(0),
         })
+    }
+
+    pub(crate) fn declared(&self) -> &Declared {
+        &self.declared
+    }
+
+    pub(crate) fn meter(&self) -> &Meter {
+        &self.meter
+    }
+
+    pub(crate) fn answering(&self) -> &AtomicU8 {
+        &self.answering
+    }
+
+    /// Whether one of its exports runs.
+    pub(crate) fn is_answering(&self) -> bool {
+        self.answering.load(Ordering::Relaxed) > 0
     }
 
     /// Its handle for as long as it runs.
@@ -131,7 +183,7 @@ impl Caller {
         let _ = self.handlers.remove(handler);
     }
 
-    /// Whether `thread` is the coroutine that calls.
+    /// Whether `thread`, which has to be of this state, is the coroutine that calls.
     pub(crate) fn runs(&self, thread: &Thread) -> bool {
         let lua = self.handlers.lua();
         lua.is_some_and(|lua| lua.current_thread() == *thread)
@@ -141,10 +193,15 @@ impl Caller {
         if self.capabilities.grants(capability) {
             return Ok(());
         }
+        Err(self.denied(capability.as_str()))
+    }
+
+    /// Records that a grant is missing, and says so.
+    pub(crate) fn denied(&self, grant: &str) -> HostError {
         let name = self.resource.as_str();
         let subject = AuditSubject::Resource(self.id);
         let kind = AuditKind::CapabilityDenied;
-        let record = AuditRecord::new(kind, subject, Some(name), capability.as_str());
+        let record = AuditRecord::new(kind, subject, Some(name), grant);
         // A script that tries in a loop makes one record.
         let mut audit = self.audit.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(record) = audit.emit(record) {
@@ -157,8 +214,8 @@ impl Caller {
                 "a call was denied"
             );
         }
-        let message = format!("`{capability}` is not granted to `{name}`");
-        Err(HostError::new(ErrorKind::CapabilityDenied, message))
+        let message = format!("`{grant}` is not granted to `{name}`");
+        HostError::new(ErrorKind::CapabilityDenied, message)
     }
 }
 
@@ -189,6 +246,18 @@ impl Fault {
                 Self::Argument { path, why }
             }
             other => other,
+        }
+    }
+}
+
+impl From<Fault> for HostError {
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::Argument { path, why } => {
+                Self::new(ErrorKind::InvalidArgument, format!("{path}: {why}"))
+            }
+            Fault::Host(error) => error,
+            Fault::Lua(error) => too_much(error),
         }
     }
 }
@@ -256,10 +325,7 @@ impl Functions {
             let error = match run(&mut call) {
                 Ok(answer) => return Ok((true, answer)),
                 Err(Fault::Lua(error)) => return Err(error),
-                Err(Fault::Host(error)) => error,
-                Err(Fault::Argument { path, why }) => {
-                    HostError::new(ErrorKind::InvalidArgument, format!("{path}: {why}"))
-                }
+                Err(fault) => HostError::from(fault),
             };
             let text = lua.create_string(error.to_string())?;
             Ok((false, Value::String(text)))

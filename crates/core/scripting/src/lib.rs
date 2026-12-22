@@ -6,7 +6,7 @@
 //! scheduler, events, exports, commands, state bags, the profiler and diagnostics. So far: the WIT
 //! layout, the convars a script may see, one state per resource with its sandbox, memory cap and CPU
 //! budget, the generated functions of the host with their conversions and capability checks, the
-//! threads and timeouts of all resources, and their local events.
+//! threads and timeouts of all resources, their local events, exports and commands.
 //!
 //! # Must not
 //! Depend on anything under `crates/adapters/` or `apps/` (layering rule 1).
@@ -27,21 +27,26 @@
 
 pub mod budget;
 mod call;
+mod command;
 pub mod config;
 pub mod convar;
 mod convert;
 pub mod error;
 mod events;
+mod export;
 #[rustfmt::skip]
 mod generated;
 mod handlers;
 pub mod host;
 mod payload;
+mod running;
 mod sandbox;
 mod scheduler;
+mod typed;
 pub mod vm;
 
 pub use budget::{TickBudget, TickReport};
+pub use command::CommandInfo;
 pub use config::Config;
 pub use error::{Error, ErrorKind, Result, ScriptError};
 pub use host::{LuaHost, Script};
