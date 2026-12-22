@@ -1786,6 +1786,7 @@ dependencies = [
 name = "sixm-bot"
 version = "0.1.0"
 dependencies = [
+ "rcgen",
  "sixm-common",
  "sixm-game-api",
  "sixm-net",

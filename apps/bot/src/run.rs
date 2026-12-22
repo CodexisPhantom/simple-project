@@ -1,29 +1,30 @@
-//! One run: connects, joins, pumps ticks until the time is over, leaves.
+//! One run: the sessions of a scenario, one after the other.
+//!
+//! What happens in a session is decided here, and what comes next by a [`Driver`]: the network and
+//! the time of day, or a recording. All of it happens in one task, in the order in which it is
+//! recorded, which is what makes a replay the same run.
 
+use std::future::pending;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use sixm_net::handshake::{JoinError, join};
-use sixm_net::{Closed, ConnectionLike, NetError, StreamReader, Transport};
+use sixm_net::record::RecordError;
+use sixm_net::{ConnectionLike, Datagram, NetError, StreamReader, Transport};
 use sixm_proto::limits::MAX_CONTROL_FRAME;
 use sixm_proto::{
     ControlMessage, Hello, MAX_DATAGRAM_PAYLOAD, PINNED_BITCODE_WIRE, PROTOCOL, alpn, read_control,
 };
 use sixm_telemetry::Clock;
 use thiserror::Error;
-use tokio::sync::mpsc;
-use tokio::time::{Instant, sleep_until};
 
 use crate::args::Options;
 use crate::bot::Bot;
-use crate::report::{Jitter, PositionLog, Report};
+use crate::report::{PositionLog, Report};
 
 /// How long the server may take to answer the `Hello`.
 const JOIN_LIMIT: Duration = Duration::from_secs(10);
-/// Control messages that may wait to be handled. The stream waits beyond that.
-const MESSAGES: usize = 256;
-/// Time for the goodbye to leave: nothing says when it did.
-const CLOSE_FLUSH: Duration = Duration::from_millis(100);
 
 /// Why a run did not last as long as it should.
 #[derive(Debug, Error)]
@@ -34,85 +35,101 @@ pub enum RunError {
     Join(#[from] JoinError),
     #[error("position log: {0}")]
     PositionLog(#[from] sixm_telemetry::Error),
+    #[error("cannot record: {0}")]
+    Record(#[from] RecordError),
     #[error("the session ended after {after_s:.1} s: {end}")]
     Ended { after_s: f64, end: String },
+}
+
+/// What happens next in a session.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there is one at a time, and most of them are datagrams"
+)]
+pub enum Event {
+    /// It is time to simulate a tick.
+    Tick,
+    Message(ControlMessage),
+    Datagram(Datagram),
+    /// The time is over.
+    Leave,
+    /// The session ended too early, and why.
+    Ended(String),
+}
+
+/// Decides what happens next, and what time it is.
+pub trait Driver {
+    /// The time the bot goes by. It stands still while something is handled.
+    fn clock(&self) -> Arc<dyn Clock>;
+
+    /// Runs the handshake, and moves the clock to its end.
+    async fn handshake<F: Future>(&mut self, handshake: F) -> F::Output;
+
+    /// Begins the ticks of a session.
+    fn begin(&mut self, tick: Duration, stay: Duration);
+
+    /// Waits for what happens next, and moves the clock there.
+    async fn next<C: ConnectionLike>(&mut self, conn: &C, messages: &mut Messages) -> Event;
+
+    /// `bot` simulated a tick. What it sends comes after this.
+    fn ticked(&mut self, bot: &Bot);
+
+    /// Stays away after a session. `false` when that was the last one.
+    async fn rest(&mut self, away: Duration) -> bool;
 }
 
 /// Plays `options` over `transport`.
 pub async fn run<T: Transport>(
     transport: &T,
+    driver: &mut impl Driver,
     options: &Options,
-    clock: Arc<dyn Clock>,
 ) -> Result<Report, RunError> {
+    let mut report = Report::default();
+    for visit in options.scenario.visits(options.duration) {
+        play(transport, driver, options, visit.stay, &mut report).await?;
+        if !driver.rest(visit.away).await {
+            break;
+        }
+    }
+    Ok(report)
+}
+
+/// Plays one session from the connection to the goodbye.
+async fn play<T: Transport>(
+    transport: &T,
+    driver: &mut impl Driver,
+    options: &Options,
+    stay: Duration,
+    report: &mut Report,
+) -> Result<(), RunError> {
     let conn = transport.connect(options.server, alpn()).await?;
-    let hello = Hello {
-        protocol: PROTOCOL,
-        bitcode: PINNED_BITCODE_WIRE,
-        client_version: 0,
-        // There is no game. A server that checks the build refuses a bot.
-        game_build_timestamp: 0,
-        game_build_hash: 0,
-        dev_name: Some(options.name.clone()),
-        ticket: None,
-    };
-    let joined = join(&conn, &hello, JOIN_LIMIT).await?;
+    let hello = hello(&options.name);
+    let joined = driver.handshake(join(&conn, &hello, JOIN_LIMIT)).await?;
     let welcome = joined.welcome;
     tracing::info!(session = welcome.session, name = options.name, "joined");
+    let clock = driver.clock();
+    let started = clock.monotonic_us();
     let log = options.position_log.as_deref();
     let log = log
         .map(|path| PositionLog::create(path, &options.name, &welcome, clock.unix_ms()))
         .transpose()?;
-    let mut bot = Bot::new(&welcome, options.scenario, log, clock);
+    let mut bot = Bot::new(&welcome, options.scenario, log, Arc::clone(&clock));
+    bot.counts = std::mem::take(&mut report.counts);
 
     // A bot asks for nothing. Its side of the stream stays open, or the server would end the session.
     let (reader, _writer) = joined.stream.split();
-    let (sender, messages) = mpsc::channel(MESSAGES);
-    tokio::spawn(read_messages(reader, sender));
-
-    let started = Instant::now();
-    let tick = Duration::from_secs(1) / u32::from(welcome.tick_hz.max(1));
-    let played = play(&conn, &mut bot, messages, tick, options.duration).await;
-    let lasted = started.elapsed();
-    conn.close_with(0, "bye");
-    tokio::time::sleep(CLOSE_FLUSH).await;
-
-    let (counts, log) = bot.finish();
-    let jitter = played.map_err(|end| RunError::Ended {
-        after_s: lasted.as_secs_f64(),
-        end,
-    })?;
-    log?;
-    Ok(Report {
-        session: welcome.session,
-        lasted,
-        counts,
-        jitter,
-    })
-}
-
-/// Pumps ticks for `duration`, or says why the session ended before.
-async fn play<C: ConnectionLike>(
-    conn: &C,
-    bot: &mut Bot,
-    mut messages: mpsc::Receiver<ControlMessage>,
-    tick: Duration,
-    duration: Duration,
-) -> Result<Jitter, String> {
-    let started = Instant::now();
-    let mut jitter = Jitter::default();
-    let mut number = 0;
-    loop {
-        // From the start, so that lateness never adds up.
-        let due = started + tick * number;
-        if due >= started + duration {
-            return Ok(jitter);
-        }
-        tokio::select! {
-            () = sleep_until(due) => {
-                jitter.record(due.elapsed());
-                number += 1;
+    let mut messages = Messages::new(reader);
+    driver.begin(
+        Duration::from_secs(1) / u32::from(welcome.tick_hz.max(1)),
+        stay,
+    );
+    let ended = loop {
+        match driver.next(&conn, &mut messages).await {
+            Event::Tick => {
                 let mut buffer = [0; MAX_DATAGRAM_PAYLOAD];
-                if let Some(update) = bot.tick(&mut buffer) {
+                let update = bot.tick(&mut buffer);
+                driver.ticked(&bot);
+                if let Some(update) = update {
                     match conn.send_datagram(update) {
                         Ok(()) => {
                             bot.counts.datagrams_out += 1;
@@ -122,30 +139,71 @@ async fn play<C: ConnectionLike>(
                     }
                 }
             }
-            Some(message) = messages.recv() => bot.hear(message),
-            Ok(datagram) = conn.recv_datagram() => bot.receive(datagram.as_slice()),
-            closed = conn.closed() => return Err(match closed {
-                Closed::ByPeer { code, reason } => {
-                    format!("the server closed the connection (code 0x{code:02X}): {reason}")
-                }
-                Closed::Locally => "closed here".to_owned(),
-                Closed::Lost(why) => why,
-            }),
+            Event::Message(message) => bot.hear(message),
+            Event::Datagram(datagram) => bot.receive(datagram.as_slice()),
+            Event::Leave => break None,
+            Event::Ended(end) => break Some(end),
         }
+    };
+    conn.close_with(0, "bye");
+
+    let lasted = clock.monotonic_us().0 - started.0;
+    let lasted = Duration::from_micros(u64::try_from(lasted).unwrap_or(0));
+    report.visited(welcome.session, lasted, bot.trail());
+    let (counts, log) = bot.finish();
+    report.counts = counts;
+    if let Some(end) = ended {
+        let after_s = lasted.as_secs_f64();
+        return Err(RunError::Ended { after_s, end });
+    }
+    Ok(log?)
+}
+
+fn hello(name: &str) -> Hello {
+    Hello {
+        protocol: PROTOCOL,
+        bitcode: PINNED_BITCODE_WIRE,
+        client_version: 0,
+        // There is no game. A server that checks the build refuses a bot.
+        game_build_timestamp: 0,
+        game_build_hash: 0,
+        dev_name: Some(name.to_owned()),
+        ticket: None,
     }
 }
 
-/// Reads the control stream until it ends. What then happened to the connection is told by its end.
-async fn read_messages(mut reader: StreamReader, messages: mpsc::Sender<ControlMessage>) {
-    let mut frame = [0; MAX_CONTROL_FRAME];
-    while let Ok(len) = reader.read_frame(&mut frame).await {
-        match read_control(&frame[..len]) {
-            Ok(message) => {
-                if messages.send(message).await.is_err() {
-                    return;
-                }
-            }
-            Err(error) => tracing::error!(%error, "malformed control message"),
+type Reading = Pin<Box<dyn Future<Output = (StreamReader, Option<ControlMessage>)> + Send>>;
+
+/// The messages of the control stream.
+pub struct Messages {
+    /// Reading a message cannot be cancelled, so it goes on from one call to the next.
+    reading: Reading,
+}
+
+impl Messages {
+    fn new(reader: StreamReader) -> Self {
+        Self {
+            reading: Box::pin(read(reader)),
         }
     }
+
+    /// The next message, or `None` for one that cannot be read. Waits for ever once the stream has
+    /// ended: what then happened to the connection is told by its end.
+    ///
+    /// Can be cancelled without losing anything.
+    pub async fn next(&mut self) -> Option<ControlMessage> {
+        let (reader, message) = (&mut self.reading).await;
+        self.reading = Box::pin(read(reader));
+        message
+    }
+}
+
+async fn read(mut reader: StreamReader) -> (StreamReader, Option<ControlMessage>) {
+    let mut frame = [0; MAX_CONTROL_FRAME];
+    let Ok(len) = reader.read_frame(&mut frame).await else {
+        return pending().await;
+    };
+    let message = read_control(&frame[..len]);
+    let message = message.inspect_err(|error| tracing::error!(%error, "malformed control message"));
+    (reader, message.ok())
 }

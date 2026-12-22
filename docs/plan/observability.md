@@ -759,6 +759,9 @@ Determinism needs three prohibitions, all checkable:
    `cargo xtask lints` greps `crates/` for `Instant::now`, `SystemTime::now` and `SystemTime::elapsed`
    outside `sixm-telemetry` and fails CI. The few other files that may, such as the log rotation, are
    in a list in `xtask/src/lints.rs`, each with the reason why a replay does not depend on it.
+   The bot reads the clock once per tick and once per control message, and records each reading as a
+   `clock` frame (`RecordHandle::sample_clock`): the replay gives the same readings back, in the same
+   order between the inbound records, so a tick falls where it fell.
 2. **No unordered iteration** in state that a hash or a snapshot depends on: `sixm-world` is
    structure-of-arrays and `sixm-sync` indexes arrays (D15); a `HashMap` whose iteration order
    reaches the snapshot is a bug wherever it appears.
@@ -768,7 +771,8 @@ Determinism needs three prohibitions, all checkable:
 The determinism check: the driver hashes the world state every 30 ticks (FNV-1a over entity
 index, generation, position, heading, velocity, in sorted index order) and writes a digest file:
 one line per digest with the tick, the hash, and `index:hash` for each entity
-(`sixm_world::digest`).
+(`sixm_world::digest`). `sixm-bot --replay` hashes what the client knows of the world, and writes
+the digest next to the recording, with `.digest` added to its name.
 Two replays of the same file must produce the same digest; CI stores one golden digest per
 recording. Any divergence names the first differing tick and entity.
 
@@ -898,7 +902,8 @@ src/record/replay.rs          ReplayTransport, divergence report
 ```
 src/main.rs                   dispatch
 src/args.rs                   the command line
-src/run.rs                    session bring-up, tick pump, outcome
+src/run.rs                    session bring-up, what a session does with each event, outcome
+src/live.rs                   what comes next in real time: the network, the next tick
 src/bot.rs                    one player without a socket
 src/clock.rs                  which tick the server is in
 src/scenario.rs               named scenarios: idle, walk, vehicle_roundtrip, join_leave, load_step
