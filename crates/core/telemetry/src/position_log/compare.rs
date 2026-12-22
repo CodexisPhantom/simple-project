@@ -170,6 +170,8 @@ pub struct EntityError {
     pub vertical_max: f64,
     /// The 20 worst matched samples, descending by horizontal error.
     pub worst: Vec<WorstSample>,
+    /// The horizontal error of every matched sample, ascending.
+    pub errors: Vec<f64>,
 }
 
 /// A join check comparing the observer's `join_visible` with the owner's
@@ -402,6 +404,7 @@ impl KindAccumulator {
             vertical_mean,
             vertical_max: self.vertical_max,
             worst: self.worst,
+            errors: self.errors,
         }
     }
 }

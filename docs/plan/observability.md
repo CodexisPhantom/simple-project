@@ -625,6 +625,13 @@ exit code 0 or 1.
 cargo xtask exit-test --session "%LOCALAPPDATA%\SixM\sessions\<id>" [--report p99] [--out exit-test.json]
 ```
 
+It reads every `*.plog` under the directory, and compares each observer with each owner of another
+peer in the same session: one row per pair and entity kind. An entity that no owner logged is a
+remark, not a gap. Besides a sample over its threshold and a late join, a run fails if a clock is
+uncertain by more than one tick, if an observer wrote no `CLOCK` record, and if nothing matched at
+all. `--report p99` and `--report histogram` judge the 99th percentile instead of every sample.
+`--help` lists the options that change a threshold; the report says when one was changed.
+
 The comparison maths (`sixm_telemetry::position_log::compare`) lives in the crate, not in xtask, so
 `sixm-bot` can assert the same criteria in its own tests.
 
