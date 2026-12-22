@@ -5,6 +5,7 @@
 //! comment. Anything else fails the boot with its line: a typo in an operator's file is an error,
 //! not a line that quietly does nothing.
 
+use sixm_security::ace::{AceError, AcePolicy, AceRule, Membership, Principal};
 use sixm_security::capability::{Grant, GrantRule};
 use thiserror::Error;
 
@@ -36,40 +37,6 @@ pub enum Action {
     Restart,
 }
 
-/// Who an ACE line is about (scripting.md §10.8).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Principal {
-    /// `identifier:<type>:<value>`: one player.
-    Identifier {
-        /// `account` or `dev`.
-        kind: String,
-        /// The account id or developer name.
-        value: String,
-    },
-    /// `group.<name>`: whoever is a member.
-    Group(String),
-}
-
-/// One `add_ace` line.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AceRule {
-    /// Whom it is about.
-    pub principal: Principal,
-    /// What it allows or denies, such as `command.kick`.
-    pub ace: String,
-    /// `true` for `allow`, `false` for `deny`.
-    pub allow: bool,
-}
-
-/// One `add_principal` line.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Membership {
-    /// The new member: a player, or a whole group.
-    pub member: Principal,
-    /// The name of the group it joins.
-    pub group: String,
-}
-
 /// One `sv_trusted_key` line, as written: the trust store decides whether the key is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrustedKey {
@@ -88,10 +55,8 @@ pub struct ServerConfig {
     pub resources: Vec<(Action, ResourceName)>,
     /// `grant` and `revoke`, in order: a later line wins.
     pub grants: Vec<(ResourceName, GrantRule)>,
-    /// `add_ace`.
-    pub aces: Vec<AceRule>,
-    /// `add_principal`.
-    pub memberships: Vec<Membership>,
+    /// `add_ace` and `add_principal`.
+    pub aces: AcePolicy,
     /// `sv_trusted_key`.
     pub trusted_keys: Vec<TrustedKey>,
     /// `sv_max_memory_mb`, `sv_max_cpu_ms_per_tick` and `sv_max_threads`: how far the `[limits]`
@@ -160,24 +125,26 @@ fn apply(config: &mut ServerConfig, directive: &str, args: &[&str]) -> Result<()
         }
         "add_ace" => {
             let [principal, ace, verdict] = expect(args, "<principal> <ace> allow|deny")?;
-            config.aces.push(AceRule {
-                principal: principal_from(principal)?,
-                ace: dotted(ace, "an ACE")?,
-                allow: match verdict {
-                    "allow" => true,
-                    "deny" => false,
-                    _ => return Err("the last word is allow or deny".to_owned()),
-                },
-            });
+            let allow = match verdict {
+                "allow" => true,
+                "deny" => false,
+                _ => return Err("the last word is allow or deny".to_owned()),
+            };
+            let rule = AceRule::parse(principal, ace, allow);
+            config
+                .aces
+                .rules
+                .push(rule.map_err(|error| error.to_string())?);
             Ok(())
         }
         "add_principal" => {
             let [member, group] = expect(args, "<principal> group.<name>")?;
-            let member = principal_from(member)?;
-            let Principal::Group(group) = principal_from(group)? else {
+            let principal = |word: &str| word.parse().map_err(|error: AceError| error.to_string());
+            let member = principal(member)?;
+            let Principal::Group(group) = principal(group)? else {
                 return Err("only a group has members".to_owned());
             };
-            config.memberships.push(Membership { member, group });
+            config.aces.memberships.push(Membership { member, group });
             Ok(())
         }
         _ => apply_setting(config, directive, args),
@@ -236,39 +203,6 @@ fn positive(args: &[&str]) -> Result<u32, String> {
     number.ok_or_else(|| "expected a whole number above 0".to_owned())
 }
 
-/// The plan writes groups as `group.<name>` in its example and `group:<name>` in its text, so
-/// both are read.
-fn principal_from(word: &str) -> Result<Principal, String> {
-    if let Some(name) = word
-        .strip_prefix("group.")
-        .or_else(|| word.strip_prefix("group:"))
-    {
-        return dotted(name, "a group name").map(Principal::Group);
-    }
-    let parts = word
-        .strip_prefix("identifier:")
-        .and_then(|rest| rest.split_once(':'))
-        .filter(|(kind, value)| !kind.is_empty() && !value.is_empty());
-    let Some((kind, value)) = parts else {
-        return Err("a principal is identifier:<type>:<value> or group.<name>".to_owned());
-    };
-    Ok(Principal::Identifier {
-        kind: kind.to_owned(),
-        value: value.to_owned(),
-    })
-}
-
-/// Words joined by dots, such as `command.kick`.
-fn dotted(word: &str, what: &str) -> Result<String, String> {
-    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-';
-    let valid = |part: &str| !part.is_empty() && part.bytes().all(allowed);
-    if word.split('.').all(valid) {
-        Ok(word.to_owned())
-    } else {
-        Err(format!("{what} is made of [A-Za-z0-9_-] and single dots"))
-    }
-}
-
 /// The words of a line, without its comment.
 fn split(line: &str) -> Result<Vec<String>, &'static str> {
     let mut words = Vec::new();
@@ -320,7 +254,8 @@ fn quoted(chars: &mut impl Iterator<Item = char>) -> Result<String, &'static str
 #[cfg(test)]
 mod tests {
     use super::{
-        AceRule, Action, Membership, Principal, ServerConfig, TrustedKey, parse_server_cfg, split,
+        AcePolicy, AceRule, Action, Membership, Principal, ServerConfig, TrustedKey,
+        parse_server_cfg, split,
     };
     use crate::manifest::{LimitCaps, ResourceName};
     use sixm_security::admission::AdmissionMode;
@@ -342,8 +277,11 @@ mod tests {
             convars,
             resources,
             grants,
-            aces,
-            memberships,
+            aces:
+                AcePolicy {
+                    rules: aces,
+                    memberships,
+                },
             trusted_keys,
             limit_caps,
             dev_mode,

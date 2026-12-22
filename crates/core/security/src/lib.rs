@@ -9,7 +9,8 @@
 //! 8-player developer cap), the [`RedemptionCache`] for single-use join
 //! ticket nonces (security.md §1, §5.1, §7.2), the [`DeclaredEvents`] of a
 //! resource and the validation of their payloads (security.md §5.1), the
-//! [`CapabilitySet`] a resource is granted (security.md §5.3), and the Ed25519
+//! [`CapabilitySet`] a resource is granted (security.md §5.3), the [`AcePolicy`]
+//! that says what a player may do (scripting.md §10.8), and the Ed25519
 //! primitive, the fail-closed [`KeySet`] and the signed envelope every
 //! credential shares (security.md §7, §9).
 //!
@@ -32,7 +33,8 @@
 //! [`ReplayError`] (module `redemption`), [`DeclaredEvents`],
 //! [`EventDeclaration`], [`EventSchema`], [`Payload`], [`Scalar`], [`Value`] and
 //! [`SchemaViolation`] (module `event`), [`Capability`], [`CapabilitySet`],
-//! [`GrantRule`] and [`MissingGrants`] (module `capability`), [`Fingerprint`], [`KeyId`],
+//! [`GrantRule`] and [`MissingGrants`] (module `capability`), [`Principal`], [`AceRule`],
+//! [`AcePolicy`] and [`AceSet`] (module `ace`), [`Fingerprint`], [`KeyId`],
 //! [`KeySet`], [`PublicKey`], [`RegisteredKid`], [`PublicKeySet`], [`KeyList`] and
 //! [`RETIRED_KEY_OVERLAP_SECS`] (module `key`),
 //! [`SigningKey`] and [`verify_detached`] (module `signature`), and
@@ -40,6 +42,7 @@
 //! [`TicketClaims`] and [`LicenseClaims`] (module `token`).
 #![forbid(unsafe_code)]
 
+pub mod ace;
 pub mod admission;
 pub mod audit;
 pub mod capability;
@@ -52,6 +55,7 @@ pub mod redemption;
 pub mod signature;
 pub mod token;
 
+pub use ace::{AceError, AcePolicy, AceRule, AceSet, Membership, Principal};
 pub use admission::{
     AdmissionMode, AdmissionPolicy, AdmissionRefusal, DEFAULT_MAX_PLAYERS, LicenseCertificate,
     PlayerCount,
