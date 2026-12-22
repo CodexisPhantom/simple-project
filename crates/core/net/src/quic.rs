@@ -7,9 +7,11 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::future::Future;
+use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
@@ -22,6 +24,7 @@ use quinn::rustls::pki_types::{
 };
 use quinn::rustls::{DigitallySignedStruct, Error as RustlsError, SignatureScheme};
 use socket2::{Domain, Protocol, Socket, Type};
+use tokio::io::AsyncWrite;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -29,7 +32,7 @@ use crate::config::{MAX_CONCURRENT_BIDI_STREAMS, NetConfig};
 use crate::datagram::{self, Datagram};
 use crate::error::{NetError, Result};
 use crate::stream::Stream;
-use crate::transport::{ConnectionLike, Listener, ListenerBackend, Transport};
+use crate::transport::{Closed, ConnectionLike, HalfOpen, Listener, ListenerBackend, Transport};
 
 /// Trust decision hook for the server's end-entity certificate.
 ///
@@ -189,6 +192,8 @@ pub struct QuinnConnection {
     conn: quinn::Connection,
     endpoint: quinn::Endpoint,
     configured_max_datagram_payload: usize,
+    /// Present on accepted connections until the handshake takes it.
+    half_open: Arc<Mutex<Option<HalfOpen>>>,
 }
 
 impl QuinnConnection {
@@ -201,6 +206,14 @@ impl QuinnConnection {
             conn,
             endpoint,
             configured_max_datagram_payload,
+            half_open: Arc::default(),
+        }
+    }
+
+    fn with_half_open(self, half_open: HalfOpen) -> Self {
+        Self {
+            half_open: Arc::new(Mutex::new(Some(half_open))),
+            ..self
         }
     }
 
@@ -262,7 +275,7 @@ impl ConnectionLike for QuinnConnection {
                 .open_bi()
                 .await
                 .map_err(|error| transport_error("open stream", error))?;
-            Ok(Stream::new(Box::new(recv), Box::new(send)))
+            Ok(Stream::new(Box::new(recv), Box::new(AckedSend::new(send))))
         }
     }
 
@@ -273,12 +286,84 @@ impl ConnectionLike for QuinnConnection {
                 .accept_bi()
                 .await
                 .map_err(|error| transport_error("accept stream", error))?;
-            Ok(Stream::new(Box::new(recv), Box::new(send)))
+            Ok(Stream::new(Box::new(recv), Box::new(AckedSend::new(send))))
         }
     }
 
     fn remote_address(&self) -> SocketAddr {
         self.conn.remote_address()
+    }
+
+    fn close_with(&self, code: u32, reason: &str) {
+        self.conn.close(code.into(), reason.as_bytes());
+    }
+
+    fn closed(&self) -> impl Future<Output = Closed> + Send {
+        let conn = self.conn.clone();
+        async move {
+            match conn.closed().await {
+                quinn::ConnectionError::ApplicationClosed(close) => Closed::ByPeer {
+                    code: close.error_code.into_inner(),
+                    reason: String::from_utf8_lossy(&close.reason).into_owned(),
+                },
+                quinn::ConnectionError::LocallyClosed => Closed::Locally,
+                error => Closed::Lost(error.to_string()),
+            }
+        }
+    }
+
+    fn take_half_open(&self) -> Option<HalfOpen> {
+        self.half_open
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+}
+
+/// A send stream whose shutdown waits for the peer to acknowledge every byte.
+///
+/// `quinn` drops unsent data when the connection closes, so a last message is only safe to follow
+/// with a close once it is acknowledged.
+struct AckedSend {
+    send: quinn::SendStream,
+    acknowledged: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+}
+
+impl AckedSend {
+    fn new(send: quinn::SendStream) -> Self {
+        Self {
+            send,
+            acknowledged: None,
+        }
+    }
+}
+
+impl AsyncWrite for AckedSend {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        AsyncWrite::poll_flush(Pin::new(&mut self.send), cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.acknowledged.is_none() {
+            ready!(AsyncWrite::poll_shutdown(Pin::new(&mut self.send), cx))?;
+            let stopped = self.send.stopped();
+            self.acknowledged = Some(Box::pin(async move {
+                // An error means the connection is gone: there is nobody left to wait for.
+                let _ = stopped.await;
+            }));
+        }
+        match &mut self.acknowledged {
+            Some(acknowledged) => acknowledged.as_mut().poll(cx).map(Ok),
+            None => Poll::Ready(Ok(())),
+        }
     }
 }
 
@@ -414,10 +499,11 @@ async fn handle_handshake(
     };
     match outcome {
         HandshakeOutcome::Ready(conn) => {
-            // Promotion releases the half-open stub before the connection is
-            // handed to the accept channel.
-            drop(guard);
-            let connection = QuinnConnection::new(conn, endpoint, max_datagram_payload);
+            // The peer stays half-open until its `Hello` is dealt with, so the stub goes along
+            // with the connection. The gate forgets it at the deadline in any case.
+            let half_open = HalfOpen::new(guard.expires_at, Box::new(guard));
+            let connection = QuinnConnection::new(conn, endpoint, max_datagram_payload)
+                .with_half_open(half_open);
             if sender.send(connection).await.is_err() {
                 tracing::debug!(peer = %ip, "listener dropped a completed connection");
             }
@@ -503,6 +589,7 @@ impl HalfOpenGate {
         Ok(HalfOpenGuard {
             gate: Arc::clone(gate),
             id,
+            expires_at,
             expired,
         })
     }
@@ -511,6 +598,7 @@ impl HalfOpenGate {
 struct HalfOpenGuard {
     gate: Arc<Mutex<HalfOpenGate>>,
     id: u64,
+    expires_at: Instant,
     expired: oneshot::Receiver<()>,
 }
 

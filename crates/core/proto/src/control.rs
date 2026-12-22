@@ -18,6 +18,7 @@ mod hello;
 
 pub use hello::{
     HELLO_MAGIC, HELLO_MAX_BYTES, Hello, JOIN_TICKET_BYTES, MAX_DEV_NAME_BYTES, read_hello,
+    read_hello_versions,
 };
 
 /// Reject code: protocol/bitcode mismatch (`0x10`).
