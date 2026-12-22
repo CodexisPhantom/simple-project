@@ -13,6 +13,8 @@ use tokio::time::timeout;
 
 const SEED: u64 = 0x5EED_0061;
 const SENT: u32 = 1000;
+/// Shorter than the way from the server of a slow link.
+const TICK: Duration = Duration::from_millis(33);
 /// Far more than anything here takes.
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -126,7 +128,15 @@ async fn exchange(client: impl Transport) -> Exchange {
 
     stream.write_frame(b"enough").await.expect("sent");
     // The close must not overtake the message sent before it.
-    let (closed, read) = tokio::join!(connection.closed(), stream.read_frame(&mut buffer));
+    let closed = async {
+        // As in the loop of a client: something else happens in every tick, and it waits again.
+        loop {
+            if let Ok(closed) = timeout(TICK, connection.closed()).await {
+                return closed;
+            }
+        }
+    };
+    let (closed, read) = tokio::join!(closed, stream.read_frame(&mut buffer));
     let last_message = buffer[..read.expect("a last message")].to_vec();
     assert!(matches!(
         connection.recv_datagram().await,
