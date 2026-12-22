@@ -82,6 +82,7 @@ Layout (all per user, never in a layer's folders):
   dumps\<role>-<pid>-<start-unix>.txt          crash record (§3.4)
   dumps\<role>-<pid>-<start-unix>.dmp          client minidump (§3)
   status\sixm-client.json                      §4
+  launch\pending.json                         [launcher.md §9.2](launcher.md)
   sessions\<session-id>\position-<role>.plog   §6
   sessions\<session-id>\<label>.sixmrec        §7
 ```
