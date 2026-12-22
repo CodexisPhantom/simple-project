@@ -489,7 +489,7 @@ Two identifier schemes, deliberately, because the two kinds of key live in diffe
 - **Registered keys** (the services': session, ticket, licence) carry a `u16` `kid`, because a central
   authority enumerates them and two bytes are enough.
 - **Self-certifying keys** (updates, resources, servers) carry an 8-byte `key_id` equal to the first
-  bytes of SHA-256 of the public key, because there is no registry to look them up in: the id names
+  bytes of the key's fingerprint (SHA-256 of its SubjectPublicKeyInfo, §7.3), because there is no registry to look them up in: the id names
   the key by itself, so a trust decision can be stored as a bare string in a config file or a master
   list row.
 
@@ -726,15 +726,20 @@ checks; security owns what each check decides.
 // sixm-security::key — TWO id types, do not merge them (see §9):
 // registered keys (services) use a u16 kid; self-certifying keys use an 8-byte key_id.
 pub struct RegisteredKid(u16);          // token/ticket/certificate `kid` field
-pub struct KeyId([u8; 8]);              // self-certifying: first 8 bytes of SHA-256(public key)
-pub struct PublicKey([u8; 32]);
-pub fn key_id(public: &[u8; 32]) -> KeyId;
-pub struct KeySet { /* self-certifying anchors, each with an optional retires_after */ }
-impl KeySet { pub fn get(&self, id: KeyId) -> Option<&PublicKey>; }
+pub struct KeyId([u8; 8]);              // self-certifying: first 8 bytes of the fingerprint
+pub struct Fingerprint([u8; 32]);       // SHA-256(SubjectPublicKeyInfo)
+pub struct PublicKey(/* a decoded, non-weak Ed25519 point */);
+impl PublicKey { pub fn from_bytes(bytes: &[u8; 32]) -> Result<Self>;
+                 pub fn fingerprint(&self) -> Fingerprint; pub fn key_id(&self) -> KeyId; }
+pub struct KeySet<Id> { /* Id is RegisteredKid or KeyId; an unknown id is an error */ }
+impl<Id> KeySet<Id> { pub fn get(&self, id: Id) -> Result<&PublicKey>;
+                      pub fn verify(&self, id: Id, message: &[u8], signature: &[u8; 64])
+                          -> Result<&PublicKey>; }
 
 // sixm-security::signature
-pub fn verify_detached(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool;
-pub fn sign_detached(key: &SigningKey, message: &[u8]) -> [u8; 64];
+pub fn verify_detached(key: &[u8; 32], message: &[u8], signature: &[u8; 64])
+    -> Result<()>;
+impl SigningKey { pub fn sign(&self, message: &[u8]) -> [u8; 64]; }
 // No domain byte: artifact kinds are separated by disjoint key sets, which is the
 // property a domain prefix would only imitate.
 
