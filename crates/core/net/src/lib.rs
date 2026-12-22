@@ -77,5 +77,5 @@ pub use session::{
     Admission, AdmissionPolicy, BuildId, CONNECTIONS_PER_MINUTE_PER_IP, ConnectionRefusal,
     InvalidBuildId, PlayerId, Rejection, SESSION_RETENTION_SECS, Session, SessionRegistry,
 };
-pub use stream::Stream;
+pub use stream::{Stream, StreamReader, StreamWriter};
 pub use transport::{Closed, ConnectionLike, HalfOpen, Listener, Transport};
