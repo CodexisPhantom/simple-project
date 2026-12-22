@@ -515,7 +515,8 @@ Every `StateUpdate` record passes `Validator::receive` before it reaches the wor
 
 Updates of a former owner are dropped without a count while they may still be in flight or show that
 it agrees with the server again (§7.4). A ped that was `dead` may appear anywhere once, in the update
-that ends it or in the 2 s after.
+that ends it or in the 2 s after. `Δt` is at most 15 ticks, after which a silent owner has lost the
+entity, unless the server itself stood still: then it is as long as that pause.
 
 `max_speed` per kind and movement state comes from M2 measurements in `sixm-gta6` and lives in
 `SyncConfig` (initial: ped walk 3.0 m/s, sprint 8.0 m/s, vehicle 60 m/s; tune in M2). Resolved
