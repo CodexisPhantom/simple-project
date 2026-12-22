@@ -23,6 +23,7 @@ use crate::generated::api::{ClientApi, Log, Players, ServerApi};
 use crate::generated::globals;
 use crate::generated::types::{LogLevel, Payload, PlayerId, Scalar};
 use crate::net::{NetEvents, Outgoing, Passed, Received};
+use crate::profiler::{Profiler, ResourceProfile};
 use crate::resources::{LocalResources, Order};
 use crate::running::{Resource, Running};
 use crate::scheduler::{Entry, Scheduler, Work};
@@ -72,6 +73,7 @@ pub struct LuaHost {
     audit: Arc<Mutex<AuditEmitter>>,
     running: Arc<Running>,
     errors: ErrorLog,
+    profiler: Profiler,
     /// Those the host stopped, and why, until the lifecycle asks.
     pub(crate) ended: Vec<(ResourceId, String)>,
     last: u32,
@@ -127,6 +129,7 @@ impl LuaHost {
             clock,
             running,
             errors: ErrorLog::default(),
+            profiler: Profiler::default(),
             ended: Vec::new(),
             last: 0,
         }
@@ -189,6 +192,8 @@ impl LuaHost {
             let resource = resource.clone();
             return Err(Error::Unregistered { resource, event });
         }
+        // What a start took is not what a tick costs.
+        vm.meter().counts().take_cpu();
         self.last = id.0;
         self.announce(STARTED, resource);
         let vm = Arc::new(vm);
@@ -211,6 +216,7 @@ impl LuaHost {
         let Some(stopped) = self.running.remove(resource) else {
             return false;
         };
+        self.profiler.forget(resource);
         self.announce(STOPPED, stopped.caller.resource());
         true
     }
@@ -358,7 +364,7 @@ impl LuaHost {
         let number = self.running.next_tick();
         let mut budget = TickBudget::new(number, self.config.slice(self.side));
         let scheduler = Arc::clone(&self.served.timers);
-        scheduler.begin();
+        let now = scheduler.begin();
         while let Some(entry) = scheduler.next() {
             // Asked first, or a timeout would become a thread for nothing.
             if !budget.asks_room() {
@@ -377,6 +383,7 @@ impl LuaHost {
         if number.is_multiple_of(SWEEP_EVERY) {
             self.served.events.net().sweep();
         }
+        self.profiler.sample(&self.running, now);
         budget.finish()
     }
 
@@ -417,6 +424,9 @@ impl LuaHost {
     /// Reports the error of a thread, which is over, and stops a resource that does not learn.
     fn failed(&mut self, id: ResourceId, error: ScriptError) {
         let (resource, why) = (error.resource.clone(), error.to_string());
+        if let Some(vm) = self.vm(id) {
+            vm.meter().counts().errors.add();
+        }
         self.note(error);
         if self.vm(id).is_some_and(|vm| vm.is_hopeless()) {
             tracing::error!(%resource, "stopped, since it went over its limits again and again");
@@ -430,6 +440,17 @@ impl LuaHost {
     fn note(&mut self, error: ScriptError) {
         tracing::error!("{}", error.report());
         self.errors.note(error);
+    }
+
+    /// What each resource that runs costs, in the order they started.
+    pub fn profile(&self) -> Vec<ResourceProfile> {
+        let now = self.clock.monotonic_us();
+        let mut profiles = Vec::new();
+        self.running.each(|id, resource| {
+            let threads = self.served.timers.waiting(id);
+            profiles.push(self.profiler.profile(id, resource, now, threads));
+        });
+        profiles
     }
 
     /// What scripts want done to resources, in order. The program does it, or not.

@@ -43,6 +43,7 @@ mod handlers;
 pub mod host;
 mod net;
 mod payload;
+pub mod profiler;
 mod resources;
 mod running;
 mod sandbox;
@@ -57,6 +58,7 @@ pub use config::Config;
 pub use error::{Error, ErrorKind, Result, ScriptError};
 pub use host::{LuaHost, Script};
 pub use net::{Outgoing, Received, Violation};
+pub use profiler::ResourceProfile;
 pub use resources::Order;
 pub use vm::{Outcome, Vm};
 

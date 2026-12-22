@@ -8,6 +8,7 @@ mod server;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 use sixm_net::record::format::{FRAME_HEADER_BYTES, HEADER_BYTES};
@@ -35,6 +36,13 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Waits until no other test has bots that play. Several of them in real time on a machine with two
+/// cores would only show how slow it is.
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn start(args: &[&str]) -> Child {
@@ -90,6 +98,7 @@ fn last_update(recording: &[u8]) -> usize {
 
 #[test]
 fn a_recorded_walk_is_the_same_when_it_is_replayed() {
+    let _alone = alone();
     let (server, dir) = (Server::start(), TempDir::new("walk"));
     let address = server.address.to_string();
     let file = dir.file("out.sixmrec");
@@ -182,7 +191,13 @@ fn a_recorded_walk_is_the_same_when_it_is_replayed() {
         let (code, inexact, errors) = run(&["--replay", &file, "--allow-inexact"]);
         assert_eq!(code, Some(0), "{errors}");
         assert_eq!(field(&inexact, "inexact"), "true");
-        assert_eq!(field(&inexact, "ticks"), field(&summary, "ticks"), "{name}");
+        let ticks = |of| field(of, "ticks").parse::<u64>().expect("a number");
+        // The record that was cut may have been the last tick.
+        let lost = ticks(&summary) - ticks(&inexact);
+        assert!(
+            lost <= u64::from(name == "cut"),
+            "{name}: {lost} ticks lost"
+        );
     }
     refused(
         changed("label", &|bytes| bytes[64] = b'S'),
@@ -251,6 +266,7 @@ fn a_player_is_known_again_for_thirty_seconds() {
 
 #[test]
 fn six_bots_play_the_exit_test() {
+    let _alone = alone();
     let (server, dir) = (Server::start(), TempDir::new("d1"));
     let address = server.address.to_string();
     let out = dir.file("run");
@@ -271,16 +287,6 @@ fn six_bots_play_the_exit_test() {
     let bots: Vec<_> = (1..=6)
         .map(|bot| json(&format!("{out}/bot-{bot}/summary.json")))
         .collect();
-    // What a bot saw, and when: a failure on a machine of the CI leaves nothing else.
-    let story = |bot: usize| {
-        let capture = format!("{out}/bot-{}/capture.sixmrec", bot + 1);
-        let replay = Command::new(env!("CARGO_BIN_EXE_sixm-bot"))
-            .args(["--replay", &capture])
-            .env("SIXM_LOG_CONSOLE", "1")
-            .output();
-        let output = replay.expect("the bot starts");
-        String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
-    };
     // On a slow machine a bot can be silent for so long that the server simulates its ped for a while,
     // and gives it no seat.
     let was_silent = bots.iter().any(|bot| bot["take_backs"] != 0);
@@ -300,7 +306,7 @@ fn six_bots_play_the_exit_test() {
         assert!(
             (6..=6 + own).contains(&remote),
             "{remote}: {summary}\n{}",
-            story(index)
+            story(&out, index + 1)
         );
         assert_eq!(bot["metrics"]["sixm_client_record_dropped_total"], 0);
         let snapshots = &bot["metrics"]["sixm_client_snapshot_bytes"];
@@ -326,9 +332,20 @@ fn six_bots_play_the_exit_test() {
     assert_eq!(code, Some(0), "{errors}");
 }
 
+/// What a bot saw, and when: a failure on a machine of the CI leaves nothing else.
+fn story(out: &str, bot: usize) -> String {
+    let replay = Command::new(env!("CARGO_BIN_EXE_sixm-bot"))
+        .args(["--replay", &format!("{out}/bot-{bot}/capture.sixmrec")])
+        .env("SIXM_LOG_CONSOLE", "1")
+        .output();
+    let output = replay.expect("the bot starts");
+    String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
+}
+
 /// A flood lasts for 20 s before the server ends it.
 #[test]
 fn modified_clients_do_no_harm() {
+    let _alone = alone();
     let (server, dir) = (Server::start(), TempDir::new("cheats"));
     let address = server.address.to_string();
     let out = dir.file("run");
@@ -354,11 +371,15 @@ fn modified_clients_do_no_harm() {
 
     // An old update is no news, and no offence either.
     assert!(replay["cheats"].as_u64() > Some(600), "{replay}");
-    for bot in [&honest, &replay] {
+    for (index, bot) in [(1, &honest), (3, &replay)] {
         assert_eq!(bot["duration_s"], 25.0);
         // On a slow machine it can be silent for too long, which is no fault of the others.
         assert_eq!(bot["take_backs"], bot["silences"], "{bot}");
-        assert!(bot["corrections"] == 0 || bot["silences"] != 0, "{bot}");
+        assert!(
+            bot["corrections"] == 0 || bot["silences"] != 0,
+            "{bot}\n{}",
+            story(&out, index)
+        );
     }
     // It loses its ped each time, and gets it back after the first one only. If it falls silent in
     // that moment, that is the reason.
@@ -372,6 +393,7 @@ fn modified_clients_do_no_harm() {
 /// Bots 1 and 2 use all they may. What the others do costs them their session, and nobody else.
 #[test]
 fn net_events_have_a_rate_and_a_schema() {
+    let _alone = alone();
     let (server, dir) = (Server::start(), TempDir::new("events"));
     let address = server.address.to_string();
     let out = dir.file("run");
@@ -409,6 +431,7 @@ fn net_events_have_a_rate_and_a_schema() {
 
 #[test]
 fn the_ninth_player_is_refused_and_changes_nothing() {
+    let _alone = alone();
     let server = Server::start();
     let address = server.address.to_string();
     let bots: Vec<_> = (0..PLACES)

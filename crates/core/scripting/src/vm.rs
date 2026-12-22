@@ -1,6 +1,7 @@
 //! The Lua state of one resource on one side.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use mlua::chunk::ChunkMode;
 use mlua::{Lua, LuaOptions, MultiValue, StdLib, Thread, VmState};
@@ -118,6 +119,7 @@ impl Vm {
     ) -> std::result::Result<(Outcome, MultiValue), Box<ScriptError>> {
         // A state that waits for an export may be called itself. Its clock runs already.
         let is_inside = self.meter.is_running();
+        let outer = self.meter.counts().began();
         let most = self.config.cpu_deadline(self.side);
         let started = self.meter.now();
         if !is_inside {
@@ -131,6 +133,8 @@ impl Vm {
             self.meter.end()
         };
         let took = self.meter.since(started);
+        self.meter.counts().ended(micros(took), outer);
+        other.counts().lent(micros(took));
         ran.map_err(|error| {
             let is_excused = ended.is_excused;
             let error = self.explain(error, ended, &Origin::EXPORT);
@@ -167,9 +171,12 @@ impl Vm {
         }
         let most = self.config.cpu_deadline(self.side);
         let started = self.meter.now();
+        let outer = self.meter.counts().began();
         let ran = work(&|| self.meter.begin(most));
         let ended = self.meter.end();
-        tick.charge(self.meter.since(started), ran.is_ok());
+        let took = self.meter.since(started);
+        self.meter.counts().ended(micros(took), outer);
+        tick.charge(took, ran.is_ok());
         ran.map_err(|error| {
             let is_excused = ended.is_excused;
             let error = self.explain(error, ended, origin);
@@ -196,6 +203,11 @@ impl Vm {
     /// Where its scripts run.
     pub fn side(&self) -> Side {
         self.side
+    }
+
+    /// Bytes the state may hold.
+    pub fn max_memory(&self) -> usize {
+        usize::try_from(self.config.max_memory(self.side)).unwrap_or(usize::MAX)
     }
 
     /// Bytes the state holds.
@@ -263,6 +275,10 @@ fn go_on(thread: &Thread, arguments: MultiValue) -> mlua::Result<(Outcome, Multi
         Outcome::Finished
     };
     Ok((outcome, values))
+}
+
+fn micros(took: Duration) -> u64 {
+    u64::try_from(took.as_micros()).unwrap_or(u64::MAX)
 }
 
 fn is_out_of_memory(error: &mlua::Error) -> bool {

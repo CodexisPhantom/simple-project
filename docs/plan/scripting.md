@@ -708,15 +708,28 @@ the console of a client. A resource that has stopped keeps its own, also one tha
 ### 7.5 Per-resource profiler
 
 Counters per resource per side, sampled every tick and aggregated with an EWMA over 300 ticks (10 s at
-30 Hz): CPU milliseconds per tick, memory used against the cap, live threads, events in and out per
-second, export calls, errors, budget overruns, spawn tickets pending. Surfaces: `resmon` in the server
-console as a table, `sixm resmon --json` as NDJSON (one line per resource per second), and the client's
-dev overlay. The record:
+30 Hz): CPU milliseconds per tick, memory used against the cap, threads and timeouts that wait, events in
+and out per second, export calls, errors, budget overruns. Surfaces: `resmon` in the server console as a
+table, busiest first (`resmon watch [seconds]` repeats it, `resmon json` prints the records),
+`sixm resmon --json` as NDJSON (one line per resource per second), and the client's dev overlay. The
+record:
 
 ```json
 {"t":1234567,"side":"server","resource":"phone","cpu_ms_per_tick":0.12,"memory_bytes":3145728,
  "memory_cap":16777216,"threads":6,"events_in":3,"events_out":5,"exports":0,"errors":0,"budget_exceeded":0}
 ```
+
+- `t` is milliseconds on the monotonic clock of the process.
+- `cpu_ms_per_tick` is the time of the resource itself: what an export of another resource used is in the
+  row of that one. The average starts with the first tick after the start, and what the start took is not
+  in it.
+- `events_in` counts events that a handler of the resource got, `events_out` those it triggered, local
+  ones included, both in the last whole second.
+- `exports` (calls its exports answered), `errors` and `budget_exceeded` count from the start of the
+  resource. A restart begins at zero.
+
+Only the CPU time and the rates are sampled in the tick. The rest is read when somebody asks. Spawn
+tickets join the record when scripts can spawn on the server.
 
 ### 7.6 Debugger over the Debug Adapter Protocol
 

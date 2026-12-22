@@ -57,9 +57,8 @@ Counters per resource per side, sampled every tick and aggregated with an EWMA o
   wording changes).
 - Budget mapping: sampling sits inside B5 on the server and B1 on the client; 16 resources at 10 µs is
   160 µs of the 4 ms server slice.
-- Open question inherited from [observability.md](../observability.md#open-questions) question 8: is a
-  per-resource histogram cheap enough to record inside the tick, or must the profiler aggregate and publish
-  once per second? This issue assumes aggregation in the profiler with the histogram written once per
-  second, and that decision belongs with the M6 owner.
+- Answered ([observability.md](../observability.md#open-questions) question 8): the histogram is the sum of
+  all resources, recorded once per tick. Per resource the profiler keeps an average.
+- `sixm resmon --json` came with the CLI (M6-015).
 - No bench file is named for the profiler in the plan's `benches/` list; the sampling figure is asserted in
   the test body until M0-004's harness has a path for it — open question.
