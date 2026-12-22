@@ -213,8 +213,8 @@ async fn play<T: Transport>(
     report.visited(welcome.session, lasted, bot.trail());
     let (counts, log) = bot.finish();
     report.counts = counts;
-    let is_flood = options.scenario.cheat(options.part) == Some(Cheat::Flood);
-    if is_flood {
+    let cheat = options.scenario.cheat(options.part);
+    if cheat.is_some_and(Cheat::is_ended) {
         report.ended = ended;
     } else if let Some(end) = ended {
         let after_s = lasted.as_secs_f64();

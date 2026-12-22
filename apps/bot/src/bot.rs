@@ -92,6 +92,7 @@ impl Bot {
 
     /// Handles a message of the control stream.
     pub fn hear(&mut self, message: ControlMessage) {
+        self.counts.events_in += u64::from(self.script.hears(&message));
         match &message {
             ControlMessage::PlayerJoined { session, name } => {
                 self.counts.players_joined += 1;
@@ -184,6 +185,9 @@ impl Bot {
                 }
             }
         }
+        let events = self.script.says(elapsed);
+        self.counts.events_out += events.len() as u64;
+        self.outbox.extend(events);
         update.map(|len| &buffer[..len])
     }
 

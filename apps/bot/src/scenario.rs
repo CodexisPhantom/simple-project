@@ -8,12 +8,15 @@ use sixm_common::EntityId;
 use sixm_game_api::Heading;
 use sixm_game_api::fake::Controls;
 use sixm_net::sim::SimConfig;
+use sixm_proto::ControlMessage;
 use sixm_proto::control::Seat;
 
 pub mod cheat;
+pub mod events;
 pub mod ride;
 
 use cheat::{Cheat, Cheater};
+use events::Talker;
 use ride::{Rider, View};
 
 /// The named scenarios (observability.md §P1).
@@ -34,6 +37,9 @@ pub enum Scenario {
     /// The first bot walks, and the others are modified clients: one floods the server, one sends an
     /// old update again and again, and one leaps.
     Cheats,
+    /// All talk to a resource of the server, two of them as often as they may. One of the others
+    /// floods it, and one sends garbage.
+    Events,
 }
 
 /// What a player does in a tick.
@@ -80,13 +86,14 @@ const SIDE: Duration = Duration::from_secs(5);
 const STROLL: f32 = 0.2;
 
 impl Scenario {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Idle,
         Self::Walk,
         Self::JoinLeave,
         Self::VehicleRoundtrip,
         Self::D1,
         Self::Cheats,
+        Self::Events,
     ];
 
     /// How many bots it is made for.
@@ -94,7 +101,7 @@ impl Scenario {
         match self {
             Self::Idle | Self::Walk => 1,
             Self::JoinLeave | Self::VehicleRoundtrip => 2,
-            Self::Cheats => 4,
+            Self::Cheats | Self::Events => 4,
             Self::D1 => 6,
         }
     }
@@ -157,6 +164,8 @@ impl Scenario {
             (Self::Cheats, 1) => Some(Cheat::Flood),
             (Self::Cheats, 2) => Some(Cheat::Replay),
             (Self::Cheats, 3) => Some(Cheat::Leap),
+            (Self::Events, 2) => Some(Cheat::EventFlood),
+            (Self::Events, 3) => Some(Cheat::EventFuzz),
             _ => None,
         }
     }
@@ -182,7 +191,7 @@ impl Scenario {
     pub fn controls(self, session: u32, elapsed: Duration) -> Controls {
         let corner = match self {
             Self::Walk | Self::D1 | Self::Cheats => elapsed.as_secs() / SIDE.as_secs() % 4,
-            Self::Idle | Self::JoinLeave | Self::VehicleRoundtrip => 0,
+            Self::Idle | Self::JoinLeave | Self::VehicleRoundtrip | Self::Events => 0,
         };
         let turned = match self {
             Self::JoinLeave => 0,
@@ -190,7 +199,7 @@ impl Scenario {
         };
         let heading = 90 * corner + turned;
         match self {
-            Self::Idle | Self::VehicleRoundtrip => Controls::default(),
+            Self::Idle | Self::VehicleRoundtrip | Self::Events => Controls::default(),
             Self::Walk | Self::JoinLeave | Self::D1 | Self::Cheats => Controls {
                 move_axis: [0.0, STROLL],
                 heading: Heading((heading % 360) as f32),
@@ -207,6 +216,7 @@ pub struct Script {
     session: u32,
     rider: Option<Rider>,
     cheater: Option<Cheater>,
+    talker: Option<Talker>,
 }
 
 impl Script {
@@ -217,6 +227,7 @@ impl Script {
             session,
             rider: scenario.rider(part),
             cheater: scenario.cheat(part).map(Cheater::new),
+            talker: (scenario == Scenario::Events).then(|| Talker::new(scenario.cheat(part))),
         }
     }
 
@@ -234,6 +245,17 @@ impl Script {
                 leaps: (self.cheater.as_mut()).is_some_and(|cheater| cheater.leaps(view.elapsed)),
             },
         }
+    }
+
+    /// Handles a message of the server. True when it is an event for the bot.
+    pub fn hears(&mut self, message: &ControlMessage) -> bool {
+        (self.talker.as_mut()).is_some_and(|talker| talker.hears(message))
+    }
+
+    /// The events the bot sends in the tick `elapsed` after the start.
+    pub fn says(&mut self, elapsed: Duration) -> Vec<ControlMessage> {
+        let says = |talker: &mut Talker| talker.says(elapsed);
+        self.talker.as_mut().map(says).unwrap_or_default()
     }
 
     /// What the bot sends besides its `update`, `elapsed` after the start.
@@ -272,6 +294,7 @@ impl fmt::Display for Scenario {
             Self::VehicleRoundtrip => "vehicle_roundtrip",
             Self::D1 => "d1",
             Self::Cheats => "cheats",
+            Self::Events => "events",
         })
     }
 }
