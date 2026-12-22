@@ -171,13 +171,7 @@ impl Transport for QuinnTransport {
                 return Err(NetError::Config("ALPN must not be empty".to_owned()));
             }
             let client_config = build_client_config(&config, &alpn, verifier)?;
-            // Bind explicitly to the target's address family; never a wildcard
-            // dual-stack bind (networking.md §2.3, third-party.md gotcha 10).
-            let bind_addr = match addr {
-                SocketAddr::V4(_) => SocketAddr::from(([0, 0, 0, 0], 0)),
-                SocketAddr::V6(_) => SocketAddr::from(([0u16; 8], 0)),
-            };
-            let socket = bind_udp_socket(bind_addr)?;
+            let socket = bind_udp_socket(client_bind_address(addr))?;
             let runtime = quinn::default_runtime().ok_or_else(|| {
                 NetError::Config("no tokio runtime available for quinn".to_owned())
             })?;
@@ -674,6 +668,15 @@ where
     NetError::Transport(format!("{context}: {error}"))
 }
 
+/// Where a client of `server` binds: explicitly to the address family of the server, never a
+/// wildcard dual-stack bind (networking.md §2.3, third-party.md gotcha 10).
+fn client_bind_address(server: SocketAddr) -> SocketAddr {
+    match server {
+        SocketAddr::V4(_) => SocketAddr::from(([0, 0, 0, 0], 0)),
+        SocketAddr::V6(_) => SocketAddr::from(([0u16; 8], 0)),
+    }
+}
+
 pub(crate) fn bind_udp_socket(addr: SocketAddr) -> Result<UdpSocket> {
     let domain = if addr.is_ipv6() {
         Domain::IPV6
@@ -836,7 +839,7 @@ mod tests {
 
     use super::{
         CertificateVerifier, HalfOpenGate, QuinnConnection, bind_udp_socket, build_client_config,
-        crypto_provider, transport_error,
+        client_bind_address, crypto_provider, transport_error,
     };
     use crate::NetError;
     use crate::transport::ConnectionLike;
@@ -876,6 +879,18 @@ mod tests {
             error.io_error().and_then(std::io::Error::raw_os_error),
             Some(10013)
         );
+    }
+
+    #[test]
+    fn a_client_binds_in_the_address_family_of_its_server() {
+        for (server, bind) in [
+            ("192.168.1.20:30120", "0.0.0.0:0"),
+            ("127.0.0.1:30120", "0.0.0.0:0"),
+            ("[fd00::20]:30120", "[::]:0"),
+        ] {
+            let address = client_bind_address(server.parse().expect("an address"));
+            assert_eq!(address.to_string(), bind, "for {server}");
+        }
     }
 
     #[test]
