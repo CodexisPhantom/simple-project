@@ -150,7 +150,7 @@ impl OwnershipTable {
             return false;
         };
         self.config.seat_offsets.iter().any(|&offset| {
-            seat_position(world, vehicle, offset)
+            seat_in_world(world, vehicle, offset)
                 .is_some_and(|door| within(position, door, self.config.door_radius_m))
         })
     }
@@ -166,7 +166,7 @@ impl OwnershipTable {
             };
             let offset = self.config.seat_offsets[seat as usize];
             let ride = StateClaim {
-                position: seat_position(world, vehicle, offset),
+                position: seat_in_world(world, vehicle, offset),
                 rotation: world.rotation(vehicle),
                 ..StateClaim::default()
             };
@@ -175,17 +175,24 @@ impl OwnershipTable {
     }
 }
 
-/// Where a seat is in the world. Only the heading turns the offset: a seat is so close to the
-/// origin that pitch and roll move it by centimetres.
-fn seat_position(world: &World, vehicle: EntityId, offset: [f32; 3]) -> Option<[f32; 3]> {
-    let [x, y, z] = world.position(vehicle)?;
-    let (sin, cos) = world.rotation(vehicle)?[0].sin_cos();
-    let [right, forward, up] = offset;
-    Some([
+fn seat_in_world(world: &World, vehicle: EntityId, offset: [f32; 3]) -> Option<[f32; 3]> {
+    let yaw = world.rotation(vehicle)?[0];
+    Some(seat_position(world.position(vehicle)?, yaw, offset))
+}
+
+/// Where a seat of a vehicle at `position` is in the world: on the server and on every client that
+/// shows who sits in it. `offset` is to the right, forward and up, in metres.
+///
+/// Only the heading turns the offset: a seat is so close to the origin that pitch and roll move it
+/// by centimetres.
+pub fn seat_position(position: [f32; 3], yaw: f32, offset: [f32; 3]) -> [f32; 3] {
+    let ([x, y, z], [right, forward, up]) = (position, offset);
+    let (sin, cos) = yaw.sin_cos();
+    [
         x + right * cos - forward * sin,
         y + right * sin + forward * cos,
         z + up,
-    ])
+    ]
 }
 
 fn ped_of(world: &World, client: ClientId) -> Option<EntityId> {
