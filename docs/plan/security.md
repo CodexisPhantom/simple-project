@@ -776,8 +776,18 @@ pub trait AdmissionPolicy {
 }
 
 // sixm-security::event   (`Payload` and `Scalar` are scripting.md §3's types, same crate)
-pub struct EventSchema { /* name, direction, fields, max_payload, rate, burst */ }
-pub fn validate(schema: &EventSchema, payload: &[u8]) -> Result<Payload, EventError>;
+pub struct EventSchema { /* name, direction, fields, max_payload, rate */ }
+impl EventSchema {
+    pub fn declare(declaration: EventDeclaration, limits: &Limits) -> Result<Self>;
+    /// Borrows from the payload: nothing is allocated, accepted or refused.
+    pub fn validate<'a>(&'a self, payload: &'a [u8]) -> Result<Payload<'a>, SchemaViolation>;
+}
+pub struct DeclaredEvents { /* one resource's events; an `EventId` is an index */ }
+impl DeclaredEvents {
+    /// The schema of a received event and the bucket to charge before `validate`.
+    pub fn lookup(&self, event: EventId, direction: Direction, client: SessionId)
+        -> Result<Lookup<'_>>;
+}
 
 // sixm-security::rate
 pub enum BucketKey { Event { resource: ResourceId, event: EventId, client: SessionId },
@@ -825,6 +835,31 @@ rate = 5                       # per second per connection, default 8 (§5.1; an
 burst = 5                      # default = 2 x rate
 fields = { amount = "u32", account = "string" }   # strings are bounded by max_payload
 ```
+
+**Event payload**, the bytes `EventSchema::validate` reads. Numbers are little-endian:
+
+```
+payload = table
+table   = count : u8 | (name_len : u8 | name | value) * count
+value   = tag : u8 | body
+```
+
+| Tag | Type | Body |
+|---|---|---|
+| `0x00`, `0x01` | `bool` false, true | none |
+| `0x02` to `0x05` | `u8`, `u16`, `u32`, `i64` | 1, 2, 4, 8 bytes |
+| `0x06`, `0x07` | `f32`, `f64` | 4, 8 bytes |
+| `0x08` | `string` | `len : u16`, then UTF-8 |
+| `0x09`, `0x0A` | `player`, `entity` | 4 bytes |
+| `0x0B` | `vector3` | three `f32` |
+| `0x0C` | `enum` | index of the literal, 1 byte |
+| `0x0D` | `list` | element tag, `count : u8`, then the bodies |
+| `0x0E` | nested table | a `table` |
+
+The tag must be the declared type's: a `u8` sent as a `u32` is refused, so a value has one encoding.
+A dotted field name (`target.id`, [scripting.md](scripting.md) §2.4) travels as nested tables and
+never as a name with a dot in it, for the same reason. Names have at most **4 levels** and 64 bytes,
+dots included; the decoder stops at the fifth level. An `optional` field is absent when it is `nil`.
 
 **Package digest and signature** (§10; scripting.md §3 Data, M6-026). The digest is SHA-256 over
 the canonical entry list `(path, sha256, size)` sorted by path, manifest raw bytes included;
