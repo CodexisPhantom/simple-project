@@ -38,6 +38,10 @@ name = "scheduler"
 harness = false
 
 [[bench]]
+name = "state"
+harness = false
+
+[[bench]]
 name = "vm"
 harness = false
 

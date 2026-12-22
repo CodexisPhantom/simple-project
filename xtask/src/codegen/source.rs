@@ -17,6 +17,7 @@ pub const SERVED_BY_HOST: &[&str] = &[
     "exports",
     "log",
     "resources",
+    "state-bags",
     "timers",
 ];
 

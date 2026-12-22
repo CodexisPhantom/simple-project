@@ -20,7 +20,6 @@ impl Entities for Nobody {}
 impl Kvp for Nobody {}
 impl Players for Nobody {}
 impl ServerEntities for Nobody {}
-impl StateBags for Nobody {}
 impl Ui for Nobody {}
 
 /// A function behind each capability, called without arguments: a denied call is denied before
@@ -41,8 +40,8 @@ const fn behind(capability: Capability) -> &'static str {
         Capability::PlayersRead => "GetPlayers",
         Capability::ResourcesManage => "Stop",
         Capability::RoutingBucket => "SetPlayerRoutingBucket",
-        Capability::StateBagRead => "Entity.state.get",
-        Capability::StateBagWrite => "Entity.state.set",
+        Capability::StateBagRead => "GetStateBagValue",
+        Capability::StateBagWrite => "SetStateBagValue",
         Capability::UiPage => "SendNUIMessage",
     }
 }

@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use mlua::MultiValue;
-use sixm_common::SessionId;
-use sixm_proto::ControlMessage;
+use sixm_common::{EntityId, SessionId};
+use sixm_proto::{BagScope, BagValue, ControlMessage};
 use sixm_resources::{Manifest, ResourceName, ResourcePackage};
 use sixm_security::capability::{CapabilitySet, Side};
 use sixm_security::{AuditEmitter, EventId, ResourceId};
@@ -26,6 +26,7 @@ use crate::net::{NetEvents, Outgoing, Passed, Received};
 use crate::resources::{LocalResources, Order};
 use crate::running::{Resource, Running};
 use crate::scheduler::{Entry, Scheduler, Work};
+use crate::state_bag::{LocalBags, Refusal};
 use crate::vm::{Outcome, Vm};
 
 /// Errors of threads that nobody asked for yet. The log has all of them.
@@ -54,6 +55,7 @@ pub(crate) struct Served {
     pub(crate) exports: Arc<LocalExports>,
     pub(crate) log: Arc<HostLog>,
     pub(crate) resources: Arc<LocalResources>,
+    pub(crate) state_bags: Arc<LocalBags>,
     pub(crate) timers: Arc<Scheduler>,
 }
 
@@ -116,6 +118,7 @@ impl LuaHost {
             exports: Arc::new(LocalExports::new(&running, resources.clone(), max_depth)),
             log: Arc::new(HostLog),
             resources,
+            state_bags: Arc::new(LocalBags::new(side)),
             timers,
         };
         Self {
@@ -200,6 +203,7 @@ impl LuaHost {
         self.served.timers.forget(id);
         self.served.events.forget(id);
         self.served.commands.forget(id);
+        self.served.state_bags.forget(id);
     }
 
     /// Drops the state of a resource with its threads, timeouts and handlers. False when it does
@@ -241,14 +245,55 @@ impl LuaHost {
         self.served.commands.take_refused()
     }
 
-    /// A client is there. It is told which resources have net events, and gets those for all.
+    /// A client is there, in routing bucket 0. It is told which resources have net events, and gets
+    /// those for all and the state it sees.
     pub fn join(&mut self, client: SessionId) {
         self.served.events.net().join(client);
+        self.served.state_bags.join(client);
+    }
+
+    /// A client is in another routing bucket, where it sees the state of other players.
+    pub fn set_bucket(&mut self, client: SessionId, bucket: u16) {
+        self.served.state_bags.set_bucket(client, bucket);
+    }
+
+    /// A client was told of an entity, or that it is out of its sight. It gets the state of those it
+    /// knows.
+    pub fn show(&mut self, client: SessionId, entity: EntityId, is_shown: bool) {
+        self.served.state_bags.show(client, entity, is_shown);
+    }
+
+    /// Drops the state of entities that are gone.
+    pub fn sweep_state(&mut self, is_live: impl Fn(EntityId) -> bool) {
+        self.served.state_bags.sweep(is_live);
     }
 
     /// A client is gone.
     pub fn leave(&mut self, client: SessionId) {
         self.served.events.net().leave(client);
+        self.served.state_bags.leave(client);
+    }
+
+    /// Checks one key of state that a client wrote, and takes it. `simulates` says whether the
+    /// client simulates the entity it is about.
+    pub fn receive_state(
+        &mut self,
+        client: SessionId,
+        bag: BagScope,
+        key: &str,
+        value: Option<BagValue>,
+        simulates: bool,
+    ) -> Received {
+        let net = self.served.events.net();
+        if let Err(received) = net.admit(client) {
+            return received;
+        }
+        let bags = &self.served.state_bags;
+        match bags.receive(client, bag, key, value, simulates) {
+            Ok(()) => Received::Delivered,
+            Err(Refusal::Declined) => Received::Declined,
+            Err(Refusal::Malformed) => net.malformed(client),
+        }
     }
 
     /// Checks a net event of a client and starts its handlers, which run in the next tick.
@@ -266,9 +311,10 @@ impl LuaHost {
         }
     }
 
-    /// Tells a client host what the server said: which resources it runs, or an event. It ignores
-    /// what is not for scripts.
+    /// Tells a client host what the server said: which resources it runs, an event or state. It
+    /// ignores what is not for scripts.
     pub fn hear(&mut self, message: &ControlMessage) {
+        self.served.state_bags.hear(message);
         if let Some(passed) = self.served.events.net().hear(message) {
             self.deliver(&passed, None);
         }
@@ -287,10 +333,15 @@ impl LuaHost {
         Received::Delivered
     }
 
-    /// What scripts sent to the other side since the last time, and what clients have to know of
-    /// the resources, in order.
+    /// What the other side has to know since the last time: the state that changed, each key once,
+    /// then what scripts sent and which resources run, in order.
     pub fn take_outgoing(&mut self) -> Vec<Outgoing> {
-        self.served.events.net().take_outgoing()
+        let net = self.served.events.net();
+        let mut out = Vec::new();
+        let bags = &self.served.state_bags;
+        bags.take_outgoing(&mut out, || net.may_send_to_server());
+        net.take_outgoing(&mut out);
+        out
     }
 
     /// How many handlers of events a resource has.

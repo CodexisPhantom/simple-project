@@ -31,7 +31,6 @@ impl Entities for World {}
 impl Kvp for World {}
 impl Players for World {}
 impl ServerEntities for World {}
-impl StateBags for World {}
 impl Ui for World {}
 
 /// Long enough for a debug build.
@@ -91,7 +90,7 @@ fn the_same_resource_says_hello_on_a_client() {
 #[test]
 fn each_side_has_its_own_functions() {
     let world = Arc::new(World);
-    let both = "assert(GetPlayers and TriggerServerEvent and Entity.state.get and CreatePed)";
+    let both = "assert(GetPlayers and TriggerServerEvent and GetStateBagValue and CreatePed)";
     let on_server = "assert(GetResourceKvp and not SendNUIMessage)";
     let on_client = "assert(SendNUIMessage and not GetResourceKvp)";
     let mut server = LuaHost::server(config(), Arc::new(SystemClock), world.clone());

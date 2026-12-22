@@ -27,7 +27,6 @@ impl Entities for Nobody {}
 impl Kvp for Nobody {}
 impl Players for Nobody {}
 impl ServerEntities for Nobody {}
-impl StateBags for Nobody {}
 
 const DECLARED: &str = r#"
     [[exports]]

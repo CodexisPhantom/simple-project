@@ -46,7 +46,6 @@ impl Entities for Nobody {}
 impl Kvp for Nobody {}
 impl Players for Nobody {}
 impl ServerEntities for Nobody {}
-impl StateBags for Nobody {}
 
 const ANN: SessionId = SessionId(7);
 const DIAL: &str = r#"
