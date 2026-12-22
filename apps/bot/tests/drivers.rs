@@ -273,6 +273,12 @@ fn six_bots_play_the_exit_test() {
         let link = [&bot["rtt_ms"], &bot["loss"], &bot["inexact"]].map(ToString::to_string);
         assert_eq!(link, ["100", "0.01", "false"]);
         assert_eq!(bot["seat_denials"], 0);
+        // They came at different times, and left together.
+        assert_eq!(bot["weather"], server::WEATHER);
+        let minute = |bot: &Value| bot["minute_of_day"].as_i64().expect("a minute");
+        let apart = minute(bot) - minute(&bots[0]);
+        assert!(apart.abs() <= 1, "{apart} minutes");
+        assert!((620..640).contains(&minute(bot)), "{}", minute(bot));
         // The other five, and the car.
         assert_eq!(bot["remote_max"], 6);
         assert_eq!(bot["metrics"]["sixm_client_record_dropped_total"], 0);

@@ -102,6 +102,11 @@ impl Bot {
             }
             ControlMessage::OwnershipRevoked { .. } => self.counts.take_backs += 1,
             ControlMessage::TimeSync { .. } => self.counts.time_syncs += 1,
+            ControlMessage::Environment {
+                version,
+                minute_of_day,
+                weather,
+            } => tracing::info!(version, minute_of_day, weather, "Environment"),
             _ => {}
         }
         if !self.net.message(self.clock.monotonic_us(), message) {
@@ -282,6 +287,7 @@ impl Bot {
         let mut counts = self.counts;
         counts.dropped = self.dropped.get();
         counts.rides += self.script.rides();
+        counts.sky = self.game.map(|game| game.sky()).unwrap_or(counts.sky);
         let finished = self.frame.into_logs().finish();
         let finished = finished.map(|stats| {
             counts.log = counts.log.into_iter().chain(stats).reduce(both);
