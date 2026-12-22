@@ -896,8 +896,11 @@ src/record/replay.rs          ReplayTransport, divergence report
 `apps/bot/src/`:
 
 ```
-src/main.rs                   args, config, dispatch
+src/main.rs                   dispatch
+src/args.rs                   the command line
 src/run.rs                    session bring-up, tick pump, outcome
+src/bot.rs                    one player without a socket
+src/clock.rs                  which tick the server is in
 src/scenario.rs               named scenarios: idle, walk, vehicle_roundtrip, join_leave, load_step
 src/replay.rs                 --replay driver: VirtualClock, ReplayTransport, digest, exit codes
 src/capture.rs                --record wiring

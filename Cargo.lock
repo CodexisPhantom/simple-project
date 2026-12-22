@@ -1786,8 +1786,16 @@ dependencies = [
 name = "sixm-bot"
 version = "0.1.0"
 dependencies = [
+ "sixm-common",
+ "sixm-game-api",
  "sixm-net",
+ "sixm-proto",
+ "sixm-sync",
  "sixm-telemetry",
+ "sixm-world",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1849,6 +1857,7 @@ name = "sixm-game-api"
 version = "0.1.0"
 dependencies = [
  "sixm-common",
+ "sixm-telemetry",
  "thiserror",
 ]
 

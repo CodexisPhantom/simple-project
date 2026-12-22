@@ -938,8 +938,11 @@ crates/core/client/src/
   queue.rs           SPSC queues between the net thread and the game thread
 
 apps/bot/src/
-  main.rs            args and config only
+  main.rs            wiring only
+  args.rs            the command line
   run.rs             session bring-up, tick pump, outcome
+  bot.rs             one player without a socket: what it hears, what it says each tick
+  clock.rs           ServerClock: which tick the server is in, never ahead of it
   scenario.rs        scripted scenarios: idle, walk, vehicle_roundtrip, join_leave, load_step
   replay.rs          --replay driver: VirtualClock, ReplayTransport, digest, exit codes
   capture.rs         --record wiring
