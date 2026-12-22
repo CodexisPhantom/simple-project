@@ -279,8 +279,11 @@ fn six_bots_play_the_exit_test() {
         let apart = minute(bot) - minute(&bots[0]);
         assert!(apart.abs() <= 1, "{apart} minutes");
         assert!((620..640).contains(&minute(bot)), "{}", minute(bot));
-        // The other five, and the car.
-        assert_eq!(bot["remote_max"], 6);
+        // The other five, and the car. On a slow machine a bot can be silent for so long that the
+        // server simulates its ped for a while.
+        let own = u64::from(bot["take_backs"] != 0);
+        let remote = bot["remote_max"].as_u64().expect("a number");
+        assert!((6..=6 + own).contains(&remote), "{remote}: {summary}");
         assert_eq!(bot["metrics"]["sixm_client_record_dropped_total"], 0);
         let snapshots = &bot["metrics"]["sixm_client_snapshot_bytes"];
         assert!(snapshots["count"].as_u64() > Some(200), "{snapshots}");
