@@ -304,6 +304,20 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_client_that_says_goodbye_has_quit() {
+        let server = Server::start();
+        let mut stays = server.join("bot-1").await;
+        let leaves = server.join("bot-2").await;
+        leaves.conn.close_with(0, "bye");
+        let reason = loop {
+            if let ControlMessage::PlayerLeft { reason, .. } = stays.hear().await {
+                break reason;
+            }
+        };
+        assert_eq!(reason, LeaveReason::Quit);
+    }
+
     /// Bytes both ways, over the real transport.
     #[tokio::test]
     async fn two_clients_are_told_about_each_other_and_a_cheat_is_closed() {

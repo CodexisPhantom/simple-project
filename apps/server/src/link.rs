@@ -30,6 +30,8 @@ const DATAGRAM_QUEUE: usize = 32;
 const MESSAGE_QUEUE: usize = 64;
 /// How long to wait for the next tick to make room in a queue.
 const RETRY: Duration = Duration::from_millis(5);
+/// How long a failed stream waits for the connection to say how it ended.
+const CLOSE_REASON_WAIT: Duration = Duration::from_millis(500);
 
 /// Why the server ends a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,7 +167,7 @@ impl NetLink {
     pub async fn run<C: ConnectionLike>(self, conn: &C, stream: Stream) -> Closed {
         let (reader, writer) = stream.split();
         let (code, reason) = tokio::select! {
-            _ = conn.closed() => (0, ""),
+            closed = conn.closed() => return leave(self.left, closed),
             ending = self.ending => ending.map_or((0, "server stopping"), Ending::code),
             error = read_messages(reader, self.messages) => (0, error),
             error = write_messages(writer, self.control) => (0, error),
@@ -173,17 +175,20 @@ impl NetLink {
             never = receive_datagrams(conn, self.inbox) => match never {},
             never = send_datagrams(conn, self.datagrams) => match never {},
         };
-        // When the connection ended by itself, this changes nothing and `closed` says how.
         conn.close_with(code, reason);
-        let closed = conn.closed().await;
-        let reason = match closed {
-            Closed::ByPeer { .. } => LeaveReason::Quit,
-            Closed::Locally | Closed::Lost(_) => LeaveReason::Timeout,
-        };
-        // The simulation may know already, or have stopped.
-        let _ = self.left.send(reason);
-        closed
+        leave(self.left, conn.closed().await)
     }
+}
+
+/// Tells the simulation how the connection ended.
+fn leave(left: oneshot::Sender<LeaveReason>, closed: Closed) -> Closed {
+    let reason = match closed {
+        Closed::ByPeer { .. } => LeaveReason::Quit,
+        Closed::Locally | Closed::Lost(_) => LeaveReason::Timeout,
+    };
+    // It may know already, or have stopped.
+    let _ = left.send(reason);
+    closed
 }
 
 /// Reads the control stream until it fails, and returns what to say then.
@@ -196,8 +201,7 @@ async fn read_messages(
         let len = match reader.read_frame(&mut frame).await {
             Ok(len) => len,
             Err(error) => {
-                tracing::debug!(%error, "control stream lost");
-                return "control stream lost";
+                return stream_lost(&error).await;
             }
         };
         let message = match read_control(&frame[..len]) {
@@ -218,12 +222,19 @@ async fn write_messages(
 ) -> &'static str {
     while let Some(message) = control.recv().await {
         if let Err(error) = writer.write_control(&message).await {
-            tracing::debug!(%error, "control stream lost");
-            return "control stream lost";
+            return stream_lost(&error).await;
         }
     }
     // The simulation let go of the client, and `ending` says why.
     std::future::pending().await
+}
+
+/// A stream fails when its connection ends, and may tell so first. Waits for `closed`, which knows
+/// whether the client said goodbye: closing from this side would hide it.
+async fn stream_lost(error: &NetError) -> &'static str {
+    tracing::debug!(%error, "control stream lost");
+    tokio::time::sleep(CLOSE_REASON_WAIT).await;
+    "control stream lost"
 }
 
 async fn receive_datagrams<C: ConnectionLike>(conn: &C, mut inbox: InboxWriter) -> Infallible {
