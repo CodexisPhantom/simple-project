@@ -1,14 +1,15 @@
 //! Services Ed25519 signing keys: the only module that signs bytes.
 //!
 //! Keys are loaded by their 16-bit `kid` from [`Config`](crate::Config).
-//! Rotation and the two purpose-separated key sets land in M8-015; this
-//! skeleton loads, signs with and verifies one key per `kid`.
+//! The auth and license `kid` ranges are purpose-separated (services.md §3.3):
+//! signing chooses the newest loaded key in the requested purpose's range,
+//! while verification keeps every active key by `kid`.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use ed25519_dalek::{Signature, Signer, SigningKey};
-use sixm_security::{KeyList, KeyListEntry};
+use sixm_security::{KeyList, KeyListEntry, KeyPurpose, RegisteredKid};
 
 use crate::config::{ED25519_KEY_BYTES, SigningKeyEntry};
 use crate::{Error, Result};
@@ -64,9 +65,15 @@ impl SigningKeys {
         Ok(signature.to_bytes())
     }
 
-    /// Sign `payload` with the newest key (the largest `kid` in the set).
-    pub fn sign(&self, payload: &[u8]) -> Result<Signed> {
-        let (&kid, key) = self.keys.iter().next_back().ok_or(Error::NoSigningKey)?;
+    /// Sign `payload` with the newest key of `purpose` (the largest `kid` in
+    /// that purpose's range).
+    pub fn sign_for(&self, purpose: KeyPurpose, payload: &[u8]) -> Result<Signed> {
+        let (&kid, key) = self
+            .keys
+            .iter()
+            .rev()
+            .find(|&(&kid, _)| RegisteredKid(kid).purpose() == Some(purpose))
+            .ok_or(Error::NoSigningKey)?;
         let signature: Signature = key.sign(payload);
         Ok(Signed {
             kid,
@@ -136,6 +143,7 @@ mod tests {
     use crate::{AppState, build_router};
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode};
+    use sixm_security::KeyPurpose;
     use sixm_security::{KeyList, PublicKeySet};
     use sixm_telemetry::clock::VirtualClock;
     use std::sync::Arc;
@@ -152,7 +160,7 @@ mod tests {
     #[test]
     fn sign_and_verify_round_trip() {
         let keys = SigningKeys::from_entries(&[entry(1, 7)]).unwrap();
-        let signed = keys.sign(b"sixm-payload").unwrap();
+        let signed = keys.sign_for(KeyPurpose::Auth, b"sixm-payload").unwrap();
         assert_eq!(signed.kid, 1);
         keys.verify(1, b"sixm-payload", &signed.signature).unwrap();
         assert!(keys.verify(1, b"other", &signed.signature).is_err());
@@ -163,16 +171,33 @@ mod tests {
     }
 
     #[test]
-    fn newest_kid_signs_and_unknown_kid_fails() {
-        let keys = SigningKeys::from_entries(&[entry(1, 1), entry(4, 4)]).unwrap();
-        let signed = keys.sign(b"artifact").unwrap();
+    fn newest_kid_per_purpose_signs_and_unknown_kid_fails() {
+        let keys = SigningKeys::from_entries(&[
+            entry(1, 1),
+            entry(4, 4),
+            entry(32768, 8),
+            entry(32769, 9),
+        ])
+        .unwrap();
+        let signed = keys.sign_for(KeyPurpose::Auth, b"artifact").unwrap();
         assert_eq!(signed.kid, 4);
         keys.verify(4, b"artifact", &signed.signature).unwrap();
+        let signed = keys.sign_for(KeyPurpose::License, b"artifact").unwrap();
+        assert_eq!(signed.kid, 32769);
+        keys.verify(32769, b"artifact", &signed.signature).unwrap();
         assert!(keys.sign_with(9, b"artifact").is_err());
 
         let empty = SigningKeys::empty();
         assert!(empty.is_empty());
-        assert!(empty.sign(b"artifact").is_err());
+        assert!(empty.sign_for(KeyPurpose::Auth, b"artifact").is_err());
+        assert!(empty.sign_for(KeyPurpose::License, b"artifact").is_err());
+
+        let auth_only = SigningKeys::from_entries(&[entry(1, 1)]).unwrap();
+        assert!(
+            auth_only
+                .sign_for(KeyPurpose::License, b"artifact")
+                .is_err()
+        );
 
         let error = SigningKeys::from_entries(&[entry(1, 1), entry(1, 2)]).unwrap_err();
         assert!(error.to_string().contains("duplicate kid"), "{error}");

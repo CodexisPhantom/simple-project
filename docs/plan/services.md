@@ -213,8 +213,9 @@ key on its own in v1.
 2. Publish its public key under the new `kid` in the next release by adding it to
    `sixm-security::key::PublicKeySet::embedded()` and its checked-in fixture
    (`crates/core/security/tests/fixtures/embedded_keys.toml`), and add its secret to the services
-   config. Signing picks the newest `kid` (the largest loaded) automatically, so new artifacts use the
-   new key while the old key remains loaded for verification.
+   config. Signing picks the newest `kid` for the artifact's purpose (`SigningKeys::sign_for`: the
+   largest loaded `kid` in that purpose's range), so auth and license rotations are independent and
+   new artifacts use the new key while the old key remains loaded for verification.
 3. Keep the old key loaded and embedded until its `retired_at` deadline: an auth `kid` at
    `auth_retired_at(last_issuance)` — last issuance + 15 min (900 s,
    `AUTH_ARTIFACT_LIFETIME_SECS`) + the 1-day grace; a license `kid` at
