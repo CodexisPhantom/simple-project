@@ -1,7 +1,8 @@
 # ADR-0005: Lua 5.4 through mlua, API defined in WIT
 
 ## Status
-Accepted
+Accepted. [ADR-0038](0038-luau.md) replaces Lua 5.4 by Luau, and with it the instruction hook and the
+sandbox list below.
 
 ## Context
 FiveM developers know Lua 5.4. A later wasmtime host must expose the same API without breaking

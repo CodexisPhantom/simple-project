@@ -71,6 +71,8 @@ be inherited by coroutines, or the budget has a hole
 
 ## Notes / references
 
+- [ADR-0038](../decisions/0038-luau.md) replaces Lua 5.4 by Luau: measure the interrupt where this issue names the
+  instruction hook.
 - This issue creates `crates/core/scripting` a milestone early: M6 step 4 needs the numbers, and the
   crate is in the tree of [00-context.md §5.1](../../bootstrap/00-context.md). Everything not listed in
   Scope stays absent, and the crate doc says so.
