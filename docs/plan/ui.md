@@ -183,7 +183,9 @@ Implemented in `sixm-host` behind the default `spike` feature (deleted at M1 exi
   `ResizeBuffers1` detours are installed once from the first real swap chain's vtable code; every
   detour calls the original and a failed composite only logs and counts. A thread-local
   reentrancy guard forwards nested hook entries straight to the original without drawing or
-  counting twice, and `DXGI_PRESENT_TEST` probes skip the composite and counters entirely. Local
+  counting twice, and `DXGI_PRESENT_TEST` probes skip the composite and counters entirely. An
+  auxiliary or unknown swap chain forwards to the original without drawing or touching the
+  present counters, so only game-window presents enter the metrics window. Local
   test `present::tests::create_detour_installs_on_the_real_dxgi_factory_method` passes against
   the system `dxgi.dll` without creating a device or swap chain.
 - `present/swap_chain.rs`: registry keyed by `(swap chain, command queue, hwnd)`, the game-window
@@ -207,7 +209,12 @@ Implemented in `sixm-host` behind the default `spike` feature (deleted at M1 exi
   `event="present_metrics"` log line with `host_profile`, `backend` (`ngx`, `streamline`,
   `xess-fg-proxy`, `fsr-fg-proxy` or `off`), `composite_*`, `present_calls`, `composite_runs`,
   `composite_runs_per_present_permille`, `present1_calls`, `present1_dirty_nonempty` and
-  `present1_dirty_rects`.
+  `present1_dirty_rects`. `present_calls`, `composite_runs` and the `Present1` dirty-rect counters
+  include only registered game-window swap chains; auxiliary swap chains are ignored by the
+  predicate and do not dilute the composite ratio or dirty-rect readings. Backend labels parse
+  `LARP_FG_BACKEND` (`ngx`/`streamline`), `LARP_XESS_FG` multipliers (2-6, optional `x`) and
+  `LARP_FSR_FG_PROXY` (`1`/`on`/`true`), with XeSS taking precedence over `LARP_FG_BACKEND`
+  because `xefg::on()` suppresses the Streamline factory upgrade in both larp and larp-amd.
 - Measurement harness: `SIXM_SPIKE_OVERLAY=0`/`off`/`false` hides our draw (one atomic check in
   the hook, original present untouched); default visible; `present::set_overlay_visible` toggles
   it at runtime. 60 s PresentMon captures visible and hidden on the same machine and scene give
