@@ -3,7 +3,7 @@
 
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use sixm_resources::{Manifest, ResourceName};
@@ -109,6 +109,17 @@ impl Subscriber for Lines {
     fn exit(&self, _: &Id) {}
 }
 
+/// Has a subscriber in place before the first resource starts.
+///
+/// `tracing` remembers a line as unwanted when nobody listens at its first use, and the tests of a
+/// file share a process: one without [`Lines`] could otherwise silence a line for the others.
+fn listen() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(Lines::default());
+    });
+}
+
 /// The manifest of a resource that declares nothing.
 pub fn manifest(name: &str) -> Manifest {
     declaring(name, "")
@@ -116,6 +127,7 @@ pub fn manifest(name: &str) -> Manifest {
 
 /// The same with more lines.
 pub fn declaring(name: &str, more: &str) -> Manifest {
+    listen();
     let text = format!("manifest_version = 1\nname = \"{name}\"\nversion = \"1.0.0\"\n{more}");
     Manifest::parse(&text).expect("a manifest")
 }
