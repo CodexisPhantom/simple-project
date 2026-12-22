@@ -8,8 +8,9 @@ use sixm_net::handshake::{ServerSettings, accept};
 use sixm_net::record::RecordHandle;
 use sixm_net::{
     ConnectionLike, NetConfig, NetError, QuinnTransport, Result, ServerIdentity, SessionRegistry,
-    Transport,
+    Transport, VerifiedIdentity,
 };
+use sixm_security::Principal;
 use sixm_telemetry::metrics::{Registry, export};
 use tokio::sync::oneshot;
 
@@ -75,10 +76,13 @@ async fn serve(
                 Ok(accepted) => {
                     let admission = accepted.admission;
                     let session = admission.session.id;
+                    let VerifiedIdentity { name, account } = admission.identity;
                     // Only a ticket gives no name, until it carries the one of the account (M8).
-                    let name = admission.identity.name;
                     let name = name.unwrap_or_else(|| format!("player {}", session.0));
-                    let link = sim.join(session, admission.previous, name).await;
+                    let dev = || Principal::dev(&name);
+                    let principal = account.map_or_else(dev, Principal::account);
+                    let link = sim.join(session, admission.previous, name, principal);
+                    let link = link.await;
                     let end = link.run(&conn, accepted.stream).await;
                     registry
                         .lock()
