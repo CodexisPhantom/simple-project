@@ -1,0 +1,1 @@
+GlobalState.fuel = { value = 5, replicated = true } Entity(7).state.owner = 'ann' Player(1).state['a b'] = nil print(getmetatable(GlobalState))

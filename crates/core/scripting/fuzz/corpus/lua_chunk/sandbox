@@ -1,0 +1,1 @@
+load("return 1", "@/etc/passwd")() load("\27Lua") collectgarbage("count") string.rep("a", 1e9) table.create(1e9) string.find(string.rep("a", 300), ".-b") buffer.create(1e9) coroutine.wrap(function() while true do end end)()
