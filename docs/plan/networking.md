@@ -881,6 +881,7 @@ crates/core/net/src/
   stream.rs          reliable length-prefixed channel
   handshake.rs       Hello/Welcome/Reject state machine
   session.rs         Session, SessionRegistry, admission and the capacity cap
+  sim.rs             SimTransport: a seeded slow and lossy link in front of a transport
   auth.rs            TokenVerifier trait, DevAuth, central verifier later (M8)
   queue.rs           SPSC queues between the tokio thread and the simulation thread
   relay.rs           loopback relay, built only if M1 spike 6 fails

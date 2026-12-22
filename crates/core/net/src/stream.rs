@@ -17,8 +17,8 @@ use crate::{NetError, Result};
 /// Width of the big-endian length prefix in bytes.
 pub const LENGTH_PREFIX_BYTES: usize = 4;
 
-type BoxReader = Box<dyn AsyncRead + Send + Unpin>;
-type BoxWriter = Box<dyn AsyncWrite + Send + Unpin>;
+pub(crate) type BoxReader = Box<dyn AsyncRead + Send + Unpin>;
+pub(crate) type BoxWriter = Box<dyn AsyncWrite + Send + Unpin>;
 
 /// A reliable bidirectional stream with length-prefixed framing.
 pub struct Stream {
@@ -50,6 +50,15 @@ impl Stream {
     /// Records every message of the stream from now on.
     pub(crate) fn recorded(mut self, recorder: Option<ConnectionRecorder>) -> Self {
         self.recorder = recorder;
+        self
+    }
+
+    /// Puts something between the framing and the bytes, on a stream not used yet.
+    pub(crate) fn map_io(
+        mut self,
+        map: impl FnOnce(BoxReader, BoxWriter) -> (BoxReader, BoxWriter),
+    ) -> Self {
+        (self.reader, self.writer) = map(self.reader, self.writer);
         self
     }
 
