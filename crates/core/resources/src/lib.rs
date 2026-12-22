@@ -31,6 +31,7 @@ pub mod config;
 pub mod error;
 pub mod kvp;
 pub mod lifecycle;
+pub mod lint;
 pub mod manifest;
 pub mod order;
 pub mod package;
@@ -46,6 +47,7 @@ pub use config::server_cfg::{ConfigError, ServerConfig, parse_server_cfg};
 pub use error::{Error, Result};
 pub use kvp::{KvpError, KvpLimits, KvpStore};
 pub use lifecycle::{Backend, Change, Lifecycle, LifecycleError, Policy, Reload, ResourceState};
+pub use lint::{Finding, Level, lint};
 pub use manifest::schema::{
     MAX_ENUM_LITERALS, MAX_FIELD_NAME_BYTES, MAX_LIST_ELEMENTS, MAX_PAYLOAD_BYTES,
     MAX_PAYLOAD_FIELDS, MAX_SCHEMA_DEPTH,

@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 
 use super::golden::{GeneratedFile, HEADER};
-use super::lua_names::NameMap;
 use super::source::{
     SERVED_BY_HOST, Source, capability_variant, comment, functions, mentioned, pascal, rust_type,
     snake,
@@ -19,7 +18,7 @@ pub fn render(source: &Source<'_>) -> Vec<GeneratedFile> {
     [
         (API_PATH, render_api(source)),
         (VERSION_PATH, render_version(source.model)),
-        (CAPABILITY_PATH, render_capability(source.capabilities)),
+        (CAPABILITY_PATH, render_capability(source)),
     ]
     .map(|(path, contents)| GeneratedFile {
         path: path.to_string(),
@@ -139,8 +138,9 @@ pub const API_PACKAGE: &str = \"{}\";\n",
     )
 }
 
-fn render_capability(capabilities: &NameMap) -> String {
-    let named: BTreeSet<&str> = capabilities
+fn render_capability(source: &Source<'_>) -> String {
+    let named: BTreeSet<&str> = source
+        .capabilities
         .iter()
         .map(|(_, entry)| entry.value.as_str())
         .filter(|value| *value != "none")
@@ -158,5 +158,26 @@ fn render_capability(capabilities: &NameMap) -> String {
         output.push_str(&format!("    {},\n", capability_variant(capability)));
     }
     output.push_str("}\n");
+
+    // Two interfaces may offer one function, on one side each. It needs the same on both.
+    let mut needed = BTreeSet::new();
+    for interface in source.interfaces() {
+        for function in functions(interface) {
+            if let Some(capability) = source.capability(interface, function) {
+                needed.insert((source.script_name(interface, function), capability));
+            }
+        }
+    }
+    output
+        .push_str("\n/// What the functions of scripts need, by name. The others need nothing.\n");
+    output.push_str(&format!(
+        "pub const NEEDED_BY: [(&str, Capability); {}] = [\n",
+        needed.len()
+    ));
+    for (function, capability) in needed {
+        let variant = capability_variant(capability);
+        output.push_str(&format!("    (\"{function}\", Capability::{variant}),\n"));
+    }
+    output.push_str("];\n");
     output
 }
