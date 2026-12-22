@@ -6,15 +6,16 @@
 //! scheduler, events, exports, commands, state bags, the profiler and diagnostics. So far: the WIT
 //! layout, the convars a script may see, one state per resource with its sandbox, memory cap and CPU
 //! budget, the generated functions of the host with their conversions and capability checks, the
-//! threads and timeouts of all resources, their local events, exports and commands.
+//! threads and timeouts of all resources, their local events, exports and commands, and the
+//! resources a lifecycle starts here.
 //!
 //! # Must not
 //! Depend on anything under `crates/adapters/` or `apps/` (layering rule 1).
 //! Let a Lua type, name or resource handle leak into `wit/` (scripting.md §2.1).
 //!
 //! # Depends on
-//! `mlua` for Luau, which stays behind this crate; `sixm-resources` for the convars and the names
-//! of resources, `sixm-security` for capabilities, `sixm-common` for the log,
+//! `mlua` for Luau, which stays behind this crate; `sixm-resources` for the manifests, the
+//! packages, the convars and the lifecycle this host is the backend of, `sixm-security` for capabilities, `sixm-common` for the log,
 //! `sixm-telemetry` for the clock, `sixm-proto` for the caps of a payload. Planned:
 //! `sixm-game-api`.
 //!
@@ -39,6 +40,7 @@ mod generated;
 mod handlers;
 pub mod host;
 mod payload;
+mod resources;
 mod running;
 mod sandbox;
 mod scheduler;
@@ -50,6 +52,7 @@ pub use command::CommandInfo;
 pub use config::Config;
 pub use error::{Error, ErrorKind, Result, ScriptError};
 pub use host::{LuaHost, Script};
+pub use resources::Order;
 pub use vm::{Outcome, Vm};
 
 /// The API of `wit/`: the traits a server or client implements, and their types.

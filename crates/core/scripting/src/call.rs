@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use mlua::chunk::{ChunkMode, Compiler};
 use mlua::{Function, Lua, MultiValue, Thread, Value};
 use sixm_resources::manifest::ExportDecl;
-use sixm_resources::{Manifest, ResourceName};
+use sixm_resources::{Manifest, ResourceName, ResourcePackage};
 use sixm_security::capability::{Capability, CapabilitySet, Side};
 use sixm_security::{AuditEmitter, AuditKind, AuditRecord, AuditSubject, ResourceId};
 
@@ -62,6 +62,8 @@ pub(crate) fn too_much(error: mlua::Error) -> HostError {
 pub struct Caller {
     id: ResourceId,
     resource: ResourceName,
+    /// Where its files are.
+    package: Option<Arc<ResourcePackage>>,
     side: Side,
     capabilities: CapabilitySet,
     audit: Arc<Mutex<AuditEmitter>>,
@@ -97,7 +99,7 @@ impl Declared {
 impl Caller {
     pub(crate) fn new(
         id: ResourceId,
-        resource: ResourceName,
+        manifest: &Manifest,
         declared: Declared,
         capabilities: CapabilitySet,
         audit: Arc<Mutex<AuditEmitter>>,
@@ -105,7 +107,8 @@ impl Caller {
     ) -> mlua::Result<Self> {
         Ok(Self {
             id,
-            resource,
+            resource: manifest.name.clone(),
+            package: None,
             side: vm.side(),
             capabilities,
             audit,
@@ -114,6 +117,15 @@ impl Caller {
             handlers: Handlers::new(vm.lua())?,
             answering: AtomicU8::new(0),
         })
+    }
+
+    /// Gives it the files of a package.
+    pub(crate) fn reading(self, package: Option<Arc<ResourcePackage>>) -> Self {
+        Self { package, ..self }
+    }
+
+    pub(crate) fn package(&self) -> Option<&ResourcePackage> {
+        self.package.as_deref()
     }
 
     pub(crate) fn declared(&self) -> &Declared {
