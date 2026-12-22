@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 sixm-common = { path = "../common", version = "0.1.0" }
 sixm-proto = { path = "../proto", version = "0.1.0" }
+sixm-telemetry = { path = "../telemetry", version = "0.1.0" }
 sixm-world = { path = "../world", version = "0.1.0" }
 
 [lints]
@@ -20,4 +21,8 @@ criterion = { workspace = true }
 
 [[bench]]
 name = "snapshot_build_128"
+harness = false
+
+[[bench]]
+name = "validate_update"
 harness = false

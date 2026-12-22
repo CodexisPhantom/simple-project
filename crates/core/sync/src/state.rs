@@ -196,22 +196,10 @@ mod tests {
     /// Both enums list the states of networking.md §5.3 in the same order.
     #[test]
     fn movement_states_keep_their_wire_value() {
-        use sixm_world::MovementState as World;
-        let states = [
-            World::Idle,
-            World::Walk,
-            World::Run,
-            World::Sprint,
-            World::Jump,
-            World::Fall,
-            World::Land,
-            World::Climb,
-            World::Swim,
-            World::EnterVehicle,
-            World::InVehicle,
-            World::Dead,
-        ];
-        assert_eq!(states.map(movement), MovementState::ALL);
+        assert_eq!(
+            sixm_world::MovementState::ALL.map(movement),
+            MovementState::ALL
+        );
     }
 
     #[test]
