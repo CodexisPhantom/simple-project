@@ -25,6 +25,8 @@ fn install(folder: &Path, name: &str) {
     }
     let manifest = folder.join("resources").join(name).join("resource.toml");
     let text = std::fs::read_to_string(&manifest).expect("a manifest");
+    // Git writes another end of a line on Windows.
+    let text = text.replace("\r\n", "\n");
     let more = "[limits]\ncpu_ms_per_tick = 4\n";
     let text = match text.contains("[limits]\n") {
         true => text.replace("[limits]\n", more),
