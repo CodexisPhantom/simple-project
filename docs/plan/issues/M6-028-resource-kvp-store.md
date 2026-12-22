@@ -4,7 +4,7 @@
 - Labels: owner/dev-b, area/resources, area/scripting, type/feature, status/provisional
 - Size: M
 - Depends on: M6-001 (kvp.wit), M6-019 (capabilities), M6-020 (glue), M6-004 (lifecycle)
-- Budget: none (write-through renames, rate-capped)
+- Budget: none (renames off the tick thread, rate-capped)
 
 ## Context
 
@@ -26,7 +26,7 @@ Notes; nothing here depends on it.
   file per key named by the key's SHA-256 hex; a write goes to a temporary file in the same
   directory, then renames over the target (old-or-new after a crash, never torn), without waiting for
   the disk. A checksum tells a file that a power cut tore. Values are read one by one when asked for;
-  writes are write-through. Resource name validated
+  a thread of the store writes them in the order of the calls. Resource name validated
   (§8 of scripting.md) before it becomes a directory name.
 - `apps/server/src/api.rs`: `Kvp` over the store. The Lua side is generated (M6-020).
 - Quotas (§10.7): key ≤ 128 bytes UTF-8; value ≤ 64 KiB string; 1,024 keys and 16 MiB per

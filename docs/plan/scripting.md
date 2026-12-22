@@ -1059,8 +1059,10 @@ DeleteResourceKvp("owner")
   cut may lose the last writes. The file starts with its own SHA-256, so one that a power cut tore is
   the host error `storage-failed` until the key is written again. The resource name is validated (§8) before it becomes a directory name, so no
   traversal out of the KVP root. The boot looks at the sizes only; a value is read when
-  somebody asks for it and stays in memory. Writes are write-through, so a stop or crash loses nothing
-  acknowledged.
+  somebody asks for it and stays in memory. The files are written on a thread of their own, in the
+  order of the calls: making one takes about as long as a script may run in a tick. A stop waits for
+  that thread, and a crash loses what it had not reached yet. What the disk refuses is logged, and is
+  the error `storage-failed` of the next write of that resource.
 - **Lifetime.** Keyed by resource *name*, not digest: a resource update keeps its data (the new
   version is the same publisher's code — the trust decision of M6-026 already covers it). Uninstall
   leaves the directory in place; `sixm kvp delete <resource>` (M6-028) removes it on operator

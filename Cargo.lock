@@ -2058,6 +2058,7 @@ dependencies = [
  "sixm-telemetry",
  "thiserror",
  "toml",
+ "tracing",
 ]
 
 [[package]]

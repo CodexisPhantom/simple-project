@@ -140,7 +140,7 @@ fn kvp(error: KvpError) -> HostError {
             ErrorKind::BudgetExceeded
         }
         KvpError::TooFast(_) => ErrorKind::RateLimited,
-        KvpError::Damaged(_) | KvpError::Io { .. } => ErrorKind::StorageFailed,
+        KvpError::Damaged(_) | KvpError::Io { .. } | KvpError::Lost(_) => ErrorKind::StorageFailed,
     };
     if kind == ErrorKind::StorageFailed {
         tracing::error!(%error, "a resource cannot reach what it keeps");

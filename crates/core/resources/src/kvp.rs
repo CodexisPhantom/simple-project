@@ -5,6 +5,11 @@
 //! written next to its place and renamed over it: a server that dies leaves the old value or the
 //! new one. Nothing waits for the disk, so a power cut may lose what was written a moment before;
 //! the checksum in the file tells when it left half of one.
+//!
+//! The files are written on a thread of their own ([`writer`]): making one takes longer than a
+//! script may run in a tick.
+
+mod writer;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,6 +21,7 @@ use thiserror::Error;
 
 use crate::ResourceName;
 use crate::package::digest::{Digest, hex_encode, sha256};
+use writer::{Job, Writer};
 
 /// Longest key, in bytes.
 pub const MAX_KEY_BYTES: usize = 128;
@@ -80,6 +86,9 @@ pub enum KvpError {
         /// What it said.
         source: io::Error,
     },
+    /// An earlier write of the resource is not on the disk, and would be gone after a restart.
+    #[error("an earlier value was not stored: {0}")]
+    Lost(Box<KvpError>),
 }
 
 struct Kept {
@@ -107,6 +116,7 @@ pub struct KvpStore {
     clock: Arc<dyn Clock>,
     shelves: HashMap<ResourceName, Shelf>,
     bytes: u64,
+    writer: Writer,
 }
 
 fn at(path: &Path) -> impl Fn(io::Error) -> KvpError + '_ {
@@ -138,6 +148,7 @@ impl KvpStore {
             limits,
             clock,
             shelves,
+            writer: Writer::default(),
         })
     }
 
@@ -161,7 +172,8 @@ impl KvpStore {
         Ok(kept.value.clone())
     }
 
-    /// Writes a key of `resource`. It is on its way to the disk when this returns.
+    /// Writes a key of `resource`. It is on its way to the disk when this returns. An error may be
+    /// about an earlier write, which the disk refused since. Nothing is written then.
     pub fn set(&mut self, resource: &ResourceName, key: &str, value: &str) -> Result<(), KvpError> {
         let hash = hashed(key)?;
         if value.len() > MAX_VALUE_BYTES {
@@ -183,8 +195,14 @@ impl KvpStore {
         }
 
         let file = self.root.join(resource.as_str()).join(hex_encode(&hash));
-        write(&file, &packed(key, value))?;
-        let value = Some(value.to_owned());
+        let (key, value) = (key.to_owned(), value.to_owned());
+        let job = Job::Write {
+            file,
+            key,
+            value: value.clone(),
+        };
+        self.writer.send(resource, job)?;
+        let value = Some(value);
         shelf.keys.insert(hash, Kept { bytes, value });
         shelf.bytes = shelf.bytes - before + bytes;
         self.bytes = self.bytes - before + bytes;
@@ -200,12 +218,7 @@ impl KvpStore {
             return Ok(());
         };
         if let Some(bytes) = shelf.keys.get(&hash).map(|kept| kept.bytes) {
-            match fs::remove_file(&file) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    return Err(at(&file)(error));
-                }
-                _ => {}
-            }
+            self.writer.send(resource, Job::Remove(file))?;
             shelf.keys.remove(&hash);
             shelf.bytes -= bytes;
             self.bytes -= bytes;
@@ -213,8 +226,14 @@ impl KvpStore {
         Ok(())
     }
 
-    /// Forgets all that `resource` keeps. False when that was nothing.
+    /// Waits until everything is on its way to the disk. A store that is dropped does so too.
+    pub fn flush(&mut self) {
+        self.writer.flush();
+    }
+
+    /// Forgets all that `resource` keeps. False when that was nothing. This waits for the disk.
     pub fn clear(&mut self, resource: &ResourceName) -> Result<bool, KvpError> {
+        self.flush();
         let Some(shelf) = self.shelves.remove(resource) else {
             return Ok(false);
         };
@@ -227,6 +246,9 @@ impl KvpStore {
     }
 
     fn count_write(&mut self, resource: &ResourceName) -> Result<(), KvpError> {
+        if let Some(error) = self.writer.take_failure(resource) {
+            return Err(KvpError::Lost(Box::new(error)));
+        }
         let second = self.clock.monotonic_us().0.div_euclid(1_000_000);
         let shelf = self.shelves.entry(resource.clone()).or_default();
         if shelf.second != second {
@@ -293,15 +315,6 @@ fn from_hex(name: &str) -> Option<Digest> {
         *digit = byte(at).ok()?;
     }
     Some(digest)
-}
-
-fn write(file: &Path, bytes: &[u8]) -> Result<(), KvpError> {
-    if let Some(folder) = file.parent() {
-        fs::create_dir_all(folder).map_err(at(folder))?;
-    }
-    let unfinished = file.with_extension("tmp");
-    fs::write(&unfinished, bytes).map_err(at(&unfinished))?;
-    fs::rename(&unfinished, file).map_err(at(file))
 }
 
 /// The key and its value as they are in the file.
