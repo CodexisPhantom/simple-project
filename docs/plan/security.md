@@ -898,6 +898,7 @@ signature = "base64:64 bytes"
 key_id = "0d1f3a9c7b2e4418"
 public_key = "base64:32 bytes"
 name = "example team"
+revoked = false               # optional; true refuses everything this key signed
 
 [[enabled]]
 name = "bank"
@@ -905,6 +906,10 @@ version = "1.4.2"
 key_id = "0d1f3a9c7b2e4418"   # the publisher this version must be signed by
 digest = "sha256:…"           # the package digest (§10); a changed digest is a changed resource
 ```
+
+A `sv_trusted_key` line of `server.cfg` is a `[[publisher]]` without a name. It does not enable
+anything: a signed resource starts only with its `[[enabled]]` entry. Developer mode only makes up
+for a missing signature, so one that is wrong is refused there too.
 
 **Session token and join ticket**: the byte layouts in §7.1 and §7.2 — **115** and **163** bytes,
 fixed width, from [services.md](services.md) §3.1. The fixed size is deliberate: parsing is

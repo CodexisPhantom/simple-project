@@ -4,27 +4,32 @@
 //! The declarative `resource.toml` model and its validation ([`manifest`]), the package digest and
 //! canonical path rules ([`package::digest`]), loading a package from a directory and resolving its
 //! file list ([`package::loader`]), the store roots, size caps and trust policy path ([`config`]),
-//! and `server.cfg` with the convars it sets. Signing/trust, the dependency graph/lifecycle, `lint`/`pack`/`scaffold` and transfer download belong to later issues.
+//! `server.cfg` with the convars it sets, package signatures ([`signature`]) and the operator's
+//! trust policy ([`trust`]). The dependency graph/lifecycle, archives, `lint`/`pack`/`scaffold` and
+//! transfer download belong to later issues.
 //!
 //! # Must not
 //! Execute code from a package, read a path outside the package root, follow links, or accept an
 //! unknown manifest key. Depend on `crates/adapters/` or `apps/` (layering rule 1). Use `unsafe`.
 //!
 //! # Depends on
-//! `camino`, `semver`, `sha2`, `thiserror` and `toml`, and `sixm-security` for the event schemas a
-//! manifest's declarations turn into ([`EventDecl::declaration`]) and the grants of `server.cfg`.
+//! `base64`, `camino`, `semver`, `sha2`, `thiserror` and `toml`, and `sixm-security` for the event
+//! schemas a manifest's declarations turn into ([`EventDecl::declaration`]), the grants of
+//! `server.cfg`, and the keys and signatures of publishers.
 //!
 //! # Entry points
 //! [`Config`], [`Error`]/[`Result`], [`Manifest`], [`ResourceName`], [`Capability`], [`SchemaType`],
 //! [`ResourcePackage`], [`PackageRoot`], [`PackageFile`], [`load_dir`], [`load_dir_with_config`],
-//! [`package::digest`], [`package::loader`], [`parse_server_cfg`], [`ServerConfig`] and
-//! [`ConvarSet`].
+//! [`package::digest`], [`package::loader`], [`parse_server_cfg`], [`ServerConfig`],
+//! [`ConvarSet`], [`PackageSignature`] and [`TrustPolicy`].
 #![forbid(unsafe_code)]
 
 pub mod config;
 pub mod error;
 pub mod manifest;
 pub mod package;
+pub mod signature;
+pub mod trust;
 
 pub use config::Config;
 pub use config::convar::{ConvarError, ConvarSet};
@@ -46,3 +51,5 @@ pub use package::digest::{
 };
 pub use package::loader::{load_dir, load_dir_with_config};
 pub use package::{PackageFile, PackageRoot, ResourcePackage};
+pub use signature::PackageSignature;
+pub use trust::{TrustPolicy, Trusted};

@@ -2,14 +2,14 @@
 
 use crate::error::{Error, Result};
 
-pub(super) fn invalid_key(key: &str, reason: impl Into<String>) -> Error {
+pub(crate) fn invalid_key(key: &str, reason: impl Into<String>) -> Error {
     Error::Manifest {
         key: key.to_owned(),
         reason: reason.into(),
     }
 }
 
-pub(super) fn reject_unknown_keys(
+pub(crate) fn reject_unknown_keys(
     table: &toml::Table,
     allowed: &[&str],
     context: &str,
@@ -25,7 +25,7 @@ pub(super) fn reject_unknown_keys(
     Ok(())
 }
 
-pub(super) fn required_string<'a>(table: &'a toml::Table, key: &str) -> Result<&'a str> {
+pub(crate) fn required_string<'a>(table: &'a toml::Table, key: &str) -> Result<&'a str> {
     match table.get(key) {
         Some(toml::Value::String(value)) => Ok(value.as_str()),
         Some(other) => Err(invalid_key(
@@ -36,7 +36,7 @@ pub(super) fn required_string<'a>(table: &'a toml::Table, key: &str) -> Result<&
     }
 }
 
-pub(super) fn optional_string<'a>(table: &'a toml::Table, key: &str) -> Result<Option<&'a str>> {
+pub(crate) fn optional_string<'a>(table: &'a toml::Table, key: &str) -> Result<Option<&'a str>> {
     match table.get(key) {
         None => Ok(None),
         Some(toml::Value::String(value)) => Ok(Some(value.as_str())),
@@ -47,14 +47,14 @@ pub(super) fn optional_string<'a>(table: &'a toml::Table, key: &str) -> Result<O
     }
 }
 
-pub(super) fn required_u32(table: &toml::Table, key: &str) -> Result<u32> {
+pub(crate) fn required_u32(table: &toml::Table, key: &str) -> Result<u32> {
     let value = table
         .get(key)
         .ok_or_else(|| invalid_key(key, "missing required key"))?;
     to_u32(value, key)
 }
 
-pub(super) fn optional_u32(table: &toml::Table, key: &str) -> Result<Option<u32>> {
+pub(crate) fn optional_u32(table: &toml::Table, key: &str) -> Result<Option<u32>> {
     match table.get(key) {
         None => Ok(None),
         Some(value) => Ok(Some(to_u32(value, key)?)),
@@ -72,7 +72,7 @@ fn to_u32(value: &toml::Value, key: &str) -> Result<u32> {
     }
 }
 
-pub(super) fn optional_float(table: &toml::Table, key: &str) -> Result<Option<f64>> {
+pub(crate) fn optional_float(table: &toml::Table, key: &str) -> Result<Option<f64>> {
     match table.get(key) {
         None => Ok(None),
         Some(toml::Value::Float(number)) => Ok(Some(*number)),
@@ -84,7 +84,7 @@ pub(super) fn optional_float(table: &toml::Table, key: &str) -> Result<Option<f6
     }
 }
 
-pub(super) fn optional_bool(table: &toml::Table, key: &str, default: bool) -> Result<bool> {
+pub(crate) fn optional_bool(table: &toml::Table, key: &str, default: bool) -> Result<bool> {
     match table.get(key) {
         None => Ok(default),
         Some(toml::Value::Boolean(value)) => Ok(*value),
@@ -95,7 +95,7 @@ pub(super) fn optional_bool(table: &toml::Table, key: &str, default: bool) -> Re
     }
 }
 
-pub(super) fn optional_string_array<'a>(table: &'a toml::Table, key: &str) -> Result<Vec<&'a str>> {
+pub(crate) fn optional_string_array<'a>(table: &'a toml::Table, key: &str) -> Result<Vec<&'a str>> {
     match table.get(key) {
         None => Ok(Vec::new()),
         Some(toml::Value::Array(items)) => {
@@ -126,7 +126,7 @@ pub(super) fn optional_string_array<'a>(table: &'a toml::Table, key: &str) -> Re
     }
 }
 
-pub(super) fn optional_table<'a>(
+pub(crate) fn optional_table<'a>(
     table: &'a toml::Table,
     key: &str,
     context: &str,
@@ -144,7 +144,7 @@ pub(super) fn optional_table<'a>(
     }
 }
 
-pub(super) fn optional_array_tables<'a>(
+pub(crate) fn optional_array_tables<'a>(
     table: &'a toml::Table,
     key: &str,
 ) -> Result<Vec<&'a toml::Table>> {
@@ -178,7 +178,7 @@ pub(super) fn optional_array_tables<'a>(
     }
 }
 
-pub(super) fn optional_fields(
+pub(crate) fn optional_fields(
     table: &toml::Table,
     key: &str,
     context: &str,
@@ -189,7 +189,7 @@ pub(super) fn optional_fields(
     }
 }
 
-pub(super) fn optional_schema_type(
+pub(crate) fn optional_schema_type(
     table: &toml::Table,
     key: &str,
     context: &str,
