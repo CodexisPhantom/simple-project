@@ -10,9 +10,9 @@
 //! Know the game, a layer or an adapter. Hold launcher or client logic.
 //!
 //! # Depends on
-//! `sixm-telemetry` for the clock abstraction. Planned: `sixm-security` for
-//! token, ticket and certificate formats (M3-013/M8). None of the later
-//! context handlers exist yet; M8-001 is the frame they fill in.
+//! `sixm-telemetry` for the clock abstraction and `sixm-security` for token,
+//! ticket, certificate and key-list formats. None of the later context
+//! handlers exist yet; M8-001 is the frame they fill in.
 //!
 //! # Entry points
 //! [`AppState`] and [`build_router`] (module `app`), [`Config`] (module

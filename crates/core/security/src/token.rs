@@ -12,7 +12,7 @@ pub mod session;
 pub mod ticket;
 
 use crate::error::{Error, Result};
-use crate::key::{KeySet, RegisteredKid};
+use crate::key::{KeyPurpose, KeySet, RegisteredKid};
 use crate::signature::{SIGNATURE_LEN, SigningKey};
 
 /// The version byte of every current envelope.
@@ -120,12 +120,13 @@ impl<const LEN: usize> EnvelopeLayout<LEN> {
     /// Verifies `bytes` and returns the opened envelope.
     ///
     /// The checks run cheapest first and each fails closed: length before any
-    /// field is read, version, `kid` lookup, signature, and only then the
-    /// validity window, so an expiry is never reported for forged bytes.
+    /// field is read, version, `kid` lookup, purpose, signature, and only then
+    /// the validity window, so an expiry is never reported for forged bytes.
     pub fn open<'a>(
         &self,
         bytes: &'a [u8],
         keys: &KeySet<RegisteredKid>,
+        purpose: KeyPurpose,
         now: u64,
         skew_secs: u64,
     ) -> Result<Envelope<'a, LEN>> {
@@ -141,7 +142,8 @@ impl<const LEN: usize> EnvelopeLayout<LEN> {
         }
 
         let kid = RegisteredKid(u16::from_le_bytes(read(bytes, 1)));
-        keys.verify(
+        keys.verify_for(
+            purpose,
             kid,
             &bytes[..Self::SIGNED_LEN],
             &read(bytes, Self::SIGNED_LEN),

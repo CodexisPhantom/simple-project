@@ -3,7 +3,7 @@
 
 use crate::admission::LicenseCertificate;
 use crate::error::{Error, Result};
-use crate::key::{KeySet, PUBLIC_KEY_LEN, RegisteredKid};
+use crate::key::{KeyPurpose, KeySet, PUBLIC_KEY_LEN, RegisteredKid};
 use crate::signature::SigningKey;
 use crate::token::{EnvelopeLayout, MAX_CLOCK_SKEW_SECS, Validity};
 
@@ -49,7 +49,8 @@ impl LicenseClaims {
         server_key: &[u8; PUBLIC_KEY_LEN],
         now: u64,
     ) -> Result<Self> {
-        let certificate = LAYOUT.open(bytes, keys, now, MAX_CLOCK_SKEW_SECS)?;
+        let certificate =
+            LAYOUT.open(bytes, keys, KeyPurpose::License, now, MAX_CLOCK_SKEW_SECS)?;
         let claims = Self {
             kid: certificate.kid(),
             validity: certificate.validity(),

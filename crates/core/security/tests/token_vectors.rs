@@ -4,8 +4,8 @@
 //! what is signed or in the byte layout cannot pass by changing both sides.
 
 use sixm_security::{
-    EnvelopeLayout, Error, KeySet, MAX_CLOCK_SKEW_SECS, PublicKey, RegisteredKid, SIGNATURE_LEN,
-    SigningKey, Validity, verify_detached,
+    EnvelopeLayout, Error, KeyPurpose, KeySet, MAX_CLOCK_SKEW_SECS, PublicKey, RegisteredKid,
+    SIGNATURE_LEN, SigningKey, Validity, verify_detached,
 };
 
 /// RFC 8032 §7.1, TEST 2.
@@ -109,7 +109,9 @@ fn envelope_matches_the_golden_bytes_both_ways() {
     LAYOUT.seal(&mut sealed, KID, validity, &signing_key());
     assert_eq!(sealed, envelope());
 
-    let opened = LAYOUT.open(&sealed, &trusted(), ISSUED_AT, 0).unwrap();
+    let opened = LAYOUT
+        .open(&sealed, &trusted(), KeyPurpose::Auth, ISSUED_AT, 0)
+        .unwrap();
     assert_eq!(opened.kid(), KID);
     assert_eq!(opened.validity(), validity);
     assert_eq!(&opened.field::<4>(BODY_AT), b"body");
@@ -147,7 +149,9 @@ fn every_flipped_envelope_bit_is_refused() {
     for bit in 0..8 * LEN {
         let mut bytes = envelope();
         bytes[bit / 8] ^= 1 << (bit % 8);
-        let error = LAYOUT.open(&bytes, &keys, ISSUED_AT, 0).unwrap_err();
+        let error = LAYOUT
+            .open(&bytes, &keys, KeyPurpose::Auth, ISSUED_AT, 0)
+            .unwrap_err();
         let expected = match bit / 8 {
             0 => Error::UnsupportedVersion {
                 expected: 1,
@@ -166,7 +170,9 @@ fn wrong_length_is_refused_before_any_field_is_read() {
     long.push(0);
     for bytes in [&[][..], &long[..LEN - 1], &long] {
         assert_eq!(
-            LAYOUT.open(bytes, &trusted(), ISSUED_AT, 0).unwrap_err(),
+            LAYOUT
+                .open(bytes, &trusted(), KeyPurpose::Auth, ISSUED_AT, 0)
+                .unwrap_err(),
             Error::WrongLength {
                 expected: LEN,
                 actual: bytes.len()
@@ -178,7 +184,7 @@ fn wrong_length_is_refused_before_any_field_is_read() {
 #[test]
 fn expiry_is_pinned_around_the_skew_allowance() {
     let (bytes, keys) = (envelope(), trusted());
-    let open = |now| LAYOUT.open(&bytes, &keys, now, MAX_CLOCK_SKEW_SECS);
+    let open = |now| LAYOUT.open(&bytes, &keys, KeyPurpose::Auth, now, MAX_CLOCK_SKEW_SECS);
     open(EXPIRES_AT + 59).unwrap();
     assert_eq!(
         open(EXPIRES_AT + 61).unwrap_err(),
@@ -195,7 +201,13 @@ fn a_forged_expired_envelope_reports_the_signature() {
     bytes[LEN - 1] ^= 1;
     assert_eq!(
         LAYOUT
-            .open(&bytes, &trusted(), u64::MAX, MAX_CLOCK_SKEW_SECS)
+            .open(
+                &bytes,
+                &trusted(),
+                KeyPurpose::Auth,
+                u64::MAX,
+                MAX_CLOCK_SKEW_SECS
+            )
             .unwrap_err(),
         Error::InvalidSignature
     );

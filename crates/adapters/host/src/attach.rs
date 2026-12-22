@@ -197,11 +197,6 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         }
     }
 
-    // Spike 7: install the DXGI swap-chain creation detour as the first work
-    // after acquiring the instance, before logging setup or any device exists.
-    // Never create a device or a swap chain here (ADR-0019).
-    let present_install = present::install_create_detour();
-
     let guard = Arc::new(logging::init(Role::Client, &config.log)?);
     let log_dir = effective_log_dir(&config, guard.log_file());
     let dll_path = ffi::module_path(module);
@@ -213,16 +208,6 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         host_profile = host_profile.name,
         "sixm client worker started"
     );
-    match &present_install {
-        Ok(()) => tracing::info!(
-            host_profile = host_profile.name,
-            "present creation detour installed"
-        ),
-        Err(error) => tracing::warn!(%error, "present creation detour failed"),
-    }
-    if let Err(error) = present::init_spike_overlay() {
-        tracing::warn!(%error, "spike overlay init failed");
-    }
     guard.flush();
 
     let dump_dir = host_config.dump_dir.clone();
@@ -235,18 +220,34 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     status.set_phase(Phase::Loading);
     status.write()?;
 
-    let arm = match crash::arm_crash_handling_with_log(
+    // M2-015: arm the vectored handler before any detour is installed, so a fault
+    // while installing or running a detour still produces the crash record. The
+    // DllMain fault mode parks before the detour step (observability.md §3.5).
+    let fault = fault_mode();
+    let arm = arm_before_detours(
         host_config.crash_policy(),
         Some(Arc::clone(&guard)),
-    ) {
-        Ok(arm) => Some(arm),
-        Err(error) => {
-            tracing::warn!(%error, "failed to arm client crash handling");
-            None
-        }
-    };
+        fault,
+        || {
+            // Spike 7: install the DXGI swap-chain creation detour while no device exists
+            // (ADR-0019). It must come after the crash handler is armed, and never creates
+            // a device or a swap chain itself.
+            let present_install = present::install_create_detour();
+            match &present_install {
+                Ok(()) => tracing::info!(
+                    host_profile = host_profile.name,
+                    "present creation detour installed"
+                ),
+                Err(error) => tracing::warn!(%error, "present creation detour failed"),
+            }
+            if let Err(error) = present::init_spike_overlay() {
+                tracing::warn!(%error, "spike overlay init failed");
+            }
+            guard.flush();
+        },
+    );
 
-    if fault_mode() == FaultMode::DllMain {
+    if fault == FaultMode::DllMain {
         // The crash thread's DllMain(DLL_THREAD_ATTACH) faults while the loader lock is held.
         // Stay in the loading phase so the crash record reports `phase=loading` deterministically
         // instead of racing the phase advances and detour probe below.
@@ -438,6 +439,30 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     }
 }
 
+/// Arm crash handling, then run the detour-install step unless `fault_mode` must park first.
+///
+/// `SIXM_SPIKE_FAULT=dllmain` parks the worker before installing any detour: the resumed crash
+/// thread faults under the loader lock, so the worker must stay in the loading phase and not race
+/// detour installation (observability.md §3.5).
+fn arm_before_detours(
+    policy: crash::CrashPolicy,
+    log_guard: Option<Arc<logging::LoggingGuard>>,
+    fault_mode: FaultMode,
+    install_detours: impl FnOnce(),
+) -> Option<crash::ArmGuard> {
+    let arm = match crash::arm_crash_handling_with_log(policy, log_guard) {
+        Ok(arm) => Some(arm),
+        Err(error) => {
+            tracing::warn!(%error, "failed to arm client crash handling");
+            None
+        }
+    };
+    if fault_mode != FaultMode::DllMain {
+        install_detours();
+    }
+    arm
+}
+
 fn acquire_instance() -> Result<bool> {
     let name = ffi::wide(INSTANCE_MUTEX);
     let handle = create_mutex(&name)?;
@@ -535,8 +560,11 @@ mod tests {
         FaultMode, append_inert_log_line, client_log_path, create_instance_mutex_for_test,
         parse_fault_mode, utc_date_from_unix_seconds,
     };
+    use crate::crash;
     use sixm_common::Config;
+    use std::cell::Cell;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn utf16(text: &str) -> Vec<u16> {
@@ -544,6 +572,51 @@ mod tests {
     }
 
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    const ORDER_CHILD_DIR: &str = "SIXM_HOST_ATTACH_ORDER_DIR";
+
+    #[test]
+    fn startup_arms_crash_before_detours_and_dllmain_skips_detours() {
+        if let Ok(dir) = std::env::var(ORDER_CHILD_DIR) {
+            let policy = crash::CrashPolicy {
+                dump_dir: PathBuf::from(dir),
+                ..crash::CrashPolicy::default()
+            };
+            let detour_calls = Cell::new(0);
+            let arm = super::arm_before_detours(policy.clone(), None, FaultMode::None, || {
+                assert!(
+                    crash::is_armed(),
+                    "crash handler must be armed before detours"
+                );
+                detour_calls.set(detour_calls.get() + 1);
+            });
+            assert!(arm.is_some(), "crash handling must arm in the child");
+            assert_eq!(detour_calls.get(), 1);
+            drop(arm);
+
+            let arm = super::arm_before_detours(policy, None, FaultMode::DllMain, || {
+                panic!("DllMain fault mode must not install detours");
+            });
+            assert!(arm.is_some(), "crash handling must arm before parking");
+            drop(arm);
+            return;
+        }
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "sixm-host-attach-order-{}-{id}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create order child dir");
+        let exe = std::env::current_exe().expect("current test exe");
+        let status = Command::new(exe)
+            .arg("--exact")
+            .arg("attach::tests::startup_arms_crash_before_detours_and_dllmain_skips_detours")
+            .arg("--nocapture")
+            .env(ORDER_CHILD_DIR, &dir)
+            .status()
+            .expect("spawn startup order child");
+        assert!(status.success(), "startup order child failed: {status:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn second_mutex_holder_detects_the_named_instance() {

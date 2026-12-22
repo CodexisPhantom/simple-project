@@ -5,9 +5,9 @@
 //! §7.2 and services.md §3.1, and signed with OpenSSL, not with this crate.
 
 use sixm_security::{
-    Error, JOIN_TICKET_LEN, KeySet, LICENSE_CERTIFICATE_LEN, LicenseCertificate, LicenseClaims,
-    RedemptionCache, RegisteredKid, ReplayError, SESSION_TOKEN_LEN, SessionClaims, SigningKey,
-    TicketClaims, Validity,
+    Error, JOIN_TICKET_LEN, KeyPurpose, KeySet, LICENSE_CERTIFICATE_LEN, LicenseCertificate,
+    LicenseClaims, RedemptionCache, RegisteredKid, ReplayError, SESSION_TOKEN_LEN, SessionClaims,
+    SigningKey, TicketClaims, Validity,
 };
 
 /// RFC 8032 §7.1, TEST 2.
@@ -60,6 +60,15 @@ fn key() -> SigningKey {
 fn trusting(kid: RegisteredKid) -> KeySet<RegisteredKid> {
     let mut keys = KeySet::new();
     keys.insert(kid, key().public_key()).expect("empty set");
+    keys
+}
+
+fn trusting_both_purposes() -> KeySet<RegisteredKid> {
+    let mut keys = KeySet::new();
+    keys.insert(AUTH_KID, key().public_key())
+        .expect("empty set");
+    keys.insert(LICENSE_KID, key().public_key())
+        .expect("empty set");
     keys
 }
 
@@ -312,6 +321,50 @@ fn a_refused_ticket_does_not_spend_its_nonce() {
     };
     assert_eq!(redeem(0x41), Err(Error::WrongServer));
     assert_eq!(redeem(0x40), Ok(ticket()));
+}
+
+#[test]
+fn cross_purpose_kids_are_refused() {
+    let keys = trusting_both_purposes();
+
+    let token = SessionClaims {
+        kid: LICENSE_KID,
+        ..session()
+    }
+    .encode(&key());
+    assert_eq!(
+        SessionClaims::verify(&token, &keys, ISSUED_AT, TOKEN_SKEW),
+        Err(Error::WrongKeyPurpose {
+            kid: LICENSE_KID,
+            expected: KeyPurpose::Auth,
+        })
+    );
+
+    let ticket = TicketClaims {
+        kid: LICENSE_KID,
+        ..ticket()
+    }
+    .encode(&key());
+    assert_eq!(
+        TicketClaims::verify(&ticket, &keys, &run(0x40), ISSUED_AT, TICKET_SKEW),
+        Err(Error::WrongKeyPurpose {
+            kid: LICENSE_KID,
+            expected: KeyPurpose::Auth,
+        })
+    );
+
+    let certificate = LicenseClaims {
+        kid: AUTH_KID,
+        ..license()
+    }
+    .encode(&key());
+    assert_eq!(
+        LicenseClaims::verify(&certificate, &keys, &run(0x40), ISSUED_AT),
+        Err(Error::WrongKeyPurpose {
+            kid: AUTH_KID,
+            expected: KeyPurpose::License,
+        })
+    );
 }
 
 #[test]
