@@ -3,7 +3,7 @@
 //! [`AppState`] holds the one connection pool, the signing keys, the clock,
 //! the in-process limiters and the mailer shared by the four bounded contexts
 //! (services.md §2). [`build_router`] mounts the four context routers and the
-//! unauthenticated `/v1/healthz` probe.
+//! unauthenticated `/v1/healthz` and `/v1/signing-keys` routes.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::Json;
+use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use serde::Serialize;
 use sixm_telemetry::clock::{Clock, SystemClock};
@@ -51,10 +51,6 @@ pub(crate) struct Mailer;
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) pool: PgPool,
-    #[expect(
-        dead_code,
-        reason = "used by the context handlers added in M8-002 onward"
-    )]
     pub(crate) keys: SigningKeys,
     pub(crate) clock: Arc<dyn Clock>,
     /// Argon2id parameters shared by every password hash and verification.
@@ -201,11 +197,18 @@ async fn healthz(State(state): State<AppState>) -> (StatusCode, Json<HealthRespo
     }
 }
 
-/// Build the services router: health plus the four bounded-context routers.
+/// `GET /v1/signing-keys`: the active public key list, `bitcode`-encoded as
+/// [`sixm_security::KeyList`] for clients that were offline across a rotation.
+async fn signing_keys(State(state): State<AppState>) -> Response {
+    state.keys.key_list().encode().into_response()
+}
+
+/// Build the services router: health, signing keys and the four context routers.
 pub fn build_router(state: AppState) -> Router {
     let max_auth_body_bytes = state.max_auth_body_bytes;
     Router::new()
         .route("/v1/healthz", get(healthz))
+        .route("/v1/signing-keys", get(signing_keys))
         .merge(account::router(max_auth_body_bytes))
         .merge(session::router())
         .merge(license::router())
