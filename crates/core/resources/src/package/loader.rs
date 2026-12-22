@@ -32,18 +32,19 @@ pub fn load_dir_with_config(root: &Path, config: &Config) -> Result<ResourcePack
         path: root.to_path_buf(),
         source,
     })?;
-    let package_root = PackageRoot::from_canonical(canonical_root);
-    let root_path = package_root.path();
+    let package_root = PackageRoot::from_canonical(canonical_root.clone());
 
     let manifest_path = Utf8Path::new(MANIFEST_ENTRY_PATH);
     let (full_manifest_path, metadata_size) =
-        digest::resolve_regular_file(root_path, manifest_path).map_err(|error| match error {
-            Error::ReadFile { source, .. } => Error::Manifest {
-                key: "manifest".to_owned(),
-                reason: format!("{MANIFEST_ENTRY_PATH} is missing or unreadable: {source}"),
+        digest::resolve_regular_file(&canonical_root, manifest_path).map_err(
+            |error| match error {
+                Error::ReadFile { source, .. } => Error::Manifest {
+                    key: "manifest".to_owned(),
+                    reason: format!("{MANIFEST_ENTRY_PATH} is missing or unreadable: {source}"),
+                },
+                other => other,
             },
-            other => other,
-        })?;
+        )?;
     let manifest_cap = config.max_manifest_bytes.min(MAX_MANIFEST_BYTES);
     if usize::try_from(metadata_size).map_or(true, |size| size > manifest_cap) {
         return Err(Error::ManifestTooLarge {
@@ -61,6 +62,53 @@ pub fn load_dir_with_config(root: &Path, config: &Config) -> Result<ResourcePack
             max: manifest_cap,
         });
     }
+    assemble(
+        package_root,
+        manifest_raw,
+        config,
+        config.keep_contents,
+        |path| read_declared_file(&canonical_root, path, config),
+    )
+}
+
+/// The package whose files are `files`, which have to be exactly those its manifest names.
+pub(crate) fn from_memory(
+    root: PackageRoot,
+    manifest_raw: Vec<u8>,
+    mut files: BTreeMap<Utf8PathBuf, &[u8]>,
+    config: &Config,
+) -> Result<ResourcePackage> {
+    if manifest_raw.len() > config.max_manifest_bytes.min(MAX_MANIFEST_BYTES) {
+        return Err(Error::ManifestTooLarge {
+            size: manifest_raw.len(),
+            max: config.max_manifest_bytes.min(MAX_MANIFEST_BYTES),
+        });
+    }
+    let package = assemble(root, manifest_raw, config, true, |path| {
+        let bytes = files.remove(path).ok_or_else(|| Error::ReadFile {
+            path: path.into(),
+            source: std::io::ErrorKind::NotFound.into(),
+        })?;
+        check_size(path, bytes.len() as u64, config)?;
+        Ok((Entry::from_bytes(path.as_str(), bytes)?, bytes.to_vec()))
+    })?;
+    match files.pop_first() {
+        Some((path, _)) => Err(Error::InvalidPath {
+            path: path.into_string(),
+            reason: format!("{MANIFEST_ENTRY_PATH} does not name it"),
+        }),
+        None => Ok(package),
+    }
+}
+
+/// Makes the package of a manifest, with what `read` gives for the files it names.
+fn assemble(
+    root: PackageRoot,
+    manifest_raw: Vec<u8>,
+    config: &Config,
+    keep_contents: bool,
+    mut read: impl FnMut(&Utf8Path) -> Result<(Entry, Vec<u8>)>,
+) -> Result<ResourcePackage> {
     let manifest = Manifest::parse_bytes(&manifest_raw)?;
 
     let mut declared: BTreeMap<&Utf8Path, &'static str> = BTreeMap::new();
@@ -88,9 +136,9 @@ pub fn load_dir_with_config(root: &Path, config: &Config) -> Result<ResourcePack
     let mut contents = BTreeMap::new();
     let mut total_size: u64 = 0;
     for (path, key) in declared {
-        let entry = match read_declared_file(root_path, path, config) {
+        let entry = match read(path) {
             Ok((entry, bytes)) => {
-                if config.keep_contents {
+                if keep_contents {
                     contents.insert(path.to_owned(), bytes);
                 }
                 entry
@@ -119,7 +167,7 @@ pub fn load_dir_with_config(root: &Path, config: &Config) -> Result<ResourcePack
     let digest = digest::digest_package(&manifest_raw, &files)?;
     Ok(ResourcePackage {
         manifest,
-        root: package_root,
+        root,
         digest,
         files,
         manifest_raw,
@@ -129,6 +177,16 @@ pub fn load_dir_with_config(root: &Path, config: &Config) -> Result<ResourcePack
 
 fn read_declared_file(root: &Path, path: &Utf8Path, config: &Config) -> Result<(Entry, Vec<u8>)> {
     let (full_path, size) = digest::resolve_regular_file(root, path)?;
+    check_size(path, size, config)?;
+    let bytes = std::fs::read(&full_path).map_err(|source| Error::ReadFile {
+        path: full_path,
+        source,
+    })?;
+    check_size(path, bytes.len() as u64, config)?;
+    Ok((Entry::from_bytes(path.as_str(), &bytes)?, bytes))
+}
+
+fn check_size(path: &Utf8Path, size: u64, config: &Config) -> Result<()> {
     if size > config.max_file_bytes {
         return Err(Error::FileTooLarge {
             path: path.to_string(),
@@ -136,18 +194,7 @@ fn read_declared_file(root: &Path, path: &Utf8Path, config: &Config) -> Result<(
             max: config.max_file_bytes,
         });
     }
-    let bytes = std::fs::read(&full_path).map_err(|source| Error::ReadFile {
-        path: full_path,
-        source,
-    })?;
-    if bytes.len() as u64 > config.max_file_bytes {
-        return Err(Error::FileTooLarge {
-            path: path.to_string(),
-            size: bytes.len() as u64,
-            max: config.max_file_bytes,
-        });
-    }
-    Ok((Entry::from_bytes(path.as_str(), &bytes)?, bytes))
+    Ok(())
 }
 
 /// Resolve a manifest file list path to an entry using an explicit root (helper for tests and

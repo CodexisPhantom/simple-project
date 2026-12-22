@@ -5,16 +5,20 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use sixm_resources::config::server_cfg::Action;
-use sixm_resources::{Backend, ResourceName, ResourcePackage};
+use sixm_resources::{Backend, Finding, Level, ResourceName, ResourcePackage};
 use sixm_security::ResourceId;
 use sixm_security::capability::{CapabilitySet, Side};
+use sixm_telemetry::SystemClock;
 
 use crate::call::{Caller, HostResult, missing};
+use crate::config::Config;
 use crate::convert::Bytes;
+use crate::error::Result;
 use crate::generated::api::Resources;
 use crate::generated::types::{ErrorKind, HostError, ResourceState};
 use crate::host::{LuaHost, Script};
 use crate::running::Running;
+use crate::vm::Vm;
 
 /// Orders that may wait for the end of a tick. A script that gives more is wrong.
 const MAX_ORDERS: usize = 64;
@@ -144,7 +148,10 @@ impl Resources for LocalResources {
 }
 
 /// The scripts of a package for one side, in order, each with its file.
-fn sources(package: &ResourcePackage, side: Side) -> Result<Vec<(&str, String)>, String> {
+fn sources(
+    package: &ResourcePackage,
+    side: Side,
+) -> std::result::Result<Vec<(&str, String)>, String> {
     let manifest = &package.manifest;
     let own = match side {
         Side::Server => &manifest.server_scripts,
@@ -158,8 +165,39 @@ fn sources(package: &ResourcePackage, side: Side) -> Result<Vec<(&str, String)>,
         let source = String::from_utf8(source).map_err(|_| format!("{file} is not UTF-8"))?;
         Ok((file.as_str(), source))
     });
-    let sources = sources.collect::<Result<_, String>>();
+    let sources = sources.collect::<std::result::Result<_, String>>();
     sources.map_err(|why| format!("{}: {why}", manifest.name))
+}
+
+/// Reads every script of a package without running any, and says where one makes no sense. The rest
+/// of what `sixm lint` finds comes from [`sixm_resources::lint()`].
+pub fn syntax(package: &ResourcePackage) -> Result<Vec<Finding>> {
+    let manifest = &package.manifest;
+    let mut findings = Vec::new();
+    let mut wrong = |file: &str, line, message| {
+        findings.push(Finding {
+            level: Level::Error,
+            file: file.into(),
+            line,
+            message,
+        });
+    };
+    let mut read = BTreeMap::new();
+    for side in [Side::Client, Side::Server] {
+        match sources(package, side) {
+            Ok(sources) => read.extend(sources),
+            Err(why) => wrong("resource.toml", None, why),
+        }
+    }
+    // Both sides read the same language.
+    let clock = Arc::new(SystemClock);
+    let vm = Vm::new(&manifest.name, Side::Server, &Config::default(), clock)?;
+    for (file, source) in read {
+        if let Err(error) = vm.compile(file, &source) {
+            wrong(file, Some(error.line), error.message);
+        }
+    }
+    Ok(findings)
 }
 
 fn scripts<'a>(sources: &'a [(&str, String)]) -> impl Iterator<Item = Script<'a>> {
@@ -167,7 +205,7 @@ fn scripts<'a>(sources: &'a [(&str, String)]) -> impl Iterator<Item = Script<'a>
 }
 
 impl Backend for LuaHost {
-    fn check(&mut self, package: &ResourcePackage) -> Result<(), String> {
+    fn check(&mut self, package: &ResourcePackage) -> std::result::Result<(), String> {
         let sources = sources(package, self.side())?;
         let checked = self.compile(&package.manifest, scripts(&sources));
         checked.map_err(|error| error.to_string())
@@ -177,7 +215,7 @@ impl Backend for LuaHost {
         &mut self,
         package: &Arc<ResourcePackage>,
         capabilities: CapabilitySet,
-    ) -> Result<ResourceId, String> {
+    ) -> std::result::Result<ResourceId, String> {
         let manifest = &package.manifest;
         let sources = sources(package, self.side())?;
         let scripts: Vec<_> = scripts(&sources).collect();
