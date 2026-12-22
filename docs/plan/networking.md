@@ -190,9 +190,9 @@ a server-side change, not a client release.
 A `Hello` that breaks the fixed layout is a `0x10`. The server closes with the same code once the peer
 has acknowledged the `Reject`, or after 1 s. Two closes carry no `Reject`: `0x20` when no complete
 `Hello` arrived in time, `0x21` when the source IP is over its connection rate (§2.4). An admitted
-session ends with `0x22` after too many rejections (§7.3), and with `0x23` when the client does not
-read its control stream and 512 messages wait: a lost `EntitySpawned` would leave the two ends with
-different handles.
+session ends with `0x22` after too many rejections (§7.3), with `0x24` and the words of a script that
+kicks its player, and with `0x23` when the client does not read its control stream and 512 messages
+wait: a lost `EntitySpawned` would leave the two ends with different handles.
 
 `Hello` validation is fail-closed and allocation-free: the fixed-layout reader checks the magic and
 every length field against the remaining bytes before reading a variable field, `ticket` is exactly
