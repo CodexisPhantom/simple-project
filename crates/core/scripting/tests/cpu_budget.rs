@@ -27,7 +27,7 @@ fn an_endless_loop_ends_and_says_where() {
     assert_eq!((&*error.file, error.line), ("server/main.lua", 3));
     assert!(error.message.contains("(5ms per tick)"), "{error}");
     let trace = &error.trace;
-    assert!(trace.contains("server/main.lua:3:") && trace.contains("server/main.lua:5:"));
+    assert!(trace.contains("server/main.lua:3  ") && trace.contains("server/main.lua:5  "));
 
     // The next tick has a budget of its own.
     run(&vm, 2, "for _ = 1, 100 do end").expect("a short one");

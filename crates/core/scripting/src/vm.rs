@@ -8,17 +8,12 @@ use sixm_resources::ResourceName;
 use sixm_security::capability::Side;
 use sixm_telemetry::Clock;
 
-use crate::budget::{Ended, Meter, Place, TickBudget};
+use crate::budget::{Ended, Meter, TickBudget};
 use crate::config::Config;
+use crate::diagnostics::{self, Origin};
 use crate::error::{Error, ErrorKind, Result, ScriptError};
 use crate::generated::types::HostError;
 use crate::sandbox;
-
-/// Between the message of an error and its trace.
-const TRACE: &str = "\nstack traceback:\n";
-
-/// How an error of the host starts when the resource lacks a capability.
-const DENIED: &str = "capability-denied: ";
 
 /// Whether a script ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,9 +75,9 @@ impl Vm {
         file: &str,
         source: &str,
     ) -> std::result::Result<Outcome, Box<ScriptError>> {
-        self.within(tick, |begin| {
+        self.within(tick, &Origin::CHUNK, |begin| {
             let chunk = self.lua.load(source).set_mode(ChunkMode::Text);
-            let chunk = chunk.set_name(format!("@{}/{file}", self.resource));
+            let chunk = chunk.set_name(diagnostics::chunk_name(&self.resource, file));
             let main = chunk.into_function();
             // The tick pays for the compiler, but a long file still gets its time to run.
             begin();
@@ -97,14 +92,16 @@ impl Vm {
         })
     }
 
-    /// Lets `thread` go on until it yields or ends. One that starts gets the `arguments`.
+    /// Lets `thread`, which came from `origin`, go on until it yields or ends. One that starts gets
+    /// the `arguments`.
     pub(crate) fn resume(
         &self,
         tick: &mut TickBudget,
         thread: &Thread,
         arguments: MultiValue,
+        origin: &Origin,
     ) -> std::result::Result<Outcome, Box<ScriptError>> {
-        self.within(tick, |begin| {
+        self.within(tick, origin, |begin| {
             begin();
             Ok(go_on(thread, arguments)?.0)
         })
@@ -136,7 +133,7 @@ impl Vm {
         let took = self.meter.since(started);
         ran.map_err(|error| {
             let is_excused = ended.is_excused;
-            let error = self.explain(error, ended);
+            let error = self.explain(error, ended, &Origin::EXPORT);
             match error.kind {
                 // The other one began earlier, so its time is always over first. Who used most of
                 // it is to blame, and only that one.
@@ -162,6 +159,7 @@ impl Vm {
     fn within(
         &self,
         tick: &mut TickBudget,
+        origin: &Origin,
         work: impl FnOnce(&dyn Fn()) -> mlua::Result<Outcome>,
     ) -> std::result::Result<Outcome, Box<ScriptError>> {
         if !tick.asks_room() {
@@ -174,7 +172,7 @@ impl Vm {
         tick.charge(self.meter.since(started), ran.is_ok());
         ran.map_err(|error| {
             let is_excused = ended.is_excused;
-            let error = self.explain(error, ended);
+            let error = self.explain(error, ended, origin);
             match error.kind {
                 ErrorKind::Budget if is_excused => {}
                 ErrorKind::Budget => self.meter.overran(tick.number()),
@@ -212,52 +210,46 @@ impl Vm {
 
     /// An error of the host itself on behalf of the resource, which no line of a script raised.
     pub(crate) fn host_error(&self, error: &HostError) -> ScriptError {
+        let message = error.to_string();
+        self.error(diagnostics::kind_of(&message), message)
+    }
+
+    fn error(&self, kind: ErrorKind, message: String) -> ScriptError {
         ScriptError {
             resource: self.resource.clone(),
             side: self.side,
             file: "".into(),
             line: 0,
-            kind: ErrorKind::Runtime,
-            message: error.to_string(),
+            kind,
+            message,
             trace: String::new(),
         }
     }
 
-    fn explain(&self, error: mlua::Error, ended: Ended) -> ScriptError {
-        let (place, kind, message) = if let Some(place) = ended.spent {
+    fn explain(&self, error: mlua::Error, ended: Ended, origin: &Origin) -> ScriptError {
+        if let Some(place) = ended.spent {
             let time = self.config.cpu_deadline(self.side);
             let message = format!("CPU budget exceeded ({time:?} per tick)");
-            (place, ErrorKind::Budget, message)
-        } else if is_out_of_memory(&error) {
+            return self.error(ErrorKind::Budget, message).at(&place, origin);
+        }
+        if is_out_of_memory(&error) {
             let mib = self.config.max_memory(self.side) as f64 / f64::from(1 << 20);
             let mut place = ended.filling.unwrap_or_default();
             if place.trace.is_empty() {
                 "(there was no memory left for one)".clone_into(&mut place.trace);
             }
             let message = format!("memory limit exceeded ({mib} MiB)");
-            (place, ErrorKind::MemoryLimit, message)
-        } else {
-            let (place, message) = read(&error);
-            // What a script caught is not what ended it.
-            match ended.refusal.filter(|it| message.ends_with(&it.0)) {
-                Some((refusal, place)) => (place, ErrorKind::Sandbox, refusal),
-                None if message.starts_with(DENIED) => {
-                    (place, ErrorKind::CapabilityDenied, message)
-                }
-                None => (place, ErrorKind::Runtime, message),
+            let error = self.error(ErrorKind::MemoryLimit, message);
+            return error.at(&place, origin);
+        }
+        let (place, message) = diagnostics::read(&error);
+        // What a script caught is not what ended it.
+        match ended.refusal.filter(|it| message.ends_with(&it.0)) {
+            Some((refusal, place)) => self.error(ErrorKind::Sandbox, refusal).at(&place, origin),
+            None => {
+                let kind = diagnostics::kind_of(&message);
+                self.error(kind, message).at(&place, origin)
             }
-        };
-        let of_resource = format!("{}/", self.resource);
-        let file = place.chunk.strip_prefix(&of_resource);
-        let title = "stack traceback:\n";
-        ScriptError {
-            resource: self.resource.clone(),
-            side: self.side,
-            file: file.unwrap_or(&place.chunk).into(),
-            line: place.line,
-            kind,
-            message,
-            trace: place.trace.trim_start_matches(title).to_owned(),
         }
     }
 }
@@ -279,41 +271,4 @@ fn is_out_of_memory(error: &mlua::Error) -> bool {
         mlua::Error::CallbackError { cause, .. } => is_out_of_memory(cause),
         _ => false,
     }
-}
-
-/// Takes the text of an error apart: `<resource>/<file>:<line>: <message>`, then the trace.
-fn read(error: &mlua::Error) -> (Place, String) {
-    let text = match error {
-        mlua::Error::RuntimeError(text) => text.clone(),
-        mlua::Error::SyntaxError { message, .. } => message.clone(),
-        mlua::Error::CallbackError { traceback, cause } => {
-            let cause = cause.to_string();
-            format!(
-                "{}\n{traceback}",
-                cause.trim_start_matches("runtime error: ")
-            )
-        }
-        other => other.to_string(),
-    };
-    let (text, trace) = text.split_once(TRACE).unwrap_or((&text, ""));
-    let (chunk, line, message) = position(text).unwrap_or_else(|| {
-        // The host raised it: the first line of a script in the trace is the one that called.
-        let calls = trace.lines().map(str::trim_start);
-        let mut calls = calls.filter(|call| !call.starts_with('['));
-        let (chunk, line, _) = calls.find_map(position).unwrap_or_default();
-        (chunk, line, text)
-    });
-    let place = Place {
-        chunk: chunk.to_owned(),
-        line,
-        trace: trace.to_owned(),
-    };
-    (place, message.to_owned())
-}
-
-/// `<chunk>:<line>: <rest>`.
-fn position(text: &str) -> Option<(&str, u32, &str)> {
-    let (chunk, rest) = text.split_once(':')?;
-    let (line, rest) = rest.split_once(": ")?;
-    Some((chunk, line.parse().ok()?, rest))
 }

@@ -149,7 +149,7 @@ fn answer(
     let checked = export.returns.check(&given).map_err(|why| {
         let (resource, name) = (caller.resource(), &export.name);
         let why = format!("what `{name}` of `{resource}` answered: {why}");
-        HostError::new(ErrorKind::InvalidArgument, why)
+        HostError::new(ErrorKind::SchemaMismatch, why)
     })?;
     let value = checked.into_iter().flatten().next();
     let fields = value
@@ -221,7 +221,7 @@ impl Exports for LocalExports {
         })?;
 
         let args = export.params.check(&export.by_name(args)?);
-        let args = args.map_err(|why| HostError::new(ErrorKind::InvalidArgument, why))?;
+        let args = args.map_err(|why| HostError::new(ErrorKind::SchemaMismatch, why))?;
         let thread = to.thread_of(&function)?;
         let arguments = to.values(args)?;
         let ran = {

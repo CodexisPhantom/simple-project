@@ -33,6 +33,7 @@ mod command;
 pub mod config;
 pub mod convar;
 mod convert;
+mod diagnostics;
 pub mod error;
 mod events;
 mod export;

@@ -14,6 +14,7 @@ use sixm_security::{ElementType, Field, FieldType, ResourceId};
 
 use crate::call::{Caller, HostResult, too_much};
 use crate::convert::IntoScript;
+use crate::diagnostics::Origin;
 use crate::error::{Error, Result};
 use crate::export::undeclared;
 use crate::generated::api::{Commands, Players};
@@ -239,7 +240,7 @@ impl LocalCommands {
             Ok(vec![(function, arguments)])
         };
         let runs = make().map_err(too_much)?;
-        self.scheduler.add_handlers(to.id(), runs)
+        self.scheduler.add_handlers(to.id(), &Origin::COMMAND, runs)
     }
 }
 
