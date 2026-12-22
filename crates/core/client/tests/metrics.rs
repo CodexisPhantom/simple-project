@@ -265,6 +265,11 @@ fn the_names_in_the_metrics_line() {
             "sixm_client_snapshot_bytes_count",
             "sixm_client_entities_remote",
             "sixm_client_entities_drawn",
+            "sixm_client_script_cpu_us_p50",
+            "sixm_client_script_cpu_us_p95",
+            "sixm_client_script_cpu_us_p99",
+            "sixm_client_script_cpu_us_max",
+            "sixm_client_script_cpu_us_count",
             "sixm_client_position_log_errors_total",
         ]
     );
