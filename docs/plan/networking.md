@@ -872,6 +872,7 @@ crates/core/net/src/
   config.rs          NetConfig
   transport.rs       Transport, ConnectionLike, Listener: the D16 replacement seam
   quic.rs            QuinnTransport, QuinnConnection: the only module that names quinn types
+  identity.rs        Fingerprint, PinStore, PinnedServer: which server key is trusted (security.md §7.3)
   datagram.rs        send and recv with the payload cap, no allocation on receive
   stream.rs          reliable length-prefixed channel
   handshake.rs       Hello/Welcome/Reject state machine
