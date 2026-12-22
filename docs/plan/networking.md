@@ -728,9 +728,13 @@ interp_delay = clamp(2 × snapshot_interval + jitter_p95, 2 × interval, 5 × in
 - The server sends `interp_delay_ms` in `Welcome`; a client may only widen it, never go below it, so
   both ends agree on what "inside the budget" means.
 - Between samples: linear interpolation of position and velocity, shortest-arc interpolation of
-  yaw/pitch/roll. Beyond the newest sample: hold for peds, then a 100 ms blend when a sample arrives;
-  linear velocity extrapolation for up to 100 ms for vehicles, because a car that keeps moving is a
-  better lie than a car that stops.
+  yaw/pitch/roll. Beyond the newest sample: hold for peds, linear velocity extrapolation for up to
+  100 ms for vehicles, because a car that keeps moving is a better lie than a car that stops. When a
+  sample arrives after that, both blend into it over 100 ms.
+- A change of `interp_delay` is spread out: the render time runs at most 10 % slower or faster than
+  time, so an entity never jumps because the link got worse.
+- Two samples more than 400 ms apart are not the ends of one movement (the entity was out of range, or
+  simulated here): the older ones are dropped.
 - Added display latency for a remote entity: one-way delay (50 ms at 100 ms RTT) + 100 ms buffer =
   150 ms. It is latency, not error: it does not enter the D1 comparison, which compares the owner's log
   with the observer's log at the same server tick.
@@ -915,6 +919,7 @@ crates/core/sync/src/
   delta.rs           write_record: one entity's delta against a baseline
   snapshot.rs        SnapshotBuilder: per-client snapshot assembly and datagram striping
   budget.rs          BandwidthBudget: per-client accounting and the ceiling
+  clock.rs           TickClock: which tick the server is in, never ahead of it; TickTime
   interpolation.rs   InterpolationBuffer, InterpolationClock, sampling and extrapolation
 
 crates/core/world/src/
@@ -932,8 +937,8 @@ crates/core/client/src/
   config.rs          ClientConfig
   environment.rs     the server's time of day and weather applied to the game (§4.1)
   connect.rs         ConnectState machine over sixm-net
-  session.rs         JoinedSession, server parameters, tick clock
-  entity.rs          RemoteEntity table, handle map, spawn and despawn through game-api
+  session.rs         Session: server parameters, replica, tick clock
+  entity.rs          RemoteEntities: table, spawn and despawn through game-api, moves per frame
   ownership.rs       Client-side ownership and seat state
   frame.rs           ClientFrame: one call per game frame, drains queues, drives game-api
   queue.rs           SPSC queues between the net thread and the game thread
@@ -944,7 +949,6 @@ apps/bot/src/
   run.rs             session bring-up, what a session does with each event, outcome
   live.rs            what comes next in real time: the network, the next tick
   bot.rs             one player without a socket: what it hears, what it says each tick
-  clock.rs           ServerClock: which tick the server is in, never ahead of it
   scenario.rs        scripted scenarios: idle, walk, vehicle_roundtrip, join_leave, load_step
   replay.rs          --replay driver: VirtualClock, ReplayTransport, digest, exit codes
   capture.rs         --record wiring
@@ -1209,8 +1213,14 @@ impl SnapshotBuilder {
 pub struct InterpolationBuffer;                   // at most 8 samples per entity, ring
 impl InterpolationBuffer {
     pub fn push(&mut self, tick: Tick, state: &EntityState);
-    pub fn sample(&self, render_time: f64, out: &mut EntityState) -> SampleResult;
-    pub fn observe_arrival(&mut self, tick: Tick, at: Instant);
+    /// Goes on from one call to the next: after a stall it blends.
+    pub fn sample(&mut self, at: TickTime) -> Option<Shown>;    // Shown { at, state, source }
+    pub fn depth(&self, at: TickTime) -> usize;
+}
+pub struct InterpolationClock;                    // one per session: jitter is of the link
+impl InterpolationClock {
+    pub fn observe_arrival(&mut self, tick: Tick, now_us: i64);
+    pub fn render_time(&mut self, now_us: i64) -> TickTime;
     pub fn delay_ms(&self) -> f32;
 }
 

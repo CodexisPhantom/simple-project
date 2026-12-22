@@ -38,6 +38,10 @@ pub struct Counts {
     /// Entities others simulate: now, and at most.
     pub remote: usize,
     pub most_remote: usize,
+    /// Entities without news in time, added up over the ticks.
+    pub stalled: u64,
+    /// The fewest states an entity had to be shown between (networking.md §9).
+    pub least_depth: Option<usize>,
     pub log: Option<PositionLogStats>,
 }
 
@@ -146,7 +150,8 @@ impl fmt::Display for Report {
         write!(
             f,
             " datagrams_in={} bytes_in={} datagrams_out={} bytes_out={} unreadable={} \
-             time_syncs={} players_joined={} players_left={} take_backs={} remote_max={}",
+             time_syncs={} players_joined={} players_left={} take_backs={} remote_max={} \
+             stalled={} depth_min={}",
             counts.datagrams_in,
             counts.bytes_in,
             counts.datagrams_out,
@@ -157,6 +162,8 @@ impl fmt::Display for Report {
             counts.players_left,
             counts.take_backs,
             counts.most_remote,
+            counts.stalled,
+            counts.least_depth.unwrap_or(0),
         )?;
         if let Some(SimConfig { up, down, seed }) = &self.link {
             let rtt = up.delay + down.delay;
@@ -277,6 +284,7 @@ mod tests {
             counts: Counts {
                 ticks: 200,
                 most_remote: 2,
+                least_depth: Some(3),
                 ..Counts::default()
             },
             jitter: Some(jitter),
@@ -291,7 +299,10 @@ mod tests {
             ),
             "{line}"
         );
-        assert!(line.ends_with(" take_backs=0 remote_max=2"), "{line}");
+        assert!(
+            line.ends_with(" take_backs=0 remote_max=2 stalled=0 depth_min=3"),
+            "{line}"
+        );
 
         report.jitter = Some(Jitter::default());
         report.counts.log = Some(PositionLogStats {

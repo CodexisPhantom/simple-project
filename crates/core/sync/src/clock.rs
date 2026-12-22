@@ -1,4 +1,4 @@
-//! Which tick the server is in.
+//! Which tick the server is in, as far as a client can tell (networking.md §4).
 
 use sixm_common::Tick;
 
@@ -9,12 +9,42 @@ const TOLERANCE: i64 = 2;
 /// and little next to a tick.
 const FORGET_US_PER_S: i64 = 500;
 
+/// A moment of the server's time: a tick, and the part of the next one that went by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TickTime {
+    /// The last whole tick.
+    pub tick: Tick,
+    /// From 0 to 1, without the 1.
+    pub fraction: f32,
+}
+
+impl TickTime {
+    /// Ticks since `tick`; negative when it is still to come.
+    pub fn since(self, tick: Tick) -> f32 {
+        self.tick.0.wrapping_sub(tick.0).cast_signed() as f32 + self.fraction
+    }
+
+    /// Ticks since `earlier`.
+    pub fn after(self, earlier: Self) -> f32 {
+        self.since(earlier.tick) - earlier.fraction
+    }
+}
+
+impl From<Tick> for TickTime {
+    fn from(tick: Tick) -> Self {
+        Self {
+            tick,
+            fraction: 0.0,
+        }
+    }
+}
+
 /// Counts the ticks of the server from what it sends.
 ///
 /// Everything the server says is late by the way it took, so the earliest arrival is the best
 /// measurement. The count stays behind the server by that shortest way, and never runs ahead.
 #[derive(Debug)]
-pub struct ServerClock {
+pub struct TickClock {
     tick_us: i64,
     /// The first tick heard of; the times below count from it.
     origin: Tick,
@@ -24,7 +54,7 @@ pub struct ServerClock {
     last: Option<i64>,
 }
 
-impl ServerClock {
+impl TickClock {
     /// Starts with the tick of `Welcome`, received at `now_us`.
     pub fn new(tick_hz: u16, tick: Tick, now_us: i64) -> Self {
         Self {
@@ -36,13 +66,28 @@ impl ServerClock {
         }
     }
 
-    /// The server was in `tick` when it sent what arrived at `now_us`.
-    pub fn heard(&mut self, tick: Tick, now_us: i64) {
+    /// The server was in `tick` when it sent what arrived at `now_us`. Gives by how much that was
+    /// later than the earliest arrival, in µs.
+    pub fn heard(&mut self, tick: Tick, now_us: i64) -> u32 {
         let ticks = i64::from(tick.0.wrapping_sub(self.origin.0).cast_signed());
         let offset = ticks * self.tick_us - now_us;
         let forgotten = (now_us - self.measured_us) * FORGET_US_PER_S / 1_000_000;
         self.offset_us = offset.max(self.offset_us - forgotten);
-        self.measured_us = now_us;
+        // Many arrivals in a row would each forget less than 1 µs, and so nothing in all.
+        if forgotten > 0 {
+            self.measured_us = now_us;
+        }
+        u32::try_from(self.offset_us - offset).unwrap_or(u32::MAX)
+    }
+
+    /// The time of the server `ago_us` before `now_us`.
+    pub fn at(&self, now_us: i64, ago_us: i64) -> TickTime {
+        let time = now_us - ago_us + self.offset_us;
+        let ticks = time.div_euclid(self.tick_us);
+        TickTime {
+            tick: self.origin.wrapping_add(ticks as u32),
+            fraction: time.rem_euclid(self.tick_us) as f32 / self.tick_us as f32,
+        }
     }
 
     /// The next tick to simulate. To be called once per tick; `None` when this side ran ahead and
@@ -68,7 +113,7 @@ mod tests {
     /// Runs ten minutes with a clock that is `drift` µs per second fast. Gives the ticks this side
     /// was behind at worst and at best, and the calls without the next tick.
     fn run(drift: i64) -> (i64, i64, usize) {
-        let mut clock = ServerClock::new(30, Tick(u32::MAX - 100), 7_000_000);
+        let mut clock = TickClock::new(30, Tick(u32::MAX - 100), 7_000_000);
         let (mut worst, mut best, mut jumps) = (i64::MIN, i64::MAX, 0);
         let mut last = None;
         for tick in 0..18_000_i64 {

@@ -1787,6 +1787,7 @@ name = "sixm-bot"
 version = "0.1.0"
 dependencies = [
  "rcgen",
+ "sixm-client-core",
  "sixm-common",
  "sixm-game-api",
  "sixm-net",
@@ -1835,7 +1836,11 @@ dependencies = [
 name = "sixm-client-core"
 version = "0.1.0"
 dependencies = [
+ "sixm-common",
  "sixm-game-api",
+ "sixm-proto",
+ "sixm-sync",
+ "sixm-telemetry",
  "tracing",
 ]
 

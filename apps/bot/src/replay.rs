@@ -8,7 +8,6 @@ use std::{fs, io};
 
 use sixm_net::ConnectionLike;
 use sixm_net::record::{RecordError, RecordKind, Replay, Step};
-use sixm_proto::ControlMessage;
 use sixm_telemetry::{Clock, VirtualClock};
 use sixm_world::digest::DIGEST_PERIOD_TICKS;
 use sixm_world::first_divergence;
@@ -81,8 +80,8 @@ struct ReplayDriver {
     connection: u32,
     /// The first step of the next connection.
     ahead: Option<Step>,
-    /// A message, until the reading of the clock that belongs to it.
-    heard: Option<ControlMessage>,
+    /// A message or a datagram, until the reading of the clock that belongs to it.
+    heard: Option<Event>,
     is_over: bool,
     ticks: u32,
     digest: String,
@@ -158,12 +157,12 @@ impl Driver for ReplayDriver {
             }
             self.clock.advance(step.elapsed_us);
             match step.kind {
-                RecordKind::StreamIn => self.heard = messages.next().await,
-                RecordKind::Clock => {
-                    return self.heard.take().map_or(Event::Tick, Event::Message);
+                RecordKind::StreamIn => {
+                    self.heard = messages.next().await.map(Event::Message);
                 }
+                RecordKind::Clock => return self.heard.take().unwrap_or(Event::Tick),
                 _ => match conn.recv_datagram().await {
-                    Ok(datagram) => return Event::Datagram(datagram),
+                    Ok(datagram) => self.heard = Some(Event::Datagram(datagram)),
                     Err(error) => return Event::Ended(error.to_string()),
                 },
             }
