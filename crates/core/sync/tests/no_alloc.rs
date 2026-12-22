@@ -8,8 +8,9 @@ use std::cell::Cell;
 
 use scene::Scene;
 use sixm_common::Tick;
+use sixm_proto::ControlMessage;
 use sixm_proto::control::{Seat, TakebackReason};
-use sixm_sync::{Limits, Update, Validator, Verdict};
+use sixm_sync::{Intake, Limits, Screened, Update, Validator, Verdict};
 use sixm_telemetry::metrics::Registry;
 use sixm_world::StateClaim;
 use town::{ANA, BEN, CLEO, Town};
@@ -113,4 +114,36 @@ fn no_alloc_in_the_validation_pass() {
     }
     let allocations = ALLOCATIONS.with(Cell::get) - before;
     assert_eq!((accepted, rejects.get(), allocations), (295, 5, 0));
+}
+
+#[test]
+fn no_alloc_when_messages_are_refused() {
+    let rejects = Registry::new().counter("rejects").expect("new registry");
+    let mut validator = Validator::new(Limits::default(), rejects);
+    let mut intake = Intake::new(&Limits::default(), Tick(0));
+    let request = ControlMessage::SeatRequest {
+        vehicle: 1,
+        seat: Seat::Driver,
+    };
+    let server_only = ControlMessage::EntityExit { entity: 1 };
+    let before = ALLOCATIONS.with(Cell::get);
+    let mut refused = 0;
+    for tick in 0..100 {
+        let now = Tick(tick);
+        let screened = [
+            intake.control(&request, now),
+            intake.control(&server_only, now),
+            intake.flooded(now),
+        ];
+        for screened in screened {
+            if let Screened::Refuse(reason) = screened {
+                validator.refuse(ANA, now, reason);
+                refused += 1;
+            }
+        }
+    }
+    let allocations = ALLOCATIONS.with(Cell::get) - before;
+    assert_eq!(rejects.get(), refused);
+    assert!(refused > 100, "{refused}");
+    assert_eq!(allocations, 0);
 }
