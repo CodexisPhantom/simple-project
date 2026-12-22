@@ -22,6 +22,17 @@ pub enum Cheat {
     Replay,
     /// Puts its ped somewhere else.
     Leap,
+    /// Sends net events far faster than it may. The server ends that.
+    EventFlood,
+    /// Sends net events with garbage in them. The server ends that too.
+    EventFuzz,
+}
+
+impl Cheat {
+    /// Whether the server has to end the session.
+    pub fn is_ended(self) -> bool {
+        matches!(self, Self::Flood | Self::EventFlood | Self::EventFuzz)
+    }
 }
 
 /// One session of a modified client.
@@ -57,7 +68,7 @@ impl Cheater {
                 FLOOD - 1
             }
             Cheat::Replay if elapsed >= KEPT_AT => 1,
-            Cheat::Replay | Cheat::Leap => 0,
+            Cheat::Replay | Cheat::Leap | Cheat::EventFlood | Cheat::EventFuzz => 0,
         };
         if times > 0 && self.kept.is_empty() {
             self.kept.extend_from_slice(update);

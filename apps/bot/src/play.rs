@@ -123,7 +123,8 @@ fn play_with(driver: &mut LiveDriver, options: &Options) -> Result<Report, RunEr
     let recorded = recording.map(capture::finish);
     let samples = metrics.map(MetricsLog::finish).transpose()?;
     let mut report = played?;
-    if options.scenario.cheat(options.part) == Some(Cheat::Flood) && report.ended.is_none() {
+    let cheat = options.scenario.cheat(options.part);
+    if cheat.is_some_and(Cheat::is_ended) && report.ended.is_none() {
         return Err(RunError::FloodGoesOn);
     }
     tracing::info!(stats = ?report.counts.slowest_frame, "the slowest frame");

@@ -6,8 +6,7 @@ use std::collections::BTreeSet;
 use super::golden::{GeneratedFile, HEADER};
 use super::rust_api::{answer, is_lent};
 use super::source::{
-    SERVED_BY_HOST, SHARED_BY_HOST, Source, capability_variant, functions, mentioned, pascal,
-    rust_type, snake,
+    SERVED_BY_HOST, Source, capability_variant, functions, mentioned, pascal, rust_type, snake,
 };
 use super::wit_model::{Function, Interface};
 
@@ -63,9 +62,7 @@ fn render_globals(source: &Source<'_>) -> String {
         ));
         for interface in source.imports(world) {
             let module = snake(&interface.name);
-            let is_local = [SERVED_BY_HOST, SHARED_BY_HOST]
-                .concat()
-                .contains(&interface.name.as_str());
+            let is_local = SERVED_BY_HOST.contains(&interface.name.as_str());
             let from = if is_local {
                 format!("host.{module}")
             } else {

@@ -18,13 +18,12 @@ exit criterion names first ("net events with schemas").
 
 ## Scope
 
-- `crates/core/scripting/src/events.rs`: `RegisterNetEvent`, `TriggerServerEvent`,
+- `crates/core/scripting/src/net.rs`: `RegisterNetEvent`, `TriggerServerEvent`,
   `TriggerClientEvent`, the declared-direction check, the undeclared-event refusal at start, the
   per-event and per-session bucket wiring, the violation counting and the disconnect policy.
-- `crates/core/scripting/src/host.rs`: `dispatch_event` on the server and the client's send path, each
-  handler in its own `xpcall`.
-- `crates/core/proto`: the event frame the payload travels in, if M3-001 did not reserve it; the
-  resource-scoped attachment of a frame to a session's resource set.
+- `crates/core/scripting/src/host.rs`: `receive` on the server, `hear` on the client and
+  `take_outgoing` on both, each handler a thread of its own.
+- `crates/core/proto`: the control messages `NetEvent`, `ResourceStarted` and `ResourceStopped`.
 - `crates/core/scripting/benches/event.rs`: `event/net_round_trip`.
 - `sixm-bot` scenario: two bots exchanging events at the limit for 60 s (uses M3-008's fake game).
 
@@ -41,19 +40,20 @@ exit criterion names first ("net events with schemas").
 - `cargo test -p sixm-scripting --test net_events` asserts a declared direction is enforced (a client
   cannot send a `server_to_client` event), an undeclared event is refused at start rather than at the
   first trigger, and a handler error produces a `ScriptError` on the receiving side only.
-- `cargo test -p sixm-resources --test event_direction` proves a manifest declaring the same event for
+- The unit tests of `sixm-resources` `manifest/event.rs` prove a manifest declaring the same event for
   both directions is rejected.
 - End to end over loopback QUIC: `cargo test -p sixm-server --test event_round_trip` sends a
-  client-to-server event from a `sixm-bot` client and observes the handler run; an over-rate trigger and
+  client-to-server event from a client over `sixm-net` and observes the handler run; an over-rate trigger and
   a schema-violating payload are both dropped and counted, the second with the event name and the
   offending field in the log.
-- The `sixm-bot` scenario asserts 512 events/s from two bots for 60 s: no disconnect, the aggregate
-  bucket holds, and the two threshold disconnects are observed in a separate deliberate flood run.
+- The `sixm-bot` scenario `events`: two bots send the 64 events/s a client may, get every answer and
+  keep their session. A third floods and a fourth sends garbage, and each loses its session with the
+  reason of its threshold.
 - `cargo bench -p sixm-scripting --bench event` asserts `event/net_round_trip` <= 5 µs server side and
   that a 512-event second stays inside 2% of the scripting slice
   ([scripting.md](../scripting.md#6-tests-and-benchmarks) step 9).
-- Allocation-free steady state: a test build with the counting allocator records 0 allocations per tick
-  while events at the limit flow (B8).
+- `cargo test -p sixm-scripting --test net_events_alloc`: a refused event allocates nothing (B8). One
+  that is delivered needs a table in the state of its resource.
 - A client that was never told about a resource cannot send for it: asserted in the round-trip test.
 
 ## Notes / references
@@ -66,8 +66,5 @@ exit criterion names first ("net events with schemas").
   86 µs. At 64 players the same rate is 683 µs, 17% of the slice — an open question in
   [scripting.md](../scripting.md#7-spike-dependencies) that M9 answers; the validator may need a fast
   path or the default rate must drop.
-- Open question: whether the protocol needs resource-scoped multiplexing (a channel id in `sixm-proto`)
-  or a client's resource set can be attributed per session. Recorded in
-  [scripting.md](../scripting.md#7-spike-dependencies) as depending on M3's session and version work.
 - Bandwidth: the 10% share of B6 is M3's to set; if 64 events/s at 1 KiB does not fit, the defaults of
   §10.1 move ([scripting.md](../scripting.md#open-questions) question 10).

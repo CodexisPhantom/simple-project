@@ -1,7 +1,7 @@
 //! Handshake header, reject codes and control-stream framing.
 
 use crate::error::{Error, Result};
-use crate::limits::{MAX_CONTROL_FRAME, MAX_NAME_BYTES};
+use crate::limits::{MAX_CONTROL_FRAME, MAX_EVENT_PAYLOAD, MAX_NAME_BYTES};
 use crate::version::{ProtocolVersion, decode_version, encode_version};
 
 pub use crate::generated::control::{
@@ -239,7 +239,9 @@ trait ControlNameFields {
     where
         Self: 'a;
 
-    fn joined_name(&self) -> Option<&str>;
+    /// The one name of a message that says who or what came.
+    fn arrived_name(&self) -> Option<&str>;
+    fn event_payload(&self) -> Option<&[u8]>;
     fn advertised_resource(&self) -> Option<&Self::Advertised<'_>>;
     fn failed_resource(&self) -> Option<&str>;
 }
@@ -250,9 +252,16 @@ impl ControlNameFields for ControlMessage {
     where
         Self: 'a;
 
-    fn joined_name(&self) -> Option<&str> {
+    fn arrived_name(&self) -> Option<&str> {
         match self {
-            Self::PlayerJoined { name, .. } => Some(name.as_str()),
+            Self::PlayerJoined { name, .. } | Self::ResourceStarted { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
+    fn event_payload(&self) -> Option<&[u8]> {
+        match self {
+            Self::NetEvent { payload, .. } => Some(payload),
             _ => None,
         }
     }
@@ -278,9 +287,16 @@ impl<'wire> ControlNameFields for ControlMessageWire<'wire> {
     where
         Self: 'a;
 
-    fn joined_name(&self) -> Option<&str> {
+    fn arrived_name(&self) -> Option<&str> {
         match self {
-            Self::PlayerJoined { name, .. } => Some(*name),
+            Self::PlayerJoined { name, .. } | Self::ResourceStarted { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
+    fn event_payload(&self) -> Option<&[u8]> {
+        match self {
+            Self::NetEvent { payload, .. } => Some(payload),
             _ => None,
         }
     }
@@ -300,13 +316,21 @@ impl<'wire> ControlNameFields for ControlMessageWire<'wire> {
     }
 }
 
-/// Checks every name field of either form of a control message against
-/// [`MAX_NAME_BYTES`]. File paths are not names: they are bounded by
+/// Checks the payload of a net event against [`MAX_EVENT_PAYLOAD`], and every name field of either
+/// form of a control message against [`MAX_NAME_BYTES`]. File paths are not names: they are bounded by
 /// [`MAX_CONTROL_FRAME`], not the 64-byte name cap (networking.md §2.4, §4.2;
 /// scripting.md §8).
-fn validate_names<M: ControlNameFields>(message: &M) -> Result<()> {
-    if let Some(name) = message.joined_name() {
+fn validate_lengths<M: ControlNameFields>(message: &M) -> Result<()> {
+    if let Some(name) = message.arrived_name() {
         check_name(name)?;
+    }
+    if let Some(payload) = message.event_payload()
+        && payload.len() > MAX_EVENT_PAYLOAD
+    {
+        return Err(Error::EventTooLarge {
+            len: payload.len(),
+            max: MAX_EVENT_PAYLOAD,
+        });
     }
     if let Some(resource) = message.advertised_resource() {
         check_name(resource.name())?;
@@ -330,7 +354,7 @@ fn validate_names<M: ControlNameFields>(message: &M) -> Result<()> {
 /// The reliable stream owns the length prefix; this function enforces the
 /// 4 KiB control-frame cap and the 64-byte name cap before writing.
 pub fn frame_control(message: &ControlMessage, out: &mut [u8]) -> Result<usize> {
-    validate_names(message)?;
+    validate_lengths(message)?;
     let encoded = bitcode::encode(message);
     if encoded.len() > MAX_CONTROL_FRAME {
         return Err(Error::ControlFrameTooLarge {
@@ -370,7 +394,7 @@ pub fn read_control(bytes: &[u8]) -> Result<ControlMessage> {
     let wire: ControlMessageWire<'_> = bitcode::decode(bytes).map_err(|source| Error::Bitcode {
         reason: source.to_string(),
     })?;
-    validate_names(&wire)?;
+    validate_lengths(&wire)?;
     Ok(wire.into_owned())
 }
 
@@ -465,6 +489,20 @@ impl ControlMessageWire<'_> {
                 digest,
                 file: file.map(str::to_owned),
                 reason,
+            },
+            Self::ResourceStarted { resource, name } => ControlMessage::ResourceStarted {
+                resource,
+                name: name.to_owned(),
+            },
+            Self::ResourceStopped { resource } => ControlMessage::ResourceStopped { resource },
+            Self::NetEvent {
+                resource,
+                event,
+                payload,
+            } => ControlMessage::NetEvent {
+                resource,
+                event,
+                payload,
             },
         }
     }

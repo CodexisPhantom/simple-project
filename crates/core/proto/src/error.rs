@@ -69,6 +69,14 @@ pub enum Error {
         /// Maximum accepted name length.
         max: usize,
     },
+    /// The payload of a net event exceeded [`crate::limits::MAX_EVENT_PAYLOAD`].
+    #[error("event payload is {len} bytes, over the {max}-byte cap")]
+    EventTooLarge {
+        /// Actual payload length in bytes.
+        len: usize,
+        /// Maximum accepted payload length.
+        max: usize,
+    },
     /// The caller's output slice could not hold the encoded bytes.
     #[error("output buffer is {capacity} bytes; need {needed}")]
     BufferTooSmall {

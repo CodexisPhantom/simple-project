@@ -23,12 +23,16 @@ sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
 sixm-game-api = { path = "../../crates/core/game-api", version = "0.1.0", features = ["fake"] }
 sixm-net = { path = "../../crates/core/net", version = "0.1.0" }
 sixm-proto = { path = "../../crates/core/proto", version = "0.1.0" }
+sixm-security = { path = "../../crates/core/security", version = "0.1.0" }
 sixm-sync = { path = "../../crates/core/sync", version = "0.1.0" }
 sixm-telemetry = { version = "0.1.0", path = "../../crates/core/telemetry" }
 sixm-world = { path = "../../crates/core/world", version = "0.1.0" }
 
 [dev-dependencies]
 rcgen = { workspace = true }
+
+sixm-resources = { path = "../../crates/core/resources", version = "0.1.0" }
+sixm-scripting = { path = "../../crates/core/scripting", version = "0.1.0" }
 
 [lints]
 workspace = true
