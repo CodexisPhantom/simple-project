@@ -103,6 +103,39 @@ fn refill_after_one_interval_admits_exactly_one() {
     assert!(limiter.take(key, &policy).is_err());
 }
 
+/// `rate = 8, burst = 16`, the declaration most events have.
+#[test]
+fn a_declared_rate_admits_its_burst_then_exactly_its_rate() {
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let mut limiter = RateLimiter::new(Arc::clone(&clock) as Arc<dyn Clock>);
+    let key = event_key(5);
+    let policy = RatePolicy::new(8, 16);
+    assert_eq!(policy, RatePolicy::with_double_burst(8));
+    let mut admitted = || {
+        (0..100)
+            .filter(|_| limiter.take(key, &policy).is_ok())
+            .count()
+    };
+
+    assert_eq!(admitted(), 16, "the burst");
+    clock.advance(124_999);
+    assert_eq!(admitted(), 0, "one microsecond early");
+    clock.advance(1);
+    assert_eq!(admitted(), 1);
+    // A pause gives its permits back up to the burst and no further.
+    for (seconds, permits) in [(1, 8), (10, 16), (60, 16)] {
+        clock.advance(seconds * US_PER_SECOND);
+        assert_eq!(admitted(), permits, "after {seconds} s");
+    }
+    // Sixty seconds of a client that never stops asking.
+    let mut sustained = 0;
+    for _ in 0..600 {
+        clock.advance(US_PER_SECOND / 10);
+        sustained += admitted();
+    }
+    assert_eq!(sustained, 480);
+}
+
 #[test]
 fn zero_burst_policy_never_admits_and_reports_no_retry() {
     let clock = Arc::new(VirtualClock::new(0, 0));

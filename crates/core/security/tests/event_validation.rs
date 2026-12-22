@@ -11,7 +11,7 @@ use sixm_security::event::decode::tag;
 use sixm_security::{
     BucketKey, DeclarationError, DeclaredEvents, Direction, ElementType, Error, EventDeclaration,
     EventId, EventSchema, Field, FieldType, FloatKind, FloatRange, IntKind, IntRange, Limits,
-    RatePolicy, ResourceId, Scalar, TextBounds, ViolationKind,
+    RatePolicy, ResourceId, Scalar, TextBounds, Value, ViolationKind,
 };
 
 thread_local! {
@@ -708,4 +708,222 @@ fn a_damaged_payload_never_panics() {
             }
         }
     }
+}
+
+/// Every field type at once, nested to the documented depth.
+fn everything() -> EventSchema {
+    let text = |min, max| TextBounds { min, max };
+    let literals = vec!["left".to_owned(), "right".to_owned()];
+    let levels = [
+        Field::required("a.b.c.d", FieldType::Bool),
+        Field::optional("a.b.c.e", FieldType::Bool),
+        Field::optional("a.x", FieldType::Bool),
+        // Sorts between `a` and `a.b`, and must not split the table of `a`.
+        Field::required("a-b", FieldType::Bool),
+    ];
+    let mut fields = vec![
+        Field::required("u8", int(IntKind::U8, 0, 200)),
+        Field::required("u16", int(IntKind::U16, 0, 65_535)),
+        Field::required("u32", int(IntKind::U32, 0, 100_000)),
+        Field::required("i64", int(IntKind::I64, i64::MIN, i64::MAX)),
+        Field::required("f32", FieldType::Float(FloatRange::full(FloatKind::F32))),
+        Field::required("f64", FieldType::Float(FloatRange::full(FloatKind::F64))),
+        Field::required("text", FieldType::Text(text(1, 8))),
+        Field::required("side", FieldType::Enum(literals)),
+        Field::required("at", FieldType::Vector3),
+        Field::required("who", FieldType::Player),
+        Field::required("what", FieldType::Entity),
+        Field::required(
+            "ids",
+            FieldType::List(ElementType::Int(IntRange::full(IntKind::U16))),
+        ),
+        Field::required("names", FieldType::List(ElementType::Text(text(0, 4)))),
+        Field::required("cars", FieldType::List(ElementType::Entity)),
+    ];
+    fields.extend(levels);
+    schema(fields)
+}
+
+#[test]
+fn what_is_encoded_validates_to_the_same_values() {
+    let schema = everything();
+    let entity = EntityId::new(7, 9).expect("valid id");
+    let ids = [Value::Int(0), Value::Int(65_535)];
+    let names = [Value::Text(""), Value::Text("é")];
+    let cars = [Value::Entity(entity)];
+    // In no particular order.
+    let values = [
+        ("who", Value::Player(PlayerId(3))),
+        ("a.b.c.d", Value::Bool(true)),
+        ("a-b", Value::Bool(false)),
+        ("u8", Value::Int(200)),
+        ("u16", Value::Int(65_535)),
+        ("u32", Value::Int(100_000)),
+        ("i64", Value::Int(i64::MIN)),
+        ("f32", Value::Float(0.5)),
+        ("f64", Value::Float(-0.1)),
+        ("text", Value::Text("bonjour")),
+        ("side", Value::Text("right")),
+        ("at", Value::Position([1.0, -2.0, 3.5])),
+        ("what", Value::Entity(entity)),
+        ("ids", Value::List(&ids)),
+        ("names", Value::List(&names)),
+        ("cars", Value::List(&cars)),
+    ];
+    let encoded = schema.encode(&values).expect("valid values");
+    let payload = schema.validate(encoded.as_bytes()).expect("valid payload");
+    assert_eq!(payload.iter().count(), values.len());
+    let same = |sent: &Value<'_>, received: Scalar<'_>| match (*sent, received) {
+        (Value::Bool(a), Scalar::Bool(b)) => a == b,
+        (Value::Int(a), Scalar::Int(b)) => a == b,
+        (Value::Float(a), Scalar::Float(b)) => a == b,
+        (Value::Text(a), Scalar::Text(b) | Scalar::Literal(b)) => a == b,
+        (Value::Position(a), Scalar::Position(b)) => a == b,
+        (Value::Entity(a), Scalar::Entity(b)) => a == b,
+        (Value::Player(a), Scalar::Player(b)) => a == b,
+        _ => false,
+    };
+    for (name, sent) in &values {
+        let received = payload.get(name).expect("present");
+        let equal = match (sent, received) {
+            (Value::List(sent), Scalar::List(received)) => {
+                sent.len() == received.len()
+                    && sent.iter().zip(received.iter()).all(|(a, b)| same(a, b))
+            }
+            _ => same(sent, received),
+        };
+        assert!(equal, "{name}: {sent:?} became {received:?}");
+    }
+    for absent in ["a.b.c.e", "a.x"] {
+        assert_eq!(payload.get(absent), None);
+    }
+    // One value set has one encoding, whatever its order.
+    let mut reversed = values;
+    reversed.reverse();
+    assert_eq!(schema.encode(&reversed), Ok(encoded));
+}
+
+#[test]
+fn an_encoded_payload_has_the_documented_bytes() {
+    let encoded = transfer()
+        .encode(&[
+            ("target.id", Value::Player(PlayerId(1))),
+            ("amount", Value::Int(5)),
+        ])
+        .expect("valid values");
+    let expected = table(&[
+        entry("amount", tag::U8, &[5]),
+        target(&[entry("id", tag::PLAYER, &[1, 0, 0, 0])]),
+    ]);
+    assert_eq!(encoded.as_bytes(), expected);
+}
+
+#[test]
+fn a_value_that_would_be_refused_is_not_sent() {
+    let schema = everything();
+    let refused = |name: &str, value: Value<'_>| {
+        let error = schema
+            .encode(&[(name, value)])
+            .expect_err("must be refused");
+        assert_eq!(error.field.as_str(), name, "{error}");
+        error.kind
+    };
+    let wrong = |expected, found| ViolationKind::WrongType { expected, found };
+    let long = "x".repeat(70_000);
+    let many = [Value::Int(1); 65];
+    for (name, value, kind) in [
+        // Past the declared range, and past the width.
+        ("u8", Value::Int(201), ViolationKind::OutOfRange),
+        ("u8", Value::Int(256), ViolationKind::OutOfRange),
+        ("u16", Value::Int(-1), ViolationKind::OutOfRange),
+        ("u32", Value::Int(1 << 32), ViolationKind::OutOfRange),
+        ("f32", Value::Float(1e300), ViolationKind::OutOfRange),
+        ("f64", Value::Float(f64::NAN), ViolationKind::OutOfRange),
+        (
+            "at",
+            Value::Position([0.0, f32::INFINITY, 0.0]),
+            ViolationKind::OutOfRange,
+        ),
+        ("side", Value::Text("up"), ViolationKind::NotALiteral),
+        ("u8", Value::Text("1"), wrong("u8", tag::TEXT)),
+        ("text", Value::Int(1), wrong("string", tag::I64)),
+        ("who", Value::Int(1), wrong("player", tag::I64)),
+        ("ids", Value::Int(1), wrong("list", tag::I64)),
+        ("ids", Value::List(&[Value::Bool(true)]), wrong("u16", 1)),
+        (
+            "ids",
+            Value::List(&many),
+            ViolationKind::TooManyElements { count: 65, max: 64 },
+        ),
+        ("nobody", Value::Int(1), ViolationKind::UnknownField),
+        ("a", Value::Int(1), ViolationKind::UnknownField),
+    ] {
+        assert_eq!(refused(name, value), kind, "{name} {value:?}");
+    }
+    assert!(matches!(
+        refused("text", Value::Text(&long)),
+        ViolationKind::PayloadTooLarge { .. }
+    ));
+    let bounds = ViolationKind::TextLength {
+        len: 9,
+        min: 1,
+        max: 8,
+    };
+    assert_eq!(refused("text", Value::Text("123456789")), bounds);
+
+    let amount = ("amount", Value::Int(1));
+    let error = |values: &[(&str, Value<'_>)]| transfer().encode(values).unwrap_err();
+    assert_eq!(
+        error(&[amount, amount]).to_string(),
+        "field `amount`: sent twice"
+    );
+    assert_eq!(error(&[amount]).to_string(), "field `target.id`: missing");
+}
+
+#[test]
+fn one_byte_over_the_payload_cap_names_the_field_that_does_not_fit() {
+    let schema = schema(vec![
+        Field::required("a", FieldType::Bool),
+        Field::required("note", FieldType::Text(TextBounds::ANY)),
+    ]);
+    // 1 count, 3 for `a`, then 5 of name, a tag and 2 of length.
+    let fits = "x".repeat(1024 - 12);
+    let values = |note| [("a", Value::Bool(true)), ("note", Value::Text(note))];
+    let encoded = schema.encode(&values(&fits)).expect("1024 bytes");
+    assert_eq!(encoded.as_bytes().len(), 1024);
+
+    let over = format!("{fits}x");
+    let error = schema.encode(&values(&over)).expect_err("1025 bytes");
+    assert_eq!(
+        error.to_string(),
+        "field `note`: 1025 bytes, over the 1024-byte maximum"
+    );
+}
+
+#[test]
+fn encoding_allocates_nothing_accepted_or_refused() {
+    let schema = transfer();
+    let big = "x".repeat(1_025);
+    let target = ("target.id", Value::Player(PlayerId(1)));
+    let good = [target, ("amount", Value::Int(5))];
+    let too_long = [
+        target,
+        ("amount", Value::Int(5)),
+        ("note", Value::Text(&big)),
+    ];
+    let too_many = [target; 33];
+
+    COUNTING.with(|counting| counting.set(true));
+    let accepted = schema.encode(&good).is_ok();
+    let long = schema.encode(&too_long).map(|_| ());
+    let many = schema.encode(&too_many).map(|_| ());
+    COUNTING.with(|counting| counting.set(false));
+
+    assert!(accepted);
+    assert_eq!(long.unwrap_err().field.as_str(), "note");
+    assert_eq!(
+        many.unwrap_err().kind,
+        ViolationKind::TooManyFields { count: 33, max: 32 }
+    );
+    assert_eq!(ALLOCATIONS.with(Cell::get), 0);
 }
