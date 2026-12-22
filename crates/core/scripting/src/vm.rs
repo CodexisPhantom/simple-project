@@ -131,19 +131,24 @@ impl Vm {
         chunk.into_function()
     }
 
-    /// Lets `thread`, which came from `origin`, go on until it yields or ends. One that starts gets
-    /// the `arguments`.
+    /// Lets `thread`, which came from `origin`, go on until it yields or ends, and says with what. One
+    /// that starts gets the `arguments`.
     pub(crate) fn resume(
         &self,
         tick: &mut TickBudget,
         thread: &Thread,
         arguments: MultiValue,
         origin: &Origin,
-    ) -> std::result::Result<Outcome, Box<ScriptError>> {
-        self.within(self.config.cpu_deadline(self.side), tick, origin, |begin| {
+    ) -> std::result::Result<(Outcome, MultiValue), Box<ScriptError>> {
+        let mut gave = MultiValue::new();
+        let most = self.config.cpu_deadline(self.side);
+        let outcome = self.within(most, tick, origin, |begin| {
             begin();
-            Ok(go_on(thread, arguments)?.0)
-        })
+            let (outcome, values) = go_on(thread, arguments)?;
+            gave = values;
+            Ok(outcome)
+        })?;
+        Ok((outcome, gave))
     }
 
     /// Runs `thread` for a script of another resource, which waits for the answer. It has the time

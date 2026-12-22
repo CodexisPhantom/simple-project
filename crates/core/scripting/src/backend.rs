@@ -49,7 +49,7 @@ pub trait ScriptBackend: Backend {
 }
 
 impl LuaHost {
-    fn resource(&self, id: ResourceId) -> HostResult<Resource> {
+    pub(crate) fn resource(&self, id: ResourceId) -> HostResult<Resource> {
         let gone = || HostError::new(ErrorKind::NotStarted, format!("resource {} is gone", id.0));
         self.running().get(id).ok_or_else(gone)
     }

@@ -5,6 +5,7 @@
 //! time left for it.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mlua::{Function, MultiValue, Thread};
@@ -222,14 +223,14 @@ impl Scheduler {
         queue.handlers.remove(&resource);
     }
 
-    /// Queues handlers with what they get, all or none. They run in this tick, after what is due
-    /// already, and an endless chain of events takes the slice but no turn of anybody else.
+    /// Queues handlers with what they get, all or none, and returns their numbers. They run in this
+    /// tick, after what is due already, and an endless chain of events takes the slice but no turn of anybody else.
     pub(crate) fn add_handlers(
         &self,
         resource: ResourceId,
         origin: &Origin,
         runs: Vec<(Function, MultiValue)>,
-    ) -> HostResult<()> {
+    ) -> HostResult<Range<u64>> {
         let mut queue = self.queue();
         let open = queue.handlers.entry(resource).or_default();
         if *open + runs.len() > MAX_HANDLERS {
@@ -238,16 +239,22 @@ impl Scheduler {
         }
         *open += runs.len();
         let now = queue.now(&*self.clock);
+        let first = queue.made + 1;
         for (function, values) in runs {
             let place = (now, queue.next_number());
             let work = Work::Handler(function, values);
             queue.add(place, resource, work, origin.clone());
         }
-        Ok(())
+        Ok(first..queue.made + 1)
     }
 }
 
 impl Entry {
+    /// The number it was queued with, which it keeps while it waits.
+    pub(crate) fn number(&self) -> u64 {
+        self.place.1
+    }
+
     fn timer(&self) -> (ResourceId, TimerId) {
         (self.resource, TimerId(short(self.place.1)))
     }

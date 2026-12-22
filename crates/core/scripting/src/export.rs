@@ -135,24 +135,37 @@ impl LocalExports {
     }
 }
 
-fn answer(
-    export: &Export,
-    Resource { caller, .. }: &Resource,
-    mut returned: MultiValue,
-) -> HostResult<Payload> {
-    let value = returned.pop_front().filter(|value| !value.is_nil());
+/// What a function of a script returned, which has to be what `declared` says.
+pub(crate) fn returned(
+    caller: &Caller,
+    declared: &Signature,
+    mut values: MultiValue,
+) -> HostResult<Option<Scalar>> {
+    let value = values.pop_front().filter(|value| !value.is_nil());
     let value = value.map(|value| Scalar::from_script(value, caller));
     let value = value.transpose().map_err(|fault| fault.at(RETURNED))?;
     let given: Vec<_> = value
         .map(|it| (RETURNED.to_owned(), it))
         .into_iter()
         .collect();
-    let checked = export.returns.check(&given).map_err(|why| {
+    let checked = declared.check(&given);
+    let checked = checked.map_err(|why| HostError::new(ErrorKind::SchemaMismatch, why))?;
+    Ok(checked.into_iter().flatten().next())
+}
+
+fn answer(
+    export: &Export,
+    Resource { caller, .. }: &Resource,
+    values: MultiValue,
+) -> HostResult<Payload> {
+    let value = returned(caller, &export.returns, values).map_err(|error| {
+        if error.kind != ErrorKind::SchemaMismatch {
+            return error;
+        }
         let (resource, name) = (caller.resource(), &export.name);
-        let why = format!("what `{name}` of `{resource}` answered: {why}");
-        HostError::new(ErrorKind::SchemaMismatch, why)
+        let why = format!("what `{name}` of `{resource}` answered: {}", error.message);
+        HostError::new(error.kind, why)
     })?;
-    let value = checked.into_iter().flatten().next();
     let fields = value
         .map(|it| (RETURNED.to_owned(), it))
         .into_iter()
