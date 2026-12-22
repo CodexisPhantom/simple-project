@@ -317,7 +317,7 @@ fn every_other_control_variant_round_trips() {
             server_tick: 1000,
             client_tick: 999,
         },
-        ControlMessage::ResourceAdvertisement(super::AdvertisedResource {
+        ControlMessage::ResourceAdvertisement(Box::new(super::AdvertisedResource {
             name: "core".to_owned(),
             version: "1.0.0".to_owned(),
             package_digest: [1; 32],
@@ -331,7 +331,13 @@ fn every_other_control_variant_round_trips() {
             }],
             part: 1,
             parts: 2,
-        }),
+            withheld: vec![[4; 32]],
+            statement: Some(super::OperatorStatement {
+                server_key: [5; 32],
+                publisher_key: [6; 32],
+                signature: vec![7; 64],
+            }),
+        })),
         ControlMessage::ResourceWantList {
             wants: vec![super::ResourceWant {
                 package_digest: [4; 32],
@@ -604,7 +610,7 @@ fn resource_file_header_round_trips_field_for_field() {
         offset: 0x0102_0304_0506_0708,
     };
     let bytes = bitcode::encode(&header);
-    let decoded: ResourceFileHeader = bitcode::decode(&bytes).expect("decode header");
+    let decoded = ResourceFileHeader::read(&bytes).expect("decode header");
     assert_eq!(decoded, header);
 }
 
@@ -613,7 +619,7 @@ fn resource_file_paths_are_not_capped_at_the_name_limit() {
     let long_path = format!("ui/{}/index.html", "segment/".repeat(12));
     assert!(long_path.len() > MAX_NAME_BYTES);
     let messages = [
-        ControlMessage::ResourceAdvertisement(super::AdvertisedResource {
+        ControlMessage::ResourceAdvertisement(Box::new(super::AdvertisedResource {
             name: "core".to_owned(),
             version: "1.0.0".to_owned(),
             package_digest: [1; 32],
@@ -627,7 +633,9 @@ fn resource_file_paths_are_not_capped_at_the_name_limit() {
             }],
             part: 1,
             parts: 1,
-        }),
+            withheld: Vec::new(),
+            statement: None,
+        })),
         ControlMessage::ResourceWantList {
             wants: vec![super::ResourceWant {
                 package_digest: [3; 32],
@@ -652,17 +660,20 @@ fn resource_file_paths_are_not_capped_at_the_name_limit() {
 #[test]
 fn resource_name_over_cap_is_rejected_for_owned_and_wire_messages() {
     let long_name = "r".repeat(MAX_NAME_BYTES + 1);
-    let advertisement = ControlMessage::ResourceAdvertisement(super::AdvertisedResource {
-        name: long_name.clone(),
-        version: "1.0.0".to_owned(),
-        package_digest: [1; 32],
-        key_id: None,
-        signature: None,
-        capabilities: Vec::new(),
-        files: Vec::new(),
-        part: 1,
-        parts: 1,
-    });
+    let advertisement =
+        ControlMessage::ResourceAdvertisement(Box::new(super::AdvertisedResource {
+            name: long_name.clone(),
+            version: "1.0.0".to_owned(),
+            package_digest: [1; 32],
+            key_id: None,
+            signature: None,
+            capabilities: Vec::new(),
+            files: Vec::new(),
+            part: 1,
+            parts: 1,
+            withheld: Vec::new(),
+            statement: None,
+        }));
     let expected = Err(Error::NameTooLong {
         len: MAX_NAME_BYTES + 1,
         max: MAX_NAME_BYTES,
