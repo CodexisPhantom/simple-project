@@ -1971,6 +1971,7 @@ dependencies = [
  "sixm-proto",
  "sixm-resources",
  "sixm-security",
+ "sixm-sync",
  "sixm-telemetry",
  "sixm-world",
  "thiserror",

@@ -11,8 +11,9 @@
 //! `sixm-common` for config loading and logging setup, `sixm-telemetry` for
 //! crash reporting, the clock, the metrics and the console, `sixm-net` for the
 //! transport, the handshake and the session registry, `sixm-world` for the world
-//! the simulation thread ticks, `sixm-proto` for the default port, `sixm-security`
-//! for the admission policy and `sixm-resources` for `server.cfg` (apps -> core).
+//! the simulation thread ticks, `sixm-sync` for what may be created in it,
+//! `sixm-proto` for the default port, `sixm-security` for the admission policy
+//! and `sixm-resources` for `server.cfg` (apps -> core).
 //!
 //! # Entry points
 //! `main`.
@@ -24,15 +25,19 @@ mod listen;
 mod recording;
 mod server_cfg;
 mod sim;
+mod spawns;
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use sixm_common::{Config, Error, Role};
 use sixm_net::record::{CaptureRole, RecordMetrics, Recording};
 use sixm_net::{NetConfig, NetError, SessionRegistry};
-use sixm_telemetry::metrics::Registry;
+use sixm_sync::{Creator, ModelList};
+use sixm_telemetry::metrics::{Registry, names};
 use sixm_telemetry::{Console, SystemClock, console};
+use sixm_world::World;
 
 use crate::config::ServerSections;
 use crate::sim::{SimMetrics, SimThread};
@@ -138,6 +143,13 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let world = match seeded_world(&path, &sections, &metrics) {
+        Ok(world) => world,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+    };
     let input = std::io::BufReader::new(std::io::stdin());
     if let Err(error) =
         console::metrics(Console::default(), metrics.reader()).spawn(input, std::io::stdout())
@@ -157,7 +169,7 @@ fn main() -> ExitCode {
     };
     let recorder = recording.as_ref().map(Recording::handle);
 
-    let served = SimThread::spawn(sim_metrics, recorder.clone())
+    let served = SimThread::spawn(world, sim_metrics, recorder.clone())
         .map_err(NetError::from)
         .and_then(|sim| {
             listen::run(
@@ -181,4 +193,27 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// The world with the entities of the config in it.
+fn seeded_world(
+    config: &Path,
+    sections: &ServerSections,
+    metrics: &Registry,
+) -> Result<World, Box<dyn std::error::Error>> {
+    let net = &sections.net;
+    let models = match &net.build_data {
+        Some(file) => spawns::load_models(&config.with_file_name(file))
+            .map_err(|error| format!("[net] build_data: {error}"))?,
+        None => Vec::new(),
+    };
+    let mut creator = Creator::new(
+        net.create_config(),
+        ModelList::new(models, net.allowed_models.as_deref()),
+        metrics.counter(names::SERVER_ENTITY_CREATE_DENIED_TOTAL)?,
+        metrics.counter(names::SERVER_ENTITIES_SPAWNED_TOTAL)?,
+    );
+    let mut world = World::new();
+    spawns::seed(&mut world, &mut creator, &sections.spawns);
+    Ok(world)
 }
