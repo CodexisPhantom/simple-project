@@ -25,7 +25,7 @@ fn entity_handle_wire_layout_is_twelve_plus_four_bits() {
 }
 
 #[test]
-fn first_sighting_allocates_and_second_returns_same_handle() {
+fn handle_table_returns_the_same_handle_twice() {
     let mut table = HandleTable::new();
     assert!(table.is_empty());
 
@@ -40,7 +40,7 @@ fn first_sighting_allocates_and_second_returns_same_handle() {
 }
 
 #[test]
-fn exit_frees_the_slot_and_reuse_bumps_generation() {
+fn handle_table_exit_frees_the_slot_and_reuse_bumps_generation() {
     let mut table = HandleTable::new();
     let entity = EntityId::new(40, 1).unwrap();
     let released = table.handle_for(entity).unwrap();
@@ -78,7 +78,7 @@ fn same_kind_slot_reuse_bumps_generation() {
 }
 
 #[test]
-fn table_refuses_to_allocate_past_capacity() {
+fn handle_table_refuses_to_allocate_past_capacity() {
     let mut table = HandleTable::new();
     let mut handles = Vec::with_capacity(HandleTable::CAPACITY);
     for index in 0..HandleTable::CAPACITY as u32 {
@@ -134,7 +134,7 @@ impl SplitMix64 {
 }
 
 #[test]
-fn stale_handles_never_resolve_after_random_slot_reuse() {
+fn handle_table_never_resolves_a_stale_handle_after_random_reuse() {
     const CYCLES: usize = 100_000;
     const MAX_LIVE: usize = 64;
 
@@ -187,4 +187,37 @@ fn stale_handles_never_resolve_after_random_slot_reuse() {
         assert_eq!(table.resolve(new_handle), Some(replacement));
         live.push((replacement, new_handle));
     }
+}
+
+#[test]
+fn handle_table_never_exceeds_the_entity_limit() {
+    let mut table = HandleTable::with_limit(2);
+    let entity = |index| EntityId::new(index, 0).unwrap();
+    let first = table.handle_for(entity(1)).unwrap();
+    table.handle_for(entity(2)).unwrap();
+    assert_eq!(
+        table.handle_for(entity(3)),
+        Err(HandleTableError::Full),
+        "the third"
+    );
+    assert_eq!(table.handle_for(entity(1)), Ok(first), "already tracked");
+    table.free(entity(2)).unwrap();
+    assert!(table.handle_for(entity(3)).is_ok());
+    assert_eq!(table.len(), 2);
+}
+
+/// Open question 9 of networking.md: how often this happens in a session.
+#[test]
+fn handle_table_counts_generation_wraps() {
+    let mut table = HandleTable::new();
+    let entity = EntityId::new(1, 0).unwrap();
+    let first = table.handle_for(entity).unwrap();
+    table.free(entity);
+    for _ in 1..16 {
+        assert_eq!(table.wraps(), 0);
+        assert_ne!(table.handle_for(entity).unwrap(), first);
+        table.free(entity);
+    }
+    assert_eq!(table.wraps(), 1);
+    assert_eq!(table.handle_for(entity).unwrap(), first);
 }
