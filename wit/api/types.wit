@@ -46,6 +46,8 @@ interface types {
         rate-limited,
         /// The disk of the server refuses, or it damaged what was on it.
         storage-failed,
+        /// What an event or an export was given does not fit what the manifest declares.
+        schema-mismatch,
     }
 
     /// One value inside a payload.

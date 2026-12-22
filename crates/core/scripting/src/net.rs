@@ -281,7 +281,7 @@ impl NetEvents {
         let encoded = typed::encode(schema.fields(), &payload.fields, |it| schema.encode(it));
         let encoded = encoded.map_err(|why| {
             let why = format!("{event}: {why}");
-            HostError::new(ErrorKind::InvalidArgument, why)
+            HostError::new(ErrorKind::SchemaMismatch, why)
         })?;
         Ok(encoded.as_bytes().to_vec())
     }

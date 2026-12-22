@@ -62,6 +62,7 @@ literals! {
         ExportFailed = "export-failed",
         RateLimited = "rate-limited",
         StorageFailed = "storage-failed",
+        SchemaMismatch = "schema-mismatch",
     }
 }
 
