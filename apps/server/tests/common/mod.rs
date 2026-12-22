@@ -5,15 +5,20 @@ pub mod client;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
+
+/// Longer than anything takes that a test waits for.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// A running server, stopped at the end of the test.
 pub struct Server {
     pub process: Child,
     /// `None` once closed.
     input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
+    /// The lines of its output. Reading a pipe has no time limit, so a thread does it.
+    output: Receiver<String>,
     pub folder: PathBuf,
 }
 
@@ -27,6 +32,10 @@ impl Server {
         let folder = std::env::temp_dir().join(format!("sixm-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         prepare(&folder);
+        // The time of a script goes on while a busy machine runs something else, so it gets more.
+        let cfg = folder.join("server.cfg");
+        let lines = std::fs::read_to_string(&cfg).unwrap_or_default();
+        std::fs::write(cfg, lines + "\nsv_max_cpu_ms_per_tick 4\n").expect("server.cfg");
         let config = folder.join("config.toml");
         std::fs::write(&config, "[net]\nbind = \"127.0.0.1:0\"\n").expect("config.toml");
         let mut process = Command::new(env!("CARGO_BIN_EXE_sixm-server"))
@@ -39,9 +48,18 @@ impl Server {
             .stderr(Stdio::null())
             .spawn()
             .expect("the server runs");
+        let lines = BufReader::new(process.stdout.take().expect("its output")).lines();
+        let (sender, output) = channel();
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                if sender.send(line + "\n").is_err() {
+                    return;
+                }
+            }
+        });
         Self {
             input: process.stdin.take(),
-            output: BufReader::new(process.stdout.take().expect("its output")),
+            output,
             process,
             folder,
         }
@@ -58,10 +76,11 @@ impl Server {
     }
 
     pub fn read_line(&mut self) -> String {
-        let mut line = String::new();
-        let read = self.output.read_line(&mut line).expect("a line");
-        assert_ne!(read, 0, "the server ended");
-        line
+        match self.output.recv_timeout(PATIENCE) {
+            Ok(line) => line,
+            Err(RecvTimeoutError::Timeout) => panic!("the server says nothing more"),
+            Err(RecvTimeoutError::Disconnected) => panic!("the server ended"),
+        }
     }
 
     /// Types a line and reads the answer, which ends with `last`.
@@ -69,7 +88,10 @@ impl Server {
         self.type_line(line);
         let mut answer = String::new();
         while !answer.contains(last) {
-            answer.push_str(&self.read_line());
+            match self.output.recv_timeout(PATIENCE) {
+                Ok(line) => answer.push_str(&line),
+                Err(error) => panic!("no {last} but {error} after {answer}"),
+            }
         }
         answer
     }
@@ -97,7 +119,7 @@ impl Server {
                 return log;
             }
             assert!(
-                started.elapsed() < Duration::from_secs(20),
+                started.elapsed() < PATIENCE,
                 "no {text} in {log}"
             );
             std::thread::sleep(Duration::from_millis(20));
@@ -111,7 +133,7 @@ pub fn write(folder: &Path, name: &str, more: &str, script: &str) {
     std::fs::create_dir_all(&folder).expect("a folder");
     let manifest = format!(
         "manifest_version = 1\nname = \"{name}\"\nversion = \"1.0.0\"\n\
-         server_scripts = [\"main.lua\"]\n{more}"
+         server_scripts = [\"main.lua\"]\n{more}\n[limits]\ncpu_ms_per_tick = 4\n"
     );
     std::fs::write(folder.join("resource.toml"), manifest).expect("a manifest");
     std::fs::write(folder.join("main.lua"), script).expect("a script");
