@@ -9,7 +9,7 @@ use sixm_client_core::{
 use sixm_common::Tick;
 use sixm_game_api::fake::FakeGame;
 use sixm_game_api::{Game, Vec3};
-use sixm_proto::control::Seat;
+use sixm_proto::control::{Seat, TakebackReason};
 use sixm_proto::{ControlMessage, MAX_DATAGRAM_PAYLOAD, Welcome};
 use sixm_sync::EntityState;
 use sixm_telemetry::metrics::Counter;
@@ -103,7 +103,11 @@ impl Bot {
             }
             ControlMessage::EntitySpawned { .. } => self.counts.entered += 1,
             ControlMessage::EntityExit { .. } => self.counts.exited += 1,
-            ControlMessage::OwnershipRevoked { .. } => self.counts.take_backs += 1,
+            ControlMessage::OwnershipRevoked { reason, .. } => {
+                self.counts.take_backs += 1;
+                self.counts.silences += u64::from(*reason == TakebackReason::Silent);
+                tracing::info!(?reason, "OwnershipRevoked");
+            }
             ControlMessage::TimeSync { .. } => self.counts.time_syncs += 1,
             ControlMessage::Environment {
                 version,
