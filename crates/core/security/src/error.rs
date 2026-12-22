@@ -6,6 +6,7 @@ use crate::event::schema::DeclarationError;
 use crate::event::violation::SchemaViolation;
 use crate::key::{KeyId, RegisteredKid};
 use crate::rate::{BucketKey, EventId};
+use crate::redemption::ReplayError;
 
 /// Errors returned by fallible `sixm-security` operations.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -68,6 +69,12 @@ pub enum Error {
         /// The verifier's clock, Unix seconds.
         now: u64,
     },
+    /// The ticket or certificate was signed for another server's key.
+    #[error("signed for another server")]
+    WrongServer,
+    /// The ticket was already used, or the server cannot remember one more.
+    #[error(transparent)]
+    Replay(#[from] ReplayError),
     /// A resource declares an event that breaks a rule.
     #[error("event `{event}`: {reason}")]
     InvalidEvent {

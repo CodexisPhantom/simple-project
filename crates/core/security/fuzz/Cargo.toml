@@ -18,6 +18,20 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "ticket_decode"
+path = "fuzz_targets/ticket_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "token_decode"
+path = "fuzz_targets/token_decode.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1
 
