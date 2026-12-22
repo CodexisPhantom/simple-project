@@ -1,5 +1,6 @@
 //! Settings of the sync layer.
 
+use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::{MAX_DATAGRAM_PAYLOAD, TARGET_DATAGRAM_PAYLOAD};
 
 /// Room for a header and the longest record there is.
@@ -49,5 +50,40 @@ impl SnapshotConfig {
     /// The ring depth, at least one and short enough for sequences to be unique in it.
     pub(crate) fn ring_depth(&self) -> usize {
         self.baselines.clamp(1, MAX_BASELINES)
+    }
+}
+
+/// The rules of ownership and seats (networking.md §7).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnershipConfig {
+    /// Ticks without an update after which an owner loses an entity.
+    pub lease_ticks: u32,
+    /// Ticks an entity that was taken back stays still.
+    pub freeze_ticks: u32,
+    /// Farthest a ped may be from a door to enter, in metres.
+    pub door_radius_m: f32,
+    /// Farthest from the frozen state an update may be and still agree with it, in metres.
+    pub return_radius_m: f32,
+    /// Updates in a row that must agree before an entity is given back.
+    pub agreeing_updates: u8,
+    /// Ticks after a disconnect during which a player finds its place again.
+    pub rejoin_ticks: u32,
+    /// Where each seat, and its door, is from the origin of a vehicle: right, forward and up in
+    /// metres. A game fact: it comes from the build data (`[seats]`), and is zero until measured.
+    pub seat_offsets: [[f32; 3]; SEAT_COUNT],
+}
+
+impl Default for OwnershipConfig {
+    /// The initial values of networking.md §7, to be tuned in M4.
+    fn default() -> Self {
+        Self {
+            lease_ticks: 15,
+            freeze_ticks: 60,
+            door_radius_m: 3.0,
+            return_radius_m: 2.0,
+            agreeing_updates: 3,
+            rejoin_ticks: 30 * 30,
+            seat_offsets: [[0.0; 3]; SEAT_COUNT],
+        }
     }
 }

@@ -1,11 +1,14 @@
-//! B8: building snapshots allocates nothing once the buffers of the client exist.
+//! B8: what runs in every tick allocates nothing once its buffers exist.
 
 mod scene;
+mod town;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use scene::Scene;
+use sixm_proto::control::{Seat, TakebackReason};
+use town::{ANA, BEN, CLEO, Town};
 
 thread_local! {
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
@@ -45,5 +48,28 @@ fn no_alloc_in_a_hundred_ticks_of_snapshots() {
     }
     let allocations = ALLOCATIONS.with(Cell::get) - before;
     assert!(bytes > 90_000, "{bytes} bytes: every tick moves everyone");
+    assert_eq!(allocations, 0);
+}
+
+#[test]
+fn no_alloc_in_the_ownership_pass() {
+    let mut town = Town::new();
+    let before = ALLOCATIONS.with(Cell::get);
+    for _ in 0..100 {
+        // In, along, out; one player who asks for a taken seat, and one who is frozen.
+        town.request(ANA, Seat::Driver);
+        town.request(BEN, Seat::Driver);
+        town.ticks(2, &[ANA, BEN]);
+        town.request(BEN, Seat::FrontRight);
+        town.ticks(2, &[ANA, BEN]);
+        town.freeze(town.ped(CLEO), TakebackReason::Silent);
+        for (client, seat) in [(BEN, Seat::FrontRight), (ANA, Seat::Driver)] {
+            town.table
+                .release_seat(&mut town.world, client, town.car, seat);
+        }
+        assert!(!town.notices.is_empty());
+        town.notices.clear();
+    }
+    let allocations = ALLOCATIONS.with(Cell::get) - before;
     assert_eq!(allocations, 0);
 }
