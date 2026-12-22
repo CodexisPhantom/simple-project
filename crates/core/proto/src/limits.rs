@@ -23,11 +23,29 @@ pub const MAX_CONTROL_FRAME: usize = 4096;
 /// must be bounded before decode, not after).
 pub const MAX_NAME_BYTES: usize = 64;
 
+/// Maximum serialized payload of one net event in bytes (security.md §5.1).
+pub const MAX_EVENT_PAYLOAD: usize = 1024;
+
+/// Maximum fields in one net event payload (security.md §5.1).
+pub const MAX_EVENT_FIELDS: usize = 32;
+
+/// Maximum length in bytes of one net event field name, dots included
+/// (security.md §5.1).
+pub const MAX_EVENT_FIELD_NAME: usize = 64;
+
+/// Maximum elements in one list field of a net event (scripting.md §8).
+pub const MAX_EVENT_LIST: usize = 64;
+
+/// Maximum levels in a net event field name: `a.b.c.d` is the deepest one, and
+/// it travels as three nested tables (security.md §3 Data).
+pub const MAX_EVENT_DEPTH: usize = 4;
+
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_CONTROL_FRAME, MAX_DATAGRAM_PAYLOAD, MAX_NAME_BYTES, MAX_RECORDS_PER_DATAGRAM,
-        TARGET_DATAGRAM_PAYLOAD,
+        MAX_CONTROL_FRAME, MAX_DATAGRAM_PAYLOAD, MAX_EVENT_DEPTH, MAX_EVENT_FIELD_NAME,
+        MAX_EVENT_FIELDS, MAX_EVENT_LIST, MAX_EVENT_PAYLOAD, MAX_NAME_BYTES,
+        MAX_RECORDS_PER_DATAGRAM, TARGET_DATAGRAM_PAYLOAD,
     };
 
     #[test]
@@ -36,6 +54,15 @@ mod tests {
         assert_eq!(TARGET_DATAGRAM_PAYLOAD, 640);
         assert_eq!(MAX_CONTROL_FRAME, 4096);
         assert_eq!(MAX_NAME_BYTES, 64);
+    }
+
+    #[test]
+    fn event_limits_match_the_security_plan() {
+        assert_eq!(MAX_EVENT_PAYLOAD, 1024);
+        assert_eq!(MAX_EVENT_FIELDS, 32);
+        assert_eq!(MAX_EVENT_FIELD_NAME, 64);
+        assert_eq!(MAX_EVENT_LIST, 64);
+        assert_eq!(MAX_EVENT_DEPTH, 4);
     }
 
     #[test]
