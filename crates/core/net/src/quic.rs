@@ -37,8 +37,7 @@ use crate::transport::{Closed, ConnectionLike, HalfOpen, Listener, ListenerBacke
 
 /// Trust decision hook for the server's end-entity certificate.
 ///
-/// The real fingerprint pinning and trust-on-first-use policy arrives with
-/// M3-018 in `identity.rs`; this trait is the wiring seam it plugs into.
+/// [`PinnedServer`](crate::PinnedServer) is the one a client uses.
 pub trait CertificateVerifier: Send + Sync + 'static {
     /// Returns `Ok(())` when the DER-encoded end-entity certificate is trusted.
     fn verify(&self, end_entity_der: &[u8]) -> std::result::Result<(), String>;
