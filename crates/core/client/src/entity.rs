@@ -1,22 +1,47 @@
-//! The entities of the other players in this game: where each one is shown, every frame.
+//! The entities of the other players in this game: that each one is there, and where, every frame.
 
-use sixm_common::EntityId;
-use sixm_game_api::{Entity, EntityHandle, Heading, Result, Vec3, World};
+use std::collections::VecDeque;
+
+use sixm_common::{EntityId, Tick};
+use sixm_game_api::{Entity, EntityHandle, Heading, ModelKey, Result, Vec3, World};
 use sixm_proto::PedFlags;
 use sixm_proto::control::EntityKind;
 use sixm_sync::{EntityState, InterpolationBuffer, Received, Shown, Source, TickTime};
+use sixm_telemetry::MonotonicUs;
+
+use crate::body::{Body, Stage, Step};
+
+/// An entity no datagram had for this long is not there any more, whatever became of its
+/// `EntityExit`: 60 snapshots (networking.md §8).
+const UNSEEN_S: u32 = 3;
 
 /// One entity another player simulates.
 #[derive(Debug)]
 struct Remote {
     entity: EntityId,
     kind: EntityKind,
+    model: ModelKey,
     buffer: InterpolationBuffer,
-    /// What it is in the game, once it is there.
-    handle: Option<EntityHandle>,
+    body: Body,
+    /// The newest tick a datagram had it in.
+    seen: Tick,
     shown: Option<Shown>,
     /// The game refused the last move. Said once, not in every frame.
     is_refused: bool,
+}
+
+/// An entity that came into the game, or went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// It is visible now.
+    Appeared {
+        /// Its id on the server.
+        entity: EntityId,
+        /// How long the game took to make it, in µs.
+        after_us: i64,
+    },
+    /// It is not visible any more.
+    Vanished(EntityId),
 }
 
 /// What one frame did.
@@ -35,11 +60,20 @@ pub struct FrameMoves {
     pub depth: Option<usize>,
 }
 
-/// Shows the entities of the other players between the states the server sent (networking.md §9).
+/// Brings the entities of the other players into the game, and shows them between the states the
+/// server sent (networking.md §9).
 #[derive(Debug)]
 pub struct RemoteEntities {
     tick_hz: u16,
+    /// What this build of the game has. `None` when it is not known.
+    models: Option<Vec<ModelKey>>,
     entities: Vec<Remote>,
+    stage: Stage,
+    /// The newest tick of any datagram.
+    newest: Tick,
+    /// Entities that do not appear, for the server.
+    failed: VecDeque<EntityId>,
+    changes: Vec<Change>,
 }
 
 impl RemoteEntities {
@@ -47,47 +81,85 @@ impl RemoteEntities {
     pub fn new(tick_hz: u16) -> Self {
         Self {
             tick_hz,
+            models: None,
             entities: Vec::new(),
+            stage: Stage::default(),
+            newest: Tick(0),
+            failed: VecDeque::new(),
+            changes: Vec::new(),
         }
     }
 
-    /// Takes an entity the server announced. It is moved once [`bind`](Self::bind) says what it
-    /// is in the game.
-    pub fn announce(&mut self, entity: EntityId, kind: EntityKind) {
+    /// Never asks the game for a model that is not one of `models`: those of the build data.
+    pub fn allow_only(&mut self, models: impl IntoIterator<Item = ModelKey>) {
+        self.models = Some(models.into_iter().collect());
+    }
+
+    /// Takes an entity the server announced. It appears in the game once a datagram says where.
+    pub fn announce(&mut self, entity: EntityId, kind: EntityKind, model: u64) {
         self.remove(entity);
+        let model = ModelKey(model);
+        let models = self.models.as_ref();
+        let is_known = models.is_none_or(|models| models.contains(&model));
+        if !is_known {
+            // No substitute: a wrong car is worse than none.
+            tracing::warn!(?entity, ?model, "not a model of this build");
+            self.failed.push_back(entity);
+        }
         self.entities.push(Remote {
             entity,
             kind,
+            model,
             buffer: InterpolationBuffer::new(self.tick_hz),
-            handle: None,
+            body: if is_known {
+                Body::Absent { failures: 0 }
+            } else {
+                Body::Failed
+            },
+            seen: self.newest,
             shown: None,
             is_refused: false,
         });
     }
 
-    /// Forgets an entity, and gives what it was in the game.
-    pub fn remove(&mut self, entity: EntityId) -> Option<EntityHandle> {
-        let index = self.entities.iter().position(|it| it.entity == entity)?;
-        self.entities.swap_remove(index).handle
-    }
-
-    /// Says what an entity is in the game. `false` when it was not announced, or left since.
-    pub fn bind(&mut self, entity: EntityId, handle: EntityHandle) -> bool {
-        let Some(remote) = self.find(entity) else {
+    /// Forgets an entity, and takes it out of the game in the next frame. `false` when it was not
+    /// announced.
+    pub fn remove(&mut self, entity: EntityId) -> bool {
+        let Some(index) = self.entities.iter().position(|it| it.entity == entity) else {
             return false;
         };
-        remote.handle = Some(handle);
-        remote.is_refused = false;
+        let remote = self.entities.swap_remove(index);
+        self.failed.retain(|other| *other != entity);
+        if let Body::There(_) = remote.body {
+            self.changes.push(Change::Vanished(entity));
+        }
+        self.stage.dismiss(remote.body);
         true
+    }
+
+    /// Says that this is the ped of the player of this game: it is there without a spawn. An echo
+    /// says so too, but the server may take the ped back before one arrives.
+    pub fn is_local(&mut self, entity: EntityId) {
+        if let Some(remote) = self.find(entity)
+            && remote.kind == EntityKind::Ped
+            && matches!(remote.body, Body::Absent { .. })
+        {
+            remote.body = Body::Local;
+        }
     }
 
     /// Takes the states of a datagram. Entities that come back in an echo are simulated here, and
     /// not shown from what the server says.
     pub fn receive(&mut self, received: &Received<'_>) {
+        self.newest = self.newest.max(received.tick);
         for sent in received.records {
+            if received.is_echo {
+                self.is_local(sent.entity);
+            }
             let Some(remote) = self.find(sent.entity) else {
                 continue;
             };
+            remote.seen = remote.seen.max(received.tick);
             if received.is_echo {
                 remote.buffer.clear();
                 remote.shown = None;
@@ -97,14 +169,33 @@ impl RemoteEntities {
         }
     }
 
-    /// Moves every entity to where it was at `at`. To be called once per frame.
-    pub fn update(&mut self, world: &dyn World, at: TickTime) -> FrameMoves {
+    /// Moves every entity to where it was at `at`, and lets the ones that are not in the game yet
+    /// come. To be called once per frame.
+    pub fn update(&mut self, world: &dyn World, at: TickTime, now: MonotonicUs) -> FrameMoves {
+        self.drop_unseen();
         let mut moves = self.sample(at);
+        let is_coming = |remote: &&Remote| matches!(remote.body, Body::Coming { .. });
+        let in_flight = self.entities.iter().filter(is_coming).count();
+        self.stage.begin(world, in_flight);
         for remote in &mut self.entities {
-            let (Some(shown), Some(handle)) = (remote.shown, remote.handle) else {
+            let Some(Shown { state, .. }) = remote.shown else {
                 continue;
             };
-            match show(world, handle, &shown.state) {
+            let entity = remote.entity;
+            let step = self
+                .stage
+                .step(world, &mut remote.body, remote.model, &state, now);
+            match step {
+                Step::Same => {}
+                Step::Appeared { after_us } => {
+                    self.changes.push(Change::Appeared { entity, after_us });
+                }
+                Step::Failed => self.failed.push_back(entity),
+            }
+            let Body::There(handle) = remote.body else {
+                continue;
+            };
+            match show(world, handle, &state) {
                 Ok(is_moved) => {
                     moves.moved += usize::from(is_moved);
                     remote.is_refused = false;
@@ -112,13 +203,34 @@ impl RemoteEntities {
                 Err(error) => {
                     moves.refused += 1;
                     if !std::mem::replace(&mut remote.is_refused, true) {
-                        let (entity, kind) = (remote.entity, remote.kind);
+                        let kind = remote.kind;
                         tracing::warn!(?entity, ?kind, %error, "the game does not move this");
                     }
                 }
             }
         }
         moves
+    }
+
+    /// Takes the entities out of the game that no datagram had for a while. The announcement
+    /// still stands: one that is seen again comes back.
+    fn drop_unseen(&mut self) {
+        let limit = UNSEEN_S * u32::from(self.tick_hz);
+        for remote in &mut self.entities {
+            if self.newest.0.saturating_sub(remote.seen.0) <= limit {
+                continue;
+            }
+            remote.buffer.clear();
+            if matches!(remote.body, Body::Coming { .. } | Body::There(_)) {
+                let entity = remote.entity;
+                tracing::warn!(?entity, "not seen any more, and no word that it left");
+                if let Body::There(_) = remote.body {
+                    self.changes.push(Change::Vanished(entity));
+                }
+                self.stage.dismiss(remote.body);
+                remote.body = Body::Absent { failures: 0 };
+            }
+        }
     }
 
     /// Finds where every entity was at `at`, without a game to show it in.
@@ -141,6 +253,25 @@ impl RemoteEntities {
     pub fn shown(&self) -> impl Iterator<Item = (EntityId, Shown)> {
         let shown = |remote: &'_ Remote| Some((remote.entity, remote.shown?));
         self.entities.iter().filter_map(shown)
+    }
+
+    /// What an entity is in the game. `None` while it is not there.
+    pub fn handle(&self, entity: EntityId) -> Option<EntityHandle> {
+        let remote = self.entities.iter().find(|it| it.entity == entity)?;
+        match remote.body {
+            Body::There(handle) => Some(handle),
+            _ => None,
+        }
+    }
+
+    /// Takes what came into the game and what went, since the last call.
+    pub fn changes(&mut self) -> impl Iterator<Item = Change> + '_ {
+        self.changes.drain(..)
+    }
+
+    /// Takes the next entity the server has to be told of that does not appear.
+    pub fn next_failed(&mut self) -> Option<EntityId> {
+        self.failed.pop_front()
     }
 
     fn find(&mut self, entity: EntityId) -> Option<&mut Remote> {

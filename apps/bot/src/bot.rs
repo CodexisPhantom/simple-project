@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sixm_client_core::Session;
+use sixm_client_core::{Change, Session};
 use sixm_common::{EntityId, Tick};
 use sixm_game_api::fake::{Controls, FakeGame, SPRINT_SPEED};
 use sixm_game_api::{Game, ModelKey, PlayerState, Vec3};
@@ -111,6 +111,7 @@ impl Bot {
             ControlMessage::OwnershipRevoked { entity, reason } => {
                 self.counts.take_backs += 1;
                 self.taken_back = Some(EntityId::from_bits(entity));
+                self.client.revoked(EntityId::from_bits(entity));
                 tracing::warn!(entity, ?reason, "OwnershipRevoked");
             }
             ControlMessage::TimeSync { server_tick, .. } => {
@@ -192,10 +193,23 @@ impl Bot {
         }
     }
 
-    /// Finds where the others are to be shown, as a client does in each frame. There is no game to
-    /// show them in.
+    /// Shows the others in the game, as a client does in each frame. The game begins with the ped of
+    /// the bot.
     fn look(&mut self, now: MonotonicUs) {
-        let moves = self.client.show(None, now);
+        let game = self.avatar.as_ref().map(|avatar| avatar.game.world());
+        let moves = self.client.show(game, now);
+        for change in self.client.changes() {
+            match change {
+                Change::Appeared { entity, after_us } => {
+                    tracing::info!(?entity, after_us, "an entity appeared");
+                }
+                Change::Vanished(entity) => tracing::info!(?entity, "an entity vanished"),
+            }
+        }
+        if let Some(message) = self.client.report(now) {
+            // The fake game has every model and room for all: this is a bug.
+            tracing::error!(?message, "an entity does not appear");
+        }
         let was_stalled = std::mem::replace(&mut self.is_stalled, moves.stalled > 0);
         if self.is_stalled && !was_stalled {
             tracing::warn!(entities = moves.stalled, "stall: no news in time");
