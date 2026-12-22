@@ -31,6 +31,9 @@ pub enum Error {
     /// No trusted services key has this `kid`.
     #[error("unknown kid {0}")]
     UnknownKid(RegisteredKid),
+    /// The `kid` is outside the auth and license ranges (kid 0 is reserved).
+    #[error("kid {0} is outside the auth and license ranges")]
+    InvalidKid(RegisteredKid),
     /// No trusted self-certifying key has this identifier.
     #[error("unknown key_id {0}")]
     UnknownKeyId(KeyId),

@@ -320,8 +320,11 @@ impl KeySet<RegisteredKid> {
 
     /// Trusts `key` under `kid`. Inserting the same key again is a no-op; a
     /// different key under a taken `kid` is refused, so a refreshed key list
-    /// cannot silently replace a trusted key.
+    /// cannot silently replace a trusted key. The reserved kid 0 is refused.
     pub fn insert(&mut self, kid: RegisteredKid, key: PublicKey) -> Result<()> {
+        if kid.purpose().is_none() {
+            return Err(Error::InvalidKid(kid));
+        }
         match self.keys.get(&kid) {
             Some(existing) if *existing != key => Err(Error::DuplicateKid(kid)),
             Some(_) => Ok(()),
@@ -489,6 +492,16 @@ mod keys {
                 keys.verify(RegisteredKid(1), b"m", &signature),
                 Err(Error::UnknownKid(RegisteredKid(1)))
             );
+        }
+
+        #[test]
+        fn reserved_kid_zero_is_refused_by_insert() {
+            let mut keys = KeySet::new();
+            assert_eq!(
+                keys.insert(RegisteredKid(0), key(1).public_key()),
+                Err(Error::InvalidKid(RegisteredKid(0)))
+            );
+            assert!(keys.is_empty());
         }
 
         #[test]

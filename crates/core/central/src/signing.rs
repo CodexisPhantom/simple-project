@@ -46,8 +46,15 @@ impl SigningKeys {
         Ok(keys)
     }
 
-    /// Insert one 32-byte Ed25519 secret under `kid`.
+    /// Insert one 32-byte Ed25519 secret under `kid`; the reserved kid 0 is
+    /// refused.
     pub fn insert(&mut self, kid: u16, secret: &[u8; ED25519_KEY_BYTES]) -> Result<()> {
+        if RegisteredKid(kid).purpose().is_none() {
+            return Err(Error::SigningKey {
+                kid,
+                reason: "kid 0 is reserved".to_owned(),
+            });
+        }
         if self.keys.contains_key(&kid) {
             return Err(Error::SigningKey {
                 kid,
@@ -201,6 +208,11 @@ mod tests {
 
         let error = SigningKeys::from_entries(&[entry(1, 1), entry(1, 2)]).unwrap_err();
         assert!(error.to_string().contains("duplicate kid"), "{error}");
+
+        let mut keys = SigningKeys::empty();
+        let error = keys.insert(0, &[0x11; 32]).unwrap_err();
+        assert!(error.to_string().contains("kid 0 is reserved"), "{error}");
+        assert!(SigningKeys::from_entries(&[entry(0, 1)]).is_err());
     }
 
     #[test]
