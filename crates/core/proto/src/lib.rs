@@ -23,7 +23,7 @@
 //! [`Incompatible`] and [`check_compatible`] (module `version`);
 //! [`MAX_DATAGRAM_PAYLOAD`], [`TARGET_DATAGRAM_PAYLOAD`],
 //! [`MAX_RECORDS_PER_DATAGRAM`], [`MAX_CONTROL_FRAME`] and [`MAX_NAME_BYTES`]
-//! (module `limits`); [`Hello`], [`read_hello`], [`Welcome`], [`Reject`],
+//! (module `limits`); [`Hello`], [`read_hello`], [`read_hello_versions`], [`Welcome`], [`Reject`],
 //! [`RejectCode`], [`ControlMessage`], [`frame_control`], [`read_control`] and
 //! the control payload types (module `control`); [`BitWriter`] and [`BitReader`]
 //! (module `bitbuf`); [`CoordCodec`], [`AngleCodec`], [`VelocityCodec`],
@@ -47,6 +47,7 @@ pub use control::{
     MAX_DEV_NAME_BYTES, Owner, REJECT_AUTH, REJECT_BANNED, REJECT_BUILD, REJECT_CAPACITY,
     REJECT_PROTOCOL, Reject, RejectCode, ResourceFileHeader, ResourceWant, Seat, TakebackReason,
     TransferFailReason, WantFile, Welcome, frame_control, read_control, read_hello,
+    read_hello_versions,
 };
 pub use error::{Error, ProtoError, Result};
 pub use handle::{EntityHandle, HandleTable, HandleTableError, MAX_HANDLES};

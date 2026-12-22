@@ -11,11 +11,13 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::str::FromStr;
 use std::sync::Arc;
 
 use sixm_common::{EntityId, SessionId, Tick};
 use sixm_proto::{Hello, Incompatible, RejectCode};
 use sixm_telemetry::Clock;
+use thiserror::Error;
 
 use crate::auth::{AdmissionMode, TokenVerifier, VerifiedIdentity};
 use crate::config::NetConfig;
@@ -61,11 +63,37 @@ impl BuildId {
     }
 }
 
+impl FromStr for BuildId {
+    type Err = InvalidBuildId;
+
+    /// Parses the id of a build data file: `<timestamp>-<hash as 16 hex digits>` (ADR-0022).
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let parse = || {
+            let (timestamp, hash) = text.split_once('-')?;
+            if hash.len() != 16 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            Some(Self {
+                timestamp: timestamp.parse().ok()?,
+                hash: u64::from_str_radix(hash, 16).ok()?,
+            })
+        };
+        parse().ok_or_else(|| InvalidBuildId(text.to_owned()))
+    }
+}
+
+/// A string that is not a build data id.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("`{0}` is not a game build id such as 1794606036-7e4cf638cd8febe3")]
+pub struct InvalidBuildId(String);
+
 /// Why `try_admit` refused a connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rejection {
     /// Protocol, bitcode or build-data schema mismatch.
     Protocol(Incompatible),
+    /// The `Hello` does not follow the fixed layout.
+    Malformed(sixm_proto::Error),
     /// All player slots are occupied.
     Capacity {
         /// Effective player capacity that refused the join.
@@ -88,7 +116,7 @@ impl Rejection {
     /// The wire reject code for this refusal (`0x10`..=`0x14`).
     pub const fn reject_code(&self) -> RejectCode {
         match self {
-            Self::Protocol(_) => RejectCode::Protocol,
+            Self::Protocol(_) | Self::Malformed(_) => RejectCode::Protocol,
             Self::Capacity { .. } => RejectCode::Capacity,
             Self::Build { .. } => RejectCode::Build,
             Self::Auth => RejectCode::Auth,
@@ -288,6 +316,13 @@ impl SessionRegistry {
         };
         self.active.insert(session_id, session.clone());
         Ok(Admission { session, identity })
+    }
+
+    /// Records the tick an active session was last heard from.
+    pub fn touch(&mut self, id: SessionId, tick: Tick) {
+        if let Some(session) = self.active.get_mut(&id) {
+            session.last_seen_tick = tick;
+        }
     }
 
     /// Removes an active session and keeps its state for 30 s.

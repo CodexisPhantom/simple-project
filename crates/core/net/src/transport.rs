@@ -8,6 +8,7 @@
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::time::Instant;
 
 use crate::Result;
 use crate::datagram::Datagram;
@@ -52,6 +53,57 @@ pub trait ConnectionLike: Send + Sync + Clone + 'static {
 
     /// The peer's socket address.
     fn remote_address(&self) -> SocketAddr;
+
+    /// Closes the connection with an application code. Whatever is still queued is dropped, so
+    /// call [`Stream::finish`] first to deliver a last message.
+    fn close_with(&self, code: u32, reason: &str);
+
+    /// Waits until the connection is closed, by either side or by the network.
+    fn closed(&self) -> impl Future<Output = Closed> + Send;
+
+    /// Takes the half-open stub the listener charged this connection for, if it still has one.
+    ///
+    /// The handshake holds it until the peer is admitted or refused, so that a peer which never
+    /// sends its `Hello` keeps counting against the caps of networking.md §2.4.
+    fn take_half_open(&self) -> Option<HalfOpen> {
+        None
+    }
+}
+
+/// How a connection ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closed {
+    /// The peer closed it with an application code.
+    ByPeer {
+        /// The code of its `CONNECTION_CLOSE`.
+        code: u64,
+        /// The reason sent with it.
+        reason: String,
+    },
+    /// This side closed it.
+    Locally,
+    /// It timed out, was reset or broke the transport protocol.
+    Lost(String),
+}
+
+/// A held slot of the half-open caps. Dropping it frees the slot.
+pub struct HalfOpen {
+    deadline: Instant,
+    _slot: Box<dyn Send>,
+}
+
+impl HalfOpen {
+    pub(crate) fn new(deadline: Instant, slot: Box<dyn Send>) -> Self {
+        Self {
+            deadline,
+            _slot: slot,
+        }
+    }
+
+    /// When the handshake must be complete, counted from the first packet of the peer.
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
 }
 
 /// A bound server listener yielding established connections.
