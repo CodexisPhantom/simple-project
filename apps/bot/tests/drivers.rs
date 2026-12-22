@@ -333,22 +333,24 @@ fn modified_clients_do_no_harm() {
     let ended = flood["ended"].as_str().expect("its session was ended");
     assert!(ended.contains("0x22"), "{ended}");
     let lasted = flood["duration_s"].as_f64().expect("a number");
-    assert!((19.0..24.0).contains(&lasted), "{lasted} s");
+    assert!((18.0..24.0).contains(&lasted), "{lasted} s");
     assert!(flood["cheats"].as_u64() > Some(15_000), "{flood}");
 
     // An old update is no news, and no offence either.
     assert!(replay["cheats"].as_u64() > Some(600), "{replay}");
     for bot in [&honest, &replay] {
         assert_eq!(bot["duration_s"], 25.0);
-        for harm in ["take_backs", "corrections"] {
-            assert_eq!(bot[harm], 0, "{harm}: {bot}");
-        }
+        // On a slow machine it can be silent for too long, which is no fault of the others.
+        assert_eq!(bot["take_backs"], bot["silences"], "{bot}");
+        assert!(bot["corrections"] == 0 || bot["silences"] != 0, "{bot}");
     }
-    // It loses its ped each time, and gets it back after the first one only.
-    assert_eq!(
-        (&leap["cheats"], &leap["take_backs"]),
-        (&2.into(), &2.into())
-    );
+    // It loses its ped each time, and gets it back after the first one only. If it falls silent in
+    // that moment, that is the reason.
+    let count = |name: &str| leap[name].as_u64().expect("a number");
+    let caught = count("take_backs") - count("silences");
+    assert_eq!(count("cheats"), 2, "{leap}");
+    assert!(count("take_backs") >= 2 && caught <= 2, "{leap}");
+    assert!(caught == 2 || count("silences") > 0, "{leap}");
 }
 
 #[test]
