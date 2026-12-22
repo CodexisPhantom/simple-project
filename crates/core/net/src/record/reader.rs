@@ -58,6 +58,11 @@ impl<R: Read> RecordReader<R> {
         &self.header
     }
 
+    /// Where the next frame starts in the file.
+    pub(super) fn offset(&self) -> u64 {
+        self.offset
+    }
+
     /// The next frame, or `None` at the end of the file. The offset in an error is the file's.
     pub fn next_frame(&mut self) -> Result<Option<Frame<'_>>, RecordError> {
         let start = self.offset;
