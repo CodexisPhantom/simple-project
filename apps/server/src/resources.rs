@@ -12,8 +12,8 @@ use std::time::Duration;
 use sixm_common::SessionId;
 use sixm_resources::config::server_cfg::Action;
 use sixm_resources::{
-    Config, Lifecycle, LifecycleError, Policy, ResourceName, ServerConfig, Store, TrustPolicy,
-    Unusable,
+    Config, KvpLimits, KvpStore, Lifecycle, LifecycleError, Policy, ResourceName, ServerConfig,
+    Store, TrustPolicy, Unusable,
 };
 use sixm_scripting::{Config as ScriptConfig, LuaHost, Outgoing, Received};
 use sixm_security::admission::AdmissionMode;
@@ -112,7 +112,12 @@ pub fn resources(
         dev_mode: mode == AdmissionMode::Developer,
         ..ScriptConfig::default()
     };
-    let api = Api::default();
+    let kvp = KvpStore::open(
+        &config.kvp_root,
+        KvpLimits::default(),
+        Arc::new(SystemClock),
+    );
+    let api = Api::new(kvp.map_err(|error| error.to_string())?);
     let host = LuaHost::server(scripts, Arc::new(SystemClock), Arc::new(api.clone()));
     let mut lifecycle = Lifecycle::new(host, policy);
     lifecycle.install(installed(&config).0);

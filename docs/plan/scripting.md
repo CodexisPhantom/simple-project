@@ -1053,11 +1053,14 @@ DeleteResourceKvp("owner")
   keeps a hot loop from turning into a rename storm). Over-quota and over-rate calls are host
   errors naming the cap.
 - **Storage.** `<server-data-dir>/kvp/<resource>/`, one file per key named by the key's SHA-256 hex,
-  so any key string is a safe filename. A write goes to a temporary file in the same directory,
-  is flushed, then renamed over the target: after a crash the key holds the old or the new value,
-  never a torn one. The resource name is validated (§8) before it becomes a directory name, so no
-  traversal out of the KVP root. Reads are served from an in-memory map loaded lazily at first
-  access; writes are write-through, so a stop or crash loses nothing acknowledged.
+  so any key string is a safe filename. A write goes to a temporary file in the same directory and is
+  renamed over the target: after a crash of the server the key holds the old or the new value, never a
+  torn one. Nothing waits for the disk, which would hold up the tick for as long as it likes; a power
+  cut may lose the last writes. The file starts with its own SHA-256, so one that a power cut tore is
+  the host error `storage-failed` until the key is written again. The resource name is validated (§8) before it becomes a directory name, so no
+  traversal out of the KVP root. The boot looks at the sizes only; a value is read when
+  somebody asks for it and stays in memory. Writes are write-through, so a stop or crash loses nothing
+  acknowledged.
 - **Lifetime.** Keyed by resource *name*, not digest: a resource update keeps its data (the new
   version is the same publisher's code — the trust decision of M6-026 already covers it). Uninstall
   leaves the directory in place; `sixm kvp delete <resource>` (M6-028) removes it on operator
@@ -1555,6 +1558,8 @@ interface types {
         /// An export ended with an error of its own.
         export-failed,
         rate-limited,
+        /// The disk of the server refuses, or it damaged what was on it.
+        storage-failed,
     }
 
     /// One value inside a payload.
