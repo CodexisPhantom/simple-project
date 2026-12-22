@@ -1,6 +1,8 @@
 //! The real server in a folder of its own, with its standard input and output.
 #![allow(dead_code, reason = "each test file uses its own part of this")]
 
+pub mod client;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -70,6 +72,14 @@ impl Server {
             answer.push_str(&self.read_line());
         }
         answer
+    }
+
+    /// Where it listens, which only the log knows.
+    pub fn address(&self) -> String {
+        let log = self.logs("listening");
+        let at = log.find("127.0.0.1:").expect("its address");
+        let mut words = log[at..].split(|it: char| !it.is_ascii_digit() && !".:".contains(it));
+        words.next().expect("a word").to_owned()
     }
 
     /// Waits until the log has `text`, and returns all of it.

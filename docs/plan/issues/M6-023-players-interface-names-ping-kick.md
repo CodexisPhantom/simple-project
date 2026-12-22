@@ -18,12 +18,11 @@ by M6-020, so this issue is the server-side implementation behind `ServerApi`.
 ## Scope
 
 - The `players` implementation behind the generated `ServerApi`: `GetPlayers`, `GetPlayerName`,
-  `GetPlayerPing`, `KickPlayer`, each over `sixm-world`'s player table and the session's ping.
+  `GetPlayerPing`, `KickPlayer`, in `apps/server/src/api.rs` over the sessions the simulation knows and the round trip
+  `sixm-net` measures.
 - The capability split: reads behind `players.read`, `KickPlayer` behind `players.admin` (denied by
   default, so an ungranted script gets a capability error rather than a silent no-op).
 - The player id type: `player-id` as the session's server-assigned id, stable for the session.
-- `crates/core/scripting/src/host.rs`: the hosted implementation the generated glue calls, with the
-  profiler's per-call counters.
 
 ## Out of scope
 
@@ -36,14 +35,14 @@ by M6-020, so this issue is the server-side implementation behind `ServerApi`.
 
 ## Acceptance criteria
 
-- `cargo test -p sixm-world players::` plus `cargo test -p sixm-scripting --test players_api` assert
-  `GetPlayers` returns the connected ids in a stable order, `GetPlayerName` of a disconnected id is a host
+- `cargo test -p sixm-server --test players_api` asserts
+  `GetPlayers` returns the connected ids in the order they came, `GetPlayerName` of a disconnected id is a host
   error rather than `nil`, and `GetPlayerPing` reports the session's measured ping.
 - Two scripts, one granted `players.admin` and one not: the ungranted one calling `KickPlayer` gets a
-  capability error naming the grant to paste, and the player stays connected; asserted in an integration
-  test with a `sixm-bot` client.
-- A kick disconnects the bot: the `sixm-bot` scenario observes the disconnect reason and the client is gone
-  from a later `GetPlayers`.
+  capability error naming the grant, and the player stays connected; asserted there with a client over
+  `sixm-net`.
+- A kick disconnects the client: it gets close code `0x24` with the words of the script, the others hear
+  that it was kicked, and it is gone from a later `GetPlayers`.
 - `cargo xtask codegen --check` green: the implemented methods match the generated trait exactly, so a WIT
   change without an implementation fails the build.
 - `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` green.
@@ -53,8 +52,4 @@ by M6-020, so this issue is the server-side implementation behind `ServerApi`.
 - Spikes that can change this issue: none.
 - Budget: none — every function is a table lookup or one field read inside the resource's slice, measured
   by `lua/host_call` (M6-005) and counted by the profiler (M6-013).
-- `GetPlayerPing` needs a ping figure the session already measures; if `sixm-net` does not expose one, the
-  function returns the last known value and the gap is recorded — open question, since neither plan names
-  a ping source.
-- Size note: 4 functions over existing tables is a day. If `sixm-world`'s player table does not yet expose
-  a stable session ordering, the ordering decision belongs here and could push this to M.
+- `GetPlayerPing` is the smoothed round trip of the QUIC connection, read once per second.

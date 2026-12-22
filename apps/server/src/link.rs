@@ -4,13 +4,15 @@
 //! for, and ends the session of one that does not read its control stream: a lost
 //! `EntitySpawned` would leave the two ends with different handles.
 
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use sixm_common::SessionId;
 use sixm_net::datagram::Datagram;
-use sixm_net::handshake::{CLOSE_TOO_SLOW, CLOSE_VALIDATION};
+use sixm_net::handshake::{CLOSE_KICKED, CLOSE_TOO_SLOW, CLOSE_VALIDATION};
 use sixm_net::inbox::{Inbox, InboxWriter, inbox};
 use sixm_net::queue::{Consumer, Producer, PushError, queue};
 use sixm_net::{Closed, ConnectionLike, NetError, Stream, StreamReader, StreamWriter};
@@ -33,9 +35,11 @@ const MESSAGE_QUEUE: usize = 64;
 const RETRY: Duration = Duration::from_millis(5);
 /// How long a failed stream waits for the connection to say how it ended.
 const CLOSE_REASON_WAIT: Duration = Duration::from_millis(500);
+/// How often the round trip is read.
+const PING_PERIOD: Duration = Duration::from_secs(1);
 
 /// Why the server ends a session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ending {
     /// The client broke the rules too often.
     Validation,
@@ -45,25 +49,46 @@ pub enum Ending {
     TooSlow,
     /// There is no room for its ped.
     WorldFull,
+    /// A script wants it gone, and says why.
+    Kicked(String),
 }
 
 impl Ending {
-    fn code(self) -> (u32, &'static str) {
-        match self {
+    fn code(self) -> (u32, Cow<'static, str>) {
+        let (code, reason) = match self {
+            Self::Kicked(reason) => return (CLOSE_KICKED, reason.into()),
             Self::Validation => (CLOSE_VALIDATION, "too many rejected updates"),
             Self::Events(Violation::Rate) => (CLOSE_VALIDATION, "too many net events"),
             Self::Events(Violation::Schema) => (CLOSE_VALIDATION, "event schema violations"),
             Self::TooSlow => (CLOSE_TOO_SLOW, "control stream not read"),
             Self::WorldFull => (0, "the world is full"),
-        }
+        };
+        (code, reason.into())
     }
 
     /// What the other players are told.
-    fn leave_reason(self) -> LeaveReason {
+    fn leave_reason(&self) -> LeaveReason {
         match self {
             Self::Validation | Self::Events(_) => LeaveReason::Validation,
             Self::TooSlow | Self::WorldFull => LeaveReason::Timeout,
+            Self::Kicked(_) => LeaveReason::Kicked,
         }
+    }
+}
+
+/// The last round trip of a client, as its network task measured it.
+#[derive(Debug, Default)]
+pub struct Ping(AtomicU32);
+
+impl Ping {
+    /// In milliseconds, 0 before the first measurement.
+    pub fn ms(&self) -> u32 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn note(&self, rtt: Duration) {
+        let ms = u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX);
+        self.0.store(ms, Ordering::Relaxed);
     }
 }
 
@@ -75,6 +100,7 @@ pub struct ClientLink {
     pub name: String,
     pub inbox: Inbox,
     pub messages: Consumer<ControlMessage>,
+    pub ping: Arc<Ping>,
     control: Producer<ControlMessage>,
     datagrams: Producer<Datagram>,
     ending: Option<oneshot::Sender<Ending>>,
@@ -103,9 +129,9 @@ impl ClientLink {
     /// Ends the session. The first reason counts.
     pub fn end(&mut self, ending: Ending) {
         if let Some(sender) = self.ending.take() {
+            self.gone.get_or_insert(ending.leave_reason());
             // The connection may have ended by itself in the meantime.
             let _ = sender.send(ending);
-            self.gone.get_or_insert(ending.leave_reason());
         }
     }
 
@@ -131,6 +157,7 @@ pub struct NetLink {
     pub datagrams: Consumer<Datagram>,
     pub ending: oneshot::Receiver<Ending>,
     pub left: oneshot::Sender<LeaveReason>,
+    pub ping: Arc<Ping>,
 }
 
 /// Connects a new session. `dropped` counts the datagrams lost in between.
@@ -147,12 +174,14 @@ pub fn link(
     let (datagrams, datagrams_out) = queue(DATAGRAM_QUEUE, dropped);
     let (ending, ending_out) = oneshot::channel();
     let (left, left_out) = oneshot::channel();
+    let ping = Arc::new(Ping::default());
     let client = ClientLink {
         session,
         previous,
         name,
         inbox,
         messages,
+        ping: Arc::clone(&ping),
         control,
         datagrams,
         ending: Some(ending),
@@ -166,6 +195,7 @@ pub fn link(
         datagrams: datagrams_out,
         ending: ending_out,
         left,
+        ping,
     };
     (client, net)
 }
@@ -177,14 +207,15 @@ impl NetLink {
         let (reader, writer) = stream.split();
         let (code, reason) = tokio::select! {
             closed = conn.closed() => return leave(self.left, closed),
-            ending = self.ending => ending.map_or((0, "server stopping"), Ending::code),
-            error = read_messages(reader, self.messages) => (0, error),
-            error = write_messages(writer, self.control) => (0, error),
+            ending = self.ending => ending.map_or((0, "server stopping".into()), Ending::code),
+            error = read_messages(reader, self.messages) => (0, error.into()),
+            error = write_messages(writer, self.control) => (0, error.into()),
             // Neither ends the session: `closed` and `ending` say why it is over.
             never = receive_datagrams(conn, self.inbox) => match never {},
             never = send_datagrams(conn, self.datagrams) => match never {},
+            never = measure(conn, &self.ping) => match never {},
         };
-        conn.close_with(code, reason);
+        conn.close_with(code, &reason);
         leave(self.left, conn.closed().await)
     }
 }
@@ -244,6 +275,14 @@ async fn stream_lost(error: &NetError) -> &'static str {
     tracing::debug!(%error, "control stream lost");
     tokio::time::sleep(CLOSE_REASON_WAIT).await;
     "control stream lost"
+}
+
+/// Reads the round trip of the connection, forever.
+async fn measure<C: ConnectionLike>(conn: &C, ping: &Ping) -> Infallible {
+    loop {
+        ping.note(conn.rtt());
+        tokio::time::sleep(PING_PERIOD).await;
+    }
 }
 
 async fn receive_datagrams<C: ConnectionLike>(conn: &C, mut inbox: InboxWriter) -> Infallible {
