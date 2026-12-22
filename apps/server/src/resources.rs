@@ -9,14 +9,16 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::time::Duration;
 
+use sixm_common::SessionId;
 use sixm_resources::config::server_cfg::Action;
 use sixm_resources::{
     Config, Lifecycle, LifecycleError, Policy, ResourceName, ServerConfig, Store, TrustPolicy,
     Unusable,
 };
-use sixm_scripting::api::{Convars, Entities, Events, Kvp, Players, ServerEntities, StateBags};
-use sixm_scripting::{Config as ScriptConfig, LuaHost};
+use sixm_scripting::api::{Convars, Entities, Kvp, Players, ServerEntities, StateBags};
+use sixm_scripting::{Config as ScriptConfig, LuaHost, Outgoing, Received};
 use sixm_security::admission::AdmissionMode;
+use sixm_security::{EventId, ResourceId};
 use sixm_telemetry::console::Session;
 use sixm_telemetry::{Console, SystemClock};
 
@@ -30,7 +32,6 @@ const PATIENCE: Duration = Duration::from_secs(10);
 struct Api;
 impl Convars for Api {}
 impl Entities for Api {}
-impl Events for Api {}
 impl Kvp for Api {}
 impl Players for Api {}
 impl ServerEntities for Api {}
@@ -141,6 +142,33 @@ impl Resources {
             let result = self.lifecycle.act(action, &resource);
             self.told(result);
         }
+    }
+
+    /// A client is there.
+    pub fn join(&mut self, client: SessionId) {
+        self.lifecycle.backend().join(client);
+    }
+
+    /// A client is gone.
+    pub fn leave(&mut self, client: SessionId) {
+        self.lifecycle.backend().leave(client);
+    }
+
+    /// Hands a net event of a client to its handlers, which run in the next tick.
+    pub fn receive(
+        &mut self,
+        client: SessionId,
+        resource: u32,
+        event: u32,
+        payload: &[u8],
+    ) -> Received {
+        let host = self.lifecycle.backend();
+        host.receive(client, ResourceId(resource), EventId(event), payload)
+    }
+
+    /// What the scripts have for the clients since the last time.
+    pub fn take_outgoing(&mut self) -> Vec<Outgoing> {
+        self.lifecycle.backend().take_outgoing()
     }
 
     /// One tick of all scripts, after what the operator asked for and before what they did.
