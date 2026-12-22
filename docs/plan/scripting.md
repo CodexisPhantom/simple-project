@@ -595,7 +595,7 @@ shape and the semantics are identical.
 | `resource_manifest_version` | `manifest_version` | Required and versioned; an unknown version is refused, not guessed |
 | `RegisterNetEvent(name, handler?)` | `RegisterNetEvent` | The event must be declared in the manifest with a schema; an undeclared event is refused at start, not at the first trigger |
 | `AddEventHandler`, `RemoveEventHandler`, `TriggerEvent` | same | A local event is unrestricted and stays in its resource; its handlers run once the thread that fired it waits or ends, and get one table (§4.7) |
-| `TriggerServerEvent`, `TriggerClientEvent` | same | The payload is schema-validated on both ends, rate limited per client, and the event must be declared. A violation is dropped and counted, never delivered (§10.1) |
+| `TriggerServerEvent`, `TriggerClientEvent` | same | The handler gets the sender as its second argument, not as a global `source`. The payload is schema-validated on both ends, rate limited per client, and the event must be declared. A violation is dropped and counted, never delivered (§10.1) |
 | `exports("name", fn)`, `exports.res:fn(...)` | same | Cross-resource calls are validated against the target's declared export signature, and the callee must not yield (§10.2) |
 | `RegisterCommand(name, cb, restricted)` | `RegisterCommand(name, cb)` | `restricted = true` is in the manifest and needs a `command.<name>` grant; arguments are declared with types, so the console completes and the handler gets typed values by name (§10.3) |
 | `CreateThread(fn)`, `Wait(ms)`, `SetTimeout` | same | Lua coroutines driven by the server tick or the game frame; no OS fibers ([ADR-0021](decisions/0021-tick-without-fibers.md)). `Wait` inside an export handler is an error |
@@ -905,6 +905,14 @@ Three registrations exist and they are not the same thing:
   start-time lint error, unlike FiveM where it silently never fires;
 - `TriggerServerEvent` and `TriggerClientEvent` send.
 
+On a server a handler gets the player that sent the event as its second argument:
+`function(payload, source)`. FiveM has a global `source`, which is wrong after the first `Wait`.
+
+An event travels as the id of its resource, its index in the manifest and its payload. The server
+gives a resource its id each time it starts, and tells every client the id and the name
+(`ResourceStarted`, `ResourceStopped`). A client that sends for an id nobody told it of breaks a rule;
+one that sends for a resource that stopped a moment ago does not, and the event is dropped.
+
 Because directions are declared, a spoofed direction is impossible: a client cannot send an event its
 manifest declared `server_to_client`. Rate limits are token buckets: one per
 `(session, resource, event)` and one per session for the aggregate on the server, and one per
@@ -917,6 +925,7 @@ one refinement this document makes to that key.
 | inbound per client, per declared event | the manifest `rate`, default 8/s, burst 2 × rate | a script that fires once per frame at 60 fps needs 60/s; the default covers chat-like events, and a resource that needs more declares it | initial, tune in M9 |
 | inbound per client, all events | 64/s sustained, 128 burst | 8 default-rate events at 8/s; a client cannot exceed this whatever it declares | initial |
 | payload | 1 KiB serialized, 32 fields | §8 | initial |
+| outbound to one client | the manifest `rate` per event, and 64/s with 128 burst over all | a script in a loop cannot fill the control stream of a client; what is over the limit is in `refused` of the receipt | initial |
 | per-client bandwidth share | at most 10% of the networking budget | 64/s at a 256 B average is 16 KiB/s = 128 kbit/s; the per-client budget (B6) is set in [networking.md](networking.md) and this must fit inside it | open question for M3 |
 | server CPU per event | 5 µs validate plus dispatch | 512 events/s inbound at the 8-player dev cap is 17 per tick × 5 µs = 86 µs, 2% of the 4 ms scripting slice | benchmarked in part 6 |
 
@@ -1155,7 +1164,8 @@ src/
   sandbox.rs, sandbox.lua     the list and the guards of §4.2
   budget.rs                   interrupt, deadline check, per-resource accounting
   scheduler.rs                threads, due queue, deadlines, Wait, teardown
-  events.rs                   event handlers, local dispatch, RegisterNetEvent rules
+  events.rs                   event handlers and local dispatch
+  net.rs                      net events: receivers, checks, rate limits, what ends a session
   export.rs                   export registry, typed call, depth limit, yield rejection
   command.rs                  command registry, typed arguments, command grants
   resources.rs                states, files and orders for scripts; LuaHost as the backend of Lifecycle
@@ -1984,8 +1994,8 @@ sequenceDiagram
 1. The client's generated `TriggerServerEvent` checks that the event is declared `client_to_server`,
    that the per-event bucket has a token, and that the payload is inside its caps, serializes it, and
    hands it to `sixm-net`. An undeclared event is a host error before a byte leaves.
-2. The server's net layer attributes the frame to the session's resource set (a client may only send
-   for resources it was told about) and hands it to `LuaHost::dispatch_event`.
+2. The simulation thread hands the frame with its session to `LuaHost::receive`. A client may only
+   send for resources it was told about.
 3. The schema is looked up in the manifest, the bucket for `(resource, event, client)` refilled, and
    the payload validated field by field.
 4. Valid: dispatched to every handler, each in its own `xpcall`, counted in the profiler.
@@ -2145,7 +2155,6 @@ the bot's fake game cannot show the real carrier's jitter.
 | `wait` as a WIT operation (§11) | component-model async in the pinned wasmtime, later spike | if an async import is unusable, a guest returns a yield status and the scheduler resumes it, and `handlers` gains one entry point |
 | event bandwidth share (§10.1) and replicated bag caps (§10.4) | M3 transport, M9 bandwidth budget | if the per-client budget cannot hold 128 kbit/s of events, the default rates drop or events move to the reliable stream with the snapshots |
 | event CPU per tick (§10.1) | M9 scale | at 64 players, 64 × 64 = 4,096 events/s is 137 per tick × 5 µs = 683 µs, 17% of the slice: the validator needs a fast path or the default rate drops |
-| the whole net-event module (step 9) | M3 session and protocol version | if the protocol needs resource-scoped multiplexing, `sixm-proto` gains a channel id and step 9 grows a message class |
 | `ui.wit` shape (§2.3) | M1 spikes 7 and 8, then M7 | typed UI messages may need a per-message size cap like `files`; the interface stays, the caps change |
 | `sixm lint` script parsing (§7.8) | candidate `full_moon`, no spike yet | if it cannot parse the Luau constructs we use, lint keeps the manifest-only checks and the parser becomes a spike |
 | the generator's parser (§3.1) | candidate `wit-parser`, no spike | if it drags in too much, swap for `wit-bindgen-core` behind `codegen/wit_model.rs` |

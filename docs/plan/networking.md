@@ -37,9 +37,10 @@ different transport can replace it if the M9 measurement says so.
 | State update (client to server, owner upload) | unreliable datagram | 30 Hz | A position is valid for one tick; reliable delivery would queue stale states |
 | Ack | piggybacked on the state update | 30 Hz | Free |
 | Handshake (`Hello`, `Welcome`, `Reject`) | reliable bidirectional stream 0 | once | Must not be lost; the only place a version can be reported readably |
-| Control (`PlayerJoined`, `PlayerLeft`, `EntitySpawned`, `EntityExit`, `SeatRequest`, `SeatRelease`, `SeatGranted`, `SeatDenied`, `OwnershipRevoked`, `TimeSync`, `Environment`, `SpawnFailed`, `EntityCreateRequest`, `EntityCreateDenied`, `ResourceAdvertisement`, `ResourceWantList`, `ResourceTransferFailed`) | reliable stream, length-prefixed `bitcode` | event driven | Rare, small, must arrive exactly once. Direction allowlist: §7.8 |
+| Control (`PlayerJoined`, `PlayerLeft`, `EntitySpawned`, `EntityExit`, `SeatRequest`, `SeatRelease`, `SeatGranted`, `SeatDenied`, `OwnershipRevoked`, `TimeSync`, `Environment`, `SpawnFailed`, `EntityCreateRequest`, `EntityCreateDenied`, `ResourceAdvertisement`, `ResourceWantList`, `ResourceTransferFailed`, `ResourceStarted`, `ResourceStopped`, `NetEvent`) | reliable stream, length-prefixed `bitcode` | event driven | Rare, small, must arrive exactly once. Direction allowlist: §7.8 |
 | Resource files (§4.2) | reliable stream, one per file, ≤ 4 concurrent | join only | Client packages transfer at join ([ADR-0032](decisions/0032-resource-transfer-and-client-cache.md)); banks of bytes with a header, never executed from the stream |
-| Scripting net events, state bags | reliable stream | later (M6) | [ADR-0017](decisions/0017-fivem-spirit.md) |
+| Scripting net events (`NetEvent`) | the same reliable stream | ≤ 64/s per client and direction | They must arrive once and in order ([scripting.md](scripting.md) §10.1). The ids they name come with `ResourceStarted` |
+| State bags | reliable stream | later (M6) | [ADR-0017](decisions/0017-fivem-spirit.md) |
 
 Two channels, not more: snapshot and echo share the datagram path and header, control messages share
 one stream. A third priority class is added only when a measurement asks for it.
@@ -669,9 +670,11 @@ Control messages are typed; a `ControlMessage` arriving from the wrong side is d
 a violation, never acted on. Fail closed, no reply.
 
 - Client → server allowed: `SeatRequest`, `SeatRelease`, `SpawnFailed`, `EntityCreateRequest`
-  (§7.6, denied by default), `ResourceWantList`, `ResourceTransferFailed` (§4.2). Everything else
+  (§7.6, denied by default), `ResourceWantList`, `ResourceTransferFailed` (§4.2), and `NetEvent`,
+  whose events have a direction of their own ([scripting.md](scripting.md) §10.1). Everything else
   (`PlayerJoined`, `Welcome`, `Reject`, `SeatGranted`, `SeatDenied`, `OwnershipRevoked`,
-  `EntitySpawned`, `EntityExit`, `Environment`, `TimeSync`, `ResourceAdvertisement`) is
+  `EntitySpawned`, `EntityExit`, `Environment`, `TimeSync`, `ResourceAdvertisement`,
+  `ResourceStarted`, `ResourceStopped`) is
   server → client only. Resource file streams (§4.2 class 3) are server → client only; a
   client-opened transfer stream is closed without a reply.
 - Server → client: the complement. A server never accepts `SeatRequest` semantics from itself.
@@ -964,7 +967,7 @@ apps/bot/src/
   play.rs            one bot or several against a server, and the files of each
   live.rs            what comes next in real time: the network, the next tick
   bot.rs             one player without a socket: what it hears, what it says each tick
-  scenario.rs        scripted scenarios: idle, walk, vehicle_roundtrip, join_leave, d1, cheats, load_step
+  scenario.rs        scripted scenarios: idle, walk, vehicle_roundtrip, join_leave, d1, cheats, events, load_step
   scenario/ride.rs   two bots that share a car
   scenario/cheat.rs  modified clients: a flood, old updates, a ped that leaps
   replay.rs          --replay driver: VirtualClock, ReplayTransport, digest, exit codes
@@ -1108,6 +1111,9 @@ pub enum ControlMessage {
     ResourceWantList { wants: Vec<ResourceWant> },                      // §4.2 class 2, client -> server only
     ResourceTransferFailed { resource: String, digest: [u8; 32],         // §4.2 class 4, client -> server only
                              file: Option<String>, reason: TransferFailReason },
+    ResourceStarted { resource: u32, name: String },                    // scripting.md §10.1, server -> client only
+    ResourceStopped { resource: u32 },                                  // server -> client only
+    NetEvent { resource: u32, event: u32, payload: Vec<u8> },            // both; payload <= MAX_EVENT_PAYLOAD
 }
 pub struct AdvertisedResource { // §4.2: one resource, one or more paginated frames (part of parts)
     pub name: String, pub version: String, pub package_digest: [u8; 32],
