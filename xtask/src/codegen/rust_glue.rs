@@ -51,19 +51,21 @@ fn render_globals(source: &Source<'_>) -> String {
          use std::sync::Arc;\n\n\
          use super::api::{{ClientApi, ServerApi}};\n\
          use crate::call::Functions;\n\
-         use crate::host::Local;\n"
+         use crate::host::HostLog;\n\
+         use crate::scheduler::Scheduler;\n"
     );
     for (world, api) in [("server", "ServerApi"), ("client", "ClientApi")] {
         output.push_str(&format!(
             "\n/// What a script on the {world} finds, on top of the sandbox. Of two functions with \
              one name the\n/// later one stays.\n\
-             pub(crate) fn {world}(api: &Arc<dyn {api}>, local: &Arc<Local>) -> Functions {{\n    \
+             pub(crate) fn {world}(\n    api: &Arc<dyn {api}>,\n    log: &Arc<HostLog>,\n    \
+             timers: &Arc<Scheduler>,\n) -> Functions {{\n    \
              let mut to = Functions::default();\n"
         ));
         for interface in source.imports(world) {
-            let is_local = SERVED_BY_HOST.contains(&interface.name.as_str());
-            let from = if is_local { "local" } else { "api" };
             let module = snake(&interface.name);
+            let is_local = SERVED_BY_HOST.contains(&interface.name.as_str());
+            let from = if is_local { module.as_str() } else { "api" };
             output.push_str(&format!(
                 "    super::{module}::install(&mut to, {from}.clone());\n"
             ));

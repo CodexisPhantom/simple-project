@@ -5,7 +5,8 @@
 //! sandbox, memory cap and CPU budget, the API glue generated from `wit/`, capability checks, the
 //! scheduler, events, exports, commands, state bags, the profiler and diagnostics. So far: the WIT
 //! layout, the convars a script may see, one state per resource with its sandbox, memory cap and CPU
-//! budget, and the generated functions of the host with their conversions and capability checks.
+//! budget, the generated functions of the host with their conversions and capability checks, and the
+//! threads and timeouts of all resources.
 //!
 //! # Must not
 //! Depend on anything under `crates/adapters/` or `apps/` (layering rule 1).
@@ -36,6 +37,7 @@ mod handlers;
 pub mod host;
 mod payload;
 mod sandbox;
+mod scheduler;
 pub mod vm;
 
 pub use budget::{TickBudget, TickReport};

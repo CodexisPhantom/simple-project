@@ -11,6 +11,7 @@ use sixm_telemetry::Clock;
 use crate::budget::{Ended, Meter, Place, TickBudget};
 use crate::config::Config;
 use crate::error::{Error, ErrorKind, Result, ScriptError};
+use crate::generated::types::HostError;
 use crate::sandbox;
 
 /// Between the message of an error and its trace.
@@ -25,6 +26,8 @@ const DENIED: &str = "capability-denied: ";
 pub enum Outcome {
     /// To its end.
     Finished,
+    /// Until it waits for something.
+    Yielded,
     /// Not at all: the tick has no time left.
     Deferred,
 }
@@ -77,32 +80,58 @@ impl Vm {
         file: &str,
         source: &str,
     ) -> std::result::Result<Outcome, Box<ScriptError>> {
-        let Some(most) = tick.admit(self.config.cpu_deadline(self.side)) else {
+        self.within(tick, |begin| {
+            let chunk = self.lua.load(source).set_mode(ChunkMode::Text);
+            let chunk = chunk.set_name(format!("@{}/{file}", self.resource));
+            let main = chunk.into_function();
+            // The tick pays for the compiler, but a long file still gets its time to run.
+            begin();
+            let thread = main.and_then(|main| self.lua.create_thread(main))?;
+            match go_on(&thread)? {
+                Outcome::Yielded => {
+                    let why = "attempt to yield from outside a coroutine";
+                    Err(mlua::Error::runtime(why))
+                }
+                outcome => Ok(outcome),
+            }
+        })
+    }
+
+    /// Lets `thread` go on until it yields or ends.
+    pub(crate) fn resume(
+        &self,
+        tick: &mut TickBudget,
+        thread: &Thread,
+    ) -> std::result::Result<Outcome, Box<ScriptError>> {
+        self.within(tick, |begin| {
+            begin();
+            go_on(thread)
+        })
+    }
+
+    /// Calls `work` with the time of one script, which starts when `work` says so.
+    fn within(
+        &self,
+        tick: &mut TickBudget,
+        work: impl FnOnce(&dyn Fn()) -> mlua::Result<Outcome>,
+    ) -> std::result::Result<Outcome, Box<ScriptError>> {
+        if !tick.asks_room() {
             return Ok(Outcome::Deferred);
-        };
+        }
+        let most = self.config.cpu_deadline(self.side);
         let started = self.meter.now();
-        let chunk = self.lua.load(source).set_mode(ChunkMode::Text);
-        let chunk = chunk.set_name(format!("@{}/{file}", self.resource));
-        let main = chunk.into_function();
-        // The tick pays for the compiler, but a long file still gets its time to run.
-        self.meter.begin(most);
-        let ran = main
-            .and_then(|main| self.lua.create_thread(main))
-            .and_then(|thread| to_the_end(&thread));
+        let ran = work(&|| self.meter.begin(most));
         let ended = self.meter.end();
         tick.charge(self.meter.since(started), ran.is_ok());
-        match ran {
-            Ok(()) => Ok(Outcome::Finished),
-            Err(error) => {
-                let error = self.explain(error, ended);
-                match error.kind {
-                    ErrorKind::Budget => self.meter.overran(tick.number()),
-                    ErrorKind::MemoryLimit => self.meter.was_full(),
-                    _ => {}
-                }
-                Err(Box::new(error))
+        ran.map_err(|error| {
+            let error = self.explain(error, ended);
+            match error.kind {
+                ErrorKind::Budget => self.meter.overran(tick.number()),
+                ErrorKind::MemoryLimit => self.meter.was_full(),
+                _ => {}
             }
-        }
+            Box::new(error)
+        })
     }
 
     /// Whether the resource ran out of time or memory so often that it is to be stopped.
@@ -123,6 +152,19 @@ impl Vm {
     /// The state itself, for the functions of the host that go into it.
     pub fn lua(&self) -> &Lua {
         &self.lua
+    }
+
+    /// An error of the host itself on behalf of the resource, which no line of a script raised.
+    pub(crate) fn host_error(&self, error: &HostError) -> ScriptError {
+        ScriptError {
+            resource: self.resource.clone(),
+            side: self.side,
+            file: "".into(),
+            line: 0,
+            kind: ErrorKind::Runtime,
+            message: error.to_string(),
+            trace: String::new(),
+        }
     }
 
     fn explain(&self, error: mlua::Error, ended: Ended) -> ScriptError {
@@ -164,14 +206,14 @@ impl Vm {
     }
 }
 
-/// Runs the main part of a chunk.
-fn to_the_end(thread: &Thread) -> mlua::Result<()> {
+/// Lets a coroutine run once.
+fn go_on(thread: &Thread) -> mlua::Result<Outcome> {
     thread.resume::<()>(())?;
-    if thread.is_resumable() {
-        let why = "attempt to yield from outside a coroutine";
-        return Err(mlua::Error::runtime(why));
-    }
-    Ok(())
+    Ok(if thread.is_resumable() {
+        Outcome::Yielded
+    } else {
+        Outcome::Finished
+    })
 }
 
 fn is_out_of_memory(error: &mlua::Error) -> bool {

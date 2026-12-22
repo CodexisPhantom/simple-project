@@ -62,13 +62,12 @@ impl TickBudget {
         self.report
     }
 
-    /// Asks how long one script may run. `None` when it has to wait for another tick.
-    pub(crate) fn admit(&mut self, most: Duration) -> Option<Duration> {
-        if !self.has_room() {
-            self.is_short = true;
-            return None;
-        }
-        Some(most.min(self.slice - self.report.cpu))
+    /// Whether another script may start, asked by one that has to wait when it may not. One that
+    /// starts has all the time of its resource: with what is left of the slice, the last one of a
+    /// tick would end for what the others used.
+    pub(crate) fn asks_room(&mut self) -> bool {
+        self.is_short |= !self.has_room();
+        self.has_room()
     }
 
     pub(crate) fn charge(&mut self, took: Duration, survived: bool) {
@@ -286,12 +285,11 @@ mod tests {
     fn the_slice_is_shared_and_says_when_it_was_too_short() {
         let ms = Duration::from_millis;
         let mut tick = TickBudget::new(1, ms(4));
-        assert_eq!(tick.admit(ms(3)), Some(ms(3)));
+        assert!(tick.asks_room());
         tick.charge(ms(3), true);
-        // What is left, and not what a resource usually gets.
-        assert_eq!(tick.admit(ms(3)), Some(ms(1)));
+        assert!(tick.asks_room(), "a millisecond is left");
         tick.charge(ms(2), false);
-        assert_eq!(tick.admit(ms(3)), None);
+        assert!(!tick.asks_room());
         let report = tick.finish();
         assert_eq!((report.threads_resumed, report.threads_killed), (2, 1));
         assert_eq!(report.shortfall, Some(ms(1)));
