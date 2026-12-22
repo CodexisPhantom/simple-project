@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use common::manifest;
 use criterion::Criterion;
 use sixm_resources::ResourceName;
-use sixm_scripting::api::{Convars, Entities, Players, StateBags, Ui};
+use sixm_scripting::api::{Convars, Entities, Players, Ui};
 use sixm_scripting::{Config, LuaHost, Vm};
 use sixm_security::CapabilitySet;
 use sixm_security::capability::Side;
@@ -28,7 +28,6 @@ struct Nobody;
 impl Convars for Nobody {}
 impl Entities for Nobody {}
 impl Players for Nobody {}
-impl StateBags for Nobody {}
 impl Ui for Nobody {}
 
 fn timed<T>(make: impl FnOnce() -> T) -> (Duration, T) {

@@ -51,7 +51,6 @@ impl Entities for Nobody {}
 impl Kvp for Nobody {}
 impl Players for Nobody {}
 impl ServerEntities for Nobody {}
-impl StateBags for Nobody {}
 
 /// A host with a thread that fires `EVENTS` events in each tick, for a handler each.
 fn host() -> LuaHost {

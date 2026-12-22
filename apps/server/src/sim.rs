@@ -9,13 +9,13 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use sixm_common::logging::Throttle;
-use sixm_common::{ClientId, SessionId, Tick};
+use sixm_common::{ClientId, EntityId, SessionId, Tick};
 use sixm_net::queue::{Consumer, Producer, queue};
 use sixm_net::record::RecordHandle;
-use sixm_proto::ControlMessage;
+use sixm_proto::{BagScope, ControlMessage};
 use sixm_scripting::{Outgoing, Received};
 use sixm_security::Principal;
-use sixm_sync::{Environment, Players};
+use sixm_sync::{Environment, Players, simulator};
 use sixm_telemetry::metrics::{Counter, Gauge, Histogram, PER_TICK_BOUNDS_US, Registry, names};
 use sixm_telemetry::{Clock, SystemClock};
 use sixm_world::{World, WorldTick};
@@ -34,8 +34,6 @@ const TICK_BUDGET_US: i64 = 16_600;
 const MAX_BACKLOG: i64 = TICK_HZ as i64;
 /// Players that may wait for the next tick to start.
 const JOIN_QUEUE: usize = 64;
-/// The routing bucket of every player, until scripts can move them (M6).
-const BUCKET: u16 = 0;
 
 /// What a server simulates.
 pub struct Game {
@@ -57,7 +55,9 @@ pub struct SimMetrics {
     queue_depth: Gauge,
     dropped: Counter,
     event_rejects: Counter,
+    state_rejects: Counter,
     commands_denied: Counter,
+    bucket_moves: Counter,
 }
 
 impl SimMetrics {
@@ -72,20 +72,23 @@ impl SimMetrics {
             queue_depth: registry.gauge(names::SERVER_NET_QUEUE_DEPTH)?,
             dropped: registry.counter(names::SERVER_DATAGRAMS_DROPPED_TOTAL)?,
             event_rejects: registry.counter(names::SERVER_EVENT_REJECTS_TOTAL)?,
+            state_rejects: registry.counter(names::SERVER_STATE_REJECTS_TOTAL)?,
             commands_denied: registry.counter(names::SERVER_COMMANDS_DENIED_TOTAL)?,
+            bucket_moves: registry.counter(names::SERVER_BUCKET_MOVES_TOTAL)?,
         })
     }
 
-    /// Counts what became of a net event, and says whether it ends the session.
-    fn net_event(&self, received: Received) -> Option<Ending> {
+    /// Counts in `rejects` what a client sent for scripts and they do not get, and says whether it
+    /// ends the session.
+    fn scripts(rejects: Counter, received: Received) -> Option<Ending> {
         match received {
             Received::Delivered | Received::Dropped => None,
-            Received::Refused(_) => {
-                self.event_rejects.add(1);
+            Received::Declined | Received::Refused(_) => {
+                rejects.add(1);
                 None
             }
             Received::Disconnect(violation) => {
-                self.event_rejects.add(1);
+                rejects.add(1);
                 Some(Ending::Events(violation))
             }
         }
@@ -153,6 +156,18 @@ impl Simulation {
         self.resources.tick();
         let denied = self.resources.take_refused_commands();
         self.metrics.commands_denied.add(denied.into());
+        self.change_buckets(tick);
+
+        let world = self.world.world_mut();
+        self.players.tick(world, tick);
+        for notice in self.players.notices() {
+            if let Some(link) = find(&mut self.clients, notice.client) {
+                self.resources.told_client(link.session, &notice.message);
+                link.tell(notice.message);
+            }
+        }
+        self.resources.sweep_state(|entity| world.is_live(entity));
+        // After the entities they may be about.
         for Outgoing { to, message } in self.resources.take_outgoing() {
             if let Some(link) = of_session(&mut self.clients, to) {
                 link.tell(message);
@@ -161,14 +176,6 @@ impl Simulation {
         for (session, ending) in self.resources.take_endings() {
             if let Some(link) = of_session(&mut self.clients, Some(session)) {
                 link.end(ending);
-            }
-        }
-
-        let world = self.world.world_mut();
-        self.players.tick(world, tick);
-        for notice in self.players.notices() {
-            if let Some(link) = find(&mut self.clients, notice.client) {
-                link.tell(notice.message);
             }
         }
         self.players.send(world, tick, |client, datagram| {
@@ -206,9 +213,29 @@ impl Simulation {
                 ),
                 None => tracing::info!(session = session.0, name = link.name, "player joined"),
             }
-            link.tell(self.environment.enter(BUCKET, tick));
-            self.resources.join(&link);
+            // One who comes back is where it was.
+            let bucket = self.players.bucket(client).unwrap_or_default();
+            link.tell(self.environment.enter(bucket, tick));
+            self.resources.join(&link, bucket);
             self.clients.push((client, link));
+        }
+    }
+
+    /// Moves the players that scripts want in another routing bucket.
+    fn change_buckets(&mut self, tick: Tick) {
+        for (session, bucket) in self.resources.take_moves() {
+            let mut clients = self.clients.iter_mut();
+            let Some((client, link)) = clients.find(|(_, link)| link.session == session) else {
+                continue;
+            };
+            let world = self.world.world_mut();
+            if !self.players.set_bucket(world, *client, bucket, tick) {
+                continue;
+            }
+            self.metrics.bucket_moves.add(1);
+            tracing::info!(session = session.0, bucket, "player changed routing bucket");
+            link.tell(self.environment.enter(bucket, tick));
+            self.resources.moved(session, bucket);
         }
     }
 
@@ -228,7 +255,16 @@ impl Simulation {
                     } => {
                         let session = link.session;
                         let received = self.resources.receive(session, resource, event, &payload);
-                        self.metrics.net_event(received)
+                        SimMetrics::scripts(self.metrics.event_rejects, received)
+                    }
+                    ControlMessage::StateBag { bag, key, value } => {
+                        let simulates = matches!(bag, BagScope::Entity(entity)
+                            if simulator(world, EntityId::from_bits(entity)) == Some(*client));
+                        let session = link.session;
+                        let resources = &mut self.resources;
+                        let received =
+                            resources.receive_state(session, bag, &key, value, simulates);
+                        SimMetrics::scripts(self.metrics.state_rejects, received)
                     }
                     message => {
                         let players = &mut self.players;
@@ -270,9 +306,11 @@ impl Simulation {
     /// Tells the clients what changed in the environment, and the time once per second.
     fn announce(&mut self, tick: Tick) {
         self.environment.tick(tick, &mut self.announcements);
-        for (_, message) in self.announcements.drain(..) {
-            for (_, link) in &mut self.clients {
-                link.tell(message.clone());
+        for (bucket, message) in self.announcements.drain(..) {
+            for (client, link) in &mut self.clients {
+                if self.players.bucket(*client) == Some(bucket) {
+                    link.tell(message.clone());
+                }
             }
         }
         for (client, link) in &mut self.clients {

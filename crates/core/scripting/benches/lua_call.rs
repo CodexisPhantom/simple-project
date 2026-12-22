@@ -47,7 +47,6 @@ impl Entities for Game {
 }
 impl Convars for Game {}
 impl Players for Game {}
-impl StateBags for Game {}
 impl Ui for Game {}
 
 /// The time of one `SetEntityCoords`: the check, two arguments and the call.

@@ -18,7 +18,6 @@ impl Entities for World {}
 impl Kvp for World {}
 impl Players for World {}
 impl ServerEntities for World {}
-impl StateBags for World {}
 
 const CONTACTS: &str = r#"
     [[exports]]

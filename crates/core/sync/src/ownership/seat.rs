@@ -226,7 +226,7 @@ pub(super) fn empty(world: &mut World, vehicle: EntityId) {
     }
 }
 
-fn detach(world: &mut World, ped: EntityId) {
+pub(super) fn detach(world: &mut World, ped: EntityId) {
     let detached = world.detach(ped);
     debug_assert!(detached.is_ok(), "{detached:?}");
 }

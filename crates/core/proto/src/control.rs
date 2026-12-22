@@ -1,13 +1,13 @@
 //! Handshake header, reject codes and control-stream framing.
 
 use crate::error::{Error, Result};
-use crate::limits::{MAX_CONTROL_FRAME, MAX_EVENT_PAYLOAD, MAX_NAME_BYTES};
+use crate::limits::{MAX_BAG_VALUE, MAX_CONTROL_FRAME, MAX_EVENT_PAYLOAD, MAX_NAME_BYTES};
 use crate::version::{ProtocolVersion, decode_version, encode_version};
 
 pub use crate::generated::control::{
-    AdvertisedFile, AdvertisedResource, CapKind, ControlMessage, CreateDenyReason, DenyReason,
-    EntityKind, LeaveReason, Owner, Reject, ResourceFileHeader, ResourceWant, Seat, TakebackReason,
-    TransferFailReason, WantFile, Welcome,
+    AdvertisedFile, AdvertisedResource, BagScope, BagValue, CapKind, ControlMessage,
+    CreateDenyReason, DenyReason, EntityKind, LeaveReason, Owner, Reject, ResourceFileHeader,
+    ResourceWant, Seat, TakebackReason, TransferFailReason, WantFile, Welcome,
 };
 use crate::generated::control::{
     AdvertisedFileWire, AdvertisedResourceWire, ControlMessageWire, RejectWire, ResourceWantWire,
@@ -239,9 +239,10 @@ trait ControlNameFields {
     where
         Self: 'a;
 
-    /// The one name of a message that says who or what came.
-    fn arrived_name(&self) -> Option<&str>;
+    /// The one name of a message that says who or what came, or which key changed.
+    fn only_name(&self) -> Option<&str>;
     fn event_payload(&self) -> Option<&[u8]>;
+    fn bag_value(&self) -> Option<&BagValue>;
     fn advertised_resource(&self) -> Option<&Self::Advertised<'_>>;
     fn failed_resource(&self) -> Option<&str>;
 }
@@ -252,9 +253,18 @@ impl ControlNameFields for ControlMessage {
     where
         Self: 'a;
 
-    fn arrived_name(&self) -> Option<&str> {
+    fn only_name(&self) -> Option<&str> {
         match self {
-            Self::PlayerJoined { name, .. } | Self::ResourceStarted { name, .. } => Some(name),
+            Self::PlayerJoined { name, .. }
+            | Self::ResourceStarted { name, .. }
+            | Self::StateBag { key: name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
+    fn bag_value(&self) -> Option<&BagValue> {
+        match self {
+            Self::StateBag { value, .. } => value.as_ref(),
             _ => None,
         }
     }
@@ -287,9 +297,18 @@ impl<'wire> ControlNameFields for ControlMessageWire<'wire> {
     where
         Self: 'a;
 
-    fn arrived_name(&self) -> Option<&str> {
+    fn only_name(&self) -> Option<&str> {
         match self {
-            Self::PlayerJoined { name, .. } | Self::ResourceStarted { name, .. } => Some(name),
+            Self::PlayerJoined { name, .. }
+            | Self::ResourceStarted { name, .. }
+            | Self::StateBag { key: name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
+    fn bag_value(&self) -> Option<&BagValue> {
+        match self {
+            Self::StateBag { value, .. } => value.as_ref(),
             _ => None,
         }
     }
@@ -316,12 +335,29 @@ impl<'wire> ControlNameFields for ControlMessageWire<'wire> {
     }
 }
 
-/// Checks the payload of a net event against [`MAX_EVENT_PAYLOAD`], and every name field of either
-/// form of a control message against [`MAX_NAME_BYTES`]. File paths are not names: they are bounded by
+impl BagValue {
+    /// How much it counts, in bytes: what it holds, without the few bytes that say what it is.
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Boolean(_) => 1,
+            Self::Entity(_) | Self::Player(_) => 4,
+            Self::Int(_) | Self::Float(_) => 8,
+            Self::Position(_) => 12,
+            Self::Text(text) => text.len(),
+            Self::Texts(texts) => texts.iter().map(|text| text.len() + 1).sum(),
+            Self::Ints(numbers) => numbers.len() * 8,
+            Self::Entities(entities) => entities.len() * 4,
+        }
+    }
+}
+
+/// Checks the payload of a net event against [`MAX_EVENT_PAYLOAD`], a value of a state bag against
+/// [`MAX_BAG_VALUE`], and every name field of either form of a control message against
+/// [`MAX_NAME_BYTES`]. File paths are not names: they are bounded by
 /// [`MAX_CONTROL_FRAME`], not the 64-byte name cap (networking.md §2.4, §4.2;
 /// scripting.md §8).
 fn validate_lengths<M: ControlNameFields>(message: &M) -> Result<()> {
-    if let Some(name) = message.arrived_name() {
+    if let Some(name) = message.only_name() {
         check_name(name)?;
     }
     if let Some(payload) = message.event_payload()
@@ -331,6 +367,12 @@ fn validate_lengths<M: ControlNameFields>(message: &M) -> Result<()> {
             len: payload.len(),
             max: MAX_EVENT_PAYLOAD,
         });
+    }
+    if let Some(len) = message.bag_value().map(BagValue::size)
+        && len > MAX_BAG_VALUE
+    {
+        let max = MAX_BAG_VALUE;
+        return Err(Error::BagValueTooLarge { len, max });
     }
     if let Some(resource) = message.advertised_resource() {
         check_name(resource.name())?;
@@ -503,6 +545,11 @@ impl ControlMessageWire<'_> {
                 resource,
                 event,
                 payload,
+            },
+            Self::StateBag { bag, key, value } => ControlMessage::StateBag {
+                bag,
+                key: key.to_owned(),
+                value,
             },
         }
     }

@@ -28,7 +28,7 @@ pub struct PlayerRecord {
     pub ped: Option<EntityId>,
     /// What the player looks at.
     pub focus: Focus,
-    /// The routing bucket the player is in; always 0 in v1.
+    /// The routing bucket the player is in.
     pub bucket: u16,
     /// Where the ped was last seen, for a rejoin.
     pub last_position: [f32; 3],

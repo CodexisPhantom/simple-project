@@ -28,7 +28,6 @@ impl Convars for Ran {}
 impl Entities for Ran {}
 impl Players for Ran {}
 impl ServerEntities for Ran {}
-impl StateBags for Ran {}
 
 fn may_say() -> CapabilitySet {
     CapabilitySet::from_iter([Grant::Capability(Capability::KvpWrite)])
