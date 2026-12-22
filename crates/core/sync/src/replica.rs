@@ -37,6 +37,17 @@ pub struct Known {
     echoed: Option<Tick>,
 }
 
+/// What a datagram had.
+#[derive(Clone, Copy, Debug)]
+pub struct Received<'a> {
+    /// The tick the server was in.
+    pub tick: Tick,
+    /// Whether these entities are simulated here: an echo of them, and not a snapshot of others.
+    pub is_echo: bool,
+    /// Their states.
+    pub records: &'a [Sent],
+}
+
 /// The entities of one session. Make a new one for each.
 #[derive(Debug)]
 pub struct Replica {
@@ -95,18 +106,26 @@ impl Replica {
 
     /// Reads a datagram of the server. One that cannot be read to its end changes nothing and is
     /// not acked: it may name an entity whose announcement is still on its way.
-    pub fn receive(&mut self, datagram: &[u8]) -> Result<()> {
-        match DatagramKind::of(datagram)? {
-            DatagramKind::Snapshot => self.receive_snapshot(datagram),
-            DatagramKind::Echo => self.receive_echo(datagram),
-            found @ DatagramKind::StateUpdate => Err(Error::WrongDatagramKind {
-                expected: DatagramKind::Snapshot,
-                found,
-            }),
-        }
+    pub fn receive(&mut self, datagram: &[u8]) -> Result<Received<'_>> {
+        let kind = DatagramKind::of(datagram)?;
+        let tick = match kind {
+            DatagramKind::Snapshot => self.receive_snapshot(datagram)?,
+            DatagramKind::Echo => self.receive_echo(datagram)?,
+            DatagramKind::StateUpdate => {
+                return Err(Error::WrongDatagramKind {
+                    expected: DatagramKind::Snapshot,
+                    found: kind,
+                });
+            }
+        };
+        Ok(Received {
+            tick,
+            is_echo: kind == DatagramKind::Echo,
+            records: &self.records,
+        })
     }
 
-    fn receive_snapshot(&mut self, datagram: &[u8]) -> Result<()> {
+    fn receive_snapshot(&mut self, datagram: &[u8]) -> Result<Tick> {
         let decoder = SnapshotDecoder::new(datagram)?;
         let header = *decoder.header();
         let baseline = header.baseline.and_then(|seq| self.ring.baseline(seq));
@@ -116,10 +135,10 @@ impl Replica {
         self.ring.add(header.seq, &self.records);
         self.acks.record(header.seq);
         self.apply(header.tick);
-        Ok(())
+        Ok(header.tick)
     }
 
-    fn receive_echo(&mut self, datagram: &[u8]) -> Result<()> {
+    fn receive_echo(&mut self, datagram: &[u8]) -> Result<Tick> {
         let decoder = EchoDecoder::new(datagram)?;
         let tick = decoder.header().tick;
         let (handles, known) = (&self.handles, &self.known);
@@ -133,7 +152,7 @@ impl Replica {
             }
         }
         self.apply(tick);
-        Ok(())
+        Ok(tick)
     }
 
     /// Keeps the states that were read, unless a datagram that overtook this one had newer ones.

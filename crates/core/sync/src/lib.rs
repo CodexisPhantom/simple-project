@@ -4,7 +4,8 @@
 //! Entity ownership, interest management, snapshot and delta production, interpolation (D6). So
 //! far: which entities may be created, who owns each one and sits where, which updates of an owner
 //! are believed, which entities a client is told about, the snapshot it is sent, against the last
-//! one it acked, and the time of day and weather of each bucket.
+//! one it acked, the time of day and weather of each bucket, and where a client shows what others
+//! simulate.
 //!
 //! # Must not
 //! Perform I/O or own the transport; that is `sixm-net`.
@@ -20,6 +21,8 @@
 //! # Entry points
 //! [`Players`] (module `players`), which runs all the others for the players of a server;
 //! [`Replica`] and [`Known`] (module `replica`), what a client knows of that server;
+//! [`InterpolationBuffer`] and [`InterpolationClock`] (module `interpolation`), where and when it
+//! shows that; [`TickClock`] and [`TickTime`] (module `clock`), the time of the server;
 //! [`OwnershipTable`], [`Notice`], [`simulator`] and [`spawn_ped`] (module `ownership`);
 //! [`Intake`] and [`Screened`] (module `intake`);
 //! [`Creator`], [`Creation`] and [`ModelList`] (module `create`); [`Environment`] (module `environment`);
@@ -32,11 +35,13 @@
 #![forbid(unsafe_code)]
 
 pub mod baseline;
+pub mod clock;
 pub mod config;
 pub mod create;
 pub mod environment;
 pub mod intake;
 pub mod interest;
+pub mod interpolation;
 pub mod ownership;
 pub mod players;
 pub mod replica;
@@ -45,6 +50,7 @@ pub mod state;
 pub mod validate;
 
 pub use baseline::BaselineRing;
+pub use clock::{TickClock, TickTime};
 pub use config::{
     CreateConfig, EnvironmentConfig, InterestConfig, Limits, OwnershipConfig, PlayersConfig,
     SnapshotConfig,
@@ -53,9 +59,10 @@ pub use create::{Creation, Creator, ModelList, kind_from_wire};
 pub use environment::Environment;
 pub use intake::{Intake, Screened};
 pub use interest::{InterestDiff, InterestSet};
+pub use interpolation::{InterpolationBuffer, InterpolationClock, Rates, Shown, Source};
 pub use ownership::{Notice, OwnershipTable, simulator, spawn_ped};
 pub use players::Players;
-pub use replica::{Known, Replica};
+pub use replica::{Known, Received, Replica};
 pub use snapshot::{Sent, SnapshotBuilder, SnapshotStats, View};
 pub use state::{EntityState, Occupants};
 pub use validate::{RejectReason, Update, Validator, Verdict};
