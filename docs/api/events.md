@@ -20,7 +20,7 @@ Subscribes a handler to a local or registered event. Each time it runs it is a t
 RegisterNetEvent(event: string): ()
 ```
 
-Registers this resource as a receiver of a declared network event.
+Registers this resource as a receiver of a declared network event. On a server its handlers also get the player that sent it.
 
 ## RemoveEventHandler
 
@@ -54,6 +54,6 @@ Fires an event inside this resource only. Its handlers run in this tick, once th
 TriggerServerEvent(event: string, payload: Payload?): ()
 ```
 
-Sends an event to the server. Client side only.
+Sends a declared event to the server. Client side only. Fails for a payload that is not as declared, and for more than the declared rate.
 
 Capability: `net.trigger`.

@@ -1,5 +1,7 @@
 //! Recording and replaying through the command line of the bot.
 
+#[path = "drivers/scripts.rs"]
+mod scripts;
 #[path = "drivers/server.rs"]
 mod server;
 
@@ -365,6 +367,44 @@ fn modified_clients_do_no_harm() {
     assert_eq!(count("cheats"), 2, "{leap}");
     assert!(count("take_backs") >= 2 && caught <= 2, "{leap}");
     assert!(caught == 2 || count("silences") > 0, "{leap}");
+}
+
+/// Bots 1 and 2 use all they may. What the others do costs them their session, and nobody else.
+#[test]
+fn net_events_have_a_rate_and_a_schema() {
+    let (server, dir) = (Server::start(), TempDir::new("events"));
+    let address = server.address.to_string();
+    let out = dir.file("run");
+    let (code, summary, errors) = run(&[
+        "--scenario=events",
+        "--duration=8s",
+        "--name=bot",
+        "--server",
+        &address,
+        "--out",
+        &out,
+    ]);
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(summary.lines().count(), 4, "{summary}");
+    let [ann, bob, flood, fuzz] =
+        [1, 2, 3, 4].map(|bot| json(&format!("{out}/bot-{bot}/summary.json")));
+
+    for bot in [&ann, &bob] {
+        assert_eq!(bot["duration_s"], 8.0);
+        let [sent, echoed] = ["events_out", "events_in"].map(|name| bot[name].as_u64());
+        let (sent, echoed) = (sent.expect("a count"), echoed.expect("a count"));
+        assert!((400..=512).contains(&sent), "{bot}");
+        // The last ones were still on their way.
+        assert!((sent - 32..=sent).contains(&echoed), "{bot}");
+    }
+    for (bot, reason) in [
+        (&flood, "too many net events"),
+        (&fuzz, "event schema violations"),
+    ] {
+        let ended = bot["ended"].as_str().expect("its session was ended");
+        assert!(ended.contains("0x22") && ended.contains(reason), "{ended}");
+        assert!(bot["duration_s"].as_f64() < Some(4.0), "{bot}");
+    }
 }
 
 #[test]

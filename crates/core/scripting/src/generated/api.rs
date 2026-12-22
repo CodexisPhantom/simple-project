@@ -115,7 +115,8 @@ pub trait Events: Send + Sync {
     fn add_handler(&self, caller: &Caller, event: &str, handler: HandlerId) -> HostResult<HandlerId> {
         missing("events.add-handler")
     }
-    /// Registers this resource as a receiver of a declared network event.
+    /// Registers this resource as a receiver of a declared network event. On a server its handlers
+    /// also get the player that sent it.
     fn register_net_event(&self, caller: &Caller, event: &str) -> HostResult<()> {
         missing("events.register-net-event")
     }
@@ -132,7 +133,8 @@ pub trait Events: Send + Sync {
     fn trigger_local(&self, caller: &Caller, event: &str, payload: Payload) -> HostResult<()> {
         missing("events.trigger-local")
     }
-    /// Sends an event to the server. Client side only.
+    /// Sends a declared event to the server. Client side only. Fails for a payload that is not as
+    /// declared, and for more than the declared rate.
     fn trigger_server_event(&self, caller: &Caller, event: &str, payload: Payload) -> HostResult<()> {
         missing("events.trigger-server-event")
     }
@@ -306,9 +308,9 @@ pub trait Ui: Send + Sync {
 }
 
 /// Everything a script on the server reaches outside its host (`world server`).
-pub trait ServerApi: Convars + Entities + Events + Kvp + Players + ServerEntities + StateBags {}
-impl<T: Convars + Entities + Events + Kvp + Players + ServerEntities + StateBags> ServerApi for T {}
+pub trait ServerApi: Convars + Entities + Kvp + Players + ServerEntities + StateBags {}
+impl<T: Convars + Entities + Kvp + Players + ServerEntities + StateBags> ServerApi for T {}
 
 /// Everything a script on the client reaches outside its host (`world client`).
-pub trait ClientApi: Convars + Entities + Events + Players + StateBags + Ui {}
-impl<T: Convars + Entities + Events + Players + StateBags + Ui> ClientApi for T {}
+pub trait ClientApi: Convars + Entities + Players + StateBags + Ui {}
+impl<T: Convars + Entities + Players + StateBags + Ui> ClientApi for T {}

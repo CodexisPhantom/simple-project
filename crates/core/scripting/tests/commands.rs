@@ -20,7 +20,6 @@ impl Players for World {
 }
 impl Convars for World {}
 impl Entities for World {}
-impl Events for World {}
 impl Kvp for World {}
 impl ServerEntities for World {}
 impl StateBags for World {}

@@ -101,6 +101,8 @@ pub mod names {
     pub const SERVER_RECORD_CAP_BYTES: &str = "sixm_server_record_cap_bytes";
     /// Server validation rejects.
     pub const SERVER_VALIDATION_REJECTS_TOTAL: &str = "sixm_server_validation_rejects_total";
+    /// Net events of clients that were refused.
+    pub const SERVER_EVENT_REJECTS_TOTAL: &str = "sixm_server_event_rejects_total";
     /// Entity creations denied by policy (labelled by `reason`).
     pub const SERVER_ENTITY_CREATE_DENIED_TOTAL: &str = "sixm_server_entity_create_denied_total";
     /// Entities spawned by the server.
@@ -322,6 +324,12 @@ pub const METRIC_TABLE: &[MetricSpec] = &[
         names::SERVER_VALIDATION_REJECTS_TOTAL,
         MetricKind::Counter,
         "updates",
+        None,
+    ),
+    spec(
+        names::SERVER_EVENT_REJECTS_TOTAL,
+        MetricKind::Counter,
+        "events",
         None,
     ),
     spec(

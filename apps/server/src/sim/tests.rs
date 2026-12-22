@@ -8,6 +8,7 @@ use sixm_net::Datagram;
 use sixm_proto::update::InputFrame;
 use sixm_proto::{LeaveReason, MAX_DATAGRAM_PAYLOAD};
 use sixm_resources::ServerConfig;
+use sixm_scripting::Violation;
 use sixm_sync::{
     CreateConfig, Creator, EntityState, EnvironmentConfig, ModelList, PlayersConfig, Replica,
     SnapshotConfig,
@@ -407,6 +408,32 @@ fn a_steady_tick_allocates_nothing() {
         };
         assert!(ped.position[1] > 54.0, "{:?}", ped.position);
     }
+}
+
+/// No resource runs, so that each event is one the client was told nothing of.
+#[test]
+fn net_events_nobody_declared_are_counted_and_end_the_session() {
+    let registry = Registry::new();
+    let (mut simulation, joins) = simulation(&registry);
+    let mut bot = Bot::join(&joins, 1, simulation.metrics.dropped);
+    on_sim_thread(move || {
+        simulation.step(Tick(0));
+        for tick in 1..=16 {
+            assert!(bot.net.ending.try_recv().is_err());
+            let event = ControlMessage::NetEvent {
+                resource: 9,
+                event: 0,
+                payload: Vec::new(),
+            };
+            assert!(bot.net.messages.push(event));
+            simulation.step(Tick(tick));
+            assert_eq!(simulation.metrics.event_rejects.get(), u64::from(tick));
+        }
+        assert_eq!(
+            bot.net.ending.try_recv(),
+            Ok(Ending::Events(Violation::Schema))
+        );
+    });
 }
 
 #[test]

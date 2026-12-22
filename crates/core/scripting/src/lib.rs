@@ -6,8 +6,8 @@
 //! scheduler, events, exports, commands, state bags, the profiler and diagnostics. So far: the WIT
 //! layout, the convars a script may see, one state per resource with its sandbox, memory cap and CPU
 //! budget, the generated functions of the host with their conversions and capability checks, the
-//! threads and timeouts of all resources, their local events, exports and commands, and the
-//! resources a lifecycle starts here.
+//! threads and timeouts of all resources, their events, exports and commands, and the resources a
+//! lifecycle starts here.
 //!
 //! # Must not
 //! Depend on anything under `crates/adapters/` or `apps/` (layering rule 1).
@@ -16,7 +16,8 @@
 //! # Depends on
 //! `mlua` for Luau, which stays behind this crate; `sixm-resources` for the manifests, the
 //! packages, the convars and the lifecycle this host is the backend of, `sixm-security` for capabilities, `sixm-common` for the log,
-//! `sixm-telemetry` for the clock, `sixm-proto` for the caps of a payload. Planned:
+//! `sixm-telemetry` for the clock, `sixm-proto` for the caps of a payload and the messages
+//! events travel in. Planned:
 //! `sixm-game-api`.
 //!
 //! # Entry points
@@ -39,6 +40,7 @@ mod export;
 mod generated;
 mod handlers;
 pub mod host;
+mod net;
 mod payload;
 mod resources;
 mod running;
@@ -52,6 +54,7 @@ pub use command::CommandInfo;
 pub use config::Config;
 pub use error::{Error, ErrorKind, Result, ScriptError};
 pub use host::{LuaHost, Script};
+pub use net::{Outgoing, Received, Violation};
 pub use resources::Order;
 pub use vm::{Outcome, Vm};
 

@@ -1,7 +1,8 @@
 /// Local events and network events.
 interface events {
     use types.{payload, player-id, host-error};
-    /// Registers this resource as a receiver of a declared network event.
+    /// Registers this resource as a receiver of a declared network event. On a server its handlers
+    /// also get the player that sent it.
     register-net-event: func(event: string) -> result<_, host-error>;
     /// Subscribes a handler to a local or registered event. Each time it runs it is a thread of its
     /// own, so it may wait.
@@ -11,7 +12,8 @@ interface events {
     /// Fires an event inside this resource only. Its handlers run in this tick, once the thread that
     /// fired it waits or ends.
     trigger-local: func(event: string, payload: payload);
-    /// Sends an event to the server. Client side only.
+    /// Sends a declared event to the server. Client side only. Fails for a payload that is not as
+    /// declared, and for more than the declared rate.
     trigger-server-event: func(event: string, payload: payload) -> result<_, host-error>;
     /// Sends an event to one client, or to every client the sender's bucket holds.
     trigger-client-event: func(event: string, target: option<player-id>, payload: payload)

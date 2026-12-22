@@ -177,12 +177,14 @@ memory.
 An event message is an envelope plus a payload:
 
 ```
-message = declared_id : varint | payload_len : u16 | payload : [u8] | sequence : u32
+message = resource : u32 | event : u32 | payload : [u8]
 ```
 
-The `declared_id` comes from the table the server assigns at join from the resource's manifest, so a
-message never carries an attacker-chosen name. `sixm-proto` enforces
-`payload_len <= MAX_EVENT_PAYLOAD` at decode, before any allocation: the cap is **1 KiB serialized,
+It is a control message (`NetEvent`) on the reliable stream, which already keeps the order and loses
+nothing, so it has no sequence number. The server assigns `resource` when the resource starts and tells
+the clients; `event` is the place in the resource's manifest. A message never carries an
+attacker-chosen name. `sixm-proto` enforces
+`payload.len() <= MAX_EVENT_PAYLOAD` at decode, of a frame of at most 4 KiB: the cap is **1 KiB serialized,
 32 fields, field names ≤ 64 bytes** — one protocol constant both sides compile in, so a decoder
 cannot be driven to allocate more, and one number shared with the payload model in
 [scripting.md](scripting.md) §8 instead of two that could drift. A resource may declare a smaller
@@ -954,10 +956,9 @@ bucket, decodes the payload: **invalid -> dropped before any Lua call**, one aud
 profiler counter. An honest client and a hostile one are indistinguishable to the resource, which is
 the point: the resource never sees a malformed payload.
 
-**C. Rate limit hit.** Bucket empty -> the event is dropped, counted, and (for the aggregate bucket
-only) audited once per 5 s. The tick does not slow down: dropping is O(1). A client that exceeds the
-aggregate bucket continuously is warned, then disconnected after 30 s of continuous excess —
-initial, tune in M9.
+**C. Rate limit hit.** Bucket empty -> the event is dropped, counted, and logged once per second. The
+tick does not slow down: dropping is O(1) and allocates nothing. A client over its limit is
+disconnected at the 64th event refused within 60 s (§5.1) — initial, tune in M9.
 
 **D. Resource signature mismatch.** Server start: the installed digest is not the enabled digest, or
 the signature does not verify against a trusted publisher -> **the resource does not start**, with

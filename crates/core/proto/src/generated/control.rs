@@ -368,6 +368,27 @@ pub enum ControlMessage {
         /// Failure reason.
         reason: TransferFailReason,
     },
+    /// A resource with net events runs on the server from now on (scripting.md §10.1).
+    ResourceStarted {
+        /// Its id, for the net events of this session.
+        resource: u32,
+        /// Resource name.
+        name: String,
+    },
+    /// It does not run any more.
+    ResourceStopped {
+        /// The id it had.
+        resource: u32,
+    },
+    /// An event of a script for the scripts on the other side. Both send it.
+    NetEvent {
+        /// The id of the resource on the server.
+        resource: u32,
+        /// Index of the event in the manifest of the resource.
+        event: u32,
+        /// At most `MAX_EVENT_PAYLOAD` bytes (security.md §5.1).
+        payload: Vec<u8>,
+    },
 }
 
 /// Borrowed-string mirror of [`ControlMessage`] used by the decoder to
@@ -446,6 +467,18 @@ pub(crate) enum ControlMessageWire<'a> {
         digest: [u8; 32],
         file: Option<&'a str>,
         reason: TransferFailReason,
+    },
+    ResourceStarted {
+        resource: u32,
+        name: &'a str,
+    },
+    ResourceStopped {
+        resource: u32,
+    },
+    NetEvent {
+        resource: u32,
+        event: u32,
+        payload: Vec<u8>,
     },
 }
 
