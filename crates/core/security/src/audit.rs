@@ -12,6 +12,7 @@ use sixm_common::SessionId;
 use sixm_telemetry::Clock;
 
 use crate::config::Limits;
+use crate::rate::ResourceId;
 
 const US_PER_SECOND: u64 = 1_000_000;
 
@@ -37,6 +38,8 @@ pub enum AuditSubject {
     Session(SessionId),
     /// A peer address, before identity is known.
     Peer(SocketAddr),
+    /// A resource whose script tried something.
+    Resource(ResourceId),
 }
 
 /// One log-only audit record, never sent on the wire.
