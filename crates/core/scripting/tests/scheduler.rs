@@ -35,7 +35,6 @@ impl Convars for Said {}
 impl Entities for Said {}
 impl Kvp for Said {}
 impl Players for Said {}
-impl Resources for Said {}
 impl ServerEntities for Said {}
 impl StateBags for Said {}
 

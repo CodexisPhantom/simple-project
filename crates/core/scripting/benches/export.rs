@@ -27,7 +27,6 @@ impl Entities for Nobody {}
 impl Events for Nobody {}
 impl Kvp for Nobody {}
 impl Players for Nobody {}
-impl Resources for Nobody {}
 impl ServerEntities for Nobody {}
 impl StateBags for Nobody {}
 

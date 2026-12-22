@@ -11,7 +11,7 @@ use super::wit_model::{Function, Interface, TypeRef, WitModel};
 const WITHOUT_GLUE: &[(&str, &str)] = &[("log", "print")];
 
 /// Interfaces the scripting host serves itself; the program around it serves the rest.
-pub const SERVED_BY_HOST: &[&str] = &["commands", "exports", "log", "timers"];
+pub const SERVED_BY_HOST: &[&str] = &["commands", "exports", "log", "resources", "timers"];
 
 /// Interfaces the host serves with the help of the program, which does the part that leaves the
 /// process.

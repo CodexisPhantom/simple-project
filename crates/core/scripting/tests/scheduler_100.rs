@@ -39,7 +39,6 @@ impl Convars for Ran {}
 impl Entities for Ran {}
 impl Kvp for Ran {}
 impl Players for Ran {}
-impl Resources for Ran {}
 impl ServerEntities for Ran {}
 impl StateBags for Ran {}
 
