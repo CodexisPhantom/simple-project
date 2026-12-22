@@ -1,21 +1,62 @@
 //! A world seen by one client, shared by the tests and the bench.
+#![allow(dead_code, reason = "each of them uses a part of it")]
 
 use sixm_common::{EntityId, Tick};
-use sixm_proto::{HandleTable, SnapshotSeq, VehicleFlags};
-use sixm_sync::{EntityState, Occupants, SnapshotBuilder, SnapshotConfig, SnapshotStats, View};
+use sixm_proto::{AckWindow, EntityHandle, HandleTable, SnapshotSeq, VehicleFlags};
+use sixm_sync::{
+    BaselineRing, EntityState, Occupants, SnapshotBuilder, SnapshotConfig, SnapshotStats, View,
+};
 use sixm_world::{EntityKind, MovementState, StateClaim, World};
+
+/// What the server keeps for one client.
+pub struct Client {
+    pub builder: SnapshotBuilder,
+    pub ring: BaselineRing,
+    /// The sequence of the last snapshot.
+    pub last: SnapshotSeq,
+}
+
+impl Client {
+    pub fn new(config: &SnapshotConfig) -> Self {
+        Self {
+            builder: SnapshotBuilder::new(config),
+            ring: BaselineRing::new(config),
+            last: SnapshotSeq::default(),
+        }
+    }
+
+    /// Sends a snapshot against the newest acked one.
+    pub fn snapshot(
+        &mut self,
+        tick: Tick,
+        view: &View<'_>,
+        send: impl FnMut(&[u8]),
+    ) -> SnapshotStats {
+        let header = self.builder.begin(tick, self.ring.newest_acked());
+        self.last = header.seq;
+        let baseline = header.baseline.and_then(|seq| self.ring.baseline(seq));
+        let stats = self
+            .builder
+            .write_datagrams(&header, view, |handle| baseline?.state(handle), send)
+            .expect("snapshot");
+        self.ring.push(header.seq, self.builder.sent());
+        stats
+    }
+
+    /// The client applied `seq`.
+    pub fn ack(&mut self, seq: SnapshotSeq) {
+        let mut window = AckWindow::default();
+        window.record(seq);
+        self.ring.ack(window);
+    }
+}
 
 pub struct Scene {
     pub world: World,
     pub occupants: Occupants,
     pub handles: HandleTable,
     pub entities: Vec<EntityId>,
-    pub builder: SnapshotBuilder,
-    /// The last snapshot, by entity slot.
-    pub baseline: Vec<Option<EntityState>>,
-    pub seq: Option<SnapshotSeq>,
-    /// The sequence of the last snapshot.
-    pub last: SnapshotSeq,
+    pub client: Client,
 }
 
 impl Scene {
@@ -38,11 +79,8 @@ impl Scene {
             world,
             occupants: Occupants::default(),
             handles,
-            baseline: vec![None; entities.len()],
             entities,
-            builder: SnapshotBuilder::new(&SnapshotConfig::default()),
-            seq: None,
-            last: SnapshotSeq::default(),
+            client: Client::new(&SnapshotConfig::default()),
         }
     }
 
@@ -86,33 +124,27 @@ impl Scene {
         }
     }
 
-    /// Sends a snapshot against the acked one.
+    /// Sends a snapshot against the newest acked one.
     pub fn snapshot(&mut self, send: impl FnMut(&[u8])) -> SnapshotStats {
         self.occupants.refresh(&self.world);
-        let header = self.builder.begin(Tick(1), self.seq);
-        self.last = header.seq;
         let view = View {
             world: &self.world,
             occupants: &self.occupants,
             entities: &self.entities,
             handles: &self.handles,
         };
-        let baseline = &self.baseline;
-        self.builder
-            .write_datagrams(
-                &header,
-                &view,
-                |entity| baseline.get(entity.index() as usize)?.as_ref(),
-                send,
-            )
-            .expect("snapshot")
+        self.client.snapshot(Tick(1), &view, send)
     }
 
     /// Makes the last snapshot the baseline.
     pub fn ack(&mut self) {
-        for sent in self.builder.sent() {
-            self.baseline[sent.entity.index() as usize] = Some(sent.state);
-        }
-        self.seq = Some(self.last);
+        self.client.ack(self.client.last);
+    }
+
+    /// The state of `entity` the next snapshot is encoded against.
+    pub fn acked_state(&self, entity: EntityId) -> Option<EntityState> {
+        let handle: EntityHandle = self.handles.lookup(entity)?;
+        let ring = &self.client.ring;
+        ring.baseline(ring.newest_acked()?)?.state(handle)
     }
 }
