@@ -24,6 +24,17 @@ const VERSION: u32 = 1;
 pub(crate) const MAX_SIGNATURE_FILE_BYTES: u64 = 512 * 1024;
 const BASE64_PREFIX: &str = "base64:";
 
+/// Reads the key of a publisher: the 32 bytes of an Ed25519 seed in base64, as
+/// `openssl rand -base64 32` writes them. No error shows what is in the file.
+pub fn read_signing_key(path: &Path) -> Result<SigningKey> {
+    let text = std::fs::read_to_string(path).map_err(|source| Error::ReadFile {
+        path: path.to_owned(),
+        source,
+    })?;
+    let seed = parse_base64("signing key", text.trim())?;
+    Ok(SigningKey::from_seed(&seed))
+}
+
 /// The contents of a `resource.sig`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageSignature {
@@ -49,18 +60,34 @@ impl PackageSignature {
     ///
     /// The files come first, since "this file changed" says more than "bad signature".
     pub fn verify(&self, package: &ResourcePackage, key: &PublicKey) -> Result<()> {
-        let expected = digest::digest_entries(&self.files)?;
-        let mismatch = |reason: String| Error::Signature {
-            reason,
-            expected: hex_encode(&expected),
-            actual: hex_encode(&package.digest),
-        };
+        self.check_files(package)?;
+        verify_detached(key.as_bytes(), &package.digest, &self.signature).map_err(|_| {
+            let reason = format!("the signature is not one of key {}", self.key_id);
+            self.mismatch(package, reason)
+        })
+    }
+
+    /// Checks that `package` has the files that were signed. It says nothing about who signed them.
+    pub(crate) fn check_files(&self, package: &ResourcePackage) -> Result<()> {
         let actual = digest::canonical_entry_list(&package.manifest_raw, &package.files)?;
-        if let Some(path) = first_difference(&self.files, &actual) {
-            return Err(mismatch(format!("{path} is not the file that was signed")));
+        match first_difference(&self.files, &actual) {
+            Some(path) => {
+                let reason = format!("{path} is not the file that was signed");
+                Err(self.mismatch(package, reason))
+            }
+            None => Ok(()),
         }
-        verify_detached(key.as_bytes(), &package.digest, &self.signature)
-            .map_err(|_| mismatch(format!("the signature is not one of key {}", self.key_id)))
+    }
+
+    fn mismatch(&self, package: &ResourcePackage, reason: String) -> Error {
+        match digest::digest_entries(&self.files) {
+            Ok(expected) => Error::Signature {
+                reason,
+                expected: hex_encode(&expected),
+                actual: hex_encode(&package.digest),
+            },
+            Err(error) => error,
+        }
     }
 
     /// Reads the text of a `resource.sig`.

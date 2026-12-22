@@ -148,6 +148,14 @@ pub enum Error {
         /// The most this server allows.
         cap: f64,
     },
+    /// A resource or its definition files could not be written.
+    #[error("{path}: {reason}")]
+    Scaffold {
+        /// The file or folder.
+        path: PathBuf,
+        /// What is in the way.
+        reason: String,
+    },
     /// The package contains more files than the configured cap.
     #[error("package has {count} files, over the {max}-file cap")]
     TooManyFiles {

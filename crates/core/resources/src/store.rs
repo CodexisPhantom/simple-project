@@ -86,6 +86,7 @@ impl Store {
         folders.retain(|path| path.is_dir() || is_archive(path));
         // Which of two packages with one version is left out must not depend on the disk.
         folders.sort();
+        folders.splice(0..0, config.more_packages.iter().cloned());
         for folder in folders {
             let added = Installed::read(&folder, config).and_then(|it| store.add(it));
             if let Err(error) = added {
