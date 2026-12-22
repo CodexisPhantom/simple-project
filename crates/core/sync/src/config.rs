@@ -137,6 +137,31 @@ impl Default for CreateConfig {
     }
 }
 
+/// The time of day and the weather a server starts with (networking.md §4.1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EnvironmentConfig {
+    /// Minutes since midnight, below 1 440.
+    pub minute_of_day: u16,
+    /// Index into the `[weather]` table of the build data.
+    pub weather: u16,
+    /// Minutes of the game per real second.
+    pub clock_rate: f32,
+    /// Ticks after which clients are told again what did not change.
+    pub heartbeat_ticks: u32,
+}
+
+impl Default for EnvironmentConfig {
+    /// The initial values of networking.md §4.1, to be tuned in M4.
+    fn default() -> Self {
+        Self {
+            minute_of_day: 600,
+            weather: 0,
+            clock_rate: 1.0,
+            heartbeat_ticks: 30 * 30,
+        }
+    }
+}
+
 /// Ticks per second of the simulation (networking.md §4).
 pub(crate) const TICK_HZ: f32 = 30.0;
 

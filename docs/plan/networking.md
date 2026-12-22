@@ -241,6 +241,8 @@ client renders its own single-player time and weather.
   operator or a server script changes either value, and as a heartbeat every 30 s (*initial, tune in
   M4*) so a lost change cannot strand a client for a session. `version` is a server-monotonic counter:
   a client applies only a strictly newer version, which makes a replayed or reordered message a no-op.
+  Every message sent has a version of its own, heartbeats included: one that repeats the last version
+  could not correct a clock. The count is shared by all buckets, for clients that change bucket.
 - `minute_of_day` is 0..1439. `weather` is an opaque index into the build-data `[weather]` table
   (names and ids *to measure*, M2-023); the wire carries no weather name and no native id.
 - Between messages the client advances the clock locally at the server-configured rate
@@ -898,6 +900,7 @@ crates/core/sync/src/
   intake.rs          Intake: replays, direction allowlist and control buckets of one session
   validate.rs        Verdict, validate_update, speed/teleport/state checks
   create.rs          Creator: which entities may be created, by the config, scripts or clients (§7.6)
+  environment.rs     Environment: time of day and weather per bucket (§4.1)
   interest.rs        InterestSet, selection with hysteresis and the bucket filter, announcements
   baseline.rs        BaselineRing, ack window, baseline lookup
   delta.rs           write_record: one entity's delta against a baseline
@@ -918,6 +921,7 @@ crates/core/client/src/
   lib.rs
   error.rs
   config.rs          ClientConfig
+  environment.rs     the server's time of day and weather applied to the game (§4.1)
   connect.rs         ConnectState machine over sixm-net
   session.rs         JoinedSession, server parameters, tick clock
   entity.rs          RemoteEntity table, handle map, spawn and despawn through game-api
