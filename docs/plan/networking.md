@@ -940,7 +940,8 @@ crates/core/client/src/
 apps/bot/src/
   main.rs            wiring only
   args.rs            the command line
-  run.rs             session bring-up, tick pump, outcome
+  run.rs             session bring-up, what a session does with each event, outcome
+  live.rs            what comes next in real time: the network, the next tick
   bot.rs             one player without a socket: what it hears, what it says each tick
   clock.rs           ServerClock: which tick the server is in, never ahead of it
   scenario.rs        scripted scenarios: idle, walk, vehicle_roundtrip, join_leave, load_step
