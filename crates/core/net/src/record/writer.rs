@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use sixm_telemetry::Clock;
 use sixm_telemetry::metrics::{Counter, Gauge, Registry, names};
+use sixm_telemetry::{Clock, MonotonicUs};
 
 use super::format::{
     CaptureRole, FLAGS_OFFSET, FRAME_HEADER_BYTES, Flags, FrameHeader, MAX_FRAME_BYTES,
@@ -266,7 +266,20 @@ impl RecordHandle {
         }
     }
 
+    /// Reads the clock for the pipeline and records the reading, for a replay to give back. It
+    /// belongs to the newest connection.
+    pub fn sample_clock(&self) -> MonotonicUs {
+        let now = self.shared.clock.monotonic_us();
+        let connections = self.shared.next_connection.load(Ordering::Relaxed);
+        self.push_at(now, connections.saturating_sub(1), RecordKind::Clock, &[]);
+        now
+    }
+
     fn push(&self, connection: u32, kind: RecordKind, payload: &[u8]) {
+        self.push_at(self.shared.clock.monotonic_us(), connection, kind, payload);
+    }
+
+    fn push_at(&self, now: MonotonicUs, connection: u32, kind: RecordKind, payload: &[u8]) {
         let shared = &self.shared;
         if !shared.active.load(Ordering::Relaxed) {
             return;
@@ -275,7 +288,7 @@ impl RecordHandle {
             shared.drop_record();
             return;
         }
-        let elapsed = shared.clock.monotonic_us().0 - shared.started_us;
+        let elapsed = now.0 - shared.started_us;
         let header = FrameHeader {
             kind,
             len: payload.len() as u16,
@@ -419,8 +432,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
-    use sixm_telemetry::VirtualClock;
     use sixm_telemetry::metrics::{Registry, Sample, names};
+    use sixm_telemetry::{Clock, VirtualClock};
 
     use super::super::format::{HEADER_BYTES, connection_marker};
     use super::super::{
@@ -520,9 +533,11 @@ mod tests {
         clock.advance(250);
         first.record(RecordKind::DatagramIn, &[7; MAX_PAYLOAD]);
         second.record(RecordKind::DatagramOut, &[]);
+        clock.advance(10);
+        assert_eq!(handle.sample_clock(), clock.monotonic_us());
 
         let summary = recording.finish();
-        assert_eq!((summary.written, summary.dropped), (5, 0));
+        assert_eq!((summary.written, summary.dropped), (6, 0));
         assert!(summary.flags.is_empty());
         assert_eq!(summary.bytes, memory.bytes().len() as u64);
         let mark = |connection| connection_marker(connection).to_vec();
@@ -534,6 +549,7 @@ mod tests {
                 (RecordKind::DatagramIn, 9, 250, vec![7; MAX_PAYLOAD]),
                 (RecordKind::Marker, 9, 250, mark(1)),
                 (RecordKind::DatagramOut, 9, 250, Vec::new()),
+                (RecordKind::Clock, 9, 260, Vec::new()),
             ]
         );
 
