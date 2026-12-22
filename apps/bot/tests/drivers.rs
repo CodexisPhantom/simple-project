@@ -277,16 +277,6 @@ fn six_bots_play_the_exit_test() {
     let bots: Vec<_> = (1..=6)
         .map(|bot| json(&format!("{out}/bot-{bot}/summary.json")))
         .collect();
-    // What a bot saw, and when: a failure on a machine of the CI leaves nothing else.
-    let story = |bot: usize| {
-        let capture = format!("{out}/bot-{}/capture.sixmrec", bot + 1);
-        let replay = Command::new(env!("CARGO_BIN_EXE_sixm-bot"))
-            .args(["--replay", &capture])
-            .env("SIXM_LOG_CONSOLE", "1")
-            .output();
-        let output = replay.expect("the bot starts");
-        String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
-    };
     // On a slow machine a bot can be silent for so long that the server simulates its ped for a while,
     // and gives it no seat.
     let was_silent = bots.iter().any(|bot| bot["take_backs"] != 0);
@@ -306,7 +296,7 @@ fn six_bots_play_the_exit_test() {
         assert!(
             (6..=6 + own).contains(&remote),
             "{remote}: {summary}\n{}",
-            story(index)
+            story(&out, index + 1)
         );
         assert_eq!(bot["metrics"]["sixm_client_record_dropped_total"], 0);
         let snapshots = &bot["metrics"]["sixm_client_snapshot_bytes"];
@@ -330,6 +320,16 @@ fn six_bots_play_the_exit_test() {
     // The driver says the same again: it goes by what it recorded, and by nothing else.
     let (code, _, errors) = run(&["--replay", &format!("{out}/bot-1/capture.sixmrec")]);
     assert_eq!(code, Some(0), "{errors}");
+}
+
+/// What a bot saw, and when: a failure on a machine of the CI leaves nothing else.
+fn story(out: &str, bot: usize) -> String {
+    let replay = Command::new(env!("CARGO_BIN_EXE_sixm-bot"))
+        .args(["--replay", &format!("{out}/bot-{bot}/capture.sixmrec")])
+        .env("SIXM_LOG_CONSOLE", "1")
+        .output();
+    let output = replay.expect("the bot starts");
+    String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
 }
 
 /// A flood lasts for 20 s before the server ends it.
@@ -360,11 +360,15 @@ fn modified_clients_do_no_harm() {
 
     // An old update is no news, and no offence either.
     assert!(replay["cheats"].as_u64() > Some(600), "{replay}");
-    for bot in [&honest, &replay] {
+    for (index, bot) in [(1, &honest), (3, &replay)] {
         assert_eq!(bot["duration_s"], 25.0);
         // On a slow machine it can be silent for too long, which is no fault of the others.
         assert_eq!(bot["take_backs"], bot["silences"], "{bot}");
-        assert!(bot["corrections"] == 0 || bot["silences"] != 0, "{bot}");
+        assert!(
+            bot["corrections"] == 0 || bot["silences"] != 0,
+            "{bot}\n{}",
+            story(&out, index)
+        );
     }
     // It loses its ped each time, and gets it back after the first one only. If it falls silent in
     // that moment, that is the reason.
