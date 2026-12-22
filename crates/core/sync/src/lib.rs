@@ -17,6 +17,7 @@
 //!
 //! # Entry points
 //! [`OwnershipTable`], [`Notice`], [`simulator`] and [`spawn_ped`] (module `ownership`);
+//! [`Intake`] and [`Screened`] (module `intake`);
 //! [`Validator`], [`Update`] and [`Verdict`] (module `validate`); [`InterestSet`]
 //! and [`InterestDiff`] (module `interest`);
 //! [`SnapshotBuilder`], [`View`] and [`SnapshotStats`] (module `snapshot`); [`BaselineRing`]
@@ -26,6 +27,7 @@
 
 pub mod baseline;
 pub mod config;
+pub mod intake;
 pub mod interest;
 pub mod ownership;
 pub mod snapshot;
@@ -34,6 +36,7 @@ pub mod validate;
 
 pub use baseline::BaselineRing;
 pub use config::{InterestConfig, Limits, OwnershipConfig, SnapshotConfig};
+pub use intake::{Intake, Screened};
 pub use interest::{InterestDiff, InterestSet};
 pub use ownership::{Notice, OwnershipTable, simulator, spawn_ped};
 pub use snapshot::{Sent, SnapshotBuilder, SnapshotStats, View};

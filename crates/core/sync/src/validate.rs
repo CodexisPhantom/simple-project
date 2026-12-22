@@ -57,6 +57,12 @@ pub enum RejectReason {
     Future,
     /// A value is not a number, or outside what the wire can carry.
     Range,
+    /// Its input is older than the one before.
+    InputTick,
+    /// Only the server sends this kind of message.
+    Direction,
+    /// The client sends too much.
+    Flood,
 }
 
 impl RejectReason {
@@ -65,9 +71,13 @@ impl RejectReason {
         match self {
             Self::Speed => TakebackReason::Speed,
             Self::Teleport => TakebackReason::Teleport,
-            Self::NotOwner | Self::StateChange | Self::Future | Self::Range => {
-                TakebackReason::StateChange
-            }
+            Self::NotOwner
+            | Self::StateChange
+            | Self::Future
+            | Self::Range
+            | Self::InputTick
+            | Self::Direction
+            | Self::Flood => TakebackReason::StateChange,
         }
     }
 }
@@ -159,7 +169,7 @@ impl Validator {
             if table.was_taken_from(entity, client) || self.was_sender(entity, client, now) {
                 return Verdict::Drop;
             }
-            return self.reject(client, now, RejectReason::NotOwner);
+            return self.refuse(client, now, RejectReason::NotOwner);
         }
 
         if world.attached_to(entity).is_some() {
@@ -222,7 +232,7 @@ impl Validator {
         let set = world.set_violations(update.entity, count);
         debug_assert!(set.is_ok(), "{set:?}");
 
-        let verdict = self.reject(update.client, now, reason);
+        let verdict = self.refuse(update.client, now, reason);
         if !too_often || verdict == Verdict::Disconnect {
             return verdict;
         }
@@ -231,8 +241,10 @@ impl Validator {
         Verdict::Takeback(reason)
     }
 
-    /// Counts a rejection against the session.
-    fn reject(&mut self, client: ClientId, now: Tick, reason: RejectReason) -> Verdict {
+    /// Counts a rejection against the session, also of a message that never got to
+    /// [`receive`](Self::receive) (see [`Intake`](crate::Intake)). Only returns
+    /// [`Verdict::Reject`] or [`Verdict::Disconnect`].
+    pub fn refuse(&mut self, client: ClientId, now: Tick, reason: RejectReason) -> Verdict {
         self.rejects.add(1);
         let known = self.rejections.iter().position(|(id, _)| *id == client);
         let index = known.unwrap_or_else(|| {
