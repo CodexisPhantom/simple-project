@@ -415,8 +415,9 @@ Overrun handling, in order:
 5. 5 overruns in 30 ticks stops the resource, right after the diagnostic naming the chunk and the line
    (initial: a single spike is normal, a loop that recurs within a second is a bug).
 
-The compiler's time for a declared file counts for the tick, but not for the 0.5 ms of the resource:
-a long file could never start.
+The compiler's time for a declared file counts for the tick, but not for the time of the resource:
+a long file could never start. A file that runs for the first time has the whole slice, 4 ms or 0.4 ms:
+eight `CreateThread` calls and an `AddEventHandler` take more than the 0.05 ms of a client tick.
 
 A script cannot raise its own budget. `[limits] cpu_ms_per_tick` may lower it; raising it needs a
 `server.cfg` grant, so a resource author cannot smuggle a spin loop past the operator.
@@ -450,6 +451,18 @@ entity is never replicated and cannot be promoted ([networking.md §7.7](network
 [ADR-0031](decisions/0031-server-authoritative-entity-creation.md)). Replicated creation is the
 server-side `server-entities.create` (§2.3): a distinct generated server function needing
 `game.spawn`, returning the server `EntityId` synchronously, with no ticket and no yield.
+
+`ClientScripts` in `sixm-client-core` implements the client half over `sixm-game-api`:
+
+- A game-local handle is an id like any other for `GetEntityCoords` and the rest. Its index has the top
+  bit of the 20 set, and the server's world has 2,048 places, so no id of the server is the same.
+- The game works on two spawns of scripts at a time; the others wait in line, up to 64 per resource. A
+  resource has at most 256 entities in the game (both initial).
+- What a resource made, or is waiting for, goes when it stops. `DeleteEntity` deletes only what a script
+  of this client made: not the player's ped, a car of the game or an entity of the server.
+- A build whose game has no health or velocity yet answers with `unknown-native`. `InvokeNative` is not
+  served yet.
+- Whatever calls the script tick more than once in a frame of the game gets nothing the second time.
 
 ### 4.6 Sending client packages to the client at join
 
@@ -622,7 +635,7 @@ shape and the semantics are identical.
 | `exports("name", fn)`, `exports.res:fn(...)` | same | Cross-resource calls are validated against the target's declared export signature, and the callee must not yield (§10.2) |
 | `RegisterCommand(name, cb, restricted)` | `RegisterCommand(name, cb)` | `restricted = true` is in the manifest and needs a `command.<name>` grant; arguments are declared with types, so the console completes and the handler gets typed values by name (§10.3) |
 | `CreateThread(fn)`, `Wait(ms)`, `SetTimeout` | same | Lua coroutines driven by the server tick or the game frame; no OS fibers ([ADR-0021](decisions/0021-tick-without-fibers.md)). `Wait` inside an export handler is an error |
-| `CreatePed`, `CreateVehicle` | `CreatePed`, `CreateVehicle` | Client side: return a ticket immediately; the Lua wrapper yields the coroutine until the async game spawn finishes (R2), so the script reads like a blocking call without blocking a frame. The client result is **local-only** — a game-local handle, no `EntityId`, never replicated, no promotion path ([networking.md §7.7](networking.md#77-replication-rule-for-script-spawned-entities), [ADR-0031](decisions/0031-server-authoritative-entity-creation.md)). Server side: the same Lua names call the distinct generated `server-entities.create` (§2.3), which needs `game.spawn` and returns the server `EntityId` synchronously; only that entity replicates |
+| `CreatePed`, `CreateVehicle` | `CreatePed`, `CreateVehicle` | Client side: the host answers with a ticket at once, and the Lua wrapper yields the coroutine until the async game spawn finishes (R2) and returns the handle, so the script reads like a blocking call without blocking a frame. The client result is **local-only** — a game-local handle, no `EntityId`, never replicated, no promotion path ([networking.md §7.7](networking.md#77-replication-rule-for-script-spawned-entities), [ADR-0031](decisions/0031-server-authoritative-entity-creation.md)). Server side: the same Lua names call the distinct generated `server-entities.create` (§2.3), which needs `game.spawn` and returns the server `EntityId` synchronously; only that entity replicates |
 | `SetEntityHealth` | `SetEntityHealth` | Client side: local cosmetic only — v1 has no combat sync ([ADR-0030](decisions/0030-no-combat-sync-v1.md)), so a client-set health value is never damage authority and no other player's damage is applied locally |
 | `CreateObject` | absent in v1 | No `object` arm in the v1 WIT `entity-kind`, and no `CreateObject` Lua wrapper: replicated objects/props are Later (L12, [ADR-0014](decisions/0014-later-scope.md), [ADR-0031](decisions/0031-server-authoritative-entity-creation.md)) |
 | `Entity(id).state`, `Player(id).state`, `GlobalState` | same | Same access syntax; a replicated bag is capped at 8 KiB per entity (§10.4), so one resource cannot push a megabyte through a delta |
@@ -1852,11 +1865,12 @@ interface entities {
     /// Puts a ped into a vehicle seat. Needs game.write.
     put-in-vehicle: func(entity: entity-id, vehicle: entity-id, seat: u8)
         -> result<(), host-error>;
-    /// Asks the game to spawn something locally. Returns a ticket immediately.
-    /// Local-only: the result is a game-local handle, never an entity-id, and
-    /// the entity never replicates (networking.md §7.7, ADR-0031).
+    /// Spawns something in this game only, which never replicates (networking.md
+    /// §7.7, ADR-0031). The host answers with a ticket at once, and the script
+    /// goes on once the game made it, so it has to be in a thread.
     spawn: func(request: spawn-request) -> result<spawn-ticket, host-error>;
-    /// Polls a spawn request.
+    /// How far a spawn is. CreatePed and CreateVehicle ask for the script. A
+    /// spawn that is over is told once.
     get-spawn-status: func(ticket: spawn-ticket) -> spawn-status;
     /// Deletes a local entity. Deleting a replicated entity is a server action.
     delete: func(entity: entity-id) -> result<(), host-error>;
@@ -1872,7 +1886,8 @@ interface entities {
     /// A handle to a spawn in flight.
     type spawn-ticket = u32;
     /// The state of a spawn in flight. `ready` carries a game-local handle
-    /// (u32), not an entity-id: a client spawn is local-only (§4.5).
+    /// (u32), not an entity-id: a client spawn is local-only (§4.5). It fits
+    /// where an entity-id does, and is never one of the server.
     variant spawn-status {
         pending,
         ready(u32),
