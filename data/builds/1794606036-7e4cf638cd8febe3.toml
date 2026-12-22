@@ -24,7 +24,7 @@ cold_block_min = 24
 min_bound_natives = 6800          # 20 below the measured count (game-adapter.md §8)
 expected_natives = 6820           # measured in game; equals the ViceHook reference count
 pdata_entries = 299257            # measured in game
-scan_time_ms = 18                 # median of six in-game runs, 11.7 to 66.5 ms
+scan_time_ms = 15                 # median of nine in-game runs, 11.7 to 66.5 ms
 
 [tick]
 carrier = "PLAYER_PED_ID"
