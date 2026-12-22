@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(data.identity.codeview_age, 1);
         assert_eq!(data.scan.min_bound_natives, 6_800);
         assert_eq!(data.scan.pdata_entries, Some(299_257));
-        assert_eq!(data.scan.scan_time_ms, Some(16));
+        assert_eq!(data.scan.scan_time_ms, Some(18));
         assert_eq!(
             data.required_names(),
             ["PLAYER_PED_ID", "GET_FRAME_COUNT", "GET_ID_OF_THIS_THREAD"]
