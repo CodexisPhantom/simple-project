@@ -162,6 +162,14 @@ impl Drop for TempFile {
     }
 }
 
+/// Waits until few of the `sent` samples are left to write. The ring of the writer is made for the
+/// pace of a session, and a test is faster.
+fn let_catch_up(writer: &PositionLogWriter, sent: u64) {
+    while writer.stats().written + 500 < sent {
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn a_minute_of_walking_is_legitimate_and_is_logged() {
     let file = TempFile::new("walk");
@@ -174,6 +182,8 @@ fn a_minute_of_walking_is_legitimate_and_is_logged() {
     let mut farthest = 0.0_f32;
     for tick in 0..1_800 {
         server.tick(&mut links);
+        let log = links[0].bot.log.as_ref().expect("a log");
+        let_catch_up(log.writer(), tick);
         if seen_after.is_none() && links[1].bot.counts.remote > 0 {
             seen_after = Some(tick);
         }
@@ -218,10 +228,7 @@ fn a_minute_of_walking_is_legitimate_and_is_logged() {
     let writer = PositionLogWriter::create(&copy.0, header).expect("a file");
     for record in owner.records() {
         if let Record::Sample(sample) = record {
-            // The ring of the writer is made for the pace of a session.
-            while writer.stats().written + 1_000 < u64::from(sample.tick - ticks[0]) {
-                std::thread::yield_now();
-            }
+            let_catch_up(&writer, u64::from(sample.tick - ticks[0]));
             writer.sample(sample);
         }
     }
