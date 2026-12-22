@@ -40,6 +40,10 @@ pub const MAX_EVENT_LIST: usize = 64;
 /// it travels as three nested tables (security.md §3 Data).
 pub const MAX_EVENT_DEPTH: usize = 4;
 
+/// Maximum size in bytes of one replicated value of a state bag, as
+/// [`BagValue::size`](crate::BagValue::size) counts it (scripting.md §10.4).
+pub const MAX_BAG_VALUE: usize = 1024;
+
 #[cfg(test)]
 mod tests {
     use super::{
