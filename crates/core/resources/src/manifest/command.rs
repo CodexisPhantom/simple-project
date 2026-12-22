@@ -1,12 +1,15 @@
 //! `[[commands]]` declarations: name, argument schema and the restricted flag.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+
+use sixm_security::Field;
 
 use crate::error::{Error, Result};
+use crate::manifest::event::{fields, pairs};
 use crate::manifest::export::validate_decl_name;
 use crate::manifest::schema::SchemaType;
 use crate::manifest::table::{
-    optional_array_tables, optional_bool, optional_fields, reject_unknown_keys, required_string,
+    optional_array_tables, optional_bool, ordered_fields, reject_unknown_keys, required_string,
 };
 
 /// One declared console/chat command.
@@ -14,10 +17,21 @@ use crate::manifest::table::{
 pub struct CommandDecl {
     /// Command name.
     pub name: String,
-    /// Declared argument fields.
-    pub args: BTreeMap<String, SchemaType>,
+    /// Declared arguments, in the order they are typed.
+    pub args: Vec<(String, SchemaType)>,
     /// Whether running it needs a `command.<name>` resource grant.
     pub restricted: bool,
+}
+
+impl CommandDecl {
+    /// The arguments as `sixm-security` checks them, in their order.
+    pub fn arg_fields(&self) -> Result<Vec<Field>> {
+        fields(
+            pairs(&self.args),
+            || format!("command `{}`", self.name),
+            "commands",
+        )
+    }
 }
 
 pub(super) fn parse_commands(table: &toml::Table) -> Result<Vec<CommandDecl>> {
@@ -52,7 +66,7 @@ fn parse_command(table: &toml::Table, context: &str) -> Result<CommandDecl> {
     reject_unknown_keys(table, &["name", "args", "restricted"], context)?;
     let name = required_string(table, "name")?.to_owned();
     validate_decl_name(&name, "command", context)?;
-    let args = optional_fields(table, "args", &format!("{context} `{name}`"))?;
+    let args = ordered_fields(table, "args", &format!("{context} `{name}`"))?;
     let restricted = optional_bool(table, "restricted", false)?;
     Ok(CommandDecl {
         name,

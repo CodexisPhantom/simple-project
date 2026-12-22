@@ -69,36 +69,52 @@ impl EventDecl {
     /// The declaration as `sixm-security` checks and enforces it. The manifest grammar also spells
     /// types that no event may carry, such as a list of booleans: they are refused here.
     pub fn declaration(&self) -> Result<EventDeclaration> {
-        let fields = self.fields.iter().map(|(name, ty)| {
-            let (ty, optional) = match ty {
-                SchemaType::Optional(inner) => (inner.as_ref(), true),
-                ty => (ty, false),
-            };
-            let ty = field_type(ty).ok_or_else(|| Error::Manifest {
-                key: "events".to_owned(),
-                reason: format!(
-                    "event `{}`: field `{name}`: an event cannot carry this `{}`",
-                    self.name,
-                    ty.kind_name()
-                ),
-            })?;
-            Ok(Field {
-                name: name.clone(),
-                ty,
-                optional,
-            })
-        });
+        let fields = fields(&self.fields, || format!("event `{}`", self.name), "events")?;
         Ok(EventDeclaration {
             name: self.name.clone(),
             direction: match self.direction {
                 Direction::ClientToServer => sixm_security::Direction::ClientToServer,
                 Direction::ServerToClient => sixm_security::Direction::ServerToClient,
             },
-            fields: fields.collect::<Result<_>>()?,
+            fields,
             max_payload: Some(self.max_payload as usize),
             rate: Some(RatePolicy::new(self.rate, self.burst)),
         })
     }
+}
+
+/// Declared types as `sixm-security` checks them. `of` says whose they are, for an error at `key`.
+pub(super) fn fields<'a>(
+    declared: impl IntoIterator<Item = (&'a String, &'a SchemaType)>,
+    of: impl Fn() -> String,
+    key: &str,
+) -> Result<Vec<Field>> {
+    let fields = declared.into_iter().map(|(name, ty)| {
+        let (ty, optional) = match ty {
+            SchemaType::Optional(inner) => (inner.as_ref(), true),
+            ty => (ty, false),
+        };
+        let ty = field_type(ty).ok_or_else(|| Error::Manifest {
+            key: key.to_owned(),
+            reason: format!(
+                "{}: field `{name}`: a payload cannot carry this `{}`",
+                of(),
+                ty.kind_name()
+            ),
+        })?;
+        Ok(Field {
+            name: name.clone(),
+            ty,
+            optional,
+        })
+    });
+    fields.collect()
+}
+
+pub(super) fn pairs(
+    declared: &[(String, SchemaType)],
+) -> impl Iterator<Item = (&String, &SchemaType)> {
+    declared.iter().map(|(name, ty)| (name, ty))
 }
 
 fn field_type(ty: &SchemaType) -> Option<FieldType> {
