@@ -460,6 +460,8 @@ the console.
 | `sixm_client_script_cpu_us` | histogram | µs | `sixm_scripting::profiler`, summed over resources | inside the 1 ms; per-resource detail is `resmon` in the client console ([scripting.md §7.5](scripting.md), same numbers, NDJSON) |
 | `sixm_client_position_log_errors_total` | counter | writes | `sixm-telemetry` position writer | > 0 invalidates the D1 comparison, not the session |
 | `sixm_client_record_dropped_total` | counter | records | `sixm-net` recorder | > 0 marks the file truncated (§7.4) |
+| `sixm_client_record_ring_records` | gauge | records | same | ring size, 4 096; 0 or absent means not recording |
+| `sixm_client_record_cap_bytes` | gauge | bytes | same | the `--record-max-mb` cap |
 | `sixm_client_overlay_cost_us` | histogram | µs | `sixm-host` overlay pass | p99 ≤ 100, developer builds only |
 
 Per-frame *cost of SixM work* is what D15 budgets, so it is measured as one number per frame at
@@ -480,6 +482,8 @@ parts. RAM and bandwidth are sampled off the game thread because the sampling ca
 | `sixm_server_ram_rss_mb` | gauge | MiB | `sixm-server`, every 5 s | M9 |
 | `sixm_server_script_cpu_us_per_tick` | histogram | µs | `sixm_scripting::profiler`, summed per tick | inside the tick budget; per resource, `resmon` in the server console |
 | `sixm_server_record_dropped_total` | counter | records | `sixm-net` recorder | > 0 marks a server capture inexact (§7.4) |
+| `sixm_server_record_ring_records` | gauge | records | same | ring size, 4 096; 0 or absent means not recording |
+| `sixm_server_record_cap_bytes` | gauge | bytes | same | the `--record-max-mb` cap |
 | `sixm_server_validation_rejects_total` | counter | updates | `sixm-sync` | security.md |
 | `sixm_server_entity_create_denied_total{reason}` | counter | denied creations | `sixm-sync` creation policy (M4-016) | `reason` = `Disabled` \| `CapReached` \| `ModelNotAllowed` \| `OutOfBounds` \| `RateLimited` ([networking.md §7.6](networking.md#76-entity-creation-server-authoritative-spawn)); a sustained rise is a misconfigured allowlist or cap, not noise |
 | `sixm_server_entities_spawned_total` | counter | spawned entities | `sixm-world` creation dispatch (M4-016) | compare against the 2 048 world hard cap and per-bucket caps; sources 1–3 of networking.md §7.6 all count here |
@@ -672,9 +676,15 @@ Record frame, 16-byte header + payload:
 | 8 | 8 | monotonic µs since capture start |
 | 16 | n | payload (datagram bytes as received, after QUIC decryption; or stream message bytes) |
 
+A frame does not say which connection it belongs to, and a server capture mixes every client. The
+writer therefore emits a `marker` frame whenever the connection changes, starting with the first
+frame: payload byte 0 is `1`, bytes 1–4 are the connection number, counted from 0 in order of
+acceptance.
+
 Payload cap 640 B (`TARGET_DATAGRAM_PAYLOAD`, [networking.md §10.3](networking.md) — a snapshot
 larger than that is split into several datagrams, each its own record), so a record is ≤ 656 B and
-a 4096-record ring is ≤ 2.7 MB.
+a 4096-record ring is ≤ 2.7 MB. A larger payload, such as a control frame over 640 B, is not recorded:
+it counts as a dropped record and sets bit1.
 
 Two version numbers, deliberately separate: `format_version` is the layout (a reader change), and
 `protocol_version` is what the bytes mean (a `sixm-proto` change). See §7.6.
