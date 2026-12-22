@@ -28,7 +28,7 @@ use tokio::io::AsyncWrite;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::config::{MAX_CONCURRENT_BIDI_STREAMS, NetConfig};
+use crate::config::{MAX_CONCURRENT_BIDI_STREAMS, MAX_FILE_STREAMS, NetConfig};
 use crate::datagram::{self, Datagram};
 use crate::error::{NetError, Result};
 use crate::record::{ConnectionRecorder, RecordHandle, RecordKind};
@@ -700,9 +700,10 @@ pub(crate) fn bind_udp_socket(addr: SocketAddr) -> Result<UdpSocket> {
 /// 100 ms lost some of them.
 const RECEIVED_WAITING: usize = 72;
 
-fn transport_config(config: &NetConfig) -> Result<quinn::TransportConfig> {
+/// `streams` is how many the peer may have open.
+fn transport_config(config: &NetConfig, streams: u32) -> Result<quinn::TransportConfig> {
     let mut transport = quinn::TransportConfig::default();
-    transport.max_concurrent_bidi_streams(MAX_CONCURRENT_BIDI_STREAMS.into());
+    transport.max_concurrent_bidi_streams(streams.into());
     transport.max_concurrent_uni_streams(0u32.into());
     let idle_timeout = quinn::IdleTimeout::try_from(config.idle_timeout)
         .map_err(|error| NetError::Config(format!("invalid idle timeout: {error}")))?;
@@ -747,7 +748,8 @@ fn build_server_config(
     let crypto = QuicServerConfig::try_from(tls)
         .map_err(|error| NetError::Config(format!("QUIC server crypto: {error}")))?;
     let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
-    server.transport_config(Arc::new(transport_config(config)?));
+    let transport = transport_config(config, MAX_CONCURRENT_BIDI_STREAMS)?;
+    server.transport_config(Arc::new(transport));
     Ok(server)
 }
 
@@ -771,7 +773,7 @@ fn build_client_config(
     let crypto = QuicClientConfig::try_from(tls)
         .map_err(|error| NetError::Config(format!("QUIC client crypto: {error}")))?;
     let mut client = quinn::ClientConfig::new(Arc::new(crypto));
-    client.transport_config(Arc::new(transport_config(config)?));
+    client.transport_config(Arc::new(transport_config(config, MAX_FILE_STREAMS)?));
     Ok(client)
 }
 
