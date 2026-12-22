@@ -26,6 +26,7 @@ mod config;
 mod link;
 mod listen;
 mod recording;
+mod reload;
 mod resources;
 mod server_cfg;
 mod sim;
@@ -175,6 +176,11 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if let Some(reloader) = operator.reloader()
+        && let Err(error) = reloader.spawn()
+    {
+        tracing::warn!(%error, "resources do not reload when their files change");
+    }
     let input = std::io::BufReader::new(std::io::stdin());
     let console = console::metrics(Console::default(), metrics.reader());
     if let Err(error) = operator.commands(console).spawn(input, std::io::stdout()) {

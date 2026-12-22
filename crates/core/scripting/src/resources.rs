@@ -143,32 +143,44 @@ impl Resources for LocalResources {
     }
 }
 
+/// The scripts of a package for one side, in order, each with its file.
+fn sources(package: &ResourcePackage, side: Side) -> Result<Vec<(&str, String)>, String> {
+    let manifest = &package.manifest;
+    let own = match side {
+        Side::Server => &manifest.server_scripts,
+        Side::Client => &manifest.client_scripts,
+    };
+    let files = manifest.shared_scripts.iter().chain(own);
+    let sources = files.map(|file| {
+        let source = package.read(file.as_str());
+        let source = source.ok_or_else(|| format!("{file} is not in the package"))?;
+        let source = source.map_err(|error| error.to_string())?;
+        let source = String::from_utf8(source).map_err(|_| format!("{file} is not UTF-8"))?;
+        Ok((file.as_str(), source))
+    });
+    let sources = sources.collect::<Result<_, String>>();
+    sources.map_err(|why| format!("{}: {why}", manifest.name))
+}
+
+fn scripts<'a>(sources: &'a [(&str, String)]) -> impl Iterator<Item = Script<'a>> {
+    sources.iter().map(|(file, source)| Script { file, source })
+}
+
 impl Backend for LuaHost {
+    fn check(&mut self, package: &ResourcePackage) -> Result<(), String> {
+        let sources = sources(package, self.side())?;
+        let checked = self.compile(&package.manifest, scripts(&sources));
+        checked.map_err(|error| error.to_string())
+    }
+
     fn start(
         &mut self,
         package: &Arc<ResourcePackage>,
         capabilities: CapabilitySet,
     ) -> Result<ResourceId, String> {
         let manifest = &package.manifest;
-        let own = match self.side() {
-            Side::Server => &manifest.server_scripts,
-            Side::Client => &manifest.client_scripts,
-        };
-        let files: Vec<_> = manifest.shared_scripts.iter().chain(own).collect();
-        let sources = files.iter().map(|file| {
-            let source = package.read(file.as_str());
-            let source = source.ok_or_else(|| format!("{file} is not in the package"))?;
-            let source = source.map_err(|error| error.to_string())?;
-            String::from_utf8(source).map_err(|_| format!("{file} is not UTF-8"))
-        });
-        let sources = sources.collect::<Result<Vec<_>, _>>();
-        let sources = sources.map_err(|why| format!("{}: {why}", manifest.name))?;
-        let scripts = files.iter().zip(&sources);
-        let scripts = scripts.map(|(file, source)| Script {
-            file: file.as_str(),
-            source,
-        });
-        let scripts: Vec<_> = scripts.collect();
+        let sources = sources(package, self.side())?;
+        let scripts: Vec<_> = scripts(&sources).collect();
         let started = self.start_from(manifest, capabilities, &scripts, Some(Arc::clone(package)));
         started.map_err(|error| error.to_string())
     }

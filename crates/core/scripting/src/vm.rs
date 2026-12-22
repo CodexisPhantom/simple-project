@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mlua::chunk::ChunkMode;
-use mlua::{Lua, LuaOptions, MultiValue, StdLib, Thread, VmState};
+use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Thread, VmState};
 use sixm_resources::ResourceName;
 use sixm_security::capability::Side;
 use sixm_telemetry::Clock;
@@ -77,9 +77,7 @@ impl Vm {
         source: &str,
     ) -> std::result::Result<Outcome, Box<ScriptError>> {
         self.within(tick, &Origin::CHUNK, |begin| {
-            let chunk = self.lua.load(source).set_mode(ChunkMode::Text);
-            let chunk = chunk.set_name(diagnostics::chunk_name(&self.resource, file));
-            let main = chunk.into_function();
+            let main = self.load(file, source);
             // The tick pays for the compiler, but a long file still gets its time to run.
             begin();
             let thread = main.and_then(|main| self.lua.create_thread(main))?;
@@ -91,6 +89,23 @@ impl Vm {
                 outcome => Ok(outcome),
             }
         })
+    }
+
+    /// Reads `source` as [`Vm::run`] would, and does not run it.
+    pub(crate) fn compile(
+        &self,
+        file: &str,
+        source: &str,
+    ) -> std::result::Result<(), Box<ScriptError>> {
+        let read = self.load(file, source);
+        let explain = |error| self.explain(error, Ended::default(), &Origin::CHUNK);
+        read.map(|_| ()).map_err(|error| Box::new(explain(error)))
+    }
+
+    fn load(&self, file: &str, source: &str) -> mlua::Result<Function> {
+        let chunk = self.lua.load(source).set_mode(ChunkMode::Text);
+        let chunk = chunk.set_name(diagnostics::chunk_name(&self.resource, file));
+        chunk.into_function()
     }
 
     /// Lets `thread`, which came from `origin`, go on until it yields or ends. One that starts gets
