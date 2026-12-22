@@ -17,7 +17,6 @@ impl Entities for Nobody {}
 impl Kvp for Nobody {}
 impl Players for Nobody {}
 impl ServerEntities for Nobody {}
-impl StateBags for Nobody {}
 impl Ui for Nobody {}
 
 /// A host that runs `echo`.
