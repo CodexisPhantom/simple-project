@@ -3,13 +3,17 @@
 //! Run with `cargo bench -p sixm-scripting --bench event`. An event over its budget exits non-zero
 //! unless `SIXM_BENCH_ALLOW_BUDGET_EXCESS=1` is set, which the CI bench job does.
 
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::roomy;
 use criterion::Criterion;
 use sixm_resources::ResourceName;
 use sixm_scripting::api::*;
-use sixm_scripting::{Config, LuaHost, Script};
+use sixm_scripting::{LuaHost, Script};
 use sixm_security::CapabilitySet;
 use sixm_telemetry::SystemClock;
 
@@ -31,7 +35,7 @@ impl StateBags for Nobody {}
 
 /// A host with a thread that fires `EVENTS` events in each tick, for a handler each.
 fn host() -> LuaHost {
-    let mut host = LuaHost::server(Config::default(), Arc::new(SystemClock), Arc::new(Nobody));
+    let mut host = LuaHost::server(roomy(), Arc::new(SystemClock), Arc::new(Nobody));
     let source = &format!(
         "local payload = {{ lap = 3, name = 'ann' }}
         AddEventHandler('lap', function(it) return it.lap end)
