@@ -59,7 +59,7 @@ pub use error::{Error, ErrorKind, Result, ScriptError};
 pub use host::{LuaHost, Script};
 pub use net::{Outgoing, Received, Violation};
 pub use profiler::ResourceProfile;
-pub use resources::Order;
+pub use resources::{Order, syntax};
 pub use vm::{Outcome, Vm};
 
 /// The API of `wit/`: the traits a server or client implements, and their types.

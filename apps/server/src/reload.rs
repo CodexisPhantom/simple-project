@@ -14,6 +14,8 @@ use crate::resources::{Ask, Operator};
 
 /// Time between two looks at the folders.
 const EVERY: Duration = Duration::from_millis(50);
+/// Looks from a reload to the line with what the resource costs since then: half a second.
+const LOOKS_TO_COST: u32 = 10;
 
 /// Where the resources that run are.
 #[derive(Default)]
@@ -36,12 +38,17 @@ impl Folders {
 pub struct Reloader {
     operator: Operator,
     watcher: Watcher,
+    /// What was reloaded, and the looks until its cost is told.
+    reloaded: Vec<(ResourceName, u32)>,
 }
 
 impl Reloader {
     pub(crate) fn new(operator: Operator) -> Self {
-        let watcher = Watcher::default();
-        Self { operator, watcher }
+        Self {
+            operator,
+            watcher: Watcher::default(),
+            reloaded: Vec::new(),
+        }
     }
 
     /// Looks at them on a thread of its own, which ends after the resources do.
@@ -58,6 +65,14 @@ impl Reloader {
     }
 
     fn look(&mut self, folders: Vec<(ResourceName, PathBuf)>) {
+        for (_, looks) in &mut self.reloaded {
+            *looks -= 1;
+        }
+        for (resource, _) in self.reloaded.extract_if(.., |(_, looks)| *looks == 0) {
+            if let Ok(Some(cost)) = self.operator.ask(Ask::Cost(resource)) {
+                tracing::info!("resmon: {cost}");
+            }
+        }
         self.watcher.watch(folders.iter().cloned());
         let changed = self.watcher.look(SystemClock.monotonic_us());
         if changed.is_empty() {
@@ -73,7 +88,7 @@ impl Reloader {
     }
 
     fn reload(
-        &self,
+        &mut self,
         resource: ResourceName,
         folder: &PathBuf,
         store: Store,
@@ -84,8 +99,16 @@ impl Reloader {
             tracing::error!("reload of {resource} failed, previous version is running: {error}");
             return;
         }
-        match self.operator.ask(Ask::Reload { resource, store }) {
-            Ok(Some(text)) if !text.is_empty() => tracing::info!("{text}"),
+        let ask = Ask::Reload {
+            resource: resource.clone(),
+            store,
+        };
+        match self.operator.ask(ask) {
+            Ok(Some(text)) if !text.is_empty() => {
+                tracing::info!("{text}");
+                self.reloaded.retain(|(known, _)| *known != resource);
+                self.reloaded.push((resource, LOOKS_TO_COST));
+            }
             Ok(_) => {}
             Err(why) => tracing::warn!("no reload: {why}"),
         }

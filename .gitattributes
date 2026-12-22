@@ -4,3 +4,4 @@ crates/core/security/src/generated/** text eol=lf
 docs/api/** text eol=lf
 types/luau/** text eol=lf
 *.sixmrec binary
+crates/core/resources/templates/** text eol=lf

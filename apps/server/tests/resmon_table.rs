@@ -16,6 +16,13 @@ fn the_operator_sees_the_busiest_resource_first() {
     });
     server.answers("ensure idle", "idle 1.0.0 started");
     server.answers("ensure busy", "busy 1.0.0 started");
+    // Until its first tick it costs nothing, like the other one.
+    let mut cost = 0.0;
+    while cost == 0.0 {
+        let lines = server.answers("resmon json", "\"busy\"");
+        let busy = lines.lines().last().expect("a line");
+        cost = ResourceProfile::parse(busy).expect(busy).cpu_ms_per_tick;
+    }
 
     let table = server.answers("resmon", "idle");
     let mut lines = table.lines().map(|line| line.split_whitespace());

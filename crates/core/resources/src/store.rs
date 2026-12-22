@@ -1,11 +1,13 @@
-//! The installed packages: every folder of the store root that holds one, by name and version.
+//! The installed packages: every folder and `.sixm` archive of the store root that holds one, by name
+//! and version.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use semver::Version;
 
+use crate::bundle::{ARCHIVE_EXTENSION, read_archive};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::manifest::ResourceName;
@@ -16,13 +18,24 @@ use crate::signature::PackageSignature;
 /// A package with its signature, if it has one. Neither is trusted yet.
 #[derive(Debug, Clone)]
 pub struct Installed {
-    /// What the folder held when it was read.
+    /// What the folder or archive held when it was read.
     pub package: Arc<ResourcePackage>,
     /// Its `resource.sig`.
     pub signature: Option<PackageSignature>,
 }
 
 impl Installed {
+    /// Reads the package at `path`, which is a folder or a `.sixm` archive.
+    pub fn read(path: &Path, config: &Config) -> Result<Self> {
+        if path.is_file() {
+            return read_archive(path, config);
+        }
+        let package = load_dir_with_config(path, config)?;
+        let signature = PackageSignature::read(package.root.path())?;
+        let package = Arc::new(package);
+        Ok(Self { package, signature })
+    }
+
     /// The name in its manifest.
     pub fn name(&self) -> &ResourceName {
         &self.package.manifest.name
@@ -40,17 +53,17 @@ pub struct Store {
     packages: BTreeMap<ResourceName, BTreeMap<Version, Installed>>,
 }
 
-/// A folder of the store that holds no usable package.
+/// A folder or archive of the store that holds no usable package.
 #[derive(Debug)]
 pub struct Unusable {
-    /// The folder.
+    /// Where it is.
     pub folder: PathBuf,
     /// What is wrong with it.
     pub error: Error,
 }
 
 impl Store {
-    /// Reads every folder in `config.store_root`. One that cannot be used is left out, and does not
+    /// Reads every folder and archive in `config.store_root`. One that cannot be used is left out, and does not
     /// keep the others from starting. A store that does not exist is empty.
     pub fn read(config: &Config) -> (Self, Vec<Unusable>) {
         let root = &config.store_root;
@@ -66,15 +79,17 @@ impl Store {
                 return (store, vec![Unusable { folder, error }]);
             }
         };
-        folders.retain(|path| path.is_dir());
+        let is_archive = |path: &Path| {
+            path.extension()
+                .is_some_and(|it| it.eq_ignore_ascii_case(ARCHIVE_EXTENSION))
+        };
+        folders.retain(|path| path.is_dir() || is_archive(path));
         // Which of two packages with one version is left out must not depend on the disk.
         folders.sort();
+        folders.splice(0..0, config.more_packages.iter().cloned());
         for folder in folders {
-            let read = load_dir_with_config(&folder, config).and_then(|package| {
-                let signature = PackageSignature::read(package.root.path())?;
-                store.insert(package, signature)
-            });
-            if let Err(error) = read {
+            let added = Installed::read(&folder, config).and_then(|it| store.add(it));
+            if let Err(error) = added {
                 unusable.push(Unusable { folder, error });
             }
         }
@@ -87,16 +102,19 @@ impl Store {
         package: ResourcePackage,
         signature: Option<PackageSignature>,
     ) -> Result<()> {
-        let (name, version) = (&package.manifest.name, &package.manifest.version);
+        let package = Arc::new(package);
+        self.add(Installed { package, signature })
+    }
+
+    fn add(&mut self, installed: Installed) -> Result<()> {
+        let (name, version) = (installed.name(), installed.version());
         let versions = self.packages.entry(name.clone()).or_default();
         if versions.contains_key(version) {
             return Err(Error::InstalledTwice {
                 package: format!("{name} {version}"),
             });
         }
-        let package = Arc::new(package);
-        let version = package.manifest.version.clone();
-        versions.insert(version, Installed { package, signature });
+        versions.insert(version.clone(), installed);
         Ok(())
     }
 

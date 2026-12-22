@@ -1,0 +1,33 @@
+manifest_version = 1
+name = "$NAME"
+version = "0.1.0"
+author = ""
+description = "A page over the game, with a button that closes it"
+license = ""
+
+client_scripts = ["client/main.lua"]
+server_scripts = ["server/main.lua"]
+files = ["ui/index.html", "ui/app.js"]
+ui_page = "ui/index.html"
+
+# What the scripts may do. The operator of a server has to grant it too.
+capabilities = ["net.trigger", "players.read", "ui.page"]
+
+[[commands]]
+name = "panel"
+
+[[events]]
+name = "$NAME:closed"
+direction = "client_to_server"
+fields = { presses = "u32:0..1000" }
+
+[[ui_callbacks]]
+name = "show"
+direction = "script_to_page"
+fields = { title = "string:1..64" }
+
+[[ui_callbacks]]
+name = "close"
+direction = "page_to_script"
+fields = { presses = "u32:0..1000" }
+returns = "bool"

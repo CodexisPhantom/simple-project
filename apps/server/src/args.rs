@@ -1,12 +1,13 @@
 //! The command line of the server.
 
 use std::ffi::OsString;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use sixm_net::record::DEFAULT_MAX_MB;
 
-pub const USAGE: &str =
-    "usage: sixm-server [--config <path>] [--record <path>] [--record-max-mb <n>]";
+pub const USAGE: &str = "usage: sixm-server [--config <path>] [--record <path>] \
+     [--record-max-mb <n>] [--resource <path>] [--resmon <address>]";
 
 /// Parsed arguments.
 #[derive(Debug, PartialEq, Eq)]
@@ -19,6 +20,10 @@ pub struct Args {
     pub record: Option<PathBuf>,
     /// Size cap of that file in MB.
     pub record_max_mb: u64,
+    /// A package to start that is not in the folder of the server.
+    pub resource: Option<PathBuf>,
+    /// Where to stream what each resource costs.
+    pub resmon: Option<SocketAddr>,
 }
 
 /// Parses the arguments after the program name. Both `--flag value` and `--flag=value` work.
@@ -28,6 +33,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
         config: None,
         record: None,
         record_max_mb: DEFAULT_MAX_MB,
+        resource: None,
+        resmon: None,
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -58,6 +65,16 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
                     .filter(|&megabytes| megabytes > 0)
                     .ok_or_else(|| format!("--record-max-mb needs a number, got `{value}`"))?;
             }
+            "--resource" => parsed.resource = Some(PathBuf::from(value()?)),
+            "--resmon" => {
+                let value = value()?.to_string_lossy().into_owned();
+                let address: Option<SocketAddr> = value.parse().ok();
+                // What a server costs is nobody's business elsewhere, and nothing encrypts it.
+                let address = address.filter(|it| it.ip().is_loopback());
+                parsed.resmon = Some(address.ok_or_else(|| {
+                    format!("--resmon needs an address such as 127.0.0.1:30121, got `{value}`")
+                })?);
+            }
             _ => return Err(format!("unknown argument: {text}")),
         }
     }
@@ -79,6 +96,8 @@ mod tests {
             config: Some("a.toml".into()),
             record: Some("b.sixmrec".into()),
             record_max_mb: 5,
+            resource: Some("phone".into()),
+            resmon: Some(([127, 0, 0, 1], 5000).into()),
         };
         let spaced = [
             "--config",
@@ -87,9 +106,19 @@ mod tests {
             "b.sixmrec",
             "--record-max-mb",
             "5",
+            "--resource",
+            "phone",
+            "--resmon",
+            "127.0.0.1:5000",
         ];
         assert_eq!(run(&spaced).as_ref(), Ok(&expected));
-        let inline = ["--config=a.toml", "--record=b.sixmrec", "--record-max-mb=5"];
+        let inline = [
+            "--config=a.toml",
+            "--record=b.sixmrec",
+            "--record-max-mb=5",
+            "--resource=phone",
+            "--resmon=127.0.0.1:5000",
+        ];
         assert_eq!(run(&inline), Ok(expected));
     }
 
@@ -105,6 +134,7 @@ mod tests {
         assert_eq!(run(&["--record="]), Err("--record needs a value".into()));
         assert_eq!(run(&["--bogus"]), Err("unknown argument: --bogus".into()));
         assert!(run(&["--record-max-mb", "0"]).is_err());
+        assert!(run(&["--resmon", "0.0.0.0:5000"]).is_err());
         assert!(run(&["--help"]).expect("help").help);
     }
 }

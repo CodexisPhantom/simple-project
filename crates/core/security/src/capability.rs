@@ -17,7 +17,7 @@ use thiserror::Error;
 
 use crate::error::Error;
 
-pub use generated::Capability;
+pub use generated::{Capability, NEEDED_BY};
 
 /// Prefix of a per-command grant (`command.kick`).
 const COMMAND_PREFIX: &str = "command.";
