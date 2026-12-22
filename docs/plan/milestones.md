@@ -101,7 +101,9 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
 - **Goal:** clients and bots connect to a server that ticks.
 - **Exit:** 8 `sixm-bot`s connect to `sixm-server` in dev auth mode, exchange reliable messages and
   datagrams for 10 minutes at 100 ms RTT; a 9th is rejected (developer mode cap); a client with a
-  different protocol version is rejected with a clear message.
+  different protocol version is rejected with a clear message. `cargo xtask soak` is that run: it
+  prints a table of the results, exits with 1 when one of them is not good enough, and leaves the
+  logs, recordings and position logs in `target/soak`.
 - **Depends on:** M1 spike 6 (client side only), M0.
 - **Issues:** (detail in [networking.md](networking.md))
   - [M3-001](issues/M3-001-proto-version-limits-control-messages.md) `sixm-proto`: protocol version, limits and control messages (M)
