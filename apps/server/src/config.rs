@@ -5,30 +5,67 @@
 //! for the admission mode and developer-auth switch. Fields omitted from a
 //! section take the documented defaults.
 
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 
 use serde::Deserialize;
 
-use sixm_net::NetConfig;
+use sixm_net::handshake::ServerSettings;
+use sixm_net::{InvalidBuildId, NetConfig};
+use sixm_proto::DEFAULT_PORT;
 use sixm_security::admission::{AdmissionMode, DEFAULT_MAX_PLAYERS};
 
 /// `[net]` settings consumed by the admission and handshake gates.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct NetSettings {
+    /// UDP address the server listens on.
+    pub bind: SocketAddr,
     /// Developer-mode player cap; `0` falls back to 8. Licensed mode uses the
     /// license certificate's `max_players` instead.
     pub max_players: u16,
     /// Refuse clients whose game build differs from the server's (networking.md §11).
     pub require_same_build: bool,
+    /// The server's game build, as the name of its build data file without `.toml`.
+    pub game_build: Option<String>,
+    /// Snapshots per second sent to each client.
+    pub snapshot_hz: u16,
+    /// Interpolation delay clients apply, in milliseconds.
+    pub interp_delay_ms: u16,
+    /// Remote peds in a client's interest set.
+    pub n_ped: u16,
+    /// Remote vehicles in a client's interest set.
+    pub n_vehicle: u16,
 }
 
 impl Default for NetSettings {
     fn default() -> Self {
+        let told = ServerSettings::default();
         Self {
+            bind: SocketAddr::from((Ipv4Addr::UNSPECIFIED, DEFAULT_PORT)),
+            game_build: None,
+            snapshot_hz: told.snapshot_hz,
+            interp_delay_ms: told.interp_delay_ms,
+            n_ped: told.n_ped,
+            n_vehicle: told.n_vehicle,
             max_players: DEFAULT_MAX_PLAYERS,
             require_same_build: true,
         }
+    }
+}
+
+impl NetSettings {
+    /// What the handshake tells every client. The tick rate is not a setting (D15).
+    pub fn server_settings(&self) -> Result<ServerSettings, InvalidBuildId> {
+        let build = self.game_build.as_deref().map(str::parse).transpose()?;
+        Ok(ServerSettings {
+            build,
+            snapshot_hz: self.snapshot_hz,
+            interp_delay_ms: self.interp_delay_ms,
+            n_ped: self.n_ped,
+            n_vehicle: self.n_vehicle,
+            ..ServerSettings::default()
+        })
     }
 }
 
@@ -117,7 +154,8 @@ mod tests {
     use super::{
         AdmissionModeSetting, AdmissionSettings, NetSettings, ServerSections, resolve_mode,
     };
-    use sixm_net::NetConfig;
+    use sixm_net::handshake::ServerSettings;
+    use sixm_net::{BuildId, NetConfig};
     use sixm_security::admission::AdmissionMode;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -151,6 +189,7 @@ mod tests {
         let net = NetSettings {
             max_players: 12,
             require_same_build: false,
+            ..NetSettings::default()
         };
         let config = NetConfig::from(&net);
         assert!(!config.require_same_build);
@@ -175,6 +214,37 @@ mod tests {
         assert!(sections.net.require_same_build);
         assert_eq!(sections.admission.mode, AdmissionModeSetting::Developer);
         assert!(!sections.admission.dev_auth);
+    }
+
+    #[test]
+    fn handshake_settings_come_from_the_net_section() {
+        let path = temp_file(
+            "handshake",
+            "[net]\nbind = \"127.0.0.1:0\"\nsnapshot_hz = 10\nn_ped = 32\n\
+             game_build = \"1794606036-7e4cf638cd8febe3\"\n",
+        );
+        let net = ServerSections::load(&path).expect("load sections").net;
+        std::fs::remove_file(&path).ok();
+        assert_eq!(net.bind.to_string(), "127.0.0.1:0");
+        let told = net.server_settings().expect("valid build id");
+        assert_eq!(
+            told,
+            ServerSettings {
+                build: Some(BuildId {
+                    timestamp: 1_794_606_036,
+                    hash: 0x7e4c_f638_cd8f_ebe3,
+                }),
+                snapshot_hz: 10,
+                n_ped: 32,
+                ..ServerSettings::default()
+            }
+        );
+
+        let wrong = NetSettings {
+            game_build: Some("1.0.2.1".to_owned()),
+            ..NetSettings::default()
+        };
+        assert!(wrong.server_settings().is_err());
     }
 
     #[test]
