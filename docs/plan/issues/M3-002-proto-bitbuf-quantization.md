@@ -43,7 +43,7 @@ count changes B6 linearly and must re-derive §5.5 in the same review.
   value, reading past the end of a buffer, and a writer/reader pair that stops mid-byte.
 - Property test `decode(encode(x))` is within half a step for every codec, including the wrap cases
   of `AngleCodec` at `0` and `2π-` (networking tests row 3).
-- Fuzz: 5 minutes of random bytes into `BitReader` and into each decoder produce no panic and no
+- Fuzz: 60 s per pull request and 300 s weekly of random bytes into `BitReader` and into each decoder produce no panic and no
   out-of-bounds read.
 - `cargo bench -p sixm-proto --bench bitbuf` reports `bitbuf_roundtrip` at or below 10 ns;
   `cargo bench -p sixm-proto --bench quant` reports `quantize_roundtrip` at or below 10 ns. The CI
