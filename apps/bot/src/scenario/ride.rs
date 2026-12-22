@@ -162,7 +162,7 @@ impl Rider {
                     // Heading 0 looks along +y, and turns to the left.
                     heading: Heading((-x).atan2(y).to_degrees()),
                 },
-                seat: None,
+                ..Act::default()
             };
         }
         let is_free = match self.seat {
@@ -197,7 +197,7 @@ fn drive(elapsed: Duration) -> Act {
             move_axis: [0.0, CRUISE],
             heading: Heading(heading),
         },
-        seat: None,
+        ..Act::default()
     }
 }
 

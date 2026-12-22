@@ -34,6 +34,9 @@ pub struct Counts {
     /// Entities others simulate: now, and at most.
     pub remote: usize,
     pub most_remote: usize,
+    /// Entities the server announced, and those it took back.
+    pub entered: u64,
+    pub exited: u64,
     /// Entities without news in time, added up over the ticks.
     pub stalled: u64,
     /// The fewest states an entity had to be shown between (networking.md §9).
@@ -42,6 +45,8 @@ pub struct Counts {
     pub corrections: u64,
     /// Times the player got into a vehicle and out again.
     pub rides: u64,
+    /// Datagrams and leaps that no player can do.
+    pub cheats: u64,
     /// Times it got no seat.
     pub seat_denials: u64,
     /// The time of day and the weather in the game of the bot, at the end.
@@ -117,6 +122,8 @@ pub struct Report {
     pub link: Option<SimConfig>,
     pub recorded: Option<Recorded>,
     pub replay: Option<Replayed>,
+    /// How the server ended the session of a flood.
+    pub ended: Option<String>,
     /// The metrics at the end.
     pub metrics: Option<Value>,
     /// The most memory the process had, with the other bots in it. Only Linux tells.
@@ -188,12 +195,17 @@ impl Report {
             ("players_left", counts.players_left.into()),
             ("take_backs", counts.take_backs.into()),
             ("remote_max", counts.most_remote.into()),
+            ("entered", counts.entered.into()),
+            ("exited", counts.exited.into()),
             ("stalled", counts.stalled.into()),
             ("depth_min", counts.least_depth.unwrap_or(0).into()),
             ("corrections", counts.corrections.into()),
             ("rides", counts.rides.into()),
             ("seat_denials", counts.seat_denials.into()),
         ]);
+        if counts.cheats > 0 {
+            fields.push(("cheats", counts.cheats.into()));
+        }
         let Sky {
             minute_of_day,
             weather,
@@ -259,6 +271,9 @@ impl Report {
             })
         });
         json.insert("visits".to_owned(), visits.collect());
+        if let Some(ended) = &self.ended {
+            json.insert("ended".to_owned(), ended.as_str().into());
+        }
         if let Some(metrics) = &self.metrics {
             json.insert("metrics".to_owned(), metrics.clone());
             json.insert("peak_ram_mb".to_owned(), self.peak_ram_mb.into());
