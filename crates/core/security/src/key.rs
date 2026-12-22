@@ -36,8 +36,9 @@ pub const AUTH_ARTIFACT_LIFETIME_SECS: u64 = 15 * 60;
 /// Longest lifetime of a license artifact: the license certificate (1 year).
 pub const LICENSE_ARTIFACT_LIFETIME_SECS: u64 = 365 * 24 * 60 * 60;
 /// Grace period a retired services key keeps verifying after the longest
-/// artifact it signed has expired or been re-signed (1 day, services.md §3.3).
-pub const RETIRED_KEY_OVERLAP_SECS: u64 = 24 * 60 * 60;
+/// artifact it signed has expired or been re-signed (1 day = 86,400 s,
+/// services.md §3.3).
+pub const RETIRED_KEY_OVERLAP_SECS: u64 = 86_400;
 
 /// The purpose a services key is allocated for (services.md §3.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
