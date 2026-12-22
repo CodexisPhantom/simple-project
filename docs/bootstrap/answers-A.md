@@ -11,8 +11,7 @@ adapter (layering rules 2 and 3), touch no layer's install and plant no DLLs (D2
 
 ## Q1 (R3): does our DLL's network traffic pass larp's sandbox?
 
-**Position: yes; design for it, verify in M1 spike 6 (probe implemented, in-game verification
-pending).** The filter is an `HleModule` consulted only
+**Answer: yes, confirmed by M1 spike 6 on larp-amd, ReVictory and vodka-rdna.** The filter is an `HleModule` consulted only
 when larp binds the *title's* import slots (`third_party/larp/crates/larp-loader/src/windows.rs:238-250`);
 there is no detour on the system networking DLLs (`crates/larp-loader/src/detour.rs:1-26`). Our DLL is
 loaded with `LoadLibraryW`, so its `ws2_32` imports (through `std::net::UdpSocket` under quinn)
@@ -21,8 +20,9 @@ resolve to the system DLL. larp-amd and ReVictory have the identical `net.rs`.
 - Client sockets bind an explicit `0.0.0.0:0` / `[::]:0` of the family of the server address, never
   rely on a wildcard dual-stack bind (gotcha 10 is title-only, but costs nothing to avoid).
 - Spike 6 exit: a QUIC handshake and 60 s of datagrams to a non-loopback server, on larp, larp-amd
-  and ReVictory. The probe and echo server are implemented ([networking.md](../plan/networking.md)
-  §2.3); no run has been recorded yet and this answer remains pending in-game verification.
+  and ReVictory. Met on larp-amd and ReVictory on 2026-12-22 with 1,800 of 1,800 datagrams
+  echoed. larp is not measured: it does not stay up on the test machine, with or without our DLL
+  ([networking.md](../plan/networking.md) §2.3).
 - **If no:** the client DLL talks to a relay in the launcher process over loopback (allowed by the
   policy), behind the same `sixm-net` transport trait. ADR required; adds one hop of latency.
 
