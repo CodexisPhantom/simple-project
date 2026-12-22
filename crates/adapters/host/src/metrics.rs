@@ -39,7 +39,7 @@ pub(crate) struct PresentWindow {
 }
 
 impl PresentWindow {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             buckets: [const { AtomicU64::new(0) }; BUCKET_SLOTS],
             count: AtomicU64::new(0),
@@ -171,6 +171,19 @@ impl PresentWindow {
                 .fetch_add(u64::from(dirty_rect_count), Ordering::Relaxed);
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn counters_snapshot(&self) -> WindowSummary {
+        WindowSummary {
+            present_calls: self.present_calls.load(Ordering::Relaxed),
+            composite_runs: self.composite_runs.load(Ordering::Relaxed),
+            composite_skips: self.composite_skips.load(Ordering::Relaxed),
+            present1_calls: self.present1_calls.load(Ordering::Relaxed),
+            present1_dirty_nonempty: self.present1_dirty_nonempty.load(Ordering::Relaxed),
+            dirty_rects: self.dirty_rects.load(Ordering::Relaxed),
+            ..WindowSummary::default()
+        }
+    }
 }
 
 /// One flushed 1 s window.
@@ -209,6 +222,10 @@ impl WindowSummary {
 static WINDOW: PresentWindow = PresentWindow::new();
 static FREQ: OnceLock<i64> = OnceLock::new();
 static BACKEND: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn window() -> &'static PresentWindow {
+    &WINDOW
+}
 
 fn bucket_index(bounds: &[u64], value: u64) -> usize {
     let mut index = 0;
@@ -289,12 +306,7 @@ pub(crate) fn finish_composite(start_qpc: i64) {
     }
 }
 
-pub(crate) fn record_present_call() {
-    WINDOW.record_present_call();
-    schedule_flush();
-}
-
-fn schedule_flush() {
+pub(crate) fn schedule_flush() {
     // Check the window every 16 presents instead of taking a QPC reading on
     // every present; the hidden path stays close to one atomic update.
     if WINDOW.present_calls.load(Ordering::Relaxed) & 15 == 0 {
@@ -310,12 +322,6 @@ pub(crate) fn record_composite_failure() {
 
 pub(crate) fn record_composite_skip() {
     WINDOW.record_composite_skip();
-}
-
-pub(crate) fn record_present1(dirty_rect_count: u32) {
-    WINDOW.record_present_call();
-    WINDOW.record_present1(dirty_rect_count);
-    schedule_flush();
 }
 
 /// Map the layer's frame-generation environment switches to the backend label in the metrics line.

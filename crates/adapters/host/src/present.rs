@@ -34,7 +34,7 @@ use crate::error::{Error, Result};
 use crate::metrics;
 
 use self::composite::FrameSlot;
-use self::swap_chain::{PresentState, Registry, SwapChainKey};
+use self::swap_chain::{PresentState, Registry, SwapChainKey, WindowFacts};
 
 static REGISTRY: Registry = Registry::new();
 static FRAME_SOURCE: OnceLock<Arc<dyn FrameSource>> = OnceLock::new();
@@ -77,6 +77,46 @@ impl Drop for HookGuard {
 
 fn is_present_test(flags: DXGI_PRESENT) -> bool {
     flags.0 & DXGI_PRESENT_TEST.0 != 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PresentKind {
+    Present,
+    Present1(*const DXGI_PRESENT_PARAMETERS),
+}
+
+/// Gate one `Present`/`Present1` call and record its counters only when it is
+/// a visible game-window present. Returns the state and the dirty-rect count.
+fn gate_present(
+    flags: DXGI_PRESENT,
+    overlay_visible: bool,
+    registry: &Registry,
+    window: &metrics::PresentWindow,
+    swap_chain: usize,
+    probe: impl FnOnce(HWND) -> WindowFacts,
+    kind: PresentKind,
+) -> Option<(Arc<Mutex<PresentState>>, u32)> {
+    if is_present_test(flags) || !overlay_visible {
+        return None;
+    }
+    let state = registry.state_for_present(swap_chain, probe)?;
+    let (dirty_rect_count, present1) = match kind {
+        PresentKind::Present => (0, false),
+        PresentKind::Present1(parameters) => {
+            let count = if parameters.is_null() {
+                0
+            } else {
+                // SAFETY: non-null pointer passed by the caller to Present1.
+                unsafe { (*parameters).DirtyRectsCount }
+            };
+            (count, true)
+        }
+    };
+    window.record_present_call();
+    if present1 {
+        window.record_present1(dirty_rect_count);
+    }
+    Some((state, dirty_rect_count))
 }
 
 type CreateSwapChainForHwndFn = unsafe extern "system" fn(
@@ -195,12 +235,6 @@ fn frame_source() -> Option<&'static Arc<dyn FrameSource>> {
 /// The active state for `swap_chain`, when it is a registered game swap chain.
 pub(crate) fn state_for(swap_chain: *mut std::ffi::c_void) -> Option<Arc<Mutex<PresentState>>> {
     REGISTRY.state_for(swap_chain as usize)
-}
-
-/// The active state at present time, re-probing an unconfirmed candidate
-/// window until it becomes visible and sized.
-fn present_state_for(swap_chain_raw: *mut std::ffi::c_void) -> Option<Arc<Mutex<PresentState>>> {
-    REGISTRY.state_for_present(swap_chain_raw as usize, swap_chain::probe_window)
 }
 
 fn install_one(
@@ -489,17 +523,21 @@ unsafe extern "system" fn present_hook(
         // SAFETY: forwarding the original ABI arguments unchanged.
         return unsafe { original(this, sync_interval, flags) };
     };
-    if is_present_test(flags) || !overlay_visible() {
-        // SAFETY: forwarding the original ABI arguments unchanged; a probe or
-        // hidden overlay makes no draw and touches no counters.
-        return unsafe { original(this, sync_interval, flags) };
-    }
-    let Some(state) = present_state_for(this) else {
-        // SAFETY: forwarding the original ABI arguments unchanged; an
-        // auxiliary or unknown swap chain draws nothing and is not counted.
+    let Some((state, _)) = gate_present(
+        flags,
+        overlay_visible(),
+        &REGISTRY,
+        metrics::window(),
+        this as usize,
+        swap_chain::probe_window,
+        PresentKind::Present,
+    ) else {
+        // SAFETY: forwarding the original ABI arguments unchanged; a probe,
+        // hidden overlay, auxiliary or unknown swap chain draws nothing and
+        // is not counted.
         return unsafe { original(this, sync_interval, flags) };
     };
-    metrics::record_present_call();
+    metrics::schedule_flush();
     let _ = attempt_overlay(this, state);
     // SAFETY: forwarding the original ABI arguments unchanged.
     unsafe { original(this, sync_interval, flags) }
@@ -521,23 +559,21 @@ unsafe extern "system" fn present1_hook(
         // SAFETY: forwarding the original ABI arguments unchanged.
         return unsafe { original(this, sync_interval, flags, parameters) };
     };
-    if is_present_test(flags) || !overlay_visible() {
-        // SAFETY: forwarding the original ABI arguments unchanged; a probe or
-        // hidden overlay makes no draw and touches no counters.
-        return unsafe { original(this, sync_interval, flags, parameters) };
-    }
-    let Some(state) = present_state_for(this) else {
-        // SAFETY: forwarding the original ABI arguments unchanged; an
-        // auxiliary or unknown swap chain draws nothing and is not counted.
+    let Some((state, dirty_rect_count)) = gate_present(
+        flags,
+        overlay_visible(),
+        &REGISTRY,
+        metrics::window(),
+        this as usize,
+        swap_chain::probe_window,
+        PresentKind::Present1(parameters),
+    ) else {
+        // SAFETY: forwarding the original ABI arguments unchanged; a probe,
+        // hidden overlay, auxiliary or unknown swap chain draws nothing and
+        // is not counted.
         return unsafe { original(this, sync_interval, flags, parameters) };
     };
-    let dirty_rect_count = if parameters.is_null() {
-        0
-    } else {
-        // SAFETY: non-null pointer passed by the caller to Present1.
-        unsafe { (*parameters).DirtyRectsCount }
-    };
-    metrics::record_present1(dirty_rect_count);
+    metrics::schedule_flush();
     let drew = attempt_overlay(this, state);
     if drew && !parameters.is_null() && dirty_rect_count > 0 {
         // SAFETY: non-null pointer passed by the caller to Present1.
@@ -668,6 +704,119 @@ mod tests {
         for ignored in 11..=15 {
             assert!(!registry.acts_on(ignored), "swap chain {ignored}");
         }
+    }
+
+    #[test]
+    fn present_gate_ignores_excluded_calls_and_keeps_composite_counters_zero() {
+        use super::{PresentKind, gate_present};
+        use crate::metrics::PresentWindow;
+        use windows::Win32::Graphics::Dxgi::{
+            DXGI_PRESENT, DXGI_PRESENT_PARAMETERS, DXGI_PRESENT_TEST,
+        };
+
+        let registry = Registry::new();
+        let game = WindowFacts::game_for_test(1920, 1080);
+        let aux = WindowFacts {
+            ex_style: WS_EX_TOOLWINDOW.0,
+            ..game
+        };
+        registry.register_fake(SwapChainKey::new(10, 1, 100), game);
+        registry.register_fake(SwapChainKey::new(11, 1, 101), aux);
+        let window = PresentWindow::new();
+        let parameters = DXGI_PRESENT_PARAMETERS {
+            DirtyRectsCount: 3,
+            ..Default::default()
+        };
+        let parameters_ptr = &parameters as *const _;
+
+        assert!(
+            gate_present(
+                DXGI_PRESENT(0),
+                true,
+                &registry,
+                &window,
+                11,
+                |_| aux,
+                PresentKind::Present
+            )
+            .is_none()
+        );
+        assert!(
+            gate_present(
+                DXGI_PRESENT(0),
+                true,
+                &registry,
+                &window,
+                99,
+                |_| game,
+                PresentKind::Present1(parameters_ptr)
+            )
+            .is_none()
+        );
+        assert!(
+            gate_present(
+                DXGI_PRESENT_TEST,
+                true,
+                &registry,
+                &window,
+                10,
+                |_| game,
+                PresentKind::Present1(parameters_ptr)
+            )
+            .is_none()
+        );
+        assert!(
+            gate_present(
+                DXGI_PRESENT(0),
+                false,
+                &registry,
+                &window,
+                10,
+                |_| game,
+                PresentKind::Present1(parameters_ptr)
+            )
+            .is_none()
+        );
+
+        let counters = window.counters_snapshot();
+        assert_eq!(counters.present_calls, 0);
+        assert_eq!(counters.present1_calls, 0);
+        assert_eq!(counters.present1_dirty_nonempty, 0);
+        assert_eq!(counters.dirty_rects, 0);
+        assert_eq!(counters.composite_runs, 0);
+        assert_eq!(counters.composite_skips, 0);
+
+        assert!(
+            gate_present(
+                DXGI_PRESENT(0),
+                true,
+                &registry,
+                &window,
+                10,
+                |_| game,
+                PresentKind::Present
+            )
+            .is_some()
+        );
+        assert!(
+            gate_present(
+                DXGI_PRESENT(0),
+                true,
+                &registry,
+                &window,
+                10,
+                |_| game,
+                PresentKind::Present1(parameters_ptr)
+            )
+            .is_some()
+        );
+        let counters = window.counters_snapshot();
+        assert_eq!(counters.present_calls, 2);
+        assert_eq!(counters.present1_calls, 1);
+        assert_eq!(counters.present1_dirty_nonempty, 1);
+        assert_eq!(counters.dirty_rects, 3);
+        assert_eq!(counters.composite_runs, 0);
+        assert_eq!(counters.composite_skips, 0);
     }
 
     #[test]
