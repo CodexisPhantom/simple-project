@@ -25,7 +25,6 @@ impl Entities for World {}
 impl Kvp for World {}
 impl Players for World {}
 impl ServerEntities for World {}
-impl StateBags for World {}
 
 /// A server with a store of its own, which goes at the end.
 struct Server {

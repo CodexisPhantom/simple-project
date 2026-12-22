@@ -10,12 +10,12 @@ use crate::call::{Answer, Call, Functions};
 
 /// Adds the functions of `state-bags`.
 pub(super) fn install(to: &mut Functions, api: Arc<dyn StateBags>) {
-    to.add("Entity.state.get", &api, get);
-    to.add("Entity.state.keys", &api, keys);
-    to.add("Entity.state.set", &api, set);
+    to.add("GetStateBagValue", &api, get);
+    to.add("GetStateBagKeys", &api, keys);
+    to.add("SetStateBagValue", &api, set);
 }
 
-/// `Entity.state.get` is `state-bags.get` and needs `statebag.read`.
+/// `GetStateBagValue` is `state-bags.get` and needs `statebag.read`.
 fn get(api: &dyn StateBags, call: &mut Call<'_>) -> Answer {
     call.needs(Capability::StateBagRead)?;
     let bag: BagKey = call.argument("bag")?;
@@ -24,7 +24,7 @@ fn get(api: &dyn StateBags, call: &mut Call<'_>) -> Answer {
     call.reply(answer)
 }
 
-/// `Entity.state.keys` is `state-bags.keys` and needs `statebag.read`.
+/// `GetStateBagKeys` is `state-bags.keys` and needs `statebag.read`.
 fn keys(api: &dyn StateBags, call: &mut Call<'_>) -> Answer {
     call.needs(Capability::StateBagRead)?;
     let bag: BagKey = call.argument("bag")?;
@@ -32,7 +32,7 @@ fn keys(api: &dyn StateBags, call: &mut Call<'_>) -> Answer {
     call.reply(answer)
 }
 
-/// `Entity.state.set` is `state-bags.set` and needs `statebag.write`.
+/// `SetStateBagValue` is `state-bags.set` and needs `statebag.write`.
 fn set(api: &dyn StateBags, call: &mut Call<'_>) -> Answer {
     call.needs(Capability::StateBagWrite)?;
     let bag: BagKey = call.argument("bag")?;

@@ -26,7 +26,6 @@ impl Convars for Said {}
 impl Entities for Said {}
 impl Players for Said {}
 impl ServerEntities for Said {}
-impl StateBags for Said {}
 
 fn may_say() -> CapabilitySet {
     CapabilitySet::from_iter([Grant::Capability(Capability::KvpWrite)])
