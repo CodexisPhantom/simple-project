@@ -23,8 +23,9 @@ conversion, the call — so a reviewer who reads one generated function knows al
   `generated/types.rs` (the §2.4 conversion table, row by row).
 - `xtask/src/codegen/rust_glue.rs`: `generated/globals.rs`, installing every interface's globals into a
   state with the resource's `CapabilitySet`, at most 200 lines by construction.
-- `xtask/src/codegen/lua_stub.rs`: `types/lua/sixm-api.lua` (`---@meta`, one class per interface,
-  `integer` versus `number` from the WIT type, enum literals as unions) and `types/lua/<resource>.lua`.
+- `xtask/src/codegen/luau_stub.rs`: `types/luau/sixm-server.d.luau` and `sixm-client.d.luau` for
+  `luau-lsp` ([ADR-0038](../decisions/0038-luau.md)), with `integer` versus `number` from the WIT type and
+  enum literals as unions. The stub of one resource comes with `sixm types` (M6-015).
 - `xtask/src/codegen/docs_md.rs`: `docs/api/<domain>.md` and `docs/api/README.md`.
 - The per-function capability prefix — `capabilities.check(CAP)` before touching an argument — and the
   audit record for a denied call, in every generated function.
@@ -49,7 +50,7 @@ conversion, the call — so a reviewer who reads one generated function knows al
 - The hello-world resource runs on both sides through the host: `cargo test -p sixm-scripting --test
   hello_world` starts it on the server host and on the client host, prints through `log`, returns a value
   through `types`, and reads `GetCurrentResourceName`.
-- Capability coverage: an integration test (`cargo test -p sixm-security --test capability_glue`) drives one
+- Capability coverage: an integration test (`cargo test -p sixm-scripting --test capability_glue`) drives one
   denied call per capability and asserts the error names the capability and writes an audit record; a
   review check that no generated function lacks the check, asserted by a test over the generated text.
 - Generated file size budgets: no glue module exceeds 400 lines, `globals.rs` 200; codegen fails if one
@@ -57,9 +58,9 @@ conversion, the call — so a reviewer who reads one generated function knows al
 - `cargo bench -p sixm-scripting --bench vm` asserts globals installation costs <= 200 µs per state in its
   body ([scripting.md](../scripting.md#6-tests-and-benchmarks) step 5), and that installing globals into
   8 client states stays well inside the 0.4 ms client slice.
-- `types/lua/sixm-api.lua` is `---@meta`, has one class per interface, and a Lua developer prompt against it
-  in VS Code completes `TriggerServerEvent` on the first keystroke; the stub is also asserted to compile
-  under LuaLS in CI once M6-015 installs it.
+- `luau-lsp analyze` accepts a script against `types/luau/*.d.luau` and names a wrong argument, and a
+  developer in VS Code completes `TriggerServerEvent` on the first keystroke; the stub is also asserted
+  to compile in CI once M6-015 installs it.
 
 ## Notes / references
 

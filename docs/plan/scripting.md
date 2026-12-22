@@ -2,7 +2,7 @@
 
 How a SixM resource's scripts run. The API is defined once in WIT
 ([ADR-0005](decisions/0005-scripting.md)); `cargo xtask codegen` turns that definition into the mlua
-glue, the LuaLS stubs and the API docs, so the Lua backend and the later wasmtime backend are two
+glue, the Luau stubs and the API docs, so the Lua backend and the later wasmtime backend are two
 implementations of one contract. The names and concepts come from FiveM
 ([ADR-0017](decisions/0017-fivem-spirit.md)); the differences exist for safety or developer
 experience and are listed in §6 and §7 ([ADR-0018](decisions/0018-scripting-experience.md)).
@@ -162,25 +162,32 @@ diffs cheaply on the wire.
 | WIT | Lua | Conversion rule |
 |---|---|---|
 | `u8`, `u16`, `u32` | `integer` | range-checked; out of range is a host error, never a wrap |
-| `u64`, `s64` | `number` | exact up to 2^53; beyond that a string such as `"0x06843da7060a026b"`, in both directions ([ADR-0038](decisions/0038-luau.md)). Entity ids have 32 bits |
-| `f32`, `f64` | `number` | `f32` narrowed on the way in; `NaN` and `inf` allowed locally, rejected by a schema |
+| `u64`, `s64` | `number` | exact up to 2^53; beyond that the 64 bits as a string such as `"0x06843da7060a026b"`, in both directions ([ADR-0038](decisions/0038-luau.md)). Entity ids have 32 bits |
+| `f32`, `f64` | `number` | never from a string; `f32` narrowed on the way in; `NaN` and `inf` allowed locally, rejected by a schema |
 | `bool` | `boolean` | |
 | `string` | `string` | must be valid UTF-8; invalid UTF-8 is a host error, Lua strings are bytes |
-| `list<T>` | array table | indices `1..=n`; a hole is a host error |
+| `list<T>` | array table | indices `1..=n`, at most 2,048; a hole or any other key is a host error |
+| `list<u8>` | `string` | the content of a file, whatever is in it |
+| `list<tuple<string, T>>` | table with those names | `ListResources().chat` |
 | `option<T>` | the value or `nil` | `nil` on the way in means `none` |
 | `result<T, host-error>` | the value, or a raised Lua error | the message is `kind: message`; the coroutine keeps its trace (§7.4) |
-| `record` | table with camelCase keys | `ped-type` becomes `pedType`; the mapping is data in `lua-names.toml`, never inferred |
-| `enum` | string literal | `"onFoot"`, `"inVehicle"`; the stub is a union of the literals |
-| `flags` | `integer` bitset | the stub declares one `---@alias` constant per flag |
+| `record` | table with camelCase keys | `ped-type` becomes `pedType`; a name with a hyphen needs its line in a `[type.<name>]` table of `lua-names.toml`, never inferred |
+| `vector3` | `vector` | the type of Luau; a table with `x`, `y` and `z` is taken too |
+| `handler-id` | a function | or the number an earlier call answered for one; the host keeps the function in the state |
+| `enum` | string literal | `"started"`; the error for another word lists them, and the stub is a union of the literals |
+| `flags`, `char` | none | codegen refuses them until something needs them |
 | `variant` | table `{ kind = "...", ... }` | one optional payload field per arm, named after the arm |
-| `tuple<A, B>` | two return values | only for `result`-free, two-result functions |
+| `tuple<A, B>` | none | besides the pairs above, codegen refuses it |
 | `scalar` variant (payloads) | plain Lua value | arms are `boolean` (carrying WIT `bool`), `int`, `float`, `text`, `position`, `entity`, `player`, `texts`, `ints`, `entities` |
-| `payload` record | table of named values | `{ fields: list<tuple<string, scalar>> }` in WIT, a key/value table in Lua |
+| `payload` record | table of named values | `{ fields: list<tuple<string, scalar>> }` in WIT, a key/value table in Lua, sorted by name; `nil` is an empty one, and a nested table is refused with the dotted name to write instead |
 | a WIT `resource` handle | userdata with a metatable | only for state bags (`StateBag`), dropped with the state |
 
-Integer versus number in the stubs matters: `---@type integer` catches the `1.0`-versus-`1` mistake a
-developer makes after reading FiveM code that mixes them. The generator emits it from the WIT type,
-never from a heuristic.
+A call with more arguments than the function takes is an error. A script for FiveM passes the values of
+an event one after the other, and all but the first would be lost without a word.
+
+Luau has one type of number, so `integer` in a stub is a name for `number` that tells the reader what
+to pass. The generator takes it from the WIT type, never from a heuristic, and the check at the call
+refuses the rest.
 
 ## 3. The generator
 
@@ -212,12 +219,12 @@ no absolute path, LF line endings. A test renders twice and compares.
 | Output | Path | Consumer |
 |---|---|---|
 | Rust glue, one module per interface | `crates/core/scripting/src/generated/<domain>.rs` | `sixm-scripting` |
-| API traits, one per world | `crates/core/scripting/src/generated/api.rs` | `sixm-server`, `sixm-client-core`, `sixm-bot` |
+| API traits, one per interface, and one per world that needs them all | `crates/core/scripting/src/generated/api.rs` | `sixm-server`, `sixm-client-core`, `sixm-bot` |
 | Global installation | `crates/core/scripting/src/generated/globals.rs` | `sixm-scripting` |
 | Value conversions | `crates/core/scripting/src/generated/types.rs` | `sixm-scripting` |
 | API version constant | `crates/core/scripting/src/generated/version.rs` | both hosts, protocol handshake |
 | Capability enum | `crates/core/security/src/generated/capability.rs` | `sixm-security::capability` re-exports it; `sixm-resources` and `sixm-scripting` read it |
-| LuaLS stubs | `types/lua/sixm-api.lua` | editors inside a resource, `sixm types` |
+| Luau definitions | `types/luau/sixm-server.d.luau`, `types/luau/sixm-client.d.luau` | `luau-lsp` in an editor inside a resource, `sixm types` |
 | Page message types (`.d.ts`) | `types/ui/<resource>.d.ts` | editors inside a resource's UI page source; one declaration per declared `ui_callbacks` message and callback ([ui.md](ui.md) §6) |
 | API markdown | `docs/api/<domain>.md`, `docs/api/README.md` | developers; generated so it never drifts |
 
@@ -225,14 +232,19 @@ The capability enum is the only generated file outside `sixm-scripting`. It exis
 [security.md](security.md) expects `sixm-security::capability` to be generated from `wit/`: one
 spelling of every capability name, checked once.
 
-The glue modules are thin on purpose. Per function they emit one Rust function with three parts: a
-capability check (`capabilities.grants(CAP)` else `Error::CapabilityDenied`), the argument conversion from
-`lua::Value` to the WIT type, and the call plus result conversion. Nothing else, so a reviewer reading
-one generated function knows all the others.
+The glue modules are thin on purpose. Per function they emit one Rust function with three parts: the
+capability check, before anything of the script is read, the arguments as their WIT types, and the call
+with its answer. Nothing else, so a reviewer reading one generated function knows all the others. The
+functions of a side are made once per host; a state gets one Rust function that finds them by number,
+and a Luau wrapper per name that raises an error as text with the line that called.
 
-`sixm-api.lua` is one `---@meta` file with one class per interface (`---@class SixM.Events`,
-`SixM.Events.TriggerServerEvent`). A second, per-resource stub file types the events, exports and
-commands that resource declared, which is what makes D18 item 2 visible in the editor (§7.1).
+A trait has a default body for each function that answers `not-found: this host does not serve …`, so
+a host implements what it has. The host itself serves `log` and `timers`; `print` is the one of the
+sandbox (§4.2), which takes any number of values.
+
+There is one definition file per side, because `CreatePed` answers a ticket on a client and an entity
+on a server. A second, per-resource stub file types the events, exports and commands that resource
+declared, which is what makes D18 item 2 visible in the editor (§7.1).
 
 ### 3.3 Name mapping is data
 
@@ -256,6 +268,10 @@ send = "SendNUIMessage"
 register-callback = "RegisterNUICallback"
 set-focus = "SetNuiFocus"
 set-page-visible = "SetNuiPageVisible"
+
+[type.error-kind]
+# Members of a type, too. One word is what it is; a name with a hyphen needs a line.
+not-found = "not-found"
 ```
 
 ```toml
@@ -597,14 +613,14 @@ instead of `https://cfx-nui-<resource>/<callback>`, with nothing new to learn
 
 ### 7.1 Typed API: stubs from WIT
 
-`types/lua/sixm-api.lua` is generated with `---@meta`: one class per interface, real payload table
-types, `integer` versus `number` exactly as WIT says, enum literals as unions. `sixm types` installs
-it into a resource's `.luarc.json` or `.vscode/settings.json` `Lua.workspace.library` when the
-resource is scaffolded, so autocomplete works on the first keystroke. The second generated file,
-`types/lua/<resource>.lua`, types that resource's declared events, exports and commands. A resource
-with a `ui_page` gets a third, `types/ui/<resource>.d.ts`, which declares the messages its page
-receives and the callbacks it may call, so a TypeScript page has the completion the Lua side has
-(§3.2).
+`types/luau/sixm-server.d.luau` and `sixm-client.d.luau` are definition files of `luau-lsp`, the
+language server for Luau (LuaLS does not read its syntax): every function with its doc, real payload
+table types, enum literals as unions. `sixm types` sets `luau-lsp.types.definitionFiles` in the
+`.vscode/settings.json` of a resource when it is scaffolded, so autocomplete works on the first
+keystroke; `luau-lsp analyze` checks the same without an editor. A second file per resource types that
+resource's declared events, exports and commands; it comes with `sixm types`. A resource with a
+`ui_page` gets a third, `types/ui/<resource>.d.ts`, which declares the messages its page receives and
+the callbacks it may call, so a TypeScript page has the completion the Luau side has (§3.2).
 
 ### 7.2 Typed events
 
@@ -701,7 +717,7 @@ target of `sixm-server`.
 | `sixm lint [path]` | manifest validation, event name namespacing, capability plausibility, undeclared file reads, unused declared events, script syntax | `sixm_resources::lint` + a Lua parser |
 | `sixm pack [path] -o out.sixm` | canonical archive plus digest | `sixm_resources::bundle` |
 | `sixm sign out.sixm -k key` | ed25519 signature over the digest, written beside the archive | `sixm_resources::signature` |
-| `sixm types` | installs `sixm-api.lua` and the resource stub into the editor config | `sixm_resources::scaffold` |
+| `sixm types` | installs the definitions of both sides and the resource stub into the editor config | `sixm_resources::scaffold` |
 | `sixm test [path]` | headless resource tests (§7.7) | `sixm-bot` + `sixm-scripting` |
 | `sixm resmon --json` | attaches to a dev server and prints the profiler stream | `sixm_scripting::profiler` |
 
@@ -1099,10 +1115,13 @@ src/
   diagnostics.rs              ScriptError construction, chunk-name mapping, trace rewriting
   debugger.rs                 DAP listener and line-hook bridge (dev mode, later milestone)
   host.rs                     LuaHost: owns the states, implements ScriptBackend, wires the api traits
+  call.rs, glue.lua           one call into the host: caller, capability check, audit, errors as text
+  convert.rs, payload.rs      the conversions of §2.4
+  handlers.rs                 the functions a script gave to the host
   generated/
-    api.rs                    generated: ServerApi, ClientApi, handlers
-    globals.rs                generated: installs every interface's globals into a state
-    types.rs                  generated: Lua <-> WIT conversions
+    api.rs                    generated: one trait per interface, ServerApi, ClientApi
+    globals.rs                generated: the functions of each side
+    types.rs                  generated: the WIT types, and the spelling of their members
     events.rs, entities.rs, … generated: one module per interface
     version.rs                generated: API version constant
 tests/                        through the public API only
@@ -1154,9 +1173,12 @@ src/
   codegen.rs                  orchestration: parse, validate, render, write or compare
   codegen/wit_model.rs        the only module that touches the WIT parser crate
   codegen/lua_names.rs        wit/lua-names.toml and wit/capabilities.toml models
-  codegen/rust_glue.rs        generated/<domain>.rs, api.rs, globals.rs, types.rs, version.rs,
-                              and the capability enum for sixm-security
-  codegen/lua_stub.rs         types/lua/sixm-api.lua and types/lua/<resource>.lua
+  codegen/type_defs.rs        the types of all interfaces as one table, and its rules
+  codegen/source.rs           what the renderers read: order, names, Rust spelling
+  codegen/rust_api.rs         generated/api.rs, version.rs, and the capability enum for sixm-security
+  codegen/rust_types.rs       generated/types.rs
+  codegen/rust_glue.rs        generated/<domain>.rs and globals.rs
+  codegen/luau_stub.rs        types/luau/sixm-server.d.luau and sixm-client.d.luau
   codegen/docs_md.rs          docs/api/<domain>.md
   codegen/golden.rs           write, compare and diff rendering for --check
 ```
@@ -1194,9 +1216,13 @@ pub struct LuaHost { /* states, registries, budgets */ }
 
 impl LuaHost {
     /// A host for one server side; the only `api` a server state can reach.
-    pub fn server(config: Config, api: Arc<dyn ServerApi>, dev: DevHooks) -> Result<Self>;
+    pub fn server(config: Config, clock: Arc<dyn Clock>, api: Arc<dyn ServerApi>) -> Self;
     /// A host for one client side; the only `api` a client state can reach.
-    pub fn client(config: Config, api: Arc<dyn ClientApi>, dev: DevHooks) -> Result<Self>;
+    pub fn client(config: Config, clock: Arc<dyn Clock>, api: Arc<dyn ClientApi>) -> Self;
+    /// A state with the globals of the side, then the scripts in order.
+    pub fn start(&mut self, resource: &ResourceName, capabilities: CapabilitySet,
+        scripts: &[Script<'_>]) -> Result<ResourceId>;
+    pub fn stop(&mut self, resource: ResourceId) -> bool;
     pub fn resource_state(&self, id: ResourceId) -> ResourceState;
     pub fn errors_since(&self, id: ResourceId, mark: ErrorMark) -> Vec<ScriptError>;
 }
@@ -1358,49 +1384,27 @@ pub enum Command {
 }
 ```
 
-The generated traits, `crates/core/scripting/src/generated/api.rs`, one method per WIT function. Two
-examples each; the rest follow the same shape mechanically:
+The generated traits, `crates/core/scripting/src/generated/api.rs`: one per interface, one method per
+WIT function. Every method knows who calls, and may refuse; the rest follow the same shape:
 
 ```rust
-pub trait ServerApi: Send + Sync {
-    fn log_write(&self, level: LogLevel, message: &str);
-    fn resources_get_state(&self, name: &str) -> Result<ResourceState>;
-    fn players_list(&self) -> Vec<PlayerId>;
-    fn players_name(&self, player: PlayerId) -> Result<String>;
-    fn players_set_routing_bucket(&self, player: PlayerId, bucket: u32) -> Result<()>;
-    fn players_kick(&self, player: PlayerId, reason: &str) -> Result<()>;
-    fn players_ban(&self, player: PlayerId, duration: BanDuration, reason: &str) -> Result<()>; // M8
-    fn players_unban(&self, player: PlayerId) -> Result<()>;                                   // M8
-    fn players_is_ace_allowed(&self, player: PlayerId, ace: &str) -> bool;
-    fn kvp_get(&self, key: &str) -> Result<Option<String>>;
-    fn kvp_set(&self, key: &str, value: &str) -> Result<()>;
-    fn kvp_delete(&self, key: &str) -> Result<()>;
-    fn events_trigger_client(&self, event: &str, target: Option<PlayerId>, payload: Payload)
-        -> Result<Receipt>;
-    fn events_schema(&self, event: &str) -> Result<EventSchema>;
-    fn state_bags_set(&self, bag: BagKey, key: &str, value: Option<Scalar>, replicated: bool)
-        -> Result<()>;
-    fn convars_set_replicated(&self, name: &str, value: &str) -> Result<()>;
-    // server-entities (server world only, §2.3): distinct from the client spawn below — needs
-    // game.spawn, allocates the server EntityId via World::spawn (networking.md §7.6), no ticket.
-    fn server_entities_create(&self, request: SpawnRequest) -> Result<EntityId>;
-    fn server_entities_delete(&self, entity: EntityId) -> Result<()>;
-    /* one method per function of the server world */
+pub trait Players: Send + Sync {
+    fn get_all(&self, caller: &Caller) -> HostResult<Vec<PlayerId>> { missing("players.get-all") }
+    fn kick(&self, caller: &Caller, player: PlayerId, reason: &str) -> HostResult<()> { … }
+    /* one method per function of the interface */
 }
 
-pub trait ClientApi: Send + Sync {
-    fn entities_player_position(&self) -> Result<Vector3>;
-    fn entities_coords(&self, entity: EntityId) -> Result<Vector3>;
-    fn entities_set_coords(&self, entity: EntityId, at: Vector3) -> Result<()>;
-    // client spawn (§4.5): local-only — the ticket resolves to a game-local handle, never an
-    // EntityId, and the entity never replicates (networking.md §7.7, ADR-0031).
-    fn entities_spawn(&self, request: SpawnRequest) -> Result<SpawnTicket>;
-    fn entities_spawn_status(&self, ticket: SpawnTicket) -> SpawnStatus;
-    fn entities_invoke_native(&self, native: u64, cells: &[i64]) -> Result<Vec<i64>>;
-    fn events_trigger_server(&self, event: &str, payload: Payload) -> Result<()>;
-    fn ui_send(&self, message: Payload) -> Result<()>;
-    /* one method per function of the client world */
-}
+/// The traits a server implements: all of `world server` but `log` and `timers`.
+pub trait ServerApi: Commands + Convars + Entities + Events + Exports + Kvp + Players + Resources
+    + ServerEntities + StateBags {}
+pub trait ClientApi: Commands + Convars + Entities + Events + Exports + Players + Resources
+    + StateBags + Ui {}
+
+/// The resource a call comes from: a script cannot claim to be another one.
+pub struct Caller { /* id, resource, side, capabilities */ }
+
+/// What a script sees as `kind: message`.
+pub struct HostError { pub kind: ErrorKind, pub message: String }
 ```
 
 The WIT interfaces, complete. Everything else in this document is generated from these files or runs
@@ -1961,7 +1965,7 @@ never as a missing file.
 | 2 | `sixm-security::capability`: `Capability`, `CapabilitySet::effective`, `grant`/`revoke` parsing in `server.cfg` | S | M6 (M3 creates the crate) | — |
 | 3 | `sixm-resources::manifest`: model, `deny_unknown_fields`, validation with field-named errors, fixtures | S | M6 | 1 |
 | 4 | `sixm-scripting::vm` + `sandbox` + `budget`: state creation, library list, guards, memory cap, interrupt, deadline, `ScriptError` mapping | M | M6 | 1, M1 spike 10 |
-| 5 | codegen: Lua glue and `globals.rs` for `types`, `log`, `resources`, `timers`, plus `types/lua/sixm-api.lua` and `docs/api/*.md`; a hello-world resource runs on both sides | M | M6 | 4 |
+| 5 | codegen: Lua glue and `globals.rs` for `types`, `log`, `resources`, `timers`, plus the Luau definitions and `docs/api/*.md`; a hello-world resource runs on both sides | M | M6 | 4 |
 | 6 | `scheduler`: `CreateThread`, `Wait`, `SetTimeout`, `ClearTimeout`, due queue, teardown, on the server tick | M | M6 | 5 |
 | 7 | `events`, local: `AddEventHandler`, `RemoveEventHandler`, `TriggerEvent`, handler registry, per-handler error isolation | S | M6 | 6 |
 | 8 | `sixm-security::event` and `::rate`: `EventSchema` validate and encode, `Payload`, `Scalar`, `SchemaViolation`, `RateLimiter` | M | M6 | 2 |
