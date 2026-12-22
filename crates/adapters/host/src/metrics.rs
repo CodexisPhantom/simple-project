@@ -39,7 +39,7 @@ pub(crate) struct PresentWindow {
 }
 
 impl PresentWindow {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             buckets: [const { AtomicU64::new(0) }; BUCKET_SLOTS],
             count: AtomicU64::new(0),
@@ -141,6 +141,20 @@ impl PresentWindow {
         self.composite_runs.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Record one composite that drew: the run counter first, then the QPC
+    /// sample and rollover check, so a flush at the boundary counts both.
+    pub(crate) fn record_drew(
+        &self,
+        start_qpc: i64,
+        now_qpc: i64,
+        freq: i64,
+    ) -> Option<WindowSummary> {
+        self.record_composite_run();
+        let elapsed_us = ticks_to_us(now_qpc - start_qpc, freq);
+        self.record_us(elapsed_us, now_qpc);
+        self.flush_if_due(now_qpc, freq)
+    }
+
     pub(crate) fn record_composite_failure(&self) {
         self.composite_failures.fetch_add(1, Ordering::Relaxed);
     }
@@ -155,6 +169,19 @@ impl PresentWindow {
             self.present1_dirty_nonempty.fetch_add(1, Ordering::Relaxed);
             self.dirty_rects
                 .fetch_add(u64::from(dirty_rect_count), Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn counters_snapshot(&self) -> WindowSummary {
+        WindowSummary {
+            present_calls: self.present_calls.load(Ordering::Relaxed),
+            composite_runs: self.composite_runs.load(Ordering::Relaxed),
+            composite_skips: self.composite_skips.load(Ordering::Relaxed),
+            present1_calls: self.present1_calls.load(Ordering::Relaxed),
+            present1_dirty_nonempty: self.present1_dirty_nonempty.load(Ordering::Relaxed),
+            dirty_rects: self.dirty_rects.load(Ordering::Relaxed),
+            ..WindowSummary::default()
         }
     }
 }
@@ -194,7 +221,11 @@ impl WindowSummary {
 
 static WINDOW: PresentWindow = PresentWindow::new();
 static FREQ: OnceLock<i64> = OnceLock::new();
-static BACKEND: OnceLock<String> = OnceLock::new();
+static BACKEND: OnceLock<&'static str> = OnceLock::new();
+
+pub(crate) fn window() -> &'static PresentWindow {
+    &WINDOW
+}
 
 fn bucket_index(bounds: &[u64], value: u64) -> usize {
     let mut index = 0;
@@ -266,20 +297,16 @@ pub(crate) fn start_bracket() -> i64 {
     qpc_now()
 }
 
-/// Close the bracket and record the sample; rolls the 1 s window when due.
-pub(crate) fn finish_bracket(start_qpc: i64) {
+/// Close the bracket for a composite that drew and record the run before the
+/// cost sample, so a rollover flush at the boundary sees both.
+pub(crate) fn finish_composite(start_qpc: i64) {
     let now = qpc_now();
-    let elapsed_us = ticks_to_us(now - start_qpc, qpc_frequency());
-    WINDOW.record_us(elapsed_us, now);
-    maybe_flush(now);
+    if let Some(summary) = WINDOW.record_drew(start_qpc, now, qpc_frequency()) {
+        log_window(summary);
+    }
 }
 
-pub(crate) fn record_present_call() {
-    WINDOW.record_present_call();
-    schedule_flush();
-}
-
-fn schedule_flush() {
+pub(crate) fn schedule_flush() {
     // Check the window every 16 presents instead of taking a QPC reading on
     // every present; the hidden path stays close to one atomic update.
     if WINDOW.present_calls.load(Ordering::Relaxed) & 15 == 0 {
@@ -287,10 +314,6 @@ fn schedule_flush() {
         WINDOW.start_window(now);
         maybe_flush(now);
     }
-}
-
-pub(crate) fn record_composite_run() {
-    WINDOW.record_composite_run();
 }
 
 pub(crate) fn record_composite_failure() {
@@ -301,43 +324,58 @@ pub(crate) fn record_composite_skip() {
     WINDOW.record_composite_skip();
 }
 
-pub(crate) fn record_present1(dirty_rect_count: u32) {
-    WINDOW.record_present_call();
-    WINDOW.record_present1(dirty_rect_count);
-    schedule_flush();
+/// Map the layer's frame-generation environment switches to the backend label in the metrics line.
+///
+/// XeSS takes precedence over `LARP_FG_BACKEND`: `xefg::on()` suppresses the Streamline factory
+/// upgrade in both larp and larp-amd, and `xefg::swap_chain` replaces the plain swap chain.
+pub(crate) fn parse_backend_label(
+    fg_backend: Option<&str>,
+    xess_fg: Option<&str>,
+    fsr_fg_proxy: Option<&str>,
+) -> &'static str {
+    let xess_on = xess_fg.is_some_and(|value| {
+        value
+            .trim()
+            .trim_end_matches(['x', 'X'])
+            .parse::<u32>()
+            .is_ok_and(|multiplier| (2..=6).contains(&multiplier))
+    });
+    if xess_on {
+        return "xess-fg-proxy";
+    }
+    if fg_backend.is_some_and(|value| value.trim().eq_ignore_ascii_case("ngx")) {
+        return "ngx";
+    }
+    if fg_backend.is_some_and(|value| value.trim().eq_ignore_ascii_case("streamline")) {
+        return "streamline";
+    }
+    let fsr_on = fsr_fg_proxy.is_some_and(|value| {
+        let value = value.trim();
+        value.eq_ignore_ascii_case("1")
+            || value.eq_ignore_ascii_case("on")
+            || value.eq_ignore_ascii_case("true")
+    });
+    if fsr_on { "fsr-fg-proxy" } else { "off" }
 }
 
 /// Cache the active frame-generation backend label once, for the window line.
 pub(crate) fn init_backend_label() {
-    let xess = std::env::var("LARP_XESS_FG")
-        .ok()
-        .is_some_and(|value| !matches!(value.trim(), "" | "0" | "off" | "false"));
-    let fsr = std::env::var("LARP_FSR_FG_PROXY")
-        .ok()
-        .is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "on" | "true"
-            )
-        });
-    let label = match std::env::var("LARP_FG_BACKEND").ok().as_deref() {
-        Some("ngx") => "ngx",
-        Some("streamline") => "streamline",
-        _ if xess => "xess-fg-proxy",
-        _ if fsr => "fsr-fg-proxy",
-        _ => "off",
-    };
-    let _ = BACKEND.set(label.to_owned());
+    let fg_backend = std::env::var("LARP_FG_BACKEND").ok();
+    let xess_fg = std::env::var("LARP_XESS_FG").ok();
+    let fsr_fg_proxy = std::env::var("LARP_FSR_FG_PROXY").ok();
+    let label = parse_backend_label(
+        fg_backend.as_deref(),
+        xess_fg.as_deref(),
+        fsr_fg_proxy.as_deref(),
+    );
+    let _ = BACKEND.set(label);
 }
 
 pub(crate) fn backend_label() -> &'static str {
-    BACKEND.get().map_or("off", String::as_str)
+    BACKEND.get().copied().unwrap_or("off")
 }
 
-fn maybe_flush(now: i64) {
-    let Some(summary) = WINDOW.flush_if_due(now, qpc_frequency()) else {
-        return;
-    };
+fn log_window(summary: WindowSummary) {
     tracing::info!(
         event = "present_metrics",
         host_profile = crate::profile::active().name,
@@ -360,11 +398,18 @@ fn maybe_flush(now: i64) {
     );
 }
 
+fn maybe_flush(now: i64) {
+    let Some(summary) = WINDOW.flush_if_due(now, qpc_frequency()) else {
+        return;
+    };
+    log_window(summary);
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        B2_BUDGET_US, COMPOSITE_BUCKETS_US, PresentWindow, WindowSummary, percentile_from_buckets,
-        ticks_to_us,
+        B2_BUDGET_US, COMPOSITE_BUCKETS_US, PresentWindow, WindowSummary, parse_backend_label,
+        percentile_from_buckets, ticks_to_us,
     };
     use std::sync::atomic::Ordering;
 
@@ -446,11 +491,62 @@ mod tests {
     }
 
     #[test]
+    fn composite_runs_flush_with_their_composite_sample() {
+        let window = PresentWindow::new();
+        window.record_present_call();
+        window.record_present_call();
+        assert!(window.record_drew(0, 100, 1_000).is_none());
+        let summary = window
+            .record_drew(100, 1_200, 1_000)
+            .expect("one second elapsed");
+        assert_eq!(summary.composite_count, 2);
+        assert_eq!(summary.composite_runs, 2);
+        assert_eq!(summary.composite_runs_per_present_permille(), 1_000);
+    }
+
+    #[test]
     fn window_counts_calls_without_a_sample_and_ratio_is_zero() {
         let window = PresentWindow::new();
         window.record_present_call();
         assert_eq!(window.present_calls.load(Ordering::Relaxed), 1);
         let summary = WindowSummary::default();
         assert_eq!(summary.composite_runs_per_present_permille(), 0);
+    }
+
+    #[test]
+    fn backend_label_maps_the_documented_switches() {
+        assert_eq!(parse_backend_label(None, None, None), "off");
+        assert_eq!(parse_backend_label(Some("ngx"), None, None), "ngx");
+        assert_eq!(parse_backend_label(Some("NGX"), None, None), "ngx");
+        assert_eq!(
+            parse_backend_label(Some(" streamline "), None, None),
+            "streamline"
+        );
+        assert_eq!(parse_backend_label(None, Some("2"), None), "xess-fg-proxy");
+        assert_eq!(parse_backend_label(None, Some("4x"), None), "xess-fg-proxy");
+        assert_eq!(parse_backend_label(None, Some("6"), None), "xess-fg-proxy");
+        assert_eq!(parse_backend_label(None, Some("1"), None), "off");
+        assert_eq!(parse_backend_label(None, Some("7"), None), "off");
+        assert_eq!(parse_backend_label(None, Some("off"), None), "off");
+        assert_eq!(parse_backend_label(None, None, Some("1")), "fsr-fg-proxy");
+        assert_eq!(parse_backend_label(None, None, Some("on")), "fsr-fg-proxy");
+        assert_eq!(parse_backend_label(None, None, Some("ON")), "fsr-fg-proxy");
+        assert_eq!(
+            parse_backend_label(None, None, Some("TRUE")),
+            "fsr-fg-proxy"
+        );
+        assert_eq!(parse_backend_label(None, None, Some("0")), "off");
+        assert_eq!(
+            parse_backend_label(Some("streamline"), Some("2"), None),
+            "xess-fg-proxy"
+        );
+        assert_eq!(
+            parse_backend_label(Some("ngx"), Some("2"), None),
+            "xess-fg-proxy"
+        );
+        assert_eq!(
+            parse_backend_label(None, Some("2"), Some("1")),
+            "xess-fg-proxy"
+        );
     }
 }
