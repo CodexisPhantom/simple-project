@@ -939,10 +939,12 @@ crates/core/client/src/
   connect.rs         ConnectState machine over sixm-net
   body.rs            how an entity gets into the game and out of it: spawns in flight, retries
   position_log.rs    what the exit test compares: own and shown positions per tick
+  local.rs           the ped of this player: who simulates it, echo reconciliation
+  sent.rs            the last updates, until their echo
   session.rs         Session: server parameters, replica, tick clock
   entity.rs          RemoteEntities: table, spawn and despawn through game-api, moves per frame
   ownership.rs       Client-side ownership and seat state
-  frame.rs           ClientFrame: one call per game frame, drains queues, drives game-api
+  frame.rs           ClientFrame: one call per game frame, drains queues, drives game-api; the bot too
   queue.rs           SPSC queues between the net thread and the game thread
 
 apps/bot/src/
