@@ -31,6 +31,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::config::{MAX_CONCURRENT_BIDI_STREAMS, NetConfig};
 use crate::datagram::{self, Datagram};
 use crate::error::{NetError, Result};
+use crate::record::{ConnectionRecorder, RecordHandle, RecordKind};
 use crate::stream::Stream;
 use crate::transport::{Closed, ConnectionLike, HalfOpen, Listener, ListenerBackend, Transport};
 
@@ -75,6 +76,7 @@ pub struct QuinnTransport {
     config: NetConfig,
     server_config: Option<quinn::ServerConfig>,
     verifier: Option<Arc<dyn CertificateVerifier>>,
+    recorder: Option<RecordHandle>,
 }
 
 impl QuinnTransport {
@@ -85,6 +87,7 @@ impl QuinnTransport {
             config,
             server_config: Some(server_config),
             verifier: None,
+            recorder: None,
         })
     }
 
@@ -94,7 +97,14 @@ impl QuinnTransport {
             config,
             server_config: None,
             verifier: Some(verifier),
+            recorder: None,
         })
+    }
+
+    /// Records everything that crosses the connections made from now on (observability.md §7).
+    pub fn with_recorder(mut self, recorder: RecordHandle) -> Self {
+        self.recorder = Some(recorder);
+        self
     }
 }
 
@@ -107,6 +117,7 @@ impl Transport for QuinnTransport {
     ) -> impl Future<Output = Result<Listener<Self::Conn>>> + Send {
         let server_config = self.server_config.clone();
         let config = self.config.clone();
+        let recorder = self.recorder.clone();
         async move {
             let server_config = server_config.ok_or_else(|| {
                 NetError::Config("transport was built without a server identity".to_owned())
@@ -138,6 +149,7 @@ impl Transport for QuinnTransport {
                 endpoint,
                 receiver,
                 accept_task,
+                recorder,
             };
             Ok(Listener::new(Box::new(backend)))
         }
@@ -149,6 +161,7 @@ impl Transport for QuinnTransport {
         alpn: &[u8],
     ) -> impl Future<Output = Result<Self::Conn>> + Send {
         let config = self.config.clone();
+        let recorder = self.recorder.clone();
         let verifier = self.verifier.clone();
         let alpn = alpn.to_vec();
         async move {
@@ -177,11 +190,10 @@ impl Transport for QuinnTransport {
             let conn = connecting
                 .await
                 .map_err(|error| transport_error("handshake", error))?;
-            Ok(QuinnConnection::new(
-                conn,
-                endpoint,
-                config.max_datagram_payload,
-            ))
+            Ok(
+                QuinnConnection::new(conn, endpoint, config.max_datagram_payload)
+                    .with_recorder(recorder.as_ref()),
+            )
         }
     }
 }
@@ -194,6 +206,7 @@ pub struct QuinnConnection {
     configured_max_datagram_payload: usize,
     /// Present on accepted connections until the handshake takes it.
     half_open: Arc<Mutex<Option<HalfOpen>>>,
+    recorder: Option<ConnectionRecorder>,
 }
 
 impl QuinnConnection {
@@ -207,12 +220,20 @@ impl QuinnConnection {
             endpoint,
             configured_max_datagram_payload,
             half_open: Arc::default(),
+            recorder: None,
         }
     }
 
     fn with_half_open(self, half_open: HalfOpen) -> Self {
         Self {
             half_open: Arc::new(Mutex::new(Some(half_open))),
+            ..self
+        }
+    }
+
+    fn with_recorder(self, recorder: Option<&RecordHandle>) -> Self {
+        Self {
+            recorder: recorder.map(RecordHandle::connection),
             ..self
         }
     }
@@ -251,7 +272,11 @@ impl ConnectionLike for QuinnConnection {
                 conn.send_datagram(bytes.to_vec().into())
                     .map_err(|error| transport_error("send datagram", error))
             },
-        )
+        )?;
+        if let Some(recorder) = &self.recorder {
+            recorder.record(RecordKind::DatagramOut, payload);
+        }
+        Ok(())
     }
 
     fn recv_datagram(&self) -> impl Future<Output = Result<Datagram>> + Send {
@@ -259,34 +284,41 @@ impl ConnectionLike for QuinnConnection {
         let cap = self
             .configured_max_datagram_payload
             .min(sixm_proto::MAX_DATAGRAM_PAYLOAD);
+        let recorder = self.recorder.clone();
         async move {
             let bytes = conn
                 .read_datagram()
                 .await
                 .map_err(|error| transport_error("receive datagram", error))?;
-            Datagram::from_slice(&bytes, cap)
+            let datagram = Datagram::from_slice(&bytes, cap)?;
+            if let Some(recorder) = &recorder {
+                recorder.record(RecordKind::DatagramIn, datagram.as_slice());
+            }
+            Ok(datagram)
         }
     }
 
     fn open_stream(&self) -> impl Future<Output = Result<Stream>> + Send {
         let conn = self.conn.clone();
+        let recorder = self.recorder.clone();
         async move {
             let (send, recv) = conn
                 .open_bi()
                 .await
                 .map_err(|error| transport_error("open stream", error))?;
-            Ok(Stream::new(Box::new(recv), Box::new(AckedSend::new(send))))
+            Ok(Stream::new(Box::new(recv), Box::new(AckedSend::new(send))).recorded(recorder))
         }
     }
 
     fn accept_stream(&self) -> impl Future<Output = Result<Stream>> + Send {
         let conn = self.conn.clone();
+        let recorder = self.recorder.clone();
         async move {
             let (send, recv) = conn
                 .accept_bi()
                 .await
                 .map_err(|error| transport_error("accept stream", error))?;
-            Ok(Stream::new(Box::new(recv), Box::new(AckedSend::new(send))))
+            Ok(Stream::new(Box::new(recv), Box::new(AckedSend::new(send))).recorded(recorder))
         }
     }
 
@@ -380,6 +412,7 @@ struct QuicListener {
     endpoint: quinn::Endpoint,
     receiver: mpsc::Receiver<QuinnConnection>,
     accept_task: JoinHandle<()>,
+    recorder: Option<RecordHandle>,
 }
 
 impl Drop for QuicListener {
@@ -400,10 +433,12 @@ impl ListenerBackend<QuinnConnection> for QuicListener {
 
 impl QuicListener {
     async fn accept_inner(&mut self) -> Result<QuinnConnection> {
-        self.receiver
+        let connection = self
+            .receiver
             .recv()
             .await
-            .ok_or_else(|| NetError::Transport("listener closed".to_owned()))
+            .ok_or_else(|| NetError::Transport("listener closed".to_owned()))?;
+        Ok(connection.with_recorder(self.recorder.as_ref()))
     }
 }
 

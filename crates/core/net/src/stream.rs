@@ -10,6 +10,7 @@ use std::pin::Pin;
 use sixm_proto::limits::MAX_CONTROL_FRAME;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use crate::record::{ConnectionRecorder, RecordKind};
 use crate::{NetError, Result};
 
 /// Width of the big-endian length prefix in bytes.
@@ -24,6 +25,7 @@ pub struct Stream {
     writer: BoxWriter,
     max_frame: usize,
     pending_len: Option<usize>,
+    recorder: Option<ConnectionRecorder>,
 }
 
 impl Stream {
@@ -40,7 +42,14 @@ impl Stream {
             writer,
             max_frame,
             pending_len: None,
+            recorder: None,
         }
+    }
+
+    /// Records every message of the stream from now on.
+    pub(crate) fn recorded(mut self, recorder: Option<ConnectionRecorder>) -> Self {
+        self.recorder = recorder;
+        self
     }
 
     /// Maximum payload length accepted by [`read_frame`](Self::read_frame) and
@@ -67,6 +76,9 @@ impl Stream {
         write_all_bytes(&mut self.writer, &(len as u32).to_be_bytes()).await?;
         if !payload.is_empty() {
             write_all_bytes(&mut self.writer, payload).await?;
+        }
+        if let Some(recorder) = &self.recorder {
+            recorder.record(RecordKind::StreamOut, payload);
         }
         Ok(())
     }
@@ -115,6 +127,9 @@ impl Stream {
         self.pending_len = None;
         if len > 0 {
             read_exact_bytes(&mut self.reader, &mut out[..len]).await?;
+        }
+        if let Some(recorder) = &self.recorder {
+            recorder.record(RecordKind::StreamIn, &out[..len]);
         }
         Ok(len)
     }

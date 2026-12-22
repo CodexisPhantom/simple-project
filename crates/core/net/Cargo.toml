@@ -36,3 +36,7 @@ sixm-world = { path = "../world", version = "0.1.0" }
 [[bench]]
 name = "datagram"
 harness = false
+
+[[bench]]
+name = "record_write"
+harness = false
