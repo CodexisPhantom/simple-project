@@ -83,6 +83,7 @@ fn play(options: &Options) -> Result<Report, RunError> {
     });
     let recorded = recording.map(capture::finish);
     let mut report = played?;
+    tracing::info!(stats = ?report.counts.slowest_frame, "the slowest frame");
     report.jitter = Some(driver.jitter);
     let does_something = |link: &SimConfig| [link.up, link.down] != [LinkConfig::default(); 2];
     report.link = Some(options.link).filter(does_something);

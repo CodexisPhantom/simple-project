@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sixm_client_core::LogInfo;
+use sixm_client_core::{LogInfo, PositionLogs};
 use sixm_net::handshake::{JoinError, join};
 use sixm_net::record::RecordError;
 use sixm_net::{Closed, ConnectionLike, Datagram, NetError, StreamReader, Transport};
@@ -18,12 +18,13 @@ use sixm_proto::{
     ControlMessage, Hello, MAX_DATAGRAM_PAYLOAD, PINNED_BITCODE_WIRE, Reject, alpn, read_control,
 };
 use sixm_telemetry::Clock;
+use sixm_telemetry::metrics::{Counter, Registry};
 use thiserror::Error;
 use tokio::time::timeout;
 
 use crate::args::Options;
 use crate::bot::Bot;
-use crate::report::{PositionLogs, Report};
+use crate::report::Report;
 
 /// How long the server may take to answer the `Hello`.
 const JOIN_LIMIT: Duration = Duration::from_secs(10);
@@ -95,8 +96,9 @@ pub async fn run<T: Transport>(
     options: &Options,
 ) -> Result<Report, RunError> {
     let mut report = Report::default();
+    let dropped = Registry::new().counter("sixm_client_datagrams_dropped_total")?;
     for visit in options.scenario.visits(options.duration) {
-        play(transport, driver, options, visit.stay, &mut report).await?;
+        play(transport, driver, options, visit.stay, dropped, &mut report).await?;
         if !driver.rest(visit.away).await {
             break;
         }
@@ -110,6 +112,7 @@ async fn play<T: Transport>(
     driver: &mut impl Driver,
     options: &Options,
     stay: Duration,
+    dropped: Counter,
     report: &mut Report,
 ) -> Result<(), RunError> {
     let conn = transport.connect(options.server, alpn()).await?;
@@ -130,7 +133,13 @@ async fn play<T: Transport>(
     };
     let (owner, observer) = (&options.position_log, &options.observer_log);
     let logs = PositionLogs::create(owner.as_deref(), observer.as_deref(), &info)?;
-    let mut bot = Bot::new(&welcome, options.scenario, logs, Arc::clone(&clock));
+    let mut bot = Bot::new(
+        &welcome,
+        options.scenario,
+        logs,
+        Arc::clone(&clock),
+        dropped,
+    );
     bot.counts = std::mem::take(&mut report.counts);
 
     // A bot asks for nothing. Its side of the stream stays open, or the server would end the session.
