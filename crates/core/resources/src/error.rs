@@ -99,6 +99,12 @@ pub enum Error {
         /// Maximum allowed size in bytes.
         max: u64,
     },
+    /// A file is not a package archive.
+    #[error("not a .sixm archive: {reason}")]
+    Archive {
+        /// What is wrong with it.
+        reason: String,
+    },
     /// A package is not the one its signature is for.
     #[error("{reason} (expected digest {expected}, actual digest {actual})")]
     Signature {

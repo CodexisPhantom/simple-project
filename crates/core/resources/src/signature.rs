@@ -21,7 +21,7 @@ pub const SIGNATURE_FILE: &str = "resource.sig";
 /// The version of its format.
 const VERSION: u32 = 1;
 /// Far above what a package within the file limits needs.
-const MAX_SIGNATURE_FILE_BYTES: u64 = 512 * 1024;
+pub(crate) const MAX_SIGNATURE_FILE_BYTES: u64 = 512 * 1024;
 const BASE64_PREFIX: &str = "base64:";
 
 /// The contents of a `resource.sig`.

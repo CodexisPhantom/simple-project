@@ -26,6 +26,7 @@
 //! [`ConvarSet`], [`PackageSignature`], [`TrustPolicy`], [`Store`], [`Lifecycle`] and [`KvpStore`].
 #![forbid(unsafe_code)]
 
+pub mod bundle;
 pub mod config;
 pub mod error;
 pub mod kvp;
@@ -38,6 +39,7 @@ pub mod store;
 pub mod trust;
 pub mod watch;
 
+pub use bundle::{load_archive, pack, read_archive};
 pub use config::Config;
 pub use config::convar::{ConvarError, ConvarSet};
 pub use config::server_cfg::{ConfigError, ServerConfig, parse_server_cfg};
