@@ -686,7 +686,8 @@ Selection rules, in order:
 4. Fill the rest by distance from the focus point — the client's ped, or the camera when detached —
    nearest first, ties broken by `EntityId`, so the choice is deterministic and stable across ticks.
 5. Apply hysteresis against the previous set: a member stays while inside `1.2 r`, a newcomer enters
-   only inside `r`.
+   only inside `r`. With more entities than places, `r` is the distance of the last one that fits;
+   otherwise it is `cell_size_m`, the distance a 3×3 query covers in every direction.
 
 Removal: an entity leaving the set gets a reliable `EntityExit` so the client deletes the remote ped
 deterministically; a client also drops an entity it has not seen in 60 snapshots (3 s) as a safety net
@@ -1154,12 +1155,14 @@ impl Validator {
 }
 
 // sixm-sync::interest
-pub struct InterestConfig { pub n_ped: usize, pub n_vehicle: usize,
-                            pub cell_size_m: f32, pub hysteresis: f32 }
+pub struct InterestConfig { pub hysteresis: f32, pub every_ticks: u32 }   // N is in SnapshotConfig
 pub struct InterestSet;
 impl InterestSet {
-    pub fn select(&mut self, grid: &SpatialGrid, focus: [f32; 3], bucket: u16, viewer: ClientId,
-                  owned: &[EntityId], cfg: &InterestConfig) -> InterestDiff;
+    pub fn new(snapshot: &SnapshotConfig, config: InterestConfig) -> Self;
+    pub fn is_due(&self, client: ClientId, now: Tick) -> bool;               // 5 Hz, clients spread
+    pub fn select(&mut self, world: &World, occupants: &Occupants, viewer: &PlayerRecord)
+        -> &InterestDiff;                                                    // entered, left
+    pub fn members(&self) -> &[EntityId];                                    // most important first
 }
 
 // sixm-sync::baseline and snapshot
