@@ -46,7 +46,8 @@ identity and the details confidential.
 
 ## Enforcement
 
-Depending on the severity and impact of a violation, maintainers may skip a step:
+Maintainers respond with one of these steps, chosen by severity and impact. A serious violation can
+skip earlier steps:
 
 1. A private written warning.
 2. A warning with a time-limited cooldown.
