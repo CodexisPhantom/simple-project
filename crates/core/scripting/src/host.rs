@@ -201,6 +201,24 @@ impl LuaHost {
         Ok(id)
     }
 
+    /// Reads scripts without running them. The error is that of the first one that makes no sense.
+    pub(crate) fn compile<'a>(
+        &mut self,
+        manifest: &Manifest,
+        scripts: impl IntoIterator<Item = Script<'a>>,
+    ) -> Result<()> {
+        let config = self.config.with(&manifest.limits, self.side);
+        let clock = Arc::clone(&self.clock);
+        let vm = Vm::new(&manifest.name, self.side, &config, clock)?;
+        for script in scripts {
+            if let Err(error) = vm.compile(script.file, script.source) {
+                self.note((*error).clone());
+                return Err(Error::Script(error));
+            }
+        }
+        Ok(())
+    }
+
     /// Drops what the host keeps for a resource.
     fn forget(&self, id: ResourceId) {
         self.served.timers.forget(id);

@@ -100,6 +100,12 @@ impl Store {
         Ok(())
     }
 
+    /// Makes a package the only version of its resource.
+    pub(crate) fn put_back(&mut self, installed: Installed) {
+        let versions = BTreeMap::from([(installed.version().clone(), installed.clone())]);
+        self.packages.insert(installed.name().clone(), versions);
+    }
+
     /// The versions of a resource, the lowest first.
     pub fn versions(&self, name: &ResourceName) -> impl DoubleEndedIterator<Item = &Installed> {
         self.packages
@@ -149,6 +155,7 @@ pub(crate) mod tests {
             digest: [0xab; 32],
             files: Vec::new(),
             manifest_raw: text.into_bytes(),
+            contents: std::collections::BTreeMap::new(),
         }
     }
 

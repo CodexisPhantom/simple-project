@@ -106,6 +106,11 @@ impl Server {
 
     /// Waits until the log has `text`, and returns all of it.
     pub fn logs(&self, text: &str) -> String {
+        self.logs_times(text, 1)
+    }
+
+    /// Waits until the log has `text` that many times, and returns all of it.
+    pub fn logs_times(&self, text: &str, times: usize) -> String {
         let started = Instant::now();
         loop {
             let files = std::fs::read_dir(self.folder.join("logs"))
@@ -115,7 +120,7 @@ impl Server {
                 .flatten()
                 .filter_map(|it| std::fs::read_to_string(it.path()).ok());
             let log: String = texts.collect();
-            if log.contains(text) {
+            if log.matches(text).count() >= times {
                 return log;
             }
             assert!(started.elapsed() < PATIENCE, "no {text} in {log}");

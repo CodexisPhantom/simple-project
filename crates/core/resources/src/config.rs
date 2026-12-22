@@ -38,6 +38,9 @@ pub struct Config {
     pub max_package_bytes: u64,
     /// Maximum number of files in one package.
     pub max_package_files: usize,
+    /// Whether a package keeps the contents of its files in memory. It can then start again after
+    /// somebody changed them, which a developer's server needs.
+    pub keep_contents: bool,
 }
 
 impl Default for Config {
@@ -51,6 +54,7 @@ impl Default for Config {
             max_file_bytes: MAX_FILE_BYTES,
             max_package_bytes: MAX_PACKAGE_BYTES,
             max_package_files: MAX_PACKAGE_FILES,
+            keep_contents: false,
         }
     }
 }

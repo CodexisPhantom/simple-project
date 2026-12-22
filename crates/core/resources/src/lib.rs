@@ -36,13 +36,14 @@ pub mod package;
 pub mod signature;
 pub mod store;
 pub mod trust;
+pub mod watch;
 
 pub use config::Config;
 pub use config::convar::{ConvarError, ConvarSet};
 pub use config::server_cfg::{ConfigError, ServerConfig, parse_server_cfg};
 pub use error::{Error, Result};
 pub use kvp::{KvpError, KvpLimits, KvpStore};
-pub use lifecycle::{Backend, Change, Lifecycle, LifecycleError, Policy, ResourceState};
+pub use lifecycle::{Backend, Change, Lifecycle, LifecycleError, Policy, Reload, ResourceState};
 pub use manifest::schema::{
     MAX_ENUM_LITERALS, MAX_FIELD_NAME_BYTES, MAX_LIST_ELEMENTS, MAX_PAYLOAD_BYTES,
     MAX_PAYLOAD_FIELDS, MAX_SCHEMA_DEPTH,
@@ -62,3 +63,4 @@ pub use package::{PackageFile, PackageRoot, ResourcePackage};
 pub use signature::PackageSignature;
 pub use store::{Installed, Store, Unusable};
 pub use trust::{TrustPolicy, Trusted};
+pub use watch::Watcher;

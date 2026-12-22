@@ -22,6 +22,13 @@ struct Scripts {
 }
 
 impl Backend for Scripts {
+    fn check(&mut self, package: &ResourcePackage) -> Result<(), String> {
+        match package.manifest.author.as_str() {
+            "typo" => Err("server/main.lua:1: what?".to_owned()),
+            _ => Ok(()),
+        }
+    }
+
     fn start(
         &mut self,
         package: &Arc<ResourcePackage>,
