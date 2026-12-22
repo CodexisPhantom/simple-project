@@ -7,7 +7,8 @@
 //! [`RateLimiter`] used by event, control and join paths, the
 //! [`AdmissionPolicy`] for licensed, developer and offline modes (the D9
 //! 8-player developer cap), the [`RedemptionCache`] for single-use join
-//! ticket nonces (security.md §1, §5.1, §7.2), and the Ed25519 primitive, the
+//! ticket nonces (security.md §1, §5.1, §7.2), the [`DeclaredEvents`] of a
+//! resource and the validation of their payloads (security.md §5.1), and the Ed25519 primitive, the
 //! fail-closed [`KeySet`] and the signed envelope every credential shares
 //! (security.md §7, §9).
 //!
@@ -27,7 +28,9 @@
 //! [`RatePolicy`] and [`ResourceId`] (module `rate`), [`AdmissionMode`],
 //! [`AdmissionPolicy`], [`AdmissionRefusal`], [`LicenseCertificate`] and
 //! [`PlayerCount`] (module `admission`), [`RedemptionCache`] and
-//! [`ReplayError`] (module `redemption`), [`Fingerprint`], [`KeyId`],
+//! [`ReplayError`] (module `redemption`), [`DeclaredEvents`],
+//! [`EventDeclaration`], [`EventSchema`], [`Payload`], [`Scalar`] and
+//! [`SchemaViolation`] (module `event`), [`Fingerprint`], [`KeyId`],
 //! [`KeySet`], [`PublicKey`] and [`RegisteredKid`] (module `key`),
 //! [`SigningKey`] and [`verify_detached`] (module `signature`), and
 //! [`EnvelopeLayout`], [`Envelope`] and [`Validity`] (module `token`).
@@ -37,6 +40,7 @@ pub mod admission;
 pub mod audit;
 pub mod config;
 pub mod error;
+pub mod event;
 pub mod key;
 pub mod rate;
 pub mod redemption;
@@ -50,6 +54,13 @@ pub use admission::{
 pub use audit::{AuditEmitter, AuditKind, AuditRecord, AuditSubject};
 pub use config::Limits;
 pub use error::{Error, Result};
+pub use event::decode::{ListValue, Payload, Scalar};
+pub use event::schema::{
+    DeclarationError, ElementType, Field, FieldType, FloatKind, FloatRange, IntKind, IntRange,
+    TextBounds,
+};
+pub use event::violation::{FieldName, SchemaViolation, ViolationKind};
+pub use event::{DeclaredEvents, Direction, EventDeclaration, EventSchema, Lookup};
 pub use key::{Fingerprint, KeyAddress, KeyId, KeySet, PublicKey, RegisteredKid};
 pub use rate::{BucketKey, EventId, RateLimiter, RatePolicy, ResourceId};
 pub use redemption::{RedemptionCache, ReplayError};

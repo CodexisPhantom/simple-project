@@ -5,7 +5,10 @@
 //! Wire caps stay in `sixm_proto::limits` and are read through the accessors
 //! here, never restated as fields.
 
-use sixm_proto::limits::{MAX_CONTROL_FRAME, MAX_DATAGRAM_PAYLOAD, MAX_NAME_BYTES};
+use sixm_proto::limits::{
+    MAX_CONTROL_FRAME, MAX_DATAGRAM_PAYLOAD, MAX_EVENT_FIELD_NAME, MAX_EVENT_FIELDS,
+    MAX_EVENT_PAYLOAD, MAX_NAME_BYTES,
+};
 
 use crate::token::clock_skew_secs;
 
@@ -63,7 +66,8 @@ pub struct Limits {
     /// default **60** (initial, tune in M9).
     pub rate_bucket_idle_secs: u64,
     /// Serialized payload ceiling for one declared event, in bytes; default
-    /// **1024** (1 KiB, security.md §5.1).
+    /// **1024** (1 KiB, security.md §5.1). This one and the two below can only
+    /// lower the protocol caps, never raise them.
     pub max_event_payload_bytes: usize,
     /// Maximum fields in one event payload; default **32** (security.md
     /// §5.1).
@@ -91,9 +95,9 @@ impl Default for Limits {
             violation_window_secs: 60,
             audit_interval_secs: 5,
             rate_bucket_idle_secs: 60,
-            max_event_payload_bytes: 1024,
-            max_event_fields: 32,
-            max_event_field_name_bytes: 64,
+            max_event_payload_bytes: MAX_EVENT_PAYLOAD,
+            max_event_fields: MAX_EVENT_FIELDS,
+            max_event_field_name_bytes: MAX_EVENT_FIELD_NAME,
         }
     }
 }
