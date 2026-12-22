@@ -1,0 +1,269 @@
+//! What connects the network task of one client to the simulation thread.
+//!
+//! Neither side ever waits for the other. The simulation drops the snapshots a client is too slow
+//! for, and ends the session of one that does not read its control stream: a lost
+//! `EntitySpawned` would leave the two ends with different handles.
+
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use sixm_common::SessionId;
+use sixm_net::datagram::Datagram;
+use sixm_net::handshake::{CLOSE_TOO_SLOW, CLOSE_VALIDATION};
+use sixm_net::inbox::{Inbox, InboxWriter, inbox};
+use sixm_net::queue::{Consumer, Producer, PushError, queue};
+use sixm_net::{Closed, ConnectionLike, NetError, Stream, StreamReader, StreamWriter};
+use sixm_proto::limits::MAX_CONTROL_FRAME;
+use sixm_proto::{ControlMessage, LeaveReason, read_control};
+use sixm_telemetry::Clock;
+use sixm_telemetry::metrics::Counter;
+use tokio::sync::oneshot;
+use tokio::sync::oneshot::error::TryRecvError;
+
+/// Control messages one client may have waiting to be written. A join takes one per entity around
+/// it and one per player.
+const CONTROL_QUEUE: usize = 512;
+/// Datagrams that may wait to be sent: a few ticks of them.
+const DATAGRAM_QUEUE: usize = 32;
+/// Received control messages that may wait for the next tick.
+const MESSAGE_QUEUE: usize = 64;
+/// How long to wait for the next tick to make room in a queue.
+const RETRY: Duration = Duration::from_millis(5);
+/// How long a failed stream waits for the connection to say how it ended.
+const CLOSE_REASON_WAIT: Duration = Duration::from_millis(500);
+
+/// Why the server ends a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The client broke the rules too often.
+    Validation,
+    /// The client does not read its control stream.
+    TooSlow,
+    /// There is no room for its ped.
+    WorldFull,
+}
+
+impl Ending {
+    fn code(self) -> (u32, &'static str) {
+        match self {
+            Self::Validation => (CLOSE_VALIDATION, "too many rejected updates"),
+            Self::TooSlow => (CLOSE_TOO_SLOW, "control stream not read"),
+            Self::WorldFull => (0, "the world is full"),
+        }
+    }
+
+    /// What the other players are told.
+    fn leave_reason(self) -> LeaveReason {
+        match self {
+            Self::Validation => LeaveReason::Validation,
+            Self::TooSlow | Self::WorldFull => LeaveReason::Timeout,
+        }
+    }
+}
+
+/// The side of the simulation. Dropping it closes the connection.
+pub struct ClientLink {
+    pub session: SessionId,
+    pub name: String,
+    pub inbox: Inbox,
+    pub messages: Consumer<ControlMessage>,
+    control: Producer<ControlMessage>,
+    datagrams: Producer<Datagram>,
+    ending: Option<oneshot::Sender<Ending>>,
+    left: oneshot::Receiver<LeaveReason>,
+    gone: Option<LeaveReason>,
+}
+
+impl ClientLink {
+    /// Queues a message for the control stream. A client without room for it has lost its session.
+    pub fn tell(&mut self, message: ControlMessage) {
+        if let Err(PushError::Full(_)) = self.control.try_push(message) {
+            self.end(Ending::TooSlow);
+        }
+    }
+
+    /// Queues a datagram, or drops it when too many wait.
+    pub fn send(&self, bytes: &[u8]) {
+        match Datagram::from_slice(bytes, bytes.len()) {
+            Ok(datagram) => {
+                self.datagrams.push(datagram);
+            }
+            Err(error) => debug_assert!(false, "{error}"),
+        }
+    }
+
+    /// Ends the session. The first reason counts.
+    pub fn end(&mut self, ending: Ending) {
+        if let Some(sender) = self.ending.take() {
+            // The connection may have ended by itself in the meantime.
+            let _ = sender.send(ending);
+            self.gone.get_or_insert(ending.leave_reason());
+        }
+    }
+
+    /// Whether the session is over, and why.
+    pub fn gone(&mut self) -> Option<LeaveReason> {
+        if self.gone.is_none() {
+            self.gone = match self.left.try_recv() {
+                Ok(reason) => Some(reason),
+                // Its network task ended without a word.
+                Err(TryRecvError::Closed) => Some(LeaveReason::Timeout),
+                Err(TryRecvError::Empty) => None,
+            };
+        }
+        self.gone
+    }
+}
+
+/// The side of the network task. Dropping it takes the player out of the world.
+pub struct NetLink {
+    pub inbox: InboxWriter,
+    pub messages: Producer<ControlMessage>,
+    pub control: Consumer<ControlMessage>,
+    pub datagrams: Consumer<Datagram>,
+    pub ending: oneshot::Receiver<Ending>,
+    pub left: oneshot::Sender<LeaveReason>,
+}
+
+/// Connects a new session. `dropped` counts the datagrams lost in between.
+pub fn link(
+    session: SessionId,
+    name: String,
+    clock: Arc<dyn Clock>,
+    dropped: Counter,
+) -> (ClientLink, NetLink) {
+    let (inbox_writer, inbox) = inbox(clock, dropped);
+    let (to_simulation, messages) = queue(MESSAGE_QUEUE, dropped);
+    let (control, control_out) = queue(CONTROL_QUEUE, dropped);
+    let (datagrams, datagrams_out) = queue(DATAGRAM_QUEUE, dropped);
+    let (ending, ending_out) = oneshot::channel();
+    let (left, left_out) = oneshot::channel();
+    let client = ClientLink {
+        session,
+        name,
+        inbox,
+        messages,
+        control,
+        datagrams,
+        ending: Some(ending),
+        left: left_out,
+        gone: None,
+    };
+    let net = NetLink {
+        inbox: inbox_writer,
+        messages: to_simulation,
+        control: control_out,
+        datagrams: datagrams_out,
+        ending: ending_out,
+        left,
+    };
+    (client, net)
+}
+
+impl NetLink {
+    /// Moves bytes and messages between the connection and the simulation until either ends the
+    /// session.
+    pub async fn run<C: ConnectionLike>(self, conn: &C, stream: Stream) -> Closed {
+        let (reader, writer) = stream.split();
+        let (code, reason) = tokio::select! {
+            closed = conn.closed() => return leave(self.left, closed),
+            ending = self.ending => ending.map_or((0, "server stopping"), Ending::code),
+            error = read_messages(reader, self.messages) => (0, error),
+            error = write_messages(writer, self.control) => (0, error),
+            // Neither ends the session: `closed` and `ending` say why it is over.
+            never = receive_datagrams(conn, self.inbox) => match never {},
+            never = send_datagrams(conn, self.datagrams) => match never {},
+        };
+        conn.close_with(code, reason);
+        leave(self.left, conn.closed().await)
+    }
+}
+
+/// Tells the simulation how the connection ended.
+fn leave(left: oneshot::Sender<LeaveReason>, closed: Closed) -> Closed {
+    let reason = match closed {
+        Closed::ByPeer { .. } => LeaveReason::Quit,
+        Closed::Locally | Closed::Lost(_) => LeaveReason::Timeout,
+    };
+    // It may know already, or have stopped.
+    let _ = left.send(reason);
+    closed
+}
+
+/// Reads the control stream until it fails, and returns what to say then.
+async fn read_messages(
+    mut reader: StreamReader,
+    messages: Producer<ControlMessage>,
+) -> &'static str {
+    let mut frame = [0; MAX_CONTROL_FRAME];
+    loop {
+        let len = match reader.read_frame(&mut frame).await {
+            Ok(len) => len,
+            Err(error) => {
+                return stream_lost(&error).await;
+            }
+        };
+        let message = match read_control(&frame[..len]) {
+            Ok(message) => message,
+            Err(error) => {
+                tracing::warn!(%error, "malformed control message");
+                return "malformed control message";
+            }
+        };
+        push(&messages, message).await;
+    }
+}
+
+/// Writes to the control stream until it fails, and returns what to say then.
+async fn write_messages(
+    mut writer: StreamWriter,
+    mut control: Consumer<ControlMessage>,
+) -> &'static str {
+    while let Some(message) = control.recv().await {
+        if let Err(error) = writer.write_control(&message).await {
+            return stream_lost(&error).await;
+        }
+    }
+    // The simulation let go of the client, and `ending` says why.
+    std::future::pending().await
+}
+
+/// A stream fails when its connection ends, and may tell so first. Waits for `closed`, which knows
+/// whether the client said goodbye: closing from this side would hide it.
+async fn stream_lost(error: &NetError) -> &'static str {
+    tracing::debug!(%error, "control stream lost");
+    tokio::time::sleep(CLOSE_REASON_WAIT).await;
+    "control stream lost"
+}
+
+async fn receive_datagrams<C: ConnectionLike>(conn: &C, mut inbox: InboxWriter) -> Infallible {
+    loop {
+        match conn.recv_datagram().await {
+            Ok(datagram) => inbox.receive(datagram),
+            // No client of ours sends one.
+            Err(NetError::DatagramTooLarge { .. }) => {}
+            Err(_) => return std::future::pending().await,
+        }
+    }
+}
+
+async fn send_datagrams<C: ConnectionLike>(
+    conn: &C,
+    mut datagrams: Consumer<Datagram>,
+) -> Infallible {
+    while let Some(datagram) = datagrams.recv().await {
+        if let Err(error) = conn.send_datagram(datagram.as_slice()) {
+            tracing::debug!(%error, "datagram not sent");
+        }
+    }
+    std::future::pending().await
+}
+
+/// Queues a message that must not be lost. The simulation empties the queue once per tick.
+pub async fn push<T>(queue: &Producer<T>, mut message: T) {
+    while let Err(PushError::Full(back)) = queue.try_push(message) {
+        message = back;
+        tokio::time::sleep(RETRY).await;
+    }
+}

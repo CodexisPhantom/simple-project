@@ -15,12 +15,12 @@ use sixm_net::handshake::ServerSettings;
 use sixm_net::{InvalidBuildId, NetConfig};
 use sixm_proto::DEFAULT_PORT;
 use sixm_security::admission::{AdmissionMode, DEFAULT_MAX_PLAYERS};
-use sixm_sync::{CreateConfig, EnvironmentConfig};
+use sixm_sync::{CreateConfig, EnvironmentConfig, PlayersConfig, SnapshotConfig};
 
 use crate::spawns::SpawnEntry;
 
 /// `[net]` settings consumed by the admission and handshake gates.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct NetSettings {
     /// UDP address the server listens on.
@@ -40,6 +40,8 @@ pub struct NetSettings {
     pub n_ped: u16,
     /// Remote vehicles in a client's interest set.
     pub n_vehicle: u16,
+    /// Where new players appear, in metres.
+    pub spawn_position: [f32; 3],
     /// Build data file whose `[models]` may be created. Relative to the folder of the config.
     pub build_data: Option<PathBuf>,
     /// The only models that may be created, by name; unset allows all of the build data.
@@ -65,6 +67,7 @@ impl Default for NetSettings {
             n_vehicle: told.n_vehicle,
             max_players: DEFAULT_MAX_PLAYERS,
             require_same_build: true,
+            spawn_position: PlayersConfig::default().spawn_position,
             build_data: None,
             allowed_models: None,
             allow_client_create: create.allow_client_create,
@@ -82,6 +85,21 @@ impl NetSettings {
             peds_per_bucket: self.max_server_peds_per_bucket,
             allow_client_create: self.allow_client_create,
             ..CreateConfig::default()
+        }
+    }
+
+    /// How players are simulated. `ped_model` is the model id of their peds.
+    pub fn players_config(&self, ped_model: u64) -> PlayersConfig {
+        PlayersConfig {
+            snapshot_hz: self.snapshot_hz,
+            snapshot: SnapshotConfig {
+                n_ped: usize::from(self.n_ped),
+                n_vehicle: usize::from(self.n_vehicle),
+                ..SnapshotConfig::default()
+            },
+            spawn_position: self.spawn_position,
+            ped_model,
+            ..PlayersConfig::default()
         }
     }
 

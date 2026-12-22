@@ -4,7 +4,14 @@ use std::io::Write;
 use std::sync::atomic::AtomicI64;
 use std::sync::{Mutex, PoisonError};
 
-use sixm_sync::EnvironmentConfig;
+use sixm_net::Datagram;
+use sixm_proto::update::InputFrame;
+use sixm_proto::{LeaveReason, MAX_DATAGRAM_PAYLOAD};
+use sixm_sync::{
+    CreateConfig, Creator, EntityState, EnvironmentConfig, ModelList, PlayersConfig, Replica,
+    SnapshotConfig,
+};
+use sixm_telemetry::VirtualClock;
 use sixm_telemetry::metrics::Sample;
 
 use super::*;
@@ -60,12 +67,26 @@ impl Pacer for FakeTime {
     }
 }
 
-fn simulation(registry: &Registry) -> (Simulation, Producer<Client>) {
+/// The players of an empty world.
+pub fn players(registry: &Registry) -> Players {
+    let counter = |name| registry.counter(name).expect("new registry");
+    let creator = Creator::new(
+        CreateConfig::default(),
+        ModelList::default(),
+        counter(names::SERVER_ENTITY_CREATE_DENIED_TOTAL),
+        counter(names::SERVER_ENTITIES_SPAWNED_TOTAL),
+    );
+    let rejects = counter(names::SERVER_VALIDATION_REJECTS_TOTAL);
+    Players::new(PlayersConfig::default(), creator, rejects)
+}
+
+fn simulation(registry: &Registry) -> (Simulation, Producer<ClientLink>) {
     let metrics = SimMetrics::register(registry).expect("new registry");
     let (joins, new_clients) = queue(JOIN_QUEUE, metrics.dropped);
     let simulation = Simulation {
         world: WorldTick::default(),
         environment: Environment::new(EnvironmentConfig::default(), Tick(0)),
+        players: players(registry),
         announcements: Vec::with_capacity(1),
         clients: Vec::new(),
         joins: new_clients,
@@ -254,50 +275,190 @@ fn the_observed_rate_is_reported() {
     assert_eq!(simulation.metrics.rate_hz.get(), 15);
 }
 
+/// The network end of a client, and what the client makes of what it is sent.
+struct Bot {
+    net: NetLink,
+    /// The flood limit counts per second, and these tests run faster than time.
+    clock: Arc<VirtualClock>,
+    replica: Replica,
+    heard: Vec<ControlMessage>,
+    ped: Option<(sixm_common::EntityId, EntityState)>,
+}
+
+impl Bot {
+    fn join(joins: &Producer<ClientLink>, session: u32, dropped: Counter) -> Self {
+        let name = format!("bot-{session}");
+        let clock = Arc::new(VirtualClock::new(0, 0));
+        let (client, net) = link(SessionId(session), name, clock.clone(), dropped);
+        assert!(joins.push(client));
+        Self {
+            net,
+            clock,
+            replica: Replica::new(&SnapshotConfig::default()),
+            heard: Vec::new(),
+            ped: None,
+        }
+    }
+
+    /// Reads everything that waits.
+    fn listen(&mut self) {
+        for message in self.net.control.drain() {
+            match message {
+                ControlMessage::EntitySpawned {
+                    entity,
+                    kind,
+                    model,
+                } => {
+                    let entity = sixm_common::EntityId::from_bits(entity);
+                    self.replica.spawned(entity, kind, model).expect("room");
+                }
+                other => self.heard.push(other),
+            }
+        }
+        for datagram in self.net.datagrams.drain() {
+            let received = self.replica.receive(datagram.as_slice());
+            received.expect("readable");
+        }
+    }
+
+    /// Walks 5 cm and says so.
+    fn walk(&mut self, now: Tick) {
+        self.clock.advance(1_000_000 / i64::from(TICK_HZ));
+        if self.ped.is_none() {
+            let own = self.replica.own().next();
+            self.ped = own.and_then(|own| Some((own.entity, own.state?.1)));
+        }
+        let Some((_, EntityState::Ped(ped))) = &mut self.ped else {
+            return;
+        };
+        ped.position[1] += 0.05;
+        ped.speed = 1.5;
+        ped.movement = sixm_proto::MovementState::Walk;
+        let input = InputFrame {
+            move_axis: [0.0, 1.0],
+            camera: [0.0; 2],
+            buttons: 0,
+            tick: now,
+        };
+        let mut buffer = [0; MAX_DATAGRAM_PAYLOAD];
+        let owned = [self.ped.expect("a ped")];
+        let update = self.replica.write_update(&mut buffer, now, input, &owned);
+        let update = Datagram::from_slice(update.expect("fits"), MAX_DATAGRAM_PAYLOAD);
+        self.net.inbox.receive(update.expect("fits"));
+    }
+
+    /// The last tick it was told, and the tick of its own that came with it.
+    fn time(&self) -> Option<(u32, u32)> {
+        self.heard.iter().rev().find_map(|message| match message {
+            ControlMessage::TimeSync {
+                server_tick,
+                client_tick,
+            } => Some((*server_tick, *client_tick)),
+            _ => None,
+        })
+    }
+}
+
 #[test]
 fn a_steady_tick_allocates_nothing() {
     let registry = Registry::new();
     let (mut simulation, joins) = simulation(&registry);
-    let (control, mut messages) = queue(CONTROL_QUEUE, simulation.metrics.dropped);
-    let session = SessionId(1);
-    assert!(joins.push(Client { session, control }));
+    let mut bots = [1, 2].map(|session| Bot::join(&joins, session, simulation.metrics.dropped));
 
-    let (allocations, received) = on_sim_thread(move || {
-        simulation.step(Tick(0));
-        COUNTING.set(true);
-        let mut received = 0;
-        for tick in 1..=1_000 {
+    let (allocations, bots) = on_sim_thread(move || {
+        for tick in 0..=1_100 {
+            // The first ticks grow what is kept.
+            COUNTING.set(tick >= 100);
             simulation.step(Tick(tick));
-            received += messages.drain().count();
+            COUNTING.set(false);
+            for bot in &mut bots {
+                bot.listen();
+                bot.walk(Tick(tick));
+            }
         }
-        COUNTING.set(false);
-        (ALLOCATIONS.get(), received)
+        (ALLOCATIONS.get(), bots)
     });
     assert_eq!(allocations, 0);
-    // The first is from the join, before the count.
-    assert_eq!(
-        received,
-        1 + 33 + 1,
-        "one TimeSync per 30 ticks, one Environment per 900"
-    );
+    for (bot, session) in bots.iter().zip([1, 2]) {
+        let (server, own) = bot.time().expect("a TimeSync");
+        assert_eq!(server, 1_110 - 30 - session);
+        assert_eq!(own, server - 1, "the newest input the server has");
+        let heartbeats = bot
+            .heard
+            .iter()
+            .filter(|message| matches!(message, ControlMessage::TimeSync { .. }));
+        assert_eq!(heartbeats.count(), 36, "one per 30 ticks");
+        assert_eq!(bot.replica.own().count(), 1);
+        let other = bot.replica.remote().next().expect("the other one");
+        let Some((_, EntityState::Ped(ped))) = other.state else {
+            panic!("{other:?}");
+        };
+        assert!(ped.position[1] > 54.0, "{:?}", ped.position);
+    }
 }
 
 #[test]
 fn a_client_whose_connection_ended_is_forgotten() {
     let registry = Registry::new();
     let (mut simulation, joins) = simulation(&registry);
-    let (control, messages) = queue(CONTROL_QUEUE, simulation.metrics.dropped);
-    joins.push(Client {
-        session: SessionId(1),
-        control,
-    });
+    let dropped = simulation.metrics.dropped;
+    let [stays, quits, vanishes] = [1, 2, 3].map(|session| Bot::join(&joins, session, dropped));
+    let mut stays = stays;
     on_sim_thread(move || {
         simulation.step(Tick(0));
+        assert_eq!(simulation.metrics.players.get(), 3);
+        assert_eq!(simulation.metrics.entities.get(), 3);
+        quits.net.left.send(LeaveReason::Quit).expect("listening");
+        drop(vanishes);
+        simulation.step(Tick(1));
         assert_eq!(simulation.metrics.players.get(), 1);
-        drop(messages);
-        for tick in 1..=30 {
-            simulation.step(Tick(tick));
+        assert_eq!(simulation.metrics.entities.get(), 1);
+
+        let left = stays
+            .net
+            .control
+            .drain()
+            .filter_map(|message| match message {
+                ControlMessage::PlayerLeft { session, reason } => Some((session, reason)),
+                _ => None,
+            });
+        let left: Vec<_> = left.collect();
+        assert_eq!(left, [(2, LeaveReason::Quit), (3, LeaveReason::Timeout)]);
+    });
+}
+
+#[test]
+fn a_client_that_breaks_the_rules_is_told_to_go() {
+    let registry = Registry::new();
+    let (mut simulation, joins) = simulation(&registry);
+    let mut bot = Bot::join(&joins, 1, simulation.metrics.dropped);
+    on_sim_thread(move || {
+        simulation.step(Tick(0));
+        for _ in 0..20 {
+            assert_eq!(simulation.metrics.players.get(), 1);
+            let garbage = Datagram::from_slice(&[0xff; 9], MAX_DATAGRAM_PAYLOAD);
+            bot.net.inbox.receive(garbage.expect("nine bytes"));
         }
+        simulation.step(Tick(1));
+        assert_eq!(simulation.metrics.players.get(), 0);
+        assert_eq!(bot.net.ending.try_recv(), Ok(Ending::Validation));
+    });
+}
+
+#[test]
+fn a_client_that_does_not_read_is_told_to_go() {
+    let registry = Registry::new();
+    let (mut simulation, joins) = simulation(&registry);
+    let mut bot = Bot::join(&joins, 1, simulation.metrics.dropped);
+    on_sim_thread(move || {
+        let mut tick = 0;
+        while bot.net.ending.is_empty() {
+            assert!(tick < 30 * 600, "it was never told");
+            simulation.step(Tick(tick));
+            tick += 1;
+        }
+        assert_eq!(bot.net.ending.try_recv(), Ok(Ending::TooSlow));
+        simulation.step(Tick(tick));
         assert_eq!(simulation.metrics.players.get(), 0);
     });
 }
@@ -316,20 +477,15 @@ fn a_client_is_told_the_time_as_it_joins() {
     let (mut simulation, joins) = simulation(&registry);
     let dropped = simulation.metrics.dropped;
     on_sim_thread(move || {
-        let mut ends = Vec::new();
+        let mut bots = Vec::new();
         for (session, joined) in [(1, 0), (2, 300)] {
-            let (control, messages) = queue(CONTROL_QUEUE, dropped);
-            joins.push(Client {
-                session: SessionId(session),
-                control,
-            });
-            ends.push(messages);
+            bots.push(Bot::join(&joins, session, dropped));
             simulation.step(Tick(joined));
         }
         simulation.step(Tick(900));
 
-        let heard = ends.iter_mut().map(|messages| {
-            let environments = messages.drain().filter_map(|message| match message {
+        let heard = bots.iter_mut().map(|bot| {
+            let environments = bot.net.control.drain().filter_map(|message| match message {
                 ControlMessage::Environment {
                     version,
                     minute_of_day,

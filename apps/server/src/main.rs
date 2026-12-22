@@ -11,7 +11,7 @@
 //! `sixm-common` for config loading and logging setup, `sixm-telemetry` for
 //! crash reporting, the clock, the metrics and the console, `sixm-net` for the
 //! transport, the handshake and the session registry, `sixm-world` for the world
-//! the simulation thread ticks, `sixm-sync` for what may be created in it,
+//! the simulation thread ticks, `sixm-sync` for its players and what may be created in it,
 //! `sixm-proto` for the default port, `sixm-security` for the admission policy
 //! and `sixm-resources` for `server.cfg` (apps -> core).
 //!
@@ -21,6 +21,7 @@
 mod admission;
 mod args;
 mod config;
+mod link;
 mod listen;
 mod recording;
 mod server_cfg;
@@ -34,13 +35,17 @@ use std::sync::{Arc, Mutex};
 use sixm_common::{Config, Error, Role, Tick};
 use sixm_net::record::{CaptureRole, RecordMetrics, Recording};
 use sixm_net::{NetConfig, NetError, SessionRegistry};
-use sixm_sync::{Creator, Environment, ModelList};
+use sixm_sync::{Creator, Environment, ModelList, Players};
 use sixm_telemetry::metrics::{Registry, names};
 use sixm_telemetry::{Console, SystemClock, console};
 use sixm_world::World;
 
 use crate::config::ServerSections;
-use crate::sim::{SimMetrics, SimThread};
+use crate::sim::{Game, SimMetrics, SimThread};
+
+/// The model of a player's ped in the `[models]` of the build data. Clients get 0 while it is not
+/// measured.
+const PLAYER_PED: &str = "player_ped";
 
 fn main() -> ExitCode {
     sixm_telemetry::crash::panic_hook::install(Role::Server);
@@ -150,8 +155,8 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let world = match seeded_world(&path, &sections, &metrics) {
-        Ok(world) => world,
+    let (world, players) = match seeded_world(&path, &sections, &metrics) {
+        Ok(seeded) => seeded,
         Err(error) => {
             eprintln!("error: {error}");
             return ExitCode::from(1);
@@ -176,7 +181,12 @@ fn main() -> ExitCode {
     };
     let recorder = recording.as_ref().map(Recording::handle);
 
-    let served = SimThread::spawn(world, environment, sim_metrics, recorder.clone())
+    let game = Game {
+        world,
+        environment,
+        players,
+    };
+    let served = SimThread::spawn(game, sim_metrics, recorder.clone())
         .map_err(NetError::from)
         .and_then(|sim| {
             listen::run(
@@ -202,18 +212,20 @@ fn main() -> ExitCode {
     }
 }
 
-/// The world with the entities of the config in it.
+/// The world with the entities of the config in it, and the rules for who joins it.
 fn seeded_world(
     config: &Path,
     sections: &ServerSections,
     metrics: &Registry,
-) -> Result<World, Box<dyn std::error::Error>> {
+) -> Result<(World, Players), Box<dyn std::error::Error>> {
     let net = &sections.net;
     let models = match &net.build_data {
         Some(file) => spawns::load_models(&config.with_file_name(file))
             .map_err(|error| format!("[net] build_data: {error}"))?,
         None => Vec::new(),
     };
+    let ped = models.iter().find(|(name, _)| name == PLAYER_PED);
+    let players = net.players_config(ped.map_or(0, |(_, id)| *id));
     let mut creator = Creator::new(
         net.create_config(),
         ModelList::new(models, net.allowed_models.as_deref()),
@@ -222,5 +234,6 @@ fn seeded_world(
     );
     let mut world = World::new();
     spawns::seed(&mut world, &mut creator, &sections.spawns);
-    Ok(world)
+    let rejects = metrics.counter(names::SERVER_VALIDATION_REJECTS_TOTAL)?;
+    Ok((world, Players::new(players, creator, rejects)))
 }
