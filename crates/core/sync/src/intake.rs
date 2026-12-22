@@ -95,7 +95,11 @@ impl Intake {
             | ControlMessage::EntitySpawned { .. }
             | ControlMessage::EntityCreateDenied { .. }
             | ControlMessage::Environment { .. }
-            | ControlMessage::ResourceAdvertisement(_) => {
+            | ControlMessage::ResourceAdvertisement(_)
+            | ControlMessage::ResourceStarted { .. }
+            | ControlMessage::ResourceStopped { .. }
+            // Has its own checks, before it would get here.
+            | ControlMessage::NetEvent { .. } => {
                 return Screened::Refuse(RejectReason::Direction);
             }
         };
