@@ -433,13 +433,15 @@ sequences.
 
 ```rust
 pub enum Owner { Server, Client(ClientId) }        // 4 B packed
-pub enum Ownership {
+pub enum Ownership {                               // 8 B; the holder is the `owner` column
     Free,
-    Held(Owner),
-    Transferring { from: Owner, to: ClientId, tick: Tick },
+    Held,
+    Transferring { to: ClientId, tick: Tick },     // from the current `owner`
     Frozen { until: Tick, wronged: bool },
 }
 ```
+
+`Held(x)` in this document means `owner = x` with `ownership_state = Held`.
 
 - A player's own ped is `Held(Client(that client))` for the life of the ped.
 - A vehicle is `Held(Client(driver))` while driven, `Free` when nobody is in it, `Held(Server)` while
@@ -1159,23 +1161,31 @@ impl World {
                  heading: f32, bucket: u16) -> Result<EntityId, SpawnError>;
     pub fn despawn(&mut self, id: EntityId) -> bool;
     pub fn kind(&self, id: EntityId) -> Option<EntityKind>;
-    pub fn position(&self, id: EntityId) -> Option<[f32; 3]>;
+    pub fn position(&self, id: EntityId) -> Option<[f32; 3]>;   // one getter per column
     pub fn apply(&mut self, id: EntityId, update: &StateClaim, tick: Tick) -> Result<Applied>;
-    pub fn grid(&self) -> &SpatialGrid;
+    pub fn set_ownership(&mut self, id: EntityId, owner: Owner, state: Ownership) -> Result<()>;
+    pub fn set_player(&mut self, id: EntityId, player: Option<ClientId>) -> Result<()>;
+    pub fn attach(&mut self, id: EntityId, vehicle: EntityId, seat: Seat) -> Result<()>;
+    pub fn detach(&mut self, id: EntityId) -> Result<()>;
+    pub fn set_violations(&mut self, id: EntityId, count: u8) -> Result<()>;
+    pub fn grid(&self) -> &SpatialGrid;            // kept current by spawn, apply and despawn
     pub fn rebuild_grid(&mut self);
 }
+pub struct Neighbor { pub entity: EntityId, pub distance_sq: f32 }
 pub struct SpatialGrid;
 impl SpatialGrid {
-    pub fn insert(&mut self, id: EntityId, pos: [f32; 3]);
+    pub fn insert(&mut self, id: EntityId, kind: EntityKind, pos: [f32; 3]);
     pub fn remove(&mut self, id: EntityId);
-    pub fn nearest(&self, center: [f32; 3], kind: EntityKind, want: usize, out: &mut SmallVec) -> usize;
+    /// Searches the 3x3 cells around `center`: complete up to one cell size, no further than two.
+    pub fn nearest(&self, center: [f32; 3], kind: EntityKind, want: usize, out: &mut Vec<Neighbor>) -> usize;
 }
 
 // sixm-world::tick
+pub struct PendingUpdate { pub entity: EntityId, pub claim: StateClaim, pub tick: Tick }
 pub struct WorldTick;
 impl WorldTick {
-    pub fn advance(&mut self, now: Tick, inbound: &mut UpdateQueue,
-                   outbound: &mut OutboundQueue) -> TickStats;
+    /// `inbound` drains the queue, which `sixm-net` owns and this crate must not know.
+    pub fn advance(&mut self, now: Tick, inbound: impl IntoIterator<Item = PendingUpdate>) -> TickStats;
 }
 
 // sixm-client-core::frame
@@ -1203,17 +1213,18 @@ impl ClientFrame {
 | `speed` | `Vec<f32>` | 4 |
 | `movement` | `Vec<MovementState>` (`repr(u8)`) | 1 |
 | `health` | `Vec<u8>` | 1 |
+| `flags` | `Vec<u8>` | 1 |
 | `owner` | `Vec<Owner>` (`repr(u32)`) | 4 |
 | `ownership_state` | `Vec<Ownership>` | 8 |
 | `player` | `Vec<Option<ClientId>>` | 4 |
-| `attached_to` | `Vec<Option<EntityId>>` | 4 |
-| `seat` | `Vec<Option<Seat>>` | 2 |
+| `attached_to` | `Vec<Option<EntityId>>` | 8 |
+| `seat` | `Vec<Option<Seat>>` | 1 |
 | `bucket` | `Vec<u16>` | 2 |
 | `last_update_tick` | `Vec<Tick>` | 4 |
 | `violations` | `Vec<u8>` | 1 |
-| **total** | | **82 B**, 88 B with padding |
+| **total** | | **86 B**, 88 B with padding |
 
-2 048 entities ≈ 176 KB at the padded 88 B (168 KB at the bare 82 B). That number, against a per-entity
+2 048 entities ≈ 176 KB at the padded 88 B (172 KB at the bare 86 B). That number, against a per-entity
 struct with pointers plus an ECS archetype set, is the concrete reason for SoA in D15.
 
 **Per-client encoder state:** 2 × `MAX_DATAGRAM_PAYLOAD` scratch = 2 304 B, plus a `BaselineRing` of 32
