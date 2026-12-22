@@ -403,11 +403,7 @@ impl KeyList {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let list: Self =
             bitcode::decode(bytes).map_err(|error| Error::InvalidKeyList(error.to_string()))?;
-        if !list
-            .entries
-            .windows(2)
-            .all(|pair| pair[0].kid < pair[1].kid)
-        {
+        if !strictly_ascending(&list.entries) {
             return Err(Error::InvalidKeyList(
                 "entries must be in strictly ascending kid order".to_owned(),
             ));
@@ -417,6 +413,11 @@ impl KeyList {
 
     /// Validates every entry and builds a verifier key set from the list.
     pub fn key_set(&self) -> Result<PublicKeySet> {
+        if !strictly_ascending(&self.entries) {
+            return Err(Error::InvalidKeyList(
+                "entries must be in strictly ascending kid order".to_owned(),
+            ));
+        }
         let mut keys = PublicKeySet::new();
         for entry in &self.entries {
             let kid = RegisteredKid(entry.kid);
@@ -430,6 +431,10 @@ impl KeyList {
         }
         Ok(keys)
     }
+}
+
+fn strictly_ascending(entries: &[KeyListEntry]) -> bool {
+    entries.windows(2).all(|pair| pair[0].kid < pair[1].kid)
 }
 
 const EMBEDDED_KEYS: &[(u16, [u8; PUBLIC_KEY_LEN])] = &[
