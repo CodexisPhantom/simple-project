@@ -69,6 +69,16 @@ impl PositionLogReader {
         self.records.is_empty()
     }
 
+    /// Drops the `SAMPLE` records that `keep` refuses; events and clocks stay.
+    ///
+    /// An observer logs the entities of every owner, and [`super::compare()`] takes one owner.
+    pub fn retain_samples(&mut self, mut keep: impl FnMut(&Sample) -> bool) {
+        self.records.retain(|record| match record {
+            Record::Sample(sample) => keep(sample),
+            Record::Event(_) | Record::Clock(_) => true,
+        });
+    }
+
     /// Every `SAMPLE` record in file order.
     pub fn samples(&self) -> impl Iterator<Item = &Sample> {
         self.records.iter().filter_map(|record| match record {
