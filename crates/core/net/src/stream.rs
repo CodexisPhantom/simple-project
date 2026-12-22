@@ -71,6 +71,12 @@ impl Stream {
         Ok(())
     }
 
+    /// Ends the sending side and waits until the peer has received everything written to it.
+    pub async fn finish(&mut self) -> Result<()> {
+        std::future::poll_fn(|cx| Pin::new(&mut self.writer).poll_shutdown(cx)).await?;
+        Ok(())
+    }
+
     /// Reads one framed message into `out`, tolerating reads split at any byte
     /// boundary. An empty message yields `0` bytes.
     ///

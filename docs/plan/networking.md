@@ -185,6 +185,9 @@ a server-side change, not a client release.
 
 `Reject` (bitcode): `code: u16` (`0x10` protocol, `0x11` capacity, `0x12` build, `0x13` auth,
 `0x14` banned), `server_protocol: u16`, `server_bitcode: u16`, `limit: u16`, `message: String`.
+A `Hello` that breaks the fixed layout is a `0x10`. The server closes with the same code once the peer
+has acknowledged the `Reject`, or after 1 s. Two closes carry no `Reject`: `0x20` when no complete
+`Hello` arrived in time, `0x21` when the source IP is over its connection rate (§2.4).
 
 `Hello` validation is fail-closed and allocation-free: the fixed-layout reader checks the magic and
 every length field against the remaining bytes before reading a variable field, `ticket` is exactly
@@ -1087,7 +1090,18 @@ pub trait ConnectionLike: Send + Sync + Clone + 'static {
     fn send_datagram(&self, payload: &[u8]) -> Result<()>;             // unreliable
     fn recv_datagram(&self) -> impl Future<Output = Result<Datagram>>;
     fn open_stream(&self) -> impl Future<Output = Result<Stream>>;     // reliable
+    fn accept_stream(&self) -> impl Future<Output = Result<Stream>>;
+    fn remote_address(&self) -> SocketAddr;
+    fn close_with(&self, code: u32, reason: &str);                     // after Stream::finish
+    fn closed(&self) -> impl Future<Output = Closed>;
+    fn take_half_open(&self) -> Option<HalfOpen>;                      // §2.4 stub, held until admission
 }
+
+// sixm-net::handshake
+pub async fn accept<C: ConnectionLike>(conn: &C, registry: &Mutex<SessionRegistry>,
+    settings: &ServerSettings, now: impl Fn() -> Tick) -> Result<Accepted, HandshakeError>;
+pub async fn join<C: ConnectionLike>(conn: &C, hello: &Hello, limit: Duration)
+    -> Result<Joined, JoinError>;
 
 // sixm-net::session
 pub struct SessionRegistry;
@@ -1099,7 +1113,7 @@ impl SessionRegistry {
     pub fn remove(&mut self, session: SessionId) -> Option<Session>;
 }
 pub enum Rejection {
-    Protocol(Incompatible), Capacity { limit: u16 },
+    Protocol(Incompatible), Malformed(ProtoError), Capacity { limit: u16 },
     Build { client: BuildId, server: BuildId }, Auth, Banned,
 }
 
@@ -1261,6 +1275,7 @@ n_ped = 64                 # server choice, capped by build-data [limits]; §8
 n_vehicle = 16
 interest_hz = 5            # §8
 require_same_build = true  # §11
+game_build = "1794606036-7e4cf638cd8febe3"  # the server's build, §11; unset = not checked, with a warning
 budget_bytes_per_s = 20480 # §10.3
 allow_client_create = false       # §7.6: client entity creation, default deny
 max_vehicles_per_bucket = 256     # §7.6, initial
