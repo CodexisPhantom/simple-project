@@ -69,7 +69,7 @@ pub use event::schema::{
     TextBounds,
 };
 pub use event::violation::{FieldName, SchemaViolation, ViolationKind};
-pub use event::{DeclaredEvents, Direction, EventDeclaration, EventSchema, Lookup};
+pub use event::{DeclaredEvents, Direction, EventDeclaration, EventSchema, Lookup, PayloadSchema};
 pub use key::{
     AUTH_ARTIFACT_LIFETIME_SECS, AUTH_KID_MIN, KeyAddress, KeyId, KeyList, KeyListEntry,
     KeyPurpose, KeySet, LICENSE_ARTIFACT_LIFETIME_SECS, LICENSE_KID_MIN, PublicKey, PublicKeySet,
@@ -78,7 +78,7 @@ pub use key::{
 pub use rate::{BucketKey, EventId, RateLimiter, RatePolicy, ResourceId};
 pub use redemption::{RedemptionCache, ReplayError};
 pub use signature::{SIGNATURE_LEN, SigningKey, verify_detached};
-pub use sixm_net::Fingerprint;
+pub use sixm_net::{Fingerprint, PlayerId};
 pub use token::license::{LICENSE_CERTIFICATE_LEN, LicenseClaims};
 pub use token::session::{SESSION_TOKEN_LEN, SessionClaims};
 pub use token::ticket::{JOIN_TICKET_LEN, TicketClaims};
