@@ -7,6 +7,8 @@
 
 use sixm_proto::limits::{MAX_CONTROL_FRAME, MAX_DATAGRAM_PAYLOAD, MAX_NAME_BYTES};
 
+use crate::token::clock_skew_secs;
+
 /// The crate's documented defaults: TTLs, cache sizes, rate defaults and
 /// message ceilings.
 ///
@@ -75,9 +77,9 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             session_token_ttl_secs: 900,
-            session_token_skew_secs: 60,
+            session_token_skew_secs: clock_skew_secs(900),
             join_ticket_ttl_secs: 60,
-            join_ticket_skew_secs: 10,
+            join_ticket_skew_secs: clock_skew_secs(60),
             redemption_cache_capacity: 4096,
             redemption_sweep_secs: 120,
             event_rate_per_sec: 8,

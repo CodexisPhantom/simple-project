@@ -58,8 +58,9 @@ an unknown `key_id` refuses, it does not fall back to the newest key.
 - Signature verification covers exactly `bytes[0..N]` of the versioned structure with no extra
   domain-separation byte prepended: a structure whose version byte is mutated fails verification,
   because the version byte is the type tag (security work order row 2's "no domain byte").
-- The clock-skew allowance is one constant used by all three formats, and a test at 59 s and 61 s past
-  expiry pins the boundary.
+- The clock-skew allowance is one rule used by all three formats, `min(60 s, lifetime / 6)`
+  ([security.md §7.1](../security.md#71-session-token--launcher-to-services-15-minutes)), and a test at
+  59 s and 61 s past expiry pins the 60 s boundary.
 - `cargo test -p sixm-security` and `cargo xtask layering` pass; no new dependency has default
   features that pull a second crypto stack into the workspace.
 
