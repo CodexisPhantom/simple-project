@@ -221,7 +221,7 @@ impl WindowSummary {
 
 static WINDOW: PresentWindow = PresentWindow::new();
 static FREQ: OnceLock<i64> = OnceLock::new();
-static BACKEND: OnceLock<String> = OnceLock::new();
+static BACKEND: OnceLock<&'static str> = OnceLock::new();
 
 pub(crate) fn window() -> &'static PresentWindow {
     &WINDOW
@@ -325,17 +325,14 @@ pub(crate) fn record_composite_skip() {
 }
 
 /// Map the layer's frame-generation environment switches to the backend label in the metrics line.
+///
+/// XeSS takes precedence over `LARP_FG_BACKEND`: `xefg::on()` suppresses the Streamline factory
+/// upgrade in both larp and larp-amd, and `xefg::swap_chain` replaces the plain swap chain.
 pub(crate) fn parse_backend_label(
     fg_backend: Option<&str>,
     xess_fg: Option<&str>,
     fsr_fg_proxy: Option<&str>,
 ) -> &'static str {
-    if fg_backend.is_some_and(|value| value.trim().eq_ignore_ascii_case("ngx")) {
-        return "ngx";
-    }
-    if fg_backend.is_some_and(|value| value.trim().eq_ignore_ascii_case("streamline")) {
-        return "streamline";
-    }
     let xess_on = xess_fg.is_some_and(|value| {
         value
             .trim()
@@ -343,19 +340,22 @@ pub(crate) fn parse_backend_label(
             .parse::<u32>()
             .is_ok_and(|multiplier| (2..=6).contains(&multiplier))
     });
-    let fsr_on = fsr_fg_proxy.is_some_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "on" | "true"
-        )
-    });
     if xess_on {
-        "xess-fg-proxy"
-    } else if fsr_on {
-        "fsr-fg-proxy"
-    } else {
-        "off"
+        return "xess-fg-proxy";
     }
+    if fg_backend.is_some_and(|value| value.trim().eq_ignore_ascii_case("ngx")) {
+        return "ngx";
+    }
+    if fg_backend.is_some_and(|value| value.trim().eq_ignore_ascii_case("streamline")) {
+        return "streamline";
+    }
+    let fsr_on = fsr_fg_proxy.is_some_and(|value| {
+        let value = value.trim();
+        value.eq_ignore_ascii_case("1")
+            || value.eq_ignore_ascii_case("on")
+            || value.eq_ignore_ascii_case("true")
+    });
+    if fsr_on { "fsr-fg-proxy" } else { "off" }
 }
 
 /// Cache the active frame-generation backend label once, for the window line.
@@ -368,11 +368,11 @@ pub(crate) fn init_backend_label() {
         xess_fg.as_deref(),
         fsr_fg_proxy.as_deref(),
     );
-    let _ = BACKEND.set(label.to_owned());
+    let _ = BACKEND.set(label);
 }
 
 pub(crate) fn backend_label() -> &'static str {
-    BACKEND.get().map_or("off", String::as_str)
+    BACKEND.get().copied().unwrap_or("off")
 }
 
 fn log_window(summary: WindowSummary) {
@@ -517,6 +517,7 @@ mod tests {
     fn backend_label_maps_the_documented_switches() {
         assert_eq!(parse_backend_label(None, None, None), "off");
         assert_eq!(parse_backend_label(Some("ngx"), None, None), "ngx");
+        assert_eq!(parse_backend_label(Some("NGX"), None, None), "ngx");
         assert_eq!(
             parse_backend_label(Some(" streamline "), None, None),
             "streamline"
@@ -525,10 +526,24 @@ mod tests {
         assert_eq!(parse_backend_label(None, Some("4x"), None), "xess-fg-proxy");
         assert_eq!(parse_backend_label(None, Some("6"), None), "xess-fg-proxy");
         assert_eq!(parse_backend_label(None, Some("1"), None), "off");
+        assert_eq!(parse_backend_label(None, Some("7"), None), "off");
         assert_eq!(parse_backend_label(None, Some("off"), None), "off");
         assert_eq!(parse_backend_label(None, None, Some("1")), "fsr-fg-proxy");
         assert_eq!(parse_backend_label(None, None, Some("on")), "fsr-fg-proxy");
+        assert_eq!(parse_backend_label(None, None, Some("ON")), "fsr-fg-proxy");
+        assert_eq!(
+            parse_backend_label(None, None, Some("TRUE")),
+            "fsr-fg-proxy"
+        );
         assert_eq!(parse_backend_label(None, None, Some("0")), "off");
+        assert_eq!(
+            parse_backend_label(Some("streamline"), Some("2"), None),
+            "xess-fg-proxy"
+        );
+        assert_eq!(
+            parse_backend_label(Some("ngx"), Some("2"), None),
+            "xess-fg-proxy"
+        );
         assert_eq!(
             parse_backend_label(None, Some("2"), Some("1")),
             "xess-fg-proxy"

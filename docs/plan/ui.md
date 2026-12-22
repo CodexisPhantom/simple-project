@@ -213,7 +213,8 @@ Implemented in `sixm-host` behind the default `spike` feature (deleted at M1 exi
   include only registered game-window swap chains; auxiliary swap chains are ignored by the
   predicate and do not dilute the composite ratio or dirty-rect readings. Backend labels parse
   `LARP_FG_BACKEND` (`ngx`/`streamline`), `LARP_XESS_FG` multipliers (2-6, optional `x`) and
-  `LARP_FSR_FG_PROXY` (`1`/`on`/`true`).
+  `LARP_FSR_FG_PROXY` (`1`/`on`/`true`), with XeSS taking precedence over `LARP_FG_BACKEND`
+  because `xefg::on()` suppresses the Streamline factory upgrade in both larp and larp-amd.
 - Measurement harness: `SIXM_SPIKE_OVERLAY=0`/`off`/`false` hides our draw (one atomic check in
   the hook, original present untouched); default visible; `present::set_overlay_visible` toggles
   it at runtime. 60 s PresentMon captures visible and hidden on the same machine and scene give
