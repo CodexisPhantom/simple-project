@@ -5,6 +5,7 @@
 //!   logs\<role>\                (Linux: $XDG_STATE_HOME/sixm, fallback ~/.local/state/sixm)
 //!   dumps\<role>-<pid>-<start-unix>.{txt,dmp}
 //!   status\
+//!   launch\
 //!   sessions\<session-id>\
 //! ```
 //!
@@ -100,6 +101,13 @@ pub fn status_dir() -> PathBuf {
     state_root().join("status")
 }
 
+/// `<root>/launch/`, holding the file by which the launcher tells the client
+/// which server to join (launcher.md §9.2). Takes no role, like
+/// [`status_dir`]: one side writes there and the other reads.
+pub fn launch_dir() -> PathBuf {
+    state_root().join("launch")
+}
+
 /// `<root>/sessions/<session-id>/`, holding that session's position logs and
 /// recordings. The id is rendered in decimal. Takes no role: §2.3 defines
 /// `sessions\<session-id>\` and M4-012 consumes `session_dir` for that
@@ -145,8 +153,8 @@ fn non_empty(value: Option<&OsStr>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Role, crash_record_path, data_dir, dump_dir, dump_file_name, log_dir, session_dir,
-        state_root_from, status_dir,
+        Role, crash_record_path, data_dir, dump_dir, dump_file_name, launch_dir, log_dir,
+        session_dir, state_root_from, status_dir,
     };
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
@@ -196,6 +204,12 @@ mod tests {
         // Nothing set: the same path, relative.
         let root = state_root_from(None, None, None);
         assert_eq!(root, PathBuf::from(".local").join("state").join("sixm"));
+    }
+
+    #[test]
+    fn launch_dir_sits_next_to_status_dir() {
+        assert_eq!(launch_dir().parent(), status_dir().parent());
+        assert_eq!(launch_dir(), data_dir(Role::Launcher).join("launch"));
     }
 
     #[test]

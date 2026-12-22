@@ -532,6 +532,9 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "digest"
@@ -1666,6 +1669,10 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+dependencies = [
+ "serde",
+ "serde_core",
+]
 
 [[package]]
 name = "serde"
@@ -1872,10 +1879,16 @@ dependencies = [
 name = "sixm-layers"
 version = "0.1.0"
 dependencies = [
+ "semver",
  "serde",
+ "serde_json",
  "sha2",
+ "sixm-proto",
  "thiserror",
+ "time",
  "toml",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1885,6 +1898,7 @@ dependencies = [
  "criterion",
  "quinn",
  "rcgen",
+ "sha2",
  "sixm-common",
  "sixm-proto",
  "sixm-telemetry",
@@ -1929,7 +1943,6 @@ dependencies = [
  "criterion",
  "ed25519-dalek",
  "serde",
- "sha2",
  "sixm-common",
  "sixm-net",
  "sixm-proto",
@@ -1948,9 +1961,11 @@ dependencies = [
  "sixm-proto",
  "sixm-security",
  "sixm-telemetry",
+ "sixm-world",
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2504,6 +2519,18 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "uuid"
+version = "1.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
+dependencies = [
+ "getrandom 0.4.4",
+ "js-sys",
+ "serde_core",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "version_check"

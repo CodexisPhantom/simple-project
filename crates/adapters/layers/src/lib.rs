@@ -4,31 +4,41 @@
 //! # Owns
 //! The profile schema (`data/layers/*.toml`), embedded profile loading, resolution of the declared
 //! mods folders and install folder against an injected [`locate::Environment`], and fingerprint
-//! scoring with the one-unique-match rule (ADR-0026, M1-011 spike 11).
+//! scoring with the one-unique-match rule (ADR-0026, M1-011 spike 11). The two files the launcher
+//! and the client exchange through a layer: the launch file ([`handoff`], both sides) and the
+//! launcher's view of the status file ([`status`]), and the server address they carry ([`target`]).
 //!
 //! # Must not
-//! Start processes, write files or load DLLs (the `install` feature is reserved for M5 and is empty
-//! here). Know how a layer loads or runs SixM; that loading contract stays in `sixm-host`. Depend on
-//! `crates/core/` adapters or apps (layering rule 1).
+//! Start processes, load DLLs, or write any file but the launch file (the `install` feature is
+//! reserved for M5 and is empty here). Know how a layer loads or runs SixM; that loading contract
+//! stays in `sixm-host`. Depend on `crates/core/` adapters or apps (layering rule 1).
 //!
 //! # Depends on
-//! `serde`, `toml`, `thiserror` and `sha2`; cross-platform, with no `#![cfg(windows)]` (ADR-0026).
+//! `sixm-proto` for the default port; `serde`, `serde_json`, `toml`, `semver`, `time`, `uuid`,
+//! `tracing`, `thiserror` and `sha2`; cross-platform, with no `#![cfg(windows)]` (ADR-0026).
 //!
 //! # Entry points
 //! [`profile`], [`all_profiles`], [`load_profile`], [`load_profiles`], [`LayerProfile`],
 //! [`LayerId`], [`locate::resolve_folders`], [`locate::exe_candidates`], [`detect::detect`],
-//! [`detect::candidate_roots`] and [`scan::scan`].
+//! [`detect::candidate_roots`], [`scan::scan`], [`handoff::write_pending`], [`handoff::consume`],
+//! [`status::read`], [`status::watch`] and [`ConnectTarget`].
 #![forbid(unsafe_code)]
 
+pub mod channel;
 pub mod detect;
 pub mod error;
+pub mod handoff;
 pub mod layer;
 pub mod locate;
 pub mod profile;
 pub mod scan;
+pub mod status;
+pub mod target;
 
+pub use channel::Channel;
 pub use detect::{Detection, FingerprintDigest, UnknownReason};
 pub use error::{Error, Result};
+pub use handoff::LaunchRequest;
 pub use layer::{
     DisableEnv, Evidence, Executables, Fingerprint, FolderKind, FolderSpec, GAME_EXE_PLACEHOLDER,
     LayerCapabilities, LayerId, LayerProfile, ModsSpec, PROFILE_SCHEMA, StartSpec, SupportSpec,
@@ -37,3 +47,5 @@ pub use layer::{
 pub use locate::{Environment, ModsFolders, exe_candidates, find_executable, resolve_folders};
 pub use profile::{all_profiles, load_profile, load_profiles, override_dir, parse_profile};
 pub use scan::{Scan, ScanLimits};
+pub use status::Status;
+pub use target::{AddressError, ConnectOrigin, ConnectTarget};
