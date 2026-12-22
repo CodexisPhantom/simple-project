@@ -1,0 +1,21 @@
+[package]
+name = "sixm-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "sixm"
+path = "src/main.rs"
+
+[dependencies]
+sixm-resources = { path = "../../crates/core/resources", version = "0.1.0" }
+sixm-scripting = { path = "../../crates/core/scripting", version = "0.1.0" }
+sixm-security = { path = "../../crates/core/security", version = "0.1.0" }
+sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
+
+[lints]
+workspace = true
