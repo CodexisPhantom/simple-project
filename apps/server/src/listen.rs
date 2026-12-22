@@ -4,14 +4,12 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use sixm_net::handshake::{Accepted, ServerSettings, accept};
-use sixm_net::queue::Consumer;
+use sixm_net::handshake::{ServerSettings, accept};
 use sixm_net::record::RecordHandle;
 use sixm_net::{
-    Closed, ConnectionLike, NetConfig, NetError, QuinnTransport, Result, ServerIdentity,
-    SessionRegistry, Transport,
+    ConnectionLike, NetConfig, NetError, QuinnTransport, Result, ServerIdentity, SessionRegistry,
+    Transport,
 };
-use sixm_proto::ControlMessage;
 use sixm_telemetry::metrics::{Registry, export};
 use tokio::sync::oneshot;
 
@@ -75,9 +73,13 @@ async fn serve(
         tokio::spawn(async move {
             match accept(&conn, &registry, &settings, || sim.tick()).await {
                 Ok(accepted) => {
-                    let session = accepted.admission.session.id;
-                    let control = sim.join(session).await;
-                    let end = hold(&conn, accepted, control).await;
+                    let admission = accepted.admission;
+                    let session = admission.session.id;
+                    // Only a ticket gives no name, until it carries the one of the account (M8).
+                    let name = admission.identity.name;
+                    let name = name.unwrap_or_else(|| format!("player {}", session.0));
+                    let link = sim.join(session, name).await;
+                    let end = link.run(&conn, accepted.stream).await;
                     registry
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -89,30 +91,6 @@ async fn serve(
                 }
             }
         });
-    }
-}
-
-/// Writes what the simulation sends to an admitted client until the connection ends.
-async fn hold<C: ConnectionLike>(
-    conn: &C,
-    mut client: Accepted,
-    mut control: Consumer<ControlMessage>,
-) -> Closed {
-    loop {
-        let message = tokio::select! {
-            end = conn.closed() => return end,
-            message = control.recv() => message,
-        };
-        let Some(message) = message else {
-            conn.close_with(0, "server stopping");
-            return conn.closed().await;
-        };
-        // Not raced against `closed`: a write in progress fails by itself when the connection ends.
-        if let Err(error) = client.stream.write_control(&message).await {
-            tracing::debug!(%error, "control stream lost");
-            conn.close_with(0, "control stream lost");
-            return conn.closed().await;
-        }
     }
 }
 
@@ -152,16 +130,18 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use sixm_common::Tick;
-    use sixm_net::handshake::{Joined, ServerSettings, join};
+    use sixm_common::{EntityId, Tick};
+    use sixm_net::handshake::{CLOSE_VALIDATION, Joined, ServerSettings, join};
     use sixm_net::{
-        CertificateVerifier, ConnectionLike, DevAuth, NetConfig, QuinnConnection, QuinnTransport,
-        SessionRegistry, Transport,
+        CertificateVerifier, Closed, ConnectionLike, DevAuth, NetConfig, QuinnConnection,
+        QuinnTransport, SessionRegistry, Transport,
     };
     use sixm_proto::limits::MAX_CONTROL_FRAME;
-    use sixm_proto::{ControlMessage, Hello, PINNED_BITCODE_WIRE, PROTOCOL, alpn, read_control};
+    use sixm_proto::{
+        ControlMessage, Hello, LeaveReason, PINNED_BITCODE_WIRE, PROTOCOL, alpn, read_control,
+    };
     use sixm_security::admission::AdmissionPolicy;
-    use sixm_sync::{Environment, EnvironmentConfig};
+    use sixm_sync::{Environment, EnvironmentConfig, Replica, SnapshotConfig};
     use sixm_telemetry::SystemClock;
     use sixm_telemetry::metrics::Registry;
     use sixm_world::World;
@@ -169,7 +149,8 @@ mod tests {
     use tokio::time::Instant;
 
     use super::{ephemeral_identity, serve};
-    use crate::sim::{SimMetrics, SimThread};
+    use crate::sim::tests::players;
+    use crate::sim::{Game, SimMetrics, SimThread};
 
     struct AnyCertificate;
 
@@ -179,72 +160,104 @@ mod tests {
         }
     }
 
-    /// A running server and one client that joined it.
-    struct Session {
+    /// A running server.
+    struct Server {
         registry: Arc<Mutex<SessionRegistry>>,
-        conn: QuinnConnection,
-        joined: Joined,
-        server: JoinHandle<sixm_net::Result<()>>,
+        address: SocketAddr,
+        task: JoinHandle<sixm_net::Result<()>>,
         _sim: SimThread,
     }
 
-    async fn session() -> Session {
-        let config = NetConfig::default();
-        let registry = Arc::new(Mutex::new(SessionRegistry::new(
-            config.clone(),
-            Box::new(DevAuth::default()),
-            Box::new(AdmissionPolicy::developer(8)),
-            Arc::new(SystemClock),
-        )));
-        let bind = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .and_then(|socket| socket.local_addr())
-            .expect("a free port");
-        let identity = ephemeral_identity().expect("certificate");
-        let transport = QuinnTransport::server(config.clone(), identity).expect("transport");
-        let metrics = SimMetrics::register(&Registry::new()).expect("metrics");
-        let environment = Environment::new(EnvironmentConfig::default(), Tick(0));
-        let (sim, _) =
-            SimThread::spawn(World::new(), environment, metrics, None).expect("simulation");
-        let (sessions, settings) = (Arc::clone(&registry), Arc::new(ServerSettings::default()));
-        let handle = sim.handle();
-        let server =
-            tokio::spawn(async move { serve(&transport, bind, sessions, settings, handle).await });
+    impl Server {
+        fn start() -> Self {
+            let config = NetConfig::default();
+            let registry = Arc::new(Mutex::new(SessionRegistry::new(
+                config.clone(),
+                Box::new(DevAuth::default()),
+                Box::new(AdmissionPolicy::developer(8)),
+                Arc::new(SystemClock),
+            )));
+            let address = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                .and_then(|socket| socket.local_addr())
+                .expect("a free port");
+            let identity = ephemeral_identity().expect("certificate");
+            let transport = QuinnTransport::server(config, identity).expect("transport");
+            let rows = Registry::new();
+            let metrics = SimMetrics::register(&rows).expect("metrics");
+            let game = Game {
+                world: World::new(),
+                environment: Environment::new(EnvironmentConfig::default(), Tick(0)),
+                players: players(&rows),
+            };
+            let (sim, _) = SimThread::spawn(game, metrics, None).expect("simulation");
+            let (sessions, settings) = (Arc::clone(&registry), Arc::new(ServerSettings::default()));
+            let handle = sim.handle();
+            let serving =
+                async move { serve(&transport, address, sessions, settings, handle).await };
+            Self {
+                registry,
+                address,
+                task: tokio::spawn(serving),
+                _sim: sim,
+            }
+        }
 
-        let client = QuinnTransport::client(config, Arc::new(AnyCertificate)).expect("client");
-        let conn = client.connect(bind, alpn()).await.expect("connect");
-        let hello = Hello {
-            protocol: PROTOCOL,
-            bitcode: PINNED_BITCODE_WIRE,
-            client_version: 1,
-            game_build_timestamp: 0,
-            game_build_hash: 0,
-            dev_name: Some("bot-1".to_owned()),
-            ticket: None,
-        };
-        let joined = join(&conn, &hello, Duration::from_secs(5)).await;
-        Session {
-            registry,
-            conn,
-            joined: joined.expect("joined"),
-            server,
-            _sim: sim,
+        async fn join(&self, name: &str) -> Client {
+            let config = NetConfig::default();
+            let transport = QuinnTransport::client(config, Arc::new(AnyCertificate));
+            let transport = transport.expect("client");
+            let conn = transport.connect(self.address, alpn()).await;
+            let conn = conn.expect("connect");
+            let hello = Hello {
+                protocol: PROTOCOL,
+                bitcode: PINNED_BITCODE_WIRE,
+                client_version: 1,
+                game_build_timestamp: 0,
+                game_build_hash: 0,
+                dev_name: Some(name.to_owned()),
+                ticket: None,
+            };
+            let joined = join(&conn, &hello, Duration::from_secs(5)).await;
+            Client {
+                conn,
+                joined: joined.expect("joined"),
+            }
+        }
+    }
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    struct Client {
+        conn: QuinnConnection,
+        joined: Joined,
+    }
+
+    impl Client {
+        async fn hear(&mut self) -> ControlMessage {
+            let mut frame = [0u8; MAX_CONTROL_FRAME];
+            let read = self.joined.stream.read_frame(&mut frame);
+            let len = tokio::time::timeout(Duration::from_secs(5), read)
+                .await
+                .expect("a message in time")
+                .expect("read");
+            read_control(&frame[..len]).expect("control message")
         }
     }
 
     /// The wiring end to end: a slot is taken by a join and given back by a disconnect.
     #[tokio::test]
     async fn a_client_joins_and_its_slot_is_freed_when_it_leaves() {
-        let Session {
-            registry,
-            conn,
-            joined,
-            server,
-            _sim,
-        } = session().await;
-        assert_eq!(joined.welcome.session, 1);
+        let server = Server::start();
+        let client = server.join("bot-1").await;
+        let registry = &server.registry;
+        assert_eq!(client.joined.welcome.session, 1);
         assert_eq!(registry.lock().expect("registry").len(), 1);
 
-        conn.close_with(0, "bye");
+        client.conn.close_with(0, "bye");
         let freed = async {
             while !registry.lock().expect("registry").is_empty() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -254,32 +267,32 @@ mod tests {
             .await
             .expect("the slot is freed");
         assert_eq!(registry.lock().expect("registry").retained_len(), 1);
-        server.abort();
     }
 
     #[tokio::test]
     async fn a_client_is_told_the_environment_then_the_tick_once_per_second() {
-        let mut session = session().await;
+        let server = Server::start();
+        let mut client = server.join("bot-1").await;
+        let first = client.hear().await;
+        assert!(
+            matches!(first, ControlMessage::Environment { .. }),
+            "{first:?}"
+        );
+        let second = client.hear().await;
+        assert!(
+            matches!(second, ControlMessage::EntitySpawned { .. }),
+            "its ped: {second:?}"
+        );
         let mut heard = Vec::new();
-        for index in 0..5 {
-            let mut frame = [0u8; MAX_CONTROL_FRAME];
-            let read = session.joined.stream.read_frame(&mut frame);
-            let len = tokio::time::timeout(Duration::from_secs(5), read)
-                .await
-                .expect("a message in time")
-                .expect("read");
-            let message = read_control(&frame[..len]).expect("control message");
-            if index == 0 {
-                assert!(
-                    matches!(message, ControlMessage::Environment { .. }),
-                    "{message:?}"
-                );
-                continue;
+        while heard.len() < 4 {
+            match client.hear().await {
+                ControlMessage::TimeSync { server_tick, .. } => {
+                    heard.push((Instant::now(), server_tick));
+                }
+                // This client never says anything.
+                ControlMessage::OwnershipRevoked { .. } => {}
+                other => panic!("{other:?}"),
             }
-            let ControlMessage::TimeSync { server_tick, .. } = message else {
-                panic!("{message:?}");
-            };
-            heard.push((Instant::now(), server_tick));
         }
         for pair in heard.windows(2) {
             assert_eq!(pair[1].1 - pair[0].1, 30, "ticks between two messages");
@@ -289,6 +302,49 @@ mod tests {
                 "{gap:?} between two messages"
             );
         }
-        session.server.abort();
+    }
+
+    /// Bytes both ways, over the real transport.
+    #[tokio::test]
+    async fn two_clients_are_told_about_each_other_and_a_cheat_is_closed() {
+        let server = Server::start();
+        let mut first = server.join("bot-1").await;
+        let second = server.join("bot-2").await;
+        let mut replica = Replica::new(&SnapshotConfig::default());
+        let mut names = Vec::new();
+        while names.is_empty() || replica.remote().count() == 0 {
+            match first.hear().await {
+                ControlMessage::EntitySpawned {
+                    entity,
+                    kind,
+                    model,
+                } => {
+                    let entity = EntityId::from_bits(entity);
+                    replica.spawned(entity, kind, model).expect("room");
+                }
+                ControlMessage::PlayerJoined { session, name } => names.push((session, name)),
+                _ => {}
+            }
+            // The own ped is known first, from the echo.
+            let datagram = first.conn.recv_datagram().await.expect("a datagram");
+            // Before its `EntitySpawned` a datagram cannot be read.
+            let _ = replica.receive(datagram.as_slice());
+        }
+        assert_eq!(names, [(2, "bot-2".to_owned())]);
+
+        for _ in 0..20 {
+            second.conn.send_datagram(&[0xff; 9]).expect("sent");
+        }
+        let closed = tokio::time::timeout(Duration::from_secs(5), second.conn.closed()).await;
+        let Closed::ByPeer { code, .. } = closed.expect("in time") else {
+            panic!("not closed by the server");
+        };
+        assert_eq!(code, u64::from(CLOSE_VALIDATION));
+        let left = loop {
+            if let ControlMessage::PlayerLeft { session, reason } = first.hear().await {
+                break (session, reason);
+            }
+        };
+        assert_eq!(left, (2, LeaveReason::Validation));
     }
 }

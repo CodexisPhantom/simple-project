@@ -9,15 +9,17 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use sixm_common::logging::Throttle;
-use sixm_common::{SessionId, Tick};
-use sixm_net::queue::{Consumer, Producer, PushError, queue};
+use sixm_common::{ClientId, SessionId, Tick};
+use sixm_net::queue::{Consumer, Producer, queue};
 use sixm_net::record::RecordHandle;
 use sixm_proto::ControlMessage;
-use sixm_sync::Environment;
+use sixm_sync::{Environment, Players};
 use sixm_telemetry::metrics::{Counter, Gauge, Histogram, PER_TICK_BOUNDS_US, Registry, names};
 use sixm_telemetry::{Clock, SystemClock};
 use sixm_world::{World, WorldTick};
 use tokio::sync::oneshot;
+
+use crate::link::{self, ClientLink, Ending, NetLink, link};
 
 /// Name of the simulation thread.
 pub const THREAD_NAME: &str = "sixm-sim";
@@ -29,15 +31,15 @@ const TICK_BUDGET_US: i64 = 16_600;
 const MAX_BACKLOG: i64 = TICK_HZ as i64;
 /// Players that may wait for the next tick to start.
 const JOIN_QUEUE: usize = 64;
-/// Control messages one client may have waiting to be written.
-const CONTROL_QUEUE: usize = 64;
 /// The routing bucket of every player, until scripts can move them (M6).
 const BUCKET: u16 = 0;
 
-/// A client that finished its handshake, and the way to its control stream.
-struct Client {
-    session: SessionId,
-    control: Producer<ControlMessage>,
+/// What a server simulates.
+pub struct Game {
+    /// The world, with what is in it before anyone joins.
+    pub world: World,
+    pub environment: Environment,
+    pub players: Players,
 }
 
 /// The simulation's rows of the metric table (observability.md §5.3).
@@ -87,10 +89,11 @@ impl Pacer for SystemClock {
 struct Simulation {
     world: WorldTick,
     environment: Environment,
+    players: Players,
     /// Environment messages of this tick, by bucket.
     announcements: Vec<(u16, ControlMessage)>,
-    clients: Vec<Client>,
-    joins: Consumer<Client>,
+    clients: Vec<(ClientId, ClientLink)>,
+    joins: Consumer<ClientLink>,
     tick: Arc<AtomicU32>,
     recorder: Option<RecordHandle>,
     metrics: SimMetrics,
@@ -115,37 +118,103 @@ impl Simulation {
         self.metrics
             .queue_depth
             .set(i64::try_from(self.joins.len()).unwrap_or(i64::MAX));
-        for client in self.joins.drain() {
-            // Its queue is empty, or its connection ended already: the next one finds out.
-            client.control.push(self.environment.enter(BUCKET, tick));
-            self.clients.push(client);
-        }
-
-        // Client updates arrive with their validation (M4-004): an unchecked one
-        // must not reach the world.
+        // Moves the clock of the world. What the clients say goes through `players`, which checks
+        // it: nothing unchecked may be queued here.
         self.world.advance(tick, std::iter::empty());
+        self.admit(tick);
+        self.receive(tick);
+        self.part(tick);
 
-        self.environment.tick(tick, &mut self.announcements);
-        for (_, message) in self.announcements.drain(..) {
-            for client in &self.clients {
-                client.control.push(message.clone());
+        let world = self.world.world_mut();
+        self.players.tick(world, tick);
+        for notice in self.players.notices() {
+            if let Some(link) = find(&mut self.clients, notice.client) {
+                link.tell(notice.message);
             }
         }
-
-        self.clients.retain(|client| {
-            // Spread over the second by session, so that ticks stay even.
-            let due = tick.0.wrapping_add(client.session.0) % u32::from(TICK_HZ) == 0;
-            // The queue closes when the connection ends: the client is then gone.
-            !due || client.control.push(ControlMessage::TimeSync {
-                server_tick: tick.0,
-                // No client tick is known before the first state update (M4-004).
-                client_tick: 0,
-            })
+        self.players.send(world, tick, |client, datagram| {
+            if let Some(link) = find(&mut self.clients, client) {
+                link.send(datagram);
+            }
         });
+        self.announce(tick);
+
         self.metrics.players.set(self.clients.len() as i64);
         self.metrics
             .entities
             .set(self.world.world().live_count() as i64);
+    }
+
+    /// Lets the new clients in.
+    fn admit(&mut self, tick: Tick) {
+        for mut link in self.joins.drain() {
+            let world = self.world.world_mut();
+            let Some(client) = self.players.join(world, link.session, &link.name, tick) else {
+                tracing::error!(session = link.session.0, "no room for the ped of a player");
+                link.end(Ending::WorldFull);
+                continue;
+            };
+            link.tell(self.environment.enter(BUCKET, tick));
+            self.clients.push((client, link));
+        }
+    }
+
+    /// Takes what the clients sent since the last tick.
+    fn receive(&mut self, tick: Tick) {
+        let world = self.world.world_mut();
+        for (client, link) in &mut self.clients {
+            // Nothing more of a client is looked at once it broke the rules too often.
+            let mut stays = true;
+            for message in link.messages.drain() {
+                stays = stays && self.players.receive_control(world, *client, &message, tick);
+            }
+            let (datagrams, flooded) = link.inbox.take();
+            for datagram in datagrams {
+                let bytes = datagram.as_slice();
+                stays = stays && self.players.receive_datagram(world, *client, bytes, tick);
+            }
+            if flooded {
+                stays = stays && self.players.flooded(*client, tick);
+            }
+            if !stays {
+                tracing::warn!(
+                    session = link.session.0,
+                    "session ended: too many rejections"
+                );
+                link.end(Ending::Validation);
+            }
+        }
+    }
+
+    /// Takes the clients that are gone out of the world.
+    fn part(&mut self, tick: Tick) {
+        let world = self.world.world_mut();
+        self.clients.retain_mut(|(client, link)| {
+            let Some(reason) = link.gone() else {
+                return true;
+            };
+            self.players.leave(world, *client, reason, tick);
+            false
+        });
+    }
+
+    /// Tells the clients what changed in the environment, and the time once per second.
+    fn announce(&mut self, tick: Tick) {
+        self.environment.tick(tick, &mut self.announcements);
+        for (_, message) in self.announcements.drain(..) {
+            for (_, link) in &mut self.clients {
+                link.tell(message.clone());
+            }
+        }
+        for (client, link) in &mut self.clients {
+            // Spread over the second by session, so that ticks stay even.
+            if tick.0.wrapping_add(link.session.0) % u32::from(TICK_HZ) == 0 {
+                link.tell(ControlMessage::TimeSync {
+                    server_tick: tick.0,
+                    client_tick: self.players.input_tick(*client).0,
+                });
+            }
+        }
     }
 
     /// Runs `step` 30 times per second until `stop` is set.
@@ -203,10 +272,15 @@ impl Simulation {
     }
 }
 
+fn find(clients: &mut [(ClientId, ClientLink)], client: ClientId) -> Option<&mut ClientLink> {
+    let mut links = clients.iter_mut();
+    links.find_map(|(id, link)| (*id == client).then_some(link))
+}
+
 /// What the network tasks hold of the simulation.
 #[derive(Clone)]
 pub struct SimHandle {
-    joins: Producer<Client>,
+    joins: Producer<ClientLink>,
     tick: Arc<AtomicU32>,
     dropped: Counter,
 }
@@ -217,17 +291,12 @@ impl SimHandle {
         Tick(self.tick.load(Ordering::Relaxed))
     }
 
-    /// Hands a new client over and returns what the simulation will tell it.
-    /// Dropping that end is how the simulation learns that the client left.
-    pub async fn join(&self, session: SessionId) -> Consumer<ControlMessage> {
-        let (control, messages) = queue(CONTROL_QUEUE, self.dropped);
-        let mut client = Client { session, control };
-        // A join must not be lost. The queue is empty again after one tick.
-        while let Err(PushError::Full(back)) = self.joins.try_push(client) {
-            client = back;
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        messages
+    /// Hands a new client over and returns the end its network task runs.
+    pub async fn join(&self, session: SessionId, name: String) -> NetLink {
+        let (client, net) = link(session, name, Arc::new(SystemClock), self.dropped);
+        // A join must not be lost.
+        link::push(&self.joins, client).await;
+        net
     }
 }
 
@@ -239,11 +308,10 @@ pub struct SimThread {
 }
 
 impl SimThread {
-    /// Starts the thread on `world`, under the sky of `environment`. The receiver resolves when the
-    /// thread ends, which before [`SimThread`] is dropped means that it failed.
+    /// Starts the thread on `game`. The receiver resolves when the thread ends, which before
+    /// [`SimThread`] is dropped means that it failed.
     pub fn spawn(
-        world: World,
-        environment: Environment,
+        game: Game,
         metrics: SimMetrics,
         recorder: Option<RecordHandle>,
     ) -> std::io::Result<(Self, oneshot::Receiver<()>)> {
@@ -254,8 +322,9 @@ impl SimThread {
             dropped: metrics.dropped,
         };
         let mut simulation = Simulation {
-            world: WorldTick::new(world),
-            environment,
+            world: WorldTick::new(game.world),
+            environment: game.environment,
+            players: game.players,
             announcements: Vec::with_capacity(1),
             clients: Vec::new(),
             joins: new_clients,
@@ -300,4 +369,4 @@ impl Drop for SimThread {
 
 #[cfg(test)]
 #[path = "sim/tests.rs"]
-mod tests;
+pub mod tests;
