@@ -843,14 +843,14 @@ decoder in `sixm-security::event` implements both:
 | Declaration | Accepts | Size bound |
 |---|---|---|
 | `bool` | boolean | 1 byte |
-| `u8`, `u16`, `u32`, `i64`, and the same with `:a..b` | an integer in the type's range | 1 to 9 bytes |
-| `f32`, `f64`, `f32:a..b`, `f64:a..b` | a finite number in range | 4 or 9 bytes |
+| `u8`, `u16`, `u32`, `i64`, and the same with `:a..b` | an integer in the type's range | 2 to 9 bytes |
+| `f32`, `f64`, `f32:a..b`, `f64:a..b` | a finite number in range | 5 or 9 bytes |
 | `string`, `string:n..m` | UTF-8 string of n to m bytes, at most `max_payload` | the declared max |
-| `player`, `entity` | an id, existence checked by the host | 9 bytes |
+| `player`, `entity` | an id, existence checked by the host | 5 bytes |
 | `vector3` | `{x, y, z}` numbers | 13 bytes |
-| `enum(a,b,c)` | one of the literals | 1 byte index |
+| `enum(a,b,c)` | one of the literals | 2 bytes, the second is the index |
 | `list<u32>`, `list<string:n..m>`, `list<entity>` | an array of at most 64 elements | 64 × element |
-| `optional<T>` | `T` or `nil` | 1 byte + T |
+| `optional<T>` | `T` or `nil` | T, or nothing when absent |
 
 Whole-payload caps: 32 fields, 1 KiB serialized, field name ≤ 64 bytes, 64 elements per list. A
 declaration that breaks a cap is a manifest error at start (initial; derivation: 64 inbound events/s
@@ -1327,19 +1327,20 @@ pub struct EventSchema { /* name, direction, fields, max_payload, rate, burst */
 impl EventSchema {
     /// Validates the wire bytes and decodes them. Runs before any Lua call, so a bad payload is a
     /// rejected message, never a host call with garbage.
-    pub fn validate(&self, bytes: &[u8]) -> Result<Payload, SchemaViolation>;
+    pub fn validate<'a>(&'a self, bytes: &'a [u8]) -> Result<Payload<'a>, SchemaViolation>;
     /// Encodes a payload built from Lua values, for the sending side of the same schema.
     pub fn encode(&self, payload: &Payload) -> Result<Vec<u8>, SchemaViolation>;
 }
 
-pub struct Payload { pub fields: Vec<(Name, Scalar)> }   // Name is capped at 64 bytes
+/// Borrows from the wire bytes, so a refused or accepted payload allocates nothing.
+pub struct Payload<'a> { /* `get(name)`, `iter()` over `(&str, Scalar)` */ }
 
-pub enum Scalar {
-    Bool(bool), Int(i64), Float(f64), Text(String), Position(Vector3),
-    Entity(EntityId), Player(PlayerId), Texts(Vec<String>), Ints(Vec<i64>), Entities(Vec<EntityId>),
+pub enum Scalar<'a> {
+    Bool(bool), Int(i64), Float(f64), Text(&'a str), Literal(&'a str), Position([f32; 3]),
+    Entity(EntityId), Player(PlayerId), List(ListValue<'a>),
 }
 
-pub struct SchemaViolation { pub field: Name, pub kind: ViolationKind }
+pub struct SchemaViolation { pub field: FieldName, pub kind: ViolationKind }   // name <= 64 bytes
 
 // sixm-security::rate — one instance per side, swept; the buckets and their defaults are §10.1's.
 pub struct RateLimiter { /* token buckets per BucketKey */ }
