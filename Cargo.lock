@@ -1948,9 +1948,11 @@ dependencies = [
  "sixm-proto",
  "sixm-security",
  "sixm-telemetry",
+ "sixm-world",
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
