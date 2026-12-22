@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sixm_client_core::{ClientFrame, FrameStats, GameEnd, Held, NetEnd, Outgoing, PositionLogs};
+use sixm_client_core::{
+    ClientFrame, ClientMetrics, FrameStats, GameEnd, Held, NetEnd, Outgoing, PositionLogs,
+};
 use sixm_common::Tick;
 use sixm_game_api::fake::FakeGame;
 use sixm_game_api::{Game, Vec3};
@@ -80,6 +82,11 @@ impl Bot {
             counts: Counts::default(),
             clock,
         }
+    }
+
+    /// Counts what a client counts, from now on.
+    pub fn count_into(&mut self, metrics: ClientMetrics) {
+        self.frame.count_into(metrics);
     }
 
     /// Handles a message of the control stream.
