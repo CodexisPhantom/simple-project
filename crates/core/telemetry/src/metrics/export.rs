@@ -39,31 +39,47 @@ pub fn log_line(samples: &[Sample]) -> String {
     out
 }
 
-/// Render the snapshot as a plain tab-separated console table with one row per
-/// metric and p50/p95/p99 (plus max) columns for histograms.
+/// Render the snapshot as a console table with one row per metric and
+/// p50/p95/p99 (plus max) columns for histograms, whose value is their count.
 pub fn table(samples: &[Sample]) -> String {
-    let mut out = String::from("NAME\tKIND\tUNIT\tVALUE\tP50\tP95\tP99\tMAX\n");
-    for sample in samples {
-        let unit = unit_for(sample.name());
-        match sample {
-            Sample::Counter { name, value } => {
-                let _ = writeln!(out, "{name}\tcounter\t{unit}\t{value}\t-\t-\t-\t-");
+    const HEADER: [&str; 8] = ["NAME", "KIND", "UNIT", "VALUE", "P50", "P95", "P99", "MAX"];
+    /// Columns of text, before those of numbers.
+    const TEXT_COLUMNS: usize = 3;
+
+    let mut rows = vec![HEADER.map(str::to_owned)];
+    rows.extend(samples.iter().map(|sample| {
+        let (kind, value, rest) = match sample {
+            Sample::Counter { value, .. } => ("counter", value.to_string(), None),
+            Sample::Gauge { value, .. } => ("gauge", value.to_string(), None),
+            Sample::Histogram { histogram, .. } => {
+                let [p50, p95, p99] = [0.50, 0.95, 0.99].map(|q| histogram.percentile(q));
+                let rest = [p50, p95, p99, histogram.max()];
+                ("histogram", histogram.count().to_string(), Some(rest))
             }
-            Sample::Gauge { name, value } => {
-                let _ = writeln!(out, "{name}\tgauge\t{unit}\t{value}\t-\t-\t-\t-");
-            }
-            Sample::Histogram { name, histogram } => {
-                let _ = writeln!(
-                    out,
-                    "{name}\thistogram\t{unit}\t{}\t{}\t{}\t{}\t{}",
-                    histogram.count(),
-                    histogram.percentile(0.50),
-                    histogram.percentile(0.95),
-                    histogram.percentile(0.99),
-                    histogram.max(),
-                );
-            }
+        };
+        let [p50, p95, p99, max] = rest.map_or([const { String::new() }; 4], |rest| {
+            rest.map(|n| n.to_string())
+        });
+        let (name, unit) = (sample.name(), unit_for(sample.name()));
+        let text = [name, kind, unit].map(str::to_owned);
+        let [name, kind, unit] = text;
+        [name, kind, unit, value, p50, p95, p99, max]
+    }));
+
+    let widths: [usize; HEADER.len()] =
+        std::array::from_fn(|column| rows.iter().map(|row| row[column].len()).max().unwrap_or(0));
+    let mut out = String::new();
+    for row in &rows {
+        let start = out.len();
+        for (column, (cell, width)) in row.iter().zip(widths).enumerate() {
+            let _ = if column < TEXT_COLUMNS {
+                write!(out, "{cell:<width$}  ")
+            } else {
+                write!(out, "{cell:>width$}  ")
+            };
         }
+        out.truncate(start + out[start..].trim_end().len());
+        out.push('\n');
     }
     out
 }
@@ -187,13 +203,31 @@ mod tests {
         let samples = sample_snapshot();
         let rendered = table(&samples);
         let lines: Vec<&str> = rendered.lines().collect();
-        assert_eq!(lines[0], "NAME\tKIND\tUNIT\tVALUE\tP50\tP95\tP99\tMAX");
         assert_eq!(lines.len(), samples.len() + 1);
-        assert!(
-            lines[1].contains("sixm_client_frame_cost_us\thistogram\tus\t2\t100\t500\t500\t300")
+        let cells: Vec<Vec<&str>> = lines
+            .iter()
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        assert_eq!(cells[0].join(" "), "NAME KIND UNIT VALUE P50 P95 P99 MAX");
+        assert_eq!(
+            cells[1].join(" "),
+            "sixm_client_frame_cost_us histogram us 2 100 500 500 300"
         );
-        assert!(lines[2].contains("sixm_client_log_lines_dropped_total\tcounter\tlines\t3"));
-        assert!(lines[3].contains("sixm_client_ram_private_mb\tgauge\tMiB\t-5"));
+        assert_eq!(
+            cells[2].join(" "),
+            "sixm_client_log_lines_dropped_total counter lines 3"
+        );
+        assert_eq!(
+            cells[3].join(" "),
+            "sixm_client_ram_private_mb gauge MiB -5"
+        );
+
+        // The columns line up: text on the left, numbers on the right.
+        let kind = lines[0].find("KIND").expect("a header");
+        assert!(lines[1..].iter().all(|line| !line[kind..].starts_with(' ')));
+        let value = lines[0].find("VALUE").expect("a header") + "VALUE".len();
+        assert_eq!(&lines[2][value - 2..], " 3");
+        assert_eq!(&lines[3][value - 2..], "-5");
     }
 
     #[test]

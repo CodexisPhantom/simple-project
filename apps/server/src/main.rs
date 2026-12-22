@@ -9,9 +9,10 @@
 //!
 //! # Depends on
 //! `sixm-common` for config loading and logging setup, `sixm-telemetry` for
-//! crash reporting and the clock, `sixm-net` for the transport, the handshake and
-//! the session registry, `sixm-world` for the world the simulation thread ticks, `sixm-proto` for the default port,
-//! `sixm-security` for the admission policy and `sixm-resources` for `server.cfg` (apps -> core).
+//! crash reporting, the clock, the metrics and the console, `sixm-net` for the
+//! transport, the handshake and the session registry, `sixm-world` for the world
+//! the simulation thread ticks, `sixm-proto` for the default port, `sixm-security`
+//! for the admission policy and `sixm-resources` for `server.cfg` (apps -> core).
 //!
 //! # Entry points
 //! `main`.
@@ -30,8 +31,8 @@ use std::sync::{Arc, Mutex};
 use sixm_common::{Config, Error, Role};
 use sixm_net::record::{CaptureRole, RecordMetrics, Recording};
 use sixm_net::{NetConfig, NetError, SessionRegistry};
-use sixm_telemetry::SystemClock;
 use sixm_telemetry::metrics::Registry;
+use sixm_telemetry::{Console, SystemClock, console};
 
 use crate::config::ServerSections;
 use crate::sim::{SimMetrics, SimThread};
@@ -137,6 +138,12 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let input = std::io::BufReader::new(std::io::stdin());
+    if let Err(error) =
+        console::metrics(Console::default(), metrics.reader()).spawn(input, std::io::stdout())
+    {
+        tracing::warn!(%error, "there is no console");
+    }
     let recording = match args
         .record
         .map(|path| recording::start(&path, args.record_max_mb, &settings, record_metrics))

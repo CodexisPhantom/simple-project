@@ -6,8 +6,8 @@
 //! the fixed table order, with any table-unknown name after it in name order,
 //! so the output does not depend on registration order.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{BUCKET_SLOTS, Counter, Gauge, Histogram, HistogramInner, Sample};
 use crate::error::{Error, Result};
@@ -380,14 +380,30 @@ impl Entry {
 /// `Copy` and `'static`; recording never locks or allocates. Registration and
 /// snapshots take a short mutex that no writer ever touches.
 pub struct Registry {
-    entries: Mutex<Vec<Entry>>,
+    entries: Arc<Mutex<Vec<Entry>>>,
+}
+
+/// Reads the metrics of a [`Registry`], and can neither register nor change one.
+#[derive(Clone)]
+pub struct MetricsReader {
+    entries: Arc<Mutex<Vec<Entry>>>,
+}
+
+impl MetricsReader {
+    /// The same as [`Registry::snapshot`].
+    pub fn snapshot(&self, out: &mut Vec<Sample>) {
+        let entries = lock(&self.entries);
+        out.clear();
+        out.reserve(entries.len());
+        out.extend(entries.iter().map(Entry::sample));
+    }
 }
 
 impl Registry {
     /// Create an empty registry.
     pub fn new() -> Self {
         Self {
-            entries: Mutex::new(Vec::new()),
+            entries: Arc::default(),
         }
     }
 
@@ -454,16 +470,18 @@ impl Registry {
     /// Copy every registered metric into `out` (replacing its contents) in the
     /// fixed table order, with any other name after it in name order.
     pub fn snapshot(&self, out: &mut Vec<Sample>) {
-        let entries = self.lock();
-        out.clear();
-        out.reserve(entries.len());
-        out.extend(entries.iter().map(Entry::sample));
+        self.reader().snapshot(out);
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Entry>> {
-        self.entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// A handle for whoever shows the metrics. It also sees the ones registered later.
+    pub fn reader(&self) -> MetricsReader {
+        MetricsReader {
+            entries: Arc::clone(&self.entries),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Entry>> {
+        lock(&self.entries)
     }
 
     fn find_position(&self, entries: &[Entry], name: &'static str) -> Result<usize> {
@@ -479,6 +497,10 @@ impl Default for Registry {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn lock(entries: &Mutex<Vec<Entry>>) -> MutexGuard<'_, Vec<Entry>> {
+    entries.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn order_key(name: &str) -> (usize, &str) {
