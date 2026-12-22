@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::error::Result;
 use crate::manifest::Manifest;
 use camino::Utf8PathBuf;
 
@@ -56,5 +57,12 @@ impl ResourcePackage {
     /// The paths of resolved package files in canonical sorted order.
     pub fn file_paths(&self) -> Vec<&Utf8PathBuf> {
         self.files.iter().map(|file| &file.path).collect()
+    }
+
+    /// The contents of a file of the package, which have to be those it was loaded with. `None`
+    /// when the manifest does not name the file.
+    pub fn read(&self, path: &str) -> Option<Result<Vec<u8>>> {
+        let file = self.files.iter().find(|file| file.path == path)?;
+        Some(digest::read_again(self.root.path(), file))
     }
 }
