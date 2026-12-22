@@ -24,6 +24,10 @@ use crate::package::ResourcePackage;
 use crate::package::digest::{Digest, hex_encode};
 use crate::signature::{PackageSignature, parse_base64, parse_digest, parse_key_id};
 
+pub(crate) mod client;
+
+pub use client::{ClientTrust, Tier};
+
 /// Whom the operator trusts, and what may run.
 #[derive(Debug, Clone, Default)]
 pub struct TrustPolicy {
@@ -84,15 +88,7 @@ impl TrustPolicy {
         reject_unknown_keys(&table, &["publisher", "enabled"], "trust.toml")?;
         let mut policy = Self::default();
         for publisher in optional_array_tables(&table, "publisher")? {
-            let known = ["key_id", "public_key", "name", "revoked"];
-            reject_unknown_keys(publisher, &known, "publisher")?;
-            // For the reader of the file only.
-            optional_string(publisher, "name")?;
-            policy.add_publisher(
-                required_string(publisher, "key_id")?,
-                required_string(publisher, "public_key")?,
-                optional_bool(publisher, "revoked", false)?,
-            )?;
+            read_publisher(&mut policy.publishers, publisher, &[])?;
         }
         for enabled in optional_array_tables(&table, "enabled")? {
             policy.add_enabled(enabled)?;
@@ -102,7 +98,15 @@ impl TrustPolicy {
 
     /// Trusts the publisher of a `sv_trusted_key` line of `server.cfg`.
     pub fn trust(&mut self, key: &TrustedKey) -> Result<()> {
-        self.add_publisher(&key.key_id, &key.public_key, false)
+        let key = read_key(&key.key_id, &key.public_key)?;
+        add_publisher(&mut self.publishers, key, false);
+        Ok(())
+    }
+
+    /// The key of a publisher the operator trusts.
+    pub(crate) fn publisher(&self, key_id: KeyId) -> Option<&PublicKey> {
+        let publisher = self.publishers.get(&key_id)?;
+        (!publisher.revoked).then_some(&publisher.key)
     }
 
     /// Decides whether `package` may start. `signature` is its `resource.sig`, if it has one.
@@ -155,20 +159,6 @@ impl TrustPolicy {
         Ok(Trusted::Signed(key_id))
     }
 
-    /// The same key again changes nothing, except that a revocation stays.
-    fn add_publisher(&mut self, key_id: &str, public_key: &str, revoked: bool) -> Result<()> {
-        let key_id = parse_key_id(key_id)?;
-        let key = PublicKey::from_bytes(&parse_base64("public_key", public_key)?)
-            .map_err(|error| invalid_key("public_key", error.to_string()))?;
-        if key.key_id() != key_id {
-            let reason = format!("{key_id} is not the id of this key, {} is", key.key_id());
-            return Err(invalid_key("key_id", reason));
-        }
-        let publisher = self.publishers.entry(key_id);
-        publisher.or_insert(Publisher { key, revoked }).revoked |= revoked;
-        Ok(())
-    }
-
     fn add_enabled(&mut self, table: &toml::Table) -> Result<()> {
         reject_unknown_keys(table, &["name", "version", "key_id", "digest"], "enabled")?;
         let name = ResourceName::parse(required_string(table, "name")?)?;
@@ -189,4 +179,40 @@ impl TrustPolicy {
         }
         Ok(())
     }
+}
+
+/// Adds what a `[[publisher]]` says, which may have the keys `more` too.
+fn read_publisher(
+    publishers: &mut BTreeMap<KeyId, Publisher>,
+    table: &toml::Table,
+    more: &[&str],
+) -> Result<KeyId> {
+    let known = ["key_id", "public_key", "name", "revoked"];
+    reject_unknown_keys(table, &[&known, more].concat(), "publisher")?;
+    // For the reader of the file only.
+    optional_string(table, "name")?;
+    let key = read_key(
+        required_string(table, "key_id")?,
+        required_string(table, "public_key")?,
+    )?;
+    let key_id = key.key_id();
+    add_publisher(publishers, key, optional_bool(table, "revoked", false)?);
+    Ok(key_id)
+}
+
+fn read_key(key_id: &str, public_key: &str) -> Result<PublicKey> {
+    let key_id = parse_key_id(key_id)?;
+    let key = PublicKey::from_bytes(&parse_base64("public_key", public_key)?)
+        .map_err(|error| invalid_key("public_key", error.to_string()))?;
+    if key.key_id() != key_id {
+        let reason = format!("{key_id} is not the id of this key, {} is", key.key_id());
+        return Err(invalid_key("key_id", reason));
+    }
+    Ok(key)
+}
+
+/// The same key again changes nothing, except that a revocation stays.
+fn add_publisher(publishers: &mut BTreeMap<KeyId, Publisher>, key: PublicKey, revoked: bool) {
+    let publisher = publishers.entry(key.key_id());
+    publisher.or_insert(Publisher { key, revoked }).revoked |= revoked;
 }

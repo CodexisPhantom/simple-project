@@ -9,12 +9,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use semver::Version;
-use sixm_security::ResourceId;
 use sixm_security::admission::AdmissionMode;
-use sixm_security::capability::{Capability, CapabilitySet, Grant, GrantRule, MissingGrants, Side};
+use sixm_security::capability::{CapabilitySet, Grant, GrantRule, MissingGrants, Side};
+use sixm_security::{ResourceId, SigningKey};
 use thiserror::Error;
 
 pub use self::reload::Reload;
+use crate::config::Config;
 use crate::config::server_cfg::Action;
 use crate::error::Error;
 use crate::manifest::{LimitCaps, Manifest, ResourceName};
@@ -22,6 +23,7 @@ use crate::order::{OrderError, start_order};
 use crate::package::ResourcePackage;
 use crate::package::digest::{Digest, hex_encode};
 use crate::store::{Installed, Store};
+use crate::transfer::{NotOffered, Offer};
 use crate::trust::{TrustPolicy, Trusted};
 
 /// How much of a digest the operator sees: enough to tell two packages apart.
@@ -242,6 +244,28 @@ impl<B: Backend> Lifecycle<B> {
     pub fn package(&self, name: &ResourceName) -> Option<&Arc<ResourcePackage>> {
         let started = self.running.iter().find(|it| it.name() == name);
         started.map(|it| &it.installed.package)
+    }
+
+    /// What clients get of the resources that run (scripting.md §4.6), and which of them they do
+    /// without. `identity` is the key of the server's certificate.
+    pub fn offer(
+        &self,
+        identity: Option<&SigningKey>,
+        config: &Config,
+    ) -> (Offer, Vec<NotOffered>) {
+        let mut refused = Vec::new();
+        let mut packages = Vec::new();
+        for Started { installed, .. } in &self.running {
+            let manifest = &installed.package.manifest;
+            match self.policy.granted(manifest, Side::Client) {
+                Ok(capabilities) => packages.push((installed.clone(), capabilities)),
+                Err(error) => refused.push(NotOffered {
+                    resource: manifest.name.clone(),
+                    why: error.to_string(),
+                }),
+            }
+        }
+        Offer::new(packages, refused, &self.policy.trust, identity, config)
     }
 
     /// What happened since the last call, in order.
@@ -475,32 +499,31 @@ impl Policy {
     /// something it declares. It may also run the ones of others that the operator grants it, such
     /// as a chat does for its players.
     fn capabilities(&self, manifest: &Manifest) -> Result<CapabilitySet, LifecycleError> {
-        let commands = manifest
-            .commands
+        let mut effective = self.granted(manifest, Side::Server)?;
+        let rules = self.rules(manifest);
+        rules
             .iter()
-            .filter(|command| command.restricted);
-        let commands = commands.map(|command| Grant::Command(command.name.clone()));
-        // A manifest has none of another name.
-        let named = manifest.capabilities.iter();
-        let named = named.filter_map(|name| Capability::parse(name.as_str()).ok());
-        let declared: CapabilitySet = named.map(Grant::Capability).chain(commands).collect();
-        let declared = declared.on_side(Side::Server);
-        let rules = self
-            .grants
-            .iter()
-            .filter(|(name, _)| *name == manifest.name);
-        let rules: Vec<_> = rules.map(|(_, rule)| rule.clone()).collect();
-        let granted = CapabilitySet::granted(&declared, Side::Server, self.mode, &rules);
-        let effective = CapabilitySet::effective(&declared, &granted);
-        let mut effective = effective.map_err(|missing| LifecycleError::NotGranted {
-            resource: manifest.name.clone(),
-            missing,
-        })?;
-        let of_commands = rules
-            .iter()
-            .filter(|rule| matches!(rule.grant, Grant::Command(_)));
-        of_commands.for_each(|rule| effective.apply(rule));
+            .filter(|rule| matches!(rule.grant, Grant::Command(_)))
+            .for_each(|rule| effective.apply(rule));
         Ok(effective)
+    }
+
+    /// What a manifest declares for `side`, or an error when the operator does not grant all of it.
+    fn granted(&self, manifest: &Manifest, side: Side) -> Result<CapabilitySet, LifecycleError> {
+        let declared = manifest.declared(side);
+        let granted = CapabilitySet::granted(&declared, side, self.mode, &self.rules(manifest));
+        CapabilitySet::effective(&declared, &granted).map_err(|missing| {
+            LifecycleError::NotGranted {
+                resource: manifest.name.clone(),
+                missing,
+            }
+        })
+    }
+
+    fn rules(&self, manifest: &Manifest) -> Vec<GrantRule> {
+        let rules = self.grants.iter();
+        let rules = rules.filter(|(name, _)| *name == manifest.name);
+        rules.map(|(_, rule)| rule.clone()).collect()
     }
 }
 

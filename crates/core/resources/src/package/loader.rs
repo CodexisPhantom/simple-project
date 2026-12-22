@@ -8,6 +8,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::manifest::{MAX_MANIFEST_BYTES, Manifest};
+use crate::transfer::Advert;
 
 use super::digest::{self, Entry, MANIFEST_ENTRY_PATH};
 use super::{PackageRoot, ResourcePackage};
@@ -69,6 +70,48 @@ pub fn load_dir_with_config(root: &Path, config: &Config) -> Result<ResourcePack
         config.keep_contents,
         |path| read_declared_file(&canonical_root, path, config),
     )
+}
+
+/// The part of a package that a client has in the folder `root`. Every file has to be the one of
+/// `advert`, and the manifest has to name exactly those.
+pub(crate) fn load_client(root: &Path, advert: &Advert) -> Result<ResourcePackage> {
+    let mut manifest_raw = Vec::new();
+    let mut files = Vec::with_capacity(advert.files.len());
+    let root = std::fs::canonicalize(root)?;
+    for entry in &advert.files {
+        let bytes = digest::read_again(&root, entry)?;
+        if entry.path == MANIFEST_ENTRY_PATH {
+            manifest_raw = bytes;
+        } else {
+            files.push(entry.clone());
+        }
+    }
+    let manifest = Manifest::parse_bytes(&manifest_raw)?;
+    let invalid = |key: &str, reason: &str| Error::Manifest {
+        key: key.to_owned(),
+        reason: reason.to_owned(),
+    };
+    if (&manifest.name, &manifest.version) != (&advert.name, &advert.version) {
+        return Err(invalid("name", "it is another package than advertised"));
+    }
+    let of_client = manifest.client_paths();
+    if of_client != files.iter().map(|file| file.path.as_path()).collect() {
+        return Err(invalid("files", "they are not those that were advertised"));
+    }
+    if manifest.declared_paths().len() - of_client.len() != advert.withheld.len() {
+        return Err(invalid(
+            "server_scripts",
+            "it has other files than advertised",
+        ));
+    }
+    Ok(ResourcePackage {
+        manifest,
+        root: PackageRoot::from_canonical(root),
+        digest: advert.digest,
+        files,
+        manifest_raw,
+        contents: BTreeMap::new(),
+    })
 }
 
 /// The package whose files are `files`, which have to be exactly those its manifest names.

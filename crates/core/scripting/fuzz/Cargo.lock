@@ -985,9 +985,12 @@ dependencies = [
  "semver",
  "serde_json",
  "sha2",
+ "sixm-net",
+ "sixm-proto",
  "sixm-security",
  "sixm-telemetry",
  "thiserror",
+ "tokio",
  "toml",
  "tracing",
 ]

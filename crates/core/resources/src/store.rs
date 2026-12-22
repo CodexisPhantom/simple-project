@@ -15,6 +15,10 @@ use crate::package::ResourcePackage;
 use crate::package::loader::load_dir_with_config;
 use crate::signature::PackageSignature;
 
+pub mod cache;
+
+pub use cache::Cache;
+
 /// A package with its signature, if it has one. Neither is trusted yet.
 #[derive(Debug, Clone)]
 pub struct Installed {
