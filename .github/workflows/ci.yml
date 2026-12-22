@@ -185,8 +185,9 @@ jobs:
         run: rustup show
       - name: Install nightly toolchain
         run: rustup toolchain install nightly --profile minimal --component rust-src
-      # Not in install-action's manifests: it falls back to cargo-binstall, which fetches a prebuilt
-      # binary. Pinned to the version `cargo install` resolved before.
+      # Not in install-action's manifests: it falls back to cargo-binstall, which fetches the upstream
+      # prebuilt binary. Pinned to the version `cargo install` resolved before. That binary is a musl
+      # build and defaults to the musl target, so the fuzz step passes the gnu target explicitly.
       - name: Install cargo-fuzz
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
@@ -195,7 +196,7 @@ jobs:
         working-directory: crates/core/resources
         env:
           RUSTUP_TOOLCHAIN: nightly
-        run: cargo fuzz run manifest_parse -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1
+        run: cargo fuzz run manifest_parse --target x86_64-unknown-linux-gnu -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1
 
   fuzz-proto:
     name: fuzz (bitbuf)
@@ -210,8 +211,9 @@ jobs:
         run: rustup show
       - name: Install nightly toolchain
         run: rustup toolchain install nightly --profile minimal --component rust-src
-      # Not in install-action's manifests: it falls back to cargo-binstall, which fetches a prebuilt
-      # binary. Pinned to the version `cargo install` resolved before.
+      # Not in install-action's manifests: it falls back to cargo-binstall, which fetches the upstream
+      # prebuilt binary. Pinned to the version `cargo install` resolved before. That binary is a musl
+      # build and defaults to the musl target, so the fuzz step passes the gnu target explicitly.
       - name: Install cargo-fuzz
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
@@ -220,4 +222,4 @@ jobs:
         working-directory: crates/core/proto
         env:
           RUSTUP_TOOLCHAIN: nightly
-        run: cargo fuzz run bitbuf -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1
+        run: cargo fuzz run bitbuf --target x86_64-unknown-linux-gnu -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1
