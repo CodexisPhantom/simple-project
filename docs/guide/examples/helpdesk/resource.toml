@@ -1,0 +1,10 @@
+manifest_version = 1
+name = "helpdesk"
+version = "0.1.0"
+description = "Tells how busy the phones are"
+
+server_scripts = ["server/main.lua"]
+dependencies = ["phone@^1.2"]
+
+[[commands]]
+name = "calls"

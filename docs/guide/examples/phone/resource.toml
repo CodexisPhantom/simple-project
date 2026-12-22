@@ -1,0 +1,55 @@
+manifest_version = 1
+name = "phone"
+version = "1.2.0"
+author = "Example"
+description = "Players send each other messages"
+license = "MIT"
+
+shared_scripts = ["shared/config.lua"]
+client_scripts = ["client/main.lua"]
+server_scripts = ["server/main.lua"]
+
+files = ["data/contacts.json", "ui/index.html", "ui/app.js"]
+ui_page = "ui/index.html"
+
+capabilities = ["kvp.read", "kvp.write", "net.trigger", "players.read", "statebag.write", "ui.page"]
+
+[limits]
+memory_mb = 4
+threads = 16
+
+[[events]]
+name = "phone:send"
+direction = "client_to_server"
+rate = 2
+burst = 4
+fields = { to = "player", text = "string:1..280" }
+
+[[events]]
+name = "phone:receive"
+direction = "server_to_client"
+fields = { from = "string:1..64", text = "string:1..280" }
+
+[[exports]]
+name = "sent"
+side = "server"
+returns = "u32"
+
+[[commands]]
+name = "phone"
+
+[[commands]]
+name = "broadcast"
+restricted = true
+args = { repeats = "u8:1..3", text = "string:1..280" }
+
+[[ui_callbacks]]
+name = "message"
+direction = "script_to_page"
+fields = { from = "string:1..64", text = "string:1..280" }
+
+[[ui_callbacks]]
+name = "send"
+direction = "page_to_script"
+fields = { to = "u32", text = "string:1..280" }
+returns = "bool"
