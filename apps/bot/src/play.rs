@@ -25,6 +25,7 @@ use crate::live::{LiveDriver, Sighting, Stay};
 use crate::ram;
 use crate::report::Report;
 use crate::run::{self, RunError};
+use crate::scenario::cheat::Cheat;
 
 /// How long one bot waits for the one before it, so that their numbers are those of the sessions.
 const APART: Duration = Duration::from_millis(50);
@@ -122,6 +123,9 @@ fn play_with(driver: &mut LiveDriver, options: &Options) -> Result<Report, RunEr
     let recorded = recording.map(capture::finish);
     let samples = metrics.map(MetricsLog::finish).transpose()?;
     let mut report = played?;
+    if options.scenario.cheat(options.part) == Some(Cheat::Flood) && report.ended.is_none() {
+        return Err(RunError::FloodGoesOn);
+    }
     tracing::info!(stats = ?report.counts.slowest_frame, "the slowest frame");
     let does_something = |link: &SimConfig| [link.up, link.down] != [LinkConfig::default(); 2];
     report.link = Some(options.link).filter(does_something);
