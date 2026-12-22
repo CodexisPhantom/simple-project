@@ -2,63 +2,15 @@
 
 mod common;
 
-use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
-use common::Server;
-
-/// Writes a package: `more` goes into its manifest.
-fn write(folder: &Path, name: &str, more: &str, script: &str) {
-    let folder = folder.join("resources").join(name);
-    std::fs::create_dir_all(&folder).expect("a folder");
-    let manifest = format!(
-        "manifest_version = 1\nname = \"{name}\"\nversion = \"1.0.0\"\n\
-         server_scripts = [\"main.lua\"]\n{more}"
-    );
-    std::fs::write(folder.join("resource.toml"), manifest).expect("a manifest");
-    std::fs::write(folder.join("main.lua"), script).expect("a script");
-}
+use common::{Server, write};
 
 const DIAL: &str = "
     [[commands]]
     name = \"dial\"
     args = { number = \"u32:1..999\" }
 ";
-
-impl Server {
-    /// Types a line and reads the answer, which ends with `last`.
-    fn answers(&mut self, line: &str, last: &str) -> String {
-        self.type_line(line);
-        let mut answer = String::new();
-        while !answer.contains(last) {
-            answer.push_str(&self.read_line());
-        }
-        answer
-    }
-
-    /// Waits until a line of the log has `text`.
-    fn logs(&self, text: &str) {
-        let started = Instant::now();
-        loop {
-            let files = std::fs::read_dir(self.folder.join("logs"))
-                .into_iter()
-                .flatten();
-            let texts = files
-                .flatten()
-                .filter_map(|it| std::fs::read_to_string(it.path()).ok());
-            let log: String = texts.collect();
-            if log.contains(text) {
-                return;
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(20),
-                "no {text} in {log}"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-}
 
 #[test]
 fn the_operator_starts_restarts_and_stops_a_resource() {

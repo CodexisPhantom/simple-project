@@ -16,6 +16,7 @@ use sixm_net::queue::{Consumer, Producer, PushError, queue};
 use sixm_net::{Closed, ConnectionLike, NetError, Stream, StreamReader, StreamWriter};
 use sixm_proto::limits::MAX_CONTROL_FRAME;
 use sixm_proto::{ControlMessage, LeaveReason, read_control};
+use sixm_scripting::Violation;
 use sixm_telemetry::Clock;
 use sixm_telemetry::metrics::Counter;
 use tokio::sync::oneshot;
@@ -38,6 +39,8 @@ const CLOSE_REASON_WAIT: Duration = Duration::from_millis(500);
 pub enum Ending {
     /// The client broke the rules too often.
     Validation,
+    /// It sent net events that break a rule too often.
+    Events(Violation),
     /// The client does not read its control stream.
     TooSlow,
     /// There is no room for its ped.
@@ -48,6 +51,8 @@ impl Ending {
     fn code(self) -> (u32, &'static str) {
         match self {
             Self::Validation => (CLOSE_VALIDATION, "too many rejected updates"),
+            Self::Events(Violation::Rate) => (CLOSE_VALIDATION, "too many net events"),
+            Self::Events(Violation::Schema) => (CLOSE_VALIDATION, "event schema violations"),
             Self::TooSlow => (CLOSE_TOO_SLOW, "control stream not read"),
             Self::WorldFull => (0, "the world is full"),
         }
@@ -56,7 +61,7 @@ impl Ending {
     /// What the other players are told.
     fn leave_reason(self) -> LeaveReason {
         match self {
-            Self::Validation => LeaveReason::Validation,
+            Self::Validation | Self::Events(_) => LeaveReason::Validation,
             Self::TooSlow | Self::WorldFull => LeaveReason::Timeout,
         }
     }

@@ -13,6 +13,7 @@ use sixm_common::{ClientId, SessionId, Tick};
 use sixm_net::queue::{Consumer, Producer, queue};
 use sixm_net::record::RecordHandle;
 use sixm_proto::ControlMessage;
+use sixm_scripting::{Outgoing, Received};
 use sixm_sync::{Environment, Players};
 use sixm_telemetry::metrics::{Counter, Gauge, Histogram, PER_TICK_BOUNDS_US, Registry, names};
 use sixm_telemetry::{Clock, SystemClock};
@@ -54,6 +55,7 @@ pub struct SimMetrics {
     entities: Gauge,
     queue_depth: Gauge,
     dropped: Counter,
+    event_rejects: Counter,
 }
 
 impl SimMetrics {
@@ -67,7 +69,23 @@ impl SimMetrics {
             entities: registry.gauge(names::SERVER_ENTITIES)?,
             queue_depth: registry.gauge(names::SERVER_NET_QUEUE_DEPTH)?,
             dropped: registry.counter(names::SERVER_DATAGRAMS_DROPPED_TOTAL)?,
+            event_rejects: registry.counter(names::SERVER_EVENT_REJECTS_TOTAL)?,
         })
+    }
+
+    /// Counts what became of a net event, and says whether it ends the session.
+    fn net_event(&self, received: Received) -> Option<Ending> {
+        match received {
+            Received::Delivered | Received::Dropped => None,
+            Received::Refused(_) => {
+                self.event_rejects.add(1);
+                None
+            }
+            Received::Disconnect(violation) => {
+                self.event_rejects.add(1);
+                Some(Ending::Events(violation))
+            }
+        }
     }
 }
 
@@ -130,6 +148,12 @@ impl Simulation {
         self.admit(tick);
         // Before the snapshots, which take what the scripts did with them.
         self.resources.tick();
+        for Outgoing { to, message } in self.resources.take_outgoing() {
+            let mut links = self.clients.iter_mut().map(|(_, link)| link);
+            if let Some(link) = links.find(|link| Some(link.session) == to) {
+                link.tell(message);
+            }
+        }
 
         let world = self.world.world_mut();
         self.players.tick(world, tick);
@@ -174,6 +198,7 @@ impl Simulation {
                 None => tracing::info!(session = session.0, name = link.name, "player joined"),
             }
             link.tell(self.environment.enter(BUCKET, tick));
+            self.resources.join(session);
             self.clients.push((client, link));
         }
     }
@@ -183,24 +208,39 @@ impl Simulation {
         let world = self.world.world_mut();
         for (client, link) in &mut self.clients {
             // Nothing more of a client is looked at once it broke the rules too often.
-            let mut stays = true;
+            let mut ending = None;
+            let refused = |stays: bool| (!stays).then_some(Ending::Validation);
             for message in link.messages.drain() {
-                stays = stays && self.players.receive_control(world, *client, &message, tick);
+                ending = ending.or_else(|| match message {
+                    ControlMessage::NetEvent {
+                        resource,
+                        event,
+                        payload,
+                    } => {
+                        let session = link.session;
+                        let received = self.resources.receive(session, resource, event, &payload);
+                        self.metrics.net_event(received)
+                    }
+                    message => {
+                        let players = &mut self.players;
+                        refused(players.receive_control(world, *client, &message, tick))
+                    }
+                });
             }
             let (datagrams, flooded) = link.inbox.take();
             for datagram in datagrams {
                 let bytes = datagram.as_slice();
-                stays = stays && self.players.receive_datagram(world, *client, bytes, tick);
+                ending = ending.or_else(|| {
+                    refused(self.players.receive_datagram(world, *client, bytes, tick))
+                });
             }
             if flooded {
-                stays = stays && self.players.flooded(*client, tick);
+                ending = ending.or_else(|| refused(self.players.flooded(*client, tick)));
             }
-            if !stays {
-                tracing::warn!(
-                    session = link.session.0,
-                    "session ended: too many rejections"
-                );
-                link.end(Ending::Validation);
+            if let Some(ending) = ending {
+                let session = link.session.0;
+                tracing::warn!(session, ?ending, "session ended: too many rejections");
+                link.end(ending);
             }
         }
     }
@@ -213,6 +253,7 @@ impl Simulation {
                 return true;
             };
             self.players.leave(world, *client, reason, tick);
+            self.resources.leave(link.session);
             false
         });
     }
