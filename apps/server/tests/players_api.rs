@@ -59,9 +59,10 @@ async fn scripts_see_the_players_and_one_with_the_grant_kicks_them() {
     assert!(log.contains("players.admin"), "{log}");
 
     server.type_line(&format!("warden {}", bob.session));
+    // First, since it shows the log when the script did not get there.
+    let log = server.logs(&format!("kicked {}", bob.session));
     let kicked = (CLOSE_KICKED, "come back later".to_owned());
     assert_eq!(bob.ended().await, kicked);
-    let log = server.logs(&format!("kicked {}", bob.session));
     let [ann_is_here, bob_is_here] = [(&ann, "ann"), (&bob, "bob")]
         .map(|(it, name)| log.find(&format!("here: {} {name} true", it.session)));
     assert!(ann_is_here.is_some() && ann_is_here < bob_is_here, "{log}");
