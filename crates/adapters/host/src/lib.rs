@@ -13,7 +13,8 @@
 //! `sixm-common` (logging setup), `sixm-telemetry` (paths and the crash-record formatter),
 //! `sixm-layers` (layer data for the host profiles), `sixm-ui` (composite frame and frame-source
 //! types for the present hook), `retour` for the detours, `windows-sys` for the Win32
-//! calls and `windows` for the D3D12/DXGI COM interfaces in the present hook.
+//! calls and `windows` for the D3D12/DXGI COM interfaces in the present hook. Only `tick` works
+//! without Windows, so that its tests run everywhere.
 //!
 //! # Entry points
 //! `attach::worker_thread` (spawned by `sixm-client`'s `DllMain`), `attach::fault_mode`,
@@ -24,33 +25,35 @@
 //! `present::set_overlay_visible`, `profile::{HostProfile, detect, active}` and
 //! `status::{ClientStatus, Phase, LoaderState}`. The spike modules are behind the default-on
 //! `spike` cargo feature and are deleted at M1 exit (M1-013).
-#![cfg(windows)]
 
-#[cfg(feature = "spike")]
+#[cfg(all(windows, feature = "spike"))]
 pub mod attach;
-#[cfg(feature = "spike")]
+#[cfg(all(windows, feature = "spike"))]
 pub mod config;
-#[cfg(feature = "spike")]
+#[cfg(all(windows, feature = "spike"))]
 pub mod crash;
-#[cfg(feature = "spike")]
+#[cfg(all(windows, feature = "spike"))]
 pub mod detour;
 #[cfg(feature = "spike")]
 pub mod error;
-#[cfg(feature = "spike")]
+#[cfg(all(windows, feature = "spike"))]
 mod ffi;
-#[cfg(feature = "spike")]
+#[cfg(all(windows, feature = "spike"))]
 pub mod image;
-#[cfg(feature = "spike")]
+#[cfg(all(windows, feature = "spike"))]
 pub mod input;
-#[cfg(feature = "spike")]
+#[cfg(all(windows, feature = "spike"))]
 pub mod metrics;
-#[cfg(feature = "spike")]
+#[cfg(all(windows, feature = "spike"))]
 pub mod present;
+#[cfg(windows)]
 pub mod profile;
-#[cfg(feature = "spike")]
+#[cfg(all(windows, feature = "spike"))]
 mod sampler;
-#[cfg(feature = "spike")]
+#[cfg(all(windows, feature = "spike"))]
 pub mod status;
+#[cfg(feature = "spike")]
+pub mod tick;
 
 #[cfg(feature = "spike")]
 pub use error::{Error, Result};
