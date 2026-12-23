@@ -23,6 +23,7 @@ mod error;
 mod scenery;
 mod screens;
 mod ui;
+mod update_apply;
 mod wiring;
 
 use std::path::Path;
@@ -51,6 +52,16 @@ fn main() -> ExitCode {
         Start::Help => {
             print!("{}", args::USAGE);
             return ExitCode::SUCCESS;
+        }
+        // Before there is a log or a window: this is the old launcher in the way of the new one.
+        Start::Apply(swap) => {
+            return match swap.run() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(reason) => {
+                    eprintln!("error: {reason}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Start::Window { link } => link,
     };

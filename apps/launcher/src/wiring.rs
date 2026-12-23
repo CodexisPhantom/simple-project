@@ -315,13 +315,14 @@ impl Shell {
                 let channel = channel_at(i32::from(ask.subject == "Beta"));
                 tracing::info!(?channel, "the user switches");
                 self.change(|it| it.channel = channel);
-                self.show_versions(|it| it.offered = None);
+                self.show_versions(|it| (it.offered, it.needed_launcher) = (None, None));
                 self.look_for_updates(false);
             }
             Question::RemoveCopy => self.remove_copy(PathBuf::from(ask.subject.as_str())),
             Question::TakeAway => self.take_away(),
             Question::Link => self.connect(&ask.subject, ConnectOrigin::Uri),
             Question::Restart => self.restart(&ask.subject),
+            Question::Launcher => self.renew_launcher(&ask.subject),
         }
     }
 }
