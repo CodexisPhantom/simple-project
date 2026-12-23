@@ -9,12 +9,18 @@ pub mod api;
 mod client;
 #[cfg(feature = "services")]
 mod listed;
+#[cfg(feature = "services")]
+mod session;
+mod store;
 
 pub use api::{BrowseQuery, Sort};
 #[cfg(feature = "services")]
 pub use client::{ServicesClient, ServicesError};
 #[cfg(feature = "services")]
 pub use listed::{Beat, Change, LicenseEnd, ListedServer};
+#[cfg(feature = "services")]
+pub use session::{Session, Surroundings};
+pub use store::{Kept, TokenStore};
 
 #[cfg(all(test, feature = "services"))]
 mod tests;

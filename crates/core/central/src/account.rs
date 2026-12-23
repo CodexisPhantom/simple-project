@@ -16,9 +16,11 @@ use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::map_response;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{delete, post};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
-use sixm_security::services::api::{RegisterRequest, VerifyRequest};
+use sixm_security::services::api::{
+    RegisterRequest, ResetMailRequest, ResetRequest, VerifyRequest,
+};
 use sqlx_core::row::Row;
 use sqlx_core::transaction::Transaction;
 use sqlx_postgres::{PgPool, Postgres};
@@ -500,11 +502,6 @@ async fn confirm_email(state: &AppState, secret: &str) -> Result<bool> {
     Ok(done.rows_affected() > 0)
 }
 
-#[derive(Deserialize)]
-struct ResetMailRequest {
-    email: String,
-}
-
 /// Always `202`, and always at once: neither the answer nor its time tells whether the address has an
 /// account, or that it asked too often (services.md §8).
 async fn ask_reset(
@@ -560,11 +557,6 @@ async fn mail_reset(state: &AppState, email: &str) -> Result<()> {
     .await?;
     tx.commit().await?;
     Ok(())
-}
-
-#[derive(Deserialize)]
-struct ResetRequest {
-    password: String,
 }
 
 async fn reset(

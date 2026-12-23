@@ -103,6 +103,8 @@ async fn a_player_joins_a_licensed_server_until_its_license_is_revoked() {
         let first = client.login(&email, PASSWORD).expect("logged in");
         let tokens = client.refresh(&first.refresh_token).expect("a new pair");
         assert!(tokens.access_expires_at > now.as_secs());
+        assert_eq!(tokens.access_expires_in, 15 * 60);
+        assert!(tokens.refresh_expires_at >= now.as_secs() + 30 * 24 * 60 * 60);
 
         // The operator gets a certificate, and the server goes on the list.
         let identity = ServerIdentity::generate().expect("a key");
@@ -192,5 +194,27 @@ async fn a_player_joins_a_licensed_server_until_its_license_is_revoked() {
         client.revoke(&tokens.access_token).expect("logged out");
         let refresh = client.refresh(&tokens.refresh_token).map(drop);
         assert_eq!(refusal(refresh).0, 401);
+
+        // The mail is queued after the answer, so that its time tells nothing.
+        let wrong = client.reset_password("not / a code", PASSWORD);
+        assert_eq!(refusal(wrong), (400, "invalid_secret".to_owned()));
+        client.ask_password_reset(&email).expect("asked");
+        let queued = "SELECT payload->>'secret' AS secret FROM account.mail_job \
+                      WHERE to_address = $1::text::citext AND payload->>'secret' <> $2";
+        let started = std::time::Instant::now();
+        let code: String = loop {
+            let row = query(queued).bind(&email).bind(&secret);
+            if let Some(row) = run.block_on(row.fetch_optional(&pool)).expect("mails") {
+                break row.get("secret");
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no mail");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        client
+            .reset_password(&code, "another password")
+            .expect("set");
+        let old = client.login(&email, PASSWORD).map(drop);
+        assert_eq!(refusal(old), (401, "invalid_credentials".to_owned()));
+        client.login(&email, "another password").expect("logged in");
     });
 }

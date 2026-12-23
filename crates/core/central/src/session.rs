@@ -318,7 +318,9 @@ async fn add_session(
     Ok(TokensResponse {
         access_token: URL_SAFE_NO_PAD.encode(access),
         access_expires_at: expires_at,
+        access_expires_in: AUTH_ARTIFACT_LIFETIME_SECS,
         refresh_token: URL_SAFE_NO_PAD.encode(secret.as_slice()),
+        refresh_expires_at: unix_secs(now_ms.saturating_add(REFRESH_TTL_MS)),
     })
 }
 

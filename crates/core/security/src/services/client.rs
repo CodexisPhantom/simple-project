@@ -15,7 +15,8 @@ use zeroize::Zeroizing;
 
 use super::api::{
     BrowseQuery, CertificateRequest, CertificateResponse, LoginRequest, RefreshRequest,
-    RegisterRequest, TicketRequest, TicketResponse, TokensResponse, VerifyRequest,
+    RegisterRequest, ResetMailRequest, ResetRequest, TicketRequest, TicketResponse, TokensResponse,
+    VerifyRequest, escaped,
 };
 use crate::key::{KeyList, PUBLIC_KEY_LEN, PublicKeySet};
 use crate::license::ServerIdentity;
@@ -128,6 +129,23 @@ impl ServicesClient {
             .map(drop)
     }
 
+    /// Asks for a mail with a code for [`reset_password`](Self::reset_password). The answer is the same
+    /// for an address without an account.
+    pub fn ask_password_reset(&self, email: &str) -> Result<()> {
+        let email = email.to_owned();
+        let path = "/v1/accounts/password-resets";
+        self.post_json(path, None, &ResetMailRequest { email })
+            .map(drop)
+    }
+
+    /// Sets a new password with the code of a mail. That ends every session of the account.
+    pub fn reset_password(&self, secret: &str, password: &str) -> Result<()> {
+        let password = password.to_owned();
+        let path = format!("/v1/accounts/password-resets/{}", escaped(secret));
+        self.post_json(&path, None, &ResetRequest { password })
+            .map(drop)
+    }
+
     /// Starts a session.
     pub fn login(&self, email: &str, password: &str) -> Result<TokensResponse> {
         let request = LoginRequest {
@@ -137,12 +155,18 @@ impl ServicesClient {
         json(&self.post_json("/v1/sessions", None, &request)?)
     }
 
-    /// Changes a refresh token into a new pair. The old one must not be used again, not even after an
-    /// error: a second use ends the session.
+    /// Changes a refresh token into a new pair. A second use of the old one ends the session. After
+    /// [`ServicesError::Unreachable`] nobody knows whether that was the first one, and trying again is
+    /// the only way to find out.
     pub fn refresh(&self, refresh_token: &str) -> Result<TokensResponse> {
         let refresh_token = refresh_token.to_owned();
         let request = RefreshRequest { refresh_token };
         json(&self.post_json("/v1/sessions/refresh", None, &request)?)
+    }
+
+    /// The address that this client was made with.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
     }
 
     /// Ends the session of `access_token`.
