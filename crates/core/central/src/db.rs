@@ -80,6 +80,11 @@ fn migrator() -> Migrator {
                 include_str!("../migrations/0007_retention.sql"),
             ),
             migration(8, "report", include_str!("../migrations/0008_report.sql")),
+            migration(
+                9,
+                "moderation",
+                include_str!("../migrations/0009_moderation.sql"),
+            ),
         ]),
         ..Migrator::DEFAULT
     }

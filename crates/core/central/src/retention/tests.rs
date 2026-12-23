@@ -112,7 +112,7 @@ struct Kept {
 
 const MINUTE_MS: i64 = 60 * 1000;
 
-const ROWS: [Kept; 12] = [
+const ROWS: [Kept; 13] = [
     Kept {
         what: "a code nobody used",
         add: "INSERT INTO account.email_verification (account_id, secret_hash, expires_at) \
@@ -222,6 +222,22 @@ const ROWS: [Kept; 12] = [
                   to_timestamp($1::bigint / 1000.0) + interval '1 year', $2) RETURNING id::text",
         count: "SELECT count(operator_email) FROM license.license WHERE id = $1::text::uuid",
         ms: None,
+    },
+    Kept {
+        what: "a report about a server",
+        add: "WITH l AS (INSERT INTO license.license (key_hash, operator_email, expires_at) \
+                  VALUES (sha256(gen_random_uuid()::text::bytea), 'operator@example.test', \
+                      to_timestamp($1::bigint / 1000.0) + interval '1 year') RETURNING id), \
+              s AS (INSERT INTO listing.server (id, public_key, name, address, region, \
+                  protocol_version, info_digest, listed) \
+                  SELECT id, '\\x00', 'reported', 'a:1', 'eu', 1, '\\x00', false FROM l \
+                  RETURNING id) \
+              INSERT INTO listing.server_report (server_id, reporter_account_id, category, text, \
+                  created_at) \
+              SELECT id, $2::text::uuid, 'other', '', to_timestamp($1::bigint / 1000.0) FROM s \
+              RETURNING id::text",
+        count: "SELECT count(*) FROM listing.server_report WHERE id = $1::text::uuid",
+        ms: Some(90 * DAY_MS),
     },
 ];
 
@@ -354,6 +370,7 @@ async fn pass_is_logged_once() {
         "sessions=",
         "observed_ips=",
         "operators=",
+        "server_reports=",
     ] {
         assert_eq!(text.matches(field).count(), 1, "{field}: {text}");
     }

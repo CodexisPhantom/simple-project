@@ -119,6 +119,8 @@ pub mod names {
     pub const SERVER_VALIDATION_REJECTS_TOTAL: &str = "sixm_server_validation_rejects_total";
     /// Servers that left the master list because they were silent.
     pub const SERVICES_LISTINGS_EXPIRED_TOTAL: &str = "sixm_services_listings_expired_total";
+    /// Heartbeats with a rise in players that is hard to believe.
+    pub const SERVICES_IMPLAUSIBLE_COUNTS_TOTAL: &str = "sixm_services_implausible_counts_total";
     /// Password hashes the services are working on.
     pub const SERVICES_PASSWORD_HASHES: &str = "sixm_services_password_hashes";
     /// Net events of clients that were refused.
@@ -411,6 +413,12 @@ pub const METRIC_TABLE: &[MetricSpec] = &[
         names::SERVICES_LISTINGS_EXPIRED_TOTAL,
         MetricKind::Counter,
         "servers",
+        None,
+    ),
+    spec(
+        names::SERVICES_IMPLAUSIBLE_COUNTS_TOTAL,
+        MetricKind::Counter,
+        "heartbeats",
         None,
     ),
     spec(

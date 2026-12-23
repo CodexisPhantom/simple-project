@@ -415,6 +415,10 @@ dozen obvious variants, initial — the short list is a speed bump against imper
 is explicit that buying trust this way has limits). A name on the reserved list refuses registration
 with a static error; renaming off it is an operator action.
 
+As built (M8-023): the whole name is compared, and each tag, without case, spaces and signs, and with
+`0 1 4 5` read as `o i a s`. "Paris RP on SixM" is allowed. `reserved_names` in the config adds more.
+Look-alike letters of other alphabets are not caught. The answer is 422 `reserved_name`.
+
 ### 6.2 Heartbeat
 
 `POST /v1/servers/{id}/heartbeat`, one per 30 s (initial, tune in M8/M9). Derivation: the browser may show a
@@ -509,6 +513,18 @@ A listing is worth spoofing because the browser sends players to an address. Con
    license — revocation is the takedown of last resort and also kills ticket minting, which delisting
    alone does not (§5). Listing moderation state is a column (`listing.server.moderation`: 0 ok,
    1 flagged, 2 delisted-by-moderation), never exposed in browse responses beyond presence/absence (§7).
+
+What M8-023 built of items 7 and 8:
+
+- A count above the cap of the license is refused, not lowered. A rise of 32 players or more that is also
+  at least half of the server's size increments `sixm_services_implausible_counts_total`. That is only a
+  metric: it does not flag the listing, because a server that restarts fills up as fast. A count that
+  stays at a round maximum is not looked at.
+- A report names the server by its `server_key`, which the browser shows, and needs a verified email.
+  Reports of one account count once. Reports from before the last decision do not count again.
+- `GET /v1/server-reports` (admin token) lists the open reports, 100 at most, those of flagged servers
+  first. `POST /v1/servers/{id}/moderation` with `clear` or `delist` decides.
+- The operator is not told that the server is hidden, and the launcher has no button for a report yet.
 
 The launcher trusts listings because it reaches the services over TLS, with a certificate that the
 system trusts; it does not need a per-listing signature (`launcher.md`).
