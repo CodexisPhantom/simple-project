@@ -12,7 +12,7 @@ use super::*;
 use crate::screens::tests::CLIPBOARD;
 #[cfg(unix)]
 use crate::ui::Leg;
-use crate::ui::{Candidate, Layer, LayerState, Verdict};
+use crate::ui::{Candidate, Layer, LayerState, Notice, SpotKind, Verdict, Wanted};
 
 #[path = "../../../../crates/adapters/layers/tests/common/mod.rs"]
 mod common;
@@ -75,7 +75,7 @@ fn saved(folder: &Path) -> Settings {
 fn what_the_user_sets_is_there_the_next_time() {
     let folder = folder("settings");
     let (app, _window) = open();
-    let _shell = Shell::new(&app, places(&folder));
+    let shell = Shell::new(&app, places(&folder));
     assert_eq!(app.get_favorites().row_count(), 0, "nothing is known yet");
 
     app.invoke_star("play.example.net".into());
@@ -83,15 +83,7 @@ fn what_the_user_sets_is_there_the_next_time() {
     assert_eq!(app.get_recent().row_count(), 1);
     app.invoke_set_include_dumps(false);
     app.invoke_set_check_on_start(false);
-    let game = folder.join("game.exe");
-    app.invoke_set_game(text(&game));
-    assert!(app.get_is_game_wrong(), "there is no such file");
-    assert_eq!(app.get_notice(), Notice::None);
-    fs::write(&game, "").expect("a file");
-    // The way Explorer copies a path.
-    app.invoke_set_game(format!("\"{}\"", game.display()).into());
-    assert!(!app.get_is_game_wrong());
-    assert_eq!(app.get_notice(), Notice::GameSaved);
+    let game = find_game(&app, &shell, &folder);
 
     let settings = saved(&folder);
     assert_eq!(settings.favorites.servers, ["play.example.net:30210"]);
@@ -204,8 +196,12 @@ fn a_folder_with_two_layers_asks_once() {
     let shell = Shell::new(&app, places(&folder));
     // The folder above, in quotes, is what a user has at hand.
     let above = root.parent().expect("a folder");
-    app.invoke_look_into(format!("\"{}\"", above.display()).into());
+    app.invoke_browse(Wanted::Layer);
+    app.invoke_browse_to(format!("\"{}\"", above.display()).into());
     shell.finish_jobs();
+    app.invoke_use_folder();
+    shell.finish_jobs();
+    assert_eq!(app.get_browsing().wanted, Wanted::None);
     assert!(app.get_is_ambiguous());
     let rows: Vec<Candidate> = app.get_candidates().iter().collect();
     assert_eq!(rows.len(), 2);
@@ -220,16 +216,104 @@ fn a_folder_with_two_layers_asks_once() {
     shell.finish_jobs();
     assert_eq!(app.get_layer().state, LayerState::Ready);
 
-    app.invoke_look_into(text(&folder.join("nowhere")));
+    let empty = folder.join("Downloads").join("empty");
+    fs::create_dir(&empty).expect("a folder");
+    app.invoke_browse(Wanted::Layer);
+    app.invoke_browse_to(text(&empty));
+    shell.finish_jobs();
+    app.invoke_use_folder();
     shell.finish_jobs();
     assert_eq!(app.get_trouble().problem, Problem::UnknownFolder);
+    assert_eq!(app.get_browsing().wanted, Wanted::Layer, "the user goes on");
+}
+
+/// Puts a file that passes for the game into the folder, and goes there.
+fn find_game(app: &App, shell: &Rc<Shell>, folder: &Path) -> PathBuf {
+    let game = folder.join("Games").join(browse::GAME);
+    fs::create_dir_all(folder.join("Games")).expect("a folder");
+    fs::write(&game, "").expect("a file");
+    app.invoke_browse(Wanted::Game);
+    app.invoke_browse_to(text(&folder.join("Games")));
+    shell.finish_jobs();
+    app.invoke_use_folder();
+    assert_eq!(app.get_notice(), Notice::GameSaved);
+    game
+}
+
+fn names(app: &App) -> Vec<String> {
+    let folders = app.get_browsing().folders;
+    folders.iter().map(Into::into).collect()
+}
+
+#[test]
+fn a_user_goes_from_folder_to_folder() {
+    let folder = folder("browse");
+    let root = layer(&folder);
+    let games = folder.join("Games");
+    for name in ["beta", ".hidden", "Alpha"] {
+        fs::create_dir_all(games.join(name)).expect("folders");
+    }
+    fs::write(games.join("a file"), "").expect("a file");
+    let (app, _window) = open();
+    let shell = Shell::new(&app, places(&folder));
+
+    app.invoke_browse(Wanted::Layer);
+    shell.finish_jobs();
+    let begin = app.get_browsing();
+    assert_eq!(begin.folder, text(&folder.join("Downloads")));
+    assert_eq!((names(&app).len(), begin.found.as_str()), (1, ""));
+    let spots: Vec<_> = app.get_spots().iter().map(|it| it.kind).collect();
+    assert_eq!(spots[..2], [SpotKind::Downloads, SpotKind::Home]);
+    app.invoke_browse_to(begin.folders.row_data(0).expect("the layer"));
+    shell.finish_jobs();
+    assert_eq!(app.get_browsing().folder, text(&root));
+    assert_eq!(app.get_browsing().found, "larp-amd");
+
+    // Up again, with the folder in hand that the user comes from.
+    app.invoke_browse_up();
+    shell.finish_jobs();
+    app.invoke_browse_up();
+    shell.finish_jobs();
+    assert_eq!(app.get_browsing().folder, text(&folder));
+    let at = usize::try_from(app.get_browsing().at).expect("a row");
+    assert_eq!(names(&app)[at], "Downloads");
+
+    // The path of a file leads to its folder, and one that is nowhere says so.
+    app.invoke_browse_to(text(&games.join("a file")));
+    shell.finish_jobs();
+    assert_eq!(app.get_browsing().folder, text(&games));
+    assert_eq!(names(&app), ["Alpha", "beta", ".hidden"]);
+    app.invoke_browse_to("nowhere".into());
+    shell.finish_jobs();
+    assert!(app.get_browsing().is_refused);
+
+    // A folder that comes too late does not bring the browser back.
+    app.invoke_browse_up();
+    app.invoke_stop_browsing();
+    shell.finish_jobs();
+    assert_eq!(app.get_browsing().wanted, Wanted::None);
+}
+
+#[test]
+fn a_folder_without_the_game_is_not_taken() {
+    let folder = folder("no-game");
+    let (app, _window) = open();
+    let shell = Shell::new(&app, places(&folder));
+    app.invoke_browse(Wanted::Game);
+    app.invoke_browse_to(text(&folder));
+    shell.finish_jobs();
+    assert_eq!(app.get_browsing().found, "");
+    app.invoke_use_folder();
+    shell.finish_jobs();
+    assert_eq!(app.get_browsing().wanted, Wanted::Game);
+    assert!(!app.get_has_game());
 }
 
 /// A shell with a layer, whose jobs are done.
 fn with_layer(app: &App, folder: &Path) -> (Rc<Shell>, PathBuf) {
     let root = layer(folder);
     let shell = Shell::new(app, places(folder));
-    app.invoke_look_into(text(&root));
+    shell.look_into(root.clone());
     shell.finish_jobs();
     assert_eq!(app.get_layer().state, LayerState::Ready);
     (shell, root)
@@ -242,9 +326,7 @@ fn with_client(app: &App, folder: &Path) -> (Rc<Shell>, PathBuf) {
     fs::create_dir_all(&folders.install).expect("folders");
     let client = folders.install.join("sixm-client.dll");
     fs::write(&client, common::dll("SixM", "0.1.0")).expect("a file");
-    let game = folder.join("game.exe");
-    fs::write(&game, "").expect("a file");
-    app.invoke_set_game(text(&game));
+    find_game(app, &shell, folder);
     (shell, root)
 }
 
@@ -348,7 +430,7 @@ fn a_trip_from_the_button_to_the_server_and_back() {
         fs::read_to_string(&called).is_ok_and(|it| it.lines().count() == 2)
     });
     let call = fs::read_to_string(&called).expect("a file");
-    let game = folder.join("game.exe");
+    let game = folder.join("Games").join(browse::GAME);
     assert!(
         call.starts_with(&format!("run {} --execute\n", game.display())),
         "{call}"

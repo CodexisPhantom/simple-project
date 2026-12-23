@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Page, Group, Fact, Words, Quiet, Head, Button, Weight, Field, Press, Tone, Mark, Line, Waiting } from "parts.slint";
+import { Page, Group, Fact, Words, Quiet, Head, Button, Weight, Press, Tone, Mark, Line, Waiting } from "parts.slint";
 import { Layer, LayerState, Candidate } from "types.slint";
 import { Texts } from "texts.slint";
 
@@ -43,19 +43,15 @@ export component Setup inherits Page {
     in property <Layer> layer;
     in property <[Candidate]> found;
     in property <bool> is-searching;
-    // Looks into the folder below.
-    in property <bool> is-looking;
     // The folder holds what more than one layer has.
     in property <bool> is-ambiguous;
-    in-out property <string> folder;
-    in-out property <string> game;
     in property <bool> has-game;
-    in property <bool> is-game-wrong;
     callback choose(Candidate);
-    callback look-into(string);
+    // Shows the way to a folder.
+    callback find-layer();
+    callback find-game();
     callback search();
     callback forget();
-    callback set-game(string);
     // The user goes away, or there is nothing left to do.
     callback left();
 
@@ -102,33 +98,21 @@ export component Setup inherits Page {
     }
 
     if root.has-layer && !root.has-game: Group {
-        title: @tr("Path of the game");
+        Words {
+            text: @tr("Open the folder that holds game_scarlett_master.exe. The layer starts this program; SixM never changes or copies it.");
+            wrap: word-wrap;
+        }
         HorizontalLayout {
-            spacing: 10px;
-            Field {
-                label: @tr("Path of the game");
-                placeholder: "D:\\Games\\GTA VI\\game_scarlett_master.exe";
-                text <=> root.game;
-                is-wrong: root.is-game-wrong;
-                accepted => {
-                    root.set-game(root.game);
-                }
-            }
+            padding-top: 6px;
+            alignment: start;
             Button {
                 height: 44px;
-                text: @tr("Save and finish");
+                text: @tr("Find the game");
                 weight: Weight.main;
-                enabled: root.game != "";
                 clicked => {
-                    root.set-game(root.game);
+                    root.find-game();
                 }
             }
-        }
-        Quiet {
-            text: root.is-game-wrong ? @tr("There is no such file. SixM needs the path of game_scarlett_master.exe.")
-                : @tr("The layer starts this program. SixM never changes or copies it.");
-            color: root.is-game-wrong ? Theme.stop : Theme.quiet;
-            wrap: word-wrap;
         }
     }
     // The second step is about the game only.
@@ -142,7 +126,7 @@ export component Setup inherits Page {
             text: @tr("Looking in your programs, on the desktop and in your downloads.");
         }
         if !root.is-searching && root.found.length == 0: Quiet {
-            text: @tr("Nothing in your programs, on the desktop or in your downloads. Write its folder below.");
+            text: @tr("Nothing in your programs, on the desktop or in your downloads. Show SixM where it is.");
         }
         VerticalLayout {
             spacing: 8px;
@@ -156,36 +140,20 @@ export component Setup inherits Page {
         }
         HorizontalLayout {
             alignment: start;
+            spacing: 10px;
+            Button {
+                text: @tr("Choose a folder");
+                weight: root.found.length == 0 && !root.is-searching ? Weight.main : Weight.plain;
+                clicked => {
+                    root.find-layer();
+                }
+            }
             Button {
                 text: @tr("Search again");
                 weight: Weight.plain;
                 enabled: !root.is-searching;
                 clicked => {
                     root.search();
-                }
-            }
-        }
-    }
-
-    if root.is-ready || !root.has-layer: Group {
-        title: @tr("Somewhere else");
-        HorizontalLayout {
-            spacing: 10px;
-            Field {
-                label: @tr("Folder of the layer");
-                placeholder: "D:\\Games\\larp";
-                text <=> root.folder;
-                accepted => {
-                    root.look-into(root.folder);
-                }
-            }
-            Button {
-                height: 44px;
-                text: root.is-looking ? @tr("Looking") : @tr("Look there");
-                is-busy: root.is-looking;
-                enabled: root.folder != "" && !root.is-looking;
-                clicked => {
-                    root.look-into(root.folder);
                 }
             }
         }

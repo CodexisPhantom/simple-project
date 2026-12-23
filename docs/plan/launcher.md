@@ -732,12 +732,17 @@ the bottom in front of them, the others on a dark sheet. The rules:
   trip, during the setup, and before the first one.
 - The setup has two steps, the layer and the game, and goes back to Home by itself when both are done.
 - One main action per screen, in green; on a sign it is white.
+- Nobody types a path. The launcher shows the folders itself (`browse.slint`), says at once whether the
+  layer or the game is in the open one, and takes a pasted path too.
+- What comes up moves into its place in 200 ms, what is pressed gives way at once, and nothing moves
+  without a reason: a still window costs no processor time.
 - What the player did last is the first thing on Home, one press away from the game. There is no news,
   no advertising, and no server in a better place than another.
 - The type is Overpass (SIL OFL 1.1), drawn after the letters of road signs, and part of the program.
 - `apps/launcher/ui/theme.slint` has every colour and size, `parts.slint` every part, `texts.slint`
   every sentence that depends on a state.
-- Ctrl+1 to Ctrl+4 go to the screens, Ctrl+K to the address field, Escape closes a question.
+- Ctrl+1 to Ctrl+4 go to the screens, Ctrl+K to the address field, Escape closes a question. Among the
+  folders the arrows, Enter and Backspace do what the mouse does.
 
 Slint is used under its GPL-3.0-only option, and draws with the CPU: the window changes rarely, and the
 graphics card belongs to the game.
@@ -837,7 +842,7 @@ apps/launcher/
   ui/
     app.slint              window, screen router
     types.slint  theme.slint  parts.slint  texts.slint  dialog.slint  scene.slint
-    home.slint  setup.slint  settings.slint  connect.slint
+    home.slint  setup.slint  settings.slint  connect.slint  browse.slint
     progress.slint  diagnostics.slint  browser.slint
     fonts/                 Overpass and its licence
   src/

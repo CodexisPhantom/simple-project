@@ -54,6 +54,13 @@ fn place(address: &str, favorite: bool) -> Place {
     }
 }
 
+fn spot(kind: SpotKind, path: &str) -> Spot {
+    Spot {
+        kind,
+        path: path.into(),
+    }
+}
+
 fn version(value: &str, verdict: Verdict, other: &str) -> VersionRow {
     VersionRow {
         value: value.into(),
@@ -342,6 +349,37 @@ fn a_question_takes_the_keyboard() {
     assert_eq!(app.get_ask().question, Question::None);
 }
 
+/// Every step of the browser is a key, and a long list moves with the one in hand.
+#[test]
+fn the_folders_work_with_the_keyboard() {
+    let (app, window) = open();
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&steps);
+    app.on_browse_to(move |path| heard.borrow_mut().push(path.to_string()));
+    let heard = Rc::clone(&steps);
+    app.on_browse_up(move || heard.borrow_mut().push("up".to_owned()));
+    let heard = Rc::clone(&steps);
+    app.on_stop_browsing(move || heard.borrow_mut().push("stop".to_owned()));
+    app.set_browsing(Browsing {
+        wanted: Wanted::Layer,
+        folder: r"D:\Games".into(),
+        folders: list((0..100).map(|it| format!("Folder {it}").into()).collect()),
+        ..Browsing::default()
+    });
+    shoot(&window, "browse-first", BIG);
+    (0..30).for_each(|_| press(&window, Key::DownArrow));
+    press(&window, Key::UpArrow);
+    shoot(&window, "browse-far", BIG);
+    press(&window, Key::Return);
+    press(&window, Key::Backspace);
+    press(&window, Key::Escape);
+    assert_eq!(*steps.borrow(), ["Folder 29", "up", "stop"]);
+    // The last row that fits is the one in hand.
+    steps.borrow_mut().clear();
+    click(&window, 600.0, 520.0);
+    assert_eq!(steps.borrow().len(), 1, "a row is a button");
+}
+
 #[test]
 fn every_screen_can_be_drawn() {
     let (app, window) = open();
@@ -397,6 +435,31 @@ fn every_screen_can_be_drawn() {
     });
     shoot(&window, "ask", BIG);
     app.set_ask(Ask::default());
+    app.set_browsing(Browsing {
+        wanted: Wanted::Layer,
+        folder: r"D:\Games".into(),
+        folders: list((1..2000).map(|it| format!("Folder {it}").into()).collect()),
+        at: 3,
+        found: "larp-amd".into(),
+        is_refused: false,
+        has_parent: true,
+    });
+    app.set_spots(list(vec![
+        spot(SpotKind::Downloads, r"C:\Users\ana\Downloads"),
+        spot(SpotKind::Desktop, r"C:\Users\ana\Desktop"),
+        spot(SpotKind::Home, r"C:\Users\ana"),
+        spot(SpotKind::Disk, r"C:\"),
+        spot(SpotKind::Disk, r"D:\"),
+    ]));
+    shoot(&window, "browse", BIG);
+    let mut browsing = app.get_browsing();
+    browsing.wanted = Wanted::Game;
+    browsing.folder = r"D:\Games\empty".into();
+    browsing.folders = list(vec![]);
+    browsing.found = "".into();
+    app.set_browsing(browsing);
+    shoot(&window, "browse-empty", (860, 560));
+    app.set_browsing(Browsing::default());
     app.set_last(Place::default());
     app.set_favorites(list(vec![]));
     app.set_layer(Layer::default());
