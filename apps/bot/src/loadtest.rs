@@ -21,7 +21,8 @@ use sixm_proto::Welcome;
 use sixm_telemetry::Clock;
 use sixm_telemetry::loadtest::{self, Bots, Fact, Look, Next, Server as Figures, StepUp, Usage};
 use sixm_telemetry::metrics::{
-    BYTES_PER_S_BOUNDS, HistogramSnapshot, Registry, SERVER_TICK_BOUNDS_US, names,
+    BYTES_PER_S_BOUNDS, HistogramSnapshot, PER_STEP_BOUNDS_US, Registry, SERVER_TICK_BOUNDS_US,
+    names, steps,
 };
 use tokio::runtime::Builder;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -335,6 +336,11 @@ fn figures(json: &Value) -> Option<Figures> {
             number("max")?,
         )
     };
+    let step = |name| histogram(name, PER_STEP_BOUNDS_US);
+    let mut tick_steps = [step(steps::NAMES[0])?; steps::NAMES.len()];
+    for (slot, name) in tick_steps.iter_mut().zip(steps::NAMES) {
+        *slot = step(name)?;
+    }
     Some(Figures {
         players: number(names::SERVER_PLAYERS)?,
         tick_us: histogram(names::SERVER_TICK_US, SERVER_TICK_BOUNDS_US)?,
@@ -343,6 +349,7 @@ fn figures(json: &Value) -> Option<Figures> {
         tx_bytes_per_s: number(names::SERVER_NET_TX_BYTES_PER_S)?,
         overruns: number(names::SERVER_TICK_OVERRUNS_TOTAL)?,
         records_dropped: number(names::SERVER_SNAPSHOT_RECORDS_DROPPED_TOTAL)?,
+        steps: tick_steps,
     })
 }
 

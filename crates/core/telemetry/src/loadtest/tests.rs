@@ -1,5 +1,5 @@
 use super::*;
-use crate::metrics::{BYTES_PER_S_BOUNDS, SERVER_TICK_BOUNDS_US};
+use crate::metrics::{BYTES_PER_S_BOUNDS, PER_STEP_BOUNDS_US, SERVER_TICK_BOUNDS_US};
 use crate::metrics::{Histogram, Registry, Sample};
 
 /// A server and its bots that a test moves second by second.
@@ -8,6 +8,7 @@ struct World {
     at: Duration,
     tick_us: Histogram,
     client: Histogram,
+    steps: [Histogram; steps::NAMES.len()],
     players: u32,
     joined: u32,
     lost: u32,
@@ -26,6 +27,10 @@ impl World {
             client: registry
                 .histogram("sixm_server_client_tx_bytes_per_s", BYTES_PER_S_BOUNDS)
                 .expect("new"),
+            steps: steps::NAMES.map(|name| {
+                let new = registry.histogram(name, PER_STEP_BOUNDS_US);
+                new.expect("new")
+            }),
             registry,
             players: 0,
             joined: 0,
@@ -53,6 +58,9 @@ impl World {
         self.at += Duration::from_secs(1);
         for _ in 0..30 {
             self.tick_us.record(tick_us);
+            // Two thirds in the last step of a tick, the rest in the first.
+            self.steps[7].record(tick_us - tick_us / 3);
+            self.steps[0].record(tick_us / 3);
         }
         for _ in 0..self.players {
             self.client.record(bytes);
@@ -73,6 +81,7 @@ impl World {
                 tx_bytes_per_s: bytes * u64::from(self.players),
                 overruns: 0,
                 records_dropped: 0,
+                steps: steps::NAMES.map(|name| self.snapshot(name)),
             },
             server_os: Some(usage(500)),
             bots: Bots {
@@ -149,6 +158,16 @@ fn three_good_steps_give_three_rows_without_what_joining_cost() {
     assert!((figures.bots_cpu_cores.expect("told") - 2.0).abs() < 0.01);
     assert!((figures.bots_ticks_per_s - 30.0).abs() < 0.1);
 
+    // Of this step alone: the 30 000 µs of the ticks in which bots joined are in none of them.
+    let costs = &run.rows()[2].tick_steps;
+    let first: Vec<_> = costs
+        .iter()
+        .take(2)
+        .map(|it| (it.step, it.mean_us))
+        .collect();
+    assert_eq!(first, [("rest", 600.0), ("receive", 300.0)]);
+    assert_eq!(costs.len(), 8);
+
     let table = run.table();
     assert_eq!(table.lines().count(), 5, "{table}");
     let json = run.summary(&[("profile", Fact::Text("a \"box\"".to_owned()))]);
@@ -159,6 +178,7 @@ fn three_good_steps_give_three_rows_without_what_joining_cost() {
     for part in [
         "\"players\":24,\"joined\":24,\"stayed\":24,\"server_players\":24,\"good\":true",
         "\"tick_p99_us\":1000",
+        "\"tick_steps_pct_of_tick\":100.0,\"tick_steps\":{\"rest\":{\"p50_us\":",
         "\"last_good_players\":24,\"broke\":null}",
     ] {
         assert!(json.contains(part), "no {part} in {json}");
