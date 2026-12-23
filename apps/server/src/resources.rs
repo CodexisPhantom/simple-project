@@ -19,7 +19,7 @@ use sixm_resources::{
 use sixm_scripting::{
     Config as ScriptConfig, LuaHost, Outgoing, Received, ResourceProfile, profiler,
 };
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 use sixm_security::{Bans, EventId, ResourceId, SigningKey};
 use sixm_telemetry::console::{Form, Session};
 use sixm_telemetry::{Clock, Console, SystemClock};
@@ -84,7 +84,7 @@ pub struct Operator {
     config: Config,
     requests: SyncSender<Request>,
     folders: Weak<Folders>,
-    mode: AdmissionMode,
+    mode: ResourceMode,
 }
 
 /// Reads the packages, and says which folders hold none.
@@ -97,12 +97,11 @@ fn installed(config: &Config) -> (Store, String) {
     (store, texts.collect())
 }
 
-/// The resources of the server whose config is in `folder`. `mode` counts where `server.cfg` does
-/// not say whether this is developer mode. `more` is a package that is elsewhere, and starts last.
+/// The resources of the server whose config is in `folder`. It is developer mode unless `server.cfg`
+/// says otherwise. `more` is a package that is elsewhere, and starts last.
 pub fn resources(
     folder: &Path,
     mut server_cfg: ServerConfig,
-    mode: AdmissionMode,
     more: Option<&Path>,
     bans: Bans,
 ) -> Result<(Resources, Operator), String> {
@@ -126,11 +125,10 @@ pub fn resources(
         trusted.map_err(|error| format!("server.cfg: sv_trusted_key: {error}"))?;
     }
     let mode = match server_cfg.dev_mode {
-        Some(true) => AdmissionMode::Developer,
-        Some(false) if mode == AdmissionMode::Developer => AdmissionMode::Offline,
-        Some(false) | None => mode,
+        Some(false) => ResourceMode::Strict,
+        Some(true) | None => ResourceMode::Developer,
     };
-    if mode == AdmissionMode::Developer {
+    if mode == ResourceMode::Developer {
         tracing::warn!(
             "developer mode: resources need no signature, and get most of what they declare"
         );
@@ -141,7 +139,7 @@ pub fn resources(
              identifier:dev:<name> keeps nobody out who takes that name"
         );
     }
-    config.keep_contents = mode == AdmissionMode::Developer;
+    config.keep_contents = mode == ResourceMode::Developer;
     let policy = Policy {
         mode,
         grants: server_cfg.grants,
@@ -149,7 +147,7 @@ pub fn resources(
         limit_caps: server_cfg.limit_caps,
     };
     let scripts = ScriptConfig {
-        dev_mode: mode == AdmissionMode::Developer,
+        dev_mode: mode == ResourceMode::Developer,
         ..ScriptConfig::default()
     };
     let kvp = KvpStore::open(
@@ -426,7 +424,7 @@ impl Operator {
     }
 
     pub(crate) fn is_developer(&self) -> bool {
-        self.mode == AdmissionMode::Developer
+        self.mode == ResourceMode::Developer
     }
 
     pub(crate) fn config(&self) -> &Config {

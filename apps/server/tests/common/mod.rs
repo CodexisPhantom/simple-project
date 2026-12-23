@@ -37,6 +37,15 @@ impl Server {
 
     /// The same with more `arguments`.
     pub fn with_arguments(name: &str, arguments: &[&str], prepare: impl FnOnce(&Path)) -> Self {
+        Self::run(name, arguments, "", prepare)
+    }
+
+    /// Starts it with more `settings` in its config.
+    pub fn with_settings(name: &str, settings: &str) -> Self {
+        Self::run(name, &[], settings, |_| {})
+    }
+
+    fn run(name: &str, arguments: &[&str], settings: &str, prepare: impl FnOnce(&Path)) -> Self {
         let folder = std::env::temp_dir().join(format!("sixm-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         prepare(&folder);
@@ -48,7 +57,8 @@ impl Server {
         )
         .expect("server.cfg");
         let config = folder.join("config.toml");
-        std::fs::write(&config, "[net]\nbind = \"127.0.0.1:0\"\n").expect("config.toml");
+        let settings = format!("[net]\nbind = \"127.0.0.1:0\"\n{settings}");
+        std::fs::write(&config, settings).expect("config.toml");
         let mut process = Command::new(env!("CARGO_BIN_EXE_sixm-server"))
             .arg("--config")
             .arg(config)
@@ -69,12 +79,15 @@ impl Server {
                 }
             }
         });
-        Self {
+        let server = Self {
             input: process.stdin.take(),
             output,
             process,
             folder,
-        }
+        };
+        let first = server.read_line();
+        assert!(first.starts_with("server fingerprint: sha256:"), "{first}");
+        server
     }
 
     pub fn type_line(&mut self, line: &str) {
@@ -87,7 +100,7 @@ impl Server {
         self.input = None;
     }
 
-    pub fn read_line(&mut self) -> String {
+    pub fn read_line(&self) -> String {
         match self.output.recv_timeout(PATIENCE) {
             Ok(line) => line,
             Err(RecvTimeoutError::Timeout) => panic!("the server says nothing more"),
