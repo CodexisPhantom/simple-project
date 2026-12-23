@@ -1,5 +1,3 @@
-use semver::Version;
-
 use super::*;
 
 const NOW: Duration = Duration::from_secs(1_771_545_600);
@@ -139,12 +137,12 @@ fn a_launcher_accepts_what_the_release_wrote_and_the_numbers_go_up() {
         now: time(3),
         last: Some(last),
     };
-    verify(&bytes, &signature, &release.anchors, &request).expect("accepted");
+    verify(&bytes, &signature, &release.anchors, &[], &request).expect("accepted");
     request.last = Some(Accepted {
         sequence: 3,
         ..last
     });
-    verify(&bytes, &signature, &release.anchors, &request).expect_err("replayed");
+    verify(&bytes, &signature, &release.anchors, &[], &request).expect_err("replayed");
 }
 
 #[test]
@@ -188,4 +186,54 @@ fn nothing_is_written_that_a_launcher_would_refuse() {
     let unknown = refused(nobody.publish("beta", 1, &first));
     assert!(unknown.contains("does not trust"), "{unknown}");
     assert!(!Path::new(&release.path("files/manifest.toml")).exists());
+}
+
+#[test]
+fn a_leaked_key_is_taken_back_and_stays_on_the_list() {
+    let release = Release::new("revoked");
+    let first = ["--previous", "none"];
+    release.publish("beta", 1, &first).expect("beta");
+    let root = SigningKey::from_seed(&[1; 32]);
+    let id = root.public_key().key_id().to_string();
+    let names = ["list", "list.sig", "revoked.sig", "files/manifest.toml.sig"];
+    let [list, signature, file, leaked] = names.map(|name| release.path(name));
+    let take_back = |leaked: &str, previous: &str| {
+        let args = ["--root", &id, "--leaked", leaked, "--previous", previous];
+        let args = [&args[..], &["--out", &list]].concat();
+        revocation(&options(&args), &release.anchors).expect("a list");
+        let bytes = fs::read(&list).expect("a list");
+        fs::write(&signature, root.sign(&bytes)).expect("signature");
+        let args = ["--list", &list, "--root-signature", &signature];
+        let args = [&args[..], &["--out", &file]].concat();
+        revoke(&options(&args), &release.anchors)
+    };
+    let keys = || {
+        let text = fs::read(&file).expect("a list");
+        let own = own().expect("a version");
+        let list = Revocations::verify(&text, &release.anchors, &own);
+        list.expect("signed").keys
+    };
+    let key = |seed| *SigningKey::from_seed(&[seed; 32]).public_key().as_bytes();
+    take_back(&leaked, "none").expect("a file");
+    assert_eq!(keys(), [key(2)]);
+    take_back(&leaked, &file).expect("a file");
+    assert_eq!(keys(), [key(2)], "once");
+
+    // The next key leaks too.
+    let text = fs::read(&leaked).expect("a signature");
+    let mut other = ManifestSignature::parse(&text).expect("a signature");
+    other.certificate.key = key(3);
+    let next = release.path("next.sig");
+    fs::write(&next, other.to_text()).expect("a signature");
+    take_back(&next, &file).expect("a file");
+    assert_eq!(keys(), [key(2), key(3)]);
+
+    // With the signature of something else the launchers could install nothing any more.
+    fs::write(&signature, root.sign(b"something else")).expect("signature");
+    let args = ["--list", &list, "--root-signature", &signature];
+    let bad = release.path("bad.sig");
+    let args = [&args[..], &["--out", &bad]].concat();
+    let error = revoke(&options(&args), &release.anchors).expect_err("refused");
+    assert!(error.to_string().contains("did not sign"), "{error}");
+    assert!(!Path::new(&bad).exists());
 }

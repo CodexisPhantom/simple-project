@@ -10,13 +10,15 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use semver::Version;
 use sixm_layers::manifest::{
     Accepted, MANIFEST_SCHEMA, Manifest, ManifestSignature, ReleaseKeyCert, Request, TRUST_ANCHORS,
     TrustAnchor, verify,
 };
+use sixm_layers::revocation::Revocations;
 use sixm_layers::{Channel, FileDigest};
 use sixm_resources::read_signing_key;
-use sixm_security::{PublicKey, SIGNATURE_LEN, SigningKey, Validity};
+use sixm_security::{KeyId, PublicKey, SIGNATURE_LEN, SigningKey, Validity};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use toml::{Table, Value};
@@ -27,7 +29,12 @@ pub const USAGE: &str = "usage:
   cargo xtask release manifest --channel <beta|stable> --files <dir> --min-launcher <version>
       --release-key <file> --certificate <file> --root-signature <file>
       --previous <manifest.toml|none> [--beta <manifest.toml>] [--notes-url <url>]
-      writes manifest.toml and manifest.toml.sig into <dir>";
+      writes manifest.toml and manifest.toml.sig into <dir>
+  cargo xtask release revocation --root <key id> --leaked <manifest.toml.sig>
+      --previous <revoked.sig|none> --out <file>
+      writes the bytes that the root key signs, to take back the key that signed that manifest
+  cargo xtask release revoke --list <file> --root-signature <file> --out <revoked.sig>
+      puts the two together into the file for the update server";
 
 const DAY: u64 = 86_400;
 /// How long a manifest installs something new (launcher.md §7.1, initial).
@@ -45,6 +52,8 @@ pub fn run(args: &[String]) -> Result<()> {
     match command.as_str() {
         "certificate" => certificate(&options, now, TRUST_ANCHORS),
         "manifest" => manifest(&options, now, TRUST_ANCHORS),
+        "revocation" => revocation(&options, TRUST_ANCHORS),
+        "revoke" => revoke(&options, TRUST_ANCHORS),
         _ => bail!("unknown command `{command}`\n{USAGE}"),
     }
 }
@@ -54,7 +63,7 @@ struct Options(BTreeMap<String, String>);
 
 impl Options {
     fn parse(args: &[String]) -> Result<Self> {
-        const NAMES: [&str; 12] = [
+        const NAMES: [&str; 14] = [
             "root",
             "release-key",
             "days",
@@ -67,6 +76,8 @@ impl Options {
             "previous",
             "beta",
             "notes-url",
+            "leaked",
+            "list",
         ];
         let mut options = BTreeMap::new();
         for pair in args.chunks(2) {
@@ -90,17 +101,31 @@ impl Options {
         let key = read_signing_key(Path::new(self.get("release-key")?));
         key.map_err(|error| anyhow!("the release key: {error}"))
     }
+
+    fn read(&self, name: &str) -> Result<Vec<u8>> {
+        let file = self.get(name)?;
+        fs::read(file).with_context(|| file.to_owned())
+    }
+
+    fn root_signature(&self) -> Result<[u8; SIGNATURE_LEN]> {
+        let bytes = self.read("root-signature")?.try_into();
+        bytes.map_err(|_| anyhow!("`--root-signature` does not have {SIGNATURE_LEN} bytes"))
+    }
+
+    /// The root key that is going to sign.
+    fn root(&self, anchors: &[TrustAnchor]) -> Result<KeyId> {
+        let wanted = self.get("root")?;
+        let ids = anchors.iter().map(|it| PublicKey::from_bytes(&it.key));
+        let ids = ids
+            .map(|key| Ok(key?.key_id()))
+            .collect::<Result<Vec<_>>>()?;
+        let root = ids.into_iter().find(|id| id.to_string() == wanted);
+        root.with_context(|| format!("the launcher does not trust the root key {wanted}"))
+    }
 }
 
 fn certificate(options: &Options, now: SystemTime, anchors: &[TrustAnchor]) -> Result<()> {
-    let wanted = options.get("root")?;
-    let ids = anchors.iter().map(|it| PublicKey::from_bytes(&it.key));
-    let ids = ids
-        .map(|key| Ok(key?.key_id()))
-        .collect::<Result<Vec<_>>>()?;
-    let root = ids.iter().find(|id| id.to_string() == wanted);
-    let root =
-        *root.with_context(|| format!("the launcher does not trust the root key {wanted}"))?;
+    let root = options.root(anchors)?;
     let days: u64 = options.get("days")?.parse().context("`--days`")?;
     // ADR-0027: that is how long a key that leaks is of use, at most.
     ensure!((1..=90).contains(&days), "a release key lives 1 to 90 days");
@@ -138,17 +163,9 @@ fn manifest(options: &Options, now: SystemTime, anchors: &[TrustAnchor]) -> Resu
     let text = describe(folder, channel, sequence, min_launcher, notes_url, now)?;
 
     let release = options.key()?;
-    let read = |name| -> Result<Vec<u8>> {
-        let file = options.get(name)?;
-        fs::read(file).with_context(|| file.to_owned())
-    };
-    let by_root = read("root-signature")?;
-    let by_root: [u8; SIGNATURE_LEN] = by_root
-        .try_into()
-        .map_err(|_| anyhow!("`--root-signature` does not have {SIGNATURE_LEN} bytes"))?;
     let signature = [
-        read("certificate")?,
-        by_root.to_vec(),
+        options.read("certificate")?,
+        options.root_signature()?.to_vec(),
         release.sign(text.as_bytes()).to_vec(),
     ];
     let signature = ManifestSignature::from_bytes(&signature.concat())?.to_text();
@@ -161,7 +178,13 @@ fn manifest(options: &Options, now: SystemTime, anchors: &[TrustAnchor]) -> Resu
         now,
         last: previous.map(|it| it.accepted),
     };
-    let checked = verify(text.as_bytes(), signature.as_bytes(), anchors, &request)?;
+    let checked = verify(
+        text.as_bytes(),
+        signature.as_bytes(),
+        anchors,
+        &[],
+        &request,
+    )?;
     if channel == Channel::Stable {
         let beta = Published::read(options.get("beta")?, Channel::Beta)?.manifest;
         let is_tested = (&checked.client, &checked.cef, &checked.launcher)
@@ -172,6 +195,40 @@ fn manifest(options: &Options, now: SystemTime, anchors: &[TrustAnchor]) -> Resu
     fs::write(folder.join("manifest.toml.sig"), signature)?;
     println!("{}: number {sequence} of {channel:?}", folder.display());
     Ok(())
+}
+
+fn revocation(options: &Options, anchors: &[TrustAnchor]) -> Result<()> {
+    let root = options.root(anchors)?;
+    // "none" has to be said, so that nobody drops the keys of an earlier list by accident.
+    let mut keys = match options.get("previous")? {
+        "none" => Vec::new(),
+        _ => Revocations::verify(&options.read("previous")?, anchors, &own()?)?.keys,
+    };
+    let leaked = ManifestSignature::parse(&options.read("leaked")?)?;
+    let leaked = leaked.certificate.key;
+    if !keys.contains(&leaked) {
+        keys.push(leaked);
+    }
+    let out = options.get("out")?;
+    let list = Revocations { root, keys };
+    fs::write(out, list.to_bytes()).with_context(|| out.to_owned())?;
+    println!("{out}: these are the bytes for the root key {root} to sign. They take back:");
+    for key in &list.keys {
+        println!("  {}", PublicKey::from_bytes(key)?.key_id());
+    }
+    Ok(())
+}
+
+fn revoke(options: &Options, anchors: &[TrustAnchor]) -> Result<()> {
+    let text = Revocations::to_text(&options.read("list")?, &options.root_signature()?);
+    // A launcher that cannot read the list installs nothing at all.
+    Revocations::verify(text.as_bytes(), anchors, &own()?)?;
+    let out = options.get("out")?;
+    fs::write(out, text).with_context(|| out.to_owned())
+}
+
+fn own() -> Result<Version> {
+    Ok(env!("CARGO_PKG_VERSION").parse()?)
 }
 
 /// A manifest that is on the update server.
