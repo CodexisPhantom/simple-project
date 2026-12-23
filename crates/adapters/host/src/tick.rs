@@ -81,7 +81,7 @@ struct Published {
 }
 
 /// Reads where the tick is, from any thread.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TickReader(Arc<Published>);
 
 impl TickReader {
@@ -94,6 +94,20 @@ impl TickReader {
             ticks: self.0.ticks.load(Ordering::Relaxed),
             spent: Duration::from_micros(self.0.spent_us.load(Ordering::Relaxed)),
         }
+    }
+}
+
+impl sixm_game_api::Tick for TickReader {
+    fn frame(&self) -> u64 {
+        u64::try_from(self.0.frame.load(Ordering::Relaxed)).unwrap_or(0)
+    }
+
+    fn thread(&self) -> i64 {
+        self.0.thread.load(Ordering::Relaxed)
+    }
+
+    fn elected(&self) -> bool {
+        self.0.elected.load(Ordering::Relaxed)
     }
 }
 
@@ -132,6 +146,13 @@ impl Ticker {
     #[must_use]
     pub fn measured(mut self, cost: Arc<FrameCost>) -> Self {
         self.cost = Some(cost);
+        self
+    }
+
+    /// Has `reader` show the numbers of this ticker, for a sink that wants to read them.
+    #[must_use]
+    pub fn shown_by(mut self, reader: &TickReader) -> Self {
+        self.published = Arc::clone(&reader.0);
         self
     }
 

@@ -56,4 +56,4 @@ pub use natives::{Handler, Native, Natives};
 pub use program::Program;
 pub use scan::{Bindings, ScanParams, scan};
 pub use spawn::{SpawnMetrics, SpawnRequest, Spawner};
-pub use world::Gta6Game;
+pub use world::{Gta6Game, Host};
