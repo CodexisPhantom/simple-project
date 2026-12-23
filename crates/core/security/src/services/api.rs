@@ -85,6 +85,13 @@ pub struct TicketResponse {
     pub expires_at: u64,
 }
 
+/// The answer to `POST /v1/reports/diagnostics`, whose body is the zip.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ReportResponse {
+    /// For the player to name when they ask for help.
+    pub report_id: String,
+}
+
 /// `POST /v1/licenses/certificates`.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CertificateRequest {

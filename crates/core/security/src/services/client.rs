@@ -1,6 +1,7 @@
 //! The HTTP client of the services.
 
 use std::fmt;
+use std::fs::File;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,8 +16,8 @@ use zeroize::Zeroizing;
 
 use super::api::{
     BrowseQuery, CertificateRequest, CertificateResponse, LoginRequest, RefreshRequest,
-    RegisterRequest, ResetMailRequest, ResetRequest, TicketRequest, TicketResponse, TokensResponse,
-    VerifyRequest, escaped,
+    RegisterRequest, ReportResponse, ResetMailRequest, ResetRequest, TicketRequest, TicketResponse,
+    TokensResponse, VerifyRequest, escaped,
 };
 use crate::key::{KeyList, PUBLIC_KEY_LEN, PublicKeySet};
 use crate::license::ServerIdentity;
@@ -29,6 +30,10 @@ use crate::token::ticket::JOIN_TICKET_LEN;
 
 /// No answer of the services comes near it: a full page of the browser is about 25 KB.
 const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
+/// How long a report may take: 100 MB at 1 Mbit/s.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// How long an upload may stand still. The services wait as long.
+const UPLOAD_PAUSE: Duration = Duration::from_secs(30);
 
 type Result<T> = std::result::Result<T, ServicesError>;
 
@@ -56,6 +61,13 @@ pub enum ServicesError {
     /// The answer is not the one of this request.
     #[error("the answer of the services cannot be read")]
     Answer,
+}
+
+impl ServicesError {
+    /// Whether the session is over, so that only the password helps.
+    pub fn is_session_over(&self) -> bool {
+        matches!(self, Self::Refused { status: 401, .. })
+    }
 }
 
 fn list(fields: &[String]) -> String {
@@ -185,6 +197,18 @@ impl ServicesClient {
         let request = TicketRequest { server_key };
         let body = self.post_json("/v1/join-tickets", Some(access_token), &request)?;
         bytes(&json::<TicketResponse>(&body)?.ticket)
+    }
+
+    /// Sends a diagnostics report and returns its number. Only for a player who has said so.
+    pub fn upload_diagnostics(&self, access_token: &str, report: &File) -> Result<String> {
+        let request = self.post("/v1/reports/diagnostics", Some(access_token));
+        let request = request
+            .header("content-type", "application/zip")
+            .config()
+            .timeout_global(Some(UPLOAD_TIMEOUT))
+            .timeout_per_write(Some(UPLOAD_PAUSE))
+            .build();
+        json::<ReportResponse>(&answer(request.send(report))?).map(|it| it.report_id)
     }
 
     /// Reads one page of the server browser.
