@@ -3,11 +3,13 @@
 //!
 //! The test skips when `SIXM_TEST_DATABASE_URL` is unset; set it to run it.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -56,7 +58,9 @@ async fn post<M: ListingMessage>(
     key: &SigningKey,
 ) -> (StatusCode, Vec<u8>) {
     let (body, signature) = seal(message, |bytes| key.sign(bytes));
+    let peer: SocketAddr = "[2001:db8:1:2:3:4:5:6]:5000".parse().expect("address");
     let request = Request::post(path)
+        .extension(ConnectInfo(peer))
         .header(SIGNATURE_HEADER, URL_SAFE_NO_PAD.encode(signature))
         .body(Body::from(body))
         .expect("request");
@@ -131,7 +135,7 @@ async fn register_heartbeat_delist_and_sweep() {
     let server_id = ids[0];
     let row = async || {
         query(
-            "SELECT count(*) OVER () AS rows, players_online, listed \
+            "SELECT count(*) OVER () AS rows, players_online, listed, host(observed_ip) AS ip \
              FROM listing.server WHERE public_key = $1",
         )
         .bind(server_key.to_vec())
@@ -158,6 +162,7 @@ async fn register_heartbeat_delist_and_sweep() {
         assert!(HeartbeatAck::decode(&body).expect("an answer").listed);
     }
     assert_eq!(row().await.get::<i32, _>("players_online"), 5);
+    assert_eq!(row().await.get::<String, _>("ip"), "2001:db8:1:2::");
 
     let delist = Delist {
         server_id,
