@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use sixm_common::{Config, Role, logging, paths};
 use sixm_game_api::Player;
@@ -29,7 +29,7 @@ use crate::error::{Result, last_error};
 use crate::ffi;
 use crate::image;
 use crate::input::HookedInput;
-use crate::launch::{self, Launch, Report};
+use crate::launch::{self, Launch, Pass, Report};
 use crate::present;
 use crate::profile;
 use crate::sampler;
@@ -240,9 +240,8 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     );
     status.set_loader_state(LoaderState::Initialising);
     status.set_phase(Phase::Loading);
-    let now = UNIX_EPOCH + Duration::from_millis(SystemClock.unix_ms().unsigned_abs());
     // Right away: the file is only good for a short time, and the image may take a while.
-    let server = launch::take(&launch::folder(), now, &mut status);
+    let taken = launch::take(&launch::folder(), launch::now(), &mut status);
     status.write()?;
 
     // M2-015: arm the vectored handler before any detour is installed, so a fault
@@ -437,10 +436,11 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         phase = crate::status::current_phase_str(),
         "client reached in_game phase"
     );
-    if let Some((server, connect)) = server.zip(launch::connector()) {
+    if let Some((taken, connect)) = taken.zip(launch::connector()) {
         connect(Launch {
-            host: server.host(),
-            port: server.port(),
+            host: taken.target.host(),
+            port: taken.target.port(),
+            pass: Pass::new(taken, launch::folder()),
             player: config::player_name(&Config::default_path(Role::Client)),
             build: build_id_stem,
             report: Report::new(status, paths::status_dir()),

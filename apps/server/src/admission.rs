@@ -1,4 +1,4 @@
-//! Builds the admission policy from config and passes it into the server.
+//! Builds the admission gate from config and the license, for the server.
 //!
 //! The decision itself lives in `sixm_security::admission`; this module only
 //! resolves config, picks the certificate when present and logs the effective
@@ -7,41 +7,49 @@
 use thiserror::Error;
 
 use sixm_net::auth::DevAuth;
-use sixm_security::admission::{AdmissionMode, AdmissionPolicy, LicenseCertificate};
+use sixm_security::admission::{AdmissionMode, AdmissionPolicy, Gate};
+use sixm_security::{DeveloperReason, ServerIdentity};
 
-use crate::config::{AdmissionSettings, NetSettings, resolve_mode};
+use crate::config::{AdmissionModeSetting, AdmissionSettings, NetSettings, resolve_mode};
+use crate::license::Checked;
 
 /// Why the configured admission policy could not be built.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionBuildError {
     /// `[admission] mode = "licensed"` but no verified certificate was loaded.
-    #[error("licensed admission mode requires a verified license certificate")]
-    MissingCertificate,
+    #[error("[admission] mode is \"licensed\", but {0}")]
+    MissingCertificate(DeveloperReason),
 }
 
-/// Builds the admission policy from `[admission]` and `[net]` settings.
+/// Builds the gate from `[admission]` and `[net]` settings, and what the license of `identity` is
+/// worth.
 ///
 /// Developer and offline modes use `[net] max_players`; licensed mode uses the
 /// certificate's `max_players` field and ignores `[net] max_players`.
-pub fn build_policy(
+pub fn build_gate(
     settings: &AdmissionSettings,
     net: &NetSettings,
-    certificate: Option<LicenseCertificate>,
-) -> Result<AdmissionPolicy, AdmissionBuildError> {
-    let mode = resolve_mode(settings.mode, certificate.is_some());
-    match mode {
+    license: Result<(&ServerIdentity, Checked), DeveloperReason>,
+) -> Result<Gate, AdmissionBuildError> {
+    let dev = DevAuth::new(settings.dev_auth);
+    let policy = match resolve_mode(settings.mode, license.is_ok()) {
         AdmissionMode::Licensed => {
-            let certificate = certificate.ok_or(AdmissionBuildError::MissingCertificate)?;
-            Ok(AdmissionPolicy::licensed(certificate))
+            let (identity, checked) = license.map_err(AdmissionBuildError::MissingCertificate)?;
+            let own_key = *identity.public_key().as_bytes();
+            let certificate = checked.claims.into();
+            return Ok(Gate::licensed(certificate, checked.keys, own_key, dev));
         }
-        AdmissionMode::Developer => Ok(AdmissionPolicy::developer(net.max_players)),
-        AdmissionMode::Offline => Ok(AdmissionPolicy::offline(net.max_players)),
+        AdmissionMode::Developer => AdmissionPolicy::developer(net.max_players),
+        AdmissionMode::Offline => AdmissionPolicy::offline(net.max_players),
+    };
+    match license {
+        Err(reason) if settings.mode == AdmissionModeSetting::Auto => match reason {
+            DeveloperReason::MissingFile => tracing::info!("developer mode: {reason}"),
+            _ => tracing::warn!("developer mode: {reason}"),
+        },
+        _ => {}
     }
-}
-
-/// Builds the developer-auth verifier from `[admission] dev_auth`.
-pub fn build_verifier(settings: &AdmissionSettings) -> DevAuth {
-    DevAuth::new(settings.dev_auth)
+    Ok(Gate::without_license(policy, dev))
 }
 
 /// Formats the one line every server logs with its effective capacity.
@@ -65,82 +73,71 @@ pub fn log_effective_capacity(policy: &AdmissionPolicy) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AdmissionBuildError, build_policy, build_verifier, effective_capacity_line};
+    use sixm_security::admission::AdmissionMode;
+    use sixm_security::{
+        DeveloperReason, LicenseClaims, PublicKeySet, RegisteredKid, ServerIdentity, Validity,
+    };
+
+    use super::{AdmissionBuildError, Gate, build_gate, effective_capacity_line};
     use crate::config::{AdmissionModeSetting, AdmissionSettings, NetSettings};
-    use sixm_security::admission::LicenseCertificate;
+    use crate::license::Checked;
 
-    fn developer_settings() -> AdmissionSettings {
-        AdmissionSettings {
-            mode: AdmissionModeSetting::Developer,
-            dev_auth: true,
-        }
-    }
-
-    #[test]
-    fn developer_capacity_line_names_configured_limit() {
-        let policy = build_policy(&developer_settings(), &NetSettings::default(), None)
-            .expect("developer policy");
-        let line = effective_capacity_line(&policy);
-        assert_eq!(line, "admission mode=developer effective capacity=8");
-    }
-
-    #[test]
-    fn licensed_capacity_line_uses_certificate_not_config() {
+    /// A server with `[net] max_players = 8` and, if it has a license, 12 in there.
+    fn gate(
+        mode: AdmissionModeSetting,
+        license: Result<(), DeveloperReason>,
+    ) -> Result<Gate, AdmissionBuildError> {
         let settings = AdmissionSettings {
-            mode: AdmissionModeSetting::Licensed,
+            mode,
             dev_auth: true,
         };
-        let net = NetSettings {
-            max_players: 8,
-            ..NetSettings::default()
-        };
-        let policy = build_policy(&settings, &net, Some(LicenseCertificate::new(12)))
-            .expect("licensed policy");
-        let line = effective_capacity_line(&policy);
-        assert_eq!(line, "admission mode=licensed effective capacity=12");
-    }
-
-    #[test]
-    fn both_servers_use_the_same_capacity_line_shape() {
-        let developer = build_policy(&developer_settings(), &NetSettings::default(), None)
-            .expect("developer policy");
-        let licensed = build_policy(
-            &AdmissionSettings {
-                mode: AdmissionModeSetting::Licensed,
-                dev_auth: true,
+        let identity = ServerIdentity::generate().expect("a key");
+        let claims = LicenseClaims {
+            kid: RegisteredKid(32_768),
+            validity: Validity {
+                issued_at: 0,
+                expires_at: 1,
             },
-            &NetSettings::default(),
-            Some(LicenseCertificate::new(12)),
-        )
-        .expect("licensed policy");
-        let developer_line = effective_capacity_line(&developer);
-        let licensed_line = effective_capacity_line(&licensed);
-        assert!(developer_line.contains("effective capacity=8"));
-        assert!(licensed_line.contains("effective capacity=12"));
-        assert_eq!(
-            developer_line.split(' ').count(),
-            licensed_line.split(' ').count()
-        );
+            license: 5,
+            server_key: *identity.public_key().as_bytes(),
+            max_players: 12,
+        };
+        let keys = PublicKeySet::new();
+        let license = license.map(|()| (&identity, Checked { claims, keys }));
+        build_gate(&settings, &NetSettings::default(), license)
+    }
+
+    fn line(gate: Result<Gate, AdmissionBuildError>) -> String {
+        effective_capacity_line(&gate.expect("a gate").policy())
     }
 
     #[test]
-    fn licensed_mode_without_certificate_is_an_error() {
-        let settings = AdmissionSettings {
-            mode: AdmissionModeSetting::Licensed,
-            dev_auth: true,
-        };
+    fn the_capacity_line_names_the_mode_and_whose_limit_counts() {
+        let developer = "admission mode=developer effective capacity=8";
+        let licensed = "admission mode=licensed effective capacity=12";
+        let none = || Err(DeveloperReason::MissingFile);
+        assert_eq!(line(gate(AdmissionModeSetting::Auto, none())), developer);
+        assert_eq!(line(gate(AdmissionModeSetting::Auto, Ok(()))), licensed);
+        assert_eq!(line(gate(AdmissionModeSetting::Licensed, Ok(()))), licensed);
         assert_eq!(
-            build_policy(&settings, &NetSettings::default(), None),
-            Err(AdmissionBuildError::MissingCertificate)
+            line(gate(AdmissionModeSetting::Developer, Ok(()))),
+            developer
         );
+        let offline = gate(AdmissionModeSetting::Offline, Ok(())).expect("a gate");
+        assert_eq!(offline.policy().mode(), AdmissionMode::Offline);
     }
 
+    /// `auto` falls back, and who asked for a licensed server is told why there is none.
     #[test]
-    fn verifier_carries_dev_auth_setting() {
-        let settings = AdmissionSettings {
-            mode: AdmissionModeSetting::Auto,
-            dev_auth: false,
-        };
-        assert!(!build_verifier(&settings).allow_dev_names());
+    fn a_license_that_is_not_good_is_no_license() {
+        let expired = || Err(DeveloperReason::Expired);
+        let auto = gate(AdmissionModeSetting::Auto, expired()).expect("a gate");
+        assert_eq!(auto.policy().mode(), AdmissionMode::Developer);
+        let error = gate(AdmissionModeSetting::Licensed, expired()).err();
+        let error = error.expect("refused");
+        assert_eq!(
+            error.to_string(),
+            "[admission] mode is \"licensed\", but the license certificate has expired"
+        );
     }
 }

@@ -1,0 +1,201 @@
+//! The ban list of the real server: its console, its file and the scripts with the grant for it.
+
+mod common;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use common::client::Client;
+use common::{Server, write};
+use sixm_net::handshake::{CLOSE_KICKED, JoinError};
+use sixm_proto::REJECT_BANNED;
+use sixm_security::{
+    LicenseClaims, LicenseFile, RegisteredKid, ServerIdentity, SigningKey, TicketClaims, Validity,
+};
+
+/// As large as the services make them.
+const ANN: u128 = u128::MAX - 1;
+const BOB: u128 = u128::MAX - 2;
+
+fn validity(seconds: u64) -> Validity {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let issued_at = now.expect("after 1970").as_secs();
+    Validity {
+        issued_at,
+        expires_at: issued_at + seconds,
+    }
+}
+
+/// Makes the server in `folder` a licensed one, signed with the public test keys that every build
+/// trusts. Returns the key tickets are for.
+fn license(folder: &Path) -> [u8; 32] {
+    let identity = ServerIdentity::generate().expect("a key");
+    let server_key = *identity.public_key().as_bytes();
+    let claims = LicenseClaims {
+        kid: RegisteredKid(32_768),
+        validity: validity(3600),
+        license: 1,
+        server_key,
+        max_players: 8,
+    };
+    let file = LicenseFile {
+        certificate: claims.encode(&SigningKey::from_seed(&[0x22; 32])),
+        identity,
+    };
+    file.save(&folder.join("sixm-license.toml")).expect("saved");
+    server_key
+}
+
+async fn join(address: &str, account: u128, server_key: [u8; 32]) -> Result<Client, String> {
+    static TICKETS: AtomicU32 = AtomicU32::new(1);
+    let claims = TicketClaims {
+        kid: RegisteredKid(1),
+        validity: validity(60),
+        nonce: TICKETS.fetch_add(1, Ordering::Relaxed).into(),
+        account,
+        session: 1,
+        server_key,
+    };
+    let ticket = claims.encode(&SigningKey::from_seed(&[0x11; 32])).to_vec();
+    match Client::greet(address, None, Some(ticket)).await {
+        Ok(client) => Ok(client),
+        Err(JoinError::Rejected(reject)) => {
+            assert_eq!(reject.code, REJECT_BANNED, "{}", reject.message);
+            Err(reject.message)
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ban_from_the_console_counts_at_the_next_join() {
+    let mut key = [0; 32];
+    let mut server = Server::with("bans", |folder| key = license(folder));
+    let address = server.address();
+    let mut ann = join(&address, ANN, key).await.expect("joined");
+    server.logs(&format!("account={ANN}"));
+
+    // Which a licensed server says first.
+    server.read_line();
+    assert_eq!(server.answers("banlist", "\n"), "nobody is banned\n");
+    let slip = server.answers("ban 1 2x griefing", "\n");
+    assert!(slip.contains("no duration"), "{slip}");
+    let answer = server.answers("ban 1 7d blew up the bus", "\n");
+    assert!(
+        answer.starts_with(&format!("banned {ANN} until 20")),
+        "{answer}"
+    );
+    let file = std::fs::read_to_string(server.folder.join("bans.toml")).expect("the file");
+    assert!(file.contains(&ANN.to_string()), "{file}");
+
+    // Who is on the server stays there.
+    ann.hear().await;
+    let why = join(&address, ANN, key).await.err().expect("refused");
+    assert!(
+        why.starts_with("You are banned from this server until 20"),
+        "{why}"
+    );
+    assert!(why.ends_with("UTC. Reason: blew up the bus"), "{why}");
+    server.logs("a banned account is refused");
+    join(&address, BOB, key).await.expect("another account");
+    let list = server.answers("banlist", "\n");
+    assert!(
+        list.contains("by console on 20") && list.contains("blew up the bus"),
+        "{list}"
+    );
+
+    let answer = server.answers(&format!("unban {ANN}"), "\n");
+    assert_eq!(answer, format!("{ANN} may join again\n"));
+    join(&address, ANN, key).await.expect("joined again");
+    let answer = server.answers("unban 1", "\n");
+    assert_eq!(answer, format!("{ANN} is not banned\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_with_the_grant_bans_and_kicks() {
+    let mut key = [0; 32];
+    let mut server = Server::with("bans-script", |folder| {
+        key = license(folder);
+        let commands = |capability: &str| {
+            format!(
+                "capabilities = [{capability}]
+                [[commands]]
+                name = \"NAME\"
+                args = {{ player = \"u32\" }}"
+            )
+        };
+        let warden = commands("\"players.ban\"").replace("NAME", "warden")
+            + "\n[[commands]]\nname = \"pardon\"\nargs = { player = \"u32\" }";
+        let script = "RegisterCommand('warden', function(_, args)
+                BanPlayer(args.player, 'day', 'come back tomorrow')
+            end)
+            RegisterCommand('pardon', function(_, args)
+                UnbanPlayer(args.player)
+                print('pardoned ' .. args.player)
+            end)";
+        write(folder, "warden", &warden, script);
+        let script = "RegisterCommand('tourist', function(_, args)
+                print(pcall(BanPlayer, args.player, 'permanent', 'mine'))
+            end)";
+        write(
+            folder,
+            "tourist",
+            &commands("").replace("NAME", "tourist"),
+            script,
+        );
+        let cfg = "sv_dev_mode 1\ngrant warden players.ban\nensure warden\nensure tourist\n";
+        std::fs::write(folder.join("server.cfg"), cfg).expect("server.cfg");
+    });
+    let address = server.address();
+    let ann = join(&address, ANN, key).await.expect("joined");
+    server.logs(&format!("account={ANN}"));
+
+    server.type_line("tourist 1");
+    let log = server.logs("false");
+    assert!(log.contains("players.ban"), "{log}");
+
+    server.type_line("warden 1");
+    let kicked = (CLOSE_KICKED, "come back tomorrow".to_owned());
+    assert_eq!(ann.ended().await, kicked);
+    let why = join(&address, ANN, key).await.err().expect("refused");
+    assert!(why.ends_with("Reason: come back tomorrow"), "{why}");
+
+    // The number of somebody who left still says who it was.
+    server.type_line("pardon 1");
+    server.logs("pardoned 1");
+    join(&address, ANN, key).await.expect("joined again");
+    server.type_line("pardon 1");
+    server.logs("player 1 is not banned");
+}
+
+/// Names are free on such a server, so a ban would only look like one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_without_a_license_says_that_it_cannot_ban() {
+    let mut server = Server::start("bans-dev");
+    let _ann = Client::join(&server.address(), "ann").await;
+    server.logs("name=\"ann\"");
+    let answer = server.answers("ban ann", "\n");
+    assert!(answer.contains("only a server with a license"), "{answer}");
+    let answer = server.answers("ban nobody", "\n");
+    assert_eq!(answer, "no player nobody is or was here\n");
+}
+
+#[test]
+fn a_damaged_list_stops_the_start() {
+    let folder = std::env::temp_dir().join(format!("sixm-bans-damaged-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a folder");
+    std::fs::write(folder.join("bans.toml"), "[[ban]]\naccount =").expect("written");
+    let config = folder.join("config.toml");
+    std::fs::write(&config, "[net]\nbind = \"127.0.0.1:0\"\n").expect("written");
+    let ended = std::process::Command::new(env!("CARGO_BIN_EXE_sixm-server"))
+        .arg("--config")
+        .arg(config)
+        .env("SIXM_LOG_DIR", folder.join("logs"))
+        .output();
+    let ended = ended.expect("it runs");
+    let _ = std::fs::remove_dir_all(&folder);
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert!(!ended.status.success());
+    assert!(said.contains("bans.toml is damaged: line 2"), "{said}");
+}

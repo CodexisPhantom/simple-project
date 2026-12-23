@@ -240,14 +240,23 @@ impl Simulation {
                 link.end(Ending::WorldFull);
                 continue;
             };
+            let account = link.principal.account_id();
             match previous {
                 Some(previous) => tracing::info!(
                     session = session.0,
                     previous = previous.0,
                     name = link.name,
+                    account,
                     "player rejoined"
                 ),
-                None => tracing::info!(session = session.0, name = link.name, "player joined"),
+                None => {
+                    tracing::info!(
+                        session = session.0,
+                        name = link.name,
+                        account,
+                        "player joined"
+                    );
+                }
             }
             // One who comes back is where it was.
             let bucket = self.players.bucket(client).unwrap_or_default();

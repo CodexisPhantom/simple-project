@@ -12,6 +12,7 @@ argon2 = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
 ed25519-dalek = { workspace = true }
+rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -21,12 +22,19 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }
+ureq = { workspace = true }
+zip = { workspace = true }
 zeroize = { workspace = true }
 sixm-security = { path = "../security", version = "0.1.0" }
 sixm-telemetry = { path = "../telemetry", version = "0.1.0" }
 
 [dev-dependencies]
+http-body = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 tower = { workspace = true }
+sixm-net = { path = "../net", version = "0.1.0" }
+sixm-proto = { path = "../proto", version = "0.1.0" }
+sixm-security = { path = "../security", version = "0.1.0", features = ["services"] }
 
 [lints]
 workspace = true

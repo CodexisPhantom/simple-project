@@ -16,7 +16,7 @@ pub mod throttle;
 
 pub use guard::LoggingGuard;
 use guard::{FlushSignal, GuardMetrics};
-pub use rotation::{SweepOptions, SweepReport};
+pub use rotation::{SweepOptions, SweepReport, utc_minute};
 pub use throttle::Throttle;
 
 use std::io::{self, IsTerminal};

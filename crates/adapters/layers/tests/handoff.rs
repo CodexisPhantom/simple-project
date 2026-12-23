@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use semver::Version;
 use sixm_layers::handoff::{PENDING_FILE, USED_FILE, consume, write_pending};
-use sixm_layers::{Channel, ConnectOrigin, Error, LaunchRequest, Status};
+use sixm_layers::{Channel, ConnectOrigin, ConnectTarget, Error, LaunchRequest, Status, Ticket};
 use uuid::Uuid;
 
 /// A folder that is removed at the end of the test.
@@ -146,4 +146,63 @@ fn nonce_mismatch_between_launch_and_status_is_reported() {
             format!("the client answers launch {text}, not {}", request.nonce)
         );
     }
+}
+
+#[test]
+fn a_ticket_gets_to_the_client_and_into_no_log() {
+    let dir = TempDir::new();
+    let mut request = request();
+    request.ticket = Some(Ticket(std::array::from_fn(|at| at as u8)));
+    let path = write_pending(&request, &dir.0).expect("write");
+    let text = fs::read_to_string(path).expect("the file");
+    let document: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let ticket = document["ticket"].as_str().expect("a text").to_owned();
+    assert_eq!(ticket.len(), 218, "163 bytes in base64url");
+    let shown = format!("{request} {request:?}");
+    assert!(
+        !shown.contains(&ticket) && !shown.contains("1, 2, 3"),
+        "{shown}"
+    );
+    assert_eq!(consume(&dir.0, now()).expect("consume"), Some(request));
+
+    for bad in ["", "!", &ticket[1..], &format!("{ticket}AAAA")] {
+        let text = text.replace(&ticket, bad);
+        fs::write(dir.0.join(PENDING_FILE), text).expect("write");
+        let error = consume(&dir.0, now()).expect_err(bad);
+        assert!(matches!(error, Error::LaunchFile(_)), "{error}");
+        assert!(!error.to_string().contains(&ticket[1..]), "{error}");
+    }
+}
+
+/// A row of the list and a link lead to the same place in the same way.
+#[test]
+fn a_row_and_a_link_write_the_same_file() {
+    let row: ConnectTarget = "play.example.net:30120".parse().expect("address");
+    let link = ConnectTarget::from_link("sixm://play.example.net:30120").expect("a link");
+    let written = [
+        (row, ConnectOrigin::Browser, Some(Ticket([7; 163]))),
+        (link, ConnectOrigin::Uri, None),
+    ]
+    .map(|(target, origin, ticket)| {
+        let dir = TempDir::new();
+        let mut request = LaunchRequest::new(
+            target,
+            origin,
+            Channel::Stable,
+            Version::new(0, 1, 0),
+            now(),
+        );
+        (request.nonce, request.ticket) = (Uuid::nil(), ticket);
+        let path = write_pending(&request, &dir.0).expect("write");
+        let text = fs::read(path).expect("the file");
+        let mut document: serde_json::Value = serde_json::from_slice(&text).expect("JSON");
+        let keys = document.as_object_mut().expect("an object");
+        assert_eq!(keys.remove("ticket").is_some(), request.ticket.is_some());
+        // Where the address came from is the one other thing that differs, and is meant to.
+        let origin = keys.remove("origin").expect("an origin");
+        (document, origin)
+    });
+    let [(row, from_row), (link, from_link)] = written;
+    assert_eq!(row, link);
+    assert_ne!(from_row, from_link);
 }

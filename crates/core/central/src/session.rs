@@ -16,8 +16,8 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sixm_security::services::api::{LoginRequest, RefreshRequest, TokensResponse};
 use sixm_security::{
     AUTH_ARTIFACT_LIFETIME_SECS, KeyPurpose, SessionClaims, Validity, clock_skew_secs,
 };
@@ -32,6 +32,8 @@ use crate::account::{
     no_store,
 };
 use crate::app::AppState;
+use crate::mail::{self, Template};
+use crate::rate_limit::{Limit, Limited};
 use crate::{Error, Result};
 
 /// Length of a refresh token before its base64url text.
@@ -50,26 +52,6 @@ pub(crate) fn router(max_auth_body_bytes: usize) -> Router<AppState> {
         .layer(map_response(no_store))
 }
 
-#[derive(Deserialize)]
-struct LoginRequest {
-    email: String,
-    password: String,
-}
-
-#[derive(Deserialize)]
-struct RefreshRequest {
-    refresh_token: String,
-}
-
-/// Both tokens in unpadded base64url.
-#[derive(Serialize)]
-struct TokensResponse {
-    access_token: String,
-    /// When the access token expires, in Unix seconds.
-    access_expires_at: u64,
-    refresh_token: String,
-}
-
 /// Why no token was given.
 enum Refusal {
     /// The one answer for an unknown account, a wrong password, a locked and a disabled account.
@@ -78,11 +60,24 @@ enum Refusal {
     /// The refresh token is unknown, used up, revoked or expired.
     Token,
     Busy,
+    Limited(Limited),
     Failed(Error),
 }
 
-impl<E: Into<Error>> From<E> for Refusal {
-    fn from(error: E) -> Self {
+impl From<Limited> for Refusal {
+    fn from(limited: Limited) -> Self {
+        Self::Limited(limited)
+    }
+}
+
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<sqlx_core::Error> for Refusal {
+    fn from(error: sqlx_core::Error) -> Self {
         Self::Failed(error.into())
     }
 }
@@ -94,6 +89,7 @@ impl IntoResponse for Refusal {
             Self::EmailNotVerified => json_error(StatusCode::FORBIDDEN, "email_not_verified"),
             Self::Token => json_error(StatusCode::UNAUTHORIZED, "invalid_token"),
             Self::Busy => busy(),
+            Self::Limited(limited) => limited.into_response(),
             Self::Failed(error) => {
                 tracing::error!(event = "session_error", error = %error, "session request failed");
                 internal_error()
@@ -103,16 +99,17 @@ impl IntoResponse for Refusal {
 }
 
 type Answer<T> = std::result::Result<T, Refusal>;
-type Body<T> = std::result::Result<Json<T>, JsonRejection>;
+pub(crate) type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 
-/// What a session row keeps about who asked.
-struct Caller {
-    ip: Option<String>,
+/// What a row keeps about who asked.
+pub(crate) struct Caller {
+    /// The network it asked from.
+    pub(crate) ip: Option<String>,
     user_agent: Option<String>,
 }
 
 impl Caller {
-    fn new(extensions: &Extensions, headers: &HeaderMap) -> Self {
+    pub(crate) fn new(extensions: &Extensions, headers: &HeaderMap) -> Self {
         let peer = extensions.get::<ConnectInfo<SocketAddr>>();
         let agent = headers.get(header::USER_AGENT);
         Self {
@@ -142,6 +139,11 @@ async fn login(
         Ok(Json(request)) => request,
         Err(rejection) => return json_rejection_error(&rejection),
     };
+    // Known or not, an address has its limit, so the limit tells nothing.
+    let address = request.email.to_lowercase();
+    if let Err(limited) = state.limiter.take(Limit::LoginAccount, address) {
+        return limited.into_response();
+    }
     let caller = Caller::new(&extensions, &headers);
     match log_in(&state, &request.email, request.password.into(), &caller).await {
         Ok(tokens) => Json(tokens).into_response(),
@@ -156,6 +158,7 @@ struct Account {
     verified: bool,
     disabled: bool,
     locked_until_ms: Option<i64>,
+    password_changed_ms: Option<i64>,
 }
 
 async fn find_account(state: &AppState, email: &str) -> Result<Option<Account>> {
@@ -166,7 +169,8 @@ async fn find_account(state: &AppState, email: &str) -> Result<Option<Account>> 
     let row = query(
         "SELECT id::text, password_hash, email_verified_at IS NOT NULL AS verified, \
              disabled_at IS NOT NULL AS disabled, \
-             (extract(epoch FROM locked_until) * 1000)::bigint AS locked_until_ms \
+             (extract(epoch FROM locked_until) * 1000)::bigint AS locked_until_ms, \
+             (extract(epoch FROM password_changed_at) * 1000)::bigint AS password_changed_ms \
          FROM account.account WHERE email = $1::text::citext",
     )
     .bind(email)
@@ -179,6 +183,7 @@ async fn find_account(state: &AppState, email: &str) -> Result<Option<Account>> 
         verified: row.try_get("verified")?,
         disabled: row.try_get("disabled")?,
         locked_until_ms: row.try_get("locked_until_ms")?,
+        password_changed_ms: row.try_get("password_changed_ms")?,
     }))
 }
 
@@ -215,18 +220,28 @@ async fn log_in(
         return Err(Refusal::Credentials);
     }
     if !account.verified {
+        account::verify_again(state, &account.id).await?;
         return Err(Refusal::EmailNotVerified);
     }
     if let PasswordCheck::Rehash(hash) = check {
-        query("UPDATE account.account SET password_hash = $2 WHERE id = $1::text::uuid")
-            .bind(&account.id)
-            .bind(hash)
-            .execute(&state.pool)
-            .await?;
+        // Only over the hash that was checked: a reset may have set another password meanwhile.
+        query(
+            "UPDATE account.account SET password_hash = $2 \
+             WHERE id = $1::text::uuid AND password_hash = $3",
+        )
+        .bind(&account.id)
+        .bind(hash)
+        .bind(&account.password_hash)
+        .execute(&state.pool)
+        .await?;
     }
     account::clear_failed_attempts(&state.pool, &account.id).await?;
 
     let mut tx = state.pool.begin().await?;
+    // The password was reset while this one was checked: the one that was given is the old one.
+    if lock_account(&mut tx, &account.id).await? != account.password_changed_ms {
+        return Err(Refusal::Credentials);
+    }
     let tokens = add_session(state, &mut tx, &account.id, None, caller).await?;
     tx.commit().await?;
     Ok(tokens)
@@ -238,17 +253,12 @@ async fn check_password(
     password: Zeroizing<String>,
     hash: String,
 ) -> Answer<Option<PasswordCheck>> {
-    let Ok(permit) = state.hash_semaphore.clone().try_acquire_owned() else {
-        return Err(Refusal::Busy);
-    };
     let params = state.password_params;
-    let checked = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        account::verify_password(&password, &hash, &params)
-    })
-    .await
-    .map_err(|error| Error::PasswordHash(error.to_string()))?;
-    match checked {
+    let checked = state
+        .hash_slots
+        .run(move || account::verify_password(&password, &hash, &params))
+        .await;
+    match checked.ok_or(Refusal::Busy)? {
         Ok(check) => Ok(Some(check)),
         Err(Error::PasswordMismatch) => Ok(None),
         Err(error) => Err(error.into()),
@@ -308,16 +318,18 @@ async fn add_session(
     Ok(TokensResponse {
         access_token: URL_SAFE_NO_PAD.encode(access),
         access_expires_at: expires_at,
+        access_expires_in: AUTH_ARTIFACT_LIFETIME_SECS,
         refresh_token: URL_SAFE_NO_PAD.encode(secret.as_slice()),
+        refresh_expires_at: unix_secs(now_ms.saturating_add(REFRESH_TTL_MS)),
     })
 }
 
-fn unix_secs(unix_ms: i64) -> u64 {
+pub(crate) fn unix_secs(unix_ms: i64) -> u64 {
     u64::try_from(unix_ms / 1000).unwrap_or(0)
 }
 
 /// The number a credential carries for a `uuid` that PostgreSQL wrote as text.
-fn uuid_number(uuid: &str) -> Result<u128> {
+pub(crate) fn uuid_number(uuid: &str) -> Result<u128> {
     u128::from_str_radix(&uuid.replace('-', ""), 16)
         .map_err(|error| Error::Database(sqlx_core::Error::Decode(error.into())))
 }
@@ -345,12 +357,15 @@ async fn rotate(state: &AppState, token: &str, caller: &Caller) -> Answer<Tokens
     };
     let hash = Sha256::digest(secret.as_slice()).to_vec();
     let mut tx = state.pool.begin().await?;
-    let row = query("SELECT chain_id::text FROM session.session WHERE refresh_hash = $1")
-        .bind(&hash)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Refusal::Token)?;
+    let row = query(
+        "SELECT chain_id::text, account_id::text FROM session.session WHERE refresh_hash = $1",
+    )
+    .bind(&hash)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Refusal::Token)?;
     let chain: String = row.try_get("chain_id")?;
+    lock_account(&mut tx, &row.try_get::<String, _>("account_id")?).await?;
     lock_chain(&mut tx, &chain).await?;
     let now_ms = state.clock.unix_ms();
     // Read after the lock: whoever had it may have used this token up.
@@ -369,8 +384,10 @@ async fn rotate(state: &AppState, token: &str, caller: &Caller) -> Answer<Tokens
     let (used, expired): (bool, bool) = (row.try_get("used")?, row.try_get("expired")?);
     let account: String = row.try_get("account_id")?;
     if used {
-        // Mail to the owner of the account comes with the mail worker of M8-011.
         let ended = revoke_chain(&mut tx, &chain, now_ms).await?;
+        if ended > 0 {
+            mail::enqueue(&mut tx, &account, Template::SessionReused, None, now_ms).await?;
+        }
         tx.commit().await?;
         if ended > 0 {
             tracing::warn!(
@@ -389,6 +406,8 @@ async fn rotate(state: &AppState, token: &str, caller: &Caller) -> Answer<Tokens
         id: row.try_get("id")?,
         chain,
     };
+    // Before the token is used up: whoever is refused here can come back with it.
+    state.limiter.take(Limit::Refresh, &old.chain)?;
     query(
         "UPDATE session.session SET revoked_at = to_timestamp($2::bigint / 1000.0), \
              last_used_at = to_timestamp($2::bigint / 1000.0) WHERE id = $1::text::uuid",
@@ -400,6 +419,39 @@ async fn rotate(state: &AppState, token: &str, caller: &Caller) -> Answer<Tokens
     let tokens = add_session(state, &mut tx, &account, Some(&old), caller).await?;
     tx.commit().await?;
     Ok(tokens)
+}
+
+/// Holds off a password reset until this transaction ends, and returns when the last one was, in ms.
+///
+/// A reset ends every session of the account, and it does not see one that is added next to it. It is
+/// taken before [`lock_chain`], in the order the reset takes the two.
+async fn lock_account(tx: &mut Transaction<'_, Postgres>, account: &str) -> Result<Option<i64>> {
+    let row = query(
+        "SELECT (extract(epoch FROM password_changed_at) * 1000)::bigint AS changed_ms \
+         FROM account.account WHERE id = $1::text::uuid FOR SHARE",
+    )
+    .bind(account)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(row.try_get("changed_ms")?)
+}
+
+/// Ends every session of an account. The caller has changed its row in this transaction, which waits
+/// for whoever holds [`lock_account`].
+pub(crate) async fn revoke_all(
+    tx: &mut Transaction<'_, Postgres>,
+    account: &str,
+    now_ms: i64,
+) -> Result<()> {
+    query(
+        "UPDATE session.session SET revoked_at = to_timestamp($2::bigint / 1000.0) \
+         WHERE account_id = $1::text::uuid AND revoked_at IS NULL",
+    )
+    .bind(account)
+    .bind(now_ms)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Makes this the only transaction on the chain until it ends.
@@ -437,6 +489,9 @@ async fn revoke(State(state): State<AppState>, headers: HeaderMap) -> Response {
 
 async fn end_session(state: &AppState, headers: &HeaderMap) -> Answer<()> {
     let claims = bearer(state, headers).ok_or(Refusal::Token)?;
+    state
+        .limiter
+        .take(Limit::Revoke, claims.account.to_le_bytes())?;
     let chain = format!("{:032x}", claims.session);
     let mut tx = state.pool.begin().await?;
     lock_chain(&mut tx, &chain).await?;
@@ -446,17 +501,48 @@ async fn end_session(state: &AppState, headers: &HeaderMap) -> Answer<()> {
 }
 
 /// Reads the access token of a request, if this instance signed it and it is still valid.
-fn bearer(state: &AppState, headers: &HeaderMap) -> Option<SessionClaims> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, token) = value.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return None;
-    }
-    let token = URL_SAFE_NO_PAD.decode(token).ok()?;
+pub(crate) fn bearer(state: &AppState, headers: &HeaderMap) -> Option<SessionClaims> {
+    let token = URL_SAFE_NO_PAD.decode(bearer_text(headers)?).ok()?;
     let keys = state.keys.key_list().key_set().ok()?;
     let now = unix_secs(state.clock.unix_ms());
     let skew = clock_skew_secs(AUTH_ARTIFACT_LIFETIME_SECS);
     SessionClaims::verify(&token, &keys, now, skew).ok()
+}
+
+/// What an account may do now, whatever its access token says.
+pub(crate) enum Standing {
+    /// The session was revoked, or the account is disabled or gone.
+    Ended,
+    EmailNotVerified,
+    Good,
+}
+
+/// Asks the database: an access token outlives a logout by up to 15 minutes.
+pub(crate) async fn standing(state: &AppState, session: &SessionClaims) -> Result<Standing> {
+    let row = query(
+        "SELECT a.email_verified_at IS NOT NULL AS verified FROM account.account a \
+         WHERE a.id = $1::text::uuid AND a.disabled_at IS NULL AND EXISTS ( \
+             SELECT FROM session.session s WHERE s.chain_id = $2::text::uuid \
+                 AND s.account_id = a.id AND s.revoked_at IS NULL)",
+    )
+    .bind(format!("{:032x}", session.account))
+    .bind(format!("{:032x}", session.session))
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(Standing::Ended);
+    };
+    Ok(match row.try_get("verified")? {
+        true => Standing::Good,
+        false => Standing::EmailNotVerified,
+    })
+}
+
+/// The credential in `Authorization: Bearer <credential>`.
+pub(crate) fn bearer_text(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, credential) = value.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then_some(credential)
 }
 
 #[cfg(test)]

@@ -5,23 +5,31 @@
 //! (services.md §2). [`build_router`] mounts the four context routers and the
 //! unauthenticated `/v1/healthz` and `/v1/signing-keys` routes.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use sixm_telemetry::clock::{Clock, SystemClock};
+use sixm_telemetry::metrics::{Counter, Registry, names};
 use sqlx_postgres::PgPool;
-use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
 
 use crate::account::PasswordParams;
-use crate::config::{Config, DEFAULT_MAX_AUTH_BODY_BYTES};
+use crate::config::{ADMIN_TOKEN_BYTES, Config, DEFAULT_MAX_AUTH_BODY_BYTES};
+use crate::mail::{self, Mailer};
+use crate::rate_limit::{self, HashSlots, Limiter};
 use crate::signing::SigningKeys;
-use crate::{account, db, license, listing, session};
+use crate::{
+    account, browser, db, license, listing, moderation, report, retention, session, ticket,
+};
 
 /// Whether the migrations applied on boot are in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,14 +47,6 @@ impl MigrationState {
     }
 }
 
-/// Placeholder for the in-process route limiters added by M8-009.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Limiters;
-
-/// Placeholder for the outbound mail worker added by M8-011.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Mailer;
-
 /// Shared state mounted into every route.
 #[derive(Clone)]
 pub struct AppState {
@@ -58,11 +58,20 @@ pub struct AppState {
     /// Cap on auth request bodies in bytes (services.md §8).
     pub(crate) max_auth_body_bytes: usize,
     /// Bounds concurrent argon2 work to `2 x cores` (services.md §3).
-    pub(crate) hash_semaphore: Arc<Semaphore>,
-    #[expect(dead_code, reason = "the limiter table lands with M8-009")]
-    pub(crate) limiters: Limiters,
-    #[expect(dead_code, reason = "the mail worker lands with M8-011")]
-    pub(crate) mailer: Mailer,
+    pub(crate) hash_slots: HashSlots,
+    pub(crate) limiter: Limiter,
+    /// SHA-256 of the admin token; without one, every admin route refuses.
+    pub(crate) admin_token: Option<[u8; 32]>,
+    /// Servers the sweeper took off the list.
+    pub(crate) listings_expired: Counter,
+    /// Heartbeats with a rise in players that is hard to believe.
+    pub(crate) implausible_counts: Counter,
+    /// Names no server may have, as `moderation::folded` writes them.
+    pub(crate) reserved_names: Arc<[String]>,
+    /// Whoever delivers the mail; without one, it waits in the outbox.
+    mailer: Option<Arc<dyn Mailer>>,
+    /// Where diagnostics reports go; without it, none are taken.
+    pub(crate) reports_dir: Option<Arc<Path>>,
     migrations_applied: Arc<AtomicBool>,
     health_error_logged: Arc<AtomicBool>,
 }
@@ -77,6 +86,8 @@ impl AppState {
     /// reachable.
     pub async fn connect(config: &Config) -> crate::Result<Self> {
         let keys = SigningKeys::from_entries(&config.signing_keys)?;
+        let admin_token = config.admin_token()?.map(Zeroizing::new);
+        let mailer = mail::from_config(config)?;
         let boot = async {
             let pool = db::connect(config).await?;
             db::migrate(&pool).await?;
@@ -94,18 +105,39 @@ impl AppState {
                 (db::lazy_pool(config)?, false, true)
             }
         };
-        Ok(Self {
+        let state = Self {
             pool,
             keys,
+            limiter: Limiter::new(Arc::new(SystemClock)),
             clock: Arc::new(SystemClock),
             password_params: PasswordParams::from_config(config),
             max_auth_body_bytes: config.max_auth_body_bytes,
-            hash_semaphore: Arc::new(Semaphore::new(hash_semaphore_permits())),
-            limiters: Limiters,
-            mailer: Mailer,
+            hash_slots: HashSlots::new(),
+            admin_token: None,
+            listings_expired: counter(names::SERVICES_LISTINGS_EXPIRED_TOTAL),
+            implausible_counts: counter(names::SERVICES_IMPLAUSIBLE_COUNTS_TOTAL),
+            reserved_names: reserved(&config.reserved_names),
+            mailer,
+            reports_dir: config.reports_dir.as_deref().map(Arc::from),
             migrations_applied: Arc::new(AtomicBool::new(migrations_applied)),
             health_error_logged: Arc::new(AtomicBool::new(logged)),
-        })
+        };
+        match admin_token {
+            Some(token) => state.with_admin_token(&token),
+            None => Ok(state),
+        }
+    }
+
+    /// Accept `token` on the admin routes. Without one they refuse every request.
+    pub fn with_admin_token(mut self, token: &str) -> crate::Result<Self> {
+        if token.len() < ADMIN_TOKEN_BYTES {
+            return Err(crate::Error::InvalidConfig {
+                field: "admin_token",
+                reason: format!("needs at least {ADMIN_TOKEN_BYTES} characters"),
+            });
+        }
+        self.admin_token = Some(Sha256::digest(token).into());
+        Ok(self)
     }
 
     /// Build state from already-constructed parts, for tests and embedders.
@@ -113,15 +145,46 @@ impl AppState {
         Self {
             pool,
             keys,
+            limiter: Limiter::new(Arc::clone(&clock)),
             clock,
             password_params: PasswordParams::default(),
             max_auth_body_bytes: DEFAULT_MAX_AUTH_BODY_BYTES,
-            hash_semaphore: Arc::new(Semaphore::new(hash_semaphore_permits())),
-            limiters: Limiters,
-            mailer: Mailer,
+            hash_slots: HashSlots::new(),
+            admin_token: None,
+            listings_expired: counter(names::SERVICES_LISTINGS_EXPIRED_TOTAL),
+            implausible_counts: counter(names::SERVICES_IMPLAUSIBLE_COUNTS_TOTAL),
+            reserved_names: reserved(&Config::default().reserved_names),
+            mailer: None,
+            reports_dir: None,
             migrations_applied: Arc::new(AtomicBool::new(true)),
             health_error_logged: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Deliver mail with `mailer` instead of the provider of the config.
+    pub fn with_mailer(mut self, mailer: Arc<dyn Mailer>) -> Self {
+        self.mailer = Some(mailer);
+        self
+    }
+
+    /// From now on, take silent servers off the master list, forget the limits of who went away and
+    /// data that is too old, and send the mail. Call it once, in the runtime that serves the router.
+    pub fn spawn_workers(&self) {
+        match &self.mailer {
+            Some(mailer) => {
+                tokio::spawn(mail::send_forever(self.clone(), Arc::clone(mailer)));
+            }
+            None => tracing::warn!(
+                event = "no_mailer",
+                "no mail provider is configured: nobody can confirm an address or reset a password"
+            ),
+        }
+        if let Some(folder) = &self.reports_dir {
+            report::clear_unfinished(folder);
+        }
+        tokio::spawn(listing::sweep_forever(self.clone()));
+        tokio::spawn(retention::run_forever(self.clone()));
+        tokio::spawn(self.limiter.clone().sweep_forever());
     }
 
     fn migrations_state(&self) -> MigrationState {
@@ -139,10 +202,15 @@ impl AppState {
     }
 }
 
-/// Concurrent argon2 operations allowed: `2 x cores`, at least one.
-fn hash_semaphore_permits() -> usize {
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    cores.saturating_mul(2).max(1)
+/// A counter in a registry of its own; M8-022 exports it.
+fn counter(name: &'static str) -> Counter {
+    Registry::new()
+        .counter(name)
+        .expect("the metric table has it as a counter")
+}
+
+fn reserved(names: &[String]) -> Arc<[String]> {
+    names.iter().map(|name| moderation::folded(name)).collect()
 }
 
 #[derive(Serialize)]
@@ -211,8 +279,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/signing-keys", get(signing_keys))
         .merge(account::router(max_auth_body_bytes))
         .merge(session::router(max_auth_body_bytes))
-        .merge(license::router())
+        .merge(license::router(&state))
+        .merge(ticket::router(max_auth_body_bytes))
         .merge(listing::router())
+        .merge(browser::router())
+        .merge(moderation::router(&state))
+        .merge(report::router(&state))
+        .layer(from_fn_with_state(state.clone(), rate_limit::by_address))
         .with_state(state)
 }
 

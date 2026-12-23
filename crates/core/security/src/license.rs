@@ -7,8 +7,8 @@
 //! [`DeveloperReason`] says why.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::Path;
 
 use base64::Engine as _;
@@ -17,11 +17,16 @@ use zeroize::Zeroizing;
 
 use crate::error::Error;
 use crate::key::{KeySet, PublicKey, RegisteredKid};
+use crate::private_file;
 use crate::signature::{SIGNATURE_LEN, SigningKey};
 use crate::token::license::{LICENSE_CERTIFICATE_LEN, LicenseClaims};
 
 const CERTIFICATE: &str = "certificate";
 const IDENTITY_KEY: &str = "identity_key";
+/// DER of an Ed25519 `PrivateKeyInfo` up to the seed (RFC 8410 §7). Every field before it is constant.
+const PKCS8_PREFIX: [u8; 16] = [
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+];
 
 /// The key pair a server is known by. It is made on the machine of the server.
 #[derive(Debug, Clone)]
@@ -38,6 +43,16 @@ impl ServerIdentity {
     /// The public half: what a certificate names.
     pub fn public_key(&self) -> PublicKey {
         self.0.public_key()
+    }
+
+    /// The key pair itself.
+    pub fn signing_key(&self) -> &SigningKey {
+        &self.0
+    }
+
+    /// The key pair as PKCS #8, for the certificate of the transport (RFC 8410).
+    pub fn to_pkcs8(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new([PKCS8_PREFIX.as_slice(), self.0.seed().as_slice()].concat())
     }
 
     /// Signs exactly `message`.
@@ -157,29 +172,6 @@ impl LicenseFile {
     ///
     /// The old file stays until the new one is complete: the key in it exists nowhere else.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let mut new = path.as_os_str().to_owned();
-        new.push(".new");
-        let new = Path::new(&new);
-        // One that an interrupted save left.
-        match fs::remove_file(new) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        let written = self.write_new(new).and_then(|()| fs::rename(new, path));
-        if written.is_err() {
-            let _ = fs::remove_file(new);
-        }
-        written
-    }
-
-    fn write_new(&self, path: &Path) -> io::Result<()> {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(path)?;
-        #[cfg(windows)]
-        owner_only(path)?;
         let seed = Zeroizing::new(STANDARD.encode(self.identity.0.seed().as_slice()));
         let text = Zeroizing::new(format!(
             "# Keep this file secret: with `{IDENTITY_KEY}`, others can pass for this server.\n\
@@ -187,8 +179,7 @@ impl LicenseFile {
             STANDARD.encode(self.certificate),
             *seed,
         ));
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
+        private_file::save(path, &text)
     }
 }
 
@@ -219,26 +210,6 @@ impl fmt::Debug for LicenseFile {
 fn bytes<const N: usize>(value: &toml::Value) -> Option<[u8; N]> {
     let decoded = Zeroizing::new(STANDARD.decode(value.as_str()?).ok()?);
     decoded.as_slice().try_into().ok()
-}
-
-/// Leaves one entry in the access list of the file: all rights for its owner.
-///
-/// The Windows call for this needs `unsafe`, which a core crate does not have; `icacls` is a part
-/// of Windows. `S-1-3-4` is the number of "owner rights": names depend on the language.
-#[cfg(windows)]
-fn owner_only(path: &Path) -> io::Result<()> {
-    let system = std::env::var_os("SystemRoot")
-        .ok_or_else(|| io::Error::other("SystemRoot is not set, so icacls cannot be found"))?;
-    let done = std::process::Command::new(Path::new(&system).join("System32").join("icacls.exe"))
-        .arg(path)
-        .args(["/inheritance:r", "/grant:r", "*S-1-3-4:F"])
-        .output()?;
-    if done.status.success() {
-        return Ok(());
-    }
-    Err(io::Error::other(
-        "icacls could not make the license file private",
-    ))
 }
 
 #[cfg(test)]

@@ -46,7 +46,7 @@ services instance** ([ADR-0035](decisions/0035-single-instance-services-v1.md)):
 in-process, and §6.2 gives the capacity that decision holds to (2,000 listed servers initial target,
 measured to 20,000 heartbeats at 667/s in M8-010). Multi-instance operation (shared rate-limit store,
 sharding) is Later, triggered by the measurements in M9-012, not built speculatively in M8.
-Inside, four bounded contexts
+Inside, five bounded contexts
 with their own module tree, their own tables and their own router, mounted by one `axum::Router`:
 
 | Context | Owns | Tables |
@@ -55,6 +55,7 @@ with their own module tree, their own tables and their own router, mounted by on
 | `session` | access and refresh tokens, revocation | `session.*` |
 | `license` | license keys, certificates, revocation | `license.*` |
 | `listing` | master list registration, heartbeat, delisting, browse queries | `listing.*` |
+| `report` | diagnostics reports of players (§8.1) | `report.*`, and a folder |
 
 They share one process, one connection pool and one key set, and call each other through plain Rust
 functions, never over HTTP. Splitting one of them into its own deployment later is a config change plus a
@@ -122,7 +123,8 @@ two-person team. Rejected alternatives are one line each above.
 Chosen: PostgreSQL 16 + `sqlx` 0.8 (versions pinned in `[workspace.dependencies]`, rule 7), TLS by
 `rustls`. Refresh-token rotation uses `SELECT ... FOR UPDATE`; that is the deciding capability.
 
-Other proposed dependencies, each behind one module: `reqwest` (rustls; the `services.rs` client and the email provider's HTTPS API in `mail.rs`),
+Other proposed dependencies, each behind one module: `reqwest` (rustls; the `services.rs` client), `ureq` (rustls; the email
+provider's HTTPS API in `mail.rs`, as the launcher uses it for updates),
 `argon2` (credentials), `ed25519-dalek` (signatures), `bitcode` (the wire
 structs, pinned like D16), `uuid`, `time` or `chrono`. All marked proposals for the same reason.
 
@@ -305,6 +307,19 @@ the code existed with nothing producing it. There is no shared or global ban lis
   able to audit, so they are separate grants.
 - **Privacy.** A ban entry never leaves the server. The services see only the resulting absence of a
   join. Operators see only the `AccountId` already in their own ticket log — never an email (§7).
+- **Built so far (M8-020): accounts.** The `Hello` carries no local id yet (open question 10), so a
+  server without a license bans nobody and says why. The console takes the number of a player as the
+  log has it (`player joined session=3 ... account=...`), a name or an account id, also of one of the
+  last 256 players who left:
+
+  ```text
+  ban <player number | name | account> [30m|12h|7d|4w|permanent] [reason]
+  unban <player number | name | account>
+  banlist
+  ```
+
+  Without a duration a ban has no end. A script's ban also kicks the player. The server writes the
+  whole file at each change, so it is edited by hand only while the server is stopped.
 - **Global bans: none in v1.** A shared list would let one operator (or a compromised services
   account) exclude a player everywhere, with no appeal path and cross-server tracking built in.
   What the services do instead, for abuse of the services themselves (fraudulent registrations,
@@ -341,8 +356,12 @@ the gating policy is open question 4), receiving a license key. On the server ma
 `sixm-license.toml` (mode 0600 on Unix, owner-only ACL on Windows). Two public keys per license are allowed
 at once during rotation, for a **7-day window** (initial, tune in M8-004): long enough for an operator
 to restart and re-heartbeat, short enough that a lost identity key stops working within a week even if
-nobody checks. The window is recorded per license (`previous_until`, §3 data) and the heartbeat ack
-carries the deadline so the server logs the day the old key dies.
+nobody checks. The window is recorded per license (`previous_until`, §3 data).
+
+The command reads the license key from its standard input: every program on the machine can read an
+argument. A `sixm-license.toml` that is there keeps its identity key, and with it the fingerprint that
+players pinned; only the certificate is new. One that cannot be read is left alone, because the key in it
+may be the only copy.
 
 **Revocation** sets `license.status = revoked` with a reason. Effects, in order of speed: (a) no new join
 tickets are minted for that key — immediate, at the next ticket request; (b) the listing disappears from
@@ -364,6 +383,12 @@ is an operator action, taken on purpose.
 Rotation is a restart with a new value (v1); the blast radius of a leaked token is license issuance and
 revocation, which is why there is exactly one such token, held by the project owner, and why §13's
 key-compromise runbook covers it. (M8-004 asked what shape this has; this paragraph is the answer.)
+
+**`[admission] mode = "auto"`** is decided in this order: no license file is developer mode; a certificate
+that verifies with the embedded keys is licensed mode; one that another key signed is checked once more
+with `GET /v1/signing-keys`, if `[services]` allows it (§3.3 step 5); everything else, an expired one too,
+is developer mode with the reason in the log. With `mode = "licensed"` the server does not start instead.
+The identity key of the file is the certificate key of the server in every mode.
 
 **Developer mode** is the absence of a valid certificate: no `sixm-license.toml`, an expired one, or one that
 fails verification against the embedded key set. The server logs the reason it is in developer mode, never
@@ -390,6 +415,10 @@ dozen obvious variants, initial — the short list is a speed bump against imper
 is explicit that buying trust this way has limits). A name on the reserved list refuses registration
 with a static error; renaming off it is an operator action.
 
+As built (M8-023): the whole name is compared, and each tag, without case, spaces and signs, and with
+`0 1 4 5` read as `o i a s`. "Paris RP on SixM" is allowed. `reserved_names` in the config adds more.
+Look-alike letters of other alphabets are not caught. The answer is 422 `reserved_name`.
+
 ### 6.2 Heartbeat
 
 `POST /v1/servers/{id}/heartbeat`, one per 30 s (initial, tune in M8/M9). Derivation: the browser may show a
@@ -397,14 +426,14 @@ player count up to one interval stale (30 s), delisting needs three intervals to
 lost packet (90 s), and the sweep runs every 15 s so an unlisted server disappears from the browser within
 90 + 15 s = 105 s worst case.
 
-Message, `bitcode`-encoded body, signed as `"sixm-heartbeat-v1" || sha256(body)` with the identity key, key id
-and signature in headers:
+Message, `bitcode`-encoded body, signed as `"sixm-heartbeat-v1" || sha256(body)` with the identity key, the
+signature in the header `x-sixm-signature`. The row knows which key has to have signed it, so no key id travels.
+A registration and a delist are signed the same way with their own domains:
 
 ```rust
 pub struct Heartbeat {
     pub server_id: ServerId,      // 16 B
-    pub sequence: u64,            // 8 B, monotonic per process; a repeat is dropped
-    pub sent_unix: i64,           // 8 B
+    pub sequence: u64,            // 8 B, only goes up; a server starts at its Unix time in ms
     pub players_online: u16,      // 2 B
     pub max_players: u16,         // 2 B
     pub tick_rate: u8,            // 1 B
@@ -412,12 +441,12 @@ pub struct Heartbeat {
     pub address: String,          // 1 + up to 64 B, e.g. "203.0.113.7:30120" or "[2001:db8::1]:30120"
     pub region: String,           // 1 + up to 16 B, an operator-chosen free string, shown in the browser
     pub tags: Vec<String>,        // 1 + up to 8 x (1 + 16) B
-    pub info_digest: [u8; 16],    // hash of the info document, so the browser can cache the detail call
 }
 ```
 
-Fixed fields 39 B; with a typical 20-byte address, an 8-byte region, no tags and only the digest: **≈ 85 B of
-payload**, about 320 B with eight tags. Budget 512 B as the cap and reject longer (`413`).
+Fixed fields 32 B; with a typical 20-byte address, an 8-byte region and no tags: **≈ 65 B of payload**, about
+260 B with everything at its longest. The digest of the info document is not in it: only a registration changes
+that document, and the services hash it then. Budget 512 B as the cap and reject longer (`413`).
 
 Arithmetic at 2 000 listed servers, the initial target:
 
@@ -438,6 +467,8 @@ signing_keys: Option<KeyList> }`, so revocation and interval changes reach the s
 
 ### 6.3 Delisting
 
+- A heartbeat never puts a server back on the list. `listed: false` with an active license tells it to register
+  again.
 - Automatic: no heartbeat for 90 s (three intervals) → `listed = false` by the sweeper. The browser filters
   on `last_heartbeat_at > now - 90 s` anyway, so the sweeper only tidies the table and the metric.
 - Operator: `POST /v1/servers/{id}/delist`, signed, clears `listed` until the next registration.
@@ -483,8 +514,20 @@ A listing is worth spoofing because the browser sends players to an address. Con
    alone does not (§5). Listing moderation state is a column (`listing.server.moderation`: 0 ok,
    1 flagged, 2 delisted-by-moderation), never exposed in browse responses beyond presence/absence (§7).
 
-The launcher trusts listings because it reaches the services over TLS with a pinned public key set; it does
-not need a per-listing signature (`launcher.md`).
+What M8-023 built of items 7 and 8:
+
+- A count above the cap of the license is refused, not lowered. A rise of 32 players or more that is also
+  at least half of the server's size increments `sixm_services_implausible_counts_total`. That is only a
+  metric: it does not flag the listing, because a server that restarts fills up as fast. A count that
+  stays at a round maximum is not looked at.
+- A report names the server by its `server_key`, which the browser shows, and needs a verified email.
+  Reports of one account count once. Reports from before the last decision do not count again.
+- `GET /v1/server-reports` (admin token) lists the open reports, 100 at most, those of flagged servers
+  first. `POST /v1/servers/{id}/moderation` with `clear` or `delist` decides.
+- The operator is not told that the server is hidden, and the launcher has no button for a report yet.
+
+The launcher trusts listings because it reaches the services over TLS, with a certificate that the
+system trusts; it does not need a per-listing signature (`launcher.md`).
 
 ### 6.5 Developer-mode and revoked servers on the list
 
@@ -499,25 +542,31 @@ The launcher reads the browser ([launcher.md](launcher.md)); the in-game browser
 launcher already fetched, because no services call leaves the game process ([security.md](security.md) §7.2).
 Full endpoint list in the implementation plan, part 3. Semantics:
 
-- `GET /v1/servers` returns a page of listings, 50 per page (initial): filter by region, tag, protocol
-  version, and a substring match on name; sort by players online or by name. **Only servers whose heartbeat
-  is younger than 90 s and whose license is active.**
-- `GET /v1/servers/{id}` returns the detail document (the `info` JSON the server publishes, capped at 1 KiB)
-  only when the `info_digest` in the last heartbeat matches the `?digest=` the client sends, so a client that
-  already caches the detail transfers nothing.
-- Size: one listing encodes in ≤ 230 B (id 16 + name 64 + address 64 + region 8 + two counts 4 + protocol
-  2 + tags 32 + last seen 8 + public key 32). 2 000 listings are 460 KB, so a 50-entry page is ≈ 11.5 KB of
-  `bitcode`, 12 KB with framing (≈ 20 KB as JSON if the launcher wants JSON for debugging). 500 launchers
-  polling every 30 s is 16.7 requests/s × 12 KB = 200 KB/s ≈ 17 GB/day ≈ 530 GB/month (initial).
+- `GET /v1/servers` returns a page of listings, 50 per page: `page` from 0, filters `region`, `tag`,
+  `protocol` and `name` (a part of the name, in upper or lower case), and `sort` by `players` (the default) or
+  by `name`. **Only servers whose heartbeat is younger than 90 s and whose license is active and bound to the
+  key that registered.** The answer says whether another page follows, not how many there are.
+- `GET /v1/servers/{server key}` returns the detail document: the `info` JSON the server publishes (at most
+  1 KiB) and its digest. A client that sends the digest back as `?digest=` gets `204` and no body while the
+  detail is the same. The server is named by its public key, because its id is the id of the license, which
+  nobody else is told.
+- Both answer in `bitcode`; `?format=json` is there to read an answer by eye.
+- Size: one listing encodes in ≤ 230 B (name 64 + address 64 + region 8 + two counts 4 + protocol 2 + tags 32
+  + last seen 8 + public key 32, and their lengths; 225 B measured). A page of 50 is ≤ 11.5 KB (10.2 KB
+  measured), 12 KB with framing. 500 launchers polling every 30 s is 16.7 requests/s × 12 KB = 200 KB/s ≈
+  17 GB/day ≈ 530 GB/month (initial). A region of 16 characters and eight tags of 16 are allowed and make a
+  listing longer than that.
 - Field visibility is a privacy decision: a listing exposes name, address, region, tags, counts, protocol
   version and the server's **public** key. It never exposes the operator's email, the license id, the source
   IP, or the retry/abuse counters.
 
 ## 8. Rate limits and abuse controls
 
-Everything below is initial and tuned in M8 step 15. Numbers are per instance, in memory, keyed by
-`(route, key)` with a token bucket; per-account keys come from the token, per-IP keys from the socket peer,
-using `X-Forwarded-For` only when a trusted proxy is configured (spoofing it otherwise is a free bypass).
+Numbers are per instance, in memory, keyed by `(route, key)` with the token bucket of `sixm-security`: a
+limit of 5 per 15 min admits five at once and gives one back every three minutes. One layer in front of all
+routes charges the address of the socket peer (the /64 for IPv6), and a handler charges an account or a server
+once it knows who asks. `X-Forwarded-For` is never read: TLS ends in the process, so there is no proxy to
+trust, and anybody else can write the header.
 
 | Route | Limit | Why this number |
 |---|---|---|
@@ -544,19 +593,22 @@ request body caps (1 KiB on auth routes, **512 B on heartbeat** — the §6.2 ca
 here disagreed with §6.2 and with M8-006, and 512 B is the number both designed to), and all auth responses carry
 `Cache-Control: no-store`.
 
-Two keying details that the table above glosses over:
+Keying details that the table above glosses over:
 
-- **Refresh is keyed by the presented refresh token's hash**, not by a parsed session id. The refresh
-  token is opaque random bytes (§3.1); there is nothing to parse before verification, and a limiter
-  that trusts an unverified claim is a limiter an attacker rotates at will. Bucket key:
-  `(route, sha256(presented_token))`; the per-account backstop still applies once the row is loaded.
+- **Refresh is keyed by the session the presented token belongs to**, read from its row. A key made from the
+  token itself would never fill up: each refresh replaces the token, so every request would start a new
+  count. The limit is charged before the token is used up, so a client that is refused can come back with it.
+  A token without a row costs only the address its share of the global limit.
+- **A server is charged only for a message that is new.** An old one is refused by its sequence first, so
+  that somebody who sends a captured heartbeat again cannot use up the limit of the server.
+- **A login is charged to the presented address**, in lower case, whether it has an account or not, so the
+  limit does not tell which addresses exist.
 - **Password-reset requests never reveal existence and never drop visibly.** `POST /password-resets`
   always returns `202`; over-limit requests (per IP 10/h; per presented-email hash 3/h) return the
-  same `202` and simply send no mail (counted in a metric). A visible `429` on this route would be an
+  same `202` and simply send no mail (logged as `reset_limited`). A visible `429` on this route would be an
   enumeration oracle — "limited" implies "exists" — so this is the one silent drop in the table,
   and it drops mail, never the response. The same uniform-`202` rule covers registration duplicates
-  (F1) and the reset-confirmation timing path: responses are padded to the same work shape (one
-  hash lookup, one outbox decision) whether or not a row exists.
+  (F1). The answer does not wait for the lookup and the mail, so its time tells nothing either.
 
 The lockout trade-off is stated plainly: an attacker who knows a victim's email can lock the victim
 out by failing 10 logins repeatedly. That is accepted in v1 (the alternative — no lockout — invites
@@ -587,15 +639,19 @@ of the export action.
   the point). Bodies over cap: `413`, nothing stored.
 - **Server-side hygiene** (the launcher's privacy pass is not trusted): reject anything that is not a
   zip with a `manifest.txt`; scan text entries for credential-shaped patterns (`token=`, `password=`,
-  `license_key=`, bearer tokens, 32-byte base64 secrets) and reject with a static error naming the
-  pattern class, storing nothing. Minidumps are binary and unscannable — the report records that a
+  `license_key=` in every form the launcher's privacy pass knows, bearer tokens) and reject with a static
+  error naming the pattern class, storing nothing. A value the launcher replaced with `<redacted>` is fine.
+  32 bytes in base64 are not a pattern: the public key of a server looks the same. An entry is text unless it
+  ends in `.dmp` or `.sixmrec`; one over 32 MiB, over 200 MiB together or over 1,000 entries is no report. Minidumps are binary and unscannable — the report records that a
   dump was present, and the launcher's pre-upload warning (M5-008) is the control for it; the
   services store it with the same admin-only access and the same retention.
-- **Storage and retention.** Configured directory/object bucket, one file per report id (UUID),
-  metadata table (account, bytes, created_at, manifest summary). **Deleted after 30 days** (§10);
+- **Storage and retention.** The folder `reports_dir` of the services; without one, the route answers `404
+  reports_not_taken`. One file per report id (UUID), readable by its owner only, and a metadata table (account,
+  bytes, created_at, number of files, whether there is a dump). An upload is `<id>.part` until it was scanned
+  and has its row; what a killed process left of that is deleted at the next start. **Deleted after 30 days** (§10);
   a retention job from M8-016's family (M8-021 scope). No public download, no presigned URLs in v1.
 - **Failure behaviour.** Fail closed: auth failure, oversize, or scan hit ⇒ nothing stored, static
-  error, audit line with account id and reason class, never the file name the client sent.
+  error (`over_100_mb`, `over_500_mb_stored`, `not_a_report`, `token_in_report` and the like), audit line with account id and reason class, never the file name the client sent.
 
 ## 9. Secrets and client exposure
 
@@ -615,28 +671,31 @@ Rules that follow: no endpoint returns another account's data; the license key i
 stored as a hash; tokens and emails never appear in logs (the `tracing` layer redacts the `Authorization`
 header and the `token` field by name, and a test asserts it); mail outbox payloads hold a live secret
 only until send, at which point the worker clears `payload` in the same transaction that stamps
-`sent_at` (M8-011/M8-016 — a sent verification secret sitting in `mail_job` for an hour is a credential
+`sent_at`, or gives the mail up (M8-011/M8-016 — a sent verification secret sitting in `mail_job` for an hour is a credential
 at rest with no owner); error bodies are static strings with no echoed
 input; resource signing keys are the server's, unrelated to these keys ([scripting.md](scripting.md)).
 
 ## 10. Data retention and privacy
 
 Initial, tune in M8 step 17. The services hold no game data and no publisher data ([R5](../bootstrap/00-context.md)).
+A pass in `retention.rs` enforces the table, once at the start of the services and then every hour, so data goes
+up to an hour after its time.
 
 | Data | Retention | Note |
 |---|---|---|
 | Email, password hash, display name | while the account exists | needed for login and reset |
-| Verification and reset secrets | deleted on use, else 24 h / 30 min | hashed at rest |
-| Refresh token hash | until rotation or the 30-day expiry | the chain is revoked on reuse |
+| Verification and reset secrets | one hour after use, else 24 h / 30 min | hashed at rest; good for one use |
+| Session row with the refresh token hash | 30 days after it was made, also when it was rotated or revoked | a used hash that comes back is how a copied token is found, and the chain is revoked |
 | Access token | never stored | self-contained |
-| Client IP on a session | truncated to /24 (IPv4) or /64 (IPv6) at write, nulled after 30 days | abuse attribution without a full address trail |
-| Heartbeat source IP | truncated; only ever the *last* observed value, overwritten each heartbeat; cleared 7 days after the server delists | there is no history to retain — a live row's observed IP is current operational data, and "nulled after 7 days" on a live row would be overwritten 30 s later (M8-016 wording corrected to this) |
+| Client IP on a session | truncated to /24 (IPv4) or /64 (IPv6) at write, gone with the row after 30 days | abuse attribution without a full address trail |
+| Heartbeat source IP | truncated; only ever the *last* observed value, overwritten each heartbeat; cleared 7 days after the last heartbeat of a server that left the list | there is no history to retain — a live row's observed IP is current operational data, and "nulled after 7 days" on a live row would be overwritten 30 s later (M8-016 wording corrected to this) |
 | Operator email on a license | while the license exists; the license row itself is kept after revocation for audit, email nulled 30 days after revocation | the column needs a rule or it has none (M8-004/M8-016 asked); audit keeps ids and dates, not addresses |
 | Diagnostics reports (§8.1) | 30 days, then deleted with metadata | user-submitted logs; the shortest life that still allows a support conversation |
 | Server reports (§6.4 item 8) | 90 days | enough for a moderation backlog; reporter account ids are personal data on the same clock |
 | Ban entries (§4.1) | on the operator's server, not the services | expiry is the operator's field; the services hold nothing to retain |
 | Heartbeat history | not stored | one row per server, overwritten |
-| Account deletion | `DELETE /v1/account`: soft-delete for 30 days, then hard delete with cascade | so a mistaken deletion is recoverable |
+| Account deletion | `DELETE /v1/account`: sets `disabled_at` and ends every session; 30 days later the account goes for good, with its sessions, codes and mail | so a mistaken deletion is recoverable, by clearing `disabled_at` by hand in v1. An account that an operator disables by hand goes after 30 days as well |
+| Mail that was sent or given up | 30 days | the row has the address; the code in it is cleared at once |
 | Server metrics and logs | 30 days | operational, not personal |
 | Email sent through the provider | the provider's retention, set to its minimum | the address and message body leave our servers; the provider is a data processor, named on the privacy page |
 
@@ -767,15 +826,21 @@ crates/core/central/
     session.rs               access token mint, refresh rotation and reuse detection, revoke
     license.rs               license key issuance, certificate signing, rotation, revocation
     ticket.rs                join ticket issuance; the license gate lives here
+    report.rs                upload, scan and storage of diagnostics reports
+    retention.rs             the hourly pass that deletes what §10 says
     listing.rs               server registration, heartbeat verification, delisting, sweeper task
     browser.rs               browse and detail queries, pagination, filters
-    mail.rs                  outbox table + delivery worker calling the external email provider's HTTPS API behind a `Mailer` trait; a fake for tests
-    rate_limit.rs            route limits, per-IP and per-account keying, trusted-proxy handling
+    mail.rs                  texts of the mails, outbox worker, and the provider's HTTPS API behind the `Mailer` trait
+    rate_limit.rs            route limits, per-IP and per-account keying, the slots for password hashing
     migrations/
       0001_account.sql       account.* schema
       0002_session.sql       session.* schema
       0003_license.sql       license.* schema
       0004_listing.sql       listing.* schema
+      0005_ticket.sql        index for the license lookup of a join ticket
+      0006_mail.sql          when a mail is tried again, when a password changed
+      0007_retention.sql     an operator address can go, index for old sessions
+      0008_report.sql        report.* schema
   tests/
     account_flow.rs          register, verify, login, reset through the router
     signing_flow.rs          two signing keys in the set, retired kid refused, signing-keys endpoint
@@ -783,6 +848,7 @@ crates/core/central/
     license_flow.rs          issuance, certificate, rotation, revocation
     ticket_flow.rs           minting gated by license state
     listing_flow.rs          register, heartbeat, delist, sweep, spoof rejection
+    rate_limit_flow.rs       every route returns 429 at its limit and not before
     browser_flow.rs          filters, pagination, staleness
     loadtest.rs              heartbeat and browse load, ignored by default
 
@@ -804,8 +870,9 @@ crates/core/security/                       # sixm-security, core, #![forbid(uns
     license.rs                              # LicenseCertificate: 135 B, max_players, validity; LicenseFile (TOML), ServerIdentity keypair, dev fallback
     admission.rs                            # AdmissionMode, PlayerCount, admit() -> admit or refuse
     services/
-      services.rs                           # ServicesClient: base URL, rustls, retry policy, error mapping
-      api.rs                                # request and response structs, bitcode, serde where needed
+      api.rs                                # the JSON bodies, which the services use too; the bitcode ones are in listing.rs
+      client.rs                             # ServicesClient: blocking, base URL, rustls, error mapping (feature `services`)
+      listed.rs                             # ListedServer: register, heartbeat, retry schedule, end of a license
     rate.rs                                 # Bucket and RateLimiter, injected clock
 ```
 
@@ -817,7 +884,7 @@ apps/server/src/
   config.rs      # [license], [services], [admission] sections of server.cfg
   license.rs     # `--issue-license` subcommand; loads sixm-license.toml via sixm_security::license
   admission.rs   # builds sixm_security::admission::Admission, calls it on every join
-  listing.rs     # spawns the registration and heartbeat task in the tokio runtime
+  listing.rs     # the thread that registers and sends the heartbeats
 ```
 
 Rationale for the split: everything a server or a test must reason about without a game, a database or a
@@ -894,7 +961,8 @@ impl LicenseFile {
 }
 
 // sixm-security::services
-pub struct ServicesClient { /* reqwest::Client, base url, PublicKeySet, timeout, backoff */ }
+// As built: blocking (`ureq`), tokens as strings, and `ListedServer` around the last three calls.
+pub struct ServicesClient { /* ureq::Agent, base url */ }
 pub struct Session { pub access: SessionToken, pub refresh: RefreshSecret, pub expires_at: Timestamp }
 
 impl ServicesClient {
@@ -935,7 +1003,8 @@ CREATE TABLE account.account (
   created_at        timestamptz NOT NULL DEFAULT now(),
   disabled_at       timestamptz NULL,
   failed_attempts   smallint NOT NULL DEFAULT 0,
-  locked_until      timestamptz NULL
+  locked_until      timestamptz NULL,
+  password_changed_at timestamptz NULL           -- a login that began before it is refused
 );
 
 CREATE TABLE account.email_verification (
@@ -959,11 +1028,13 @@ CREATE TABLE account.password_reset (            -- same shape, 30 min expiry
 CREATE TABLE account.mail_job (                  -- outbox so a provider outage cannot lose a verify mail
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   to_address citext NOT NULL,
-  template   text NOT NULL,                      -- 'verify_email' | 'password_reset'
-  payload    jsonb NOT NULL,
+  template   text NOT NULL,                      -- verify_email, already_registered, password_reset,
+                                                 -- password_changed, session_reused
+  payload    jsonb NOT NULL,                     -- the code, until the mail is sent or given up
   attempts   smallint NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now(),
-  sent_at    timestamptz NULL
+  sent_at    timestamptz NULL,
+  next_attempt_at timestamptz NULL               -- null once it is sent or given up
 );
 
 -- session.*
@@ -985,10 +1056,10 @@ CREATE TABLE session.session (
 CREATE TABLE license.license (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   key_hash       bytea NOT NULL UNIQUE,          -- 32 B, SHA-256 of the 32-byte license key
-  server_key     bytea NOT NULL UNIQUE,          -- 32 B, Ed25519 public key
+  server_key     bytea NULL UNIQUE,              -- 32 B, Ed25519 public key; null until the first certificate
   previous_key   bytea NULL,                     -- 32 B, kept only during a rotation window
   previous_until timestamptz NULL,
-  operator_email citext NOT NULL,
+  operator_email citext NULL,                   -- null 30 days after revocation
   status         smallint NOT NULL DEFAULT 0,    -- 0 active, 1 revoked
   max_players    integer NOT NULL DEFAULT 0,     -- 0 = uncapped
   issued_at      timestamptz NOT NULL DEFAULT now(),
@@ -999,17 +1070,16 @@ CREATE TABLE license.license (
 
 -- listing.*
 CREATE TABLE listing.server (
-  id               uuid PRIMARY KEY,             -- = license id, one listing per license
-  license_id       uuid NOT NULL UNIQUE REFERENCES license.license(id),
-  public_key       bytea NOT NULL,               -- 32 B, must equal license.server_key
+  id               uuid PRIMARY KEY REFERENCES license.license(id), -- one listing per license, with its id
+  public_key       bytea NOT NULL,               -- 32 B, the key that registered: it signs the heartbeats
   name             varchar(64) NOT NULL,
   address          varchar(64) NOT NULL,         -- signed; host:port, IPv6 in brackets
   region           varchar(16) NOT NULL,
   tags             text[] NOT NULL DEFAULT '{}',
-  players_online   smallint NOT NULL DEFAULT 0,
-  max_players      smallint NOT NULL DEFAULT 0,
+  players_online   integer NOT NULL DEFAULT 0,
+  max_players      integer NOT NULL DEFAULT 0,
   tick_rate        smallint NOT NULL DEFAULT 30,
-  protocol_version smallint NOT NULL,
+  protocol_version integer NOT NULL,
   info             jsonb NOT NULL DEFAULT '{}',  -- capped at 1 KiB by the handler
   info_digest      bytea NOT NULL,               -- 16 B
   last_sequence    bigint NOT NULL DEFAULT 0,    -- monotonic guard against replay
@@ -1019,6 +1089,16 @@ CREATE TABLE listing.server (
   observed_ip      inet NULL                     -- truncated; mismatch is a metric, not an error
 );
 CREATE INDEX server_listed_heartbeat ON listing.server (last_heartbeat_at DESC) WHERE listed;
+
+-- report.*
+CREATE TABLE report.diagnostics (
+  id         uuid PRIMARY KEY,                   -- the file is <id>.zip
+  account_id uuid NOT NULL REFERENCES account.account(id), -- no cascade: the file has to go first
+  bytes      bigint NOT NULL,
+  files      integer NOT NULL,
+  has_dump   boolean NOT NULL,
+  created_at timestamptz NOT NULL
+);
 ```
 
 Token layouts, both directions, offsets in bytes:
@@ -1036,7 +1116,7 @@ SessionToken (115 B)                 JoinTicket (163 B)                LicenseCe
                                       99  signature      64 B
 ```
 
-Heartbeat message: §6.2 (39 B fixed + strings, ≈ 320 B typical, 512 B cap). `HeartbeatAck`:
+Heartbeat message: §6.2 (32 B fixed + strings, ≈ 260 B at most, 512 B cap). `HeartbeatAck`:
 `listed u8, license_state u8, next_interval_s u16, signing_keys u8 + n × (u16 + 32)`.
 
 API endpoints, `/v1`, `bitcode` bodies unless marked JSON, all over HTTPS with `Cache-Control: no-store` on
@@ -1045,13 +1125,13 @@ anything carrying a credential:
 | Method | Path | Credential | Purpose |
 |---|---|---|---|
 | POST | `/accounts` | none | register; sends the verification mail |
-| POST | `/accounts/verify` | 32-byte secret | mark the email verified |
-| POST | `/accounts/password-resets` | none | send a reset mail |
-| POST | `/accounts/password-resets/{secret}` | 32-byte secret | set the new password, revoke all sessions |
+| POST | `/accounts/verify` | 32-byte secret | mark the email verified (JSON) |
+| POST | `/accounts/password-resets` | none | send a reset mail (JSON) |
+| POST | `/accounts/password-resets/{secret}` | 32-byte secret | set the new password, revoke all sessions (JSON) |
 | POST | `/sessions` | email + password | log in, return access + refresh |
 | POST | `/sessions/refresh` | refresh token | rotate, return a new access token |
 | POST | `/sessions/revoke` | access token | revoke this session |
-| DELETE | `/account` | access token | soft-delete, then hard delete after 30 days |
+| DELETE | `/account` | access token | soft-delete, then hard delete after 30 days; answers `recoverable_until` (JSON) |
 | POST | `/licenses` | admin token | issue a license key (v1: manual) |
 | POST | `/licenses/certificates` | license key | sign a certificate for a public key; rotate |
 | POST | `/licenses/{id}/revoke` | admin token | revoke with a reason |
@@ -1059,10 +1139,11 @@ anything carrying a credential:
 | POST | `/servers` | license certificate + identity signature | register or update a listing |
 | POST | `/servers/{id}/heartbeat` | identity signature | heartbeat (§6.2) |
 | POST | `/servers/{id}/delist` | identity signature | leave the list until re-registration |
-| GET | `/servers` | optional access token | browse: page, filters, sort |
-| GET | `/servers/{id}` | optional access token | detail, 304-style when `digest` matches |
+| GET | `/servers` | none | browse: page, filters, sort |
+| GET | `/servers/{server key}` | none | detail, `204` when `digest` matches |
 | POST | `/server-reports` | access token | report a listing (§6.4 item 8) |
-| POST | `/reports/diagnostics` | access token | upload a diagnostics zip (§8.1) |
+| POST | `/reports/diagnostics` | access token | upload a diagnostics zip (§8.1); `201` with `report_id` (JSON) |
+| GET | `/reports/diagnostics/{id}` | admin token | the zip |
 | GET | `/signing-keys` | none | current `kid` → public key, both sets (§3.3), for rotation recovery |
 | GET | `/healthz` | none | liveness and migration state, no version detail |
 
@@ -1074,12 +1155,16 @@ path = "sixm-license.toml"        # missing file means developer mode; the log s
 
 [services]
 enabled = true                    # false = offline/LAN mode, no registration and no heartbeat
-base_url = "https://services.sixm.example"
-request_timeout_ms = 5000         # initial; heartbeat retries with backoff up to 3 x interval
+base_url = "https://services.sixm.example"   # no default; https:// unless it is this machine
+request_timeout_ms = 5000         # initial; a failed heartbeat is tried again after 5 s, 15 s, then every interval
+name = "My server"                # without a name and an address the server is not on the list
+address = "203.0.113.7:30120"
+region = "other"
+tags = []
 
 [admission]
-mode = "auto"                     # auto | licensed | developer
-join_secret = ""                  # non-empty: developer-mode joins require it
+mode = "auto"                     # auto | licensed | developer | offline; the order is in §5
+join_secret = ""                  # not built: `Hello` has no field for it
 ```
 
 ### 4. Flows
@@ -1090,12 +1175,18 @@ join_secret = ""                  # non-empty: developer-mode joins require it
    per-IP limit, check the email is unused, hash with argon2id under the semaphore, insert the account
    unverified and a `mail_job`, and return `202` with no distinction between "created" and "already exists"
    beyond the email the user typed.
-2. The mail worker sends the link with the 32-byte secret; the job is retried 5 times with backoff
-   (delivery channel: open question 2).
+2. The mail worker sends the 32-byte secret as a code of 64 hex digits, to paste into the launcher: there is no
+   web page a link could open. A mail gets five attempts, 1, 5, 30 and 120 minutes apart, or later if
+   the provider says so with `Retry-After`; every attempt has the same `Idempotency-Key`.
 3. `POST /accounts/verify` sets `email_verified_at`. The secret is consumed.
 4. `POST /sessions` with email and password: verify the hash, reset `failed_attempts`, mint a 15-minute access
    token and a 30-day refresh token, store only the refresh hash, return both plus `expires_at`.
-5. The launcher keeps the refresh token in the OS credential store and the access token in memory.
+5. The launcher keeps the refresh token in the OS credential store and the access token in memory
+   (`sixm_security::services::Session`). On Windows that is a generic credential called `SixM <address of the
+   services>`, for this user on this computer. Without a store (Linux until M10-009) the session ends with the
+   launcher. The answer says how long the access token lasts (`access_expires_in`), so a wrong clock of the
+   player does no harm: 5 minutes before the end the next request gets a new pair first. `401` for the refresh
+   token means a new login; no answer means nothing, and the launcher asks again later.
 
 Failure cases: weak password or bad email → `422` with a field list; duplicate email → same `202` as success
 plus a "this address is already registered" mail to the existing account (no enumeration oracle); unverified
@@ -1103,6 +1194,11 @@ login → `403 EmailNotVerified` and a fresh verification mail at most once per 
 after the same dummy-hash delay, `failed_attempts += 1`; ten consecutive failures → locked 15 min, doubling
 to 24 h; mail delivery down → the account still exists and verification is retryable, the job stays queued;
 argon2 semaphore saturated → `503` with `Retry-After: 1`.
+
+**F1b — Reset a password.** `POST /accounts/password-resets` with the address answers `202` at once. If the
+address has an account, a mail brings a code that is good for 30 minutes and works once.
+`POST /accounts/password-resets/{code}` with the new password sets it, ends the lock, uses up every other
+reset code, revokes every session, and tells the owner by mail. An unknown, used or old code is `400`.
 
 **F2 — A player joins a licensed server.**
 
@@ -1126,9 +1222,10 @@ sequenceDiagram
 ```
 
 1. Browse (§7), pick a server, read its public key from the listing.
-2. The launcher requests a ticket. Services check the access token, the license is `active` and `server_key`
-   equals the requested key, and `max_players` is not exceeded by the last heartbeat; mint the ticket with a
-   fresh nonce. This is the only services call on the join path, and the game process makes none
+2. The launcher requests a ticket. Services check the access token and that its session was not ended since,
+   the license is `active` and has the requested key as its `server_key` (or as `previous_key`, during a
+   rotation), and `max_players` is not reached by the last heartbeat of a server that is on the list; mint the
+   ticket with a fresh nonce. This is the only services call on the join path, and the game process makes none
    ([security.md](security.md) §7.2).
 3. The launcher writes the address and the ticket to the launch file; the game process connects and the
    handshake carries the ticket (`networking.md` owns the message).
@@ -1212,7 +1309,7 @@ Sizes: S ≤ 1 day, M 1–3 days.
 | 12 | `ticket.rs` join ticket issuance with the license gate | M8 | S | 9, 11 |
 | 13 | `listing.rs` registration, heartbeat verification, `sequence` guard, delisting, sweeper | M8 | M | 11 |
 | 14 | `browser.rs` browse and detail, filters, pagination, staleness window | M8 | S | 13 |
-| 15 | `rate_limit.rs` on every route plus the argon2 semaphore and trusted-proxy handling | M8 | S | 9, 13 |
+| 15 | `rate_limit.rs` on every route plus the argon2 semaphore | M8 | S | 9, 13 |
 | 16 | `sixm-security::services` client and `sixm-server` licensed mode: register, heartbeat task, admission via tickets, dev fallback | M8 | M | 4, 12, 13 |
 | 17 | Retention jobs: IP truncation and nulling, soft-delete purge, expired secret cleanup | M8 | S | 9, 11 |
 | 18 | Signing-key rotation: publish, embed, `GET /signing-keys`, runbook in this document | M8 | S | 6 |
@@ -1243,7 +1340,7 @@ primitives that M4 reuses for reconnect identity.
 | 12 | gate refuses unknown, revoked and expired licenses | ticket minted only for the licensed key | — |
 | 13 | signature over `sha256(body)`, `sequence` regression refused, stale heartbeat | register, 3 heartbeats, delist, sweep | **heartbeat load test**: 2 000 virtual servers at 30 s for 30 min, p99 handler < 50 ms, 0 lost heartbeats, CPU and DB writes/s recorded (see below) |
 | 14 | filter and page arithmetic | 2 000 seeded listings, page size, staleness exclusion | 500 simulated browsers at 2/min, p99 < 100 ms |
-| 15 | bucket refill with an injected clock, key extraction, `X-Forwarded-For` ignored without a trusted proxy | every route returns 429 at the documented limit | 1 000 rps of `/sessions` from one IP stays bounded |
+| 15 | bucket refill with an injected clock, key extraction, `X-Forwarded-For` ignored | every route returns 429 at the documented limit | 1 000 rps of `/sessions` from one IP stays bounded |
 | 16 | — | licensed server against a real services instance on localhost: register, heartbeat, admit a player, revoke, fall back to developer mode | services killed mid-session: players stay, server unlists, recovers |
 | 17 | retention boundaries with an injected clock | rows nulled and purged as documented | — |
 | 18 | two keys in the set, old still verifying until retired | `GET /signing-keys` matches the embedded set | — |
@@ -1256,6 +1353,25 @@ Second run at 20 000 servers (667/s) records the ceiling for the M9 capacity not
 run and the recorded numbers). The driver is M8-010's in-process router test; an earlier draft of this
 paragraph asked `sixm-bot` for a `--fake-servers N` mode, but no bot module owns HTTP load and the bot
 links a fake game it would not use here, so that request is withdrawn (M8-010 notes it).
+
+**Measured** on 2026-12-23 with `cargo test -p sixm-central --test loadtest -- --ignored --nocapture`: an Apple M3
+with 8 cores, PostgreSQL 16 in a container on the same computer, the services **not optimized**, one minute
+for each run, 500 browsers at 2 pages/min next to the heartbeats.
+
+| | 2 000 servers | 20 000 servers | Limit at 2 000 |
+|---|---|---|---|
+| Heartbeats | 4 000, 66.7/s | 40 000, 667/s | |
+| Heartbeat p50 / p99 / max | 1.9 / 4.3 / 31 ms | 0.9 / 2.7 / 65 ms | p99 < 50 ms: pass |
+| Page p50 / p99 / max | 9.2 / 11.4 / 29 ms | 36 / 40 / 45 ms | p99 < 100 ms: pass |
+| Answers that are not `200` | 0 | 0 | 0: pass |
+| Servers lost from the list | 0 | 0 | 0: pass |
+| Memory, services and driver | 15 to 16 MiB | 31 MiB | flat: pass for a minute |
+| Rows written | 67/s | 660/s | |
+| CPU of the database, of one core | 15 % | 66 % | < 25 %: pass |
+
+At 20 000 servers nothing breaks. The browser is what would first: a page reads every listed server, so its time
+and most of the CPU of the database grow with the list, while a heartbeat takes as long as before. The run of
+30 minutes (`SIXM_LOADTEST_SECS=1800`) is still to be done by hand.
 
 ### 7. Spike dependencies
 
@@ -1270,18 +1386,20 @@ links a fake game it would not use here, so that request is withdrawn (M8-010 no
 - **Hosting and TLS: resolved (open question 1).** TLS terminates in-process with `rustls`; there is
   no reverse proxy and `X-Forwarded-For` is never trusted. Production packaging of the services
   (binary, systemd unit, TLS/ACME wiring, database provisioning) is M10-010, not an M8 hosting
-  decision; nothing in M8 depends on it except `rate_limit.rs`'s trusted-proxy setting staying off
-  by default.
+  decision; nothing in M8 depends on it.
 - **Nothing else in this document waits on a spike.** The services run on a machine with no game and no
   runtime layer, so M8 can proceed in parallel with the M1–M7 critical path.
 
 ## Open questions
 
 1. Hosting and TLS: resolved. TLS terminates in-process with `rustls` and ACME certificates; no reverse proxy, so
-   `X-Forwarded-For` is never trusted. One binary, fewer moving parts for a two-person team.
+   `X-Forwarded-For` is never trusted. One binary, fewer moving parts for a two-person team. Launchers and
+   servers check that certificate with the roots of the operating system, as for the updates.
 2. Email delivery: resolved. An external transactional email provider through its HTTPS API; SixM runs no
-   mail server. The provider sits behind the `Mailer` trait, so a fork can plug in its own. Which provider is
-   picked in M8 step 8 (needs a sending domain with SPF/DKIM).
+   mail server. The provider sits behind the `Mailer` trait, so a fork can plug in its own. The one
+   that is built in posts JSON the way Resend takes it: `mail_provider_endpoint` (`https://` only),
+   `mail_from`, and the key in the variable that `mail_api_key_env` names. Without an endpoint, mail waits
+   in the outbox. Still open: the choice of the provider, and a sending domain with SPF and DKIM.
 3. **Where the services code lives.** Resolved by [ADR-0024](decisions/0024-central-services-crate.md).
 4. Who may obtain a license: resolved. v1 keys are issued manually by the maintainers over the admin API;
    self-service is Later and needs its own abuse design.

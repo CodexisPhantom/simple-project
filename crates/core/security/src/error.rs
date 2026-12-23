@@ -51,6 +51,9 @@ pub enum Error {
     /// A signing-key list could not be decoded or contained an invalid entry.
     #[error("invalid key list: {0}")]
     InvalidKeyList(String),
+    /// The bytes are not the message that was expected.
+    #[error("malformed message")]
+    MalformedMessage,
     /// A fixed-width artifact had another length; no field was read.
     #[error("wrong length: expected {expected} bytes, got {actual}")]
     WrongLength {

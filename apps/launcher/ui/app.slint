@@ -3,17 +3,19 @@
 
 import { Theme } from "theme.slint";
 import { Words, Quiet, Head, Press, Mark, Shield, Tone, Spinner, Icon, Arriving } from "parts.slint";
-import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice, Browsing, Spot, Wanted } from "types.slint";
+import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice, Browsing, Spot, Wanted, ServerRow, ServerList, Filter, Account, AccountPage, AccountState, AccountForm, AccountTrouble } from "types.slint";
 import { Texts } from "texts.slint";
 import { Home } from "home.slint";
 import { Scene } from "scene.slint";
 import { Connect } from "connect.slint";
+import { Servers } from "browser.slint";
 import { Setup } from "setup.slint";
 import { Settings } from "settings.slint";
 import { Progress } from "progress.slint";
 import { Diagnostics } from "diagnostics.slint";
 import { TroubleDialog, AskDialog } from "dialog.slint";
 import { Browser } from "browse.slint";
+import { AccountDialog } from "account.slint";
 
 export { Theme, Texts, Screen, LayerState, Problem, Question }
 
@@ -158,6 +160,15 @@ export component App inherits Window {
     in-out property <string> address;
     in property <bool> is-address-wrong;
 
+    // The launcher knows where the services are.
+    in property <bool> can-browse;
+    in property <ServerList> servers;
+    in-out property <Filter> filter;
+    in property <Account> account;
+    in-out property <AccountPage> account-page;
+    in-out property <AccountForm> account-form;
+    in-out property <AccountTrouble> account-trouble;
+
     in property <[Candidate]> candidates;
     in property <bool> is-searching;
     in property <Waits> waits;
@@ -192,6 +203,7 @@ export component App inherits Window {
     in property <string> report-size;
     in property <bool> has-dumps;
     in property <string> report-written;
+    in property <string> report-sent;
 
     in-out property <Trouble> trouble;
     in property <bool> can-retry;
@@ -200,6 +212,15 @@ export component App inherits Window {
     // Went to a screen, by whatever way.
     callback visited(Screen);
     callback connect(string);
+    callback list-servers();
+    callback more-servers();
+    // To a server of the list.
+    callback join(ServerRow);
+    // Sends the form of the page that is open.
+    callback submit-account();
+    callback sign-out();
+    // Asks again whether the last session holds.
+    callback resume-account();
     callback star(string);
     callback clear-recent();
     callback cancel-trip();
@@ -225,6 +246,7 @@ export component App inherits Window {
     callback prepare-report();
     callback write-report();
     callback drop-report();
+    callback send-report();
     callback retry();
     callback copy-trouble();
     callback agreed(Ask);
@@ -235,6 +257,18 @@ export component App inherits Window {
         // What had the focus may be gone with its screen, and the shortcuts with it.
         keys.focus();
         root.visited(to);
+    }
+
+    public function open-account(page: AccountPage) {
+        root.account-page = page;
+        root.account-trouble = AccountTrouble.none;
+        root.account-form.code = "";
+        if page == AccountPage.closed || page == AccountPage.reset {
+            root.account-form.password = "";
+        }
+        if page == AccountPage.closed {
+            keys.focus();
+        }
     }
 
     public function copy(text: string) {
@@ -249,13 +283,16 @@ export component App inherits Window {
         running: root.is-travelling && root.trip.leg != Leg.arrived;
         triggered => { root.seconds += 1; }
     }
+    // Where a user finds a server without knowing any.
+    private property <Screen> servers-screen: root.can-browse ? Screen.browser : Screen.connect;
+    private property <AccountPage> first-account-page: root.account.state == AccountState.out || root.account.state == AccountState.over ? AccountPage.sign-in : AccountPage.signed-in;
     private property <bool> is-outside: root.screen == Screen.home || root.screen == Screen.progress;
     private property <bool> is-ready: (root.layer.state == LayerState.ready || root.layer.state == LayerState.updated) && root.has-game;
     // A trip and the setup have one way on, and before the first setup there is nowhere to go.
     private property <bool> has-rail: root.screen != Screen.progress && (root.screen != Screen.setup || root.is-ready)
         && (root.screen != Screen.home || root.layer.state != LayerState.none);
     private property <bool> is-asked: root.trouble.problem != Problem.none || root.ask.question != Question.none
-        || root.browsing.wanted != Wanted.none;
+        || root.browsing.wanted != Wanted.none || root.account-page != AccountPage.closed;
 
     forward-focus: keys;
     keys := FocusScope {
@@ -265,7 +302,8 @@ export component App inherits Window {
                 return reject;
             }
             if event.text == "1" { root.go(Screen.home); return accept; }
-            if event.text == "2" || event.text == "k" { root.go(Screen.connect); return accept; }
+            if event.text == "2" { root.go(root.servers-screen); return accept; }
+            if event.text == "k" { root.go(Screen.connect); return accept; }
             if event.text == "3" { root.go(Screen.diagnostics); return accept; }
             if event.text == "4" { root.go(Screen.settings); return accept; }
             reject
@@ -306,8 +344,8 @@ export component App inherits Window {
                     Way {
                         text: @tr("Servers");
                         icon: "M 3 3.5 L 17 3.5 L 17 9 L 3 9 Z M 3 11 L 17 11 L 17 16.5 L 3 16.5 Z M 6 6.25 L 8 6.25 M 6 13.75 L 8 13.75";
-                        is-here: root.screen == Screen.connect;
-                        clicked => { root.go(Screen.connect); }
+                        is-here: root.screen == Screen.browser || root.screen == Screen.connect;
+                        clicked => { root.go(root.servers-screen); }
                     }
                     if root.is-travelling: Way {
                         text: root.trip.leg == Leg.arrived ? @tr("Playing") : @tr("Starting");
@@ -318,6 +356,16 @@ export component App inherits Window {
                     }
                     Rectangle {
                         vertical-stretch: 1;
+                    }
+                    if root.can-browse: Way {
+                        text: root.account.state == AccountState.out || root.account.state == AccountState.over ? @tr("Sign in") : @tr("Account");
+                        icon: "M 10 2.5 C 14.7 2.5 14.7 9.5 10 9.5 C 5.3 9.5 5.3 2.5 10 2.5 Z M 3 17.5 C 3 11 17 11 17 17.5 Z";
+                        tone: root.account.state == AccountState.over || root.account.state == AccountState.offline ? Tone.warn : Tone.good;
+                        is-busy: root.account.state == AccountState.checking;
+                        is-here: root.account-page != AccountPage.closed;
+                        clicked => {
+                            root.open-account(root.first-account-page);
+                        }
                     }
                     Way {
                         text: @tr("Layer");
@@ -362,11 +410,25 @@ export component App inherits Window {
                         connect(address) => { root.connect(address); }
                         star(address) => { root.star(address); }
                         setup => { root.go(Screen.setup); }
+                        choose-server => { root.go(root.servers-screen); }
                         other-server => { root.go(Screen.connect); }
                         channel-settings => { root.go(Screen.settings); }
                         diagnostics => { root.go(Screen.diagnostics); }
                     }
+                    if root.screen == Screen.browser: Servers {
+                        list: root.servers;
+                        is-loading: root.waits.servers;
+                        filter <=> root.filter;
+                        look => { root.list-servers(); }
+                        more => { root.more-servers(); }
+                        join(server) => { root.join(server); }
+                        star(address) => { root.star(address); }
+                        own => { root.go(Screen.connect); }
+                        init => { self.start-typing(); }
+                    }
                     if root.screen == Screen.connect: Connect {
+                        can-browse: root.can-browse;
+                        all => { root.go(Screen.browser); }
                         usual-port: root.usual-port;
                         recent: root.recent;
                         address <=> root.address;
@@ -432,12 +494,15 @@ export component App inherits Window {
                         report-size: root.report-size;
                         has-dumps: root.has-dumps;
                         written: root.report-written;
+                        sent: root.report-sent;
+                        can-send: root.account.state == AccountState.signed-in;
                         remove-copy(file) => { root.remove-copy(file); }
                         copy-paths => { root.copy-paths(); }
                         look => { root.look-at-copies(); }
                         prepare => { root.prepare-report(); }
                         write => { root.write-report(); }
                         drop-report => { root.drop-report(); }
+                        send => { root.send-report(); }
                     }
                 }
             }
@@ -488,6 +553,18 @@ export component App inherits Window {
             keys.focus();
         }
     }
+    if root.account-page != AccountPage.closed: AccountDialog {
+        account: root.account;
+        page: root.account-page;
+        form <=> root.account-form;
+        trouble: root.account-trouble;
+        is-busy: root.waits.account;
+        turned(page) => { root.open-account(page); }
+        submitted => { root.submit-account(); }
+        signed-out => { root.sign-out(); }
+        retried => { root.resume-account(); }
+        dismissed => { root.open-account(AccountPage.closed); }
+    }
     if root.ask.question != Question.none: AskDialog {
         ask: root.ask;
         dismissed => {
@@ -505,6 +582,7 @@ export component App inherits Window {
         fix: root.trouble.problem == Problem.no-game ? @tr("Open Settings")
             : root.trouble.problem == Problem.shadowed || root.trouble.problem == Problem.other-copy || root.trouble.problem == Problem.second-copy ? @tr("Show the copies")
             : root.trouble.problem == Problem.no-layer || root.trouble.problem == Problem.unsupported-layer ? @tr("Choose a layer")
+            : root.trouble.problem == Problem.no-account ? @tr("Sign in")
             : "";
         dismissed => { root.trouble = { problem: Problem.none, subject: "", details: "" }; }
         copy => { root.copy-trouble(); }
@@ -513,6 +591,11 @@ export component App inherits Window {
             root.retry();
         }
         fixed => {
+            if root.trouble.problem == Problem.no-account {
+                root.trouble = { problem: Problem.none, subject: "", details: "" };
+                root.open-account(root.first-account-page);
+                return;
+            }
             root.go(root.trouble.problem == Problem.no-game ? Screen.settings
                 : root.trouble.problem == Problem.no-layer || root.trouble.problem == Problem.unsupported-layer ? Screen.setup
                 : Screen.diagnostics);

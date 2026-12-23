@@ -14,7 +14,7 @@ repository = "https://github.com/CodexisPhantom/sixm"
 # used as `dep = { workspace = true }` (rule 7).
 anyhow = "1.0.100"
 argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "password-hash", "rand", "std", "zeroize"] }
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "tracing"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio", "tracing"] }
 base64 = "0.22.1"
 # Exact pin: a bitcode upgrade is a protocol version bump (networking.md Â§11, ADR-0016).
 # Mirrored by `sixm_proto::PINNED_BITCODE` and checked by `tests/pinned_bitcode.rs`.
@@ -24,6 +24,7 @@ bitcode = { version = "=0.6.9", default-features = false, features = ["derive", 
 camino = "1.2.6"
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["fast", "std", "zeroize"] }
 getrandom = "0.4.4"
+http-body = { version = "1.1.0", default-features = false }
 # The pictures behind the window of the launcher, in the version that Slint has.
 image = { version = "0.25.10", default-features = false, features = ["webp"] }
 # The Luau of the scripting host, built from its vendored C++ source (ADR-0038). `send` lets the

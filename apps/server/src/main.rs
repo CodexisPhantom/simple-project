@@ -12,7 +12,8 @@
 //! crash reporting, the clock, the metrics and the console, `sixm-net` for the
 //! transport, the handshake and the session registry, `sixm-world` for the world
 //! the simulation thread ticks, `sixm-sync` for its players and what may be created in it,
-//! `sixm-proto` for the default port, `sixm-security` for the admission policy,
+//! `sixm-proto` for the default port, `sixm-security` for the admission gate, the license file and
+//! the client of the central services,
 //! `sixm-resources` for `server.cfg` and the lifecycle of the resources, and
 //! `sixm-scripting` for their scripts (apps -> core).
 //!
@@ -22,9 +23,12 @@
 mod admission;
 mod api;
 mod args;
+mod bans;
 mod config;
+mod license;
 mod link;
 mod listen;
+mod listing;
 mod recording;
 mod reload;
 mod resmon;
@@ -35,17 +39,20 @@ mod spawns;
 
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use sixm_common::{Config, Error, Role, Tick};
 use sixm_net::record::{CaptureRole, RecordMetrics, Recording};
 use sixm_net::{NetConfig, NetError, SessionRegistry};
+use sixm_security::services::{ListedServer, ServicesClient};
+use sixm_security::{AdmissionMode, Bans, DeveloperReason, Gate, LicenseFile};
 use sixm_sync::{Creator, Environment, ModelList, Players};
 use sixm_telemetry::metrics::{Registry, names};
 use sixm_telemetry::{Console, SystemClock, console};
 use sixm_world::World;
 
 use crate::config::ServerSections;
+use crate::listing::Listing;
 use crate::sim::{Game, SimMetrics, SimThread};
 
 /// The model of a player's ped in the `[models]` of the build data. Clients get 0 while it is not
@@ -110,21 +117,45 @@ fn main() -> ExitCode {
         }
     };
 
-    // License file loading and verification arrive with M8-012/M8-004; until
-    // then no verified certificate is available, so `auto` resolves to
-    // developer mode.
-    let certificate = None;
-    let policy = match admission::build_policy(&sections.admission, &sections.net, certificate) {
-        Ok(policy) => policy,
+    let services = match sections.services.client() {
+        Ok(services) => services,
+        Err(error) => {
+            eprintln!("error: [services] base_url: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let license_path = path.with_file_name(&sections.license.path);
+    if args.issue_license {
+        let input = std::io::stdin().lock();
+        let issued = license::issue(&license_path, services.as_ref(), input, std::io::stdout());
+        return match issued {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    let bans = match Bans::load(&path.with_file_name(bans::FILE)) {
+        Ok(bans) => bans,
         Err(error) => {
             eprintln!("error: {error}");
             return ExitCode::from(1);
         }
     };
+    let license = LicenseFile::load(&license_path);
+    let gate = match admit_by(&sections, &license, services.as_ref()) {
+        Ok(gate) => gate.with_bans(bans.clone()),
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let policy = gate.policy();
     admission::log_effective_capacity(&policy);
     let folder = path.parent().unwrap_or(Path::new(""));
     let more = args.resource.as_deref();
-    let resources = resources::resources(folder, server_cfg, policy.mode(), more);
+    let resources = resources::resources(folder, server_cfg, policy.mode(), more, bans.clone());
     let (mut resources, operator) = match resources {
         Ok(resources) => resources,
         Err(error) => {
@@ -133,7 +164,6 @@ fn main() -> ExitCode {
         }
     };
 
-    let verifier = admission::build_verifier(&sections.admission);
     let settings = match sections.net.server_settings() {
         Ok(settings) => settings,
         Err(error) => {
@@ -155,12 +185,12 @@ fn main() -> ExitCode {
     if let Some(capacity) = policy.capacity() {
         net_config.capacity = usize::try_from(capacity).unwrap_or(usize::MAX);
     }
-    let registry = Mutex::new(SessionRegistry::new(
+    let registry = Arc::new(Mutex::new(SessionRegistry::new(
         net_config.clone(),
-        Box::new(verifier),
-        Box::new(policy),
+        Box::new(gate.clone()),
+        Box::new(gate.clone()),
         Arc::new(SystemClock),
-    ));
+    )));
 
     let metrics = Registry::new();
     let registered = SimMetrics::register(&metrics)
@@ -192,6 +222,7 @@ fn main() -> ExitCode {
     let input = std::io::BufReader::new(std::io::stdin());
     let console = console::metrics(Console::default(), metrics.reader());
     let console = console::perf(console, metrics.reader());
+    let console = bans::commands(console, resources.api());
     if let Err(error) = operator.commands(console).spawn(input, std::io::stdout()) {
         tracing::warn!(%error, "there is no console");
     }
@@ -208,7 +239,9 @@ fn main() -> ExitCode {
     };
     let recorder = recording.as_ref().map(Recording::handle);
 
-    let (certificate, key) = match listen::ephemeral_identity() {
+    let license = license.ok();
+    let identity = license.as_ref().map(|license| &license.identity);
+    let (certificate, key) = match listen::identity(identity) {
         Ok(identity) => identity,
         Err(error) => {
             eprintln!("error: {error}");
@@ -216,6 +249,10 @@ fn main() -> ExitCode {
         }
     };
     resources.vouch_with(key);
+    let licensed = license.filter(|_| policy.mode() == AdmissionMode::Licensed);
+    if let Some(license) = &licensed {
+        println!("{}", license::fingerprint_line(&license.identity));
+    }
 
     let game = Game {
         world,
@@ -223,6 +260,16 @@ fn main() -> ExitCode {
         players,
         resources,
     };
+    let listing = licensed.zip(services).and_then(|(license, services)| {
+        let tick_hz = settings.tick_hz;
+        list(
+            &sections,
+            (license, services),
+            gate,
+            Arc::clone(&registry),
+            tick_hz,
+        )
+    });
     let served = SimThread::spawn(game, sim_metrics, recorder.clone())
         .map_err(NetError::from)
         .and_then(|sim| {
@@ -236,6 +283,9 @@ fn main() -> ExitCode {
                 &metrics,
             )
         });
+    drop(listing);
+    // What a script changed a moment ago.
+    bans::save(&bans);
     if let Some(recording) = recording {
         recording::finish(recording);
     }
@@ -247,6 +297,46 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// Who may join, by the config and what the license is worth now.
+fn admit_by(
+    sections: &ServerSections,
+    license: &Result<LicenseFile, DeveloperReason>,
+    services: Option<&ServicesClient>,
+) -> Result<Gate, admission::AdmissionBuildError> {
+    let checked = license.as_ref().map_err(|&reason| reason);
+    let checked = checked.and_then(|file| {
+        let checked = license::check(file, services, license::unix_now())?;
+        Ok((&file.identity, checked))
+    });
+    admission::build_gate(&sections.admission, &sections.net, checked)
+}
+
+/// Puts a licensed server on the master list, if its operator named it.
+fn list(
+    sections: &ServerSections,
+    (license, services): (LicenseFile, ServicesClient),
+    gate: Gate,
+    registry: Arc<Mutex<SessionRegistry>>,
+    tick_hz: u16,
+) -> Option<Listing> {
+    let row = listing::row(&sections.services, gate.policy().capacity(), tick_hz);
+    let Some((name, status)) = row else {
+        tracing::warn!("not on the master list: [services] name and address are not both set");
+        return None;
+    };
+    let status = move || {
+        let registry = registry.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut status = status.clone();
+        status.players_online = u16::try_from(registry.len()).unwrap_or(u16::MAX);
+        status
+    };
+    let server = ListedServer::new(services, license, name);
+    let listing = Listing::spawn(server, status, gate, sections.net.max_players);
+    listing
+        .inspect_err(|error| tracing::error!(%error, "not on the master list"))
+        .ok()
 }
 
 /// The world with the entities of the config in it, and the rules for who joins it.

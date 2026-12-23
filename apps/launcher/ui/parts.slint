@@ -205,7 +205,10 @@ export component Field inherits Rectangle {
     in property <string> label;
     in-out property <string> text <=> input.text;
     in property <bool> is-wrong;
+    in property <bool> is-secret;
     callback accepted();
+    // The user changed the text.
+    callback edited();
 
     height: 44px;
     border-radius: Theme.radius;
@@ -231,6 +234,7 @@ export component Field inherits Rectangle {
         font-size: 17px;
         color: Theme.text;
         single-line: true;
+        input-type: root.is-secret ? InputType.password : InputType.text;
         selection-background-color: Theme.sign;
         selection-foreground-color: Theme.white;
         accessible-role: AccessibleRole.text-input;
@@ -238,6 +242,9 @@ export component Field inherits Rectangle {
         accessible-placeholder-text: root.placeholder;
         accepted => {
             root.accepted();
+        }
+        edited => {
+            root.edited();
         }
     }
 

@@ -21,6 +21,12 @@ mod common;
 #[path = "../../../../crates/adapters/layers/tests/common/server.rs"]
 mod server;
 
+mod account;
+mod browser;
+mod http;
+#[cfg(unix)]
+mod ticket;
+
 use server::Server;
 
 /// A window as the program makes it: with nothing in it.
@@ -56,6 +62,7 @@ fn places(folder: &Path) -> Places {
         data: folder.to_owned(),
         exports: vec![folder.join("exports")],
         updates: None,
+        store: None,
         environment,
     }
 }

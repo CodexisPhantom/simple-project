@@ -51,12 +51,16 @@ export component Diagnostics inherits Page {
     in property <string> report-size;
     in property <bool> has-dumps;
     in property <string> written;
+    // Its number, once SixM has it.
+    in property <string> sent;
+    in property <bool> can-send;
     callback remove-copy(ModFile);
     callback copy-paths();
     callback look();
     callback prepare();
     callback write();
     callback drop-report();
+    callback send();
 
     title: @tr("Diagnostics");
 
@@ -69,6 +73,10 @@ export component Diagnostics inherits Page {
         if root.written != "": Quiet {
             text: @tr("Written to {}", root.written);
             color: Theme.go;
+            wrap: word-wrap;
+        }
+        if root.sent != "": Words {
+            text: @tr("Sent to SixM. Its number is {}. Name it when you ask for help.", root.sent);
             wrap: word-wrap;
         }
         if root.report.length > 0: Rectangle {
@@ -109,10 +117,18 @@ export component Diagnostics inherits Page {
             if root.report.length == 0: Button {
                 text: root.waits.report ? @tr("Collecting the files") : @tr("Prepare a report");
                 is-busy: root.waits.report;
-                enabled: !root.waits.report;
+                enabled: !root.waits.report && !root.waits.sending;
                 weight: Weight.main;
                 clicked => {
                     root.prepare();
+                }
+            }
+            if root.report.length == 0 && root.written != "" && root.sent == "" && root.can-send: Button {
+                text: root.waits.sending ? @tr("Sending the report") : @tr("Send it to SixM");
+                is-busy: root.waits.sending;
+                enabled: !root.waits.sending;
+                clicked => {
+                    root.send();
                 }
             }
             if root.report.length > 0: Button {

@@ -14,7 +14,7 @@
 //! With the feature `install`, which only the launcher turns on: putting the client DLL into a mods
 //! folder (`install`) while the layer does not run (`process`), getting updates (`update`) and the
 //! browser bundle (`cef`), how the layer is started (`start`),
-//! `sixm://` links (`links`), and the diagnostics report (`report`) without secrets (`privacy`).
+//! `sixm://` links (`links`), where the token of the player is (`credentials`), and the diagnostics report (`report`) without secrets (`privacy`).
 //!
 //! # Must not
 //! Start processes, load DLLs, or without `install` write any file but the launch file. Know how a
@@ -39,6 +39,8 @@
 pub mod cef;
 pub mod channel;
 pub mod config;
+#[cfg(feature = "install")]
+pub mod credentials;
 pub mod detect;
 pub mod digest;
 pub mod error;
@@ -74,7 +76,7 @@ pub use channel::Channel;
 pub use detect::{Detection, FingerprintDigest, LayerRecord, Revalidation, UnknownReason};
 pub use digest::FileDigest;
 pub use error::{Error, Result};
-pub use handoff::LaunchRequest;
+pub use handoff::{LaunchRequest, Ticket};
 #[cfg(feature = "install")]
 pub use install::{Download, InstallPlan, Installed, Removed};
 pub use layer::{

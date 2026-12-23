@@ -53,7 +53,7 @@ fn new_clock() -> Arc<dyn Clock> {
 }
 
 /// A verifier that accepts any credential, used only to isolate the capacity
-/// arithmetic of a licensed policy until M8 supplies the central verifier.
+/// arithmetic of a licensed policy; tickets are tested with the gate.
 struct AcceptAll;
 
 impl TokenVerifier for AcceptAll {
@@ -82,7 +82,7 @@ fn developer_mode_admits_eight_and_refuses_ninth_with_capacity_reason() {
     let policy = AdmissionPolicy::developer(8);
     assert_eq!(policy.capacity(), Some(8));
     assert_eq!(
-        AdmissionPolicy::admit(&policy, &hello_with_name("bot"), PlayerCount::new(8)),
+        policy.check(PlayerCount::new(8)),
         Err(AdmissionRefusal::Capacity { limit: 8 })
     );
 
