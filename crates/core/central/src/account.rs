@@ -249,11 +249,6 @@ struct ErrorResponse {
     error: &'static str,
 }
 
-enum HashError {
-    Saturated,
-    Failed(Error),
-}
-
 pub(crate) fn router(max_auth_body_bytes: usize) -> Router<AppState> {
     Router::new()
         .route("/v1/accounts", post(register))
@@ -285,10 +280,15 @@ async fn register(
     if !fields.is_empty() {
         return invalid_fields(fields);
     }
-    let password_hash = match hash_guarded(&state, password).await {
-        Ok(hash) => hash,
-        Err(HashError::Saturated) => return busy(),
-        Err(HashError::Failed(error)) => {
+    let params = state.password_params;
+    let hashed = state
+        .hash_slots
+        .run(move || hash_password(&password, &params))
+        .await;
+    let password_hash = match hashed {
+        Some(Ok(hash)) => hash,
+        None => return busy(),
+        Some(Err(error)) => {
             tracing::error!(event = "account_error", error = %error, "password hashing failed");
             return internal_error();
         }
@@ -335,22 +335,6 @@ pub(crate) fn json_rejection_error(rejection: &JsonRejection) -> Response {
 
 pub(crate) fn json_error(status: StatusCode, error: &'static str) -> Response {
     (status, Json(ErrorResponse { error })).into_response()
-}
-
-async fn hash_guarded(
-    state: &AppState,
-    password: Zeroizing<String>,
-) -> std::result::Result<String, HashError> {
-    let Ok(permit) = state.hash_semaphore.clone().try_acquire_owned() else {
-        return Err(HashError::Saturated);
-    };
-    let params = state.password_params;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        hash_password(password.as_str(), &params).map_err(HashError::Failed)
-    })
-    .await
-    .map_err(|error| HashError::Failed(Error::PasswordHash(error.to_string())))?
 }
 
 async fn store_registration(
@@ -732,10 +716,7 @@ mod tests {
     #[tokio::test]
     async fn semaphore_saturation_is_503() {
         let state = test_state(dead_pool());
-        let permits: Vec<_> = (0..state.hash_semaphore.available_permits())
-            .map(|_| state.hash_semaphore.clone().try_acquire_owned().unwrap())
-            .collect();
-        assert!(!permits.is_empty());
+        let _taken = state.hash_slots.take_all();
         let app = build_router(state);
         let response = post_account(
             app,
