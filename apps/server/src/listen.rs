@@ -156,7 +156,6 @@ mod tests {
     use sixm_telemetry::metrics::Registry;
     use sixm_world::World;
     use tokio::task::JoinHandle;
-    use tokio::time::Instant;
 
     use super::{ephemeral_identity, serve};
     use crate::sim::tests::{no_resources, players};
@@ -298,7 +297,7 @@ mod tests {
         while heard.len() < 4 {
             match client.hear().await {
                 ControlMessage::TimeSync { server_tick, .. } => {
-                    heard.push((Instant::now(), server_tick));
+                    heard.push(server_tick);
                 }
                 // This client never says anything.
                 ControlMessage::OwnershipRevoked { .. } => {}
@@ -306,12 +305,9 @@ mod tests {
             }
         }
         for pair in heard.windows(2) {
-            assert_eq!(pair[1].1 - pair[0].1, 30, "ticks between two messages");
-            let gap = pair[1].0 - pair[0].0;
-            assert!(
-                gap.abs_diff(Duration::from_secs(1)) <= Duration::from_millis(100),
-                "{gap:?} between two messages"
-            );
+            // Thirty ticks are a second. How well the ticks keep to it is for the tests of the clock:
+            // on a busy machine a message comes late, however right it is.
+            assert_eq!(pair[1] - pair[0], 30, "ticks between two messages");
         }
     }
 
