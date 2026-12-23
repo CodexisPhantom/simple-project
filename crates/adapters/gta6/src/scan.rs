@@ -91,6 +91,16 @@ impl Bindings {
         }
     }
 
+    /// Every bound id with its handler, in no order.
+    pub fn iter(&self) -> impl Iterator<Item = (u64, *const ())> + '_ {
+        self.entries
+            .iter()
+            .filter_map(|(id, binding)| match binding {
+                Binding::Bound(handler) => Some((*id, *handler)),
+                Binding::Ambiguous => None,
+            })
+    }
+
     /// Number of currently bound ids (ambiguous ids are not counted).
     pub fn len(&self) -> usize {
         self.entries
