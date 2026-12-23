@@ -144,7 +144,7 @@ export component TroubleDialog inherits Over {
             }
         }
         if root.can-retry && root.fix == "": Button {
-            text: root.trouble.problem == Problem.mods-off ? @tr("Start anyway") : @tr("Try again");
+            text: root.trouble.problem == Problem.mods-off || root.trouble.problem == Problem.no-pages ? @tr("Start anyway") : @tr("Try again");
             weight: Weight.main;
             clicked => {
                 root.retry();
