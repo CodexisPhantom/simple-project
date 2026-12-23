@@ -4863,9 +4863,12 @@ name = "sixm-client"
 version = "0.1.0"
 dependencies = [
  "semver",
+ "sixm-client-core",
  "sixm-host",
  "sixm-layers",
  "sixm-net",
+ "sixm-proto",
+ "sixm-telemetry",
  "tracing",
  "windows-sys 0.52.0",
 ]
@@ -4922,6 +4925,8 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "sha2",
+ "sixm-game-api",
+ "sixm-telemetry",
  "thiserror 2.0.21",
  "toml",
  "tracing",
@@ -4932,13 +4937,16 @@ dependencies = [
 name = "sixm-host"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "retour",
+ "semver",
  "serde",
  "serde_json",
  "sixm-common",
  "sixm-game-api",
  "sixm-gta6",
  "sixm-layers",
+ "sixm-proto",
  "sixm-telemetry",
  "sixm-ui",
  "thiserror 2.0.21",
@@ -4959,6 +4967,7 @@ dependencies = [
  "serde_json",
  "sixm-common",
  "sixm-layers",
+ "sixm-net",
  "sixm-proto",
  "sixm-security",
  "sixm-telemetry",
@@ -5066,9 +5075,11 @@ dependencies = [
 name = "sixm-security"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bitcode",
  "criterion",
  "ed25519-dalek",
+ "getrandom 0.4.4",
  "serde",
  "sha2",
  "sixm-common",
@@ -5077,6 +5088,7 @@ dependencies = [
  "sixm-telemetry",
  "thiserror 2.0.21",
  "toml",
+ "zeroize",
 ]
 
 [[package]]
@@ -7010,6 +7022,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "serde_json",
+ "sixm-gta6",
  "sixm-telemetry",
  "toml",
  "wit-parser",

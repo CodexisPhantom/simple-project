@@ -7,25 +7,37 @@
 
 use std::ffi::c_void;
 use std::io::Write;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, UNIX_EPOCH};
 
 use sixm_common::{Config, Role, logging, paths};
+use sixm_game_api::Player;
+use sixm_gta6::raw::Running;
+use sixm_gta6::{Gta6Game, Host, Invoker, SpawnMetrics, Spawner};
+use sixm_telemetry::metrics::Registry;
 use sixm_telemetry::{Clock, SystemClock};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows_sys::Win32::System::Environment::GetEnvironmentVariableW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 
-use crate::config::HostConfig;
+use crate::config::{self, HostConfig};
 use crate::crash;
-use crate::detour;
 use crate::error::{Result, last_error};
 use crate::ffi;
+use crate::image;
+use crate::input::HookedInput;
+use crate::launch::{self, Launch, Report};
 use crate::present;
 use crate::profile;
 use crate::sampler;
 use crate::status::{ClientStatus, GameBuild, LoaderState, Phase};
+use crate::tick::{
+    self, Batch, ElectionConfig, FrameCost, Queue, TickReader, TickStats, Ticker, Watch, Work,
+};
+use crate::tour::{self, Tour};
 
 /// The single-instance mutex name (answers-A Q15, Kerosene's lesson).
 pub const INSTANCE_MUTEX: &str = "Local\\SixM.client";
@@ -219,9 +231,18 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         .log_file()
         .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned());
-    let mut status = ClientStatus::new(dll_path, log_dir, dump_dir.clone(), log_file);
+    let mut status = ClientStatus::new(
+        dll_path,
+        log_dir,
+        dump_dir.clone(),
+        log_file,
+        host_profile.name,
+    );
     status.set_loader_state(LoaderState::Initialising);
     status.set_phase(Phase::Loading);
+    let now = UNIX_EPOCH + Duration::from_millis(SystemClock.unix_ms().unsigned_abs());
+    // Right away: the file is only good for a short time, and the image may take a while.
+    let server = launch::take(&launch::folder(), now, &mut status);
     status.write()?;
 
     // M2-015: arm the vectored handler before any detour is installed, so a fault
@@ -242,7 +263,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     if fault == FaultMode::DllMain {
         // The crash thread's DllMain(DLL_THREAD_ATTACH) faults while the loader lock is held.
         // Stay in the loading phase so the crash record reports `phase=loading` deterministically
-        // instead of racing the phase advances and detour probe below.
+        // instead of racing the phase advances below.
         let _keep = (&guard, &arm);
         loop {
             std::thread::park();
@@ -250,11 +271,18 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     }
     status.set_loader_state(LoaderState::Initialised);
 
-    let discovered = match crate::image::discover_default() {
+    // SAFETY: these are the modules of this process, looked at right after they were listed.
+    let discovered = match unsafe {
+        image::discover(
+            image::POLL_INTERVAL,
+            image::MAX_ATTEMPTS,
+            ffi::enumerate_modules,
+        )
+    } {
         Ok(discovered) => discovered,
         Err(error) => {
             tracing::error!(%error, "game image discovery failed");
-            status.set_loader_state(LoaderState::ImageNotFound);
+            status.refuse(LoaderState::ImageNotFound, "image-not-found", &error);
             status.write()?;
             guard.flush();
             return Ok(());
@@ -268,7 +296,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         Ok(image) => image,
         Err(error) => {
             tracing::error!(module = %discovered.module_name, %error, "selected game image failed to parse");
-            status.set_loader_state(LoaderState::ImageNotFound);
+            status.refuse(LoaderState::ImageNotFound, "image-not-found", &error);
             status.write()?;
             guard.flush();
             return Ok(());
@@ -278,7 +306,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         Ok(build_id) => build_id,
         Err(error) => {
             tracing::error!(%error, "game build identity failed");
-            status.set_loader_state(LoaderState::UnsupportedBuild);
+            status.refuse_build(&error);
             status.write()?;
             guard.flush();
             return Ok(());
@@ -313,7 +341,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
                 %error,
                 "game build is not supported; refusing to start"
             );
-            status.set_loader_state(LoaderState::UnsupportedBuild);
+            status.refuse_build(&error);
             status.write()?;
             guard.flush();
             return Ok(());
@@ -332,7 +360,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         Ok(bindings) => bindings,
         Err(error) => {
             tracing::error!(%error, "native scan failed; refusing to start");
-            status.set_loader_state(LoaderState::UnsupportedBuild);
+            status.refuse_build(&error);
             status.write()?;
             guard.flush();
             return Ok(());
@@ -350,21 +378,31 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         scan_ms = scan_elapsed_us as f64 / 1000.0,
         "native scan complete"
     );
-    match sixm_gta6::Natives::resolve(&build_data, &bindings) {
+    // Whoever keeps build data is the one who compares builds.
+    if let Some(dir) = &host_config.build_data_dir {
+        let path = dir.join(sixm_gta6::natives::dump_name(&build_id_stem));
+        let dump = sixm_gta6::natives::dump(&build_data, &bindings, discovered.base as usize);
+        match std::fs::write(&path, dump) {
+            Ok(()) => tracing::info!(path = %path.display(), "natives written"),
+            Err(error) => tracing::warn!(path = %path.display(), %error, "natives not written"),
+        }
+    }
+    let natives = match sixm_gta6::Natives::resolve(&build_data, &bindings) {
         Ok(natives) => {
             let missing: Vec<_> = natives.missing().collect();
             if !missing.is_empty() {
                 tracing::warn!(?missing, "natives this build does not have");
             }
+            natives
         }
         Err(error) => {
             tracing::error!(%error, "refusing to start");
-            status.set_loader_state(LoaderState::UnsupportedBuild);
+            status.refuse_build(&error);
             status.write()?;
             guard.flush();
             return Ok(());
         }
-    }
+    };
     guard.flush();
 
     // Every refusal above returns with no detour installed (game-adapter.md §6). The layers create
@@ -382,25 +420,14 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     }
     guard.flush();
 
-    match detour::install_probe() {
-        Ok(()) => {
-            let before = detour::probe_calls();
-            let probe_pid = detour::call_target();
-            let calls = detour::probe_calls().saturating_sub(before);
-            tracing::info!(
-                pid = probe_pid,
-                calls,
-                "retour RawDetour probe installed on GetCurrentProcessId"
-            );
-        }
-        Err(error) => {
-            tracing::warn!(%error, "detour probe failed");
-        }
-    }
-
     if let Err(error) = crate::input::install() {
         tracing::warn!(%error, "input hooks failed to install");
     }
+
+    let image = discovered.base as usize..discovered.base as usize + discovered.size;
+    let ticks = start_tick(natives, &build_data, image, guard.registry())
+        .inspect_err(|error| tracing::error!(%error, "no tick"))
+        .ok();
 
     status.set_phase(Phase::GameApiReady);
     status.write()?;
@@ -410,6 +437,15 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         phase = crate::status::current_phase_str(),
         "client reached in_game phase"
     );
+    if let Some((server, connect)) = server.zip(launch::connector()) {
+        connect(Launch {
+            host: server.host(),
+            port: server.port(),
+            player: config::player_name(&Config::default_path(Role::Client)),
+            build: build_id_stem,
+            report: Report::new(status, paths::status_dir()),
+        });
+    }
     guard.flush();
 
     if fault_mode() == FaultMode::Game {
@@ -423,11 +459,163 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         guard.flush();
     }
 
-    // The spike has no tick or image-discovery loop yet: hold the logging guard, the arm guard
-    // and the mutex handle for the process lifetime so the crash path and log stay alive.
+    // The logging guard, the arm guard and the mutex handle live as long as the process, so that the
+    // crash path and the log do.
     let _keep = (&guard, &arm);
+    if let Some(ticks) = ticks {
+        watch_ticks(&ticks);
+    }
     loop {
         std::thread::park();
+    }
+}
+
+/// Detours the carrier. From now on there is a turn on the script thread of the game in every frame.
+fn start_tick(
+    mut natives: sixm_gta6::Natives,
+    build: &sixm_gta6::BuildData,
+    image: Range<usize>,
+    registry: &Registry,
+) -> Result<TickReader> {
+    let data = &build.tick;
+    let carrier = Carrier(sixm_gta6::Carrier::new(Running, &natives));
+    // SAFETY: the scan found the code of this native in the image of the game.
+    let trampoline = unsafe { tick::install(natives.carrier.address) }?;
+    natives.skip_detour(trampoline);
+    let metrics = SpawnMetrics::register(registry)?;
+    let cost = Arc::new(FrameCost::register(registry, Arc::new(SystemClock))?);
+    let ticks = TickReader::default();
+    let host = Host {
+        input: Arc::new(HookedInput::default()),
+        tick: Arc::new(ticks.clone()),
+        frame: cost.clone(),
+    };
+    let spawner = Spawner::new(build, image, metrics, Arc::new(SystemClock));
+    let work = GameWork {
+        game: Gta6Game::new(
+            Invoker::new(Running, natives, &build.invoker),
+            spawner,
+            host,
+        ),
+        tour: std::env::var(tour::ENV).ok().and_then(|value| {
+            let models = tour::parse(&value);
+            if models.is_none() {
+                tracing::warn!(value, "{} is not two model keys", tour::ENV);
+            }
+            models.map(Tour::new)
+        }),
+        read_us: i64::MIN,
+        is_read_due: false,
+    };
+    let budget = Duration::from_micros(build.invoker.call_budget_us);
+    let ticker = Ticker::new(
+        Box::new(carrier),
+        ElectionConfig {
+            elect_frames: data.elect_frames,
+            lost_frames: data.lost_frames,
+        },
+        Box::new(Batch::new(work, budget, Arc::new(SystemClock))),
+        Arc::new(SystemClock),
+    );
+    tick::start(ticker.measured(cost).shown_by(&ticks))?;
+    tracing::info!(carrier = data.carrier, "tick carrier detoured");
+    Ok(ticks)
+}
+
+/// The probes of the adapter, as the tick wants them.
+struct Carrier(sixm_gta6::Carrier<Running>);
+
+impl tick::Carrier for Carrier {
+    unsafe fn is_id_probe(&self, context: *mut ()) -> bool {
+        // SAFETY: the caller has the context from the game.
+        unsafe { sixm_gta6::Carrier::<Running>::is_id_probe(context) }
+    }
+
+    unsafe fn frame(&self) -> i64 {
+        // SAFETY: the caller is in a call of the carrier, which only scripts call.
+        unsafe { self.0.frame() }
+    }
+
+    unsafe fn thread(&self) -> i64 {
+        // SAFETY: as above.
+        unsafe { self.0.thread() }
+    }
+}
+
+/// What the client does in a tick. Until it plays (M4), that is the state of the player in the log, as
+/// often as the server will want it.
+struct GameWork {
+    game: Gta6Game<Running>,
+    /// The round through the world a developer asked for.
+    tour: Option<Tour>,
+    /// When the state was read last.
+    read_us: i64,
+    is_read_due: bool,
+}
+
+impl Work for GameWork {
+    unsafe fn begin(&mut self, _: TickStats) {
+        /// 30 Hz.
+        const READ_EVERY_US: i64 = 33_333;
+        // SAFETY: the caller is in the detour of the carrier, on the elected thread.
+        unsafe { self.game.enter() };
+        let now = SystemClock.monotonic_us().0;
+        self.is_read_due |= now.saturating_sub(self.read_us) >= READ_EVERY_US;
+    }
+
+    fn waiting(&self, queue: Queue) -> usize {
+        match queue {
+            Queue::StateReads => usize::from(self.is_read_due),
+            Queue::Polls => self.game.waiting_spawns(),
+            Queue::Deletes => self.game.waiting_deletes(),
+        }
+    }
+
+    fn run_next(&mut self, queue: Queue) {
+        match queue {
+            Queue::StateReads => {}
+            Queue::Polls => return self.game.step_spawn(),
+            Queue::Deletes => return self.game.step_delete(),
+        }
+        self.is_read_due = false;
+        self.read_us = SystemClock.monotonic_us().0;
+        match Player::state(&self.game) {
+            Ok(state) => tracing::debug!(?state, "local player"),
+            Err(error) => tracing::debug!(%error, "no local player"),
+        }
+        if let Some(tour) = &mut self.tour {
+            tour.step(&self.game, &self.game, self.read_us);
+        }
+    }
+
+    fn end(&mut self) {
+        self.game.leave();
+    }
+}
+
+/// Tells in the log when the ticks stop, and for the first minute how many there are. Never returns.
+fn watch_ticks(ticks: &TickReader) {
+    const LOOK: Duration = Duration::from_millis(500);
+    const LOOKS_PER_REPORT: u64 = 20;
+    const REPORTS: u64 = 6;
+    let mut watch = Watch::new(ticks, SystemClock.monotonic_us());
+    let (mut look, mut last) = (0_u64, 0);
+    loop {
+        std::thread::sleep(LOOK);
+        look += 1;
+        // It has its line in the log already, and there is nobody else to tell.
+        let _ = watch.check(SystemClock.monotonic_us());
+        if look % LOOKS_PER_REPORT == 0 && look <= LOOKS_PER_REPORT * REPORTS {
+            let TickStats {
+                ticks,
+                thread,
+                elected,
+                ..
+            } = ticks.stats();
+            let per_second = (ticks - last) as f64 / 10.0;
+            tracing::info!(per_second, thread, elected, "ticks of the last ten seconds");
+            last = ticks;
+        }
     }
 }
 
@@ -554,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn inert_instance_appends_one_line_to_the_client_log() {
+    fn second_instance_writes_inert_second_instance() {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "sixm-host-attach-inert-{}-{id}",

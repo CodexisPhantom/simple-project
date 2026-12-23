@@ -29,17 +29,15 @@ are described in §2 and §11.
 ## 2. The boundary that makes rules 2 and 3 hold at once
 
 The tick carrier is a game native, so its id is `sixm-gta6`'s knowledge, and the detour engine is
-`sixm-host`'s. `sixm-gta6` therefore passes the *resolved handler address* and two small probe
-functions, never an id:
+`sixm-host`'s. `sixm-gta6` therefore passes the *resolved handler address* (`Natives::carrier`) and the
+answers to three questions (`sixm_gta6::Carrier`), never an id:
 
 ```rust
 // sixm-host::tick — what host needs, all facts already resolved by the adapter
-pub struct Carrier {
-    pub handler: *const (),                               // code of the carrier native
-    pub is_id_probe: unsafe fn(context: *mut ()) -> bool, // reads argc; layout stays in gta6
-    pub frame: unsafe fn() -> i64,                        // GET_FRAME_COUNT, one native call
-    pub thread: unsafe fn() -> i64,                       // GET_ID_OF_THIS_THREAD
-    pub elect: ElectionConfig,                            // 60 / 90 frames, from build data
+pub trait Carrier: Send {
+    unsafe fn is_id_probe(&self, context: *mut ()) -> bool; // reads argc; layout stays in gta6
+    unsafe fn frame(&self) -> i64;                          // GET_FRAME_COUNT, one native call
+    unsafe fn thread(&self) -> i64;                         // GET_ID_OF_THIS_THREAD
 }
 ```
 
@@ -458,6 +456,8 @@ GET_ID_OF_THIS_THREAD   = { id = "0x9410969FAAADA3CB", args_cells = 0,  returns_
 DOES_ENTITY_EXIST       = { id = "0xD1F0E9882BD42914", args_cells = 2,  returns_cells = 1, confidence = "reference", source = "natives.h:966" }
 DELETE_ENTITY           = { id = "0x42E65B68B32C7387", args_cells = 1,  returns_cells = 0, confidence = "reference", source = "natives.h:960" }
 IS_ENTITY_DEAD          = { id = "0x18AFB44582A4E077", args_cells = 2,  returns_cells = 1, confidence = "reference", source = "natives.h:1082" }
+GET_ENTITY_HEALTH       = { id = "0x158C3F087DC97878", args_cells = 2,  returns_cells = 1, confidence = "reference", source = "natives.h:996" }
+SET_ENTITY_HEALTH       = { id = "0x742054EA53D89812", args_cells = 7,  returns_cells = 0, confidence = "reference", source = "natives.h:1160" }
 GET_ENTITY_COORDS       = { id = "0x6C660BB25792A0F9", args_cells = 3,  returns_cells = 2, confidence = "reference", source = "natives.h:990" }
 GET_ENTITY_HEADING      = { id = "0x91D0AAF83DCF226A", args_cells = 2,  returns_cells = 1, confidence = "reference", source = "natives.h:994" }
 GET_ENTITY_SPEED        = { id = "0x5ACC207E04945AEF", args_cells = 2,  returns_cells = 1, confidence = "reference", source = "natives.h:1020" }
@@ -470,10 +470,14 @@ GET_VEHICLE_PED_IS_ENTERING = { id = "0x27C85A0306D96E51", args_cells = 3, retur
 IS_PED_IN_ANY_VEHICLE   = { id = "0xE2DA35F466854298", args_cells = 5,  returns_cells = 1, confidence = "reference", source = "natives.h:3571" }
 GET_PED_IN_VEHICLE_SEAT = { id = "0x8F49AC9944BF22DD", args_cells = 3,  returns_cells = 2, confidence = "reference", source = "natives.h:7056" }
 SET_PED_INTO_VEHICLE    = { id = "0x61E3F9C208A4F29D", args_cells = 5,  returns_cells = 0, confidence = "reference", source = "natives.h:3775" }
+GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS = { id = "0xEA19D1F9563AA0E3", args_cells = 2, returns_cells = 1, confidence = "reference", source = "natives.h:7084" }
 # movement and animation state
 GET_PED_DESIRED_MOVE_BLEND_RATIO = { id = "0x357AEC127AE82B59", args_cells = 2, returns_cells = 1, confidence = "reference", source = "natives.h:6202" }
 IS_ENTITY_PLAYING_ANIM  = { id = "0x593B6EB7211B62A3", args_cells = 5,  returns_cells = 1, confidence = "reference", source = "natives.h:1094" }
 GET_ENTITY_ANIM_CURRENT_TIME = { id = "0x61D7758C9D8ADFC7", args_cells = 4, returns_cells = 1, confidence = "reference", source = "natives.h:980" }
+# camera
+GET_FINAL_RENDERED_CAM_COORD = { id = "0x13D4BE90ACAD1FDA", args_cells = 0, returns_cells = 2, confidence = "reference", source = "natives.h:538" }
+GET_FINAL_RENDERED_CAM_ROT = { id = "0x7A22D9359FD97A42", args_cells = 1, returns_cells = 2, confidence = "reference", source = "natives.h:542" }
 # models
 REQUEST_MODEL           = { id = "0x9DB903CF05D701C5", args_cells = 2,  returns_cells = 0, confidence = "reference", source = "natives.h:6058" }
 HAS_MODEL_LOADED        = { id = "0x622A2E49ED7C4747", args_cells = 1,  returns_cells = 1, confidence = "reference", source = "natives.h:6008" }
@@ -581,7 +585,11 @@ Rules, all enforced by `sixm-gta6::invoker`:
 - TLS is re-read per call (`gs:[0x58]` through the program module); nothing is cached across ticks
   (`docs/SPAWNING.md:33`, digest gotcha 15).
 
-Cost per call: *to measure in M1 spike 4*; the D15 budget assumes ≤ 20 µs per call including
+`DELETE_ENTITY` takes one cell where an entity has two. SixM passes the address of the entity, as the
+earlier games want it; whether that is right shows in the first delete in the game.
+
+Cost of our side of a call: 8 ns on an Apple M3 (`single_call`, with a handler that copies two cells).
+What the game needs for its own side: *to measure in M1 spike 4*; the D15 budget assumes ≤ 20 µs per call including
 argument staging, which budgets 25 calls per frame inside the 500 µs batch (*initial, tune in M2*).
 
 ## 10. Script thread and tick
@@ -612,6 +620,10 @@ because the carrier runs *on* the game's script thread: our time is its time. It
 wait one frame. Order inside a frame is fixed: state reads, then spawn/delete polls, then deletes
 (critical), so a busy spawn never starves snapshot reads.
 
+`sixm-host::tick::Batch` keeps to this: it looks at the clock before each item, never stops one that has
+begun, and warns once when a queue was not finished for 60 ticks in a row. The items stay with
+`sixm-gta6`, so what did not fit is simply still there.
+
 ### 10.1 Election
 
 Why: many ped and entity flags are keyed by the script thread id, so a flag set from one script
@@ -641,6 +653,9 @@ stateDiagram-v2
 
 No native ids, no addresses, no third-party types. Every method is fallible where game code can
 refuse, and no method takes a native id.
+
+`Gta6Game` is the whole `Game`. What no native tells comes from `sixm-host` as a `Host`: the input
+(`HookedInput`), the tick (`TickReader`) and the frame (`FrameCost`, whose budget is the 1 ms of B1).
 
 | Trait | Game concept | Shape |
 |---|---|---|
@@ -694,6 +709,16 @@ getter, the setter and angular variants). It costs one extra call and is exact o
 forward axis; M1 spike 4 records the true per-frame cost, and open question 3 asks for a real
 velocity native.
 
+`sixm-gta6::player` does this. That is seven calls on foot and eleven at most in a vehicle, whose seats
+are tried from the driver on. Someone who is still getting in counts as on foot, and so does a seat that
+has no name in `sixm_game_api::Seat`. The animation stays empty until open question 4 is answered. Our
+side of the eleven calls costs 72 ns on an Apple M3 (`player_state_11_calls`); what the game takes for
+them is not measured yet. With the log level at `debug` the client writes one line for each read.
+
+The camera is the one the player looks through: `GET_FINAL_RENDERED_CAM_COORD()` and
+`GET_FINAL_RENDERED_CAM_ROT(2)`, whose pitch and heading give the direction (`camera.rs`). That 2 means
+the same order of turns as in the earlier games was not seen in the game yet.
+
 The snapshot struct is 64 bytes (`Vec3` = 12, `f32` = 4, `AnimationState` = 8, entity = 16, seat and
 flags = 8): 16 + 16 + 8 + 16 + 8. At 30 Hz × 2 players × 64 bytes the read side is not the cost
 driver; the ~10 native calls per player ped are, which is why state reads are throttled to the
@@ -711,6 +736,10 @@ and offers `read_u64`, `read_array`, `read_bytes`, `region_readable`. Every read
    reports `MEM_COMMIT` and readable, with the answer cached per 64 KiB region until the next tick;
 2. rejects guard, `PAGE_NOACCESS` and write-only regions;
 3. returns `Err(Error::BadRead { at, len })`, which is logged once per place in the code.
+
+Measured on an Apple M3 with made-up memory and no question to Windows (`program_resolve_strong`): one
+poll of a spawn, which finds the script program and resolves a strong handle, takes 0.13 µs. Finding
+the token of a type as the last of 4,096 takes 14 µs, once per spawn.
 
 A native call is guarded by argument cell counts from build data and by `DOES_ENTITY_EXIST` before
 any entity-native call. A vectored exception handler in `sixm-host` writes a minidump plus one
@@ -767,6 +796,13 @@ Rules:
   (Q12 in [answers-A.md](../bootstrap/answers-A.md)).
 - **Rate limit.** At most N spawns in flight per tick (*initial 4, tune in M2*), so a burst of
   remote players cannot fill the pin table.
+- **As built** (`spawn.rs`). Finding the token, the create call and the pin are one step, because they
+  must happen in one tick. A tick without a script program is waited out, up to the timeout. A late task
+  counts as leaked after ten times the timeout (3,000 ticks) and is still looked at. A model is released
+  when no other spawn needs it. There is room for 128 spawns, with those that wait. A step of a running
+  task costs 157 ns on our side on an Apple M3 (`spawn_step`, and `vehicle_poll` for a vehicle), against a budget of 10 µs.
+- **Model keys** have 64 bits. A spawn whose key has an empty upper half is refused, because that is what
+  a key looks like that went through a 32-bit `Hash` of the reference.
 - **Move.** Remote peds are repositioned with `SET_ENTITY_COORDS_NO_OFFSET` +
   `SET_ENTITY_HEADING`; a ped inside a vehicle is not moved at all, the vehicle is. A ped boarding
   as driver or passenger is placed once with `SET_PED_INTO_VEHICLE(ped, vehicle, seat)` (`-1` is
@@ -774,6 +810,16 @@ Rules:
 - **Delete.** Stop moving, wait out any in-flight create for that entity, `DELETE_ENTITY`, then
   confirm with `DOES_ENTITY_EXIST` for up to 60 frames (*initial, tune in M2*); an entity that
   survives that is logged and left alone, never deleted twice.
+- **What SixM knows** (`entity.rs`). Only the local ped and what a spawn handed out can be named. A
+  handle nobody handed out is `UnknownEntity`, so there is no create in flight a delete could meet. An
+  entity is looked for with `DOES_ENTITY_EXIST` once in every tick in which it is used, because a native
+  that gets the handle of one that is gone may crash the game.
+- **A seated ped** is left alone by `sixm-client-core`, which does not call `set_position` while the
+  server has it in a vehicle. `set_position` itself takes a ped out of its vehicle: that is how it gets
+  out.
+- **A look at it in the game.** `SIXM_TOUR=<ped model>,<vehicle model>` (64-bit keys, `0x...`) makes the
+  client create both before the player, move them, seat the ped, take it out and delete both, with two
+  seconds and a line in the log for each step (`sixm-host::tour`).
 
 A spawned entity is not usable by other systems until the machine reaches `Done` and
 `DOES_ENTITY_EXIST` agrees; handles are assumed valid for the life of the entity, which is
@@ -849,6 +895,11 @@ spike 9). Placement: `sixm-host::input`, function detours through the same detou
   detour never waits on the UI thread.
 - Events are pushed to a bounded SPSC queue drained by the UI backend on its own thread; UI focus is
   the only owner of that queue (routing detail in [ui.md](ui.md)).
+  A full queue drops its oldest event and counts it, so that a key that was let go still arrives.
+- `sixm-host::input::HookedInput` is the `Input` of the core. It is the UI sink from `capture()` to
+  `release()`, and refuses to capture when the detours are not in. Nobody puts events into the queue
+  yet: whether they come from the window messages or from our own polling follows from the raw-input
+  verdict below.
 - On release, keys we swallowed are not replayed: the game reads current hardware state, so nothing
   has to be un-swallowed. Releasing on UI close, on resource stop, and on connection loss is
   mandatory; a captured input with no UI is a bug we assert against in the in-game checks.
@@ -931,10 +982,14 @@ Purpose: when a new game build appears, produce the diff an engineer needs and a
 to fill, without redesigning anything.
 
 - Inputs: two build data files, and optionally two native dumps produced in game by
-  `sixm-gta6`'s debug dump (id to RVA per bound native, written only when developer mode is on).
-- Output: for each native name, one of `same`, `id changed`, `missing`, `new in dump`; then the
+  `sixm_gta6::natives::dump` as `natives-<build-id>.txt`: a line per bound native with its name or `-`,
+  its id and its RVA. The client writes it into the folder of `SIXM_BUILD_DATA`, which only a
+  developer sets, and without that variable writes nothing.
+- Output: for each native name, one of `same`, `id changed`, `missing`, `new in dump` (not in the new
+  file, but the new game still has its id); then the
   changed `[scan]` numbers, changed RVAs, changed task type hashes, changed offsets; then a
-  `confidence = "to measure"` skeleton of the new file with every unknown listed.
+  skeleton of the new file, in which everything it does not say yet is `"to measure"`. It starts from
+  what `cargo xtask build-id` prints.
 - Exit code 1 if a native the client calls disappeared or its id changed, unless `--allow-missing`.
 - No game needed for the TOML-against-TOML path, so it runs in CI; the dump path is a developer tool.
 
@@ -964,7 +1019,7 @@ lands each module, not before it exists.
 
 ### 1. Crates and modules
 
-`crates/adapters/host` (`sixm-host`, `#![cfg(windows)]`):
+`crates/adapters/host` (`sixm-host`; only `tick` works without Windows):
 
 ```
 src/
@@ -998,9 +1053,10 @@ src/
   identity.rs     BuildId: timestamp, headers SHA-256, CodeView GUID and age
   build_data.rs   schema, loader, validation, confidence rules
   scan.rs         .pdata native scan, Bindings map
-  natives.rs      name to handler resolution, Carrier construction, build checks
-  cell.rs         Cell, staging, EntityHandle and NativeVector3 encoding
-  invoker.rs      NativeContext, Invoker, call path, cell-count checks
+  natives.rs      name to handler resolution, build checks
+  carrier.rs      what a visit of the carrier has to know: frame, script thread, id probe
+  cell.rs         Cell, the encoding of entities, vectors and numbers
+  invoker.rs      NativeContext, Invoker, call path, cell-count checks; calls.rs: one method per native
   memory.rs       bounds-checked game memory reads, region cache (ADR-0020)
   program.rs      TLS slot scan, script program, type-token lookup, strong handles
   spawn.rs        spawn state machine, late list, pin ledger
@@ -1065,25 +1121,34 @@ pub fn discover(poll: Duration, attempts: u32) -> Result<GameImage>;
 
 // detour.rs
 pub struct Detour { /* trampoline */ }
-impl Detour { pub fn original(&self) -> *const (); }
-pub fn install(target: *const (), hook: *const ()) -> Result<&'static Detour>;
-pub fn remove(detour: &'static Detour) -> Result<()>;
+impl Detour { pub fn original(&self) -> usize; }
+/// `original` is written before the hook gets its first call. One detour per target.
+pub unsafe fn install(target: *const (), hook: *const (), original: &AtomicUsize) -> Result<&'static Detour>;
+pub unsafe fn remove(detour: &'static Detour) -> Result<()>;
 
 // tick.rs
-pub struct Carrier {
-    pub handler: *const (),
-    pub is_id_probe: unsafe fn(context: *mut ()) -> bool,
-    pub frame: unsafe fn() -> i64,
-    pub thread: unsafe fn() -> i64,
-    pub elect: ElectionConfig,
-}
-pub struct ElectionConfig { pub elect_frames: i64, pub lost_frames: i64 }
-pub struct TickStats { pub frame: i64, pub thread: i64, pub elected: bool, pub spent: Duration }
+pub trait Carrier: Send { /* §2 */ }
+pub struct ElectionConfig { pub elect_frames: u64, pub lost_frames: u64 }
+pub struct TickStats { pub frame: i64, pub thread: i64, pub elected: bool, pub ticks: u64, pub spent: Duration }
 pub trait TickSink: Send {
     /// Called at most once per game frame, on the game's script thread.
-    unsafe fn on_tick(&mut self, tick: TickStats, budget: Duration);
+    unsafe fn on_tick(&mut self, tick: TickStats);
 }
-pub fn start(carrier: Carrier, sink: Box<dyn TickSink>) -> Result<()>;
+pub enum Queue { StateReads, Polls, Deletes }   // the order of a tick
+pub trait Work: Send {                          // whoever has the items keeps them
+    unsafe fn begin(&mut self, tick: TickStats);
+    fn waiting(&self, queue: Queue) -> usize;
+    fn run_next(&mut self, queue: Queue);
+    fn end(&mut self);
+}
+impl<W: Work> Batch<W> { pub fn new(work: W, budget: Duration, clock: Arc<dyn Clock>) -> Self; } // a TickSink
+impl Ticker { pub fn new(Box<dyn Carrier>, ElectionConfig, Box<dyn TickSink>, Arc<dyn Clock>) -> Self; }
+/// Detours the carrier and returns where it can be called without a visit. No ticks before `start`,
+/// because what runs in them needs that address.
+pub unsafe fn install(address: usize) -> Result<usize>;
+pub fn start(ticker: Ticker) -> Result<()>;
+/// `Error::CarrierSilent` while the game shows no new frame for 2 s; called from the worker thread.
+impl Watch { pub fn check(&mut self, now: MonotonicUs) -> Result<()>; }
 
 // present.rs
 pub trait FrameSource: Send + Sync {
@@ -1131,15 +1196,18 @@ pub fn scan(image: &Image, params: &ScanParams) -> Bindings;
 // cell.rs
 pub type Cell = u64;
 pub const CELL_BYTES: usize = 8;
-#[repr(C)] pub struct EntityHandle { pub a: u64, pub b: u64 }                        // 16 bytes
-#[repr(C)] pub struct NativeVector3 { pub x: f32, pub y: f32, pub z: f32, pub w: f32 } // 16 bytes
+pub fn vector(value: Vec3) -> [Cell; 2];              // and as_vector, float, as_float, int, as_bool
+pub fn as_entity(cells: [Cell; 2]) -> Option<EntityHandle>;
 
 // invoker.rs
 #[repr(C)] pub struct NativeContext { pub args: *mut u64, pub ret: *mut u64, pub argc: i32, pub retc: i32 } // 24 bytes
-pub struct Invoker { /* bindings, params, buffers, thread guard */ }
-impl Invoker {
-    /// SAFETY: only from the elected tick, on the game's script thread.
-    pub unsafe fn call(&mut self, name: &str, args: &[Cell]) -> Result<&[Cell]>;
+pub struct Invoker<P> { /* process, natives, buffers, thread guard */ }
+impl<P: Process> Invoker<P> {
+    /// SAFETY: only from the detour of the carrier, on the elected thread. Calls work until `leave`.
+    pub unsafe fn enter(&mut self);
+    pub fn leave(&mut self);
+    /// SAFETY: the cells must be what the native takes. One safe method per native is on top of it.
+    pub unsafe fn call(&mut self, native: Native, args: &[Cell]) -> Result<&[Cell]>;
 }
 
 // memory.rs
@@ -1156,12 +1224,17 @@ impl Program {
 }
 
 // spawn.rs
-pub enum SpawnState { Requested, ModelWaited, TokenResolved, Created, Polled, Late, Read, Done, Failed }
-pub struct SpawnTask { /* request, state, pinned, deadline */ }
-impl SpawnTask { pub fn step(&mut self, context: &mut SpawnContext) -> Result<Progress>; }
-pub fn spawn_ped(invoker: &mut Invoker, request: PedRequest) -> Result<SpawnTask>;
-pub fn spawn_vehicle(invoker: &mut Invoker, request: VehicleRequest) -> Result<SpawnTask>;
-pub struct PinLedger { /* in flight, late, leaked */ }
+pub struct SpawnRequest { pub kind: EntityKind, pub model: ModelKey, pub position: Vec3, pub heading: Heading }
+pub struct Spawner { /* every spawn with its state, the results, the memory reader */ }
+impl Spawner {
+    pub fn spawn(&mut self, request: SpawnRequest) -> Option<SpawnId>;  // None: no room
+    pub fn status(&self, id: SpawnId) -> SpawnStatus;
+    pub fn pins(&self) -> PinLedger;
+    pub fn next_tick(&mut self);
+    pub fn waiting(&self) -> usize;                                     // steps left in this tick
+    pub fn step_next<P: Process>(&mut self, invoker: &mut Invoker<P>);
+}
+pub struct PinLedger { pub in_flight: usize, pub late: usize, pub leaked: u64 }
 ```
 
 `sixm-game-api`:
@@ -1266,7 +1339,7 @@ Byte sizes that matter:
 | `EntityHandle` | 16 | two cells |
 | `NativeVector3` | 16 | `f32` × 4, x and y share the first cell |
 | `PlayerState` | 64 | 16 position and heading, 16 velocity, 8 animation, 16 vehicle, 8 seat and flags |
-| build data file | ~8 KiB | 25 natives, ~40 scalars, comments; estimate, no file written yet |
+| build data file | ~8 KiB | 30 natives, ~40 scalars, comments; estimate, no file written yet |
 
 Build data schema and the filled 1.0.2.1 example: §7.2 and §7.3. Files live at
 `data/builds/<build-id>.toml`; the committed 1.0.2.1 file carries the
@@ -1294,7 +1367,7 @@ re-enters the detour.
 
 **4.4 Tick election and re-election** — §10.1. Failure cases: `GET_ID_OF_THIS_THREAD` returns ≤ 0
 (treat as not elected, keep counting); the elected thread not seen for `lost_frames` (log, re-elect);
-the carrier never fires (frame count frozen: log once after 120 frames ≈ 2 s,
+the carrier never fires (no new frame for 2 s ≈ 120 frames: the worker thread logs it once,
 `Error::CarrierSilent`); the carrier stops firing in menus or loading screens — spike 3 decides
 whether a second carrier is needed and which name goes into `[tick] carrier`.
 
