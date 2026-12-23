@@ -151,7 +151,7 @@ pub fn uninstall(plan: &InstallPlan, installed: &[FileDigest]) -> Result<Removed
 
 /// Makes the folder if only it is missing, and refuses one that others can write to: whatever is in
 /// there runs with the rights of this user.
-fn prepare(folder: &Path) -> Result<()> {
+pub(crate) fn prepare(folder: &Path) -> Result<()> {
     if let Err(source) = fs::create_dir(folder)
         && !folder.is_dir()
     {
@@ -193,7 +193,7 @@ fn check(path: &Path, expected: FileDigest) -> Result<()> {
     expect(path, expected, found)
 }
 
-fn expect(path: &Path, expected: FileDigest, found: FileDigest) -> Result<()> {
+pub(crate) fn expect(path: &Path, expected: FileDigest, found: FileDigest) -> Result<()> {
     if found == expected {
         return Ok(());
     }
@@ -204,14 +204,14 @@ fn expect(path: &Path, expected: FileDigest, found: FileDigest) -> Result<()> {
     })
 }
 
-fn failed(path: &Path, source: io::Error) -> Error {
+pub(crate) fn failed(path: &Path, source: io::Error) -> Error {
     Error::File {
         path: path.to_owned(),
         source,
     }
 }
 
-fn with_retries<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn with_retries<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 0..RETRIES {
         match act() {
             Err(error) if platform::is_locked(&error) => thread::sleep(RETRY_AFTER),
