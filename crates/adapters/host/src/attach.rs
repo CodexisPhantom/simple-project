@@ -10,8 +10,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use sixm_common::{Config, Role, logging, paths};
+use sixm_gta6::raw::Running;
 use sixm_telemetry::{Clock, SystemClock};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows_sys::Win32::System::Environment::GetEnvironmentVariableW;
@@ -25,6 +27,7 @@ use crate::present;
 use crate::profile;
 use crate::sampler;
 use crate::status::{ClientStatus, GameBuild, LoaderState, Phase};
+use crate::tick::{self, ElectionConfig, TickReader, TickSink, TickStats, Ticker, Watch};
 
 /// The single-instance mutex name (answers-A Q15, Kerosene's lesson).
 pub const INSTANCE_MUTEX: &str = "Local\\SixM.client";
@@ -349,12 +352,13 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         scan_ms = scan_elapsed_us as f64 / 1000.0,
         "native scan complete"
     );
-    match sixm_gta6::Natives::resolve(&build_data, &bindings) {
+    let natives = match sixm_gta6::Natives::resolve(&build_data, &bindings) {
         Ok(natives) => {
             let missing: Vec<_> = natives.missing().collect();
             if !missing.is_empty() {
                 tracing::warn!(?missing, "natives this build does not have");
             }
+            natives
         }
         Err(error) => {
             tracing::error!(%error, "refusing to start");
@@ -363,7 +367,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
             guard.flush();
             return Ok(());
         }
-    }
+    };
     guard.flush();
 
     // Every refusal above returns with no detour installed (game-adapter.md §6). The layers create
@@ -384,6 +388,10 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     if let Err(error) = crate::input::install() {
         tracing::warn!(%error, "input hooks failed to install");
     }
+
+    let ticks = start_tick(&natives, &build_data.tick)
+        .inspect_err(|error| tracing::error!(%error, "no tick"))
+        .ok();
 
     status.set_phase(Phase::GameApiReady);
     status.write()?;
@@ -406,11 +414,89 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         guard.flush();
     }
 
-    // The spike has no tick or image-discovery loop yet: hold the logging guard, the arm guard
-    // and the mutex handle for the process lifetime so the crash path and log stay alive.
+    // The logging guard, the arm guard and the mutex handle live as long as the process, so that the
+    // crash path and the log do.
     let _keep = (&guard, &arm);
+    if let Some(ticks) = ticks {
+        watch_ticks(&ticks);
+    }
     loop {
         std::thread::park();
+    }
+}
+
+/// Detours the carrier. From now on there is a turn on the script thread of the game in every frame.
+fn start_tick(
+    natives: &sixm_gta6::Natives,
+    data: &sixm_gta6::build_data::TickData,
+) -> Result<TickReader> {
+    // SAFETY: the scan found the code of this native in the image of the game.
+    unsafe { tick::install(natives.carrier.address) }?;
+    let ticker = Ticker::new(
+        Box::new(Carrier(sixm_gta6::Carrier::new(Running, natives))),
+        ElectionConfig {
+            elect_frames: data.elect_frames,
+            lost_frames: data.lost_frames,
+        },
+        Box::new(Nothing),
+        Arc::new(SystemClock),
+    );
+    let ticks = ticker.reader();
+    tick::start(ticker)?;
+    tracing::info!(carrier = data.carrier, "tick carrier detoured");
+    Ok(ticks)
+}
+
+/// The probes of the adapter, as the tick wants them.
+struct Carrier(sixm_gta6::Carrier<Running>);
+
+impl tick::Carrier for Carrier {
+    unsafe fn is_id_probe(&self, context: *mut ()) -> bool {
+        // SAFETY: the caller has the context from the game.
+        unsafe { sixm_gta6::Carrier::<Running>::is_id_probe(context) }
+    }
+
+    unsafe fn frame(&self) -> i64 {
+        // SAFETY: the caller is in a call of the carrier, which only scripts call.
+        unsafe { self.0.frame() }
+    }
+
+    unsafe fn thread(&self) -> i64 {
+        // SAFETY: as above.
+        unsafe { self.0.thread() }
+    }
+}
+
+/// Until the game is played through the tick (M2-010), its rate in the log is all there is to it.
+struct Nothing;
+
+impl TickSink for Nothing {
+    unsafe fn on_tick(&mut self, _: TickStats) {}
+}
+
+/// Tells in the log when the ticks stop, and for the first minute how many there are. Never returns.
+fn watch_ticks(ticks: &TickReader) {
+    const LOOK: Duration = Duration::from_millis(500);
+    const LOOKS_PER_REPORT: u64 = 20;
+    const REPORTS: u64 = 6;
+    let mut watch = Watch::new(ticks, SystemClock.monotonic_us());
+    let (mut look, mut last) = (0_u64, 0);
+    loop {
+        std::thread::sleep(LOOK);
+        look += 1;
+        // It has its line in the log already, and there is nobody else to tell.
+        let _ = watch.check(SystemClock.monotonic_us());
+        if look % LOOKS_PER_REPORT == 0 && look <= LOOKS_PER_REPORT * REPORTS {
+            let TickStats {
+                ticks,
+                thread,
+                elected,
+                ..
+            } = ticks.stats();
+            let per_second = (ticks - last) as f64 / 10.0;
+            tracing::info!(per_second, thread, elected, "ticks of the last ten seconds");
+            last = ticks;
+        }
     }
 }
 

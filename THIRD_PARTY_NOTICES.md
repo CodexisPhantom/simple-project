@@ -9,6 +9,7 @@ this table with the submodule commit it came from.
 | `sixm-gta6::scan`: the native scan of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/core.cpp:167-192` | MIT | `10d4c35` |
 | `sixm-gta6::program`: the script program, its task types and its strong handles, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/spawn.cpp:48-170` | MIT | `10d4c35` |
 | `sixm-gta6::invoker` and `sixm-gta6::cell`: the calling convention of the natives, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/core.h:19-25`, `src/core.cpp:708-738`, `sdk/inc/nativeCaller.h` | MIT | `10d4c35` |
+| `sixm-host::tick` and `sixm-gta6::carrier`: the detour of the carrier, the frame gate and the election of the script thread, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/core.cpp:328-442` | MIT | `10d4c35` |
 
 Files of other projects that are part of a program we ship:
 

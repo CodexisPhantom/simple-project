@@ -20,8 +20,12 @@ pub enum Error {
     #[error("status json error: {0}")]
     Json(#[from] serde_json::Error),
     /// A `retour` detour operation failed.
+    #[cfg(windows)]
     #[error("detour error: {0}")]
     Detour(#[from] retour::Error),
+    /// The game has shown no new frame for some time.
+    #[error("the carrier of the tick is silent")]
+    CarrierSilent,
     /// The function has a detour already.
     #[error("the function has a detour already")]
     AlreadyDetoured,
@@ -52,6 +56,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Build a [`Error::Windows`] from the calling thread's last Win32 error.
+#[cfg(windows)]
 pub(crate) fn last_error(operation: &'static str) -> Error {
     Error::Windows {
         operation,

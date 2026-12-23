@@ -4931,6 +4931,7 @@ dependencies = [
 name = "sixm-host"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "retour",
  "serde",
  "serde_json",
