@@ -59,6 +59,10 @@ ensure helpdesk
 
 `helpdesk` depends on `phone`, so both start. Section 5 is about the first line.
 
+A third example, [tour](examples/tour/resource.toml), is a whole resource without a page: `tour 5` sends every
+player a ped that walks ahead, and the steps are counted and kept. It needs `grant tour game.spawn` and
+`grant tour command.tour_reset`.
+
 ## 2. The manifest
 
 A resource is a folder with a `resource.toml`. It replaces `fxmanifest.lua`, and it is data: the server knows
