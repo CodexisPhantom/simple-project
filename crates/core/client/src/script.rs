@@ -2,6 +2,7 @@
 //! frame").
 
 mod game;
+mod packages;
 mod pages;
 mod spawns;
 
@@ -9,19 +10,23 @@ use std::sync::Arc;
 
 use sixm_common::EntityId;
 use sixm_game_api::{EntityHandle, Game, ModelKey};
+use sixm_proto::ControlMessage;
 use sixm_scripting::{Config, LuaHost, TickReport};
+use sixm_security::ResourceId;
 use sixm_telemetry::Clock;
 use sixm_ui::{CallbackError, CssRect, PageId, UiBackend, UiConfig};
 
 use crate::frame::ClientFrame;
 use crate::metrics::ClientMetrics;
 use game::GameApi;
+use packages::Packages;
+pub use packages::{FetchEnd, PackageFeed, package_feed};
 use pages::Pages;
 
 /// The scripts of the resources this client runs, and the game they reach.
 ///
-/// The game calls it once per frame. What starts and stops resources, and what carries their
-/// messages, goes to the [`host`](Self::host).
+/// The game calls it once per frame. With [`run_packages_of`](Self::run_packages_of) it runs what the
+/// server runs. Without, what starts and stops resources goes to the [`host`](Self::host).
 pub struct ClientScripts {
     host: LuaHost,
     clock: Arc<dyn Clock>,
@@ -30,6 +35,7 @@ pub struct ClientScripts {
     /// The frame of the last tick.
     last: Option<u64>,
     metrics: Option<ClientMetrics>,
+    packages: Option<Packages>,
 }
 
 impl ClientScripts {
@@ -43,6 +49,7 @@ impl ClientScripts {
             game,
             last: None,
             metrics: None,
+            packages: None,
         }
     }
 
@@ -83,6 +90,34 @@ impl ClientScripts {
         self.metrics = Some(metrics);
     }
 
+    /// Runs what the server of a session runs, from the packages that come in at `feed`. From now on
+    /// every message of the server has to go to [`hear`](Self::hear).
+    pub fn run_packages_of(&mut self, feed: PackageFeed) {
+        self.packages = Some(Packages::new(feed));
+    }
+
+    /// Takes a message of the control stream. Those that are not for scripts are left alone.
+    pub fn hear(&mut self, message: &ControlMessage) {
+        if let Some(packages) = &mut self.packages {
+            packages.hear(&mut self.host, message);
+        }
+        self.host.hear(message);
+    }
+
+    /// What the server has to be told since the last time, in order.
+    pub fn take_outgoing(&mut self) -> Vec<ControlMessage> {
+        let packages = self.packages.as_mut();
+        let mut out = packages.map_or_else(Vec::new, |it| std::mem::take(&mut it.outgoing));
+        let of_scripts = self.host.take_outgoing();
+        out.extend(of_scripts.into_iter().map(|it| it.message));
+        out
+    }
+
+    /// The resource of this name, while its package from the server runs.
+    pub fn running(&self, name: &str) -> Option<ResourceId> {
+        self.packages.as_ref()?.running(name)
+    }
+
     /// The host of the resources.
     pub fn host(&mut self) -> &mut LuaHost {
         &mut self.host
@@ -97,6 +132,9 @@ impl ClientScripts {
             return TickReport::default();
         }
         self.api.follow(session.into_iter().flat_map(known));
+        if let Some(packages) = &mut self.packages {
+            packages.take_ready(&mut self.host);
+        }
         let host = &self.host;
         self.api.advance(|resource| host.vm(resource).is_some());
         // Not held while scripts run: they reach the pages too.
