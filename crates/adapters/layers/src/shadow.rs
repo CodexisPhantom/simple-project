@@ -89,9 +89,19 @@ fn identify(
     if product.is_none() && name != CLIENT_DLL {
         return None;
     }
-    let is_known = || FileDigest::of_file(path).is_ok_and(|it| installed.contains(&it));
-    let is_ours = product.is_some() || is_known();
+    let is_ours = product.is_some() || is_known(path, installed);
     Some((product.and_then(|it| it.version), is_ours))
+}
+
+/// Whether the file at `path` is provably one of SixM: it says so, or the launcher installed it.
+#[cfg(feature = "install")]
+pub(crate) fn is_ours(path: &Path, installed: &[FileDigest]) -> bool {
+    let product = pe::product(path).ok().flatten();
+    product.is_some_and(|it| it.name == PRODUCT) || is_known(path, installed)
+}
+
+fn is_known(path: &Path, installed: &[FileDigest]) -> bool {
+    FileDigest::of_file(path).is_ok_and(|it| installed.contains(&it))
 }
 
 /// What the loader loads from `folder`, in its order.

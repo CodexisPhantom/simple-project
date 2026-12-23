@@ -4,52 +4,75 @@
 //! # Owns
 //! The profile schema (`data/layers/*.toml`), embedded profile loading, resolution of the declared
 //! mods folders and install folder against an injected [`locate::Environment`], and fingerprint
-//! scoring with the one-unique-match rule (ADR-0026, M1-011 spike 11). Which copy of the client the
+//! scoring with the one-unique-match rule (ADR-0026, M1-011 spike 11), also of a layer that was found
+//! before. The version of the settings file ([`config`]). Which copy of the client the
 //! loader of a layer picks ([`shadow`]). The two files the launcher and the client exchange through a
 //! layer: the launch file ([`handoff`], both sides) and the launcher's view of the status file
-//! ([`status`]), and the server address they carry ([`target`]).
+//! ([`status`]) with what it means for a start ([`mod@outcome`]), and the server address they carry
+//! ([`target`]).
+//!
+//! With the feature `install`, which only the launcher turns on: putting the client DLL into a mods
+//! folder (`install`) while the layer does not run (`process`), and the diagnostics report (`report`)
+//! without secrets (`privacy`).
 //!
 //! # Must not
-//! Start processes, load DLLs, or write any file but the launch file (the `install` feature is
-//! reserved for M5 and is empty here). Know how a layer loads or runs SixM; that loading contract
-//! stays in `sixm-host`. Depend on `crates/core/` adapters or apps (layering rule 1).
+//! Start processes, load DLLs, or without `install` write any file but the launch file. Know how a
+//! layer loads or runs SixM; that loading contract stays in `sixm-host`. Depend on `crates/core/`
+//! adapters or apps (layering rule 1).
 //!
 //! # Depends on
 //! `sixm-proto` for the default port; `serde`, `serde_json`, `toml`, `semver`, `time`, `uuid`,
-//! `tracing`, `thiserror` and `sha2`; cross-platform, with no `#![cfg(windows)]` (ADR-0026).
+//! `tracing`, `thiserror` and `sha2`; `zip` and `windows-sys` with `install`. Every module builds on
+//! every system (ADR-0026).
 //!
 //! # Entry points
 //! [`profile`], [`all_profiles`], [`load_profile`], [`load_profiles`], [`LayerProfile`],
 //! [`LayerId`], [`locate::resolve_folders`], [`locate::exe_candidates`], [`detect::detect`],
-//! [`detect::candidate_roots`], [`scan::scan`], [`shadow::scan`], [`handoff::write_pending`],
-//! [`handoff::consume`], [`status::read`], [`status::watch`] and [`ConnectTarget`].
-#![forbid(unsafe_code)]
+//! [`detect::revalidate`], [`detect::candidate_roots`], [`config::migrate`], [`scan::scan`],
+//! [`shadow::scan`], [`handoff::write_pending`], [`handoff::consume`], [`status::read`], [`status::watch`] and [`ConnectTarget`].
+// Only the Windows calls of the launcher side need it.
+#![deny(unsafe_code)]
 
 pub mod channel;
+pub mod config;
 pub mod detect;
 pub mod digest;
 pub mod error;
 pub mod handoff;
+#[cfg(feature = "install")]
+pub mod install;
 pub mod layer;
 pub mod locate;
+pub mod outcome;
 pub mod pe;
+#[cfg(feature = "install")]
+mod platform;
+#[cfg(feature = "install")]
+pub mod privacy;
+#[cfg(feature = "install")]
+pub mod process;
 pub mod profile;
+#[cfg(feature = "install")]
+pub mod report;
 pub mod scan;
 pub mod shadow;
 pub mod status;
 pub mod target;
 
 pub use channel::Channel;
-pub use detect::{Detection, FingerprintDigest, UnknownReason};
+pub use detect::{Detection, FingerprintDigest, LayerRecord, Revalidation, UnknownReason};
 pub use digest::FileDigest;
 pub use error::{Error, Result};
 pub use handoff::LaunchRequest;
+#[cfg(feature = "install")]
+pub use install::{Download, InstallPlan, Installed, Removed};
 pub use layer::{
     DisableEnv, Evidence, Executables, Fingerprint, FolderKind, FolderSpec, GAME_EXE_PLACEHOLDER,
     LayerCapabilities, LayerId, LayerProfile, ModsSpec, PROFILE_SCHEMA, StartSpec, SupportSpec,
     SupportState, TO_MEASURE,
 };
 pub use locate::{Environment, ModsFolders, exe_candidates, find_executable, resolve_folders};
+pub use outcome::{Launch, Outcome};
 pub use profile::{all_profiles, load_profile, load_profiles, override_dir, parse_profile};
 pub use scan::{Scan, ScanLimits};
 pub use shadow::Shadowing;
