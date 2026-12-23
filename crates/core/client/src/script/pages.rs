@@ -5,41 +5,35 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sixm_scripting::api::{
-    self, CallbackId, Caller, ErrorKind, HandlerId, HostError, HostResult, Ui,
+    self, CallbackId, Caller, ErrorKind, HandlerId, HostError, HostResult, Scalar, Ui,
 };
 use sixm_scripting::{LuaHost, ScriptBackend, Ticket};
 use sixm_security::ResourceId;
 use sixm_telemetry::Clock;
 use sixm_ui::{
-    Bridge, CallbackError, CallbackName, CssRect, Envelope, PageDescriptor, PageId, Reply,
-    UiBackend, UiConfig, UiEvent,
+    CallbackError, CallbackName, PageDescriptor, PageId, UiEvent, UiNotice, UiService, UiState,
 };
 
 use super::game::GameApi;
 
-/// The event a script gets when too much was dropped (ui.md §6).
+/// The events a script gets about its page (ui.md §6 and §8).
 const OVERLOADED: &str = "ui:bridge_overloaded";
+const CRASHED: &str = "ui:page_crashed";
+const FAILED: &str = "ui:page_failed";
+const UNAVAILABLE: &str = "ui:unavailable";
 
 /// The pages of the resources that run.
 pub(super) struct Pages {
-    backend: Box<dyn UiBackend>,
-    bridge: Bridge,
+    service: UiService,
     clock: Arc<dyn Clock>,
-    /// Where a page is: all of the picture.
-    area: CssRect,
     pages: Vec<Open>,
     asked: Vec<Asked>,
-    /// How many pages there were.
-    made: u32,
-    replies: Vec<Reply>,
+    notices: Vec<UiNotice>,
 }
 
 struct Open {
     id: PageId,
     resource: ResourceId,
-    descriptor: PageDescriptor,
-    /// Whether the backend has it. It does from the first time a script shows it.
-    is_made: bool,
     handlers: BTreeMap<String, HandlerId>,
 }
 
@@ -62,10 +56,6 @@ fn refused(error: CallbackError) -> HostError {
     HostError::new(kind, format!("{}: {error}", error.code()))
 }
 
-fn failed(error: sixm_ui::Error) -> HostError {
-    HostError::new(ErrorKind::GameUnavailable, error.to_string())
-}
-
 fn describe(caller: &Caller) -> HostResult<PageDescriptor> {
     let page = caller.page()?;
     let callbacks = page.callbacks().map(CallbackName::new);
@@ -83,41 +73,43 @@ fn describe(caller: &Caller) -> HostResult<PageDescriptor> {
     descriptor.map_err(|error| HostError::new(ErrorKind::InvalidArgument, error.to_string()))
 }
 
+/// The event for the script of a page, and why, where there is more than one reason.
+fn event_of(notice: &UiNotice) -> Option<(&'static str, Option<&'static str>)> {
+    match notice {
+        UiNotice::Asked(_) => None,
+        UiNotice::Overloaded(_) => Some((OVERLOADED, None)),
+        UiNotice::Crashed(_) => Some((CRASHED, None)),
+        UiNotice::Failed(_, reason) => Some((FAILED, Some(reason.code()))),
+        UiNotice::Unavailable(_, UiState::Failed) => Some((UNAVAILABLE, Some("failed"))),
+        UiNotice::Unavailable(..) => Some((UNAVAILABLE, Some("idle"))),
+    }
+}
+
 impl Pages {
-    pub fn new(
-        backend: Box<dyn UiBackend>,
-        config: &UiConfig,
-        area: CssRect,
-        clock: Arc<dyn Clock>,
-    ) -> Self {
+    pub fn new(service: UiService, clock: Arc<dyn Clock>) -> Self {
         Self {
-            backend,
-            bridge: Bridge::new(config),
+            service,
             clock,
-            area,
             pages: Vec::new(),
             asked: Vec::new(),
-            made: 0,
-            replies: Vec::new(),
+            notices: Vec::new(),
         }
     }
 
-    /// The page of the resource that calls. The bridge opens with its first call.
+    /// The page of the resource that calls. The service hears of it with its first call, so a resource
+    /// that never uses its page costs nothing.
     fn of(&mut self, caller: &Caller) -> HostResult<usize> {
         let mut pages = self.pages.iter();
         if let Some(index) = pages.position(|it| it.resource == caller.id()) {
             return Ok(index);
         }
-        let descriptor = describe(caller)?;
-        self.made += 1;
-        let id = PageId::new(self.made);
         let now = self.clock.monotonic_us();
-        self.replies.extend(self.bridge.open(id, &descriptor, now));
+        let started = self.service.resource_started(describe(caller)?, now);
+        let id = started
+            .map_err(|error| HostError::new(ErrorKind::InvalidArgument, error.to_string()))?;
         self.pages.push(Open {
             id,
             resource: caller.id(),
-            descriptor,
-            is_made: false,
             handlers: BTreeMap::new(),
         });
         Ok(self.pages.len() - 1)
@@ -135,25 +127,23 @@ impl Pages {
     fn send(&mut self, caller: &Caller, message: &api::Payload) -> HostResult<()> {
         let payload = caller.page()?.message(message)?;
         let index = self.of(caller)?;
-        let envelope = Envelope::from_script(caller.resource().as_str(), &payload);
-        let sent = self.bridge.send(&envelope, self.clock.monotonic_us());
-        let sent = sent.map_err(refused)?;
-        let sent = self.backend.send_message(self.pages[index].id, &sent);
-        sent.map(|_| ()).map_err(failed)
+        let page = self.pages[index].id;
+        let now = self.clock.monotonic_us();
+        let sent = self.service.send_message(page, &payload, now);
+        sent.map_err(|error| match error {
+            CallbackError::ResourceStopped => HostError::new(
+                ErrorKind::NotFound,
+                "the page is not loaded: show it with SetNuiPageVisible first",
+            ),
+            error => refused(error),
+        })
     }
 
     fn show(&mut self, caller: &Caller, visible: bool) -> HostResult<()> {
         let index = self.of(caller)?;
-        let page = &mut self.pages[index];
-        if !page.is_made {
-            if !visible {
-                return Ok(());
-            }
-            self.backend.create_page(&page.descriptor).map_err(failed)?;
-            page.is_made = true;
-        }
-        let shown = self.backend.set_visible(page.id, visible, self.area, 0);
-        shown.map_err(failed)
+        let now = self.clock.monotonic_us();
+        self.service.set_visible(self.pages[index].id, visible, now);
+        Ok(())
     }
 
     /// Takes what a page posted to `https://<host>/__callback/<name>`. The number is the one of the
@@ -164,27 +154,41 @@ impl Pages {
         name: &str,
         body: &[u8],
     ) -> Result<(UiEvent, PageId, u32), CallbackError> {
-        let envelope = Envelope::from_request(host, name, body);
-        let event = self.bridge.call(&envelope, self.clock.monotonic_us())?;
+        let now = self.clock.monotonic_us();
+        let event = self.service.request(host, name, body, now)?;
         match event {
             UiEvent::Callback { page, seq, .. } => Ok((event, page, seq)),
             _ => Err(CallbackError::UnknownCallback),
         }
     }
 
-    /// Takes what the backend saw since the last frame.
+    /// Takes what happened to the pages since the last frame.
     pub fn begin(&mut self, host: &mut LuaHost) {
-        let mut events = Vec::new();
-        if let Err(error) = self.backend.drain_events(&mut events) {
-            tracing::warn!(%error, "no events of pages");
+        let mut notices = std::mem::take(&mut self.notices);
+        self.service.tick(self.clock.monotonic_us(), &mut notices);
+        for notice in notices.drain(..) {
+            if let Some((event, reason)) = event_of(&notice) {
+                self.tell(host, notice.page(), event, reason);
+            } else if let UiNotice::Asked(event) = notice {
+                self.take(host, event);
+            }
         }
-        for event in events {
-            self.take(host, event);
-        }
+        self.notices = notices;
     }
 
-    /// Hands the question of a page to its script. What else happens to a page is for the service
-    /// that keeps it.
+    fn tell(&self, host: &mut LuaHost, page: PageId, event: &str, reason: Option<&str>) {
+        let Some(page) = self.pages.iter().find(|it| it.id == page) else {
+            return;
+        };
+        let reason = reason.map(|reason| ("reason".to_owned(), Scalar::Text(reason.to_owned())));
+        let payload = api::Payload {
+            fields: reason.into_iter().collect(),
+        };
+        // It may have no room for one more event, and the log told already.
+        let _ = host.dispatch_event(page.resource, event, &payload, None);
+    }
+
+    /// Hands the question of a page to its script.
     pub fn take(&mut self, host: &mut LuaHost, event: UiEvent) {
         let UiEvent::Callback {
             page,
@@ -196,9 +200,7 @@ impl Pages {
             return;
         };
         let answer = |pages: &mut Self, error| {
-            pages
-                .replies
-                .extend(pages.bridge.complete(page, seq, Err(error)));
+            pages.service.complete_callback(page, seq, Err(error));
         };
         let Some(open) = self.pages.iter().find(|it| it.id == page) else {
             return;
@@ -221,7 +223,7 @@ impl Pages {
                     ErrorKind::BudgetExceeded => CallbackError::Busy,
                     _ => CallbackError::InvalidPayload("not what the manifest declares"),
                 };
-                let resource = &*open.descriptor.resource;
+                let resource = self.service.page(page).map(|page| page.resource());
                 tracing::warn!(resource, callback = %name, %error, "a page is refused");
                 answer(self, error_code);
             }
@@ -231,43 +233,23 @@ impl Pages {
     /// Answers what the scripts are done with, and clears away what resources that stopped have
     /// left.
     pub fn end(&mut self, host: &mut LuaHost) {
-        let bridge = &mut self.bridge;
-        let replies = &mut self.replies;
+        let service = &mut self.service;
         self.asked.retain(|asked| {
             let answer = host.answer_for_page(asked.resource, &asked.name, asked.ticket);
             let Some(answer) = answer else {
                 return host.vm(asked.resource).is_some();
             };
             let answer = answer.as_deref().ok_or(CallbackError::HandlerError);
-            replies.extend(bridge.complete(asked.page, asked.seq, answer));
+            service.complete_callback(asked.page, asked.seq, answer);
             false
         });
-        bridge.expire(self.clock.monotonic_us(), replies);
-        for id in bridge.take_overloaded() {
-            let Some(page) = self.pages.iter().find(|it| it.id == id) else {
-                continue;
-            };
-            let nothing = api::Payload { fields: Vec::new() };
-            // It has no room for one more event, and the log told already.
-            let _ = host.dispatch_event(page.resource, OVERLOADED, &nothing, None);
-        }
         self.pages.retain(|page| {
             let is_running = host.vm(page.resource).is_some();
             if !is_running {
-                replies.extend(bridge.close(page.id));
-                if page.is_made
-                    && let Err(error) = self.backend.destroy_page(page.id)
-                {
-                    tracing::warn!(page = %page.id, %error, "a page stays");
-                }
+                service.resource_stopped(page.id);
             }
             is_running
         });
-        for Reply { page, seq, body } in replies.drain(..) {
-            if let Err(error) = self.backend.reply(page, seq, &body) {
-                tracing::warn!(%page, seq, %error, "a page gets no answer");
-            }
-        }
     }
 }
 

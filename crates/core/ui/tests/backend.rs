@@ -25,7 +25,7 @@ fn mock_backend_records_start_create_page_and_set_visible_in_order() {
     let rect = CssRect::new(10.0, 20.0, 640.0, 480.0);
 
     backend.start(&cfg, None).unwrap();
-    backend.create_page(&descriptor).unwrap();
+    backend.create_page(page, &descriptor).unwrap();
     backend.set_visible(page, true, rect, 3).unwrap();
 
     assert_eq!(
@@ -36,6 +36,7 @@ fn mock_backend_records_start_create_page_and_set_visible_in_order() {
                 install: None,
             },
             RecordedCall::CreatePage {
+                page,
                 descriptor: descriptor.clone(),
             },
             RecordedCall::SetVisible {

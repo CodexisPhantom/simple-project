@@ -43,10 +43,12 @@ direction = "page_to_script"
 struct Shared(Arc<Mutex<MockBackend>>);
 
 impl Shared {
+    /// What it was told about pages: the first of them starts the browser.
     fn taken(&self) -> Vec<RecordedCall> {
         let mut mock = self.0.lock().expect("the mock");
         let calls = mock.calls().iter();
-        let calls = calls.filter(|it| **it != RecordedCall::DrainEvents);
+        let calls = calls
+            .filter(|it| !matches!(it, RecordedCall::DrainEvents | RecordedCall::Start { .. }));
         let calls = calls.cloned().collect();
         mock.clear_calls();
         calls
@@ -75,7 +77,7 @@ macro_rules! forward {
 
 forward! {
     start(cfg: &UiConfig, install: Option<&CefInstallInfo>) -> Result<()>;
-    create_page(page: &PageDescriptor) -> Result<()>;
+    create_page(page: PageId, descriptor: &PageDescriptor) -> Result<()>;
     destroy_page(page: PageId) -> Result<()>;
     set_visible(page: PageId, visible: bool, rect: CssRect, z: u8) -> Result<()>;
     send_message(page: PageId, payload: &[u8]) -> Result<u32>;
@@ -83,6 +85,7 @@ forward! {
     set_frame_rate(fps: u32) -> Result<()>;
     resize(viewport: CssSize, scale: f32) -> Result<()>;
     drain_events(out: &mut Vec<UiEvent>) -> Result<usize>;
+    drain() -> Result<()>;
     shutdown() -> Result<()>;
 }
 
@@ -105,7 +108,7 @@ impl Client {
         );
         let mock = Shared::default();
         let area = CssRect::new(0.0, 0.0, 1920.0, 1080.0);
-        scripts.show_pages_with(Box::new(mock.clone()), &UiConfig::default(), area);
+        scripts.show_pages_with(Box::new(mock.clone()), &UiConfig::default(), None, area);
         Self {
             clock,
             game,
@@ -154,18 +157,21 @@ fn a_script_shows_its_page_and_sends_what_is_declared() {
     let resource = client.start(
         r#"
         SetNuiPageVisible(false)
-        SetNuiPageVisible(true)
-        SetNuiFocus(true, true)
-        SendNUIMessage({ title = "hi", at = vector.create(1, 2, 3) })
-        SetNuiPageVisible(false)
-        SetNuiPageVisible(true)
-        _, long = pcall(SendNUIMessage, { title = string.rep("x", 65) })
-        _, other = pcall(SendNUIMessage, { text = "hi" })
+        CreateThread(function()
+            Wait(50)
+            SetNuiPageVisible(true)
+            SetNuiFocus(true, true)
+            SendNUIMessage({ title = "hi", at = vector.create(1, 2, 3) })
+            SetNuiPageVisible(false)
+            SetNuiPageVisible(true)
+            _, long = pcall(SendNUIMessage, { title = string.rep("x", 65) })
+            _, other = pcall(SendNUIMessage, { text = "hi" })
+        end)
         "#,
     );
-    client.frames(1);
+    client.frames(5);
     let calls = client.mock.taken();
-    let RecordedCall::CreatePage { descriptor } = &calls[0] else {
+    let RecordedCall::CreatePage { descriptor, .. } = &calls[0] else {
         panic!("{calls:?}");
     };
     assert_eq!(descriptor.resource, "panel");
@@ -303,4 +309,54 @@ fn a_page_hears_why_it_is_refused() {
         client.ask("close", "{}"),
         Err(CallbackError::ResourceStopped)
     );
+}
+
+/// Which events a script got, in their order and with their reason.
+const LISTEN: &str = r#"
+    heard = ""
+    for _, name in { "ui:page_crashed", "ui:page_failed", "ui:unavailable" } do
+        AddEventHandler(name, function(event)
+            heard ..= name .. " " .. tostring(event.reason) .. ";"
+        end)
+    end
+    SetNuiPageVisible(true)
+    SendNUIMessage({ title = "early" })
+"#;
+
+#[test]
+fn a_script_hears_what_became_of_its_page() {
+    let mut client = Client::new();
+    let resource = client.start(LISTEN);
+    client.frames(1);
+    let calls = client.mock.taken();
+    let [
+        RecordedCall::CreatePage { page, .. },
+        RecordedCall::SetVisible { visible: true, .. },
+        RecordedCall::SendMessage { .. },
+    ] = calls[..]
+    else {
+        panic!("{calls:?}");
+    };
+    for _ in 0..2 {
+        let crash = UiEvent::Crashed { page };
+        client.mock.0.lock().expect("the mock").push_event(crash);
+        client.frames(2);
+    }
+    let heard = client.global(resource, "heard");
+    assert_eq!(heard, "ui:page_crashed nil;ui:page_failed crashed;");
+}
+
+#[test]
+fn a_script_runs_on_where_no_browser_does() {
+    let mut client = Client::new();
+    client.mock.0.lock().expect("the mock").set_stuck(true);
+    let resource = client.start(LISTEN);
+    client.frames(1);
+    client.clock.advance(10_000_000);
+    client.frames(2);
+    assert_eq!(client.global(resource, "heard"), "ui:unavailable failed;");
+    let again = r#"SendNUIMessage({ title = "still" }) SetNuiPageVisible(false)"#;
+    let vm = client.scripts.host().vm(resource).expect("it runs");
+    vm.lua().load(again).exec().expect("no error");
+    assert_eq!(client.mock.taken(), []);
 }

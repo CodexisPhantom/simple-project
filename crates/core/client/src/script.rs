@@ -14,7 +14,7 @@ use sixm_proto::ControlMessage;
 use sixm_scripting::{Config, LuaHost, TickReport};
 use sixm_security::ResourceId;
 use sixm_telemetry::Clock;
-use sixm_ui::{CallbackError, CssRect, PageId, UiBackend, UiConfig};
+use sixm_ui::{CallbackError, CefInstallInfo, CssRect, PageId, UiBackend, UiConfig, UiService};
 
 use crate::frame::ClientFrame;
 use crate::metrics::ClientMetrics;
@@ -58,16 +58,19 @@ impl ClientScripts {
         self.api.allow_only(models);
     }
 
-    /// Shows the pages of resources with `backend`, each in all of `area`. Without one a script is
+    /// Shows the pages of resources with `backend`, each in all of `area`. The backend starts from
+    /// `install` when the first script uses its page. Without one a script is
     /// told that there are none.
     pub fn show_pages_with(
         &mut self,
         backend: Box<dyn UiBackend>,
         config: &UiConfig,
+        install: Option<CefInstallInfo>,
         area: CssRect,
     ) {
         let clock = Arc::clone(&self.clock);
-        *self.api.pages() = Some(Pages::new(backend, config, area, clock));
+        let service = UiService::new(backend, config.clone(), install, area);
+        *self.api.pages() = Some(Pages::new(service, clock));
     }
 
     /// Takes what a page posted to `https://<host>/__callback/<name>`. Its script runs in the next

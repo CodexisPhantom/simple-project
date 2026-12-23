@@ -23,6 +23,8 @@ pub enum RecordedCall {
     },
     /// [`UiBackend::create_page`] was called.
     CreatePage {
+        /// Page passed to `create_page`.
+        page: PageId,
         /// Descriptor passed to `create_page`.
         descriptor: PageDescriptor,
     },
@@ -72,16 +74,19 @@ pub enum RecordedCall {
     },
     /// [`UiBackend::drain_events`] was called.
     DrainEvents,
+    /// [`UiBackend::drain`] was called.
+    Drain,
     /// [`UiBackend::shutdown`] was called.
     Shutdown,
 }
 
-/// Mock [`UiBackend`] that records calls and replays queued events.
+/// Mock [`UiBackend`] that records calls and replays queued events. Its host page loads at once.
 #[derive(Clone, Debug)]
 pub struct MockBackend {
     calls: Vec<RecordedCall>,
     events: VecDeque<UiEvent>,
     next_seq: u32,
+    is_stuck: bool,
 }
 
 impl Default for MockBackend {
@@ -97,7 +102,13 @@ impl MockBackend {
             calls: Vec::new(),
             events: VecDeque::new(),
             next_seq: 1,
+            is_stuck: false,
         }
+    }
+
+    /// Whether the host page never loads from now on.
+    pub fn set_stuck(&mut self, is_stuck: bool) {
+        self.is_stuck = is_stuck;
     }
 
     /// Returns the recorded calls in call order.
@@ -127,12 +138,16 @@ impl UiBackend for MockBackend {
             cfg: cfg.clone(),
             install: install.cloned(),
         });
+        if !self.is_stuck {
+            self.push_event(UiEvent::PageLoaded { page: PageId::HOST });
+        }
         Ok(())
     }
 
-    fn create_page(&mut self, page: &PageDescriptor) -> Result<()> {
+    fn create_page(&mut self, page: PageId, descriptor: &PageDescriptor) -> Result<()> {
         self.calls.push(RecordedCall::CreatePage {
-            descriptor: page.clone(),
+            page,
+            descriptor: descriptor.clone(),
         });
         Ok(())
     }
@@ -186,6 +201,11 @@ impl UiBackend for MockBackend {
         let count = self.events.len();
         out.extend(self.events.drain(..));
         Ok(count)
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        self.calls.push(RecordedCall::Drain);
+        Ok(())
     }
 
     fn shutdown(&mut self) -> Result<()> {
