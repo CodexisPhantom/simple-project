@@ -700,6 +700,27 @@ and `--no-dumps`. This document owns only the launcher's share of it.
 | Error dialog | one failure, one cause, one next step, paths and OS error codes | retry, copy, export | M5 |
 | Server browser | master list rows, filters, player counts | join | M8 |
 
+**The look: a highway at dusk.** A server is a destination, so it stands on a green guide sign over the
+road, and a port that is not the usual one on a tab above it, like the number of an exit. A start is a
+route with stops. The road fills the window behind every screen; Home and Progress stand in it, the
+others are a dark sheet in front of it. The rules:
+
+- Colour has one meaning each: green is a place or a yes, amber warns, red stops. No screen uses one of
+  them as decoration, and each state also has a shape and a word (§14).
+- The window has no bar of the system. Its three buttons stand in the corner of the screen itself, the
+  strip beside them moves it, and its edges resize it.
+- The road moves only during a trip, and stops when the game starts, which needs the processor more.
+- One main action per screen, in green; on a sign it is white.
+- What the player did last is the first thing on Home, one press away from the game. There is no news,
+  no advertising, and no server in a better place than another.
+- The type is Overpass (SIL OFL 1.1), drawn after the letters of road signs, and part of the program.
+- `apps/launcher/ui/theme.slint` has every colour and size, `parts.slint` every part, `texts.slint`
+  every sentence that depends on a state.
+- Ctrl+1 to Ctrl+4 go to the screens, Ctrl+K to the address field, Escape closes a question.
+
+Slint is used under its GPL-3.0-only option, and draws with the CPU: the window changes rarely, and the
+graphics card belongs to the game.
+
 Screen state lives in `apps/launcher/src/screens/` as thin bindings; every decision worth a test
 (detection, config migration, install, verify, launch, report) lives in `sixm-layers`, per the app
 rule in `00-context.md` §5.3 rule 6.
@@ -793,11 +814,14 @@ apps/launcher/
   Cargo.toml
   build.rs                 slint_build: compiles ui/*.slint
   ui/
-    app.slint              window, screen router, shared types
+    app.slint              window, screen router
+    types.slint  theme.slint  parts.slint  texts.slint  dialog.slint  scene.slint
     home.slint  setup.slint  settings.slint  connect.slint
     progress.slint  diagnostics.slint  browser.slint
+    fonts/                 Overpass and its licence
   src/
-    main.rs                //! crate doc; arg dispatch: normal | --apply-update | sixm:// URL
+    main.rs                //! crate doc; start of the window
+    args.rs                normal | --apply-update | sixm:// URL
     error.rs               one Error enum, anyhow at the boundary
     config.rs              the config serde struct and load/save; migration lives in sixm-layers
     wiring.rs              builds the real UpdateSource, ProcessProbe, and the Slint callbacks
