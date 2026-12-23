@@ -58,7 +58,13 @@ pub enum Outcome {
     },
     /// The layer loaded no game that the client could find.
     ImageNotFound,
-    /// The server does not let the player in.
+    /// The client waits until the user has confirmed the key of this server.
+    NewServer {
+        /// The key, as 64 hexadecimal digits.
+        fingerprint: String,
+    },
+    /// There is no connection: the server does not let the player in, or it is not reached, or it is
+    /// over.
     Refused {
         /// Its reason.
         reason: Option<ClientError>,
@@ -69,7 +75,10 @@ impl Outcome {
     /// Whether this start is over and the user has to do something. [`Self::OtherVersion`] is only a
     /// hint.
     pub fn is_failure(&self) -> bool {
-        !matches!(self, Self::Waiting | Self::Runs | Self::OtherVersion { .. })
+        !matches!(
+            self,
+            Self::Waiting | Self::Runs | Self::OtherVersion { .. } | Self::NewServer { .. }
+        )
     }
 }
 
@@ -102,9 +111,17 @@ pub fn outcome(launch: &Launch<'_>, status: Option<&Status>) -> Outcome {
         LoaderState::ImageNotFound => return Outcome::ImageNotFound,
         _ => {}
     }
-    if status.server_state == ServerState::Refused {
-        let reason = status.last_error.clone();
-        return Outcome::Refused { reason };
+    let reason = status.last_error.clone();
+    match (status.server_state, reason) {
+        // An error, and no connection that is on its way or there.
+        (ServerState::Refused, reason) | (ServerState::None, reason @ Some(_)) => {
+            let new = reason.as_ref().filter(|it| it.code == "new-server");
+            return match new.and_then(|it| it.fingerprint.clone()) {
+                Some(fingerprint) => Outcome::NewServer { fingerprint },
+                None => Outcome::Refused { reason },
+            };
+        }
+        _ => {}
     }
     if status.dll_version != launch.dll_version.to_string() {
         let running = status.dll_version.clone();
