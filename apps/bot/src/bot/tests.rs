@@ -295,6 +295,7 @@ fn a_bot_that_was_silent_goes_on_from_where_the_server_froze_it() {
     ticks(&mut server, &mut links, 90, false);
     assert!(links[0].bot.frame.own_ped().is_some_and(|ped| ped.is_own));
     assert_eq!(links[0].bot.counts.take_backs, 1);
+    assert_eq!(links[0].bot.counts.most_remote, 0, "its own ped");
     let [x, y, _] = server.position(&links[0]);
     let walked = (x - frozen[0]).hypot(y - frozen[1]);
     assert!((1.0..4.2).contains(&walked), "{walked} m in 3 s");
