@@ -1,0 +1,17 @@
+Test("a message is counted", function()
+    local before = exports.phone:sent()
+    Expect(MockEvent("phone:send", { to = 1, text = "hello" })):toBe(true)
+    Expect(exports.phone:sent()):toBe(before + 1)
+end)
+
+Test("a message without a text is refused", function()
+    local value, why = MockEvent("phone:send", { to = 1, text = "" })
+    Expect(value):toBe(nil)
+    ExpectType(why, "string")
+end)
+
+Test("the number is stored within two seconds", function()
+    MockEvent("phone:send", { to = 1, text = "hello" })
+    Wait(2000)
+    Expect(GetResourceKvp("sent")):toBe(tostring(exports.phone:sent()))
+end)

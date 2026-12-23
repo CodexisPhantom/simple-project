@@ -871,7 +871,7 @@ counted in §8.
 | Integration | `UiService` + mock backend: connect, page show/hide, restart, disconnect | `Draining` reached, callbacks answered `resource_stopped` |
 | Integration | helper crash injection (mock backend raises `Crashed`) | one reload, then `Failed` inside the window |
 | Integration | serving a 64 KiB page file over the request handler (no game) | ≤ 2 ms, initial, tune in M7 |
-| `sixm-bot` | a resource with `ui_page` runs headless: descriptors, callbacks and limit errors checked with no CEF | bot reports the same errors a live client does |
+| `sixm-spec` | a resource with `ui_page` runs headless: descriptors, callbacks and limit errors checked with no CEF | a test gets the same errors a live page does |
 | In-game | one page visible over the game, correct place, correct alpha, on larp with and without frame generation | matches a reference screenshot; no smearing on generated frames |
 | In-game | composite CPU cost over 60 s, compared with the no-UI baseline | ≤ 0.05 ms per present, and PresentMon p50/p99 within noise (spike 7 method) |
 | In-game | CEF working sets (browser, GPU, per renderer) at 1 and 4 pages | ≤ 250 MB total (D15), page cap lowered if it does not fit |

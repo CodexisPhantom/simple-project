@@ -793,12 +793,28 @@ to the scheduler (a Lua VM cannot be put down mid-frame without losing its frame
 
 ### 7.7 Headless resource tests
 
-`sixm test` runs a resource's `tests/` with `sixm-bot`'s fake game and no rendered frame: client
-scripts against a `ClientApi` backed by the fake game, server scripts against an in-process server
-with the real tick. A small module, `sixm.test`, provides `Test(name, fn)`, `Expect(v):toBe(x)`,
-`ExpectType`, `After(ms, fn)`, `MockEvent(name, payload)`. Output is TAP-like and the exit code is
-non-zero on failure, so CI runs it per resource. This is what makes a resource's behaviour testable at
-all, and it is why the API traits have three implementations (server, client, bot).
+`sixm test` runs a resource's `tests/` without the game and without a rendered frame. The logic is in
+`sixm-spec` ([ADR-0039](decisions/0039-resource-tests-crate.md)).
+
+- **Files.** Every `tests/*_spec.lua`, by name. One that starts with `server` runs on a server, one that
+  starts with `client` on a client, and any other is an error. The manifest does not name them.
+- **Sides.** Each file gets a new one, with the resource and what it depends on, and every capability the
+  manifests ask for. The server is `LuaHost` at 30 ticks per second with one player and an empty KVP store.
+  It is not the `sixm-server` program, so entities of the server are not there. The client is the
+  `ClientScripts` of the game over `FakeGame`, with a `UiBackend` that only takes notes.
+- **Functions**, which exist only in a state that runs a test: `Test(name, fn)`, `Expect(v):toBe(x)`, which
+  compares tables by what is in them, `ExpectType(v, type)`, `After(ms, fn)` and `MockEvent(name, payload)`.
+  Their types are in `types/luau/sixm-test.d.luau`.
+- **`MockEvent`** is the other side: an event of the manifest in the direction of this side, or else a
+  callback of the page. It goes through the checks a real one meets, and the test goes on once it was
+  handled. It returns `true` or the answer to the page, or `nil` and the reason, which for a page is the
+  `code` of [ui.md §6](ui.md#6-the-bridge-scripts-and-pages).
+- **Time** skips ahead to the next tick, so a `Wait` costs nothing. What a script computes takes real time,
+  and only a loop that never waits for a whole second is stopped: a busy machine is no failure.
+- **A test fails** when it raises an error, when anything else in the resource does meanwhile, or after 60
+  seconds of its own time.
+
+The report is TAP 14 with the place and the trace of an error, and the exit code is 1 when a test failed.
 
 ### 7.8 The `sixm` CLI
 
@@ -807,13 +823,13 @@ runs the program `sixm-server` that is beside it.
 
 | Command | Does | Logic in |
 |---|---|---|
-| `sixm new <name> [--template basic\|server\|ui]` | writes a resource skeleton: `resource.toml`, two scripts, the types of §7.1 with the settings of the editor, a `tests/` file | `sixm_resources::scaffold` |
+| `sixm new <name> [--template basic\|server\|ui]` | writes a resource skeleton: `resource.toml`, two scripts, the types of §7.1 with the settings of the editor, tests | `sixm_resources::scaffold` |
 | `sixm dev [path] [--resmon <address>]` | runs a developer-mode server for one resource (`sixm-server --resource`), or for a folder with a `server.cfg`; it hot reloads and says what a resource costs after each reload | `sixm-server` |
 | `sixm lint [path]` | manifest validation, script syntax, and the scripts against the manifest: events, exports, commands and files it does not declare, capabilities that are missing, and what is declared and unused | `sixm_resources::lint`, `sixm_scripting::syntax` |
 | `sixm pack [path] [-o out.sixm]` | canonical archive plus digest | `sixm_resources::bundle` |
 | `sixm sign <path> -k key` | ed25519 signature over the digest, written into the folder or archive, and the lines an operator needs for it | `sixm_resources::signature` |
 | `sixm types [path]` | installs the definitions of both sides and the resource stub into the editor config | `sixm_resources::scaffold` |
-| `sixm test [path]` | headless resource tests (§7.7) | `sixm-bot` + `sixm-scripting` |
+| `sixm test [path]` | headless resource tests (§7.7) | `sixm-spec` |
 | `sixm resmon [--json] [--server <address>]` | attaches to a `sixm dev` and prints the profiler stream | `sixm_scripting::profiler` |
 | `sixm kvp delete <resource> [--server <folder>]` | forgets what a resource stored (§10.7) | `sixm_resources::kvp` |
 
@@ -1265,7 +1281,7 @@ and on a host whose resources are Rust. Two functions of `handlers` have no coun
 
 ### 1. Crates and modules
 
-Three core crates and one tool. Paths are under each crate's `src/`, following `00-context.md` §5.3:
+Four core crates and one tool. Paths are under each crate's `src/`, following `00-context.md` §5.3:
 no `mod.rs`, one module per concept, `generated/` committed, `lib.rs` with the four-heading doc block.
 
 `crates/core/scripting` — `sixm-scripting`:
@@ -1279,6 +1295,7 @@ src/
   sandbox.rs, sandbox.lua     the list and the guards of §4.2
   budget.rs                   interrupt, deadline check, per-resource accounting
   scheduler.rs                threads, due queue, deadlines, Wait, teardown
+  calls.rs                    a call of the host into a script that may wait, and its result
   events.rs                   event handlers and local dispatch
   net.rs                      net events: receivers, checks, rate limits, what ends a session
   export.rs                   export registry, typed call, depth limit, yield rejection
@@ -1286,8 +1303,10 @@ src/
   resources.rs                states, files and orders for scripts; LuaHost as the backend of Lifecycle
   typed.rs                    what the manifest declares, checked against the values given
   running.rs                  the resources that run, and what went wrong in them
+  page.rs                     what the page of a resource asks its script, as JSON (ui.md §6)
+  test.rs, test.lua           the functions of a test (§7.7)
   state_bag.rs                entity, player and global bags, dirty tracking, caps, metatables
-  kvp.rs                      Get/Set/DeleteResourceKvp glue over ServerApi (§10.7; store is in sixm-resources)
+  kvp.rs                      what a script reads when the store of §10.7 refuses
   convar.rs                   the convar view a script sees, read rules, replicated writes
   profiler.rs                 counters, EWMA, snapshots, NDJSON export
   diagnostics.rs              ScriptError construction, chunk-name mapping, trace rewriting
@@ -1337,6 +1356,18 @@ src/
   scaffold.rs                 `sixm new` templates and editor stub installation
 ```
 
+`crates/core/spec` — `sixm-spec`:
+
+```
+src/
+  lib.rs                      Summary, Error
+  files.rs                    which files are tests, and the packages they need
+  clock.rs                    a clock that skips ahead
+  server.rs, client.rs        the side a test runs in
+  run.rs                      one test after the other, and what the other side says
+  report.rs                   TAP
+```
+
 `apps/cli` — `sixm-cli`. Apps hold no logic (rule 6), so every command below calls a crate:
 
 ```
@@ -1350,7 +1381,7 @@ src/
   command/pack.rs             pack and sign
   command/kvp.rs              forget what a resource stored
   command/types.rs            editor stub installation
-  command/test.rs             headless resource tests via sixm-bot
+  command/test.rs             headless resource tests
   command/resmon.rs           attach and print the profiler stream
 ```
 
@@ -2224,7 +2255,7 @@ never as a missing file.
 | 18 | `sixm` CLI: `new`, `lint`, `pack`, `sign`, `types`, with the logic in `sixm-resources` | M | M6 | 3, 12 |
 | 19 | hot reload: watcher, debounce, previous-package fallback, reload rate limit | S | M6 | 12 |
 | 20 | wasmtime seam: `ScriptBackend` over `LuaHost`, plus a `RecordBackend` implementing `handlers` in Rust and a test driving both through the same lifecycle, event and export paths | S | M6 | 12 |
-| 21 | headless resource tests: `sixm.test` module, `sixm-bot` fake-game `ClientApi`, `sixm test` runner, TAP output | M | M7 (moved from M6, [ADR-0018](decisions/0018-scripting-experience.md)) | 15, 18 |
+| 21 | headless resource tests: the functions of a test, `sixm-spec` with the fake game, `sixm test`, TAP output | M | M7 (moved from M6, [ADR-0018](decisions/0018-scripting-experience.md)) | 15, 18 |
 | 22 | DAP debugger: a way to break in Luau, breakpoints, stepping, variables, loopback listener, world-pause warning | M | Later (moved; after M7) | 16 |
 | 23 | Fuzz targets for the host boundary, as the R9 mitigation: Lua argument conversion, state-bag keys and values, event payload decode, `load` refusal | S | M6 | 4, 8 |
 | 24 | Resource transfer at join (§4.6): advertisement, want list, reliable-stream fetch, per-file verify, content-addressed cache with LRU eviction; `fetch.rs` in `sixm-resources` | M | M6 (M6-027) | 3, 12; M3 transport |
