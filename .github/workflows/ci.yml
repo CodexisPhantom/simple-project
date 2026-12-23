@@ -115,6 +115,7 @@ jobs:
       # Both hosted runners are non-fatal for log_hot_path's manual budget check: Windows has
       # exceeded the 150 ns p50 budget, and Ubuntu has also measured over it (open decision on
       # the budget). Local runs stay fatal. See crates/core/common/benches/log_hot_path.rs.
+      # `cargo xtask bench` takes it as "a hosted runner" and uses `runner_ns` of benches/budgets.toml.
       SIXM_BENCH_ALLOW_BUDGET_EXCESS: "1"
     strategy:
       fail-fast: false

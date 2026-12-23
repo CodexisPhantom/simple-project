@@ -3173,6 +3173,7 @@ dependencies = [
  "anyhow",
  "serde_json",
  "sixm-telemetry",
+ "toml",
  "wit-parser",
 ]
 
