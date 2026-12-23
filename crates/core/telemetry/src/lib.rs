@@ -1,8 +1,8 @@
 //! Metrics registry, crash record, position log, log paths and the clock abstraction.
 //!
 //! # Owns
-//! The metrics registry, the crash record, the position log, the log paths and the
-//! clock abstraction (ADR-0025). M0-007 provides `Role`, the path tree and `Clock`;
+//! The metrics registry, the crash record, the position log, the log paths, the
+//! clock abstraction (ADR-0025), and the rule and report of the step-up load test (`loadtest`). M0-007 provides `Role`, the path tree and `Clock`;
 //! M0-008 adds the metrics registry, histograms, snapshots and the log-line,
 //! table and JSON renderers (`metrics`), and M3-011 the operator's console (`console`). The crash record and panic hook are also
 //! provided here; the position log format, writer, reader and `compare` live in
@@ -33,6 +33,7 @@ pub mod clock;
 pub mod console;
 pub mod crash;
 pub mod error;
+pub mod loadtest;
 pub mod metrics;
 pub mod paths;
 pub mod position_log;
