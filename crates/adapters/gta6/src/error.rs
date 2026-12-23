@@ -92,6 +92,29 @@ pub enum Error {
         /// Name of the native or of the slot, never an id.
         native: &'static str,
     },
+    /// A native was called with another number of argument cells than it takes.
+    #[error("{native} takes {expected} argument cells, not {found}")]
+    ArgCells {
+        /// Name or purpose of the native.
+        native: &'static str,
+        /// What the build data says.
+        expected: usize,
+        /// What it was called with.
+        found: usize,
+    },
+    /// The build data and the client disagree on what a native returns.
+    #[error("the client reads {expected} return cells of {native}, which has {found}")]
+    ReturnCells {
+        /// Name of the native.
+        native: &'static str,
+        /// What the client reads.
+        expected: usize,
+        /// What the build data says.
+        found: usize,
+    },
+    /// A native was called while no tick of SixM runs on this thread.
+    #[error("not on the script thread of the game")]
+    NotOnScriptThread,
     /// Memory of the game that cannot be read.
     #[error("{len} bytes at {at:#x} cannot be read")]
     BadRead {

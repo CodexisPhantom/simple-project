@@ -7,6 +7,8 @@ mod running;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use running::Running;
 
+use crate::invoker::NativeContext;
+
 /// `MEM_COMMIT`.
 const COMMITTED: u32 = 0x1000;
 /// `PAGE_READONLY`, `PAGE_READWRITE`, `PAGE_WRITECOPY` and the same three with `PAGE_EXECUTE`.
@@ -58,4 +60,14 @@ pub trait Process {
     /// `function` must be code of the game with that signature, which may be called now and from
     /// this thread.
     unsafe fn call(&self, function: usize, first: usize, second: usize) -> usize;
+
+    /// Number of this thread.
+    fn thread(&self) -> u32;
+
+    /// Calls the code of a native.
+    ///
+    /// # Safety
+    /// `handler` must be the code of a native, this the script thread, and `context` what the native
+    /// takes.
+    unsafe fn call_native(&self, handler: usize, context: &mut NativeContext);
 }

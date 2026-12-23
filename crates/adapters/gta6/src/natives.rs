@@ -137,6 +137,19 @@ impl Natives {
         })
     }
 
+    /// From now on every call of the carrier goes to `trampoline`, past the detour that is on its
+    /// code: a call of ours is not another tick.
+    pub fn skip_detour(&mut self, trampoline: usize) {
+        let detoured = self.carrier.address;
+        let others = self.handlers.iter_mut().flatten();
+        for handler in others.chain(self.slots.values_mut()) {
+            if handler.address == detoured {
+                handler.address = trampoline;
+            }
+        }
+        self.carrier.address = trampoline;
+    }
+
     /// The names of the natives this build does not have.
     pub fn missing(&self) -> impl Iterator<Item = &'static str> {
         let natives = Native::ALL.iter().zip(&self.handlers);

@@ -4834,6 +4834,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "sha2",
+ "sixm-game-api",
  "thiserror 2.0.21",
  "toml",
  "tracing",
