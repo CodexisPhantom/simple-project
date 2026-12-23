@@ -4,9 +4,10 @@
 //! # Owns
 //! The profile schema (`data/layers/*.toml`), embedded profile loading, resolution of the declared
 //! mods folders and install folder against an injected [`locate::Environment`], and fingerprint
-//! scoring with the one-unique-match rule (ADR-0026, M1-011 spike 11). The two files the launcher
-//! and the client exchange through a layer: the launch file ([`handoff`], both sides) and the
-//! launcher's view of the status file ([`status`]), and the server address they carry ([`target`]).
+//! scoring with the one-unique-match rule (ADR-0026, M1-011 spike 11). Which copy of the client the
+//! loader of a layer picks ([`shadow`]). The two files the launcher and the client exchange through a
+//! layer: the launch file ([`handoff`], both sides) and the launcher's view of the status file
+//! ([`status`]), and the server address they carry ([`target`]).
 //!
 //! # Must not
 //! Start processes, load DLLs, or write any file but the launch file (the `install` feature is
@@ -20,23 +21,27 @@
 //! # Entry points
 //! [`profile`], [`all_profiles`], [`load_profile`], [`load_profiles`], [`LayerProfile`],
 //! [`LayerId`], [`locate::resolve_folders`], [`locate::exe_candidates`], [`detect::detect`],
-//! [`detect::candidate_roots`], [`scan::scan`], [`handoff::write_pending`], [`handoff::consume`],
-//! [`status::read`], [`status::watch`] and [`ConnectTarget`].
+//! [`detect::candidate_roots`], [`scan::scan`], [`shadow::scan`], [`handoff::write_pending`],
+//! [`handoff::consume`], [`status::read`], [`status::watch`] and [`ConnectTarget`].
 #![forbid(unsafe_code)]
 
 pub mod channel;
 pub mod detect;
+pub mod digest;
 pub mod error;
 pub mod handoff;
 pub mod layer;
 pub mod locate;
+pub mod pe;
 pub mod profile;
 pub mod scan;
+pub mod shadow;
 pub mod status;
 pub mod target;
 
 pub use channel::Channel;
 pub use detect::{Detection, FingerprintDigest, UnknownReason};
+pub use digest::FileDigest;
 pub use error::{Error, Result};
 pub use handoff::LaunchRequest;
 pub use layer::{
@@ -47,5 +52,6 @@ pub use layer::{
 pub use locate::{Environment, ModsFolders, exe_candidates, find_executable, resolve_folders};
 pub use profile::{all_profiles, load_profile, load_profiles, override_dir, parse_profile};
 pub use scan::{Scan, ScanLimits};
+pub use shadow::Shadowing;
 pub use status::Status;
 pub use target::{AddressError, ConnectOrigin, ConnectTarget};
