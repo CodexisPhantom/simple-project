@@ -48,6 +48,8 @@ natives! {
     GetPedDesiredMoveBlendRatio = "GET_PED_DESIRED_MOVE_BLEND_RATIO",
     IsEntityPlayingAnim = "IS_ENTITY_PLAYING_ANIM",
     GetEntityAnimCurrentTime = "GET_ENTITY_ANIM_CURRENT_TIME",
+    GetFinalRenderedCamCoord = "GET_FINAL_RENDERED_CAM_COORD",
+    GetFinalRenderedCamRot = "GET_FINAL_RENDERED_CAM_ROT",
     RequestModel = "REQUEST_MODEL",
     HasModelLoaded = "HAS_MODEL_LOADED",
     SetModelAsNoLongerNeeded = "SET_MODEL_AS_NO_LONGER_NEEDED",
@@ -205,11 +207,11 @@ mod tests {
     #[test]
     fn a_scan_that_found_too_little_is_refused() {
         let mut data = data();
-        data.scan.min_bound_natives = 26;
+        data.scan.min_bound_natives = 28;
         let error = Natives::resolve(&data, &bindings(&data, "")).expect_err("one short");
         assert_eq!(
             error.to_string(),
-            "the scan bound 25 natives, fewer than the 26 this build needs"
+            "the scan bound 27 natives, fewer than the 28 this build needs"
         );
     }
 

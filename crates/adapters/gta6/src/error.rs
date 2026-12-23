@@ -128,5 +128,18 @@ pub enum Error {
     NoProgram,
 }
 
+/// What the core crates get to know. Only the names of natives go with it.
+impl From<Error> for sixm_game_api::Error {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::NotInBuild { native }
+            | Error::ArgCells { native, .. }
+            | Error::ReturnCells { native, .. } => Self::NotInBuild { native },
+            Error::NotOnScriptThread => Self::NotReady("the script thread of the game"),
+            _ => Self::NotReady("the script program of the game"),
+        }
+    }
+}
+
 /// The result type used by `sixm-gta6`.
 pub type Result<T> = std::result::Result<T, Error>;

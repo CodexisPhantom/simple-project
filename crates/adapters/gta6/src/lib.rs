@@ -13,7 +13,8 @@
 //! `sixm-game-api`, `sha2`, `thiserror`, `toml`, `tracing` and `windows-sys`. It reads the mapped image (`image`),
 //! knows its identity (`identity`) and the data of its build (`build_data`), and finds its natives
 //! (`scan`, `natives`), which `invoker` calls. `carrier` answers
-//! what the tick of `sixm-host` asks.
+//! what the tick of `sixm-host` asks. `world::Gta6Game` is the game for the core crates, with what
+//! `player` and `camera` read.
 //! `memory` is the only reader of game memory, and `program` finds the running script with it. Only
 //! `raw::Running` needs Windows, so the tests run everywhere.
 //!
@@ -22,6 +23,7 @@
 //! `scan::scan`.
 
 pub mod build_data;
+pub mod camera;
 pub mod carrier;
 pub mod cell;
 pub mod config;
@@ -31,9 +33,11 @@ pub mod image;
 pub mod invoker;
 pub mod memory;
 pub mod natives;
+pub mod player;
 pub mod program;
 pub mod raw;
 pub mod scan;
+pub mod world;
 
 #[cfg(test)]
 mod test_support;
@@ -49,3 +53,4 @@ pub use memory::Memory;
 pub use natives::{Handler, Native, Natives};
 pub use program::Program;
 pub use scan::{Bindings, ScanParams, scan};
+pub use world::Gta6Game;

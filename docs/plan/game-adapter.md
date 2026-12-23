@@ -472,6 +472,9 @@ SET_PED_INTO_VEHICLE    = { id = "0x61E3F9C208A4F29D", args_cells = 5,  returns_
 GET_PED_DESIRED_MOVE_BLEND_RATIO = { id = "0x357AEC127AE82B59", args_cells = 2, returns_cells = 1, confidence = "reference", source = "natives.h:6202" }
 IS_ENTITY_PLAYING_ANIM  = { id = "0x593B6EB7211B62A3", args_cells = 5,  returns_cells = 1, confidence = "reference", source = "natives.h:1094" }
 GET_ENTITY_ANIM_CURRENT_TIME = { id = "0x61D7758C9D8ADFC7", args_cells = 4, returns_cells = 1, confidence = "reference", source = "natives.h:980" }
+# camera
+GET_FINAL_RENDERED_CAM_COORD = { id = "0x13D4BE90ACAD1FDA", args_cells = 0, returns_cells = 2, confidence = "reference", source = "natives.h:538" }
+GET_FINAL_RENDERED_CAM_ROT = { id = "0x7A22D9359FD97A42", args_cells = 1, returns_cells = 2, confidence = "reference", source = "natives.h:542" }
 # models
 REQUEST_MODEL           = { id = "0x9DB903CF05D701C5", args_cells = 2,  returns_cells = 0, confidence = "reference", source = "natives.h:6058" }
 HAS_MODEL_LOADED        = { id = "0x622A2E49ED7C4747", args_cells = 1,  returns_cells = 1, confidence = "reference", source = "natives.h:6008" }
@@ -699,6 +702,16 @@ Deriving velocity from speed and the forward vector is a choice: the reference t
 getter, the setter and angular variants). It costs one extra call and is exact only along the
 forward axis; M1 spike 4 records the true per-frame cost, and open question 3 asks for a real
 velocity native.
+
+`sixm-gta6::player` does this. That is seven calls on foot and eleven at most in a vehicle, whose seats
+are tried from the driver on. Someone who is still getting in counts as on foot, and so does a seat that
+has no name in `sixm_game_api::Seat`. The animation stays empty until open question 4 is answered. Our
+side of the eleven calls costs 72 ns on an Apple M3 (`player_state_11_calls`); what the game takes for
+them is not measured yet. With the log level at `debug` the client writes one line for each read.
+
+The camera is the one the player looks through: `GET_FINAL_RENDERED_CAM_COORD()` and
+`GET_FINAL_RENDERED_CAM_ROT(2)`, whose pitch and heading give the direction (`camera.rs`). That 2 means
+the same order of turns as in the earlier games was not seen in the game yet.
 
 The snapshot struct is 64 bytes (`Vec3` = 12, `f32` = 4, `AnimationState` = 8, entity = 16, seat and
 flags = 8): 16 + 16 + 8 + 16 + 8. At 30 Hz × 2 players × 64 bytes the read side is not the cost
@@ -1289,7 +1302,7 @@ Byte sizes that matter:
 | `EntityHandle` | 16 | two cells |
 | `NativeVector3` | 16 | `f32` × 4, x and y share the first cell |
 | `PlayerState` | 64 | 16 position and heading, 16 velocity, 8 animation, 16 vehicle, 8 seat and flags |
-| build data file | ~8 KiB | 25 natives, ~40 scalars, comments; estimate, no file written yet |
+| build data file | ~8 KiB | 27 natives, ~40 scalars, comments; estimate, no file written yet |
 
 Build data schema and the filled 1.0.2.1 example: §7.2 and §7.3. Files live at
 `data/builds/<build-id>.toml`; the committed 1.0.2.1 file carries the
