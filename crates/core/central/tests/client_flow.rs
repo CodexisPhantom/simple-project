@@ -171,7 +171,8 @@ async fn a_player_joins_a_licensed_server_until_its_license_is_revoked() {
             client_version: 1,
             game_build_timestamp: 0,
             game_build_hash: 0,
-            dev_name: None,
+            // The client always sends the name, and here it does not count.
+            dev_name: Some("ann".to_owned()),
             ticket: Some(ticket.to_vec()),
         };
         let gate = Gate::licensed(claims.into(), keys, own_key, DevAuth::default());

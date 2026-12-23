@@ -35,6 +35,13 @@ impl Fingerprint {
         Self(Sha256::digest(der).into())
     }
 
+    /// The fingerprint of an Ed25519 public key, such as the list of the services has it.
+    pub fn of_ed25519(key: &[u8; 32]) -> Self {
+        // RFC 8410: the same twelve bytes stand before every such key.
+        const HEAD: [u8; 12] = [0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 0x21, 0];
+        Self::of_spki(&[&HEAD, &key[..]].concat())
+    }
+
     /// The fingerprint of the key in a DER certificate.
     pub fn of_certificate(der: &[u8]) -> Result<Self, IdentityError> {
         let der = CertificateDer::from(der);
