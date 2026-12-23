@@ -13,8 +13,8 @@
 //! `sixm-common` (logging setup), `sixm-telemetry` (paths and the crash-record formatter),
 //! `sixm-layers` (layer data for the host profiles), `sixm-ui` (composite frame and frame-source
 //! types for the present hook), `retour` for the detours, `windows-sys` for the Win32
-//! calls and `windows` for the D3D12/DXGI COM interfaces in the present hook. Only `tick` works
-//! without Windows, so that its tests run everywhere.
+//! calls and `windows` for the D3D12/DXGI COM interfaces in the present hook. Only `tick`
+//! and `tour` work without Windows, so that their tests run everywhere.
 //!
 //! # Entry points
 //! `attach::worker_thread` (spawned by `sixm-client`'s `DllMain`), `attach::fault_mode`,
@@ -54,6 +54,8 @@ mod sampler;
 pub mod status;
 #[cfg(feature = "spike")]
 pub mod tick;
+#[cfg(feature = "spike")]
+pub mod tour;
 
 #[cfg(feature = "spike")]
 pub use error::{Error, Result};

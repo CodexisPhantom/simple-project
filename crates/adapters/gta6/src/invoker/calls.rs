@@ -4,7 +4,7 @@
 use sixm_game_api::{EntityHandle, Heading, ModelKey, Vec3};
 
 use super::Invoker;
-use crate::cell::{Cell, as_bool, as_entity, as_float, as_vector, float, int, vector};
+use crate::cell::{Cell, as_bool, as_entity, as_float, as_int, as_vector, float, int, vector};
 use crate::error::{Error, Result};
 use crate::natives::Native;
 use crate::raw::Process;
@@ -42,6 +42,20 @@ impl<P: Process> Invoker<P> {
     pub fn is_dead(&mut self, EntityHandle { a, b }: EntityHandle) -> Result<bool> {
         // SAFETY: an entity.
         unsafe { self.cells(Native::IsEntityDead, &[a, b]) }.map(|[ret]| as_bool(ret))
+    }
+
+    /// The health of `entity`, as the game counts it.
+    pub fn health(&mut self, EntityHandle { a, b }: EntityHandle) -> Result<f32> {
+        // SAFETY: an entity.
+        let ret = unsafe { self.cells(Native::GetEntityHealth, &[a, b]) };
+        ret.map(|[ret]| as_int(ret) as f32)
+    }
+
+    /// Sets the health of `entity`, which the game counts in whole numbers.
+    pub fn set_health(&mut self, EntityHandle { a, b }: EntityHandle, health: f32) -> Result<()> {
+        let args = [a, b, int(health.round() as i32), 0, 0, FALSE, FALSE];
+        // SAFETY: an entity, a number, no entity that did it, and two switches.
+        unsafe { self.cells(Native::SetEntityHealth, &args) }.map(|[]| ())
     }
 
     /// Where `entity` is.
@@ -146,6 +160,13 @@ impl<P: Process> Invoker<P> {
         let args = [ped.a, ped.b, vehicle.a, vehicle.b, int(seat)];
         // SAFETY: a ped, a vehicle and the number of a seat.
         unsafe { self.cells(Native::SetPedIntoVehicle, &args) }.map(|[]| ())
+    }
+
+    /// How many seats `vehicle` has, with the one of the driver.
+    pub fn seat_count(&mut self, EntityHandle { a, b }: EntityHandle) -> Result<u8> {
+        // SAFETY: a vehicle.
+        let ret = unsafe { self.cells(Native::GetVehicleMaxNumberOfPassengers, &[a, b]) };
+        ret.map(|[ret]| u8::try_from(as_int(ret).saturating_add(1)).unwrap_or(0))
     }
 
     /// How fast `ped` wants to move.
