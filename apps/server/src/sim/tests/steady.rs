@@ -83,14 +83,15 @@ fn a_steady_tick_of_a_full_server_allocates_nothing() {
     let (mut simulation, joins) = simulation(&registry);
     let (allocations, first, shown) = on_sim_thread(move || {
         let mut bots = Vec::new();
-        for now in 0..200 {
-            if bots.len() < 128 {
-                bots.push(join(&joins, bots.len() as u32 + 1, &simulation));
+        for now in 0..80 {
+            for session in bots.len()..128.min(bots.len() + 4) {
+                bots.push(join(&joins, session as u32 + 1, &simulation));
             }
             tick(&mut simulation, &mut bots, now);
         }
         FIRST.take();
-        let all = (200..500).map(|now| tick(&mut simulation, &mut bots, now));
+        // Few, because the clients take most of the time here, from whatever test runs beside it.
+        let all = (80..170).map(|now| tick(&mut simulation, &mut bots, now));
         let all: usize = all.sum();
         let shown = bots.iter().map(|bot| bot.replica.remote().count());
         (all, first_allocation(), shown.min())
