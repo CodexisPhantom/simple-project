@@ -60,6 +60,40 @@ pub struct Image {
     code_view: Option<CodeView>,
 }
 
+/// The bytes of a PE file as the Windows loader maps them, without running or relocating it.
+pub fn lay_out(file: &[u8]) -> Result<Vec<u8>> {
+    const CUT: Error = Error::InvalidImage {
+        reason: "the file is shorter than its headers say",
+    };
+    let part = |at: usize, len: usize| file.get(at..at.checked_add(len)?);
+    let u32_at = |at: usize| {
+        let bytes = part(at, 4).and_then(|it| it.first_chunk());
+        Ok::<_, Error>(u32::from_le_bytes(*bytes.ok_or(CUT)?) as usize)
+    };
+    let u16_at = |at: usize| Ok::<_, Error>(u32_at(at)? & 0xffff);
+    let nt = u32_at(0x3c)?;
+    let optional = nt + 4 + FILE_HEADER_LEN;
+    let first_section = optional + u16_at(nt + 20)?;
+    let headers = part(0, u32_at(optional + 60)?).ok_or(CUT)?;
+
+    let mut mapped = vec![0; u32_at(optional + 56)?];
+    let mut put = |at: usize, bytes: &[u8]| {
+        let to = mapped
+            .get_mut(at..)
+            .and_then(|it| it.get_mut(..bytes.len()));
+        to.ok_or(CUT)?.copy_from_slice(bytes);
+        Ok(())
+    };
+    put(0, headers)?;
+    for index in 0..u16_at(nt + 6)? {
+        let header = first_section + index * SECTION_HEADER_LEN;
+        let len = u32_at(header + 16)?.min(u32_at(header + 8)?);
+        let bytes = part(u32_at(header + 20)?, len).ok_or(CUT)?;
+        put(u32_at(header + 12)?, bytes)?;
+    }
+    Ok(mapped)
+}
+
 impl Image {
     /// Parse the headers of the mapped PE image at `base` covering `size` readable bytes.
     ///

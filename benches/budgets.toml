@@ -49,9 +49,29 @@ budget_ns = 1_000_000
 [interp_sample]
 budget_ns = 100
 
+# A call of the carrier that is no tick, B7 (performance.md).
+["tick_fast_path/after_the_tick"]
+budget_ns = 1_000
+["tick_fast_path/other_thread"]
+budget_ns = 1_000
+
 # The game adapter (game-adapter.md §6 and §8).
 [scan_cold]
 budget_ns = 50_000_000
+[single_call]
+budget_ns = 20_000
+[player_state_11_calls]
+budget_ns = 100_000
+[batch_32_calls]
+budget_ns = 500_000
+["program_resolve_strong/poll"]
+budget_ns = 5_000
+["program_resolve_strong/token_of_4096"]
+budget_ns = 100_000
+[spawn_step]
+budget_ns = 10_000
+[vehicle_poll]
+budget_ns = 10_000
 
 # Telemetry (observability.md §2.4 and P6).
 ["log_hot_path/disabled_callsite"]
@@ -69,3 +89,4 @@ budget_ns = 100
 budget_ns = 1_000
 ["record_write/ring_push_640"]
 budget_ns = 200
+runner_ns = 400 # The Windows runner has measured 278 ns.

@@ -12,11 +12,12 @@
 //! [`CapabilitySet`] a resource is granted (security.md §5.3), the [`AcePolicy`]
 //! that says what a player may do (scripting.md §10.8), and the Ed25519
 //! primitive, the fail-closed [`KeySet`] and the signed envelope every
-//! credential shares (security.md §7, §9), and the signed messages of a server
-//! to the master list (module `listing`, services.md §6).
+//! credential shares (security.md §7, §9), the [`LicenseFile`] of a server
+//! with its [`ServerIdentity`] (services.md §5), and the signed messages of a
+//! server to the master list (module `listing`, services.md §6).
 //!
 //! # Must not
-//! Perform I/O, touch the game, or depend on an adapter or app (layering rule
+//! Perform I/O other than the license file, touch the game, or depend on an adapter or app (layering rule
 //! 1). Restate a wire cap owned by `sixm-proto::limits`. Use `unsafe`.
 //!
 //! # Depends on
@@ -38,7 +39,8 @@
 //! [`AcePolicy`] and [`AceSet`] (module `ace`), [`Fingerprint`], [`KeyId`],
 //! [`KeySet`], [`PublicKey`], [`RegisteredKid`], [`PublicKeySet`], [`KeyList`] and
 //! [`RETIRED_KEY_OVERLAP_SECS`] (module `key`),
-//! [`SigningKey`] and [`verify_detached`] (module `signature`), and
+//! [`SigningKey`] and [`verify_detached`] (module `signature`), [`LicenseFile`],
+//! [`ServerIdentity`] and [`DeveloperReason`] (module `license`), and
 //! [`EnvelopeLayout`], [`Envelope`], [`Validity`], [`SessionClaims`],
 //! [`TicketClaims`] and [`LicenseClaims`] (module `token`).
 #![forbid(unsafe_code)]
@@ -51,6 +53,7 @@ pub mod config;
 pub mod error;
 pub mod event;
 pub mod key;
+pub mod license;
 pub mod listing;
 pub mod rate;
 pub mod redemption;
@@ -81,6 +84,7 @@ pub use key::{
     KeyPurpose, KeySet, LICENSE_ARTIFACT_LIFETIME_SECS, LICENSE_KID_MIN, PublicKey, PublicKeySet,
     RETIRED_KEY_OVERLAP_SECS, RegisteredKid, auth_retired_at, license_retired_at,
 };
+pub use license::{DeveloperReason, LicenseFile, ServerIdentity};
 pub use rate::{BucketKey, EventId, RateLimiter, RatePolicy, ResourceId};
 pub use redemption::{RedemptionCache, ReplayError};
 pub use signature::{SIGNATURE_LEN, SigningKey, verify_detached};

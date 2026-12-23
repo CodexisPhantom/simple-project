@@ -8,13 +8,8 @@
 use std::time::Duration;
 
 use sixm_gta6::image::Image;
-use windows_sys::Win32::Foundation::{BOOL, HMODULE};
-use windows_sys::Win32::System::ProcessStatus::{
-    EnumProcessModules, GetModuleBaseNameW, GetModuleInformation, MODULEINFO,
-};
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-use crate::error::{Error, Result, last_error};
+use crate::error::{Error, Result};
 
 /// Time between discovery attempts (game-adapter.md §5).
 pub const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -31,9 +26,6 @@ pub const PDB_SUFFIX: &str = "game_scarlett_master.pdb";
 /// (`third_party/vodka/crates/larp-loader/src/prepare.rs:28-31`). Whether every layer maps the
 /// image under that name is pending in-game verification.
 pub const IMAGE_NAME_HINTS: &[&str] = &["larp-image-", "victory-image-", "darner-image-"];
-
-const MAX_MODULES: usize = 4096;
-const MODULE_NAME_UNITS: usize = 1024;
 
 /// One loaded module as reported by the Windows loader.
 #[derive(Clone, Debug)]
@@ -109,96 +101,34 @@ pub unsafe fn select_candidate(
     best.filter(|candidate| candidate.size >= min_size)
 }
 
-/// Enumerate loaded modules of the current process.
-pub fn enumerate_modules() -> Result<Vec<ModuleInfo>> {
-    // SAFETY: GetCurrentProcess returns the pseudo-handle of the calling process and needs no
-    // cleanup.
-    let process = unsafe { GetCurrentProcess() };
-    let mut capacity = 256usize;
-    loop {
-        let mut modules = vec![0 as HMODULE; capacity];
-        let bytes = u32::try_from(modules.len() * std::mem::size_of::<HMODULE>())
-            .map_err(|_| Error::Unavailable("module list size does not fit in u32"))?;
-        let mut needed: u32 = 0;
-        // SAFETY: `modules` is writable for `bytes` bytes and `needed` is a valid out pointer.
-        let ok: BOOL =
-            unsafe { EnumProcessModules(process, modules.as_mut_ptr(), bytes, &mut needed) };
-        if ok == 0 {
-            return Err(last_error("EnumProcessModules"));
-        }
-        let count = needed as usize / std::mem::size_of::<HMODULE>();
-        if count > modules.len() && capacity < MAX_MODULES {
-            capacity = count.max(capacity * 2).min(MAX_MODULES);
-            continue;
-        }
-        modules.truncate(count.min(modules.len()));
-        let mut infos = Vec::with_capacity(modules.len());
-        for module in modules {
-            let mut info: MODULEINFO = unsafe {
-                // SAFETY: MODULEINFO is a plain C struct; zeroing is a valid initial value for
-                // GetModuleInformation to overwrite.
-                std::mem::zeroed()
-            };
-            // SAFETY: `module` is a handle from EnumProcessModules, `info` is valid writable
-            // storage of the declared size.
-            let ok = unsafe {
-                GetModuleInformation(
-                    process,
-                    module,
-                    &mut info,
-                    std::mem::size_of::<MODULEINFO>() as u32,
-                )
-            };
-            if ok == 0 {
-                continue;
-            }
-            let name = module_base_name(process, module);
-            infos.push(ModuleInfo {
-                base: info.lpBaseOfDll as *const u8,
-                size: info.SizeOfImage as usize,
-                name,
-            });
-        }
-        return Ok(infos);
-    }
-}
-
-fn module_base_name(process: windows_sys::Win32::Foundation::HANDLE, module: HMODULE) -> String {
-    let mut buffer = [0u16; MODULE_NAME_UNITS];
-    // SAFETY: the buffer is valid for MODULE_NAME_UNITS UTF-16 units and the module handle
-    // came from EnumProcessModules.
-    let len =
-        unsafe { GetModuleBaseNameW(process, module, buffer.as_mut_ptr(), buffer.len() as u32) };
-    let len = (len as usize).min(buffer.len());
-    String::from_utf16_lossy(&buffer[..len])
-}
-
-/// Poll for the game image until one candidate is found or the retry budget runs out.
-pub fn discover(poll: Duration, attempts: u32) -> Result<GameImage> {
+/// Asks `modules` for the loaded modules, every `poll` and up to `attempts` times, until the game
+/// image is one of them.
+///
+/// # Safety
+/// What `modules` returns must meet the contract of [`select_candidate`].
+pub unsafe fn discover(
+    poll: Duration,
+    attempts: u32,
+    mut modules: impl FnMut() -> Result<Vec<ModuleInfo>>,
+) -> Result<GameImage> {
     let attempts = attempts.max(1);
     for attempt in 0..attempts {
-        let modules = enumerate_modules()?;
-        // SAFETY: `enumerate_modules` returns bases and sizes from `GetModuleInformation` for
-        // modules mapped in the current process; the selection call completes immediately.
-        let candidate = unsafe { select_candidate(&modules, IMAGE_NAME_HINTS, MIN_IMAGE_SIZE) };
+        if attempt > 0 {
+            std::thread::sleep(poll);
+        }
+        // SAFETY: the caller vouches for the modules.
+        let candidate = unsafe { select_candidate(&modules()?, IMAGE_NAME_HINTS, MIN_IMAGE_SIZE) };
         if let Some(candidate) = candidate {
             return Ok(candidate);
-        }
-        if attempt + 1 < attempts {
-            std::thread::sleep(poll);
         }
     }
     Err(Error::ImageNotFound { attempts })
 }
 
-/// Poll with the documented 100 ms × 6000 budget.
-pub fn discover_default() -> Result<GameImage> {
-    discover(POLL_INTERVAL, MAX_ATTEMPTS)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{GameImage, ModuleInfo, pdb_suffix_matches, select_candidate};
+    use super::{GameImage, MIN_IMAGE_SIZE, ModuleInfo, PDB_SUFFIX, discover, select_candidate};
+    use std::time::Duration;
 
     fn select(modules: &[ModuleInfo], hints: &[&str], min_size: usize) -> Option<GameImage> {
         // SAFETY: every ModuleInfo in these tests points into an OwnedModule buffer that
@@ -256,57 +186,130 @@ mod tests {
         }
     }
 
-    #[test]
-    fn picks_the_codeview_match_and_largest_candidate() {
-        let small = OwnedModule {
-            bytes: fake_pe(0x2000, Some("game_scarlett_master.pdb")),
-            name: "renamed-by-layer.dll".to_owned(),
-        };
-        let large = OwnedModule {
-            bytes: fake_pe(0x4000, Some("GAME_SCARLETT_MASTER.PDB")),
-            name: "other-layer-name.dll".to_owned(),
-        };
-        let hint = OwnedModule {
-            bytes: fake_pe(0x3000, None),
-            name: "larp-image-abc.dll".to_owned(),
-        };
-        let hint_small = OwnedModule {
-            bytes: fake_pe(0x1000, None),
-            name: "darner-image-abc.dll".to_owned(),
-        };
-        let modules = [small.info(), hint.info(), large.info(), hint_small.info()];
-        let selected =
-            select(&modules, &["larp-image-", "victory-image-"], 0x1000).expect("candidate");
-        assert_eq!(selected.module_name, "other-layer-name.dll");
-        assert_eq!(selected.size, 0x4000);
+    fn module(name: &str, bytes: Vec<u8>) -> OwnedModule {
+        OwnedModule {
+            bytes,
+            name: name.to_owned(),
+        }
+    }
+
+    /// The name of the module chosen among `modules`, with `larp-image-` as the hint.
+    fn chosen(modules: &[&OwnedModule], min_size: usize) -> Option<String> {
+        let modules: Vec<_> = modules.iter().map(|module| module.info()).collect();
+        select(&modules, &["larp-image-"], min_size).map(|image| image.module_name)
     }
 
     #[test]
-    fn rejects_below_the_size_floor() {
-        let module = OwnedModule {
-            bytes: fake_pe(0x2000, Some("game_scarlett_master.pdb")),
-            name: "game.dll".to_owned(),
-        };
-        let modules = [module.info()];
-        assert!(select(&modules, &[], 0x2000).is_some());
-        assert!(select(&modules, &[], 0x2001).is_none());
+    fn picks_the_codeview_match() {
+        let game = module("renamed.dll", fake_pe(0x2000, Some(PDB_SUFFIX)));
+        let other = module("other.dll", fake_pe(0x4000, None));
+        assert_eq!(
+            chosen(&[&other, &game], 0x1000).as_deref(),
+            Some("renamed.dll")
+        );
     }
 
     #[test]
-    fn requires_pdb_suffix_or_name_hint() {
-        let other = OwnedModule {
-            bytes: fake_pe(0x2000, Some("something_else.pdb")),
-            name: "not-a-hint.exe".to_owned(),
+    fn largest_eligible_candidate_wins() {
+        let small = module("small.dll", fake_pe(0x2000, Some(PDB_SUFFIX)));
+        let large = module("large.dll", fake_pe(0x4000, Some(PDB_SUFFIX)));
+        let hinted = module("larp-image-abc.dll", fake_pe(0x3000, None));
+        for order in [[&small, &hinted, &large], [&large, &hinted, &small]] {
+            assert_eq!(chosen(&order, 0x1000).as_deref(), Some("large.dll"));
+        }
+    }
+
+    #[test]
+    fn rejects_candidate_below_64_mib() {
+        assert_eq!(MIN_IMAGE_SIZE, 64 << 20);
+        let floor = MIN_IMAGE_SIZE as u32;
+        let below = module("game.dll", fake_pe(floor - 1, Some(PDB_SUFFIX)));
+        assert_eq!(chosen(&[&below], MIN_IMAGE_SIZE), None);
+        let at = module("game.dll", fake_pe(floor, Some(PDB_SUFFIX)));
+        assert_eq!(chosen(&[&at], MIN_IMAGE_SIZE).as_deref(), Some("game.dll"));
+    }
+
+    #[test]
+    fn hint_only_candidate_still_needs_the_size_check() {
+        let hinted = module("Larp-Image-abc.dll", fake_pe(0x2000, None));
+        assert_eq!(
+            chosen(&[&hinted], 0x2000).as_deref(),
+            Some("Larp-Image-abc.dll")
+        );
+        assert_eq!(chosen(&[&hinted], 0x2001), None);
+    }
+
+    #[test]
+    fn ignores_wrong_suffix() {
+        for pdb in ["something_else.pdb", "game_scarlett_master.pdb.bak"] {
+            let other = module("game.dll", fake_pe(0x2000, Some(pdb)));
+            assert_eq!(chosen(&[&other], 0x1000), None, "{pdb}");
+        }
+    }
+
+    #[test]
+    fn matches_pdb_suffix_case_insensitively() {
+        let game = module(
+            "game.dll",
+            fake_pe(0x2000, Some("C:/x/Game_Scarlett_Master.PDB")),
+        );
+        assert_eq!(chosen(&[&game], 0x1000).as_deref(), Some("game.dll"));
+    }
+
+    #[test]
+    fn rejects_truncated_headers() {
+        let whole = fake_pe(0x2000, Some(PDB_SUFFIX));
+        for len in [0, 0x20, 0x90, 0x100] {
+            // With the hint, so that only the headers can turn it down.
+            let cut = module("larp-image-abc.dll", whole[..len].to_vec());
+            assert_eq!(chosen(&[&cut], 0), None, "{len:#x} bytes");
+        }
+    }
+
+    #[test]
+    fn rejects_rsds_outside_the_image() {
+        let mut bytes = fake_pe(0x2000, Some(PDB_SUFFIX));
+        // AddressOfRawData of the CodeView entry.
+        bytes[0x314..0x318].copy_from_slice(&0x1ff0u32.to_le_bytes());
+        assert_eq!(chosen(&[&module("game.dll", bytes)], 0x1000), None);
+    }
+
+    #[test]
+    fn rejects_pdb_path_without_nul() {
+        let mut bytes = fake_pe(0x2000, Some(PDB_SUFFIX));
+        // SizeOfData of the CodeView entry ends right before the NUL.
+        let len = 24 + PDB_SUFFIX.len() as u32;
+        bytes[0x310..0x314].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(chosen(&[&module("game.dll", bytes)], 0x1000), None);
+    }
+
+    #[test]
+    fn duplicate_candidate_is_dropped() {
+        let game = module("game.dll", fake_pe(MIN_IMAGE_SIZE as u32, Some(PDB_SUFFIX)));
+        let mut again = game.info();
+        again.name = "again.dll".to_owned();
+        let modules = vec![game.info(), again];
+        // SAFETY: both point into `game`, which outlives the call.
+        let found = unsafe { discover(Duration::ZERO, 1, || Ok(modules.clone())) };
+        let found = found.expect("one image");
+        assert_eq!(found.module_name, "game.dll");
+        assert_eq!(found.base.cast_const(), game.bytes.as_ptr());
+    }
+
+    #[test]
+    fn discovery_times_out_to_an_owned_error() {
+        let other = module("other.dll", fake_pe(0x2000, None));
+        let mut asked = 0;
+        // SAFETY: the module points into `other`, which outlives the call.
+        let found = unsafe {
+            discover(Duration::ZERO, 3, || {
+                asked += 1;
+                Ok(vec![other.info()])
+            })
         };
-        let hint = OwnedModule {
-            bytes: fake_pe(0x2000, None),
-            name: "Victory-Image-deadbeef.dll".to_owned(),
-        };
-        let modules = [other.info(), hint.info()];
-        let selected = select(&modules, &["victory-image-"], 0x1000).expect("hint candidate");
-        assert_eq!(selected.module_name, "Victory-Image-deadbeef.dll");
-        assert!(pdb_suffix_matches("C:/x/Game_Scarlett_Master.PDB"));
-        assert!(!pdb_suffix_matches("game_scarlett_master.pdb.bak"));
-        assert!(!pdb_suffix_matches("other_game_scarlett_master.pdb.bak"));
+        let error: Box<dyn std::error::Error + Send + 'static> =
+            Box::new(found.expect_err("no image"));
+        assert_eq!(error.to_string(), "game image not found after 3 attempts");
+        assert_eq!(asked, 3);
     }
 }

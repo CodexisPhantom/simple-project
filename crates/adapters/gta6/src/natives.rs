@@ -34,6 +34,8 @@ natives! {
     DoesEntityExist = "DOES_ENTITY_EXIST",
     DeleteEntity = "DELETE_ENTITY",
     IsEntityDead = "IS_ENTITY_DEAD",
+    GetEntityHealth = "GET_ENTITY_HEALTH",
+    SetEntityHealth = "SET_ENTITY_HEALTH",
     GetEntityCoords = "GET_ENTITY_COORDS",
     GetEntityHeading = "GET_ENTITY_HEADING",
     GetEntitySpeed = "GET_ENTITY_SPEED",
@@ -45,9 +47,12 @@ natives! {
     IsPedInAnyVehicle = "IS_PED_IN_ANY_VEHICLE",
     GetPedInVehicleSeat = "GET_PED_IN_VEHICLE_SEAT",
     SetPedIntoVehicle = "SET_PED_INTO_VEHICLE",
+    GetVehicleMaxNumberOfPassengers = "GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS",
     GetPedDesiredMoveBlendRatio = "GET_PED_DESIRED_MOVE_BLEND_RATIO",
     IsEntityPlayingAnim = "IS_ENTITY_PLAYING_ANIM",
     GetEntityAnimCurrentTime = "GET_ENTITY_ANIM_CURRENT_TIME",
+    GetFinalRenderedCamCoord = "GET_FINAL_RENDERED_CAM_COORD",
+    GetFinalRenderedCamRot = "GET_FINAL_RENDERED_CAM_ROT",
     RequestModel = "REQUEST_MODEL",
     HasModelLoaded = "HAS_MODEL_LOADED",
     SetModelAsNoLongerNeeded = "SET_MODEL_AS_NO_LONGER_NEEDED",
@@ -79,6 +84,29 @@ pub struct Natives {
     pub create_ped: Handler,
     /// Creates a vehicle.
     pub create_vehicle: Handler,
+}
+
+/// The file [`dump`] belongs into, for the build with this id.
+pub fn dump_name(build_id: &str) -> String {
+    format!("natives-{build_id}.txt")
+}
+
+/// Every native the scan found in the image at `base`, for `cargo xtask build-diff`: a line with its
+/// name or `-`, its id and its RVA.
+pub fn dump(data: &BuildData, bindings: &Bindings, base: usize) -> String {
+    let names: BTreeMap<u64, &str> = data
+        .natives
+        .iter()
+        .map(|(name, native)| (native.id, name.as_str()))
+        .collect();
+    let mut found: Vec<_> = bindings.iter().collect();
+    found.sort_unstable();
+    let lines = found.into_iter().map(|(id, handler)| {
+        let name = names.get(&id).unwrap_or(&"-");
+        let rva = (handler as usize).wrapping_sub(base);
+        format!("{name} {id:#018x} {rva:#x}\n")
+    });
+    lines.collect()
 }
 
 impl Natives {
@@ -137,6 +165,19 @@ impl Natives {
         })
     }
 
+    /// From now on every call of the carrier goes to `trampoline`, past the detour that is on its
+    /// code: a call of ours is not another tick.
+    pub fn skip_detour(&mut self, trampoline: usize) {
+        let detoured = self.carrier.address;
+        let others = self.handlers.iter_mut().flatten();
+        for handler in others.chain(self.slots.values_mut()) {
+            if handler.address == detoured {
+                handler.address = trampoline;
+            }
+        }
+        self.carrier.address = trampoline;
+    }
+
     /// The names of the natives this build does not have.
     pub fn missing(&self) -> impl Iterator<Item = &'static str> {
         let natives = Native::ALL.iter().zip(&self.handlers);
@@ -190,13 +231,27 @@ mod tests {
     }
 
     #[test]
+    fn the_dump_has_every_bound_native_with_the_name_we_know() {
+        let data = data();
+        let mut bindings = bindings(&data, "PLAYER_PED_ID");
+        bindings.bind(1, 0x1234_usize as *const ());
+        let dump = dump(&data, &bindings, 0x1000);
+        assert_eq!(dump.lines().count(), data.natives.len());
+        // In the order of the ids, so that two dumps can be compared by any tool.
+        assert!(dump.starts_with("- 0x0000000000000001 0x234\n"), "{dump}");
+        assert!(dump.contains("DOES_ENTITY_EXIST 0xd1f0e9882bd42914 0x"));
+        assert!(!dump.contains("PLAYER_PED_ID"));
+        assert_eq!(dump_name(&data.id), format!("natives-{}.txt", data.id));
+    }
+
+    #[test]
     fn a_scan_that_found_too_little_is_refused() {
         let mut data = data();
-        data.scan.min_bound_natives = 26;
+        data.scan.min_bound_natives = 31;
         let error = Natives::resolve(&data, &bindings(&data, "")).expect_err("one short");
         assert_eq!(
             error.to_string(),
-            "the scan bound 25 natives, fewer than the 26 this build needs"
+            "the scan bound 30 natives, fewer than the 31 this build needs"
         );
     }
 
