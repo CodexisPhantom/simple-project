@@ -75,6 +75,22 @@ pub mod names {
 
     /// Server tick duration in µs (per-tick bounds).
     pub const SERVER_TICK_US: &str = "sixm_server_tick_us";
+    /// Reading and checking what the clients sent.
+    pub const SERVER_STEP_RECEIVE_US: &str = "sixm_server_step_receive_us";
+    /// Letting players in and out.
+    pub const SERVER_STEP_SESSIONS_US: &str = "sixm_server_step_sessions_us";
+    /// The scripts of all resources, and what they ask of the world.
+    pub const SERVER_STEP_SCRIPTS_US: &str = "sixm_server_step_scripts_us";
+    /// Who simulates what.
+    pub const SERVER_STEP_OWNERSHIP_US: &str = "sixm_server_step_ownership_us";
+    /// What each client is told about.
+    pub const SERVER_STEP_INTEREST_US: &str = "sixm_server_step_interest_us";
+    /// Queueing the messages of the control streams.
+    pub const SERVER_STEP_MESSAGES_US: &str = "sixm_server_step_messages_us";
+    /// Writing the echoes and snapshots.
+    pub const SERVER_STEP_SNAPSHOTS_US: &str = "sixm_server_step_snapshots_us";
+    /// Time of day, weather and the metrics themselves.
+    pub const SERVER_STEP_REST_US: &str = "sixm_server_step_rest_us";
     /// Server ticks over the B5 budget.
     pub const SERVER_TICK_OVERRUNS_TOTAL: &str = "sixm_server_tick_overruns_total";
     /// Observed server tick rate in Hz.
@@ -280,6 +296,54 @@ pub const METRIC_TABLE: &[MetricSpec] = &[
         MetricKind::Histogram,
         "us",
         Some(super::PER_TICK_BOUNDS_US),
+    ),
+    spec(
+        names::SERVER_STEP_RECEIVE_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_STEP_BOUNDS_US),
+    ),
+    spec(
+        names::SERVER_STEP_SESSIONS_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_STEP_BOUNDS_US),
+    ),
+    spec(
+        names::SERVER_STEP_SCRIPTS_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_STEP_BOUNDS_US),
+    ),
+    spec(
+        names::SERVER_STEP_OWNERSHIP_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_STEP_BOUNDS_US),
+    ),
+    spec(
+        names::SERVER_STEP_INTEREST_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_STEP_BOUNDS_US),
+    ),
+    spec(
+        names::SERVER_STEP_MESSAGES_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_STEP_BOUNDS_US),
+    ),
+    spec(
+        names::SERVER_STEP_SNAPSHOTS_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_STEP_BOUNDS_US),
+    ),
+    spec(
+        names::SERVER_STEP_REST_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_STEP_BOUNDS_US),
     ),
     spec(
         names::SERVER_TICK_OVERRUNS_TOTAL,

@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::Duration;
 
-use crate::metrics::{MetricsReader, export};
+use crate::metrics::{MetricsReader, export, steps};
 
 /// Lines that may wait for a command to end. Beyond that, reading waits too.
 const PENDING_LINES: usize = 16;
@@ -218,6 +218,23 @@ pub fn metrics(console: Console, metrics: MetricsReader) -> Console {
     })
 }
 
+/// Adds the `perf` command: what each step of the tick costs, and which part of the tick that is. It
+/// counts from the last look on, so `watch` shows the last seconds.
+#[must_use]
+pub fn perf(console: Console, metrics: MetricsReader) -> Console {
+    let (mut samples, mut before) = (Vec::new(), Vec::new());
+    let help = "what each step of a tick cost since the last look; Enter ends watch";
+    console.numbers("perf", help, move |form| {
+        metrics.snapshot(&mut samples);
+        let costs = steps::costs(&samples, &before);
+        std::mem::swap(&mut samples, &mut before);
+        match form {
+            Form::Table => steps::table(&costs),
+            Form::Json => steps::json_line(&costs),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::{Sender, channel};
@@ -225,7 +242,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::metrics::{Counter, Registry, registry::names};
+    use crate::metrics::{Counter, PER_STEP_BOUNDS_US, Registry, registry::names};
 
     /// Output that a test can read while the console writes.
     #[derive(Clone, Default)]
@@ -285,6 +302,27 @@ mod tests {
             typed(console, b"metrics json\nmetrics json\n"),
             line.repeat(2)
         );
+    }
+
+    #[test]
+    fn perf_counts_from_the_last_look_on() {
+        let registry = Registry::new();
+        let scripts = registry
+            .histogram(names::SERVER_STEP_SCRIPTS_US, PER_STEP_BOUNDS_US)
+            .expect("a new name");
+        let mut console = perf(Console::default(), registry.reader());
+        let screen = Screen::default();
+        let mut look = || {
+            let (sender, lines) = sync_channel(1);
+            sender.send("perf json".to_owned()).unwrap();
+            drop(sender);
+            console.run(&lines, &mut screen.clone());
+            screen.text().lines().last().unwrap().to_owned()
+        };
+        scripts.record(300);
+        assert!(look().contains("\"mean_us\":300.0"));
+        scripts.record(100);
+        assert!(look().contains("\"mean_us\":100.0"));
     }
 
     #[test]

@@ -474,6 +474,14 @@ parts. RAM and bandwidth are sampled off the game thread because the sampling ca
 | Name | Type | Unit | Written by | Budget / meaning |
 |---|---|---|---|---|
 | `sixm_server_tick_us` | histogram | µs | `sixm-server` simulation thread | p99 ≤ 16 600 (B5: 50% of the 33 333 µs period; initial, tune in M9) |
+| `sixm_server_step_receive_us` | histogram | µs | `sixm-server` simulation thread | reading and checking what the clients sent, and net events |
+| `sixm_server_step_sessions_us` | histogram | µs | `sixm-server` simulation thread | players that leave and join |
+| `sixm_server_step_scripts_us` | histogram | µs | `sixm-server` simulation thread | the scripts of all resources, and the bucket moves they ask for |
+| `sixm_server_step_ownership_us` | histogram | µs | `sixm-server` simulation thread | who simulates what |
+| `sixm_server_step_interest_us` | histogram | µs | `sixm-server` simulation thread | what each client is told about |
+| `sixm_server_step_messages_us` | histogram | µs | `sixm-server` simulation thread | queueing the messages of the control streams |
+| `sixm_server_step_snapshots_us` | histogram | µs | `sixm-server` simulation thread | echoes and snapshots: delta, encoding, budget |
+| `sixm_server_step_rest_us` | histogram | µs | `sixm-server` simulation thread | time of day, weather, and the metrics themselves |
 | `sixm_server_tick_overruns_total` | counter | ticks | same | 0 at the rated player count |
 | `sixm_server_tick_rate_hz` | gauge | Hz | same | observed 30 against configured 30 |
 | `sixm_server_players` | gauge | count | `sixm-world` | — |
@@ -496,6 +504,11 @@ parts. RAM and bandwidth are sampled off the game thread because the sampling ca
 | `sixm_server_snapshot_records_dropped_total` | counter | records | `sixm-sync::budget` | the most distant records of clients at their ceiling |
 | `sixm_server_snapshots_skipped_total` | counter | snapshots | `sixm-sync::budget` | > 0 means the ceiling is too low for even one record |
 | `sixm_server_datagrams_dropped_total` | counter | dropped datagrams | `sixm-net` / `sixm-sync` abuse buckets (M4-018) | datagram-flood bucket (§2.4: 150/s sustained, burst 300, initial) and bounded-queue drops; sustained excess feeds the §7.3 disconnect counter, a brief rise is jitter |
+
+The steps follow each other without a gap, so they add up to the tick; `perf` on the server console
+shows them, the most expensive first, with their share (`perf watch`, `perf json`). It counts from the
+last look on. The steps are measured where the tick calls them, and not by `tracing` spans in the core
+crates: spans there would leave out what is between them.
 
 ### 5.4 Export
 
@@ -881,8 +894,9 @@ src/error.rs                  Error + Result
 src/metrics.rs                Counter, Gauge, Histogram, Registry, snapshot types
 src/metrics/registry.rs       registration, snapshot iteration, name table
 src/metrics/export.rs         log line, console table, JSON line
+src/metrics/steps.rs          what each step of the tick costs, and which part of it that is
 src/metrics/sampler.rs        when the memory is read and a line written
-src/console.rs                the operator's console: commands by name, and `metrics`
+src/console.rs                the operator's console: commands by name, `metrics` and `perf`
 src/clock.rs                  Clock, SystemClock, VirtualClock, MonotonicUs
 src/paths.rs                  data_dir(role), log_dir, dump_dir, status_dir, session_dir
 src/crash.rs                  crash-record buffer, write_now, panic hook

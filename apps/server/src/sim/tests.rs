@@ -420,6 +420,35 @@ fn a_steady_tick_allocates_nothing() {
     }
 }
 
+/// Each step begins where the one before ended, so all that can be missing is before the first.
+#[test]
+fn every_step_of_a_tick_is_measured_once() {
+    let registry = Registry::new();
+    let (mut simulation, _joins) = simulation(&registry);
+    let clock = SystemClock;
+    let took = on_sim_thread(move || {
+        let began = clock.now_us();
+        for tick in 0..50 {
+            simulation.step(Tick(tick));
+        }
+        clock.now_us() - began
+    });
+    let mut samples = Vec::new();
+    registry.snapshot(&mut samples);
+    let steps: Vec<_> = samples
+        .iter()
+        .filter_map(|sample| match sample {
+            Sample::Histogram { name, histogram } if name.contains("_step_") => Some(histogram),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps.len(), 8);
+    assert!(steps.iter().all(|step| step.count() == 50), "{steps:?}");
+    let all: u64 = steps.iter().map(|step| step.sum()).sum();
+    // Whole microseconds: the end may be one early.
+    assert!(all <= took.unsigned_abs() + 1, "{all} of {took} µs");
+}
+
 /// No resource runs, so that each event is one the client was told nothing of.
 #[test]
 fn net_events_nobody_declared_are_counted_and_end_the_session() {
