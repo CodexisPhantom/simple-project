@@ -5,10 +5,12 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-/// The SHA-256 of a whole file.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// The SHA-256 of a whole file. As text it is 64 hexadecimal digits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
 pub struct FileDigest([u8; 32]);
 
 impl FileDigest {
@@ -27,6 +29,26 @@ impl FileDigest {
         let mut hasher = Sha256::new();
         io::copy(reader, &mut hasher)?;
         Ok(Self(hasher.finalize().into()))
+    }
+}
+
+impl TryFrom<String> for FileDigest {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let mut bytes = [0; 32];
+        let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+        let digit = |digit: u8| char::from(digit).to_digit(16);
+        if pairs.len() == bytes.len() && rest.is_empty() {
+            let digits = pairs
+                .iter()
+                .map(|&[high, low]| Some((digit(high)? << 4 | digit(low)?) as u8));
+            if let Some(read) = digits.collect::<Option<Vec<u8>>>() {
+                bytes.copy_from_slice(&read);
+                return Ok(Self(bytes));
+            }
+        }
+        Err("expected 64 hexadecimal digits")
     }
 }
 
