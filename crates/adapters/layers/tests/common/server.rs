@@ -1,4 +1,6 @@
 //! An update server in memory, and what it takes to sign for it. The keys are made for the tests.
+// Not every test needs all of it.
+#![allow(dead_code)]
 
 use std::collections::BTreeMap;
 use std::io::{self, Cursor, Write};
