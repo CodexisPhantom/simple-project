@@ -49,7 +49,7 @@ operator names explicitly in config; a resource can never name a path outside it
 | `sixm-launcher` | app | layer detection, install, connect | M5 |
 | `sixm-cli` | app | scaffold, dev server, lint, pack, sign | M6 |
 | `sixm-ui-helper` | app | CEF subprocess | M7 |
-| `sixm-services` | app | accounts, license keys, master list | M8 |
+| `sixm-services` | app | accounts, master list | M8 |
 | `sixm-common` | core | logging setup, config loading, shared ids | M0 |
 | `sixm-telemetry` | core | metrics registry, crash record, position log, log paths ([ADR-0025](decisions/0025-telemetry-crate.md)) | M0 |
 | `sixm-proto` | core | wire messages, protocol version, bit-packing | M3 |

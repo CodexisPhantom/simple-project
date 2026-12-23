@@ -13,7 +13,7 @@ gets a row in `THIRD_PARTY_NOTICES.md` (source, path, license, commit).
 
 ## Consequences
 - Proprietary libraries that conflict with the GPL are excluded (for example Ultralight, [ADR-0010](0010-in-game-ui.md)).
-- A fork can remove the developer-mode cap; enforcement lives in the services ([ADR-0009](0009-server-licensing.md)).
+- A fork can remove the developer-mode cap; enforcement lived in the services ([ADR-0009](0009-server-licensing.md), since replaced).
 
 ## Alternatives rejected
 - MIT/Apache: would forbid copying GPL code from larp and its forks.

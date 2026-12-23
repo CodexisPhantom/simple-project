@@ -59,7 +59,7 @@ All values are *initial, tune in M3/M9* unless derived here.
 - **Half-open connection cap.** Connections that have not yet sent a valid admitted `Hello` each hold
   one fixed stub (≤ 8 KiB: the capped `Hello` read buffer plus the stub record; the `Hello` itself is
   ≤ 0.5 KiB, §3). At most `2 x capacity + 16` half-open stubs may exist (derived: two full rounds of
-  legitimate handshakes in flight, plus slack for churn; 32 in developer mode, 272 at 128 players).
+  legitimate handshakes in flight, plus slack for churn; 80 at 32 players, 272 at 128).
   At most 8 half-open stubs per source IP (initial). Excess connections are refused at accept time,
   before any read. A stub expires after the handshake timeout below.
 - **Handshake timeout.** 5 s from QUIC connect to a complete `Hello` (initial): a legitimate client
@@ -188,8 +188,8 @@ a reader that cannot misparse:
 | `client_version` | 32 | `sixm-client` semver, for logs only |
 | `game_build_timestamp` | 32 | PE timestamp from build data ([ADR-0022](decisions/0022-build-identity.md)) |
 | `game_build_hash` | 64 | truncated image hash from build data |
-| `dev_name_len` + `dev_name` | 8 + up to 256 | developer mode only; a name, not an identity. A client with a ticket sends both, and the mode of the server decides which one counts |
-| `ticket_len` + `ticket` | 16 + 163 × 8 | join ticket minted by the services for this server's key ([services.md](services.md)); absent in developer mode. The session token never reaches a game server (D7) |
+| `dev_name_len` + `dev_name` | 8 + up to 256 | the name of a guest, not an identity. A client with a ticket sends both, and the account rule of the server decides which one counts |
+| `ticket_len` + `ticket` | 16 + 163 × 8 | join ticket minted by the services for this server's key ([services.md](services.md)); absent for a guest. The session token never reaches a game server (D7) |
 | total | ≤ 0.5 KiB | once per connection |
 
 `Welcome` (bitcode): `session: u32`, `server_tick: u32`, `tick_hz: u16`, `snapshot_hz: u16`,
@@ -213,11 +213,10 @@ and trailing bytes after the last field are a rejection. A `Hello` over 0.5 KiB 
 full read is buffered (the §2.4 stub cap). No session, world entity or queue exists before admission
 passes: a rejected or timed-out peer costs one stub until the §2.4 timeout, and nothing else.
 
-**Developer mode and the 8-player cap.** `SessionRegistry::try_admit` enforces
-`capacity = min(config.max_players, license_limit)`, where `license_limit` is `8` without a license key
-(D9, [ADR-0009](decisions/0009-server-licensing.md)) and unbounded with one. The cap is checked before
-any world entity is created, so a rejected client costs one handshake and nothing else. Developer mode
-also accepts `dev_name` instead of a `token`, which is how `sixm-bot`, LAN and offline dev connect.
+**Who may join.** `SessionRegistry::try_admit` asks the policy of the server, `sixm_security::Gate`: the operator says
+how many places there are and whether players need an account ([ADR-0041](decisions/0041-open-servers.md)). The places
+are checked before any world entity is created, so a rejected client costs one handshake and nothing else. Where
+accounts are not required, `dev_name` names a guest, which is how `sixm-bot`, LAN and offline dev connect.
 
 **Rejoin.** A session is `Session { id, player, entities, token_hash, last_seen_tick }`; the world
 keeps its state for 30 s after a disconnect (initial, tune in M4), so a rejoin inside that window
@@ -1419,7 +1418,6 @@ DC 7A F7 6A                   game build timestamp 1794606036
 ```toml
 [net]
 bind = "0.0.0.0:30210"     # DEFAULT_PORT, §11
-max_players = 8            # developer-mode cap; 0 means the licence limit
 tick_hz = 30               # fixed by D15
 snapshot_hz = 20           # §4
 interp_delay_ms = 100      # §9, two snapshot periods
@@ -1442,7 +1440,7 @@ allowed_models = ["sultan", "police"]            # §7.6: operator list; unset =
 **Connect (success).**
 
 1. `sixm-client-core::connect` builds `Hello` from build data
-   ([ADR-0022](decisions/0022-build-identity.md)) plus the join ticket (licensed mode) or dev name (developer mode).
+   ([ADR-0022](decisions/0022-build-identity.md)) plus the join ticket of an account or the name of a guest.
 2. `sixm-net` opens the QUIC connection with ALPN `sixm/0.1`, opens stream 0, writes `Hello`.
 3. `SessionRegistry::try_admit` checks in order: protocol and bitcode (`check_compatible`), build id
    when `require_same_build`, join ticket or dev name, capacity.
@@ -1485,7 +1483,7 @@ sequenceDiagram
    shows the §11 message with an update button.
 5. If the rejection write itself fails (client gone), the server logs at `debug` and drops the session:
    nothing to retry, no state was created.
-6. The same path carries `0x11` capacity (message names the 8-player developer-mode limit), `0x12`
+6. The same path carries `0x11` capacity (message names the number of places), `0x12`
    build, `0x13` auth, `0x14` banned.
 
 **Spawn a remote player.**

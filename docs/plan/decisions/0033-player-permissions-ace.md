@@ -20,7 +20,7 @@ A minimal ACE model in M6 (issue M6-029, design in
   is transitive and resolved once per session at admission.
 - Default deny; an explicit `deny` for any held principal wins over every `allow`.
 - Identifiers come from the authenticated session: `identifier:account:<u128>` from the session
-  token in licensed mode, `identifier:dev:<name>` in developer/offline mode (spoofable by design,
+  token for a player with an account, `identifier:dev:<name>` for a guest (spoofable by design,
   stated at boot, never a licensed-mode boundary). No automatic group membership in any mode.
 - `IsPlayerAceAllowed(player, ace)` is a server-side host function (`players.read`). A restricted
   command from a player source requires the resource's `command.<name>` grant **and** the player's

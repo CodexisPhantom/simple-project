@@ -1,0 +1,92 @@
+# Run your own server
+
+Nobody has to be asked, and there is no key to get. Start `sixm-server` with a config file:
+
+```bash
+sixm-server --config server.toml
+```
+
+Every setting has a default, so an empty file works. The server keeps what is its own beside the config file.
+
+## What you decide
+
+```toml
+[server]
+name = "Vice Beach Roleplay"          # up to 64 characters
+description = "Serious roleplay."     # one line, up to 500 bytes
+region = "eu-west"                    # any text, up to 16 characters
+tags = ["rp", "english"]              # up to 8, of up to 16 characters
+max_players = 64                      # 1, 2, 4, 8, ... up to 1024; 32 if you leave it out
+accounts = "optional"                 # required, optional or off
+public_info = true                    # false: /info.json is off
+
+[net]
+bind = "0.0.0.0:30210"
+```
+
+| `accounts` | Who can join |
+|---|---|
+| `required` | only players who are signed in with a SixM account |
+| `optional` | players with an account are known by it, everybody else by the name they choose |
+| `off` | everybody is known by the name they choose |
+
+A name is easily changed. Bans, and rights for one player, only hold for accounts, so choose `required` if you need
+them to.
+
+The server does not start with a setting that cannot work, such as `max_players = 12`, and says why.
+
+Resources, rights and limits of scripts are in `server.cfg`: see the
+[guide for resources](resource-developer-guide.md). A server is in developer mode, which starts unsigned resources,
+until `server.cfg` has the line `sv_dev_mode 0`.
+
+## How players reach it
+
+They type its address into the launcher, such as `play.example.net`. A port other than 30210 goes behind it:
+`play.example.net:30311`. Open that port in your firewall for **UDP**, which is the game, and for **TCP**, which is
+`/info.json`. Without TCP players can still join; the launcher then cannot show what the server is.
+
+## What it says of itself
+
+`GET http://play.example.net:30210/info.json` answers with this, and any web page may ask for it:
+
+```json
+{
+  "name": "Vice Beach Roleplay",
+  "description": "Serious roleplay.",
+  "region": "eu-west",
+  "tags": ["rp", "english"],
+  "players_online": 31,
+  "max_players": 64,
+  "accounts": "optional",
+  "version": "0.1.0",
+  "protocol": 1,
+  "game_build": null,
+  "server_key": "VZvM..."
+}
+```
+
+The names and addresses of players are never in it.
+
+## Keep `server-identity.toml`
+
+The server makes this file at its first start. Players know your server by the key in it. Keep a copy, and keep it
+secret: whoever has it can pass for your server. If you lose it, the launcher warns your players that this is another
+server.
+
+At every start the server prints the fingerprint of the key. Put it on your website, so that players can compare it
+when they come for the first time.
+
+## The server list
+
+This is optional, and the server works the same without it:
+
+```toml
+[server]
+address = "play.example.net:30210"    # where players connect
+
+[services]
+base_url = "https://services.example" # the address of the services
+```
+
+Leave `address` out to stay off the list. `[services] enabled = false` sends nothing to anybody. The
+[rules](../legal/acceptable-use.md) are for the list only.
