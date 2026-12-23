@@ -3,11 +3,12 @@
 
 import { Theme } from "theme.slint";
 import { Words, Quiet, Head, Press, Mark, Shield, Tone, Spinner, Icon, Arriving } from "parts.slint";
-import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice, Browsing, Spot, Wanted } from "types.slint";
+import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice, Browsing, Spot, Wanted, ServerList, Filter } from "types.slint";
 import { Texts } from "texts.slint";
 import { Home } from "home.slint";
 import { Scene } from "scene.slint";
 import { Connect } from "connect.slint";
+import { Servers } from "browser.slint";
 import { Setup } from "setup.slint";
 import { Settings } from "settings.slint";
 import { Progress } from "progress.slint";
@@ -158,6 +159,11 @@ export component App inherits Window {
     in-out property <string> address;
     in property <bool> is-address-wrong;
 
+    // The launcher knows where the services are.
+    in property <bool> can-browse;
+    in property <ServerList> servers;
+    in-out property <Filter> filter;
+
     in property <[Candidate]> candidates;
     in property <bool> is-searching;
     in property <Waits> waits;
@@ -200,6 +206,10 @@ export component App inherits Window {
     // Went to a screen, by whatever way.
     callback visited(Screen);
     callback connect(string);
+    callback list-servers();
+    callback more-servers();
+    // To a server of the list.
+    callback join(string);
     callback star(string);
     callback clear-recent();
     callback cancel-trip();
@@ -249,6 +259,8 @@ export component App inherits Window {
         running: root.is-travelling && root.trip.leg != Leg.arrived;
         triggered => { root.seconds += 1; }
     }
+    // Where a user finds a server without knowing any.
+    private property <Screen> servers-screen: root.can-browse ? Screen.browser : Screen.connect;
     private property <bool> is-outside: root.screen == Screen.home || root.screen == Screen.progress;
     private property <bool> is-ready: (root.layer.state == LayerState.ready || root.layer.state == LayerState.updated) && root.has-game;
     // A trip and the setup have one way on, and before the first setup there is nowhere to go.
@@ -265,7 +277,8 @@ export component App inherits Window {
                 return reject;
             }
             if event.text == "1" { root.go(Screen.home); return accept; }
-            if event.text == "2" || event.text == "k" { root.go(Screen.connect); return accept; }
+            if event.text == "2" { root.go(root.servers-screen); return accept; }
+            if event.text == "k" { root.go(Screen.connect); return accept; }
             if event.text == "3" { root.go(Screen.diagnostics); return accept; }
             if event.text == "4" { root.go(Screen.settings); return accept; }
             reject
@@ -306,8 +319,8 @@ export component App inherits Window {
                     Way {
                         text: @tr("Servers");
                         icon: "M 3 3.5 L 17 3.5 L 17 9 L 3 9 Z M 3 11 L 17 11 L 17 16.5 L 3 16.5 Z M 6 6.25 L 8 6.25 M 6 13.75 L 8 13.75";
-                        is-here: root.screen == Screen.connect;
-                        clicked => { root.go(Screen.connect); }
+                        is-here: root.screen == Screen.browser || root.screen == Screen.connect;
+                        clicked => { root.go(root.servers-screen); }
                     }
                     if root.is-travelling: Way {
                         text: root.trip.leg == Leg.arrived ? @tr("Playing") : @tr("Starting");
@@ -362,11 +375,25 @@ export component App inherits Window {
                         connect(address) => { root.connect(address); }
                         star(address) => { root.star(address); }
                         setup => { root.go(Screen.setup); }
+                        choose-server => { root.go(root.servers-screen); }
                         other-server => { root.go(Screen.connect); }
                         channel-settings => { root.go(Screen.settings); }
                         diagnostics => { root.go(Screen.diagnostics); }
                     }
+                    if root.screen == Screen.browser: Servers {
+                        list: root.servers;
+                        is-loading: root.waits.servers;
+                        filter <=> root.filter;
+                        look => { root.list-servers(); }
+                        more => { root.more-servers(); }
+                        join(address) => { root.join(address); }
+                        star(address) => { root.star(address); }
+                        own => { root.go(Screen.connect); }
+                        init => { self.start-typing(); }
+                    }
                     if root.screen == Screen.connect: Connect {
+                        can-browse: root.can-browse;
+                        all => { root.go(Screen.browser); }
                         usual-port: root.usual-port;
                         recent: root.recent;
                         address <=> root.address;

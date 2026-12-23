@@ -280,6 +280,8 @@ export component Home inherits Arriving {
     callback connect(string);
     callback star(string);
     callback setup();
+    // For somebody who has been nowhere yet.
+    callback choose-server();
     callback other-server();
     callback channel-settings();
     callback diagnostics();
@@ -342,7 +344,7 @@ export component Home inherits Arriving {
                                 if !root.is-ready {
                                     root.setup();
                                 } else if root.last.address == "" {
-                                    root.other-server();
+                                    root.choose-server();
                                 } else {
                                     root.connect(root.last.address);
                                 }

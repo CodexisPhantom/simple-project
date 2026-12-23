@@ -25,6 +25,7 @@ sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
 sixm-layers = { path = "../../crates/adapters/layers", version = "0.1.0", features = ["install"] }
 sixm-net = { path = "../../crates/core/net", version = "0.1.0" }
 sixm-proto = { path = "../../crates/core/proto", version = "0.1.0" }
+sixm-security = { path = "../../crates/core/security", version = "0.1.0", features = ["services"] }
 sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -33,8 +34,6 @@ fontique = { workspace = true }
 [dev-dependencies]
 serde_json = { workspace = true }
 zip = { workspace = true }
-
-sixm-security = { path = "../../crates/core/security", version = "0.1.0" }
 
 [build-dependencies]
 slint-build = { workspace = true }
