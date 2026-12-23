@@ -52,6 +52,15 @@ pub enum Error {
         /// Profile name.
         profile: &'static str,
     },
+    /// A mods folder of the layer cannot be read, so what it holds is not known.
+    #[error("cannot read the mods folder `{path}`: {source}")]
+    ModsFolder {
+        /// The folder.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: std::io::Error,
+    },
     /// The launch file is not the JSON its schema describes.
     #[error("invalid launch file: {0}")]
     LaunchFile(#[source] serde_json::Error),
