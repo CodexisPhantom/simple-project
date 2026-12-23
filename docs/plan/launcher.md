@@ -309,6 +309,12 @@ places (answers-A Q15):
 | Launcher, before start | every mods folder of the profile: any file whose lowercased name equals `sixm-client.dll`, plus any DLL whose PE version resource names SixM | path, version, folder order, which one the loader will pick |
 | DLL, at start | its own full path and version into the status file | the launcher compares with what it installed and shows a mismatch |
 
+- The scan predicts the loader: folders in order, files of a folder by name, a name seen in an earlier
+  folder skipped. A renamed copy has a name of its own, so it is loaded too, and `sixm-client (1).dll`
+  before `sixm-client.dll`. Whichever comes first is the one that runs.
+- The client DLL has a version resource (`apps/client/build.rs`) with the product `SixM` and its version.
+  A file with the name of the client and neither that product nor a digest the launcher installed blocks
+  Play like any other, but the launcher does not remove it.
 - The scan and start are one operation: the scan runs again immediately before the spawn, so a
   copy dropped between the UI render and the click cannot slip through.
 - Blocking: a shadowing copy in an earlier folder blocks Play with a dialog naming the path and the
@@ -808,6 +814,8 @@ crates/adapters/layers/
     locate.rs              Environment -> ModsFolders, data folders, exe candidates
     install.rs             InstallPlan, atomic install, rollback, uninstall      [install]
     shadow.rs              stale-copy scan across the three folders
+    pe.rs                  product and version in the version resource of an image
+    digest.rs              SHA-256 of a file
     manifest.rs            manifest schema, TRUST_ANCHORS, verify + channel rules
     update.rs              UpdateSource trait, download, hash and size checks     [install]
     process.rs             ProcessProbe trait, layer-running gate                [install]
@@ -817,7 +825,7 @@ crates/adapters/layers/
     platform/windows.rs    ReplaceFileW/MoveFileExW, Toolhelp process probe, ACL
     platform/linux.rs      prefix path mapping, XDG handler; starts empty
   tests/
-    detect.rs  config.rs  install.rs  manifest.rs  handoff.rs  status.rs  report.rs
+    detect.rs  pe.rs  shadow.rs  config.rs  install.rs  manifest.rs  handoff.rs  status.rs  report.rs
 ```
 
 `data/layers/` at the repo root holds the profile files (`larp.toml`, `larp-amd.toml`,
@@ -883,8 +891,9 @@ pub fn revert(plan: &InstallPlan) -> Result<(), InstallError>;
 pub fn uninstall(profile: &LayerProfile, root: &Path, env: &Environment) -> Result<Removed, InstallError>;
 
 // sixm-layers::shadow
-pub struct Shadowing { pub path: PathBuf, pub version: Option<Version>, pub wins: bool }
-pub fn scan(folders: &ModsFolders) -> Result<Vec<Shadowing>, ScanError>;
+pub struct Shadowing { pub path: PathBuf, pub version: Option<Version>, pub wins: bool, pub is_ours: bool }
+pub fn scan(folders: &ModsFolders, installed: &[FileDigest]) -> Result<Vec<Shadowing>, Error>;
+pub fn blocking<'a>(copies: &'a [Shadowing], folders: &ModsFolders) -> Option<&'a Shadowing>;
 
 // sixm-layers::manifest
 pub struct Manifest { pub schema: u32, pub channel: Channel, pub sequence: u64,
