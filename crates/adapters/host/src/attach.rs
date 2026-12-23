@@ -32,6 +32,7 @@ use crate::profile;
 use crate::sampler;
 use crate::status::{ClientStatus, GameBuild, LoaderState, Phase};
 use crate::tick::{self, Batch, ElectionConfig, Queue, TickReader, TickStats, Ticker, Watch, Work};
+use crate::tour::{self, Tour};
 
 /// The single-instance mutex name (answers-A Q15, Kerosene's lesson).
 pub const INSTANCE_MUTEX: &str = "Local\\SixM.client";
@@ -446,6 +447,13 @@ fn start_tick(
     let spawner = Spawner::new(build, image, metrics, Arc::new(SystemClock));
     let work = GameWork {
         game: Gta6Game::new(Invoker::new(Running, natives, &build.invoker), spawner),
+        tour: std::env::var(tour::ENV).ok().and_then(|value| {
+            let models = tour::parse(&value);
+            if models.is_none() {
+                tracing::warn!(value, "{} is not two model keys", tour::ENV);
+            }
+            models.map(Tour::new)
+        }),
         read_us: i64::MIN,
         is_read_due: false,
     };
@@ -489,6 +497,8 @@ impl tick::Carrier for Carrier {
 /// often as the server will want it.
 struct GameWork {
     game: Gta6Game<Running>,
+    /// The round through the world a developer asked for.
+    tour: Option<Tour>,
     /// When the state was read last.
     read_us: i64,
     is_read_due: bool,
@@ -508,19 +518,24 @@ impl Work for GameWork {
         match queue {
             Queue::StateReads => usize::from(self.is_read_due),
             Queue::Polls => self.game.waiting_spawns(),
-            Queue::Deletes => 0,
+            Queue::Deletes => self.game.waiting_deletes(),
         }
     }
 
     fn run_next(&mut self, queue: Queue) {
-        if queue == Queue::Polls {
-            return self.game.step_spawn();
+        match queue {
+            Queue::StateReads => {}
+            Queue::Polls => return self.game.step_spawn(),
+            Queue::Deletes => return self.game.step_delete(),
         }
         self.is_read_due = false;
         self.read_us = SystemClock.monotonic_us().0;
         match Player::state(&self.game) {
             Ok(state) => tracing::debug!(?state, "local player"),
             Err(error) => tracing::debug!(%error, "no local player"),
+        }
+        if let Some(tour) = &mut self.tour {
+            tour.step(&self.game, &self.game, self.read_us);
         }
     }
 
