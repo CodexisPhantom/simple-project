@@ -159,6 +159,7 @@ impl Shell {
             shell.look_at_copies();
         });
         self.forget_links();
+        self.sign_out();
     }
 
     /// What the client and the logs say right now.

@@ -285,6 +285,27 @@ fn capped_settings_file_is_redacted_field_by_field() {
     );
 }
 
+/// The launcher logs none of these. This is for the day somebody makes a mistake.
+#[test]
+fn token_never_in_report() {
+    let it = Setup::new();
+    let secrets = ["access-Zm9vYmFy", "refresh-cXV4", "hunter2 and more"];
+    let [access, refresh, password] = secrets;
+    let log = format!(
+        "authorization: Bearer {access}\n\
+         answer {{\"access_token\":\"{access}\",\"refresh_token\":\"{refresh}\"}}\n\
+         INFO refresh_token={refresh}\nWARN form email=ana@example.test password=\"{password}\"\n"
+    );
+    it.file(TODAY, log.as_bytes(), 0);
+    it.file("layer/play.log", log.as_bytes(), 0);
+    let files = it.written(CAPS);
+    for (name, text) in &files {
+        for secret in secrets.iter().chain(&["ana@example.test"]) {
+            assert!(!text.contains(secret), "{name}: {text}");
+        }
+    }
+}
+
 #[test]
 fn launch_file_ticket_is_redacted() {
     let it = Setup::new();

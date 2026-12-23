@@ -10,7 +10,7 @@ publish = false
 [features]
 default = []
 # The launcher side: it writes files. The client DLL links this crate without it.
-install = ["dep:windows-sys", "dep:zip"]
+install = ["dep:windows-sys", "dep:zeroize", "dep:zip"]
 
 [dependencies]
 base64 = { workspace = true }
@@ -23,6 +23,7 @@ time = { workspace = true, features = ["formatting", "parsing", "serde"] }
 toml = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
 
 sixm-proto = { path = "../../core/proto", version = "0.1.0" }
@@ -31,6 +32,7 @@ sixm-security = { path = "../../core/security", version = "0.1.0" }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, optional = true, features = [
   "Win32_Security_Authorization",
+  "Win32_Security_Credentials",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Registry",
   "Win32_System_SystemServices",

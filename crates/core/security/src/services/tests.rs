@@ -1,4 +1,9 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::{io, thread};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -6,12 +11,15 @@ use serde::de::DeserializeOwned;
 use super::api::*;
 use super::client::{ServicesClient, ServicesError};
 use super::listed::Retry;
+use super::session::{Session, Surroundings};
+use super::store::{Kept, TokenStore};
 use crate::listing::{
     Delist, Heartbeat, HeartbeatAck, LicenseState, ListingMessage, MAX_HEARTBEAT_BYTES,
     MAX_REGISTRATION_BYTES, Registered, Registration, ServerStatus, read, seal,
 };
 use crate::token::license::LICENSE_CERTIFICATE_LEN;
 use crate::{KeyList, PublicKeySet};
+use sixm_telemetry::VirtualClock;
 
 #[test]
 fn retry_schedule_is_5s_15s_interval() {
@@ -69,8 +77,10 @@ fn api_structs_round_trip() {
     same_json::<LoginRequest>(r#"{"email":"a@b.c","password":"p"}"#);
     same_json::<RefreshRequest>(r#"{"refresh_token":"r"}"#);
     same_json::<TokensResponse>(
-        r#"{"access_token":"a","access_expires_at":1,"refresh_token":"r"}"#,
+        r#"{"access_token":"a","access_expires_at":1,"access_expires_in":2,"refresh_token":"r","refresh_expires_at":3}"#,
     );
+    same_json::<ResetMailRequest>(r#"{"email":"a@b.c"}"#);
+    same_json::<ResetRequest>(r#"{"password":"p"}"#);
     same_json::<TicketRequest>(r#"{"server_key":"k"}"#);
     same_json::<TicketResponse>(r#"{"ticket":"t","expires_at":1}"#);
     same_json::<CertificateRequest>(r#"{"server_key":"k"}"#);
@@ -120,4 +130,143 @@ fn api_structs_round_trip() {
         signing_keys: Some(KeyList::from_set(PublicKeySet::embedded())),
     };
     assert_eq!(HeartbeatAck::decode(&ack.encode()), Ok(ack));
+}
+
+#[derive(Default)]
+struct Memory(Mutex<Option<Kept>>);
+
+impl Memory {
+    fn token(&self) -> Option<String> {
+        let kept = self.0.lock().expect("the store");
+        kept.as_ref().map(|it| it.refresh_token.to_string())
+    }
+}
+
+impl TokenStore for Memory {
+    fn load(&self) -> io::Result<Option<Kept>> {
+        Ok(self.0.lock().expect("the store").clone())
+    }
+
+    fn save(&self, kept: &Kept) -> io::Result<()> {
+        *self.0.lock().expect("the store") = Some(kept.clone());
+        Ok(())
+    }
+
+    fn clear(&self) -> io::Result<()> {
+        *self.0.lock().expect("the store") = None;
+        Ok(())
+    }
+}
+
+/// Services that know one player: every pair of tokens has the next number, and only the last one is
+/// good. The path of each request comes out of the channel.
+fn player_services() -> (ServicesClient, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = format!("http://{}", listener.local_addr().expect("an address"));
+    let (send, asked) = channel();
+    thread::spawn(move || {
+        let mut number = 0;
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("a client");
+            let mut reader = BufReader::new(stream.try_clone().expect("the same one"));
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).expect("a line") > 0 {}
+            let length = head.to_lowercase();
+            let length = length.split("content-length: ").nth(1);
+            let length = length.map_or(0, |it| it.lines().next().unwrap().parse().unwrap());
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).expect("a body");
+            let body = String::from_utf8(body).expect("text");
+            let path = head.split(' ').nth(1).expect("a path").to_owned();
+            let is_old = path.ends_with("/refresh") && !body.contains(&format!("\"r{number}\""));
+            let (status, answer) = if is_old {
+                (401, r#"{"error":"invalid_token"}"#.to_owned())
+            } else if path.ends_with("/revoke") {
+                assert!(head.contains(&format!("Bearer a{number}\r\n")), "{head}");
+                (200, String::new())
+            } else {
+                number += 1;
+                let tokens = TokensResponse {
+                    access_token: format!("a{number}"),
+                    access_expires_at: 0,
+                    access_expires_in: 900,
+                    refresh_token: format!("r{number}"),
+                    refresh_expires_at: 77,
+                };
+                (200, serde_json::to_string(&tokens).expect("JSON"))
+            };
+            let length = answer.len();
+            let answer = format!(
+                "HTTP/1.1 {status} x\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{answer}"
+            );
+            stream.write_all(answer.as_bytes()).expect("sent");
+            if send.send(path).is_err() {
+                return;
+            }
+        }
+    });
+    let client = ServicesClient::new(&address, Duration::from_secs(5)).expect("a client");
+    (client, asked)
+}
+
+/// The token has 301, 300 and 299 seconds left. The clock on the wall says 1970 all the time.
+#[test]
+fn refresh_before_expiry() {
+    const SECOND: i64 = 1_000_000;
+    let (client, asked) = player_services();
+    let store = Arc::new(Memory::default());
+    let clock = Arc::new(VirtualClock::new(5 * SECOND, 0));
+    let around = Surroundings {
+        client,
+        store: store.clone(),
+        clock: clock.clone(),
+    };
+    let mut session = Session::login(around, "a@b.c", "p").expect("logged in");
+    assert_eq!(store.token().as_deref(), Some("r1"));
+    assert_eq!((session.email(), session.expires_at()), ("a@b.c", 77));
+    assert!(session.is_kept());
+
+    for (passed, token) in [(599, "a1"), (1, "a2"), (1, "a2")] {
+        clock.advance(passed * SECOND);
+        assert_eq!(session.access_token(), Ok(token));
+    }
+    assert_eq!(store.token().as_deref(), Some("r2"));
+    let asked: Vec<_> = asked.try_iter().collect();
+    assert_eq!(asked, ["/v1/sessions", "/v1/sessions/refresh"]);
+}
+
+#[test]
+fn a_session_goes_on_in_the_next_run_until_it_is_over() {
+    let (client, _asked) = player_services();
+    let store = Arc::new(Memory::default());
+    let around = |client: &ServicesClient| Surroundings {
+        client: client.clone(),
+        store: store.clone(),
+        clock: Arc::new(VirtualClock::new(0, 0)),
+    };
+    drop(Session::login(around(&client), "a@b.c", "p").expect("logged in"));
+    let kept = store.load().expect("a store").expect("a session");
+    let resumed = Session::resume(around(&client), &kept).expect("the same one");
+    assert_eq!(resumed.email(), "a@b.c");
+    assert_eq!(store.token().as_deref(), Some("r2"));
+
+    // Nobody answers: that says nothing about the session.
+    let gone = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = format!("http://{}", gone.local_addr().expect("an address"));
+    drop(gone);
+    let nobody = ServicesClient::new(&address, Duration::from_secs(1)).expect("a client");
+    let kept = store.load().expect("a store").expect("a session");
+    let error = Session::resume(around(&nobody), &kept).expect_err("nobody");
+    assert!(matches!(error, ServicesError::Unreachable(_)), "{error}");
+    assert_eq!(store.token().as_deref(), Some("r2"));
+
+    let mut resumed = Session::resume(around(&client), &kept).expect("the same one");
+    assert_eq!(resumed.logout(), Ok(()));
+    assert_eq!(store.token(), None);
+
+    // The services do not know this one any more.
+    store.save(&kept).expect("saved");
+    let error = Session::resume(around(&client), &kept).expect_err("used up");
+    assert!(matches!(error, ServicesError::Refused { status: 401, .. }));
+    assert_eq!(store.token(), None);
 }
