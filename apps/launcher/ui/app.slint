@@ -175,6 +175,8 @@ export component App inherits Window {
 
     in property <int> channel;
     in property <bool> check-on-start;
+    // There is an update server.
+    in property <bool> can-update;
     in property <string> cef-version;
     in property <bool> include-dumps;
     in property <bool> include-layer-log;
@@ -212,6 +214,8 @@ export component App inherits Window {
     callback forget-layer();
     callback set-channel(int);
     callback set-check-on-start(bool);
+    callback look-for-updates();
+    callback update();
     callback set-include-dumps(bool);
     callback set-include-layer-log(bool);
     callback take-away();
@@ -352,6 +356,8 @@ export component App inherits Window {
                         last: root.last;
                         favorites: root.favorites;
                         versions: root.versions;
+                        can-update: root.can-update;
+                        update => { root.update(); }
                         connect(address) => { root.connect(address); }
                         star(address) => { root.star(address); }
                         setup => { root.go(Screen.setup); }
@@ -388,6 +394,9 @@ export component App inherits Window {
                         layer: root.layer;
                         channel: root.channel;
                         check-on-start: root.check-on-start;
+                        can-update: root.can-update;
+                        is-looking: root.waits.updates;
+                        look-for-updates => { root.look-for-updates(); }
                         client-version: root.versions.client.value;
                         cef-version: root.cef-version;
                         include-dumps: root.include-dumps;

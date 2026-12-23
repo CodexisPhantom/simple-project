@@ -28,6 +28,10 @@ export global Texts {
         if problem == Problem.settings-refused { return @tr("Your settings cannot be saved"); }
         if problem == Problem.report-failed { return @tr("The report could not be written"); }
         if problem == Problem.blind { return @tr("The launcher cannot see whether the game runs"); }
+        if problem == Problem.offline { return @tr("The update server does not answer"); }
+        if problem == Problem.update-refused { return @tr("The update was not installed"); }
+        if problem == Problem.launcher-too-old { return @tr("This launcher is too old"); }
+        if problem == Problem.no-pages { return @tr("The page viewer needs a repair"); }
         ""
     }
 
@@ -54,6 +58,10 @@ export global Texts {
         if problem == Problem.settings-refused { return @tr("Windows does not let the launcher write its settings file."); }
         if problem == Problem.report-failed { return @tr("Windows does not let the launcher write the file."); }
         if problem == Problem.blind { return @tr("The system did not give the list of programs, and files of a running game are never touched."); }
+        if problem == Problem.offline { return @tr("SixM comes from there, and this computer did not get it."); }
+        if problem == Problem.update-refused { return @tr("What the update server sent is not what SixM signed, so nothing was changed."); }
+        if problem == Problem.launcher-too-old { return @tr("The newest SixM needs a newer launcher to start it."); }
+        if problem == Problem.no-pages { return @tr("It shows the menus and pages of a server, and a new copy of it could not be installed."); }
         ""
     }
 
@@ -75,6 +83,10 @@ export global Texts {
         if problem == Problem.refused { return @tr("Try again, or ask the people who run the server."); }
         if problem == Problem.blind { return @tr("Close the game and try again. If it stays, restart the computer."); }
         if problem == Problem.report-failed { return @tr("Free some space on the disk, then try again."); }
+        if problem == Problem.offline { return @tr("Check your connection, then try again. You can also go on without it and install SixM later."); }
+        if problem == Problem.update-refused { return @tr("Try again later. If it stays, copy this message and send it to us."); }
+        if problem == Problem.launcher-too-old { return @tr("Download the new launcher from where you got this one."); }
+        if problem == Problem.no-pages { return @tr("Try again later, or start anyway: you can play, but a server that needs its pages may not work."); }
         ""
     }
 
@@ -102,13 +114,14 @@ export global Texts {
         if verdict == Verdict.missing { return @tr("Not installed"); }
         if verdict == Verdict.unsupported { return @tr("Not supported yet"); }
         if verdict == Verdict.looking { return @tr("Looking for it"); }
+        if verdict == Verdict.arriving { return @tr("On its way, {}%", other); }
         if verdict == Verdict.not-started { return @tr("Not started yet"); }
         ""
     }
 
     public pure function verdict-tone(verdict: Verdict) -> Tone {
         if verdict == Verdict.current { return Tone.good; }
-        if verdict == Verdict.unknown || verdict == Verdict.not-started || verdict == Verdict.looking { return Tone.calm; }
+        if verdict == Verdict.unknown || verdict == Verdict.not-started || verdict == Verdict.looking || verdict == Verdict.arriving { return Tone.calm; }
         if verdict == Verdict.refused || verdict == Verdict.missing || verdict == Verdict.unsupported { return Tone.bad; }
         Tone.warn
     }
@@ -118,6 +131,9 @@ export global Texts {
         if notice == Notice.game-saved { return @tr("The game is found"); }
         if notice == Notice.copy-removed { return @tr("The copy is removed"); }
         if notice == Notice.taken-away { return @tr("SixM is removed"); }
+        if notice == Notice.up-to-date { return @tr("SixM is up to date"); }
+        if notice == Notice.update-there { return @tr("There is an update"); }
+        if notice == Notice.updated { return @tr("SixM is installed"); }
         ""
     }
 
@@ -155,7 +171,7 @@ export global Texts {
     public pure function question-note(question: Question) -> string {
         if question == Question.channel { return @tr("Updates come from that channel from now on. Your settings and servers stay."); }
         if question == Question.remove-copy { return @tr("It is in a folder of the layer. The launcher deletes this one file and nothing else."); }
-        if question == Question.take-away { return @tr("This deletes the SixM files from the mods folders, and the sixm:// links stop working. The layer, the game and your settings stay."); }
+        if question == Question.take-away { return @tr("This deletes the SixM files from the mods folders and the page viewer, and the sixm:// links stop working. The layer, the game and your settings stay."); }
         if question == Question.link { return @tr("Connect only if you know this server. It sends programs that run in your game."); }
         if question == Question.restart { return @tr("The game is running. The launcher closes it and starts it again."); }
         ""

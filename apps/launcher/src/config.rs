@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use serde::Deserialize;
+use sixm_layers::manifest::Accepted;
 use sixm_layers::{Channel, ConnectTarget, LayerId, LayerRecord};
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
@@ -86,7 +87,9 @@ pub struct Updates {
     /// (launcher.md §7.1).
     pub last_sequence_stable: u64,
     pub last_sequence_beta: u64,
-    pub manifest_sha256: String,
+    /// Their digests: two manifests may not have the same number.
+    pub manifest_sha256_stable: String,
+    pub manifest_sha256_beta: String,
 }
 
 impl Default for Updates {
@@ -96,7 +99,8 @@ impl Default for Updates {
             last_check: String::new(),
             last_sequence_stable: 0,
             last_sequence_beta: 0,
-            manifest_sha256: String::new(),
+            manifest_sha256_stable: String::new(),
+            manifest_sha256_beta: String::new(),
         }
     }
 }
@@ -114,6 +118,34 @@ impl Default for Report {
             include_dumps: true,
             include_layer_log: true,
         }
+    }
+}
+
+impl Updates {
+    /// The newest manifest of `channel` that was accepted.
+    pub fn last(&self, channel: Channel) -> Option<Accepted> {
+        let (sequence, digest) = match channel {
+            Channel::Stable => (self.last_sequence_stable, &self.manifest_sha256_stable),
+            Channel::Beta => (self.last_sequence_beta, &self.manifest_sha256_beta),
+        };
+        let sha256 = digest.clone().try_into().ok()?;
+        Some(Accepted { sequence, sha256 })
+    }
+
+    /// Remembers that one was accepted.
+    pub fn accept(&mut self, channel: Channel, accepted: Accepted, now: String) {
+        let digest = accepted.sha256.to_string();
+        match channel {
+            Channel::Stable => {
+                self.last_sequence_stable = accepted.sequence;
+                self.manifest_sha256_stable = digest;
+            }
+            Channel::Beta => {
+                self.last_sequence_beta = accepted.sequence;
+                self.manifest_sha256_beta = digest;
+            }
+        }
+        self.last_check = now;
     }
 }
 
@@ -219,11 +251,13 @@ impl Settings {
             &["updates", "last_sequence_beta"],
             sequence(updates.last_sequence_beta),
         );
-        put(
-            document,
-            &["updates", "manifest_sha256"],
-            &*updates.manifest_sha256,
-        );
+        let digests = [
+            ("manifest_sha256_stable", &updates.manifest_sha256_stable),
+            ("manifest_sha256_beta", &updates.manifest_sha256_beta),
+        ];
+        for (key, digest) in digests {
+            put(document, &["updates", key], &**digest);
+        }
         put(
             document,
             &["report", "include_dumps"],

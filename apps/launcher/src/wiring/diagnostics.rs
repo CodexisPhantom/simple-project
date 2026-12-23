@@ -8,7 +8,7 @@ use std::{env, fs, io};
 
 use sixm_layers::process::require_closed;
 use sixm_layers::report::{self, ReportRequest};
-use sixm_layers::{InstallPlan, ModsFolders, Shadowing, install, shadow, status};
+use sixm_layers::{InstallPlan, ModsFolders, Shadowing, cef, install, shadow, status};
 
 use super::{Shell, list};
 use crate::config;
@@ -132,9 +132,12 @@ impl Shell {
             return;
         };
         let probe = self.places.probe.clone();
+        let bundles = self.places.data.join("cef");
         let job = move || {
             require_closed(&*probe, profile, &root)?;
-            install::uninstall(&InstallPlan::new(&folders), &[])
+            let files = install::uninstall(&InstallPlan::new(&folders), &[])?;
+            cef::remove_others(&bundles, None);
+            Ok(files)
         };
         self.wait(|it| it.taking_away = true);
         self.work(job, |shell, done| {
@@ -148,6 +151,7 @@ impl Shell {
                             mods_folder: std::mem::take(&mut it.install.mods_folder),
                             ..config::Install::default()
                         };
+                        it.cef = config::Cef::default();
                     });
                 }
                 Err(error) => shell.failed(&error),
@@ -279,11 +283,19 @@ impl Shell {
     /// An error of the layer crate as the window explains it.
     pub(super) fn failed(&self, error: &sixm_layers::Error) {
         use sixm_layers::Error;
+        use sixm_layers::manifest::ManifestError;
         tracing::warn!(%error, "failed");
         let (problem, subject) = match error {
             Error::LayerRuns { exe, .. } => (Problem::LayerRuns, exe.as_str()),
             Error::Processes(_) => (Problem::Blind, ""),
             Error::Report(_) => (Problem::ReportFailed, ""),
+            Error::Source { .. } => (Problem::Offline, ""),
+            Error::Manifest(ManifestError::LauncherTooOld(_)) => (Problem::LauncherTooOld, ""),
+            Error::Length { .. }
+            | Error::DigestMismatch { .. }
+            | Error::Manifest(_)
+            | Error::Archive { .. }
+            | Error::ArchiveEntry { .. } => (Problem::UpdateRefused, ""),
             _ => (Problem::FolderRefused, ""),
         };
         self.trouble(problem, subject, error.to_string());

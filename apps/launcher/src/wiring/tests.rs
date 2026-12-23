@@ -3,8 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
+use sixm_layers::update::{Body, UpdateSource};
 use slint::Model;
 use slint::platform::software_renderer::MinimalSoftwareWindow;
 
@@ -16,6 +18,10 @@ use crate::ui::{Candidate, Layer, LayerState, Notice, SpotKind, Verdict, Wanted}
 
 #[path = "../../../../crates/adapters/layers/tests/common/mod.rs"]
 mod common;
+#[path = "../../../../crates/adapters/layers/tests/common/server.rs"]
+mod server;
+
+use server::Server;
 
 /// A window as the program makes it: with nothing in it.
 fn open() -> (App, Rc<MinimalSoftwareWindow>) {
@@ -49,6 +55,7 @@ fn places(folder: &Path) -> Places {
         probe: Arc::new(Quiet),
         data: folder.to_owned(),
         exports: vec![folder.join("exports")],
+        updates: None,
         environment,
     }
 }
@@ -375,6 +382,180 @@ fn a_copy_of_sixm_goes_after_the_question() {
     shell.finish_jobs();
     assert_eq!(app.get_trouble().problem, Problem::NoClient);
     assert_eq!(app.get_screen(), Screen::Home);
+}
+
+/// The window of a user whose launcher knows an update server.
+fn with_server(app: &App, folder: &Path, server: Server) -> (Rc<Shell>, Arc<Server>) {
+    struct Shared(Arc<Server>);
+    impl UpdateSource for Shared {
+        fn open(&self, channel: Channel, name: &str) -> std::io::Result<Body> {
+            self.0.open(channel, name)
+        }
+    }
+    let root = layer(folder);
+    let server = Arc::new(server);
+    let updates = Updates {
+        source: Box::new(Shared(Arc::clone(&server))),
+        anchors: vec![server::anchor()],
+        turn: Mutex::default(),
+    };
+    let places = Places {
+        updates: Some(Arc::new(updates)),
+        ..places(folder)
+    };
+    let shell = Shell::new(app, places);
+    shell.look_into(root);
+    shell.finish_jobs();
+    find_game(app, &shell, folder);
+    (shell, server)
+}
+
+fn client(shell: &Shell) -> PathBuf {
+    let (_, _, folders) = shell.in_use().expect("a layer");
+    folders.install.join("sixm-client.dll")
+}
+
+/// The layer of these tests is no program, so this is as far as a start gets.
+const STARTED: Problem = Problem::NotStarted;
+
+#[test]
+fn the_launcher_installs_and_renews_the_client() {
+    let folder = folder("update");
+    fs::create_dir_all(folder.join("AppData").join("larp")).expect("folders");
+    let (app, _window) = open();
+    let old = common::dll("SixM", "0.1.0");
+    let (shell, server) = with_server(&app, &folder, Server::offering(1, ("0.1.0", &old), None));
+    assert!(app.get_can_update());
+    assert_eq!(app.get_versions().client.verdict, Verdict::Missing);
+
+    app.invoke_look_for_updates();
+    assert!(app.get_waits().updates);
+    shell.finish_jobs();
+    assert_eq!(app.get_waits(), Waits::default());
+    assert_eq!(app.get_notice(), Notice::UpdateThere);
+    assert!(!client(&shell).exists(), "only asked so far");
+
+    app.invoke_update();
+    assert_eq!(app.get_versions().client.verdict, Verdict::Arriving);
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().details, "");
+    assert_eq!(app.get_notice(), Notice::Updated);
+    assert_eq!(fs::read(client(&shell)).expect("installed"), old);
+    assert_eq!(app.get_versions().client.verdict, Verdict::Current);
+    let settings = saved(&folder);
+    assert_eq!(settings.install.client_version, "0.1.0");
+    assert_eq!(settings.updates.last_sequence_stable, 1);
+    assert!(settings.updates.last(Channel::Stable).is_some());
+    assert!(settings.updates.last(Channel::Beta).is_none());
+    assert!(settings.updates.last_check.ends_with('Z'));
+    let left = fs::read_dir(folder.join("updates")).expect("a folder");
+    assert_eq!(left.count(), 0);
+    app.invoke_look_for_updates();
+    shell.finish_jobs();
+    assert_eq!(app.get_notice(), Notice::UpToDate);
+
+    // The next one comes on the way to a server.
+    let new = common::dll("SixM", "0.2.0");
+    server.offer(2, ("0.2.0", &new), None);
+    app.invoke_look_for_updates();
+    shell.finish_jobs();
+    assert_eq!(app.get_versions().client.other, "0.2.0");
+    app.invoke_connect("play.example.net".into());
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, STARTED);
+    assert_eq!(fs::read(client(&shell)).expect("installed"), new);
+
+    // One that does not come keeps nobody from playing with what is there.
+    server.offer(3, ("0.3.0", &old), None);
+    app.invoke_look_for_updates();
+    shell.finish_jobs();
+    server.fail(2);
+    app.invoke_connect("play.example.net".into());
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, STARTED);
+    assert_eq!(server.failures.load(Ordering::Relaxed), 0, "it was asked");
+    assert_eq!(fs::read(client(&shell)).expect("still there"), new);
+
+    // Older than one that was there before.
+    server.offer(1, ("0.1.0", &old), None);
+    app.invoke_look_for_updates();
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::UpdateRefused);
+    assert_eq!(saved(&folder).updates.last_sequence_stable, 3);
+}
+
+#[test]
+fn without_a_connection_the_client_can_come_later() {
+    let folder = folder("offline");
+    fs::create_dir_all(folder.join("AppData").join("larp")).expect("folders");
+    let (app, _window) = open();
+    let dll = common::dll("SixM", "0.1.0");
+    let (shell, server) = with_server(&app, &folder, Server::offering(1, ("0.1.0", &dll), None));
+    server.fail(2);
+    app.invoke_connect("play.example.net".into());
+    assert_eq!(app.get_screen(), Screen::Progress);
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::Offline);
+    assert_eq!(app.get_screen(), Screen::Home);
+    assert!(app.get_can_retry());
+    app.invoke_retry();
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, STARTED);
+    assert!(client(&shell).exists());
+}
+
+#[test]
+fn a_user_who_turns_back_stops_the_download() {
+    let folder = folder("turn-back");
+    fs::create_dir_all(folder.join("AppData").join("larp")).expect("folders");
+    let (app, _window) = open();
+    // Long enough for a second piece after the launcher heard of the first.
+    let dll = vec![7; 64 << 20];
+    let (shell, _) = with_server(&app, &folder, Server::offering(1, ("0.1.0", &dll), None));
+    app.invoke_connect("play.example.net".into());
+    app.invoke_cancel_trip();
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::None);
+    assert!(!client(&shell).exists());
+    assert!(!app.get_is_travelling());
+}
+
+#[test]
+fn a_broken_bundle_is_repaired_or_left_out() {
+    let folder = folder("pages");
+    let (app, _window) = open();
+    let dll = common::dll("SixM", "0.1.0");
+    let bundle = server::archive(&[("libcef.dll", b"the browser")]);
+    let server = Server::offering(1, ("0.1.0", &dll), Some(("133.0.0", &bundle)));
+    let (shell, server) = with_server(&app, &folder, server);
+    let file = client(&shell);
+    fs::create_dir_all(file.parent().expect("a folder")).expect("folders");
+    fs::write(&file, &dll).expect("a file");
+    shell.look_at_copies();
+    shell.finish_jobs();
+    // Nobody needs the bundle.
+    app.invoke_connect("play.example.net".into());
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, STARTED);
+    assert!(!folder.join("cef").exists());
+
+    let status = folder.join("cef-status.toml");
+    fs::write(&status, "state = \"missing\"\nexpected = \"133.0.0\"\n").expect("a file");
+    server.fail(2);
+    app.invoke_connect("play.example.net".into());
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::NoPages);
+    app.invoke_retry();
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, STARTED, "without pages");
+
+    app.invoke_connect("play.example.net".into());
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, STARTED);
+    assert!(folder.join("cef/133.0.0/version.txt").is_file());
+    assert!(!status.exists());
+    assert_eq!(app.get_cef_version(), "133.0.0");
+    assert!(saved(&folder).cef.installed);
 }
 
 /// Tests that start a program take turns: Linux does not run a file while another process has it open
