@@ -8,14 +8,13 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
 use crate::layer::{Evidence, LayerId, LayerProfile};
 use crate::locate::{Environment, exe_candidates, find_executable};
+use crate::pe::has_version_resource;
 use crate::profile::all_profiles;
 
 /// Result of fingerprinting one candidate layer root.
@@ -175,8 +174,8 @@ fn matches_profile(root: &Path, profile: &LayerProfile) -> bool {
         return false;
     }
     match fingerprint.version_resource {
-        Evidence::Present => pe_has_version_resource(&executable).unwrap_or(false),
-        Evidence::Absent => !pe_has_version_resource(&executable).unwrap_or(false),
+        Evidence::Present => has_version_resource(&executable).unwrap_or(false),
+        Evidence::Absent => !has_version_resource(&executable).unwrap_or(false),
         Evidence::ToMeasure => true,
     }
 }
@@ -233,233 +232,12 @@ pub fn digest(root: &Path) -> FingerprintDigest {
     FingerprintDigest(hasher.finalize().into())
 }
 
-fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    let slice = bytes.get(offset..offset.checked_add(2)?)?;
-    Some(u16::from_le_bytes([slice[0], slice[1]]))
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice = bytes.get(offset..offset.checked_add(4)?)?;
-    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
-}
-
-fn resource_directory_has_version(resource: &[u8]) -> bool {
-    const RT_VERSION: u32 = 16;
-    let named = read_u16(resource, 12);
-    let ids = read_u16(resource, 14);
-    let (Some(named), Some(ids)) = (named, ids) else {
-        return false;
-    };
-    let total = u32::from(named) + u32::from(ids);
-    for index in 0..total {
-        let Some(entry) = 16usize.checked_add((index as usize).saturating_mul(8)) else {
-            return false;
-        };
-        let Some(name_or_id) = read_u32(resource, entry) else {
-            return false;
-        };
-        if name_or_id == RT_VERSION {
-            return true;
-        }
-    }
-    false
-}
-
-/// Whether the PE image at `path` has an `RT_VERSION` resource (a version resource).
-fn pe_has_version_resource(path: &Path) -> std::io::Result<bool> {
-    let mut file = File::open(path)?;
-    let mut header = vec![0u8; 64 * 1024];
-    let read = file.read(&mut header)?;
-    header.truncate(read);
-    let Some(e_lfanew) = read_u32(&header, 0x3c).map(|value| value as usize) else {
-        return Ok(false);
-    };
-    if header.get(e_lfanew..e_lfanew.saturating_add(4)) != Some(b"PE\0\0") {
-        return Ok(false);
-    }
-    let coff = e_lfanew + 4;
-    let Some(sections) = read_u16(&header, coff + 2) else {
-        return Ok(false);
-    };
-    let Some(optional_size) = read_u16(&header, coff + 16) else {
-        return Ok(false);
-    };
-    let optional = coff + 20;
-    let magic = read_u16(&header, optional).unwrap_or(0);
-    let (number_of_rva_and_sizes_offset, data_directories_offset) = match magic {
-        0x10b => (92usize, 96usize),
-        0x20b => (108usize, 112usize),
-        _ => return Ok(false),
-    };
-    if usize::from(optional_size) < data_directories_offset + 3 * 8 {
-        return Ok(false);
-    }
-    let dirs = optional.saturating_add(data_directories_offset);
-    let Some(number_of_rva_and_sizes) = read_u32(
-        &header,
-        optional.saturating_add(number_of_rva_and_sizes_offset),
-    ) else {
-        return Ok(false);
-    };
-    if number_of_rva_and_sizes < 3 {
-        return Ok(false);
-    }
-    let Some(resource_rva) = read_u32(&header, dirs.saturating_add(2 * 8)) else {
-        return Ok(false);
-    };
-    let Some(resource_size) = read_u32(&header, dirs.saturating_add(2 * 8 + 4)) else {
-        return Ok(false);
-    };
-    if resource_rva == 0 || resource_size == 0 {
-        return Ok(false);
-    }
-    let Some(section_table) = optional.checked_add(usize::from(optional_size)) else {
-        return Ok(false);
-    };
-    for index in 0..usize::from(sections) {
-        let Some(section) = section_table.checked_add(index.saturating_mul(40)) else {
-            break;
-        };
-        let Some(virtual_size) = read_u32(&header, section + 8) else {
-            break;
-        };
-        let Some(virtual_address) = read_u32(&header, section + 12) else {
-            break;
-        };
-        let Some(raw_size) = read_u32(&header, section + 16) else {
-            break;
-        };
-        let Some(raw_offset) = read_u32(&header, section + 20) else {
-            break;
-        };
-        let span = virtual_size.max(raw_size);
-        if resource_rva >= virtual_address && resource_rva < virtual_address.saturating_add(span) {
-            let file_offset =
-                u64::from(raw_offset).saturating_add(u64::from(resource_rva - virtual_address));
-            if file.seek(SeekFrom::Start(file_offset)).is_err() {
-                return Ok(false);
-            }
-            let size = usize::try_from(resource_size.min(16 * 1024 * 1024)).unwrap_or(0);
-            let mut resource = vec![0u8; size];
-            let read = file.read(&mut resource)?;
-            resource.truncate(read);
-            return Ok(resource_directory_has_version(&resource));
-        }
-    }
-    Ok(false)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Detection, detect, pe_has_version_resource, resource_directory_has_version};
+    use super::{Detection, detect};
     use crate::layer::LayerId;
     use crate::locate::Environment;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!(
-            "sixm-layers-detect-{tag}-{}-{id}",
-            std::process::id()
-        ))
-    }
-
-    fn touch(path: &Path) {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("create parent");
-        }
-        std::fs::write(path, b"fixture").expect("write fixture file");
-    }
-
-    #[test]
-    fn resource_directory_detects_version_type() {
-        let mut resource = vec![0u8; 16 + 8];
-        resource[14] = 1; // one id entry
-        resource[16..20].copy_from_slice(&16u32.to_le_bytes());
-        assert!(resource_directory_has_version(&resource));
-        resource[16..20].copy_from_slice(&3u32.to_le_bytes());
-        assert!(!resource_directory_has_version(&resource));
-    }
-
-    #[test]
-    fn non_pe_file_has_no_version_resource() {
-        let root = temp_dir("non-pe");
-        touch(&root.join("fake.exe"));
-        assert!(!pe_has_version_resource(&root.join("fake.exe")).expect("read fake"));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    fn synthetic_pe(resource_ids: &[u32], number_of_rva_and_sizes: u32) -> Vec<u8> {
-        const E_LFANEW: usize = 0x40;
-        const OPTIONAL_SIZE: u16 = 0xE0;
-        const RAW_OFFSET: usize = 0x200;
-        let coff = E_LFANEW + 4;
-        let optional = coff + 20;
-        let section_table = optional + usize::from(OPTIONAL_SIZE);
-        let resource_directory = optional + 96 + 2 * 8;
-
-        let mut resource = vec![0u8; 16 + 8 * resource_ids.len()];
-        resource[12..14].copy_from_slice(&0u16.to_le_bytes());
-        resource[14..16].copy_from_slice(&(resource_ids.len() as u16).to_le_bytes());
-        for (index, id) in resource_ids.iter().enumerate() {
-            let entry = 16 + index * 8;
-            resource[entry..entry + 4].copy_from_slice(&id.to_le_bytes());
-        }
-
-        let mut image = vec![0u8; RAW_OFFSET + resource.len()];
-        image[0x3c..0x40].copy_from_slice(&(E_LFANEW as u32).to_le_bytes());
-        image[E_LFANEW..E_LFANEW + 4].copy_from_slice(b"PE\0\0");
-        image[coff + 2..coff + 4].copy_from_slice(&1u16.to_le_bytes());
-        image[coff + 16..coff + 18].copy_from_slice(&OPTIONAL_SIZE.to_le_bytes());
-        image[optional..optional + 2].copy_from_slice(&0x10bu16.to_le_bytes());
-        image[optional + 92..optional + 96].copy_from_slice(&number_of_rva_and_sizes.to_le_bytes());
-        image[resource_directory..resource_directory + 4].copy_from_slice(&0x1000u32.to_le_bytes());
-        image[resource_directory + 4..resource_directory + 8]
-            .copy_from_slice(&(resource.len() as u32).to_le_bytes());
-        image[section_table..section_table + 8].copy_from_slice(b".rsrc\0\0\0");
-        image[section_table + 8..section_table + 12]
-            .copy_from_slice(&(resource.len() as u32).to_le_bytes());
-        image[section_table + 12..section_table + 16].copy_from_slice(&0x1000u32.to_le_bytes());
-        image[section_table + 16..section_table + 20]
-            .copy_from_slice(&(resource.len() as u32).to_le_bytes());
-        image[section_table + 20..section_table + 24]
-            .copy_from_slice(&(RAW_OFFSET as u32).to_le_bytes());
-        image[RAW_OFFSET..RAW_OFFSET + resource.len()].copy_from_slice(&resource);
-        image
-    }
-
-    #[test]
-    fn pe_version_resource_requires_rt_version() {
-        let root = temp_dir("pe-version");
-        std::fs::create_dir_all(&root).expect("create root");
-        let version_path = root.join("version.exe");
-        std::fs::write(&version_path, synthetic_pe(&[16], 16)).expect("write version pe");
-        assert!(pe_has_version_resource(&version_path).expect("read version pe"));
-        let icon_path = root.join("icon.exe");
-        std::fs::write(&icon_path, synthetic_pe(&[3], 16)).expect("write icon pe");
-        assert!(!pe_has_version_resource(&icon_path).expect("read icon pe"));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn pe_without_three_data_directories_has_no_version_resource() {
-        let root = temp_dir("pe-few-dirs");
-        std::fs::create_dir_all(&root).expect("create root");
-        let few_path = root.join("few-dirs.exe");
-        std::fs::write(&few_path, synthetic_pe(&[16], 2)).expect("write few-dirs pe");
-        assert!(!pe_has_version_resource(&few_path).expect("read few-dirs pe"));
-
-        let mut short_header = synthetic_pe(&[16], 16);
-        let coff = 0x40 + 4;
-        short_header[coff + 16..coff + 18].copy_from_slice(&(96u16 + 8).to_le_bytes());
-        let short_path = root.join("short-optional.exe");
-        std::fs::write(&short_path, short_header).expect("write short-optional pe");
-        assert!(!pe_has_version_resource(&short_path).expect("read short-optional pe"));
-        let _ = std::fs::remove_dir_all(root);
-    }
+    use std::path::Path;
 
     #[test]
     #[ignore = "spike 11 evidence: reads real release folders named by SIXM_SPIKE11_*_ROOT"]
