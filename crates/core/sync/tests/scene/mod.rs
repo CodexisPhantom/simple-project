@@ -32,12 +32,23 @@ impl Client {
         view: &View<'_>,
         send: impl FnMut(&[u8]),
     ) -> SnapshotStats {
+        self.snapshot_within(usize::MAX, tick, view, send)
+    }
+
+    /// The same, in at most `room` bytes.
+    pub fn snapshot_within(
+        &mut self,
+        room: usize,
+        tick: Tick,
+        view: &View<'_>,
+        send: impl FnMut(&[u8]),
+    ) -> SnapshotStats {
         let header = self.builder.begin(tick, self.ring.newest_acked());
         self.last = header.seq;
         let baseline = header.baseline.and_then(|seq| self.ring.baseline(seq));
         let stats = self
             .builder
-            .write_datagrams(&header, view, |handle| baseline?.state(handle), send)
+            .write_datagrams(&header, view, room, |handle| baseline?.state(handle), send)
             .expect("snapshot");
         self.ring.push(header.seq, self.builder.sent());
         stats
@@ -126,6 +137,11 @@ impl Scene {
 
     /// Sends a snapshot against the newest acked one.
     pub fn snapshot(&mut self, send: impl FnMut(&[u8])) -> SnapshotStats {
+        self.snapshot_within(usize::MAX, send)
+    }
+
+    /// The same, in at most `room` bytes.
+    pub fn snapshot_within(&mut self, room: usize, send: impl FnMut(&[u8])) -> SnapshotStats {
         self.occupants.refresh(&self.world);
         let view = View {
             world: &self.world,
@@ -133,7 +149,7 @@ impl Scene {
             entities: &self.entities,
             handles: &self.handles,
         };
-        self.client.snapshot(Tick(1), &view, send)
+        self.client.snapshot_within(room, Tick(1), &view, send)
     }
 
     /// Makes the last snapshot the baseline.

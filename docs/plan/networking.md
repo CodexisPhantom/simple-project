@@ -721,6 +721,8 @@ Selection rules, in order:
 3. Include only entities in the same routing bucket (D17; a bucket is a separate world, added in M6).
 4. Fill the rest by distance from the focus point — the client's ped, or the camera when detached —
    nearest first, ties broken by `EntityId`, so the choice is deterministic and stable across ticks.
+   Places are per kind, but the order is by distance alone: a snapshot that gets too long (§10.4)
+   leaves out its last records, and those must be the farthest.
 5. Apply hysteresis against the previous set: a member stays while inside `1.2 r`, a newcomer enters
    only inside `r`. With more entities than places, `r` is the distance of the last one that fits;
    otherwise it is `cell_size_m`, the distance a 3×3 query covers in every direction.
@@ -844,6 +846,24 @@ budget in Tests).
 Levers if M9 says the budget is wrong, in order: lower `n_ped` (linear), drop remote snapshots to
 15 Hz (0.75×), send velocity and health only on change (already the mask's job), cut the ped offset to
 11 bits per axis (±8 m at 11 bits is 4 cm, still 12× inside D1).
+
+### 10.4 The ceiling
+
+`budget_bytes_per_s` (*initial 20 480, tune in M9*) bounds the datagrams of one client. `sixm-sync::budget`
+counts what the simulation hands to the link, without the overhead of QUIC and UDP. Messages of the
+control stream are not in it: they must arrive, and have limits of their own.
+
+- The echo always goes out, since the client needs it for its own entities. It is counted first.
+- A snapshot gets what is left. When that is too little, it leaves out the records at the end, the most
+  distant ones. When it is less than one datagram of 64 bytes, the snapshot is skipped. A record is
+  whole or not there, and later snapshots are encoded against what was really sent.
+- What a client did not use in the last second it may use at once, so the first full snapshots after a
+  join are not cut. After that the budget comes back tick by tick, and a client over its ceiling gets a
+  little less in each snapshot instead of everything in one half of the second.
+
+An entity that is left out keeps its last state on the client, and is taken off the screen after 60
+snapshots without it (§8). A saturated set of moving entities fits (§10.3), but not when every one of
+its 16 vehicles carries passengers as well: that is 136 B more per snapshot.
 
 ## 11. Protocol version and compatibility
 
@@ -1277,11 +1297,13 @@ impl InterpolationClock {
 }
 
 // sixm-sync::budget
-pub struct BandwidthBudget { pub ceiling_bytes_per_s: u32 }   // 20 480 initial, §10.3
+pub struct BandwidthBudget;                       // one per client, §10.4
 impl BandwidthBudget {
-    pub fn allow(&self, snapshot_bytes: usize, period: Duration) -> bool;
-    pub fn observe(&mut self, snapshot_bytes: usize, period: Duration);
-    pub fn utilisation(&self) -> f32;
+    pub fn new(ceiling: u32, now: Tick) -> Self;
+    pub fn advance(&mut self, now: Tick);         // once per tick
+    pub fn sent(&mut self, bytes: usize);
+    pub fn left(&self) -> usize;                  // the room of the next snapshot
+    pub fn last_second(&self) -> u32;
 }
 
 // sixm-world::store and grid
@@ -1390,7 +1412,7 @@ n_vehicle = 16
 interest_hz = 5            # §8
 require_same_build = true  # §11
 game_build = "1794606036-7e4cf638cd8febe3"  # the server's build, §11; unset = not checked, with a warning
-budget_bytes_per_s = 20480 # §10.3
+budget_bytes_per_s = 20480 # §10.4
 spawn_position = [0.0, 0.0, 0.0]  # where new players appear, in metres
 allow_client_create = false       # §7.6: client entity creation, default deny
 max_vehicles_per_bucket = 256     # §7.6, initial

@@ -8,7 +8,7 @@ use sixm_proto::{
 };
 use sixm_world::World;
 
-use crate::config::SnapshotConfig;
+use crate::config::{MIN_DATAGRAM_PAYLOAD, SnapshotConfig};
 use crate::state::{EntityState, Occupants};
 
 /// What a snapshot is made from.
@@ -53,6 +53,8 @@ pub struct SnapshotStats {
     /// Entities left out because they are gone or were not announced to the client: one handle
     /// it does not know would make it drop the rest of the datagram.
     pub unknown: usize,
+    /// Entities left out because the snapshot was long enough without them.
+    pub over_budget: usize,
     /// Entities left out because they are outside the coordinates the wire can carry
     /// (networking.md, open question 11).
     pub out_of_range: usize,
@@ -95,10 +97,14 @@ impl SnapshotBuilder {
     /// was not in there. Every datagram carries the header, so losing one loses only its own
     /// records. An unchanged entity still has a record, of 24 bits; a client that sees nobody
     /// still gets the header.
+    ///
+    /// All of them together have at most `room` bytes, or 64 if that is less: any record fits in
+    /// those. The entities at the end, which matter least, are left out for it.
     pub fn write_datagrams(
         &mut self,
         header: &SnapshotHeader,
         view: &View<'_>,
+        room: usize,
         baseline: impl Fn(EntityHandle) -> Option<EntityState>,
         mut send: impl FnMut(&[u8]),
     ) -> Result<SnapshotStats> {
@@ -123,8 +129,11 @@ impl SnapshotBuilder {
 
         let (mut datagrams, mut bytes, mut full, mut record_bits) = (0, 0, 0, 0);
         loop {
-            let mut out = SnapshotEncoder::new(&mut self.scratch[..self.payload], header)?;
-            let room = out.free_bits();
+            // Shorter only where the budget ends: a record fits, or is not begun.
+            let payload = self.payload.min(room.saturating_sub(bytes));
+            let payload = payload.max(MIN_DATAGRAM_PAYLOAD);
+            let mut out = SnapshotEncoder::new(&mut self.scratch[..payload], header)?;
+            let free = out.free_bits();
             while let Some((entity, handle, now)) = waiting.peek() {
                 let (entity, handle) = (*entity, *handle);
                 let base = baseline(handle);
@@ -139,22 +148,23 @@ impl SnapshotBuilder {
                 });
                 waiting.next();
             }
-            record_bits += room - out.free_bits();
+            record_bits += free - out.free_bits();
             let datagram = out.finish()?;
             datagrams += 1;
             bytes += datagram.len();
             send(datagram);
-            if waiting.peek().is_none() {
+            if waiting.peek().is_none() || room.saturating_sub(bytes) < MIN_DATAGRAM_PAYLOAD {
                 break;
             }
         }
-        drop(waiting);
+        let over_budget = waiting.count();
         Ok(SnapshotStats {
             datagrams,
             bytes,
             records: self.sent.len(),
             full,
             record_bits,
+            over_budget,
             ..stats
         })
     }

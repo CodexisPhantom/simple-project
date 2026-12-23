@@ -19,7 +19,8 @@
 //! creations.
 //!
 //! # Entry points
-//! [`Players`] (module `players`), which runs all the others for the players of a server;
+//! [`Players`] and [`Outflow`] (module `players`), which runs all the others for the players of a
+//! server;
 //! [`Replica`] and [`Known`] (module `replica`), what a client knows of that server;
 //! [`InterpolationBuffer`] and [`InterpolationClock`] (module `interpolation`), where and when it
 //! shows that; [`TickClock`] and [`TickTime`] (module `clock`), the time of the server;
@@ -30,12 +31,13 @@
 //! [`Validator`], [`Update`] and [`Verdict`] (module `validate`); [`InterestSet`]
 //! and [`InterestDiff`] (module `interest`);
 //! [`SnapshotBuilder`], [`View`] and [`SnapshotStats`] (module `snapshot`); [`BaselineRing`]
-//! (module `baseline`); [`EntityState`] and [`Occupants`] (module `state`); [`SnapshotConfig`],
+//! (module `baseline`); [`BandwidthBudget`] (module `budget`); [`EntityState`] and [`Occupants`] (module `state`); [`SnapshotConfig`],
 //! [`InterestConfig`], [`CreateConfig`], [`EnvironmentConfig`],
 //! [`OwnershipConfig`], [`PlayersConfig`] and [`Limits`] (module `config`).
 #![forbid(unsafe_code)]
 
 pub mod baseline;
+pub mod budget;
 pub mod clock;
 pub mod config;
 pub mod create;
@@ -51,6 +53,7 @@ pub mod state;
 pub mod validate;
 
 pub use baseline::BaselineRing;
+pub use budget::BandwidthBudget;
 pub use clock::{TickClock, TickTime};
 pub use config::{
     CreateConfig, EnvironmentConfig, InterestConfig, Limits, OwnershipConfig, PlayersConfig,
@@ -62,7 +65,7 @@ pub use intake::{Intake, Screened};
 pub use interest::{InterestDiff, InterestSet};
 pub use interpolation::{InterpolationBuffer, InterpolationClock, Rates, Shown, Source, between};
 pub use ownership::{Notice, OwnershipTable, seat_position, simulator, spawn_ped};
-pub use players::Players;
+pub use players::{Outflow, Players};
 pub use replica::{Known, Received, Replica};
 pub use snapshot::{Sent, SnapshotBuilder, SnapshotStats, View};
 pub use state::{EntityState, Occupants};

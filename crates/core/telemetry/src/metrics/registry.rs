@@ -113,6 +113,13 @@ pub mod names {
     pub const SERVER_ENTITY_CREATE_DENIED_TOTAL: &str = "sixm_server_entity_create_denied_total";
     /// Entities spawned by the server.
     pub const SERVER_ENTITIES_SPAWNED_TOTAL: &str = "sixm_server_entities_spawned_total";
+    /// Bytes that the client that got most was sent in datagrams in the last second.
+    pub const SERVER_CLIENT_BUDGET_BYTES_PER_S: &str = "sixm_server_client_budget_bytes_per_s";
+    /// Records left out of snapshots because their client was at its budget.
+    pub const SERVER_SNAPSHOT_RECORDS_DROPPED_TOTAL: &str =
+        "sixm_server_snapshot_records_dropped_total";
+    /// Snapshots not sent for the same reason.
+    pub const SERVER_SNAPSHOTS_SKIPPED_TOTAL: &str = "sixm_server_snapshots_skipped_total";
     /// Datagrams dropped on the server.
     pub const SERVER_DATAGRAMS_DROPPED_TOTAL: &str = "sixm_server_datagrams_dropped_total";
 }
@@ -354,6 +361,24 @@ pub const METRIC_TABLE: &[MetricSpec] = &[
         names::SERVER_ENTITIES_SPAWNED_TOTAL,
         MetricKind::Counter,
         "entities",
+        None,
+    ),
+    spec(
+        names::SERVER_CLIENT_BUDGET_BYTES_PER_S,
+        MetricKind::Gauge,
+        "B/s",
+        None,
+    ),
+    spec(
+        names::SERVER_SNAPSHOT_RECORDS_DROPPED_TOTAL,
+        MetricKind::Counter,
+        "records",
+        None,
+    ),
+    spec(
+        names::SERVER_SNAPSHOTS_SKIPPED_TOTAL,
+        MetricKind::Counter,
+        "snapshots",
         None,
     ),
     spec(
