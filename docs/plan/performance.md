@@ -13,7 +13,7 @@ fails review. Where each budget is spent: [architecture.md](architecture.md#wher
 | B4 | CEF processes RAM | <= 250 MB (initial; set from M1 spike 8) | D15 |
 | B5 | Server tick | 30 Hz fixed, `sixm_server_tick_us` p99 <= 16 600 µs (initial: 50% of the 33 333 µs period so a 2x spike still fits; tune in M9) | D15 |
 | B6 | Bandwidth per client | per [networking.md](networking.md) (budget with arithmetic) | D16 |
-| B7 | Tick carrier fast path | <= 1 µs per call (initial, tune in M1 spike 3) | [ADR-0021](decisions/0021-tick-without-fibers.md) |
+| B7 | Tick carrier fast path | <= 1 µs per call (initial, tune in M1 spike 3); our part takes 6 ns on an Apple M3 | [ADR-0021](decisions/0021-tick-without-fibers.md) |
 | B8 | Hot-loop allocations on the server | 0 per tick in steady state | D15 |
 
 **Spike 7 result (2026-12-20, harness only):** no in-game PresentMon capture was possible because

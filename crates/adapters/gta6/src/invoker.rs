@@ -73,6 +73,11 @@ impl<P: Process> Invoker<P> {
         &self.natives
     }
 
+    #[cfg(test)]
+    pub(crate) fn into_parts(self) -> (P, Natives) {
+        (self.process, self.natives)
+    }
+
     /// Calls `native` and returns the cells it returns.
     ///
     /// # Safety

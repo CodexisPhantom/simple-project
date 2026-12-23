@@ -49,6 +49,12 @@ budget_ns = 1_000_000
 [interp_sample]
 budget_ns = 100
 
+# A call of the carrier that is no tick, B7 (performance.md).
+["tick_fast_path/after_the_tick"]
+budget_ns = 1_000
+["tick_fast_path/other_thread"]
+budget_ns = 1_000
+
 # The game adapter (game-adapter.md §6 and §8).
 [scan_cold]
 budget_ns = 50_000_000
