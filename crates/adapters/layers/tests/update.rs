@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use common::Folder;
 use semver::Version;
-use server::{Server, anchor, archive};
+use server::{Server, anchor, archive, release, root};
 use sixm_layers::cef::{self, CefState, CefStatus};
 use sixm_layers::install::install;
 use sixm_layers::manifest::{Accepted, Artifact, ManifestError, Request};
@@ -22,14 +22,23 @@ use sixm_layers::{Channel, Download, Error, FileDigest, InstallPlan, Manifest, M
 static OWN: Version = Version::new(0, 1, 0);
 const CLIENT: &[u8] = b"a client from the server";
 
+/// For a launcher that knows of no revoked key.
 fn fetch(server: &Server, last: Option<Accepted>) -> Result<(Manifest, Accepted), Error> {
+    fetch_knowing(server, &Folder::new().0.join("revoked"), last)
+}
+
+fn fetch_knowing(
+    server: &Server,
+    revoked: &Path,
+    last: Option<Accepted>,
+) -> Result<(Manifest, Accepted), Error> {
     let request = Request {
         channel: Channel::Stable,
         own: &OWN,
         now: SystemTime::now(),
         last,
     };
-    fetch_manifest(server, &[anchor()], &request)
+    fetch_manifest(server, &[anchor()], revoked, &request)
 }
 
 /// A server with one client, and the manifest about it.
@@ -184,6 +193,77 @@ fn an_older_manifest_is_refused_after_a_newer_one() {
         ),
         "{refused:?}"
     );
+}
+
+#[test]
+fn revoked_key_keeps_installed_dll() {
+    let folder = Folder::new();
+    let revoked = folder.0.join("data").join("revoked");
+    let (server, manifest) = with_client();
+    let download = Download {
+        path: get(&server, &manifest.client, &folder.0.join("updates")).expect("downloaded"),
+        version: manifest.client.version.clone(),
+        sha256: manifest.client.sha256,
+    };
+    let folders = ModsFolders {
+        folders: vec![folder.0.join("mods")],
+        install: folder.0.join("mods"),
+    };
+    let installed = install(&InstallPlan::new(&folders), &download).expect("installed");
+    let (_, last) = fetch_knowing(&server, &revoked, None).expect("accepted");
+    assert!(!revoked.exists(), "nothing to remember");
+
+    // The thief can sign manifests, but no list.
+    server.offer(2, ("0.3.0", b"a client of a thief"), None);
+    server.revoke(&release());
+    let forged = fetch_knowing(&server, &revoked, Some(last));
+    let is_forged = matches!(forged, Err(Error::Manifest(ManifestError::Revocation(_))));
+    assert!(is_forged, "{forged:?}");
+    assert!(!revoked.exists());
+
+    let refused = |why: &str| {
+        let refused = fetch_knowing(&server, &revoked, Some(last));
+        let is_revoked = matches!(
+            refused,
+            Err(Error::Manifest(ManifestError::ReleaseKeyRevoked(id)))
+                if id == release().public_key().key_id()
+        );
+        assert!(is_revoked, "{why}: {refused:?}");
+        assert_eq!(fs::read(&installed.path).expect("the client"), CLIENT);
+    };
+    server.revoke(&root());
+    refused("the list is there");
+    let known = fs::read(&revoked).expect("remembered");
+    refused("again");
+    assert_eq!(fs::read(&revoked).expect("remembered"), known, "once");
+    server.remove("revoked.sig");
+    refused("the thief leaves the list out");
+    server.offer(3, ("0.4.0", b"a client of a thief"), None);
+    refused("with a new manifest");
+}
+
+#[test]
+fn a_list_of_revoked_keys_that_does_not_come_stops_the_update() {
+    let (server, _) = with_client();
+    server.fail(2);
+    let failed = fetch(&server, None).expect_err("no server").to_string();
+    assert!(failed.contains("revoked.sig"), "{failed}");
+    let before = server.requests();
+    fetch(&server, None).expect("there is none");
+    assert_eq!(server.requests(), before + 3, "it is asked for once");
+}
+
+/// The launcher was killed while it wrote.
+#[test]
+fn a_line_that_broke_off_loses_no_other_key() {
+    let folder = Folder::new();
+    let (server, _) = with_client();
+    let revoked = folder.file("revoked", b"\nAgICAgI");
+    fetch_knowing(&server, &revoked, None).expect("accepted");
+    server.revoke(&root());
+    fetch_knowing(&server, &revoked, None).expect_err("revoked");
+    server.remove("revoked.sig");
+    fetch_knowing(&server, &revoked, None).expect_err("still revoked");
 }
 
 #[test]
