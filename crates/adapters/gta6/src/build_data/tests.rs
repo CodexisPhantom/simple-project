@@ -336,3 +336,13 @@ fn rejects_mismatched_identity() {
         assert!(error.to_string().contains("known builds"), "{error}");
     }
 }
+
+#[test]
+fn rejects_type_records_that_cannot_be_read() {
+    for (size, hash) in [(0, 16), (23, 16), (257, 16), (136, usize::MAX)] {
+        let raw = replace_field(RAW, "type_record_size", &size.to_string());
+        let raw = replace_field(&raw, "type_hash_offset", &(hash as i64).to_string());
+        let error = BuildData::parse(&raw).expect_err("no such record");
+        assert!(error.to_string().contains("program.type_"), "{error}");
+    }
+}
