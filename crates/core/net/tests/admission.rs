@@ -3,7 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use sixm_net::auth::{AdmissionMode, DevAuth};
+use sixm_net::auth::{AdmissionMode, DevAuth, VerifiedIdentity};
 use sixm_net::{
     AdmissionPolicy, CONNECTIONS_PER_MINUTE_PER_IP, ConnectionRefusal, NetConfig, Rejection,
     SessionRegistry,
@@ -28,7 +28,7 @@ impl AdmissionPolicy for FixedPolicy {
         self.limit
     }
 
-    fn admit(&self, _hello: &Hello, players: usize) -> Result<(), Rejection> {
+    fn admit(&self, _: &VerifiedIdentity, players: usize) -> Result<(), Rejection> {
         if let Some(limit) = self.limit
             && players >= limit
         {
