@@ -4861,6 +4861,7 @@ name = "sixm-launcher"
 version = "0.1.0"
 dependencies = [
  "fontique",
+ "serde",
  "sixm-common",
  "sixm-layers",
  "sixm-proto",
@@ -4868,6 +4869,8 @@ dependencies = [
  "slint",
  "slint-build",
  "thiserror 2.0.21",
+ "toml",
+ "toml_edit",
  "tracing",
 ]
 
