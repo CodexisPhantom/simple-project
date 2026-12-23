@@ -467,7 +467,10 @@ the console.
 
 Per-frame *cost of SixM work* is what D15 budgets, so it is measured as one number per frame at
 the two entry points we own (the carrier body and the present detour), not reconstructed from
-parts. RAM and bandwidth are sampled off the game thread because the sampling call is a syscall.
+parts. `sixm-host::tick::FrameCost` does it: each visit of the carrier and each present adds what it
+took, and the sum is recorded when the game is in another frame. `sixm_client_carrier_cost_ns` is a
+visit without its tick, so tick, carrier and present add up to the frame. The present detour does not
+call it before M7-005. RAM and bandwidth are sampled off the game thread because the sampling call is a syscall.
 
 ### 5.3 Server counters
 
@@ -519,7 +522,8 @@ One snapshot type, four writers:
    the bot read. Off the game thread (the host's sampler thread). The window over which the
    histograms' p50/p99 are computed is the same interval, which is the mechanism
    [performance.md](performance.md) B1 calls "logged every 10 s": one knob, set it to 10 000 for
-   that window.
+   that window. The client does so with `metrics::Window`; the line of the server still has its
+   histograms since the start, which the soak test reads.
 2. **Dev overlay.** `SIXM_OVERLAY=1`, developer builds only. `egui` in `sixm-host`, drawn in our
    present-hook composite pass after frame generation
    ([ADR-0019](decisions/0019-present-hook.md)) so it never smears; its own budget ≤ 100 µs per

@@ -12,7 +12,8 @@ thread from TLS (`third_party/vicehook/docs/SPAWNING.md:33`). Answers Q7 and Q10
 ## Decision
 - The tick carrier is a native handler named by id in build data; initially `PLAYER_PED_ID`.
 - The carrier detour's fast path is one atomic compare plus the original call (<= 1 µs, initial).
-  Measured on an Apple M3: 6 ns without the two natives that are asked (`tick_fast_path`).
+  Measured on an Apple M3, without the two natives that are asked (`tick_fast_path`): 7 ns, and
+  54 ns with the clock read before and after for `sixm_client_carrier_cost_ns`.
   Once per game frame it drains SPSC queues and runs a bounded, time-budgeted batch of native
   calls, inside the D15 1 ms client budget.
 - No OS fibers. Script waits are Lua coroutines; multi-frame game work (spawning) is a polled state
