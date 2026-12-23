@@ -10,7 +10,9 @@ use slint::platform::software_renderer::MinimalSoftwareWindow;
 
 use super::*;
 use crate::screens::tests::CLIPBOARD;
-use crate::ui::{Candidate, Layer, LayerState, Leg, Verdict};
+#[cfg(unix)]
+use crate::ui::Leg;
+use crate::ui::{Candidate, Layer, LayerState, Verdict};
 
 #[path = "../../../../crates/adapters/layers/tests/common/mod.rs"]
 mod common;
