@@ -102,20 +102,36 @@ impl Session {
         Ok(&self.access_token)
     }
 
-    /// A ticket to the server with `server_key`. If the services do not take the access token although
-    /// it has time left, they are asked once more with a new one.
+    /// Makes a request with the access token. If the services do not take it although it has time
+    /// left, they are asked once more with a new one.
+    fn ask<T>(
+        &mut self,
+        request: impl Fn(&ServicesClient, &str) -> Result<T, ServicesError>,
+    ) -> Result<T, ServicesError> {
+        let client = self.around.client.clone();
+        let answer = request(&client, self.access_token()?);
+        if !(answer.as_ref()).is_err_and(ServicesError::is_session_over) {
+            return answer;
+        }
+        let tokens = self.around.refresh(&self.kept)?;
+        self.take(tokens);
+        request(&client, &self.access_token)
+    }
+
+    /// A ticket to the server with `server_key`.
     pub fn join_ticket(
         &mut self,
         server_key: &[u8; PUBLIC_KEY_LEN],
     ) -> Result<[u8; JOIN_TICKET_LEN], ServicesError> {
-        let client = self.around.client.clone();
-        let ticket = client.request_join_ticket(self.access_token()?, server_key);
-        if !(ticket.as_ref()).is_err_and(ServicesError::is_session_over) {
-            return ticket;
-        }
-        let tokens = self.around.refresh(&self.kept)?;
-        self.take(tokens);
-        client.request_join_ticket(&self.access_token, server_key)
+        self.ask(|client, token| client.request_join_ticket(token, server_key))
+    }
+
+    /// Closes the account, and says until when it can be had back, in Unix seconds. The services end
+    /// every session with it, so there is none left to log out of.
+    pub fn delete_account(&mut self) -> Result<u64, ServicesError> {
+        let until = self.ask(ServicesClient::delete_account)?;
+        let _ = self.around.store.clear();
+        Ok(until)
     }
 
     /// Who is logged in.
