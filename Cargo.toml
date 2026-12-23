@@ -109,7 +109,15 @@ unused_must_use = "deny"
 all = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "deny"
 
-# Without it the launcher takes seconds to scale the picture behind its window.
+# The launcher draws with the CPU. Without these a frame takes 50 ms and more in a build for development.
+[profile.dev.package.i-slint-core]
+opt-level = 3
+[profile.dev.package.i-slint-renderer-software]
+opt-level = 3
+[profile.dev.package.i-slint-backend-winit]
+opt-level = 3
+[profile.dev.package.softbuffer]
+opt-level = 3
 [profile.dev.package.image]
 opt-level = 3
 [profile.dev.package.image-webp]
