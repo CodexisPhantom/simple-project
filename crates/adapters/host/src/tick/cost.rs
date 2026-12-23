@@ -3,12 +3,15 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use sixm_telemetry::Clock;
 use sixm_telemetry::metrics::{Histogram, PER_FRAME_BOUNDS_US, Registry, names};
 
 use crate::error::Result;
 
+/// What SixM may take of a frame (performance.md B1).
+const BUDGET: Duration = Duration::from_millis(1);
 /// Around the 1,000 ns a call of the carrier may take.
 const CARRIER_BOUNDS_NS: &[u64] = &[
     50, 100, 200, 300, 400, 500, 750, 1_000, 2_000, 5_000, 10_000, 100_000,
@@ -64,6 +67,16 @@ impl FrameCost {
     }
 }
 
+impl sixm_game_api::Frame for FrameCost {
+    fn presented(&self) -> u64 {
+        self.present.count()
+    }
+
+    fn budget_left(&self) -> Duration {
+        BUDGET.saturating_sub(Duration::from_nanos(self.spent_ns.load(Ordering::Relaxed)))
+    }
+}
+
 /// The time from one place in the code to another.
 pub(super) struct Bracket<'a> {
     cost: &'a FrameCost,
@@ -94,6 +107,7 @@ impl Bracket<'_> {
 mod tests {
     use std::sync::atomic::{AtomicI64, AtomicU32};
 
+    use sixm_game_api::Frame;
     use sixm_telemetry::metrics::{HistogramSnapshot, Sample, Window, export};
     use sixm_telemetry::{MonotonicUs, SystemClock, VirtualClock};
 
@@ -255,8 +269,13 @@ mod tests {
         for _ in 0..5 {
             assert_eq!(rig.cost.present(|| "drawn"), "drawn");
         }
+        assert_eq!(rig.cost.presented(), 5);
+        rig.cost.present(|| rig.clock.advance(400));
+        assert_eq!(rig.cost.budget_left(), Duration::from_micros(600));
+        rig.cost.present(|| rig.clock.advance(700));
+        assert_eq!(rig.cost.budget_left(), Duration::ZERO);
         let present = histogram(&rig.registry, names::CLIENT_PRESENT_COST_US);
-        assert_eq!(present.count(), 5);
+        assert_eq!(present.count(), 7);
     }
 
     /// Counts how often it is read.

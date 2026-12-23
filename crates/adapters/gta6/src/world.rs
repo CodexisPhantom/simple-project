@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sixm_game_api::{
-    Camera, EntityHandle, EntityKind, Error, ModelKey, Ped, PedRequest, Player, PlayerState,
-    Result, Seat, SpawnId, SpawnStatus, Vec3, Vehicle, VehicleRequest, World,
+    Camera, EntityHandle, EntityKind, Error, Frame, Game, Input, ModelKey, Ped, PedRequest, Player,
+    PlayerState, Result, Seat, SpawnId, SpawnStatus, Tick, Vec3, Vehicle, VehicleRequest, World,
 };
 
 use crate::build_data::Slot;
@@ -23,6 +23,17 @@ pub struct Gta6Game<P> {
     shared: Arc<Shared<P>>,
     /// One view of each place, for the traits to borrow.
     views: Box<[View<P>]>,
+    host: Host,
+}
+
+/// What a game has that no native tells: it comes from the hooks of the host.
+pub struct Host {
+    /// The keyboard and the mouse.
+    pub input: Arc<dyn Input>,
+    /// Where the tick is.
+    pub tick: Arc<dyn Tick>,
+    /// What was presented.
+    pub frame: Arc<dyn Frame>,
 }
 
 /// What the game and the views of its entities work with.
@@ -56,7 +67,7 @@ impl<P> Shared<P> {
 
 impl<P: Process> Gta6Game<P> {
     /// The game that `invoker` calls and in which `spawner` creates.
-    pub fn new(invoker: Invoker<P>, spawner: Spawner) -> Self {
+    pub fn new(invoker: Invoker<P>, spawner: Spawner, host: Host) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 invoker,
@@ -74,6 +85,7 @@ impl<P: Process> Gta6Game<P> {
         Self {
             views: (0..PLACES).map(view).collect(),
             shared,
+            host,
         }
     }
 
@@ -167,6 +179,33 @@ impl<P: Process> Gta6Game<P> {
             return Err(Error::InvalidArgument("an entity of the other kind"));
         }
         Ok(&self.views[place])
+    }
+}
+
+impl<P: Process> Game for Gta6Game<P> {
+    fn world(&self) -> &dyn World {
+        self
+    }
+
+    fn player(&self) -> Result<&dyn Player> {
+        local_ped(&mut self.shared.state().invoker)?;
+        Ok(self)
+    }
+
+    fn input(&self) -> &dyn Input {
+        &*self.host.input
+    }
+
+    fn camera(&self) -> &dyn Camera {
+        self
+    }
+
+    fn tick(&self) -> &dyn Tick {
+        &*self.host.tick
+    }
+
+    fn frame(&self) -> &dyn Frame {
+        &*self.host.frame
     }
 }
 

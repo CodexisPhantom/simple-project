@@ -654,6 +654,9 @@ stateDiagram-v2
 No native ids, no addresses, no third-party types. Every method is fallible where game code can
 refuse, and no method takes a native id.
 
+`Gta6Game` is the whole `Game`. What no native tells comes from `sixm-host` as a `Host`: the input
+(`HookedInput`), the tick (`TickReader`) and the frame (`FrameCost`, whose budget is the 1 ms of B1).
+
 | Trait | Game concept | Shape |
 |---|---|---|
 | `Game` | The running game: entry to everything else | `world()`, `player()`, `input()`, `camera()`, `tick()`, `frame()` |
@@ -892,6 +895,11 @@ spike 9). Placement: `sixm-host::input`, function detours through the same detou
   detour never waits on the UI thread.
 - Events are pushed to a bounded SPSC queue drained by the UI backend on its own thread; UI focus is
   the only owner of that queue (routing detail in [ui.md](ui.md)).
+  A full queue drops its oldest event and counts it, so that a key that was let go still arrives.
+- `sixm-host::input::HookedInput` is the `Input` of the core. It is the UI sink from `capture()` to
+  `release()`, and refuses to capture when the detours are not in. Nobody puts events into the queue
+  yet: whether they come from the window messages or from our own polling follows from the raw-input
+  verdict below.
 - On release, keys we swallowed are not replayed: the game reads current hardware state, so nothing
   has to be un-swallowed. Releasing on UI close, on resource stop, and on connection loss is
   mandatory; a captured input with no UI is a bug we assert against in the in-game checks.

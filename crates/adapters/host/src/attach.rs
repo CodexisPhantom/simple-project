@@ -16,7 +16,7 @@ use std::time::Duration;
 use sixm_common::{Config, Role, logging, paths};
 use sixm_game_api::Player;
 use sixm_gta6::raw::Running;
-use sixm_gta6::{Gta6Game, Invoker, SpawnMetrics, Spawner};
+use sixm_gta6::{Gta6Game, Host, Invoker, SpawnMetrics, Spawner};
 use sixm_telemetry::metrics::Registry;
 use sixm_telemetry::{Clock, SystemClock};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
@@ -27,6 +27,7 @@ use crate::config::HostConfig;
 use crate::crash;
 use crate::error::{Result, last_error};
 use crate::ffi;
+use crate::input::HookedInput;
 use crate::present;
 use crate::profile;
 use crate::sampler;
@@ -446,9 +447,20 @@ fn start_tick(
     let trampoline = unsafe { tick::install(natives.carrier.address) }?;
     natives.skip_detour(trampoline);
     let metrics = SpawnMetrics::register(registry)?;
+    let cost = Arc::new(FrameCost::register(registry, Arc::new(SystemClock))?);
+    let ticks = TickReader::default();
+    let host = Host {
+        input: Arc::new(HookedInput::default()),
+        tick: Arc::new(ticks.clone()),
+        frame: cost.clone(),
+    };
     let spawner = Spawner::new(build, image, metrics, Arc::new(SystemClock));
     let work = GameWork {
-        game: Gta6Game::new(Invoker::new(Running, natives, &build.invoker), spawner),
+        game: Gta6Game::new(
+            Invoker::new(Running, natives, &build.invoker),
+            spawner,
+            host,
+        ),
         tour: std::env::var(tour::ENV).ok().and_then(|value| {
             let models = tour::parse(&value);
             if models.is_none() {
@@ -460,7 +472,7 @@ fn start_tick(
         is_read_due: false,
     };
     let budget = Duration::from_micros(build.invoker.call_budget_us);
-    let mut ticker = Ticker::new(
+    let ticker = Ticker::new(
         Box::new(carrier),
         ElectionConfig {
             elect_frames: data.elect_frames,
@@ -469,12 +481,7 @@ fn start_tick(
         Box::new(Batch::new(work, budget, Arc::new(SystemClock))),
         Arc::new(SystemClock),
     );
-    match FrameCost::register(registry, Arc::new(SystemClock)) {
-        Ok(cost) => ticker = ticker.measured(Arc::new(cost)),
-        Err(error) => tracing::warn!(%error, "the cost of a frame is not measured"),
-    }
-    let ticks = ticker.reader();
-    tick::start(ticker)?;
+    tick::start(ticker.measured(cost).shown_by(&ticks))?;
     tracing::info!(carrier = data.carrier, "tick carrier detoured");
     Ok(ticks)
 }
