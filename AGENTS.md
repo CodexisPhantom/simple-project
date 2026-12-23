@@ -2,7 +2,7 @@
 
 ### Skills (read before writing code)
 - Rust (files under <rust paths, e.g. crates/**>): `rust-best-practices`; also `rust-async-patterns` when the change touches async code (tokio, futures, `.await`)
-- Frontend (files under <web paths, e.g. web/**>): `gpui-kit` and `gpui-kit-design-guides` for UI components
+- Launcher window (`apps/launcher/ui/**`): Slint (ADR-0011); the look and its rules are in `docs/plan/launcher.md` §11
 
 Load every skill that matches the files you touch, and only those.
 
@@ -15,7 +15,7 @@ Load every skill that matches the files you touch, and only those.
   - Same commands as CI, which adds `--profile ci`. Locally use the default `dev` profile: it is incremental, `ci` is not.
   - Iterate with `cargo clippy` (it type-checks); skip separate `cargo check`. Scope to one crate with `-p <crate>` while working, run the full workspace once before the PR.
   - Windows `link.exe` is replaced by the bundled `rust-lld` in `.cargo/config.toml`. Never set `-C debuginfo`, `-C codegen-units` or `-C lto` in `RUSTFLAGS`; use Cargo profiles.
-- Frontend: <lint cmd> · <typecheck cmd> · <test cmd>
+- Launcher window: `cargo test -p sixm-launcher`; look at the pictures it writes with `SIXM_SHOTS=<folder>`
 - New or changed behaviour has tests. Docs-only changes: links and examples checked.
 
 ### Git and PR

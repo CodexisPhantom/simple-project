@@ -1,0 +1,330 @@
+//! The window without a display: where its buttons lead, and how every screen looks.
+//! `SIXM_SHOTS=<folder>` keeps the pictures.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+use std::{env, fs};
+
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{
+    ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel,
+    SharedPixelBuffer, SharedString, VecModel,
+};
+
+use crate::ui::*;
+
+thread_local! {
+    /// Moved by hand, so that no picture is taken halfway through an animation.
+    static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+struct NoDisplay(Rc<MinimalSoftwareWindow>);
+
+impl Platform for NoDisplay {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        NOW.get()
+    }
+}
+
+fn list<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items))
+}
+
+fn place(address: &str, favorite: bool) -> Place {
+    let (host, port) = match address.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => (host, port),
+        _ => (address, ""),
+    };
+    Place {
+        address: address.into(),
+        host: host.into(),
+        port: port.into(),
+        favorite,
+    }
+}
+
+fn version(value: &str, verdict: Verdict, other: &str) -> VersionRow {
+    VersionRow {
+        value: value.into(),
+        other: other.into(),
+        verdict,
+    }
+}
+
+fn fill(app: &App) {
+    app.set_layer(Layer {
+        state: LayerState::Ready,
+        name: "larp-amd".into(),
+        root: r"D:\Games\larp-amd-4.7.4".into(),
+        mods_folder: r"C:\Users\ana\AppData\Local\larp\mods".into(),
+        source: "".into(),
+    });
+    app.set_last(place("play.vicebeach.net", true));
+    app.set_favorites(list(vec![
+        place("play.vicebeach.net", true),
+        place("grassrivers-rp.example.org:30311", true),
+        place("192.0.2.10", true),
+    ]));
+    app.set_recent(list(vec![
+        place("play.vicebeach.net", true),
+        place("drift.port-gellhorn.example", false),
+        place("grassrivers-rp.example.org:30311", true),
+        place("192.0.2.10", true),
+        place("[2001:db8::7]:30210", false),
+    ]));
+    app.set_usual_port("30210".into());
+    app.set_versions(Versions {
+        launcher: version("0.1.0", Verdict::Current, ""),
+        client: version("0.1.0", Verdict::NewerAvailable, "0.2.0"),
+        layer: version("larp-amd 4.7.4", Verdict::Unknown, ""),
+        game: version("1.0.2.7", Verdict::Unknown, ""),
+        protocol: version("7", Verdict::Refused, "8"),
+    });
+    app.set_candidates(list(vec![
+        Candidate {
+            name: "larp-amd".into(),
+            root: r"D:\Games\larp-amd-4.7.4".into(),
+            supported: true,
+        },
+        Candidate {
+            name: "VIctory".into(),
+            root: r"C:\Users\ana\Downloads\victory".into(),
+            supported: false,
+        },
+    ]));
+    app.set_check_on_start(true);
+    app.set_include_layer_log(true);
+    app.set_game(r"D:\Games\GTA VI\game_scarlett_master.exe".into());
+    app.set_mods_folders(list(vec![
+        r"D:\Games\larp-amd-4.7.4\mods".into(),
+        r"D:\Games\larp-amd-4.7.4\bin\mods".into(),
+        r"C:\Users\ana\AppData\Local\larp\mods".into(),
+    ]));
+    app.set_copies(list(vec![
+        ModFile {
+            path: r"D:\Games\larp-amd-4.7.4\mods\sixm-client.dll".into(),
+            version: "0.0.9".into(),
+            wins: true,
+            installed: false,
+        },
+        ModFile {
+            path: r"C:\Users\ana\AppData\Local\larp\mods\sixm-client.dll".into(),
+            version: "0.1.0".into(),
+            wins: false,
+            installed: true,
+        },
+    ]));
+    app.set_status(list(vec![
+        StatusFact {
+            name: "Phase".into(),
+            value: "in_game".into(),
+        },
+        StatusFact {
+            name: "Server".into(),
+            value: "play.vicebeach.net, connected".into(),
+        },
+        StatusFact {
+            name: "Process".into(),
+            value: "19044".into(),
+        },
+    ]));
+    app.set_log("10:42:07.113  INFO  layer found  id=larp-amd root=D:\\Games\\larp-amd-4.7.4\n10:42:09.480  INFO  started  pid=19044 nonce=9f2c4b1e\n10:42:31.002  WARN  the status file is 12 s old".into());
+    app.set_trip(Trip {
+        place: place("grassrivers-rp.example.org:30311", true),
+        leg: Leg::Game,
+        file: "".into(),
+        done: 0.0,
+        can_cancel: false,
+    });
+}
+
+fn shoot(window: &MinimalSoftwareWindow, name: &str, size: (u32, u32)) {
+    window.set_size(PhysicalSize::new(size.0, size.1));
+    // Once for the elements to come up, once for their animations to end.
+    for _ in 0..2 {
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        window.draw_if_needed(|_| {});
+        NOW.set(NOW.get() + Duration::from_secs(1));
+    }
+    slint::platform::update_timers_and_animations();
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(size.0, size.1);
+    window.request_redraw();
+    window.draw_if_needed(|renderer| {
+        renderer.render(buffer.make_mut_slice(), size.0 as usize);
+    });
+    if let Ok(folder) = env::var("SIXM_SHOTS") {
+        let mut ppm = format!("P6 {} {} 255\n", size.0, size.1).into_bytes();
+        ppm.extend_from_slice(buffer.as_bytes());
+        fs::write(format!("{folder}/{name}.ppm"), ppm).expect("written");
+    }
+}
+
+const BIG: (u32, u32) = (1080, 720);
+
+/// A window nobody sees, with something in every place.
+fn open() -> (App, Rc<MinimalSoftwareWindow>) {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let platform = Box::new(NoDisplay(window.clone()));
+    slint::platform::set_platform(platform).expect("one per thread");
+    let app = App::new().expect("a window");
+    fill(&app);
+    app.show().expect("shown");
+    window.set_size(PhysicalSize::new(BIG.0, BIG.1));
+    (app, window)
+}
+
+fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
+    let position = LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+}
+
+fn press(window: &MinimalSoftwareWindow, text: impl Into<SharedString>) {
+    let text = text.into();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+#[test]
+fn router_reaches_every_screen() {
+    let (app, window) = open();
+    app.set_is_travelling(true);
+    let at = |y: f32| (100.0, y);
+    for ((x, y), screen) in [
+        (at(150.0), Screen::Connect),
+        (at(194.0), Screen::Diagnostics),
+        (at(238.0), Screen::Settings),
+        (at(677.0), Screen::Setup),
+        (at(595.0), Screen::Progress),
+        (at(106.0), Screen::Home),
+    ] {
+        click(&window, x, y);
+        assert_eq!(app.get_screen(), screen);
+    }
+    // The button on the sign, and the one after the favourites.
+    app.set_layer(Layer::default());
+    click(&window, 340.0, 202.0);
+    assert_eq!(app.get_screen(), Screen::Setup);
+    app.set_screen(Screen::Home);
+    click(&window, 950.0, 538.0);
+    assert_eq!(app.get_screen(), Screen::Connect);
+}
+
+#[test]
+fn every_screen_is_a_key_away() {
+    let (app, window) = open();
+    for (key, screen) in [
+        ("2", Screen::Connect),
+        ("3", Screen::Diagnostics),
+        ("4", Screen::Settings),
+        ("1", Screen::Home),
+        ("k", Screen::Connect),
+    ] {
+        let control = SharedString::from(Key::Control);
+        let text = control.clone();
+        window.dispatch_event(WindowEvent::KeyPressed { text });
+        press(&window, key);
+        window.dispatch_event(WindowEvent::KeyReleased { text: control });
+        assert_eq!(app.get_screen(), screen, "{key}");
+    }
+    // The field has the focus, and Return sends what is in it.
+    let sent = Rc::new(std::cell::RefCell::new(String::new()));
+    let heard = Rc::clone(&sent);
+    app.on_connect(move |address| *heard.borrow_mut() = address.to_string());
+    "play.example.net".chars().for_each(|it| press(&window, it));
+    press(&window, Key::Return);
+    assert_eq!(*sent.borrow(), "play.example.net");
+}
+
+#[test]
+fn the_window_has_its_own_buttons() {
+    let (app, window) = open();
+    // Also while there is a question.
+    app.set_ask(Ask {
+        question: Question::Link,
+        subject: SharedString::from("play.example.net"),
+    });
+    shoot(&window, "bar", BIG);
+    click(&window, 1014.0, 16.0);
+    assert!(app.window().is_maximized());
+    click(&window, 1014.0, 16.0);
+    assert!(!app.window().is_maximized());
+    click(&window, 970.0, 16.0);
+    assert!(app.window().is_minimized());
+    assert!(app.window().is_visible());
+    click(&window, 1058.0, 16.0);
+    assert!(!app.window().is_visible());
+}
+
+#[test]
+fn a_question_takes_the_keyboard() {
+    let (app, window) = open();
+    let subject = SharedString::from("play.example.net");
+    app.set_ask(Ask {
+        question: Question::Link,
+        subject,
+    });
+    shoot(&window, "ask-first", BIG);
+    let control = SharedString::from(Key::Control);
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: control.clone(),
+    });
+    press(&window, "2");
+    window.dispatch_event(WindowEvent::KeyReleased { text: control });
+    assert_eq!(app.get_screen(), Screen::Home);
+    click(&window, 100.0, 150.0);
+    assert_eq!(
+        app.get_screen(),
+        Screen::Home,
+        "the window behind it is shut"
+    );
+    press(&window, Key::Escape);
+    assert_eq!(app.get_ask().question, Question::None);
+}
+
+#[test]
+fn every_screen_can_be_drawn() {
+    let (app, window) = open();
+    for (name, screen) in [
+        ("home", Screen::Home),
+        ("connect", Screen::Connect),
+        ("setup", Screen::Setup),
+        ("settings", Screen::Settings),
+        ("progress", Screen::Progress),
+        ("diagnostics", Screen::Diagnostics),
+    ] {
+        app.set_screen(screen);
+        shoot(&window, name, BIG);
+    }
+    app.set_screen(Screen::Home);
+    app.set_is_travelling(true);
+    app.set_last(place("grassrivers-rp.example.org:30311", true));
+    shoot(&window, "home-small", (860, 560));
+    app.set_trouble(Trouble {
+        problem: Problem::Refused,
+        subject: "play.vicebeach.net".into(),
+        details: "wrong protocol version: the server speaks 8, this client 7".into(),
+    });
+    app.set_can_retry(true);
+    shoot(&window, "trouble", BIG);
+    app.set_trouble(Trouble::default());
+    app.set_ask(Ask {
+        question: Question::Link,
+        subject: "play.vicebeach.net:30311".into(),
+    });
+    shoot(&window, "ask", BIG);
+    app.set_ask(Ask::default());
+    app.set_last(Place::default());
+    app.set_favorites(list(vec![]));
+    app.set_layer(Layer::default());
+    shoot(&window, "first", BIG);
+}

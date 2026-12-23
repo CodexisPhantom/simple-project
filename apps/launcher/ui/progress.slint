@@ -1,0 +1,178 @@
+import { Theme } from "theme.slint";
+import { Arriving, Arrow, Words, Quiet, Button } from "parts.slint";
+import { Trip, Leg } from "types.slint";
+import { Texts } from "texts.slint";
+import { Gantry } from "scene.slint";
+
+// A stop on the way, and the piece of road that leads on from it.
+component Stop inherits Rectangle {
+    in property <string> text;
+    in property <bool> is-past;
+    in property <bool> is-here;
+    in property <bool> is-last;
+    // Of the road to the next stop.
+    in property <float> done;
+
+    horizontal-stretch: 1;
+    height: 64px;
+    if !root.is-last: Rectangle {
+        x: 24px;
+        y: 10px;
+        width: parent.width - 28px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.line;
+        Rectangle {
+            x: 0px;
+            width: root.is-past ? parent.width : root.is-here ? parent.width * root.done : 0px;
+            border-radius: 2px;
+            background: Theme.go;
+            animate width { duration: 300ms; easing: ease-out; }
+        }
+    }
+    Rectangle {
+        x: 0px;
+        y: 2px;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        border-width: root.is-past || root.is-here ? 0px : 2px;
+        border-color: #56626a;
+        background: root.is-past ? Theme.go : root.is-here ? Theme.white : transparent;
+        animate background { duration: 300ms; }
+        if root.is-past: Path {
+            width: 10px;
+            height: 10px;
+            viewbox-width: 12;
+            viewbox-height: 12;
+            stroke: Theme.asphalt;
+            stroke-width: 2.5px;
+            fill: transparent;
+            commands: "M 1 6.5 L 4.5 10 L 11 2.5";
+        }
+        if root.is-here: Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: Theme.sign;
+        }
+    }
+    Words {
+        x: 0px;
+        y: 32px;
+        width: parent.width - 8px;
+        text: root.text;
+        font-weight: root.is-here ? 700 : 400;
+        color: root.is-here ? Theme.white : Theme.quiet;
+        overflow: elide;
+    }
+}
+
+export component Progress inherits Arriving {
+    in property <Trip> trip;
+    in property <string> layer;
+    in property <length> ground;
+    callback cancel();
+    callback back();
+
+    private property <[Leg]> legs: [Leg.files, Leg.layer, Leg.client, Leg.game, Leg.server];
+    private property <length> wide: min(root.width - 2 * Theme.page, 1040px);
+    pure function index(leg: Leg) -> int {
+        leg == Leg.files ? 0 : leg == Leg.layer ? 1 : leg == Leg.client ? 2 : leg == Leg.game ? 3
+            : leg == Leg.server ? 4 : 5
+    }
+
+    Gantry {
+        x: (parent.width - self.width) / 2;
+        y: 12px;
+        width: root.wide;
+        board: root.height >= 620px ? 212px : 188px;
+        port: root.trip.place.port;
+        ground: root.ground - self.y;
+        HorizontalLayout {
+            padding: 28px;
+            padding-left: 36px;
+            padding-right: 44px;
+            spacing: 24px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 10px;
+                Words {
+                    text: root.trip.leg == Leg.arrived ? @tr("Connected to") : @tr("On the way to");
+                    color: Theme.white;
+                    font-weight: 600;
+                }
+                Words {
+                    text: root.trip.place.host == "" ? @tr("The game, without a server") : root.trip.place.host;
+                    color: Theme.white;
+                    font-size: Theme.sign-size;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Arrow {
+                    width: 52px;
+                    height: 52px;
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        x: (parent.width - self.width) / 2;
+        y: 0px;
+        width: root.wide;
+        height: parent.height;
+        padding-bottom: 24px;
+        alignment: end;
+        Rectangle {
+            background: Theme.glass;
+            border-radius: 10px;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                HorizontalLayout {
+                    accessible-role: AccessibleRole.progress-indicator;
+                    accessible-label: Texts.leg(root.trip.leg, root.layer);
+                    accessible-value: root.index(root.trip.leg);
+                    accessible-value-minimum: 0;
+                    accessible-value-maximum: 5;
+                    for leg[at] in root.legs: Stop {
+                        text: Texts.leg(leg, root.layer);
+                        is-past: at < root.index(root.trip.leg);
+                        is-here: at == root.index(root.trip.leg);
+                        is-last: at == 4;
+                        done: root.trip.file != "" ? root.trip.done : 0;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 24px;
+                    Quiet {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        text: root.trip.file != "" ? @tr("{0}, {1}%", root.trip.file, round(root.trip.done * 100)) : Texts.leg-note(root.trip.leg);
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        Button {
+                            text: root.trip.can-cancel ? @tr("Cancel") : @tr("Back to Home");
+                            clicked => {
+                                if root.trip.can-cancel {
+                                    root.cancel();
+                                } else {
+                                    root.back();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
