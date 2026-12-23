@@ -4,12 +4,22 @@
 //! own trait of the same name; this module implements that trait. The
 //! developer-mode cap is data (the `[net] max_players` setting, default 8),
 //! while a licensed server's limit comes from the license certificate's
-//! `max_players` field and never from server config (D9, ADR-0009).
+//! `max_players` field and never from server config (D9, ADR-0009). A [`Gate`] holds the policy of a
+//! server that runs, with what it needs to check tickets, and lets both change under it.
 
-use sixm_net::Rejection;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use sixm_net::{AuthRefusal, DevAuth, Rejection, TokenVerifier, VerifiedIdentity};
 use sixm_proto::Hello;
+use sixm_telemetry::{Clock, SystemClock};
 
 pub use sixm_net::auth::AdmissionMode;
+
+use crate::config::Limits;
+use crate::error::Error;
+use crate::key::{PUBLIC_KEY_LEN, PublicKeySet};
+use crate::redemption::RedemptionCache;
+use crate::token::ticket::TicketClaims;
 
 /// Default developer-mode player cap (D9, ADR-0009).
 pub const DEFAULT_MAX_PLAYERS: u16 = 8;
@@ -190,3 +200,139 @@ impl sixm_net::AdmissionPolicy for AdmissionPolicy {
         Self::admit(self, hello, PlayerCount::new(players)).map_err(AdmissionRefusal::rejection)
     }
 }
+
+/// What a licensed server checks tickets with.
+struct Tickets {
+    keys: PublicKeySet,
+    /// The identity key of this server: a ticket for another one is worth nothing here.
+    own_key: [u8; PUBLIC_KEY_LEN],
+    seen: RedemptionCache,
+    skew_secs: u64,
+}
+
+struct GateState {
+    policy: AdmissionPolicy,
+    tickets: Option<Tickets>,
+}
+
+/// The admission of a server that runs: who may join, and how many.
+///
+/// The clones are one gate. The registry of the sessions has two of them, as its verifier and as its
+/// policy, and whoever hears from the services has a third to change the keys or to
+/// [`end_license`](Self::end_license).
+#[derive(Clone)]
+pub struct Gate {
+    state: Arc<Mutex<GateState>>,
+    dev: DevAuth,
+}
+
+impl Gate {
+    /// A gate for a server without a license: names, and no tickets.
+    pub fn without_license(policy: AdmissionPolicy, dev: DevAuth) -> Self {
+        let tickets = None;
+        Self {
+            state: Arc::new(Mutex::new(GateState { policy, tickets })),
+            dev,
+        }
+    }
+
+    /// A gate for a licensed server: only tickets for `own_key` that one of `keys` signed.
+    pub fn licensed(
+        certificate: LicenseCertificate,
+        keys: PublicKeySet,
+        own_key: [u8; PUBLIC_KEY_LEN],
+        dev: DevAuth,
+    ) -> Self {
+        let limits = Limits::default();
+        let gate = Self::without_license(AdmissionPolicy::licensed(certificate), dev);
+        gate.state().tickets = Some(Tickets {
+            keys,
+            own_key,
+            seen: RedemptionCache::from_limits(&limits),
+            skew_secs: limits.join_ticket_skew_secs,
+        });
+        gate
+    }
+
+    /// Checks tickets with `keys` from now on.
+    pub fn trust(&self, keys: PublicKeySet) {
+        if let Some(tickets) = &mut self.state().tickets {
+            tickets.keys = keys;
+        }
+    }
+
+    /// Goes on in developer mode with `max_players`. Who is on the server stays, and nobody new gets
+    /// in while there are that many.
+    pub fn end_license(&self, max_players: u16) {
+        *self.state() = GateState {
+            policy: AdmissionPolicy::developer(max_players),
+            tickets: None,
+        };
+    }
+
+    /// The policy as it is now.
+    pub fn policy(&self) -> AdmissionPolicy {
+        self.state().policy
+    }
+
+    /// Every change is one assignment, so a panic elsewhere leaves nothing half done.
+    fn state(&self) -> MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn redeem(&self, hello: &Hello, now: u64) -> Result<VerifiedIdentity, AuthRefusal> {
+        let mut state = self.state();
+        let Some(tickets) = &mut state.tickets else {
+            return Err(AuthRefusal::UnverifiedTicket);
+        };
+        let ticket = hello.ticket.as_ref().ok_or(match hello.dev_name {
+            Some(_) => AuthRefusal::DeveloperNameNotAllowed,
+            None => AuthRefusal::MissingCredentials,
+        })?;
+        let claims = TicketClaims::redeem(
+            ticket,
+            &tickets.keys,
+            &tickets.own_key,
+            now,
+            tickets.skew_secs,
+            &mut tickets.seen,
+        );
+        let claims = claims.map_err(|error| match error {
+            Error::Replay(_) => AuthRefusal::ReplayedTicket,
+            Error::Expired { .. } | Error::NotYetValid { .. } => AuthRefusal::ExpiredTicket,
+            Error::WrongServer => AuthRefusal::TicketForAnotherServer,
+            _ => AuthRefusal::BadTicket,
+        })?;
+        Ok(VerifiedIdentity {
+            name: None,
+            account: Some(claims.account),
+        })
+    }
+}
+
+impl TokenVerifier for Gate {
+    fn verify(&self, hello: &Hello, mode: AdmissionMode) -> Result<VerifiedIdentity, AuthRefusal> {
+        if mode != AdmissionMode::Licensed {
+            return self.dev.verify(hello, mode);
+        }
+        let now_secs = SystemClock.unix_ms() / 1000;
+        self.redeem(hello, now_secs.try_into().unwrap_or_default())
+    }
+}
+
+impl sixm_net::AdmissionPolicy for Gate {
+    fn mode(&self) -> AdmissionMode {
+        self.policy().mode()
+    }
+
+    fn capacity(&self) -> Option<usize> {
+        sixm_net::AdmissionPolicy::capacity(&self.policy())
+    }
+
+    fn admit(&self, hello: &Hello, players: usize) -> Result<(), Rejection> {
+        sixm_net::AdmissionPolicy::admit(&self.policy(), hello, players)
+    }
+}
+
+#[cfg(test)]
+mod tests;

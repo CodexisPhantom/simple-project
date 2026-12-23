@@ -14,11 +14,12 @@
 //! primitive, the fail-closed [`KeySet`] and the signed envelope every
 //! credential shares (security.md §7, §9), the [`LicenseFile`] of a server
 //! with its [`ServerIdentity`] (services.md §5), and the signed messages of a
-//! server to the master list (module `listing`, services.md §6).
+//! server to the master list (module `listing`, services.md §6), and the client of the central
+//! services (module `services`, behind the feature of that name).
 //!
 //! # Must not
-//! Perform I/O other than the license file, touch the game, or depend on an adapter or app (layering rule
-//! 1). Restate a wire cap owned by `sixm-proto::limits`. Use `unsafe`.
+//! Perform I/O other than the license file and the requests of `services`, touch the game, or depend on
+//! an adapter or app (layering rule 1). Restate a wire cap owned by `sixm-proto::limits`. Use `unsafe`.
 //!
 //! # Depends on
 //! `sixm-common` for shared ids ([`sixm_common::SessionId`]), `sixm-proto` for
@@ -30,7 +31,7 @@
 //! [`AuditEmitter`], [`AuditKind`], [`AuditRecord`] and [`AuditSubject`]
 //! (module `audit`), [`BucketKey`], [`EventId`], [`RateLimiter`],
 //! [`RatePolicy`] and [`ResourceId`] (module `rate`), [`AdmissionMode`],
-//! [`AdmissionPolicy`], [`AdmissionRefusal`], [`LicenseCertificate`] and
+//! [`AdmissionPolicy`], [`AdmissionRefusal`], [`Gate`], [`LicenseCertificate`] and
 //! [`PlayerCount`] (module `admission`), [`RedemptionCache`] and
 //! [`ReplayError`] (module `redemption`), [`DeclaredEvents`],
 //! [`EventDeclaration`], [`EventSchema`], [`Payload`], [`Scalar`], [`Value`] and
@@ -57,13 +58,14 @@ pub mod license;
 pub mod listing;
 pub mod rate;
 pub mod redemption;
+pub mod services;
 pub mod signature;
 pub mod token;
 
 pub use ace::{AceError, AcePolicy, AceRule, AceSet, Membership, Principal};
 pub use admission::{
-    AdmissionMode, AdmissionPolicy, AdmissionRefusal, DEFAULT_MAX_PLAYERS, LicenseCertificate,
-    PlayerCount,
+    AdmissionMode, AdmissionPolicy, AdmissionRefusal, DEFAULT_MAX_PLAYERS, Gate,
+    LicenseCertificate, PlayerCount,
 };
 pub use audit::{AuditEmitter, AuditKind, AuditRecord, AuditSubject};
 pub use capability::{

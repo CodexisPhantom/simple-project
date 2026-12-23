@@ -10,7 +10,7 @@ use sixm_net::{
     ConnectionLike, NetConfig, NetError, QuinnTransport, Result, ServerIdentity, SessionRegistry,
     Transport, VerifiedIdentity,
 };
-use sixm_security::{Principal, SigningKey};
+use sixm_security::{Principal, ServerIdentity as LicenseIdentity, SigningKey};
 use sixm_telemetry::metrics::{Registry, export};
 use tokio::sync::oneshot;
 
@@ -25,7 +25,7 @@ const METRICS_PERIOD: Duration = Duration::from_secs(10);
 pub fn run(
     (config, identity): (NetConfig, ServerIdentity),
     bind: SocketAddr,
-    registry: Mutex<SessionRegistry>,
+    registry: Arc<Mutex<SessionRegistry>>,
     settings: ServerSettings,
     recorder: Option<RecordHandle>,
     (sim, sim_ended): (SimThread, oneshot::Receiver<()>),
@@ -40,7 +40,7 @@ pub fn run(
         .build()?
         .block_on(async {
             tokio::select! {
-                served = serve(&transport, bind, Arc::new(registry), Arc::new(settings), sim.handle()) => served,
+                served = serve(&transport, bind, registry, Arc::new(settings), sim.handle()) => served,
                 _ = sim_ended => Err(NetError::Io(std::io::Error::other("the simulation thread ended"))),
                 () = log_metrics(metrics) => Ok(()),
                 interrupted = tokio::signal::ctrl_c() => {
@@ -77,7 +77,7 @@ async fn serve(
                     let admission = accepted.admission;
                     let session = admission.session.id;
                     let VerifiedIdentity { name, account } = admission.identity;
-                    // Only a ticket gives no name, until it carries the one of the account (M8).
+                    // A ticket carries no name.
                     let name = name.unwrap_or_else(|| format!("player {}", session.0));
                     let dev = || Principal::dev(&name);
                     let principal = account.map_or_else(dev, Principal::account);
@@ -114,17 +114,24 @@ async fn log_metrics(registry: &Registry) {
 /// Where the seed is in the PKCS #8 form of an Ed25519 key (RFC 8410).
 const SEED: std::ops::Range<usize> = 16..48;
 
-/// A certificate for this process only, and its key.
-///
-/// The stored identity key arrives with M8-012. Until then a client that pinned this server sees
+/// The certificate of the server, and its key: the one of the license file, so that players know the
+/// server again. Without one it is for this process only, and a client that pinned this server sees
 /// another fingerprint after every restart.
-pub fn ephemeral_identity() -> Result<(ServerIdentity, SigningKey)> {
+pub fn identity(stored: Option<&LicenseIdentity>) -> Result<(ServerIdentity, SigningKey)> {
     let config = |error: rcgen::Error| NetError::Config(format!("server certificate: {error}"));
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).map_err(config)?;
+    let key = match stored {
+        Some(stored) => rcgen::KeyPair::try_from(stored.to_pkcs8().as_slice()),
+        None => {
+            tracing::warn!(
+                "using a certificate made for this run; its fingerprint changes on restart"
+            );
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)
+        }
+    };
+    let key = key.map_err(config)?;
     let certificate = rcgen::CertificateParams::new(vec!["sixm".to_owned()])
         .and_then(|params| params.self_signed(&key))
         .map_err(config)?;
-    tracing::warn!("using a certificate made for this run; its fingerprint changes on restart");
     let private = key.serialize_der();
     let seed = private.get(SEED).and_then(|seed| seed.try_into().ok());
     let signing = seed.map(SigningKey::from_seed);
@@ -141,30 +148,39 @@ mod tests {
     use std::time::Duration;
 
     use sixm_common::{EntityId, SessionId, Tick};
-    use sixm_net::handshake::{CLOSE_VALIDATION, Joined, ServerSettings, join};
+    use sixm_net::handshake::{CLOSE_VALIDATION, JoinError, Joined, ServerSettings, join};
     use sixm_net::{
-        CertificateVerifier, Closed, ConnectionLike, DevAuth, NetConfig, QuinnConnection,
-        QuinnTransport, SessionRegistry, Transport,
+        CertificateVerifier, Closed, ConnectionLike, DevAuth, Fingerprint, NetConfig,
+        QuinnConnection, QuinnTransport, SessionRegistry, Transport,
     };
     use sixm_proto::limits::MAX_CONTROL_FRAME;
     use sixm_proto::{
-        ControlMessage, Hello, LeaveReason, PINNED_BITCODE_WIRE, PROTOCOL, alpn, read_control,
+        ControlMessage, Hello, LeaveReason, PINNED_BITCODE_WIRE, PROTOCOL, REJECT_AUTH, alpn,
+        read_control,
     };
-    use sixm_security::admission::AdmissionPolicy;
+    use sixm_security::admission::{AdmissionPolicy, Gate, LicenseCertificate};
+    use sixm_security::{
+        PublicKeySet, RegisteredKid, ServerIdentity as LicenseIdentity, SigningKey, TicketClaims,
+        Validity,
+    };
     use sixm_sync::{Environment, EnvironmentConfig, Replica, SnapshotConfig};
     use sixm_telemetry::SystemClock;
     use sixm_telemetry::metrics::Registry;
     use sixm_world::World;
     use tokio::task::JoinHandle;
 
-    use super::{ephemeral_identity, serve};
+    use super::{identity, serve};
     use crate::sim::tests::{no_resources, players};
     use crate::sim::{Game, SimMetrics, SimThread};
 
-    struct AnyCertificate;
+    /// Takes every certificate and keeps the fingerprint of the last one.
+    #[derive(Default)]
+    struct AnyCertificate(Mutex<Option<Fingerprint>>);
 
     impl CertificateVerifier for AnyCertificate {
-        fn verify(&self, _: &[u8]) -> Result<(), String> {
+        fn verify(&self, certificate: &[u8]) -> Result<(), String> {
+            let fingerprint = Fingerprint::of_certificate(certificate);
+            *self.0.lock().expect("seen") = Some(fingerprint.map_err(|error| error.to_string())?);
             Ok(())
         }
     }
@@ -179,17 +195,22 @@ mod tests {
 
     impl Server {
         fn start() -> Self {
+            let gate = Gate::without_license(AdmissionPolicy::developer(8), DevAuth::default());
+            Self::with(gate, None)
+        }
+
+        fn with(gate: Gate, stored: Option<&LicenseIdentity>) -> Self {
             let config = NetConfig::default();
             let registry = Arc::new(Mutex::new(SessionRegistry::new(
                 config.clone(),
-                Box::new(DevAuth::default()),
-                Box::new(AdmissionPolicy::developer(8)),
+                Box::new(gate.clone()),
+                Box::new(gate),
                 Arc::new(SystemClock),
             )));
             let address = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
                 .and_then(|socket| socket.local_addr())
                 .expect("a free port");
-            let (identity, _) = ephemeral_identity().expect("certificate");
+            let (identity, _) = identity(stored).expect("certificate");
             let transport = QuinnTransport::server(config, identity).expect("transport");
             let rows = Registry::new();
             let metrics = SimMetrics::register(&rows).expect("metrics");
@@ -213,8 +234,21 @@ mod tests {
         }
 
         async fn join(&self, name: &str) -> Client {
+            let (conn, joined, _) = self.try_join(Some(name), None).await;
+            Client {
+                conn,
+                joined: joined.expect("joined"),
+            }
+        }
+
+        async fn try_join(
+            &self,
+            name: Option<&str>,
+            ticket: Option<Vec<u8>>,
+        ) -> (QuinnConnection, Result<Joined, JoinError>, Fingerprint) {
             let config = NetConfig::default();
-            let transport = QuinnTransport::client(config, Arc::new(AnyCertificate));
+            let seen = Arc::new(AnyCertificate::default());
+            let transport = QuinnTransport::client(config, seen.clone());
             let transport = transport.expect("client");
             let conn = transport.connect(self.address, alpn()).await;
             let conn = conn.expect("connect");
@@ -224,14 +258,12 @@ mod tests {
                 client_version: 1,
                 game_build_timestamp: 0,
                 game_build_hash: 0,
-                dev_name: Some(name.to_owned()),
-                ticket: None,
+                dev_name: name.map(str::to_owned),
+                ticket,
             };
             let joined = join(&conn, &hello, Duration::from_secs(5)).await;
-            Client {
-                conn,
-                joined: joined.expect("joined"),
-            }
+            let fingerprint = seen.0.lock().expect("seen").expect("a certificate");
+            (conn, joined, fingerprint)
         }
     }
 
@@ -277,6 +309,44 @@ mod tests {
             .await
             .expect("the slot is freed");
         assert_eq!(registry.lock().expect("registry").retained_len(), 1);
+    }
+
+    /// The whole way of a player to a licensed server, and what the server shows for its identity.
+    #[tokio::test]
+    async fn a_licensed_server_takes_a_ticket_once_and_shows_its_own_key() {
+        let license = LicenseIdentity::generate().expect("a key");
+        let own_key = *license.public_key().as_bytes();
+        let services = SigningKey::from_seed(&[7; 32]);
+        let mut keys = PublicKeySet::new();
+        keys.insert(RegisteredKid(1), services.public_key())
+            .expect("a key");
+        let certificate = LicenseCertificate::new(64);
+        let gate = Gate::licensed(certificate, keys, own_key, DevAuth::default());
+        let server = Server::with(gate, Some(&license));
+
+        let now = crate::license::unix_now();
+        let claims = TicketClaims {
+            kid: RegisteredKid(1),
+            validity: Validity {
+                issued_at: now,
+                expires_at: now + 60,
+            },
+            nonce: 1,
+            account: 2,
+            session: 3,
+            server_key: own_key,
+        };
+        let ticket = claims.encode(&services).to_vec();
+        let (_conn, joined, fingerprint) = server.try_join(None, Some(ticket.clone())).await;
+        assert_eq!(joined.expect("joined").welcome.session, 1);
+        assert_eq!(fingerprint, license.public_key().fingerprint());
+        for (name, ticket) in [(None, Some(ticket)), (Some("bot-1"), None)] {
+            let (_conn, refused, _) = server.try_join(name, ticket).await;
+            let Err(JoinError::Rejected(reject)) = refused else {
+                panic!("{name:?} joined");
+            };
+            assert_eq!(reject.code, REJECT_AUTH);
+        }
     }
 
     #[tokio::test]

@@ -343,8 +343,12 @@ the gating policy is open question 4), receiving a license key. On the server ma
 `sixm-license.toml` (mode 0600 on Unix, owner-only ACL on Windows). Two public keys per license are allowed
 at once during rotation, for a **7-day window** (initial, tune in M8-004): long enough for an operator
 to restart and re-heartbeat, short enough that a lost identity key stops working within a week even if
-nobody checks. The window is recorded per license (`previous_until`, §3 data) and the heartbeat ack
-carries the deadline so the server logs the day the old key dies.
+nobody checks. The window is recorded per license (`previous_until`, §3 data).
+
+The command reads the license key from its standard input: every program on the machine can read an
+argument. A `sixm-license.toml` that is there keeps its identity key, and with it the fingerprint that
+players pinned; only the certificate is new. One that cannot be read is left alone, because the key in it
+may be the only copy.
 
 **Revocation** sets `license.status = revoked` with a reason. Effects, in order of speed: (a) no new join
 tickets are minted for that key — immediate, at the next ticket request; (b) the listing disappears from
@@ -366,6 +370,12 @@ is an operator action, taken on purpose.
 Rotation is a restart with a new value (v1); the blast radius of a leaked token is license issuance and
 revocation, which is why there is exactly one such token, held by the project owner, and why §13's
 key-compromise runbook covers it. (M8-004 asked what shape this has; this paragraph is the answer.)
+
+**`[admission] mode = "auto"`** is decided in this order: no license file is developer mode; a certificate
+that verifies with the embedded keys is licensed mode; one that another key signed is checked once more
+with `GET /v1/signing-keys`, if `[services]` allows it (§3.3 step 5); everything else, an expired one too,
+is developer mode with the reason in the log. With `mode = "licensed"` the server does not start instead.
+The identity key of the file is the certificate key of the server in every mode.
 
 **Developer mode** is the absence of a valid certificate: no `sixm-license.toml`, an expired one, or one that
 fails verification against the embedded key set. The server logs the reason it is in developer mode, never
@@ -831,8 +841,9 @@ crates/core/security/                       # sixm-security, core, #![forbid(uns
     license.rs                              # LicenseCertificate: 135 B, max_players, validity; LicenseFile (TOML), ServerIdentity keypair, dev fallback
     admission.rs                            # AdmissionMode, PlayerCount, admit() -> admit or refuse
     services/
-      services.rs                           # ServicesClient: base URL, rustls, retry policy, error mapping
-      api.rs                                # request and response structs, bitcode, serde where needed
+      api.rs                                # the JSON bodies, which the services use too; the bitcode ones are in listing.rs
+      client.rs                             # ServicesClient: blocking, base URL, rustls, error mapping (feature `services`)
+      listed.rs                             # ListedServer: register, heartbeat, retry schedule, end of a license
     rate.rs                                 # Bucket and RateLimiter, injected clock
 ```
 
@@ -844,7 +855,7 @@ apps/server/src/
   config.rs      # [license], [services], [admission] sections of server.cfg
   license.rs     # `--issue-license` subcommand; loads sixm-license.toml via sixm_security::license
   admission.rs   # builds sixm_security::admission::Admission, calls it on every join
-  listing.rs     # spawns the registration and heartbeat task in the tokio runtime
+  listing.rs     # the thread that registers and sends the heartbeats
 ```
 
 Rationale for the split: everything a server or a test must reason about without a game, a database or a
@@ -921,7 +932,8 @@ impl LicenseFile {
 }
 
 // sixm-security::services
-pub struct ServicesClient { /* reqwest::Client, base url, PublicKeySet, timeout, backoff */ }
+// As built: blocking (`ureq`), tokens as strings, and `ListedServer` around the last three calls.
+pub struct ServicesClient { /* ureq::Agent, base url */ }
 pub struct Session { pub access: SessionToken, pub refresh: RefreshSecret, pub expires_at: Timestamp }
 
 impl ServicesClient {
@@ -1114,12 +1126,16 @@ path = "sixm-license.toml"        # missing file means developer mode; the log s
 
 [services]
 enabled = true                    # false = offline/LAN mode, no registration and no heartbeat
-base_url = "https://services.sixm.example"
-request_timeout_ms = 5000         # initial; heartbeat retries with backoff up to 3 x interval
+base_url = "https://services.sixm.example"   # no default; https:// unless it is this machine
+request_timeout_ms = 5000         # initial; a failed heartbeat is tried again after 5 s, 15 s, then every interval
+name = "My server"                # without a name and an address the server is not on the list
+address = "203.0.113.7:30120"
+region = "other"
+tags = []
 
 [admission]
-mode = "auto"                     # auto | licensed | developer
-join_secret = ""                  # non-empty: developer-mode joins require it
+mode = "auto"                     # auto | licensed | developer | offline; the order is in §5
+join_secret = ""                  # not built: `Hello` has no field for it
 ```
 
 ### 4. Flows
@@ -1343,7 +1359,8 @@ and most of the CPU of the database grow with the list, while a heartbeat takes 
 ## Open questions
 
 1. Hosting and TLS: resolved. TLS terminates in-process with `rustls` and ACME certificates; no reverse proxy, so
-   `X-Forwarded-For` is never trusted. One binary, fewer moving parts for a two-person team.
+   `X-Forwarded-For` is never trusted. One binary, fewer moving parts for a two-person team. Launchers and
+   servers check that certificate with the roots of the operating system, as for the updates.
 2. Email delivery: resolved. An external transactional email provider through its HTTPS API; SixM runs no
    mail server. The provider sits behind the `Mailer` trait, so a fork can plug in its own. The one
    that is built in posts JSON the way Resend takes it: `mail_provider_endpoint` (`https://` only),

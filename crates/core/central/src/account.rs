@@ -18,6 +18,7 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{delete, post};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sixm_security::services::api::{RegisterRequest, VerifyRequest};
 use sqlx_core::row::Row;
 use sqlx_core::transaction::Transaction;
 use sqlx_postgres::{PgPool, Postgres};
@@ -230,13 +231,6 @@ pub(crate) async fn clear_failed_attempts(pool: &PgPool, account_id: &str) -> Re
     .execute(pool)
     .await?;
     Ok(())
-}
-
-#[derive(Deserialize)]
-struct RegisterRequest {
-    email: String,
-    password: String,
-    display_name: String,
 }
 
 #[derive(Serialize)]
@@ -466,12 +460,6 @@ pub(crate) async fn verify_again(state: &AppState, account: &str) -> Result<()> 
     }
     tx.commit().await?;
     Ok(())
-}
-
-#[derive(Deserialize)]
-struct VerifyRequest {
-    /// As the mail has it.
-    secret: String,
 }
 
 async fn verify(State(state): State<AppState>, request: Body<VerifyRequest>) -> Response {
