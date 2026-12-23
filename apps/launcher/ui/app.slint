@@ -3,7 +3,7 @@
 
 import { Theme } from "theme.slint";
 import { Words, Quiet, Head, Press, Mark, Shield, Tone } from "parts.slint";
-import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile } from "types.slint";
+import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus } from "types.slint";
 import { Texts } from "texts.slint";
 import { Home } from "home.slint";
 import { Scene } from "scene.slint";
@@ -11,7 +11,7 @@ import { Connect } from "connect.slint";
 import { Setup } from "setup.slint";
 import { Settings } from "settings.slint";
 import { Progress } from "progress.slint";
-import { Diagnostics, StatusFact } from "diagnostics.slint";
+import { Diagnostics } from "diagnostics.slint";
 import { TroubleDialog, AskDialog } from "dialog.slint";
 
 export { Theme, Texts, Screen, LayerState, Problem, Question }
@@ -144,11 +144,12 @@ export component App inherits Window {
     in property <bool> include-layer-log;
     in-out property <string> game;
     in property <bool> is-game-wrong;
+    in property <bool> has-game;
     in property <bool> is-read-only;
 
     in property <[string]> mods-folders;
     in property <[ModFile]> copies;
-    in property <[StatusFact]> status;
+    in property <ClientStatus> status;
     in property <string> log;
     in property <[ReportFile]> report;
     in property <string> report-size;
@@ -192,6 +193,12 @@ export component App inherits Window {
         root.visited(to);
     }
 
+    public function copy(text: string) {
+        clipboard.text = text;
+        clipboard.select-all();
+        clipboard.copy();
+    }
+
     private property <bool> is-outside: root.screen == Screen.home || root.screen == Screen.progress;
     private property <length> horizon: root.height * 0.62;
     private property <bool> is-asked: root.trouble.problem != Problem.none || root.ask.question != Question.none;
@@ -210,6 +217,10 @@ export component App inherits Window {
             reject
         }
 
+        // Slint reaches the clipboard through a text field only.
+        clipboard := TextInput {
+            visible: false;
+        }
         Scene {
             horizon: root.horizon;
             away: 216px + (root.width - 216px) / 2;
@@ -331,6 +342,7 @@ export component App inherits Window {
                     padding-top: 32px;
                     if root.screen == Screen.home: Home {
                         layer: root.layer;
+                        has-game: root.has-game;
                         last: root.last;
                         favorites: root.favorites;
                         versions: root.versions;
@@ -357,6 +369,10 @@ export component App inherits Window {
                         is-searching: root.is-searching;
                         is-ambiguous: root.is-ambiguous;
                         folder <=> root.layer-folder;
+                        game <=> root.game;
+                        has-game: root.has-game;
+                        is-game-wrong: root.is-game-wrong;
+                        set-game(path) => { root.set-game(path); }
                         choose(candidate) => { root.choose-layer(candidate); }
                         look-into(folder) => { root.look-into(folder); }
                         search => { root.search-layers(); }
@@ -385,7 +401,10 @@ export component App inherits Window {
                         trip: root.trip;
                         layer: root.layer.name;
                         ground: root.horizon + 34px;
-                        cancel => { root.cancel-trip(); }
+                        cancel => {
+                            root.cancel-trip();
+                            root.go(Screen.home);
+                        }
                         back => { root.go(Screen.home); }
                     }
                     if root.screen == Screen.diagnostics: Diagnostics {

@@ -79,6 +79,7 @@ export enum Problem {
     refused,
     settings-refused,
     report-failed,
+    blind,
 }
 
 export struct Trouble {
@@ -101,6 +102,21 @@ export struct ModFile {
     version: string,
     wins: bool,
     installed: bool,
+    // Provably a file of SixM. Nothing else may be removed.
+    ours: bool,
+}
+
+// What the client wrote about itself, in its own words.
+export struct ClientStatus {
+    is-there: bool,
+    phase: string,
+    loader: string,
+    version: string,
+    path: string,
+    build: string,
+    server: string,
+    error: string,
+    pid: string,
 }
 
 export struct ReportFile {

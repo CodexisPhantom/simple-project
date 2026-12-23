@@ -19,7 +19,7 @@ component CandidateRow inherits Press {
             alignment: center;
             spacing: 2px;
             Words {
-                text: root.candidate.name;
+                text: root.candidate.name == "" ? @tr("Unknown layer") : root.candidate.name;
                 font-weight: 700;
                 color: root.candidate.supported ? Theme.text : Theme.quiet;
             }
@@ -45,11 +45,13 @@ export component Setup inherits Page {
     in property <bool> is-ambiguous;
     in-out property <string> folder;
     in-out property <string> game;
+    in property <bool> has-game;
+    in property <bool> is-game-wrong;
     callback choose(Candidate);
     callback look-into(string);
     callback search();
     callback forget();
-    callback open-source(string);
+    callback set-game(string);
 
     title: @tr("Your layer");
 
@@ -83,6 +85,36 @@ export component Setup inherits Page {
         wrap: word-wrap;
     }
 
+    if root.layer.state == LayerState.ready && !root.has-game: Group {
+        title: @tr("One more thing: where is the game?");
+        HorizontalLayout {
+            spacing: 10px;
+            Field {
+                label: @tr("Path of the game");
+                placeholder: "D:\\Games\\GTA VI\\game_scarlett_master.exe";
+                text <=> root.game;
+                is-wrong: root.is-game-wrong;
+                accepted => {
+                    root.set-game(root.game);
+                }
+            }
+            Button {
+                height: 44px;
+                text: @tr("Save");
+                weight: Weight.main;
+                enabled: root.game != "";
+                clicked => {
+                    root.set-game(root.game);
+                }
+            }
+        }
+        Quiet {
+            text: root.is-game-wrong ? @tr("There is no such file. SixM needs the path of game_scarlett_master.exe.")
+                : @tr("The layer starts this program. SixM never changes or copies it.");
+            color: root.is-game-wrong ? Theme.stop : Theme.quiet;
+            wrap: word-wrap;
+        }
+    }
     Group {
         title: root.is-ambiguous ? @tr("Which layer is this?") : @tr("Found on this computer");
         if root.is-ambiguous: Words {
@@ -93,7 +125,7 @@ export component Setup inherits Page {
             text: @tr("Looking in your programs, on the desktop and in your downloads.");
         }
         if !root.is-searching && root.found.length == 0: Quiet {
-            text: @tr("Nothing in your programs, on the desktop or in your downloads.");
+            text: @tr("Nothing in your programs, on the desktop or in your downloads. Write its folder below.");
         }
         VerticalLayout {
             spacing: 8px;

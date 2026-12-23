@@ -1,0 +1,299 @@
+//! Diagnostics: copies of the client, what it last said, and the report (launcher.md §6, §10).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
+use std::time::SystemTime;
+use std::{env, fs, io};
+
+use sixm_layers::process::{SystemProbe, require_closed};
+use sixm_layers::report::{self, ReportRequest};
+use sixm_layers::{InstallPlan, ModsFolders, Shadowing, install, shadow, status};
+
+use super::{Shell, list};
+use crate::config;
+use crate::screens::{diagnostics, home};
+use crate::ui::{App, Ask, ClientStatus, Problem, Question};
+
+/// The lines of a log that fit the screen.
+const LINES: usize = 20;
+
+impl Shell {
+    pub(super) fn listen_to_diagnostics(self: &Rc<Self>, app: &App) {
+        let shell = Rc::clone(self);
+        app.on_look_at_copies(move || shell.look_at_copies());
+        let shell = Rc::clone(self);
+        app.on_copy_paths(move || shell.copy_paths());
+        let shell = Rc::clone(self);
+        app.on_remove_copy(move |copy| {
+            shell.app().set_ask(Ask {
+                question: Question::RemoveCopy,
+                subject: copy.path,
+            });
+        });
+        let shell = Rc::clone(self);
+        app.on_take_away(move || {
+            shell.app().set_ask(Ask {
+                question: Question::TakeAway,
+                subject: "".into(),
+            });
+        });
+        let shell = Rc::clone(self);
+        app.on_prepare_report(move || shell.prepare_report());
+        let shell = Rc::clone(self);
+        app.on_write_report(move || shell.write_report());
+        let shell = Rc::clone(self);
+        app.on_drop_report(move || shell.drop_report());
+    }
+
+    /// Which copies of the client are in the mods folders, and what that means for the versions.
+    pub(super) fn look_at_copies(self: &Rc<Self>) {
+        let Some((_, _, folders)) = self.in_use() else {
+            let app = self.app();
+            app.set_mods_folders(list(Vec::new()));
+            app.set_copies(list(Vec::new()));
+            return;
+        };
+        let names = folders
+            .folders
+            .iter()
+            .map(|it| it.to_string_lossy().as_ref().into());
+        self.app().set_mods_folders(list(names.collect()));
+        self.work(
+            move || (shadow::scan(&folders, &[]), folders),
+            |shell, (found, folders)| match found {
+                Ok(found) => shell.show_copies(&found, &folders),
+                Err(error) => shell.failed(&error),
+            },
+        );
+    }
+
+    fn show_copies(&self, found: &[Shadowing], folders: &ModsFolders) {
+        let app = self.app();
+        app.set_copies(list(diagnostics::copies(found, folders)));
+        let mut versions = app.get_versions();
+        versions.client = home::client(found, folders);
+        app.set_versions(versions);
+    }
+
+    fn copy_paths(&self) {
+        let Some((_, _, folders)) = self.in_use() else {
+            return;
+        };
+        let paths = folders.folders.iter().map(|it| it.display().to_string());
+        self.app()
+            .invoke_copy(paths.collect::<Vec<_>>().join("\n").into());
+    }
+
+    /// Deletes one copy of the client, after another look: only a file of SixM may go, and none that
+    /// a game has loaded.
+    pub(super) fn remove_copy(self: &Rc<Self>, path: PathBuf) {
+        let Some((profile, root, folders)) = self.in_use() else {
+            return;
+        };
+        let job = move || {
+            require_closed(&SystemProbe, profile, &root)?;
+            let found = shadow::scan(&folders, &[])?;
+            let is_it = |copy: &Shadowing| copy.path == path && copy.is_ours;
+            if !found.iter().any(is_it) {
+                return Ok(());
+            }
+            let failed = |source| sixm_layers::Error::File {
+                path: path.clone(),
+                source,
+            };
+            fs::remove_file(&path).map_err(failed)?;
+            tracing::info!(path = %path.display(), "copy removed");
+            Ok(())
+        };
+        self.work(job, |shell, done| {
+            if let Err(error) = done {
+                shell.failed(&error);
+            }
+            shell.look_at_copies();
+        });
+    }
+
+    /// Takes SixM out of the layer.
+    pub(super) fn take_away(self: &Rc<Self>) {
+        let Some((profile, root, folders)) = self.in_use() else {
+            return;
+        };
+        let job = move || {
+            require_closed(&SystemProbe, profile, &root)?;
+            install::uninstall(&InstallPlan::new(&folders), &[])
+        };
+        self.work(job, |shell, done| {
+            match done {
+                Ok(files) => {
+                    tracing::info!(removed = ?files.removed, skipped = ?files.skipped, "SixM removed");
+                    shell.change(|it| {
+                        it.install = config::Install {
+                            mods_folder: std::mem::take(&mut it.install.mods_folder),
+                            ..config::Install::default()
+                        };
+                    });
+                }
+                Err(error) => shell.failed(&error),
+            }
+            shell.look_at_copies();
+        });
+    }
+
+    /// What the client and the logs say right now.
+    pub(super) fn look_at_status(self: &Rc<Self>) {
+        let folder = self.places.data.clone();
+        let job = move || {
+            let status = status::read(&status_file(&folder));
+            (status, newest_log(&folder).unwrap_or_default())
+        };
+        self.work(job, |shell, (status, log)| {
+            let app = shell.app();
+            app.set_status(match status {
+                Ok(status) => {
+                    status.map_or_else(ClientStatus::default, |it| diagnostics::status(&it))
+                }
+                Err(error) => ClientStatus {
+                    is_there: true,
+                    error: error.to_string().into(),
+                    ..ClientStatus::default()
+                },
+            });
+            app.set_log(log.into());
+        });
+    }
+
+    fn prepare_report(self: &Rc<Self>) {
+        let request = self.report_request();
+        self.app().set_report_written("".into());
+        let job = move || report::collect(&request, SystemTime::now(), report::CAPS);
+        self.work(job, |shell, report| {
+            let app = shell.app();
+            app.set_has_dumps(report.entries().iter().any(report::Entry::is_binary));
+            app.set_report_size(diagnostics::size(report.size()).into());
+            app.set_report(list(diagnostics::report(&report)));
+            shell.state().report = Some(report);
+        });
+    }
+
+    fn report_request(&self) -> ReportRequest {
+        let wants = self.state().settings.report.clone();
+        let launch = self.places.data.join("launch");
+        let files = [
+            sixm_layers::handoff::USED_FILE,
+            sixm_layers::handoff::PENDING_FILE,
+        ];
+        let mut files = files.into_iter().map(|it| launch.join(it));
+        ReportRequest {
+            launch: files.find(|it| it.exists()),
+            layer_logs: match wants.include_layer_log {
+                true => self.layer_logs(),
+                false => Vec::new(),
+            },
+            machine: self.machine(),
+            include_dumps: wants.include_dumps,
+            // There is no recording that a player could want to give away yet.
+            include_recording: false,
+            data_dir: self.places.data.clone(),
+        }
+    }
+
+    /// What the launcher knows and no file says.
+    fn machine(&self) -> String {
+        let versions = self.app().get_versions();
+        let mut lines = vec![
+            format!("launcher: {}", env!("CARGO_PKG_VERSION")),
+            format!("system: {} {}", env::consts::OS, env::consts::ARCH),
+            format!("client: {}", versions.client.value),
+        ];
+        if let Some((profile, root, folders)) = self.in_use() {
+            lines.push(format!("layer: {} in {}", profile.id, root.display()));
+            for folder in &folders.folders {
+                lines.push(format!("mods folder: {}", folder.display()));
+            }
+            for copy in shadow::scan(&folders, &[]).unwrap_or_default() {
+                let wins = if copy.wins { ", loaded" } else { "" };
+                let version = diagnostics::version(&copy);
+                lines.push(format!("copy: {} {version}{wins}", copy.path.display()));
+            }
+            if let Some(switch) = &profile.mods.disable_env
+                && let Ok(value) = env::var(&switch.name)
+            {
+                lines.push(format!("{}: {value}", switch.name));
+            }
+        }
+        lines.join("\n") + "\n"
+    }
+
+    fn write_report(self: &Rc<Self>) {
+        let Some(report) = self.state().report.take() else {
+            return;
+        };
+        let folders = self.places.exports.clone();
+        self.work(
+            move || report.write(&folders),
+            |shell, written| {
+                shell.drop_report();
+                match written {
+                    Ok(path) => {
+                        tracing::info!(path = %path.display(), "report written");
+                        reveal(&path);
+                        shell
+                            .app()
+                            .set_report_written(path.to_string_lossy().as_ref().into());
+                    }
+                    Err(error) => shell.failed(&error),
+                }
+            },
+        );
+    }
+
+    fn drop_report(&self) {
+        self.state().report = None;
+        self.app().set_report(list(Vec::new()));
+    }
+
+    /// An error of the layer crate as the window explains it.
+    pub(super) fn failed(&self, error: &sixm_layers::Error) {
+        use sixm_layers::Error;
+        tracing::warn!(%error, "failed");
+        let (problem, subject) = match error {
+            Error::LayerRuns { exe, .. } => (Problem::LayerRuns, exe.as_str()),
+            Error::Processes(_) => (Problem::Blind, ""),
+            Error::Report(_) => (Problem::ReportFailed, ""),
+            _ => (Problem::FolderRefused, ""),
+        };
+        self.trouble(problem, subject, error.to_string());
+    }
+}
+
+/// Shows a file in Explorer. The window says where it is as well.
+fn reveal(file: &Path) {
+    if cfg!(windows)
+        && let Err(error) = Command::new("explorer.exe")
+            .arg("/select,")
+            .arg(file)
+            .spawn()
+    {
+        tracing::warn!(%error, "Explorer does not open");
+    }
+}
+
+pub(super) fn status_file(folder: &Path) -> PathBuf {
+    folder.join("status").join("sixm-client.json")
+}
+
+/// The end of the newest log: the one of the client, and before its first run the own one.
+fn newest_log(folder: &Path) -> io::Result<String> {
+    let newest = |role: &str| {
+        let files = fs::read_dir(folder.join("logs").join(role)).ok()?.flatten();
+        files.max_by_key(|it| it.metadata().and_then(|it| it.modified()).ok())
+    };
+    let Some(file) = newest("client").or_else(|| newest("launcher")) else {
+        return Ok(String::new());
+    };
+    let text = fs::read(file.path())?;
+    // The last lines are in the last few kilobytes, whatever the size of the file.
+    let end = &text[text.len().saturating_sub(16 * 1024)..];
+    Ok(diagnostics::tail(&String::from_utf8_lossy(end), LINES))
+}

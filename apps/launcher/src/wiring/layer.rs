@@ -1,0 +1,210 @@
+//! Finding the layer, and remembering the one the user takes (launcher.md §4).
+
+use std::env;
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::rc::Rc;
+
+use sixm_layers::detect::{candidate_roots, digest, revalidate};
+use sixm_layers::profile::profile;
+use sixm_layers::scan::scan;
+use sixm_layers::{
+    Detection, Environment, LayerProfile, LayerRecord, ModsFolders, Revalidation, ScanLimits,
+    find_executable, resolve_folders,
+};
+
+use super::{Shell, list};
+use crate::config;
+use crate::screens::setup;
+use crate::ui::{App, Candidate, Layer, LayerState, Problem};
+
+/// Folders below the one a user names: many pick the one above, or the unpacked release in it.
+const NEAR: usize = 2;
+
+/// What this process inherited, for the places a layer can be in.
+pub(super) fn environment() -> Environment {
+    let folder = |name| env::var_os(name).map(PathBuf::from);
+    let mut environment =
+        Environment::new(folder("LOCALAPPDATA").unwrap_or_default(), MAIN_SEPARATOR);
+    let programs = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"];
+    environment.program_files = programs.into_iter().filter_map(folder).collect();
+    let texts = env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    environment.variables = texts.collect();
+    environment
+}
+
+impl Shell {
+    pub(super) fn listen_to_setup(self: &Rc<Self>, app: &App) {
+        let shell = Rc::clone(self);
+        app.on_search_layers(move || shell.search());
+        let shell = Rc::clone(self);
+        app.on_look_into(move |folder| shell.look_into(folder.trim().trim_matches('"')));
+        let shell = Rc::clone(self);
+        app.on_choose_layer(move |row| shell.choose(&row));
+        let shell = Rc::clone(self);
+        app.on_forget_layer(move || {
+            shell.change(|it| {
+                it.layer = None;
+                it.install = config::Install::default();
+            });
+            shell.app().set_layer(Layer::default());
+            shell.search();
+        });
+    }
+
+    /// At the start: is the layer still the one that was chosen? Without one, which are there?
+    pub(super) fn find_layer(self: &Rc<Self>) {
+        let record = self.state().settings.layer_record();
+        let Some(record) = record else {
+            return self.search();
+        };
+        self.show_layer(&record, LayerState::Searching);
+        let environment = self.places.environment.clone();
+        self.work(
+            move || (revalidate(&record, &environment), record),
+            |shell, (seen, record)| {
+                let state = setup::state(&record, &seen);
+                tracing::info!(id = %record.id, ?state, "layer looked at");
+                shell.show_layer(&record, state);
+                if let Revalidation::Changed { now, .. } = seen {
+                    shell.show_found(vec![now]);
+                }
+                shell.look_at_copies();
+            },
+        );
+    }
+
+    /// Looks in the usual places, and in those of earlier.
+    pub(super) fn search(self: &Rc<Self>) {
+        let (roots, environment) = {
+            let state = &mut *self.state();
+            state.has_searched = true;
+            let layer = state.settings.layer.as_ref();
+            let remembered: Vec<_> = layer.map(|it| it.root.clone()).into_iter().collect();
+            let environment = &self.places.environment;
+            let roots = candidate_roots(environment, &remembered);
+            (roots, environment.clone())
+        };
+        let app = self.app();
+        app.set_is_searching(true);
+        if app.get_layer().state == LayerState::None {
+            app.set_layer(Layer {
+                state: LayerState::Searching,
+                ..Layer::default()
+            });
+        }
+        self.work(
+            move || scan(&roots, &environment, ScanLimits::default()),
+            |shell, scan| {
+                tracing::info!(
+                    found = scan.layers.len(),
+                    complete = scan.complete,
+                    "searched"
+                );
+                let app = shell.app();
+                app.set_is_searching(false);
+                if app.get_layer().name.is_empty() {
+                    app.set_layer(Layer::default());
+                }
+                shell.show_found(scan.layers);
+            },
+        );
+    }
+
+    fn look_into(self: &Rc<Self>, folder: &str) {
+        let folder = PathBuf::from(folder);
+        let environment = self.places.environment.clone();
+        let limits = ScanLimits {
+            depth: NEAR,
+            ..ScanLimits::default()
+        };
+        let named = folder.clone();
+        self.work(
+            move || scan(&[folder], &environment, limits).layers,
+            move |shell, found| {
+                if found.is_empty() {
+                    let folder = named.display().to_string();
+                    return shell.trouble(Problem::UnknownFolder, "", folder);
+                }
+                let rows = setup::candidates(&found);
+                shell.show_found(found);
+                match &rows[..] {
+                    // The user named the folder, so there is nothing left to ask.
+                    [row] if row.supported => shell.choose(row),
+                    [row] => {
+                        shell.trouble(Problem::UnsupportedLayer, &row.name, row.root.to_string())
+                    }
+                    _ => {}
+                }
+            },
+        );
+    }
+
+    fn choose(self: &Rc<Self>, row: &Candidate) {
+        let root = PathBuf::from(row.root.as_str());
+        let chosen = setup::chosen(&self.state().found, row);
+        let exe = chosen.and_then(|(id, _)| find_executable(profile(id), &root));
+        let (Some((id, chosen)), Some(exe)) = (chosen, exe) else {
+            // Gone since the search.
+            return self.trouble(Problem::UnknownFolder, "", row.root.to_string());
+        };
+        let install = resolve_folders(profile(id), &root, &self.places.environment);
+        let layer = config::Layer {
+            id,
+            chosen,
+            fingerprint: digest(&root).to_string(),
+            root,
+            exe,
+        };
+        tracing::info!(id = %layer.id, root = %layer.root.display(), chosen, "layer chosen");
+        self.change(|it| {
+            it.layer = Some(layer);
+            it.install.mods_folder = install.map(|it| it.install).unwrap_or_default();
+        });
+        let record = self.state().settings.layer_record();
+        if let Some(record) = record {
+            let seen = Revalidation::Unchanged;
+            self.show_layer(&record, setup::state(&record, &seen));
+        }
+        self.app().set_is_ambiguous(false);
+        self.look_at_copies();
+    }
+
+    fn show_layer(&self, record: &LayerRecord, state: LayerState) {
+        let folders = resolve_folders(profile(record.id), &record.root, &self.places.environment);
+        let layer = setup::layer(record, state, folders.as_ref().ok());
+        let app = self.app();
+        let mut versions = app.get_versions();
+        versions.layer.value = layer.name.clone();
+        app.set_versions(versions);
+        app.set_layer(layer);
+    }
+
+    fn show_found(&self, found: Vec<Detection>) {
+        let app = self.app();
+        app.set_is_ambiguous(matches!(&found[..], [Detection::Ambiguous { .. }]));
+        app.set_candidates(list(setup::candidates(&found)));
+        self.state().found = found;
+    }
+
+    /// The layer in use, and where it looks for mods.
+    pub(super) fn in_use(&self) -> Option<(&'static LayerProfile, PathBuf, ModsFolders)> {
+        let state = self.state();
+        let layer = state.settings.layer.as_ref()?;
+        let profile = profile(layer.id);
+        let folders = resolve_folders(profile, &layer.root, &self.places.environment).ok()?;
+        Some((profile, layer.root.clone(), folders))
+    }
+
+    /// The logs of the layer, as far as its profile knows them.
+    pub(super) fn layer_logs(&self) -> Vec<PathBuf> {
+        let Some((profile, root, _)) = self.in_use() else {
+            return Vec::new();
+        };
+        let log = profile.mods.loader_log.as_deref();
+        let is_known = |it: &&str| *it != sixm_layers::TO_MEASURE;
+        let logs = [log.filter(is_known), Some("logs")].into_iter().flatten();
+        let exists = |it: &PathBuf| Path::exists(it);
+        logs.map(|it| root.join(it)).filter(exists).collect()
+    }
+}
