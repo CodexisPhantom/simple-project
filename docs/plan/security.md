@@ -684,6 +684,7 @@ crates/core/security/
     capability.rs   `Capability`, `CapabilitySet` (`grant`/`revoke`/`allows`), `effective` (seventeen named capabilities, scripting.md §5)
     ace.rs          player ACE evaluation beside `capability.rs` (ADR-0033, M6-029): principals, `add_ace`/`add_principal` resolution, deny-wins; not a capability, never in `CapabilitySet`
     audit.rs        `AuditRecord` + the rate-limited emitter
+    ban.rs          `Bans`, the ban list of one server
   tests/
     token_vectors.rs      known-answer vectors for both formats
     ticket_replay.rs      second presentation of one ticket nonce

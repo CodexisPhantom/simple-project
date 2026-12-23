@@ -9,10 +9,10 @@ use sixm_net::handshake::{CLOSE_VALIDATION, ServerSettings, accept};
 use sixm_net::inbox::{Inbox, inbox};
 use sixm_net::{
     AdmissionMode, AdmissionPolicy, ConnectionLike, DevAuth, NetConfig, QuinnConnection,
-    QuinnTransport, Rejection, ServerIdentity, SessionRegistry, Transport,
+    QuinnTransport, Rejection, ServerIdentity, SessionRegistry, Transport, VerifiedIdentity,
 };
 use sixm_proto::limits::MAX_CONTROL_FRAME;
-use sixm_proto::{ControlMessage, Hello, LeaveReason, read_control};
+use sixm_proto::{ControlMessage, LeaveReason, read_control};
 use sixm_scripting::{LuaHost, Received, Violation};
 use sixm_security::{EventId, ResourceId};
 use sixm_sync::{
@@ -90,7 +90,7 @@ impl AdmissionPolicy for Places {
         Some(self.0)
     }
 
-    fn admit(&self, _: &Hello, active: usize) -> Result<(), Rejection> {
+    fn admit(&self, _: &VerifiedIdentity, active: usize) -> Result<(), Rejection> {
         if active < self.0 {
             return Ok(());
         }

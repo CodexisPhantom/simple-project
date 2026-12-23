@@ -307,6 +307,19 @@ the code existed with nothing producing it. There is no shared or global ban lis
   able to audit, so they are separate grants.
 - **Privacy.** A ban entry never leaves the server. The services see only the resulting absence of a
   join. Operators see only the `AccountId` already in their own ticket log — never an email (§7).
+- **Built so far (M8-020): accounts.** The `Hello` carries no local id yet (open question 10), so a
+  server without a license bans nobody and says why. The console takes the number of a player as the
+  log has it (`player joined session=3 ... account=...`), a name or an account id, also of one of the
+  last 256 players who left:
+
+  ```text
+  ban <player number | name | account> [30m|12h|7d|4w|permanent] [reason]
+  unban <player number | name | account>
+  banlist
+  ```
+
+  Without a duration a ban has no end. A script's ban also kicks the player. The server writes the
+  whole file at each change, so it is edited by hand only while the server is stopped.
 - **Global bans: none in v1.** A shared list would let one operator (or a compromised services
   account) exclude a player everywhere, with no appeal path and cross-server tracking built in.
   What the services do instead, for abuse of the services themselves (fraudulent registrations,

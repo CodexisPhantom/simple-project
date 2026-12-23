@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sixm_client_core::{News, visit};
 use sixm_common::Tick;
-use sixm_net::auth::{AdmissionMode, DevAuth};
+use sixm_net::auth::{AdmissionMode, DevAuth, VerifiedIdentity};
 use sixm_net::handshake::{ServerSettings, accept};
 use sixm_net::identity::{Fingerprint, PinStore, ServerAddress};
 use sixm_net::{
@@ -29,7 +29,7 @@ impl AdmissionPolicy for OpenDoor {
         Some(8)
     }
 
-    fn admit(&self, _: &Hello, _: usize) -> Result<(), Rejection> {
+    fn admit(&self, _: &VerifiedIdentity, _: usize) -> Result<(), Rejection> {
         Ok(())
     }
 }

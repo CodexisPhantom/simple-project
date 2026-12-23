@@ -1234,7 +1234,7 @@ impl SessionRegistry {
 }
 pub enum Rejection {
     Protocol(Incompatible), Malformed(ProtoError), Capacity { limit: u16 },
-    Build { client: BuildId, server: BuildId }, Auth, Banned,
+    Build { client: BuildId, server: BuildId }, Auth, Banned { reason: String, expires_at: u64 },
 }
 
 // sixm-sync::ownership and validate

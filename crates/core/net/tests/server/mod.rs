@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sixm_common::Tick;
-use sixm_net::auth::{AdmissionMode, DevAuth};
+use sixm_net::auth::{AdmissionMode, DevAuth, VerifiedIdentity};
 use sixm_net::handshake::{
     Accepted, HandshakeError, JoinError, Joined, ServerSettings, accept, join,
 };
@@ -49,9 +49,12 @@ impl AdmissionPolicy for TestPolicy {
         Some(8)
     }
 
-    fn admit(&self, hello: &Hello, players: usize) -> Result<(), Rejection> {
-        if hello.dev_name.as_deref() == Some("banned") {
-            return Err(Rejection::Banned);
+    fn admit(&self, identity: &VerifiedIdentity, players: usize) -> Result<(), Rejection> {
+        if identity.name.as_deref() == Some("banned") {
+            return Err(Rejection::Banned {
+                reason: "griefing".to_owned(),
+                expires_at: 0,
+            });
         }
         if players >= 8 {
             return Err(Rejection::Capacity { limit: 8 });

@@ -35,6 +35,14 @@ impl Principal {
         }
     }
 
+    /// The number of the account, if it is one.
+    pub fn account_id(&self) -> Option<u128> {
+        match self {
+            Self::Identifier { kind, value } if kind == Self::ACCOUNT => value.parse().ok(),
+            _ => None,
+        }
+    }
+
     /// Whoever calls itself this on a server without accounts.
     pub fn dev(name: impl Into<String>) -> Self {
         Self::Identifier {
