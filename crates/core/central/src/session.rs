@@ -103,7 +103,7 @@ impl IntoResponse for Refusal {
 }
 
 type Answer<T> = std::result::Result<T, Refusal>;
-type Body<T> = std::result::Result<Json<T>, JsonRejection>;
+pub(crate) type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 
 /// What a session row keeps about who asked.
 struct Caller {
@@ -312,12 +312,12 @@ async fn add_session(
     })
 }
 
-fn unix_secs(unix_ms: i64) -> u64 {
+pub(crate) fn unix_secs(unix_ms: i64) -> u64 {
     u64::try_from(unix_ms / 1000).unwrap_or(0)
 }
 
 /// The number a credential carries for a `uuid` that PostgreSQL wrote as text.
-fn uuid_number(uuid: &str) -> Result<u128> {
+pub(crate) fn uuid_number(uuid: &str) -> Result<u128> {
     u128::from_str_radix(&uuid.replace('-', ""), 16)
         .map_err(|error| Error::Database(sqlx_core::Error::Decode(error.into())))
 }
@@ -447,16 +447,18 @@ async fn end_session(state: &AppState, headers: &HeaderMap) -> Answer<()> {
 
 /// Reads the access token of a request, if this instance signed it and it is still valid.
 fn bearer(state: &AppState, headers: &HeaderMap) -> Option<SessionClaims> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, token) = value.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return None;
-    }
-    let token = URL_SAFE_NO_PAD.decode(token).ok()?;
+    let token = URL_SAFE_NO_PAD.decode(bearer_text(headers)?).ok()?;
     let keys = state.keys.key_list().key_set().ok()?;
     let now = unix_secs(state.clock.unix_ms());
     let skew = clock_skew_secs(AUTH_ARTIFACT_LIFETIME_SECS);
     SessionClaims::verify(&token, &keys, now, skew).ok()
+}
+
+/// The credential in `Authorization: Bearer <credential>`.
+pub(crate) fn bearer_text(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, credential) = value.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then_some(credential)
 }
 
 #[cfg(test)]
