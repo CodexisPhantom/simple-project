@@ -123,6 +123,21 @@ pub enum Error {
         /// How many bytes were wanted.
         len: usize,
     },
+    /// The game did not load a model in time.
+    #[error("the model did not load")]
+    ModelNotLoaded,
+    /// The script program that runs the tick cannot create this kind of entity.
+    #[error("the running script program has no task type for this")]
+    NoTaskType,
+    /// A create native returned nothing that can be held.
+    #[error("the game gave no task that can be held")]
+    NoTask,
+    /// The task of a create native ended with an error, or without an entity.
+    #[error("the game refused to create it")]
+    SpawnRefused,
+    /// The game says it created an entity that is nowhere.
+    #[error("the new entity is not in the world")]
+    NotInWorld,
     /// No script program of the game runs on this thread.
     #[error("no script program runs on this thread")]
     NoProgram,

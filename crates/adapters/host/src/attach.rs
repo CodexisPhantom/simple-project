@@ -7,6 +7,7 @@
 
 use std::ffi::c_void;
 use std::io::Write;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -15,7 +16,8 @@ use std::time::Duration;
 use sixm_common::{Config, Role, logging, paths};
 use sixm_game_api::Player;
 use sixm_gta6::raw::Running;
-use sixm_gta6::{Gta6Game, Invoker};
+use sixm_gta6::{Gta6Game, Invoker, SpawnMetrics, Spawner};
+use sixm_telemetry::metrics::Registry;
 use sixm_telemetry::{Clock, SystemClock};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows_sys::Win32::System::Environment::GetEnvironmentVariableW;
@@ -391,7 +393,8 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         tracing::warn!(%error, "input hooks failed to install");
     }
 
-    let ticks = start_tick(natives, &build_data)
+    let image = discovered.base as usize..discovered.base as usize + discovered.size;
+    let ticks = start_tick(natives, &build_data, image, guard.registry())
         .inspect_err(|error| tracing::error!(%error, "no tick"))
         .ok();
 
@@ -428,14 +431,21 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
 }
 
 /// Detours the carrier. From now on there is a turn on the script thread of the game in every frame.
-fn start_tick(mut natives: sixm_gta6::Natives, build: &sixm_gta6::BuildData) -> Result<TickReader> {
+fn start_tick(
+    mut natives: sixm_gta6::Natives,
+    build: &sixm_gta6::BuildData,
+    image: Range<usize>,
+    registry: &Registry,
+) -> Result<TickReader> {
     let data = &build.tick;
     let carrier = Carrier(sixm_gta6::Carrier::new(Running, &natives));
     // SAFETY: the scan found the code of this native in the image of the game.
     let trampoline = unsafe { tick::install(natives.carrier.address) }?;
     natives.skip_detour(trampoline);
+    let metrics = SpawnMetrics::register(registry)?;
+    let spawner = Spawner::new(build, image, metrics, Arc::new(SystemClock));
     let work = GameWork {
-        game: Gta6Game::new(Invoker::new(Running, natives, &build.invoker)),
+        game: Gta6Game::new(Invoker::new(Running, natives, &build.invoker), spawner),
         read_us: i64::MIN,
         is_read_due: false,
     };
@@ -495,10 +505,17 @@ impl Work for GameWork {
     }
 
     fn waiting(&self, queue: Queue) -> usize {
-        usize::from(queue == Queue::StateReads && self.is_read_due)
+        match queue {
+            Queue::StateReads => usize::from(self.is_read_due),
+            Queue::Polls => self.game.waiting_spawns(),
+            Queue::Deletes => 0,
+        }
     }
 
-    fn run_next(&mut self, _: Queue) {
+    fn run_next(&mut self, queue: Queue) {
+        if queue == Queue::Polls {
+            return self.game.step_spawn();
+        }
         self.is_read_due = false;
         self.read_us = SystemClock.monotonic_us().0;
         match Player::state(&self.game) {
