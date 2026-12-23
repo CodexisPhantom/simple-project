@@ -309,7 +309,17 @@ impl Players {
     /// Runs the ownership pass, then selects again what each player whose turn it is sees. To be
     /// called once per tick, after what was received in it.
     pub fn tick(&mut self, world: &mut World, now: Tick) {
+        self.pass_ownership(world, now);
+        self.select_interest(world, now);
+    }
+
+    /// The first half of [`tick`](Self::tick), for a caller that measures them.
+    pub fn pass_ownership(&mut self, world: &mut World, now: Tick) {
         self.table.tick(world, now, &mut self.notices);
+    }
+
+    /// The second half of [`tick`](Self::tick).
+    pub fn select_interest(&mut self, world: &World, now: Tick) {
         self.occupants.refresh(world);
         for player in &mut self.players {
             let client = player.record.client;

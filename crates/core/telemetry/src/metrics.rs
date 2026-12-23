@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 pub mod export;
 pub mod registry;
 pub mod sampler;
+pub mod steps;
 
 pub use registry::{METRIC_TABLE, MetricKind, MetricSpec, MetricsReader, Registry, names};
 
@@ -29,6 +30,12 @@ pub const PER_FRAME_BOUNDS_US: &[u64] = &[50, 100, 250, 500, 750, 1000, 1500, 20
 /// implicit `+Inf` overflow bucket after the last finite bound. The 16 600 µs
 /// entry is the B5 budget inside the set.
 pub const PER_TICK_BOUNDS_US: &[u64] = &[1000, 2000, 5000, 10_000, 15_000, 16_600, 25_000, 33_333];
+
+/// Bounds in µs for one step of a tick: a server with few players spends some 10 µs in one, and a
+/// full one some ms.
+pub const PER_STEP_BOUNDS_US: &[u64] = &[
+    5, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000, 10_000, 16_600,
+];
 
 /// A monotonic counter handle (`AtomicU64`), cheap to copy and safe to store
 /// on the game thread.
@@ -167,6 +174,20 @@ impl HistogramSnapshot {
     /// The largest recorded value, or 0 when empty.
     pub fn max(&self) -> u64 {
         self.max
+    }
+
+    /// What was recorded since `earlier`, an older snapshot of the same histogram. The maximum is
+    /// that of all time.
+    #[must_use]
+    pub fn since(&self, earlier: &Self) -> Self {
+        Self {
+            buckets: std::array::from_fn(|slot| {
+                self.buckets[slot].saturating_sub(earlier.buckets[slot])
+            }),
+            sum: self.sum.saturating_sub(earlier.sum),
+            count: self.count.saturating_sub(earlier.count),
+            ..*self
+        }
     }
 
     /// The `q`-quantile (`0.0..=1.0`), computed from the snapshot's buckets.
