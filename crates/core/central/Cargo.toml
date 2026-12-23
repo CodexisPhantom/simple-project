@@ -26,6 +26,7 @@ sixm-security = { path = "../security", version = "0.1.0" }
 sixm-telemetry = { path = "../telemetry", version = "0.1.0" }
 
 [dev-dependencies]
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 tower = { workspace = true }
 
 [lints]

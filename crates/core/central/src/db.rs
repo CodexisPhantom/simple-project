@@ -70,6 +70,7 @@ fn migrator() -> Migrator {
         migrations: Cow::Owned(vec![
             migration(1, "account", include_str!("../migrations/0001_account.sql")),
             migration(2, "session", include_str!("../migrations/0002_session.sql")),
+            migration(3, "license", include_str!("../migrations/0003_license.sql")),
         ]),
         ..Migrator::DEFAULT
     }

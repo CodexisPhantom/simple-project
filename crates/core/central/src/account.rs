@@ -480,7 +480,7 @@ fn display_name_is_valid(display_name: &str) -> bool {
         && !display_name.chars().any(char::is_control)
 }
 
-fn invalid_fields(fields: Vec<&'static str>) -> Response {
+pub(crate) fn invalid_fields(fields: Vec<&'static str>) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
         Json(InvalidFieldsResponse {
