@@ -112,6 +112,20 @@ async fn the_next_session_goes_on_too_unless_it_is_another_package() {
         wants(&mut session).await;
         let raw = &server.packages[0].package.manifest_raw;
         send_part(&link, advert, ("resource.toml", 0), raw, |_| {}).await;
+        // Nobody says when one file is whole, and the connection must not end before it is.
+        let staged = player.folder.path().join("cache/staging");
+        let is_whole = || {
+            let folders = std::fs::read_dir(&staged).into_iter().flatten().flatten();
+            let mut manifests = folders.map(|it| it.path().join("package/resource.toml"));
+            manifests.any(|manifest| manifest.exists())
+        };
+        let whole = async {
+            while !is_whole() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let whole = tokio::time::timeout(Duration::from_secs(10), whole).await;
+        whole.expect("the manifest arrives");
         send_part(
             &link,
             advert,
