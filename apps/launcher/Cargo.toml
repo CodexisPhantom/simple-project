@@ -21,6 +21,7 @@ toml_edit = { workspace = true }
 tracing = { workspace = true }
 ureq = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true }
 
 sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
 sixm-layers = { path = "../../crates/adapters/layers", version = "0.1.0", features = ["install"] }

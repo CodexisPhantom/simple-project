@@ -10,7 +10,9 @@ use std::thread;
 pub struct Asked {
     pub path: String,
     pub head: String,
+    /// Empty for a zip.
     pub body: String,
+    pub is_zip: bool,
 }
 
 /// Goes away with this value.
@@ -73,6 +75,7 @@ fn read(stream: &TcpStream) -> Asked {
     Asked {
         path,
         head,
-        body: String::from_utf8(body).expect("text"),
+        is_zip: body.starts_with(b"PK"),
+        body: String::from_utf8(body).unwrap_or_default(),
     }
 }

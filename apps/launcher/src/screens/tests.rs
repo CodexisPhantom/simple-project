@@ -494,6 +494,7 @@ fn every_screen_can_be_drawn() {
         folder: true,
         copies: true,
         report: true,
+        sending: true,
         writing: false,
         removing: r"D:\Games\larp-amd-4.7.4\mods\sixm-client.dll".into(),
         taking_away: true,
@@ -516,6 +517,25 @@ fn every_screen_can_be_drawn() {
     }
     app.set_notice(Notice::None);
     app.set_waits(Waits::default());
+    let report = app.get_report();
+    app.set_report(list(Vec::new()));
+    app.set_report_written(r"C:\Users\ana\exports\sixm-report-2026-12-23T190500Z.zip".into());
+    app.set_account(crate::ui::Account {
+        state: crate::ui::AccountState::SignedIn,
+        ..crate::ui::Account::default()
+    });
+    app.set_screen(Screen::Diagnostics);
+    shoot(&window, "report-written", BIG);
+    app.set_report_sent("0b0e7a3e-6b7a-4a34-9c06-2f0c3f7f7d11".into());
+    shoot(&window, "report-sent", BIG);
+    app.set_ask(Ask {
+        question: Question::SendDump,
+        subject: app.get_report_written(),
+    });
+    shoot(&window, "ask-send", (860, 560));
+    app.set_ask(Ask::default());
+    app.set_account(crate::ui::Account::default());
+    app.set_report(report);
     app.set_is_searching(false);
     app.set_screen(Screen::Home);
     app.set_last(place("grassrivers-rp.example.org:30311", true));

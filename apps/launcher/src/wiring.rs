@@ -367,6 +367,7 @@ impl Shell {
             Question::Link => self.connect(&ask.subject, ConnectOrigin::Uri),
             Question::Restart => self.restart(&ask.subject),
             Question::Trust => self.trust(),
+            Question::SendReport | Question::SendDump => self.send_report(),
             Question::Launcher => self.renew_launcher(&ask.subject),
         }
     }
