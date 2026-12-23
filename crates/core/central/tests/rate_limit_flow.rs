@@ -28,8 +28,8 @@ use tower::ServiceExt;
 
 const ADMIN: &str = "an-admin-token-of-more-than-32-characters";
 const PASSWORD: &str = "correct horse battery staple";
-/// Long ago, so that the sweep of another test does not touch the server of this one.
-const NOW_MS: i64 = 800_000_000_000;
+/// Later than in the tests that sweep: a sweep takes every server of an earlier time, and they count.
+const NOW_MS: i64 = 1_500_000_000_000;
 const SECOND_US: i64 = 1_000_000;
 
 struct Reply {
