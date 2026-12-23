@@ -1,0 +1,165 @@
+name: Release
+
+# Builds a tag twice, signs the manifest of a channel and keeps the result as an artifact. It puts nothing
+# on the update server: docs/plan/release-runbook.md says how that is done, and what has to exist first.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag to release, such as v0.2.0"
+        required: true
+      channel:
+        type: choice
+        options: [beta, stable]
+        default: beta
+      min_launcher:
+        description: "The oldest launcher that can start this client"
+        required: true
+      first:
+        description: "The channel has no manifest yet"
+        type: boolean
+        default: false
+
+# Two releases of one channel would get the same number.
+concurrency:
+  group: release-${{ inputs.channel }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CHANNEL: ${{ inputs.channel }}
+  UPDATE_URL: ${{ vars.SIXM_UPDATE_URL }}
+
+jobs:
+  build:
+    name: build (${{ matrix.system }}, ${{ matrix.copy }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        # Two builds of one commit have to be the same file, or nobody can check what was signed.
+        copy: [one, two]
+        system: [windows-x64, linux-x64]
+        include:
+          - system: windows-x64
+            runner: avrea-windows-latest-2-vcpu
+            target: x86_64-pc-windows-msvc
+            # The linker writes a hash where it would write the time.
+            flags: --config target.x86_64-pc-windows-msvc.rustflags=["-Clink-arg=/Brepro"]
+          - system: linux-x64
+            runner: avrea-ubuntu-latest-2-vcpu
+            target: x86_64-unknown-linux-gnu
+            flags: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      # No cache: what is signed comes from the sources of the tag and nothing else.
+      - name: Build
+        shell: bash
+        env:
+          SIXM_UPDATE_URL: ${{ vars.SIXM_UPDATE_URL }}
+          TARGET: ${{ matrix.target }}
+          SYSTEM: ${{ matrix.system }}
+          FLAGS: ${{ matrix.flags }}
+          # Git Bash would make a path out of `/Brepro`.
+          MSYS_NO_PATHCONV: "1"
+        run: |
+          set -euo pipefail
+          test -n "$SIXM_UPDATE_URL" || { echo "the variable SIXM_UPDATE_URL is not set"; exit 1; }
+          export SIXM_COMMIT=$(git rev-parse --short=12 HEAD)
+          version=$(cargo metadata --no-deps --format-version 1 --locked |
+            python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "sixm-client"))')
+          packages=(--package sixm-launcher)
+          if [ "$SYSTEM" = windows-x64 ]; then packages+=(--package sixm-client); fi
+          # shellcheck disable=SC2086
+          cargo $FLAGS build --release --locked --target "$TARGET" "${packages[@]}"
+          mkdir files
+          if [ "$SYSTEM" = windows-x64 ]; then
+            cp "target/$TARGET/release/sixm_client.dll" "files/sixm-client-$version.dll"
+            cp "target/$TARGET/release/sixm-launcher.exe" "files/sixm-launcher-$version-windows-x64.exe"
+          else
+            cp "target/$TARGET/release/sixm-launcher" "files/sixm-launcher-$version-linux-x64"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files-${{ matrix.copy }}-${{ matrix.system }}
+          path: files
+          if-no-files-found: error
+
+  sign:
+    name: sign (${{ inputs.channel }})
+    needs: build
+    runs-on: avrea-ubuntu-latest-2-vcpu
+    timeout-minutes: 30
+    # Holds the release key, and lets a job have it once a maintainer has approved it (ADR-0027).
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: files-one-*
+          path: one
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: files-two-*
+          path: two
+          merge-multiple: true
+      - name: Both builds are the same
+        run: diff --recursive --brief one two
+      # Before the key is there, so that no build script can see it.
+      - name: Build the release tool
+        run: cargo build --package xtask --locked
+      - name: Hashes and dependencies
+        run: |
+          set -euo pipefail
+          (cd one && sha256sum -- * > ../SHA256SUMS)
+          cargo tree --workspace --edges normal --prefix none --target all --locked | sort --unique > dependencies.txt
+      - name: Get what is published now
+        env:
+          FIRST: ${{ inputs.first }}
+        run: |
+          set -euo pipefail
+          get() { curl --fail --silent --show-error --location --output "$2" "$UPDATE_URL/channels/$1/manifest.toml"; }
+          echo none > previous
+          if [ "$FIRST" != true ]; then get "$CHANNEL" previous.toml; echo previous.toml > previous; fi
+          if [ "$CHANNEL" = stable ]; then get beta beta.toml; fi
+      - name: Sign the manifest
+        env:
+          RELEASE_KEY: ${{ secrets.SIXM_RELEASE_KEY }}
+          # Not secret: the certificate of the release key and its signature by the root key, in base64.
+          CERTIFICATE: ${{ vars.SIXM_RELEASE_CERTIFICATE }}
+          ROOT_SIGNATURE: ${{ vars.SIXM_ROOT_SIGNATURE }}
+          MIN_LAUNCHER: ${{ inputs.min_launcher }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/key"' EXIT
+          printf '%s' "$RELEASE_KEY" > "$RUNNER_TEMP/key"
+          printf '%s' "$CERTIFICATE" | base64 --decode > certificate
+          printf '%s' "$ROOT_SIGNATURE" | base64 --decode > certificate.sig
+          beta=()
+          if [ "$CHANNEL" = stable ]; then beta=(--beta beta.toml); fi
+          target/debug/xtask release manifest --channel "$CHANNEL" --files one \
+            --min-launcher "$MIN_LAUNCHER" --release-key "$RUNNER_TEMP/key" \
+            --certificate certificate --root-signature certificate.sig \
+            --previous "$(cat previous)" "${beta[@]}"
+          mkdir --parents "release/channels/$CHANNEL"
+          cp one/* SHA256SUMS dependencies.txt "release/channels/$CHANNEL/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ inputs.channel }}
+          path: release
+          if-no-files-found: error
