@@ -14,7 +14,7 @@ repository = "https://github.com/CodexisPhantom/sixm"
 # used as `dep = { workspace = true }` (rule 7).
 anyhow = "1.0.100"
 argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "password-hash", "rand", "std", "zeroize"] }
-axum = { version = "0.8.9", default-features = false, features = ["matched-path", "http1", "json", "tokio", "tracing"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio", "tracing"] }
 base64 = "0.22.1"
 # Exact pin: a bitcode upgrade is a protocol version bump (networking.md Â§11, ADR-0016).
 # Mirrored by `sixm_proto::PINNED_BITCODE` and checked by `tests/pinned_bitcode.rs`.

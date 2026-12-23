@@ -25,7 +25,7 @@ use crate::account::PasswordParams;
 use crate::config::{ADMIN_TOKEN_BYTES, Config, DEFAULT_MAX_AUTH_BODY_BYTES};
 use crate::rate_limit::{self, HashSlots, Limiter};
 use crate::signing::SigningKeys;
-use crate::{account, db, license, listing, session, ticket};
+use crate::{account, browser, db, license, listing, session, ticket};
 
 /// Whether the migrations applied on boot are in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,6 +246,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(license::router(&state))
         .merge(ticket::router(max_auth_body_bytes))
         .merge(listing::router())
+        .merge(browser::router())
         .layer(from_fn_with_state(state.clone(), rate_limit::by_address))
         .with_state(state)
 }
