@@ -21,6 +21,8 @@ mod common;
 #[path = "../../../../crates/adapters/layers/tests/common/server.rs"]
 mod server;
 
+mod browser;
+
 use server::Server;
 
 /// A window as the program makes it: with nothing in it.

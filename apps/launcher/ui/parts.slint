@@ -206,6 +206,8 @@ export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <bool> is-wrong;
     callback accepted();
+    // The user changed the text.
+    callback edited();
 
     height: 44px;
     border-radius: Theme.radius;
@@ -238,6 +240,9 @@ export component Field inherits Rectangle {
         accessible-placeholder-text: root.placeholder;
         accepted => {
             root.accepted();
+        }
+        edited => {
+            root.edited();
         }
     }
 
