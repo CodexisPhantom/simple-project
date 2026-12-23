@@ -41,6 +41,8 @@ impl Origin {
     pub(crate) const EXPORT: Self = Self::of("function 'export body'");
     pub(crate) const EVENT: Self = Self::of("function 'event handler'");
     pub(crate) const COMMAND: Self = Self::of("function 'command handler'");
+    pub(crate) const PAGE: Self = Self::of("function 'ui callback'");
+    pub(crate) const TEST: Self = Self::of("function 'test'");
 
     const fn of(body: &'static str) -> Self {
         Self {

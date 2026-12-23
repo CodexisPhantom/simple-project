@@ -2,6 +2,7 @@
 //! §4.5).
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use mlua::MultiValue;
 use sixm_common::{EntityId, SessionId};
@@ -13,6 +14,7 @@ use sixm_telemetry::Clock;
 
 use crate::budget::{TickBudget, TickReport};
 use crate::call::{Caller, Declared, Functions, HostResult};
+use crate::calls::Calls;
 use crate::command::{CommandInfo, LocalCommands};
 use crate::config::Config;
 use crate::diagnostics::ErrorLog;
@@ -74,6 +76,7 @@ pub struct LuaHost {
     running: Arc<Running>,
     errors: ErrorLog,
     profiler: Profiler,
+    pub(crate) calls: Calls,
     /// Those the host stopped, and why, until the lifecycle asks.
     pub(crate) ended: Vec<(ResourceId, String)>,
     last: u32,
@@ -130,9 +133,15 @@ impl LuaHost {
             running,
             errors: ErrorLog::default(),
             profiler: Profiler::default(),
+            calls: Calls::default(),
             ended: Vec::new(),
             last: 0,
         }
+    }
+
+    /// CPU time all scripts together may use in a tick.
+    pub(crate) fn slice(&self) -> Duration {
+        self.config.slice(self.side)
     }
 
     /// Where its scripts run.
@@ -224,11 +233,12 @@ impl LuaHost {
     }
 
     /// Drops what the host keeps for a resource.
-    fn forget(&self, id: ResourceId) {
+    fn forget(&mut self, id: ResourceId) {
         self.served.timers.forget(id);
         self.served.events.forget(id);
         self.served.commands.forget(id);
         self.served.state_bags.forget(id);
+        self.calls.forget(id);
     }
 
     /// Drops the state of a resource with its threads, timeouts and handlers. False when it does
@@ -346,7 +356,7 @@ impl LuaHost {
         }
     }
 
-    fn deliver(&mut self, passed: &Passed, source: Option<PlayerId>) -> Received {
+    pub(crate) fn deliver(&mut self, passed: &Passed, source: Option<PlayerId>) -> Received {
         let Some(Resource { vm, caller }) = self.running.get(passed.resource) else {
             return Received::Dropped;
         };
@@ -393,13 +403,7 @@ impl LuaHost {
                 scheduler.put_back(entry);
                 break;
             }
-            let id = entry.resource;
-            let ran = self.go_on(&mut budget, &entry);
-            // Of the exports it called, which failed first.
-            self.take_faults();
-            if let Err(error) = ran {
-                self.failed(id, *error);
-            }
+            self.run_entry(&mut budget, &entry);
         }
         scheduler.end();
         if number.is_multiple_of(SWEEP_EVERY) {
@@ -410,13 +414,13 @@ impl LuaHost {
     }
 
     /// Lets what is due go on until it waits or ends.
-    fn go_on(
+    pub(crate) fn go_on(
         &self,
         budget: &mut TickBudget,
         entry: &Entry,
-    ) -> std::result::Result<(), Box<ScriptError>> {
+    ) -> std::result::Result<(Outcome, MultiValue), Box<ScriptError>> {
         let Some(Resource { vm, caller }) = self.running.get(entry.resource) else {
-            return Ok(());
+            return Ok((Outcome::Finished, MultiValue::new()));
         };
         let mut arguments = MultiValue::new();
         let scheduler = &self.served.timers;
@@ -431,9 +435,9 @@ impl LuaHost {
         let thread = thread.map_err(|error| Box::new(vm.host_error(&error)))?;
         scheduler.enter(entry, &thread);
         let ran = vm.resume(budget, &thread, arguments, &entry.origin);
-        let yielded = matches!(ran, Ok(Outcome::Yielded));
+        let yielded = matches!(ran, Ok((Outcome::Yielded, _)));
         scheduler.leave(entry, yielded);
-        ran.map(|_| ())
+        ran
     }
 
     /// Reports what went wrong in exports since the last time.
@@ -444,7 +448,7 @@ impl LuaHost {
     }
 
     /// Reports the error of a thread, which is over, and stops a resource that does not learn.
-    fn failed(&mut self, id: ResourceId, error: ScriptError) {
+    pub(crate) fn failed(&mut self, id: ResourceId, error: ScriptError) {
         let (resource, why) = (error.resource.clone(), error.to_string());
         if let Some(vm) = self.vm(id) {
             vm.meter().counts().errors.add();

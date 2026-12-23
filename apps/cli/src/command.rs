@@ -6,6 +6,7 @@ mod lint;
 mod new;
 mod pack;
 mod resmon;
+mod test;
 mod types;
 
 use std::error::Error;
@@ -30,6 +31,9 @@ pub enum Command {
         resmon: SocketAddr,
     },
     Lint {
+        path: PathBuf,
+    },
+    Test {
         path: PathBuf,
     },
     Pack {
@@ -59,6 +63,7 @@ impl Command {
             Self::New { name, template } => new::run(&name, template),
             Self::Dev { path, resmon } => dev::run(&path, resmon),
             Self::Lint { path } => lint::run(&path),
+            Self::Test { path } => test::run(&path),
             Self::Pack { path, output } => pack::pack(&path, output),
             Self::Sign { path, key } => pack::sign(&path, &key),
             Self::Types { path } => types::run(&path),

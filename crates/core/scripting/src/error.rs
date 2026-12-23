@@ -4,8 +4,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use sixm_resources::ResourceName;
-use sixm_security::DeclarationError;
 use sixm_security::capability::Side;
+use sixm_security::{DeclarationError, ResourceId};
 
 /// A failure of the host. What a script does wrong is a [`ScriptError`].
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +48,9 @@ pub enum Error {
         /// The event.
         event: String,
     },
+    /// Nothing runs under this id.
+    #[error("resource {} does not run", .0.0)]
+    NotRunning(ResourceId),
     /// A script of a resource failed while the resource started.
     #[error(transparent)]
     Script(Box<ScriptError>),

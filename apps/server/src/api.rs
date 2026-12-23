@@ -8,7 +8,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sixm_common::SessionId;
-use sixm_resources::{KvpError, KvpStore};
+use sixm_resources::KvpStore;
 use sixm_scripting::api::{
     Caller, Convars, Entities, ErrorKind, HostError, HostResult, Kvp, PlayerId, Players,
     ServerEntities,
@@ -161,32 +161,23 @@ impl Players for Api {
 /// The resource that calls is the only one whose values it can name.
 impl Kvp for Api {
     fn get(&self, caller: &Caller, key: &str) -> HostResult<Option<String>> {
-        lock(&self.kvp).get(caller.resource(), key).map_err(kvp)
+        lock(&self.kvp)
+            .get(caller.resource(), key)
+            .map_err(HostError::from)
     }
 
     fn set(&self, caller: &Caller, key: &str, value: &str) -> HostResult<()> {
         let mut store = lock(&self.kvp);
-        store.set(caller.resource(), key, value).map_err(kvp)
+        store
+            .set(caller.resource(), key, value)
+            .map_err(HostError::from)
     }
 
     fn delete(&self, caller: &Caller, key: &str) -> HostResult<()> {
-        lock(&self.kvp).delete(caller.resource(), key).map_err(kvp)
+        lock(&self.kvp)
+            .delete(caller.resource(), key)
+            .map_err(HostError::from)
     }
-}
-
-fn kvp(error: KvpError) -> HostError {
-    let kind = match &error {
-        KvpError::LongKey(_) | KvpError::LongValue(_) => ErrorKind::InvalidArgument,
-        KvpError::TooManyKeys(_) | KvpError::ResourceFull(_) | KvpError::ServerFull(_) => {
-            ErrorKind::BudgetExceeded
-        }
-        KvpError::TooFast(_) => ErrorKind::RateLimited,
-        KvpError::Damaged(_) | KvpError::Io { .. } | KvpError::Lost(_) => ErrorKind::StorageFailed,
-    };
-    if kind == ErrorKind::StorageFailed {
-        tracing::error!(%error, "a resource cannot reach what it keeps");
-    }
-    HostError::new(kind, error.to_string())
 }
 
 impl Convars for Api {}

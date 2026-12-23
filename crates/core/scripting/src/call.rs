@@ -20,6 +20,7 @@ use crate::diagnostics::Origin;
 use crate::export::Export;
 use crate::generated::types::{ErrorKind, HandlerId, HostError};
 use crate::handlers::Handlers;
+use crate::page::Page;
 use crate::vm::Vm;
 
 /// Makes the functions of the host globals. Compiled once: that takes as long as running it.
@@ -80,6 +81,7 @@ pub struct Caller {
 pub(crate) struct Declared {
     pub(crate) exports: Vec<Export>,
     pub(crate) commands: Vec<Command>,
+    pub(crate) page: Option<Page>,
 }
 
 impl Declared {
@@ -93,6 +95,7 @@ impl Declared {
         Ok(Self {
             exports: exports.map(Export::declare).collect::<Result<_, _>>()?,
             commands: commands.map(Command::declare).collect::<Result<_, _>>()?,
+            page: Page::declare(manifest)?,
         })
     }
 }
@@ -199,7 +202,7 @@ impl Caller {
     }
 
     /// Forgets a function the script gave.
-    pub(crate) fn release(&self, handler: HandlerId) {
+    pub fn release(&self, handler: HandlerId) {
         // It cannot fail: taking something out of a table needs no memory.
         let _ = self.handlers.remove(handler);
     }

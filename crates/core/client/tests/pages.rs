@@ -1,0 +1,306 @@
+//! Client scripts and the page of their resource, with nothing that draws it.
+
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use sixm_client_core::ClientScripts;
+use sixm_game_api::fake::FakeGame;
+use sixm_game_api::{ModelKey, Vec3};
+use sixm_resources::Manifest;
+use sixm_scripting::{Config, Script};
+use sixm_security::{Capability, CapabilitySet, Grant, ResourceId};
+use sixm_telemetry::VirtualClock;
+use sixm_ui::{
+    CallbackError, CefInstallInfo, CssRect, CssSize, MockBackend, PageDescriptor, PageId,
+    RecordedCall, Result, UiBackend, UiConfig, UiEvent,
+};
+
+const MANIFEST: &str = r#"
+manifest_version = 1
+name = "panel"
+version = "1.0.0"
+files = ["ui/index.html", "ui/app.js"]
+ui_page = "ui/index.html"
+
+[[ui_callbacks]]
+name = "show"
+direction = "script_to_page"
+fields = { title = "string:1..64", at = "optional<vector3>" }
+
+[[ui_callbacks]]
+name = "close"
+direction = "page_to_script"
+fields = { presses = "u32:0..1000" }
+returns = "bool"
+
+[[ui_callbacks]]
+name = "spare"
+direction = "page_to_script"
+"#;
+
+/// A mock that the test keeps a hand on.
+#[derive(Clone, Default)]
+struct Shared(Arc<Mutex<MockBackend>>);
+
+impl Shared {
+    fn taken(&self) -> Vec<RecordedCall> {
+        let mut mock = self.0.lock().expect("the mock");
+        let calls = mock.calls().iter();
+        let calls = calls.filter(|it| **it != RecordedCall::DrainEvents);
+        let calls = calls.cloned().collect();
+        mock.clear_calls();
+        calls
+    }
+
+    fn replies(&self) -> Vec<(u32, Value)> {
+        let replies = self.taken().into_iter().filter_map(|call| match call {
+            RecordedCall::Reply { seq, body, .. } => {
+                Some((seq, serde_json::from_slice(&body).expect("JSON")))
+            }
+            _ => None,
+        });
+        replies.collect()
+    }
+}
+
+macro_rules! forward {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $out:ty;)*) => {
+        impl UiBackend for Shared {
+            $(fn $name(&mut self, $($arg: $ty),*) -> $out {
+                self.0.lock().expect("the mock").$name($($arg),*)
+            })*
+        }
+    };
+}
+
+forward! {
+    start(cfg: &UiConfig, install: Option<&CefInstallInfo>) -> Result<()>;
+    create_page(page: &PageDescriptor) -> Result<()>;
+    destroy_page(page: PageId) -> Result<()>;
+    set_visible(page: PageId, visible: bool, rect: CssRect, z: u8) -> Result<()>;
+    send_message(page: PageId, payload: &[u8]) -> Result<u32>;
+    reply(page: PageId, seq: u32, body: &[u8]) -> Result<()>;
+    set_frame_rate(fps: u32) -> Result<()>;
+    resize(viewport: CssSize, scale: f32) -> Result<()>;
+    drain_events(out: &mut Vec<UiEvent>) -> Result<usize>;
+    shutdown() -> Result<()>;
+}
+
+struct Client {
+    clock: Arc<VirtualClock>,
+    game: Arc<FakeGame>,
+    scripts: ClientScripts,
+    mock: Shared,
+}
+
+impl Client {
+    fn new() -> Self {
+        let clock = Arc::new(VirtualClock::new(0, 0));
+        let game = FakeGame::new(Arc::clone(&clock) as _, ModelKey(7), Vec3::default());
+        let game = Arc::new(game);
+        let mut scripts = ClientScripts::new(
+            Config::default(),
+            Arc::clone(&clock) as _,
+            Arc::clone(&game) as _,
+        );
+        let mock = Shared::default();
+        let area = CssRect::new(0.0, 0.0, 1920.0, 1080.0);
+        scripts.show_pages_with(Box::new(mock.clone()), &UiConfig::default(), area);
+        Self {
+            clock,
+            game,
+            scripts,
+            mock,
+        }
+    }
+
+    fn start(&mut self, source: &str) -> ResourceId {
+        let manifest = Manifest::parse(MANIFEST).expect("a manifest");
+        let grants = [Capability::UiPage].map(Grant::Capability);
+        let file = "client/main.lua";
+        let script = Script { file, source };
+        let started =
+            self.scripts
+                .host()
+                .start(&manifest, CapabilitySet::from_iter(grants), &[script]);
+        started.expect("it starts")
+    }
+
+    fn frames(&mut self, count: usize) {
+        for _ in 0..count {
+            self.clock.advance(16_667);
+            self.game.advance();
+            self.scripts.tick(None);
+        }
+    }
+
+    fn ask(&mut self, name: &str, body: &str) -> std::result::Result<u32, CallbackError> {
+        let asked = self
+            .scripts
+            .page_request("panel.sixm", name, body.as_bytes());
+        asked.map(|(_, seq)| seq)
+    }
+
+    fn global(&mut self, resource: ResourceId, name: &str) -> String {
+        let vm = self.scripts.host().vm(resource).expect("it runs");
+        let read = vm.lua().load(format!("return tostring({name})"));
+        read.eval().expect("text")
+    }
+}
+
+#[test]
+fn a_script_shows_its_page_and_sends_what_is_declared() {
+    let mut client = Client::new();
+    let resource = client.start(
+        r#"
+        SetNuiPageVisible(false)
+        SetNuiPageVisible(true)
+        SetNuiFocus(true, true)
+        SendNUIMessage({ title = "hi", at = vector.create(1, 2, 3) })
+        SetNuiPageVisible(false)
+        SetNuiPageVisible(true)
+        _, long = pcall(SendNUIMessage, { title = string.rep("x", 65) })
+        _, other = pcall(SendNUIMessage, { text = "hi" })
+        "#,
+    );
+    client.frames(1);
+    let calls = client.mock.taken();
+    let RecordedCall::CreatePage { descriptor } = &calls[0] else {
+        panic!("{calls:?}");
+    };
+    assert_eq!(descriptor.resource, "panel");
+    assert_eq!(descriptor.page, "ui/index.html");
+    assert_eq!(descriptor.files, ["ui/index.html", "ui/app.js"]);
+    let RecordedCall::SendMessage { payload, .. } = &calls[2] else {
+        panic!("{calls:?}");
+    };
+    let sent: Value = serde_json::from_slice(payload).expect("JSON");
+    let expected = json!({
+        "v": 1, "seq": 1, "resource": "panel", "kind": "send",
+        "payload": { "title": "hi", "at": { "x": 1.0, "y": 2.0, "z": 3.0 } },
+    });
+    assert_eq!(sent, expected);
+    let shown = |call: &RecordedCall| match call {
+        RecordedCall::SetVisible { visible, .. } => Some(*visible),
+        _ => None,
+    };
+    let shown: Vec<_> = calls.iter().filter_map(shown).collect();
+    assert_eq!(shown, [true, false, true]);
+    assert_eq!(calls.len(), 5, "the page is made once: {calls:?}");
+    for (name, why) in [("long", "it is no `show`: title: "), ("other", "text")] {
+        let said = client.global(resource, name);
+        assert!(
+            said.contains("schema-mismatch: ") && said.contains(why),
+            "{said}"
+        );
+    }
+
+    client.scripts.host().stop(resource);
+    client.frames(1);
+    let gone = client.mock.taken();
+    assert!(
+        matches!(gone[..], [RecordedCall::DestroyPage { .. }]),
+        "{gone:?}"
+    );
+}
+
+#[test]
+fn a_page_asks_and_the_script_answers_when_it_likes() {
+    let mut client = Client::new();
+    let resource = client.start(
+        r#"
+        RegisterNUICallback("close", function(asked)
+            if asked.presses == 13 then error("unlucky") end
+            if asked.presses == 14 then return "yes" end
+            Wait(100)
+            last = asked.presses
+            return asked.presses > 5
+        end)
+        "#,
+    );
+    assert_eq!(client.ask("close", r#"{"presses":7}"#), Ok(1));
+    assert_eq!(client.ask("close", r#"{"presses":3}"#), Ok(2));
+    client.frames(3);
+    assert_eq!(client.mock.replies(), [], "it waits");
+    client.frames(6);
+    let answer =
+        |seq: u32, payload: bool| json!({"v": 1, "seq": seq, "ok": true, "payload": payload});
+    let replies = client.mock.replies();
+    assert_eq!(replies, [(1, answer(1, true)), (2, answer(2, false))]);
+    assert_eq!(client.global(resource, "last"), "3");
+
+    for presses in [13, 14] {
+        let body = format!("{{\"presses\":{presses}}}");
+        client.ask("close", &body).expect("it is passed on");
+        client.frames(1);
+        let replies = client.mock.replies();
+        assert_eq!(replies[0].1["error"]["code"], "handler_error", "{presses}");
+    }
+    let errors = client.scripts.host().take_errors();
+    assert_eq!(errors[0].message, "unlucky");
+    assert!(
+        errors[1].message.contains("`close` answered: result: "),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_page_hears_why_it_is_refused() {
+    let mut client = Client::new();
+    let resource = client.start(
+        r#"
+        overloads = 0
+        AddEventHandler("ui:bridge_overloaded", function() overloads += 1 end)
+        RegisterNUICallback("close", function() return true end)
+        _, undeclared = pcall(RegisterNUICallback, "open", function() end)
+        "#,
+    );
+    let said = client.global(resource, "undeclared");
+    assert!(
+        said.contains("no ui callback `open`; it has `close`, `spare`"),
+        "{said}"
+    );
+
+    // Refused at once, before a script hears of it.
+    assert_eq!(
+        client.ask("open", "{}"),
+        Err(CallbackError::UnknownCallback)
+    );
+    let long = format!("{{\"presses\":\"{}\"}}", "x".repeat(65_536));
+    let refused = client.ask("close", &long).expect_err("too long");
+    assert_eq!(refused.code(), "invalid_payload");
+    // Not what the manifest declares, or declared and never registered.
+    client.ask("close", r#"{"presses":"many"}"#).expect("JSON");
+    client.ask("spare", "{}").expect("declared");
+    client.frames(1);
+    let codes: Vec<_> = client
+        .mock
+        .replies()
+        .into_iter()
+        .map(|(_, it)| it["error"]["code"].clone())
+        .collect();
+    assert_eq!(codes, ["invalid_payload", "unknown_callback"]);
+
+    client.clock.advance(2_000_000);
+    let asked: Vec<_> = (0..95)
+        .map(|_| client.ask("close", r#"{"presses":1}"#))
+        .collect();
+    assert_eq!(asked.iter().filter(|it| it.is_ok()).count(), 30);
+    assert_eq!(asked[30], Err(CallbackError::RateLimited));
+    client.frames(2);
+    assert_eq!(client.global(resource, "overloads"), "1");
+
+    client.clock.advance(2_000_000);
+    client
+        .ask("close", r#"{"presses":1}"#)
+        .expect("a new second");
+    client.mock.taken();
+    client.scripts.host().stop(resource);
+    client.frames(1);
+    let replies = client.mock.replies();
+    assert_eq!(replies[0].1["error"]["code"], "resource_stopped");
+    assert_eq!(
+        client.ask("close", "{}"),
+        Err(CallbackError::ResourceStopped)
+    );
+}
