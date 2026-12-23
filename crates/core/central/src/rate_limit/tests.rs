@@ -7,6 +7,7 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::app::build_router;
+use crate::metrics::Metrics;
 use crate::signing::SigningKeys;
 
 const ALL: [Limit; 15] = [
@@ -168,7 +169,7 @@ async fn hash_saturation_is_503() {
 
 #[tokio::test]
 async fn a_slot_is_free_after_its_hash() {
-    let slots = HashSlots::new();
+    let slots = HashSlots::new(&Metrics::new());
     let free = slots.free.available_permits();
     let before = slots.in_use.get();
     assert!(matches!(slots.run(|| Ok(7)).await, Some(Ok(7))));

@@ -390,6 +390,7 @@ async fn rotate(state: &AppState, token: &str, caller: &Caller) -> Answer<Tokens
         }
         tx.commit().await?;
         if ended > 0 {
+            state.metrics.sessions_reused.add(1);
             tracing::warn!(
                 event = "refresh_token_reused",
                 account = %account,
@@ -436,14 +437,14 @@ async fn lock_account(tx: &mut Transaction<'_, Postgres>, account: &str) -> Resu
     Ok(row.try_get("changed_ms")?)
 }
 
-/// Ends every session of an account. The caller has changed its row in this transaction, which waits
+/// Ends every session of an account and returns how many there were. The caller has changed its row in this transaction, which waits
 /// for whoever holds [`lock_account`].
 pub(crate) async fn revoke_all(
     tx: &mut Transaction<'_, Postgres>,
     account: &str,
     now_ms: i64,
-) -> Result<()> {
-    query(
+) -> Result<u64> {
+    let done = query(
         "UPDATE session.session SET revoked_at = to_timestamp($2::bigint / 1000.0) \
          WHERE account_id = $1::text::uuid AND revoked_at IS NULL",
     )
@@ -451,7 +452,7 @@ pub(crate) async fn revoke_all(
     .bind(now_ms)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    Ok(done.rows_affected())
 }
 
 /// Makes this the only transaction on the chain until it ends.

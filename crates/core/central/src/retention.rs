@@ -125,6 +125,7 @@ pub(crate) async fn run_forever(state: AppState) {
     loop {
         ticks.tick().await;
         if let Err(error) = pass(&state).await {
+            state.metrics.pass_errors.add(1);
             tracing::error!(event = "retention_error", error = %error, "old data is still there");
         }
     }

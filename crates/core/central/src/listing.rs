@@ -412,7 +412,7 @@ async fn beat(
         cap => cap,
     };
     if is_implausible(row.try_get("players_online")?, status.players_online, most) {
-        state.implausible_counts.add(1);
+        state.metrics.implausible_counts.add(1);
     }
     // It does not come back on the list this way: only a registration puts it there.
     let row = query(
@@ -488,7 +488,7 @@ pub(crate) async fn sweep(state: &AppState) -> Result<u64> {
     .execute(&state.pool)
     .await?;
     let gone = done.rows_affected();
-    state.listings_expired.add(gone);
+    state.metrics.listings_expired.add(gone);
     if gone > 0 {
         tracing::info!(
             event = "listings_expired",
@@ -510,10 +510,11 @@ pub(crate) async fn sweep_forever(state: AppState) {
             Ok(_) => is_failing = false,
             // Once for each outage, not every 15 seconds of it.
             Err(error) if !is_failing => {
+                state.metrics.pass_errors.add(1);
                 is_failing = true;
                 tracing::error!(event = "sweep_error", error = %error, "sweep failed");
             }
-            Err(_) => {}
+            Err(_) => state.metrics.pass_errors.add(1),
         }
     }
 }
