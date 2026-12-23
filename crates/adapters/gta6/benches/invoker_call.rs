@@ -83,6 +83,15 @@ fn single_call(criterion: &mut Criterion) {
     criterion.bench_function("single_call", |bencher| {
         bencher.iter(|| invoker.coords(black_box(PED)).expect("it runs"));
     });
+    // `coords` answers with the first two arguments, so whoever is asked for sits nowhere: all four
+    // seats are tried.
+    let state = |invoker: &mut Invoker<Here>| {
+        let ped = invoker.player_ped()?;
+        invoker.player_state(ped.unwrap_or(PED))
+    };
+    criterion.bench_function("player_state_11_calls", |bencher| {
+        bencher.iter(|| black_box(state(&mut invoker)).expect("it runs"));
+    });
     // The most calls a frame has time for if the game takes 15 µs for each.
     criterion.bench_function("batch_32_calls", |bencher| {
         bencher.iter(|| {
