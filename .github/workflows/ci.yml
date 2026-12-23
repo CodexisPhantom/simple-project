@@ -58,6 +58,11 @@ jobs:
         run: cargo build --workspace --profile ci --locked
       - name: Test
         run: cargo test --workspace --profile ci --locked
+      # The client DLL links the crate without this feature, and that is how the steps above build it.
+      - name: Clippy of the launcher side of the layers
+        run: cargo clippy --package sixm-layers --features install --all-targets --profile ci --locked -- -D warnings
+      - name: Tests of the launcher side of the layers
+        run: cargo test --package sixm-layers --features install --profile ci --locked
       # As an author runs it. A red test of the example turns the job red.
       - name: Tests of the example resource
         run: cargo run --package sixm-cli --profile ci --locked -- test docs/guide/examples/phone
