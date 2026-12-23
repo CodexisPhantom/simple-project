@@ -8,6 +8,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use zeroize::Zeroizing;
+
 /// Moves `staged` to `target` in one step. What was there is at `backup` afterwards, and who may do
 /// what with it holds for the new file, as on Windows.
 pub(crate) fn replace(staged: &Path, target: &Path, backup: &Path) -> io::Result<()> {
@@ -16,6 +18,21 @@ pub(crate) fn replace(staged: &Path, target: &Path, backup: &Path) -> io::Result
         fs::copy(target, backup)?;
     }
     fs::rename(staged, target)
+}
+
+/// What a store has under `name`: a user and a secret. There is no store yet (M10-009).
+pub(crate) fn read_credential(_name: &str) -> io::Result<Option<(String, Zeroizing<String>)>> {
+    Ok(None)
+}
+
+/// Puts a user and a secret into the store.
+pub(crate) fn write_credential(_name: &str, _user: &str, _secret: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Takes them out of it.
+pub(crate) fn delete_credential(_name: &str) -> io::Result<()> {
+    Ok(())
 }
 
 /// Whether trying again later may help.
