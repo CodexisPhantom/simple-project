@@ -290,7 +290,7 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   - [M8-015](issues/M8-015-signing-key-rotation-and-overlap.md) Signing-key rotation and the overlap window (S)
   - [M8-016](issues/M8-016-retention-jobs.md) Retention jobs: IP truncation, purge, expired secrets (S)
   - [M8-017](issues/M8-017-launch-from-browser-row-with-ticket.md) Launch from a browser row with a join ticket (M)
-  - [M8-018](issues/M8-018-release-key-chain-verification.md) Release-key chain verification of the update manifest (S)
+  - [M8-018](issues/M8-018-release-key-chain-verification.md) Release-key revocation and expiry of the update manifest (S)
   - [M8-019](issues/M8-019-m8-exit-test.md) M8 exit test: register, browse, join, revoke (M)
   - [M8-020](issues/M8-020-per-server-ban-list.md) Per-server ban list (M)
   - [M8-021](issues/M8-021-diagnostics-report-upload.md) Diagnostics report upload endpoint (M)

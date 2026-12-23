@@ -32,7 +32,8 @@ runbook below is part of this issue, not an afterthought.
 - Generate the channel manifest: `schema`, `channel`, next `sequence` (previous accepted value
   for that channel plus one; the pipeline reads the currently published manifest and refuses to
   go backwards itself), `published`, `expires_at` (initial 30 days), `[client]`, `[cef]`,
-  `[[launcher.platform]]` rows, and the `[release_key]` certificate block. Sign with the release
+  `[[launcher.platform]]` rows. Write the signature file with the root-signed certificate and the
+  signature (`ManifestSignature::to_text`), signed with the release
   key from the protected GitHub Actions environment (maintainer approval per release job,
   ADR-0027); the root key never touches CI.
 - Publish `manifest.toml` + `.sig` and artifacts to `channels/<channel>/`, `beta` first; promote
@@ -48,7 +49,7 @@ runbook below is part of this issue, not an afterthought.
 
 ## Out of scope
 
-- Verifying manifests (M5-005) and the certificate chain (M8-018).
+- Verifying manifests and the certificate chain (M5-005) and revocation (M8-018).
 - Buying/issuing the Authenticode certificate and the AV submissions themselves (M5-021).
 - Linux package formats (M10-001, M10-008) and services deployment (M10-010); this pipeline
   publishes their archives when those issues define them.
