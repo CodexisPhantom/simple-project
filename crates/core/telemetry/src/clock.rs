@@ -17,6 +17,11 @@ pub struct MonotonicUs(pub i64);
 pub trait Clock: Send + Sync {
     /// Monotonic microseconds; never decreases on [`SystemClock`].
     fn monotonic_us(&self) -> MonotonicUs;
+    /// The same in nanoseconds, for what takes less than a microsecond. Only as fine as
+    /// [`Self::monotonic_us`] where the clock has nothing better.
+    fn monotonic_ns(&self) -> i64 {
+        self.monotonic_us().0.saturating_mul(1_000)
+    }
     /// Wall-clock Unix time in milliseconds.
     fn unix_ms(&self) -> i64;
 }
@@ -54,6 +59,10 @@ impl Clock for SystemClock {
         // readings are comparable across instances.
         let elapsed = process_start().elapsed();
         MonotonicUs(i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX))
+    }
+
+    fn monotonic_ns(&self) -> i64 {
+        i64::try_from(process_start().elapsed().as_nanos()).unwrap_or(i64::MAX)
     }
 
     fn unix_ms(&self) -> i64 {
@@ -236,5 +245,6 @@ mod tests {
         let first = clock.monotonic_us();
         assert!(first >= MonotonicUs(0));
         assert!(clock.monotonic_us() >= first);
+        assert!(clock.monotonic_ns() / 1_000 >= first.0);
     }
 }
