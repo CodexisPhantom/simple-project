@@ -1,16 +1,15 @@
 import { Theme } from "theme.slint";
-import { Arriving, Arrow, Words, Quiet, Button } from "parts.slint";
+import { Arriving, Arrow, Words, Quiet, Button, Spinner, Sign } from "parts.slint";
 import { Trip, Leg } from "types.slint";
 import { Texts } from "texts.slint";
-import { Gantry } from "scene.slint";
 
-// A stop on the way, and the piece of road that leads on from it.
+// A stop on the way, and the line that leads on from it.
 component Stop inherits Rectangle {
     in property <string> text;
     in property <bool> is-past;
     in property <bool> is-here;
     in property <bool> is-last;
-    // Of the road to the next stop.
+    // Of the way to the next stop.
     in property <float> done;
 
     horizontal-stretch: 1;
@@ -38,7 +37,7 @@ component Stop inherits Rectangle {
         border-radius: 10px;
         border-width: root.is-past || root.is-here ? 0px : 2px;
         border-color: #56626a;
-        background: root.is-past ? Theme.go : root.is-here ? Theme.white : transparent;
+        background: root.is-past ? Theme.go : transparent;
         animate background { duration: 300ms; }
         if root.is-past: Path {
             width: 10px;
@@ -50,11 +49,10 @@ component Stop inherits Rectangle {
             fill: transparent;
             commands: "M 1 6.5 L 4.5 10 L 11 2.5";
         }
-        if root.is-here: Rectangle {
-            width: 8px;
-            height: 8px;
-            border-radius: 4px;
-            background: Theme.sign;
+        if root.is-here: Spinner {
+            width: 20px;
+            height: 20px;
+            ink: Theme.white;
         }
     }
     Words {
@@ -71,64 +69,60 @@ component Stop inherits Rectangle {
 export component Progress inherits Arriving {
     in property <Trip> trip;
     in property <string> layer;
-    in property <length> ground;
+    // Since the button.
+    in property <int> seconds;
     callback cancel();
     callback back();
 
     private property <[Leg]> legs: [Leg.files, Leg.layer, Leg.client, Leg.game, Leg.server];
-    private property <length> wide: min(root.width - 2 * Theme.page, 1040px);
     pure function index(leg: Leg) -> int {
         leg == Leg.files ? 0 : leg == Leg.layer ? 1 : leg == Leg.client ? 2 : leg == Leg.game ? 3
             : leg == Leg.server ? 4 : 5
     }
 
-    Gantry {
+    VerticalLayout {
         x: (parent.width - self.width) / 2;
-        y: 12px;
-        width: root.wide;
-        board: root.height >= 620px ? 212px : 188px;
-        port: root.trip.place.port;
-        ground: root.ground - self.y;
-        HorizontalLayout {
-            padding: 28px;
-            padding-left: 36px;
-            padding-right: 44px;
-            spacing: 24px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 10px;
-                Words {
-                    text: root.trip.leg == Leg.arrived ? @tr("Connected to") : @tr("On the way to");
-                    color: Theme.white;
-                    font-weight: 600;
+        y: root.lift;
+        width: min(root.width - 2 * Theme.page, Theme.page-width);
+        height: parent.height;
+        padding-bottom: Theme.page;
+        alignment: end;
+        spacing: 16px;
+        Sign {
+            board: 140px;
+            port: root.trip.place.port;
+            HorizontalLayout {
+                padding: 28px;
+                padding-left: 36px;
+                padding-right: 44px;
+                spacing: 24px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 10px;
+                    Words {
+                        text: root.trip.leg == Leg.arrived ? @tr("Connected to") : @tr("On the way to");
+                        color: Theme.white;
+                        font-weight: 600;
+                    }
+                    Words {
+                        text: root.trip.place.host == "" ? @tr("The game, without a server") : root.trip.place.host;
+                        color: Theme.white;
+                        font-size: Theme.sign-size;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
                 }
-                Words {
-                    text: root.trip.place.host == "" ? @tr("The game, without a server") : root.trip.place.host;
-                    color: Theme.white;
-                    font-size: Theme.sign-size;
-                    font-weight: 700;
-                    overflow: elide;
-                }
-            }
-            VerticalLayout {
-                horizontal-stretch: 0;
-                alignment: center;
-                Arrow {
-                    width: 52px;
-                    height: 52px;
+                VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    Arrow {
+                        width: 52px;
+                        height: 52px;
+                    }
                 }
             }
         }
-    }
-
-    VerticalLayout {
-        x: (parent.width - self.width) / 2;
-        y: 0px;
-        width: root.wide;
-        height: parent.height;
-        padding-bottom: 24px;
-        alignment: end;
         Rectangle {
             background: Theme.glass;
             border-radius: 10px;
@@ -156,6 +150,13 @@ export component Progress inherits Arriving {
                         vertical-alignment: center;
                         wrap: word-wrap;
                         text: root.trip.file != "" ? @tr("{0}, {1}%", root.trip.file, round(root.trip.done * 100)) : Texts.leg-note(root.trip.leg);
+                    }
+                    if root.trip.leg != Leg.arrived: Words {
+                        horizontal-stretch: 0;
+                        vertical-alignment: center;
+                        text: Texts.time(root.seconds);
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: @tr("Time since the start: {}", self.text);
                     }
                     VerticalLayout {
                         horizontal-stretch: 0;
