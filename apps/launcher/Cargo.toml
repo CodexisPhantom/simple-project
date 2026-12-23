@@ -9,13 +9,16 @@ publish = false
 
 [dependencies]
 image = { workspace = true }
+rustls = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 slint = { workspace = true }
 thiserror = { workspace = true }
+time = { workspace = true, features = ["formatting"] }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 tracing = { workspace = true }
+ureq = { workspace = true }
 uuid = { workspace = true }
 
 sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
@@ -28,6 +31,9 @@ fontique = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+zip = { workspace = true }
+
+sixm-security = { path = "../../crates/core/security", version = "0.1.0" }
 
 [build-dependencies]
 slint-build = { workspace = true }
