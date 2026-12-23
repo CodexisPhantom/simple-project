@@ -46,7 +46,7 @@ services instance** ([ADR-0035](decisions/0035-single-instance-services-v1.md)):
 in-process, and §6.2 gives the capacity that decision holds to (2,000 listed servers initial target,
 measured to 20,000 heartbeats at 667/s in M8-010). Multi-instance operation (shared rate-limit store,
 sharding) is Later, triggered by the measurements in M9-012, not built speculatively in M8.
-Inside, four bounded contexts
+Inside, five bounded contexts
 with their own module tree, their own tables and their own router, mounted by one `axum::Router`:
 
 | Context | Owns | Tables |
@@ -55,6 +55,7 @@ with their own module tree, their own tables and their own router, mounted by on
 | `session` | access and refresh tokens, revocation | `session.*` |
 | `license` | license keys, certificates, revocation | `license.*` |
 | `listing` | master list registration, heartbeat, delisting, browse queries | `listing.*` |
+| `report` | diagnostics reports of players (§8.1) | `report.*`, and a folder |
 
 They share one process, one connection pool and one key set, and call each other through plain Rust
 functions, never over HTTP. Splitting one of them into its own deployment later is a config change plus a
@@ -599,15 +600,19 @@ of the export action.
   the point). Bodies over cap: `413`, nothing stored.
 - **Server-side hygiene** (the launcher's privacy pass is not trusted): reject anything that is not a
   zip with a `manifest.txt`; scan text entries for credential-shaped patterns (`token=`, `password=`,
-  `license_key=`, bearer tokens, 32-byte base64 secrets) and reject with a static error naming the
-  pattern class, storing nothing. Minidumps are binary and unscannable — the report records that a
+  `license_key=` in every form the launcher's privacy pass knows, bearer tokens) and reject with a static
+  error naming the pattern class, storing nothing. A value the launcher replaced with `<redacted>` is fine.
+  32 bytes in base64 are not a pattern: the public key of a server looks the same. An entry is text unless it
+  ends in `.dmp` or `.sixmrec`; one over 32 MiB, over 200 MiB together or over 1,000 entries is no report. Minidumps are binary and unscannable — the report records that a
   dump was present, and the launcher's pre-upload warning (M5-008) is the control for it; the
   services store it with the same admin-only access and the same retention.
-- **Storage and retention.** Configured directory/object bucket, one file per report id (UUID),
-  metadata table (account, bytes, created_at, manifest summary). **Deleted after 30 days** (§10);
+- **Storage and retention.** The folder `reports_dir` of the services; without one, the route answers `404
+  reports_not_taken`. One file per report id (UUID), readable by its owner only, and a metadata table (account,
+  bytes, created_at, number of files, whether there is a dump). An upload is `<id>.part` until it was scanned
+  and has its row; what a killed process left of that is deleted at the next start. **Deleted after 30 days** (§10);
   a retention job from M8-016's family (M8-021 scope). No public download, no presigned URLs in v1.
 - **Failure behaviour.** Fail closed: auth failure, oversize, or scan hit ⇒ nothing stored, static
-  error, audit line with account id and reason class, never the file name the client sent.
+  error (`over_100_mb`, `over_500_mb_stored`, `not_a_report`, `token_in_report` and the like), audit line with account id and reason class, never the file name the client sent.
 
 ## 9. Secrets and client exposure
 
@@ -782,6 +787,7 @@ crates/core/central/
     session.rs               access token mint, refresh rotation and reuse detection, revoke
     license.rs               license key issuance, certificate signing, rotation, revocation
     ticket.rs                join ticket issuance; the license gate lives here
+    report.rs                upload, scan and storage of diagnostics reports
     retention.rs             the hourly pass that deletes what §10 says
     listing.rs               server registration, heartbeat verification, delisting, sweeper task
     browser.rs               browse and detail queries, pagination, filters
@@ -795,6 +801,7 @@ crates/core/central/
       0005_ticket.sql        index for the license lookup of a join ticket
       0006_mail.sql          when a mail is tried again, when a password changed
       0007_retention.sql     an operator address can go, index for old sessions
+      0008_report.sql        report.* schema
   tests/
     account_flow.rs          register, verify, login, reset through the router
     signing_flow.rs          two signing keys in the set, retired kid refused, signing-keys endpoint
@@ -1041,6 +1048,16 @@ CREATE TABLE listing.server (
   observed_ip      inet NULL                     -- truncated; mismatch is a metric, not an error
 );
 CREATE INDEX server_listed_heartbeat ON listing.server (last_heartbeat_at DESC) WHERE listed;
+
+-- report.*
+CREATE TABLE report.diagnostics (
+  id         uuid PRIMARY KEY,                   -- the file is <id>.zip
+  account_id uuid NOT NULL REFERENCES account.account(id), -- no cascade: the file has to go first
+  bytes      bigint NOT NULL,
+  files      integer NOT NULL,
+  has_dump   boolean NOT NULL,
+  created_at timestamptz NOT NULL
+);
 ```
 
 Token layouts, both directions, offsets in bytes:
@@ -1084,7 +1101,8 @@ anything carrying a credential:
 | GET | `/servers` | none | browse: page, filters, sort |
 | GET | `/servers/{server key}` | none | detail, `204` when `digest` matches |
 | POST | `/server-reports` | access token | report a listing (§6.4 item 8) |
-| POST | `/reports/diagnostics` | access token | upload a diagnostics zip (§8.1) |
+| POST | `/reports/diagnostics` | access token | upload a diagnostics zip (§8.1); `201` with `report_id` (JSON) |
+| GET | `/reports/diagnostics/{id}` | admin token | the zip |
 | GET | `/signing-keys` | none | current `kid` → public key, both sets (§3.3), for rotation recovery |
 | GET | `/healthz` | none | liveness and migration state, no version detail |
 
