@@ -17,6 +17,10 @@ pub fn state(record: &LayerRecord, seen: &Revalidation) -> LayerState {
                 reason: UnknownReason::NoExecutable,
                 ..
             } => LayerState::ChosenMissing,
+            // An update of a layer is no reason to keep the user from playing, only another layer is.
+            Detection::Identified { id, .. } if *id == record.id && is_supported(*id) => {
+                LayerState::Updated
+            }
             _ => LayerState::Changed,
         },
         Revalidation::Unchanged if is_supported(record.id) => LayerState::Ready,

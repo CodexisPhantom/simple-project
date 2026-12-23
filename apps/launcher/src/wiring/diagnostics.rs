@@ -71,9 +71,7 @@ impl Shell {
     fn show_copies(&self, found: &[Shadowing], folders: &ModsFolders) {
         let app = self.app();
         app.set_copies(list(diagnostics::copies(found, folders)));
-        let mut versions = app.get_versions();
-        versions.client = home::client(found, folders);
-        app.set_versions(versions);
+        self.show_versions(|it| it.client = home::installed(found, folders));
     }
 
     fn copy_paths(&self) {
@@ -154,7 +152,9 @@ impl Shell {
             let app = shell.app();
             app.set_status(match status {
                 Ok(status) => {
-                    status.map_or_else(ClientStatus::default, |it| diagnostics::status(&it))
+                    let shown = status.as_ref().map(diagnostics::status);
+                    shell.show_versions(|it| it.status = status);
+                    shown.unwrap_or_default()
                 }
                 Err(error) => ClientStatus {
                     is_there: true,

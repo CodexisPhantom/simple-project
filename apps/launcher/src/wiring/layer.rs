@@ -48,6 +48,7 @@ impl Shell {
                 it.install = config::Install::default();
             });
             shell.app().set_layer(Layer::default());
+            shell.show_versions(|it| it.layer = None);
             shell.search();
         });
     }
@@ -174,9 +175,10 @@ impl Shell {
         let folders = resolve_folders(profile(record.id), &record.root, &self.places.environment);
         let layer = setup::layer(record, state, folders.as_ref().ok());
         let app = self.app();
-        let mut versions = app.get_versions();
-        versions.layer.value = layer.name.clone();
-        app.set_versions(versions);
+        self.show_versions(|it| {
+            it.layer = Some(layer.name.to_string());
+            it.is_layer_changed = matches!(state, LayerState::Updated | LayerState::Changed);
+        });
         app.set_layer(layer);
     }
 
