@@ -191,6 +191,7 @@ fn main() -> ExitCode {
     }
     let input = std::io::BufReader::new(std::io::stdin());
     let console = console::metrics(Console::default(), metrics.reader());
+    let console = console::perf(console, metrics.reader());
     if let Err(error) = operator.commands(console).spawn(input, std::io::stdout()) {
         tracing::warn!(%error, "there is no console");
     }
