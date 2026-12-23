@@ -160,6 +160,20 @@ impl SpatialGrid {
         want: usize,
         out: &mut Vec<Neighbor>,
     ) -> usize {
+        self.nearest_where(center, kind, want, |_| true, out)
+    }
+
+    /// Like [`SpatialGrid::nearest`], for the entities that `accept` lets through.
+    ///
+    /// The others take no place in `out`, so its size does not depend on how many there are.
+    pub fn nearest_where(
+        &self,
+        center: [f32; 3],
+        kind: EntityKind,
+        want: usize,
+        accept: impl Fn(EntityId) -> bool,
+        out: &mut Vec<Neighbor>,
+    ) -> usize {
         out.clear();
         if want == 0 {
             return 0;
@@ -171,7 +185,7 @@ impl SpatialGrid {
             for dx in -1..=1 {
                 // Wrapping keeps the nine cells distinct even at the edge of the integer range.
                 let cell = [x.wrapping_add(dx), y.wrapping_add(dy)];
-                self.scan(cell, center, kind, want, &mut best);
+                self.scan(cell, center, kind, want, &accept, &mut best);
             }
         }
         *out = best.into_sorted_vec();
@@ -184,6 +198,7 @@ impl SpatialGrid {
         center: [f32; 3],
         kind: EntityKind,
         want: usize,
+        accept: &impl Fn(EntityId) -> bool,
         best: &mut BinaryHeap<Neighbor>,
     ) {
         let mut slot = self.heads[bucket_of(cell)];
@@ -201,11 +216,14 @@ impl SpatialGrid {
                 entity,
                 distance_sq: distance_sq(center, node.position),
             };
-            if best.len() < want {
+            // Distance first: in a crowd most are too far, and `accept` costs more.
+            let is_full = best.len() >= want;
+            if is_full && best.peek().is_some_and(|worst| found >= *worst) || !accept(entity) {
+                continue;
+            }
+            if !is_full {
                 best.push(found);
-            } else if let Some(mut worst) = best.peek_mut()
-                && found < *worst
-            {
+            } else if let Some(mut worst) = best.peek_mut() {
                 *worst = found;
             }
         }

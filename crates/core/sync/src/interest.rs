@@ -245,19 +245,11 @@ impl InterestSet {
             EntityKind::Ped => self.n_ped,
             EntityKind::Vehicle => self.n_vehicle,
         };
-        // They would take the places of others among the nearest.
-        let limit = limit + self.excluded.len();
-        let mut want = limit;
-        loop {
-            let found = world.grid().nearest(focus, kind, want, &mut self.neighbors);
-            self.neighbors
-                .retain(|near| world.bucket(near.entity) == Some(viewer.bucket));
-            // The grid knows no buckets: entities of another one may have taken places.
-            if self.neighbors.len() >= limit || found < want {
-                break;
-            }
-            want *= 2;
-        }
+        let excluded = &self.excluded;
+        let is_candidate =
+            |entity| world.bucket(entity) == Some(viewer.bucket) && !is_excluded(excluded, entity);
+        let grid = world.grid();
+        grid.nearest_where(focus, kind, limit, is_candidate, &mut self.neighbors);
         let members = &self.members;
         self.neighbors
             .retain(|near| !members.contains(&near.entity));
