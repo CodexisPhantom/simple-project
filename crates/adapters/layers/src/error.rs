@@ -95,6 +95,9 @@ pub enum Error {
         /// What it is.
         found: FileDigest,
     },
+    /// The report could not be written into any folder.
+    #[error("cannot write the report: {0}")]
+    Report(#[source] std::io::Error),
     /// The launch file is not the JSON its schema describes.
     #[error("invalid launch file: {0}")]
     LaunchFile(#[source] serde_json::Error),

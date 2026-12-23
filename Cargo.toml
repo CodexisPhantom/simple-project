@@ -86,6 +86,7 @@ uuid = { version = "1.29.3", default-features = false, features = ["std", "v4", 
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 zeroize = "1.9.2"
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 wit-parser = { version = "0.205.0", default-features = false }
 
 # The services stack is declared up front by M8-001; later M8 issues consume bitcode, time and uuid.
