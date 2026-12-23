@@ -73,6 +73,11 @@ fn services() -> Services {
                 number += 1;
                 tokens(number)
             }
+            "/v1/reports/diagnostics" if !asked.is_zip => refused(422, "not_a_report"),
+            "/v1/reports/diagnostics" => {
+                assert!(asked.head.contains(&format!("bearer access-{number}\r\n")));
+                (201, r#"{"report_id":"77-ab"}"#.into())
+            }
             "/v1/sessions/revoke" => {
                 let is_ours = asked.head.contains(&format!("bearer access-{number}\r\n"));
                 assert!(is_ours, "{}", asked.head);
@@ -318,4 +323,55 @@ fn the_dialog_opens_from_the_rail_and_works_with_the_keyboard() {
     press(window, Key::Escape);
     assert_eq!(app.get_account_page(), AccountPage::Closed);
     assert_eq!(app.get_account_form().password, "");
+}
+
+#[test]
+fn a_report_is_sent_after_a_yes_and_never_by_itself() {
+    let folder = folder("send");
+    let services = services();
+    let it = Launcher::new(&folder, &services.address);
+    let app = &it.app;
+    app.invoke_prepare_report();
+    it.shell.finish_jobs();
+    app.invoke_write_report();
+    it.shell.finish_jobs();
+    let written = app.get_report_written();
+    assert!(!written.is_empty());
+
+    let kept = Kept {
+        email: "ana@example.test".to_owned(),
+        refresh_token: "r0".to_owned().into(),
+    };
+    it.store.save(&kept).expect("saved");
+    it.shell.resume_account();
+    it.shell.finish_jobs();
+    app.invoke_send_report();
+    let ask = app.get_ask();
+    assert_eq!(
+        (ask.question, &ask.subject),
+        (Question::SendReport, &written)
+    );
+    assert!(!app.get_waits().sending, "only asked so far");
+    app.invoke_agreed(ask.clone());
+    assert!(app.get_waits().sending);
+    it.shell.finish_jobs();
+    assert_eq!(app.get_report_sent(), "77-ab");
+    assert!(!app.get_waits().sending);
+
+    app.set_has_dumps(true);
+    app.invoke_send_report();
+    assert_eq!(app.get_ask().question, Question::SendDump);
+
+    // What the services do not take is said, and the file stays.
+    fs::write(&*written, "no zip").expect("a file");
+    app.invoke_agreed(ask.clone());
+    it.shell.finish_jobs();
+    let trouble = app.get_trouble();
+    assert_eq!(trouble.problem, Problem::ReportNotSent);
+    assert!(trouble.details.contains("not_a_report"));
+    fs::remove_file(&*written).expect("a file");
+    app.invoke_agreed(ask);
+    it.shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::ReportNotSent);
+    assert_eq!(it.state(), AccountState::SignedIn);
 }

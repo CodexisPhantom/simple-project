@@ -203,6 +203,7 @@ export component App inherits Window {
     in property <string> report-size;
     in property <bool> has-dumps;
     in property <string> report-written;
+    in property <string> report-sent;
 
     in-out property <Trouble> trouble;
     in property <bool> can-retry;
@@ -245,6 +246,7 @@ export component App inherits Window {
     callback prepare-report();
     callback write-report();
     callback drop-report();
+    callback send-report();
     callback retry();
     callback copy-trouble();
     callback agreed(Ask);
@@ -492,12 +494,15 @@ export component App inherits Window {
                         report-size: root.report-size;
                         has-dumps: root.has-dumps;
                         written: root.report-written;
+                        sent: root.report-sent;
+                        can-send: root.account.state == AccountState.signed-in;
                         remove-copy(file) => { root.remove-copy(file); }
                         copy-paths => { root.copy-paths(); }
                         look => { root.look-at-copies(); }
                         prepare => { root.prepare-report(); }
                         write => { root.write-report(); }
                         drop-report => { root.drop-report(); }
+                        send => { root.send-report(); }
                     }
                 }
             }

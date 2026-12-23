@@ -53,7 +53,7 @@ impl Shell {
                 Err(error) => error,
             };
             tracing::warn!(%error, "the last session does not go on");
-            let is_over = matches!(error, ServicesError::Refused { status: 401, .. });
+            let is_over = error.is_session_over();
             let state = if is_over {
                 AccountState::Over
             } else {
