@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -19,8 +19,13 @@ impl FileDigest {
 
     /// The digest of what the file at `path` holds.
     pub fn of_file(path: &Path) -> io::Result<Self> {
+        Self::of_reader(&mut File::open(path)?)
+    }
+
+    /// The digest of what is left to read.
+    pub fn of_reader(reader: &mut impl Read) -> io::Result<Self> {
         let mut hasher = Sha256::new();
-        io::copy(&mut File::open(path)?, &mut hasher)?;
+        io::copy(reader, &mut hasher)?;
         Ok(Self(hasher.finalize().into()))
     }
 }
