@@ -1,0 +1,481 @@
+//! When the browser runs and which pages it holds, over a backend that only takes notes (ui.md §8).
+
+use std::sync::{Arc, Mutex};
+
+use sixm_telemetry::MonotonicUs;
+use sixm_ui::{
+    CallbackError, CallbackName, CefInstallInfo, CssRect, CssSize, Error, MockBackend,
+    PageDescriptor, PageFailure, PageId, RecordedCall, Result, UiBackend, UiConfig, UiEvent,
+    UiNotice, UiService, UiState,
+};
+
+/// A mock that the test keeps a hand on.
+#[derive(Clone, Default)]
+struct Shared {
+    mock: Arc<Mutex<MockBackend>>,
+    is_missing: bool,
+}
+
+macro_rules! forward {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $out:ty;)*) => {
+        $(fn $name(&mut self, $($arg: $ty),*) -> $out {
+            self.mock.lock().expect("the mock").$name($($arg),*)
+        })*
+    };
+}
+
+impl UiBackend for Shared {
+    fn start(&mut self, cfg: &UiConfig, install: Option<&CefInstallInfo>) -> Result<()> {
+        if self.is_missing {
+            return Err(Error::Backend("CEF is not installed".to_owned()));
+        }
+        self.mock.lock().expect("the mock").start(cfg, install)
+    }
+
+    forward! {
+        create_page(page: PageId, descriptor: &PageDescriptor) -> Result<()>;
+        destroy_page(page: PageId) -> Result<()>;
+        set_visible(page: PageId, visible: bool, rect: CssRect, z: u8) -> Result<()>;
+        send_message(page: PageId, payload: &[u8]) -> Result<u32>;
+        reply(page: PageId, seq: u32, body: &[u8]) -> Result<()>;
+        set_frame_rate(fps: u32) -> Result<()>;
+        resize(viewport: CssSize, scale: f32) -> Result<()>;
+        drain_events(out: &mut Vec<UiEvent>) -> Result<usize>;
+        drain() -> Result<()>;
+        shutdown() -> Result<()>;
+    }
+}
+
+/// What the backend was told, without the details no test here is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Did {
+    Start,
+    Create(PageId),
+    Show(PageId),
+    Hide(PageId),
+    Destroy(PageId),
+    Send(PageId),
+    Reply(PageId, String),
+    Drain,
+    Shutdown,
+}
+
+fn seen(call: &RecordedCall) -> Option<Did> {
+    Some(match call {
+        RecordedCall::Start { .. } => Did::Start,
+        RecordedCall::CreatePage { page, .. } => Did::Create(*page),
+        RecordedCall::SetVisible { page, visible, .. } if *visible => Did::Show(*page),
+        RecordedCall::SetVisible { page, .. } => Did::Hide(*page),
+        RecordedCall::DestroyPage { page } => Did::Destroy(*page),
+        RecordedCall::SendMessage { page, .. } => Did::Send(*page),
+        RecordedCall::Reply { page, body, .. } => {
+            Did::Reply(*page, String::from_utf8_lossy(body).into_owned())
+        }
+        RecordedCall::Drain => Did::Drain,
+        RecordedCall::Shutdown => Did::Shutdown,
+        _ => return None,
+    })
+}
+
+struct Ui {
+    service: UiService,
+    backend: Shared,
+    now: MonotonicUs,
+}
+
+impl Ui {
+    fn new() -> Self {
+        Self::with(Shared::default(), UiConfig::default())
+    }
+
+    fn with(backend: Shared, config: UiConfig) -> Self {
+        let area = CssRect::new(0.0, 0.0, 1920.0, 1080.0);
+        Self {
+            service: UiService::new(Box::new(backend.clone()), config, None, area),
+            backend,
+            now: MonotonicUs(5_000_000),
+        }
+    }
+
+    /// One whose host page never loads.
+    fn stuck() -> Self {
+        let ui = Self::new();
+        ui.backend.mock.lock().expect("the mock").set_stuck(true);
+        ui
+    }
+
+    fn begin(&mut self, resource: &str) -> PageId {
+        let close = CallbackName::new("close").expect("a name");
+        let page = PageDescriptor::new(resource, "index.html", vec![], vec![close], false);
+        let page = page.expect("a page");
+        self.service.resource_started(page, self.now).expect("room")
+    }
+
+    fn show(&mut self, page: PageId) {
+        self.service.set_visible(page, true, self.now);
+    }
+
+    fn hide(&mut self, page: PageId) {
+        self.service.set_visible(page, false, self.now);
+    }
+
+    fn send(&mut self, page: PageId) -> std::result::Result<(), CallbackError> {
+        self.service.send_message(page, b"{}", self.now)
+    }
+
+    /// Lets time go by, and one frame at its end.
+    fn wait(&mut self, ms: i64) -> Vec<UiNotice> {
+        self.now.0 += ms * 1_000;
+        let mut notices = Vec::new();
+        self.service.tick(self.now, &mut notices);
+        notices
+    }
+
+    fn raise(&mut self, event: UiEvent) -> Vec<UiNotice> {
+        let mut mock = self.backend.mock.lock().expect("the mock");
+        mock.push_event(event);
+        drop(mock);
+        self.wait(1)
+    }
+
+    fn did(&mut self) -> Vec<Did> {
+        let mut mock = self.backend.mock.lock().expect("the mock");
+        let did = mock.calls().iter().filter_map(seen).collect();
+        mock.clear_calls();
+        did
+    }
+
+    fn is(&self, state: UiState) -> bool {
+        self.service.state() == state
+    }
+}
+
+/// A resource whose page is shown and loaded.
+fn with_a_page() -> (Ui, PageId) {
+    let mut ui = Ui::new();
+    let page = ui.begin("hud");
+    ui.show(page);
+    assert!(ui.is(UiState::Starting));
+    assert_eq!(ui.wait(1), []);
+    assert!(ui.is(UiState::Running));
+    assert_eq!(ui.did(), [Did::Start, Did::Create(page), Did::Show(page)]);
+    (ui, page)
+}
+
+#[test]
+fn without_a_page_nothing_is_loaded() {
+    let mut ui = Ui::new();
+    for _ in 0..100 {
+        assert_eq!(ui.wait(1_000), []);
+    }
+    ui.service.disconnected();
+    ui.service.shutdown().expect("nothing to end");
+    assert!(ui.is(UiState::Dormant));
+    assert_eq!(ui.did(), []);
+}
+
+#[test]
+fn a_page_is_loaded_when_it_is_shown_and_not_before() {
+    let mut ui = Ui::new();
+    let page = ui.begin("hud");
+    assert_eq!(ui.did(), [Did::Start]);
+    ui.hide(page);
+    ui.wait(1);
+    assert!(ui.is(UiState::Running));
+    assert_eq!(ui.did(), []);
+    assert_eq!(ui.send(page), Err(CallbackError::ResourceStopped));
+
+    ui.show(page);
+    assert_eq!(ui.send(page), Ok(()));
+    ui.hide(page);
+    ui.show(page);
+    let (show, send) = (Did::Show(page), Did::Send(page));
+    let expected = [Did::Create(page), show.clone(), send, Did::Hide(page), show];
+    assert_eq!(ui.did(), expected);
+}
+
+/// A script shows its page and talks to it in its first line, long before the browser is up.
+#[test]
+fn what_a_script_says_early_reaches_its_page() {
+    let mut ui = Ui::stuck();
+    let page = ui.begin("hud");
+    ui.show(page);
+    for _ in 0..3 {
+        ui.send(page).expect("it waits");
+    }
+    ui.wait(1_000);
+    assert_eq!(ui.did(), [Did::Start]);
+    ui.raise(UiEvent::PageLoaded { page: PageId::HOST });
+    let send = Did::Send(page);
+    let expected = [
+        Did::Create(page),
+        Did::Show(page),
+        send.clone(),
+        send.clone(),
+        send,
+    ];
+    assert_eq!(ui.did(), expected);
+
+    // Not without end.
+    let mut ui = Ui::stuck();
+    let page = ui.begin("hud");
+    ui.show(page);
+    let mut sent = Vec::new();
+    for _ in 0..80 {
+        ui.wait(100);
+        sent.push(ui.send(page));
+    }
+    assert_eq!(sent.iter().filter(|it| it.is_ok()).count(), 64);
+    assert_eq!(sent[64], Err(CallbackError::RateLimited));
+}
+
+#[test]
+fn a_browser_that_does_not_load_in_ten_seconds_has_failed() {
+    let mut ui = Ui::stuck();
+    let page = ui.begin("hud");
+    ui.show(page);
+    assert_eq!(ui.wait(9_999), []);
+    assert!(ui.is(UiState::Starting));
+    let failed = |page| UiNotice::Unavailable(page, UiState::Failed);
+    assert_eq!(ui.wait(1), [failed(page)]);
+    assert!(ui.is(UiState::Failed));
+    ui.did();
+
+    // The rest of the session goes on without: nothing is an error, and nothing is tried again.
+    assert_eq!(ui.send(page), Ok(()));
+    let late = ui.begin("menu");
+    ui.show(late);
+    assert_eq!(ui.send(late), Ok(()));
+    assert_eq!(ui.wait(1), [failed(late)]);
+    assert_eq!(ui.raise(UiEvent::PageLoaded { page: PageId::HOST }), []);
+    ui.service.disconnected();
+    ui.begin("hud");
+    ui.wait(60_000);
+    assert!(ui.is(UiState::Failed));
+    assert_eq!(ui.did(), []);
+}
+
+#[test]
+fn a_browser_that_cannot_start_has_failed() {
+    let missing = Shared {
+        is_missing: true,
+        ..Shared::default()
+    };
+    let disabled = UiConfig {
+        enabled: false,
+        ..UiConfig::default()
+    };
+    for (backend, config) in [
+        (missing, UiConfig::default()),
+        (Shared::default(), disabled),
+    ] {
+        let mut ui = Ui::with(backend, config);
+        let page = ui.begin("hud");
+        assert!(ui.is(UiState::Failed));
+        let notices = ui.wait(1);
+        assert_eq!(notices, [UiNotice::Unavailable(page, UiState::Failed)]);
+        assert_eq!(ui.did(), []);
+    }
+
+    let mut ui = Ui::stuck();
+    ui.begin("hud");
+    let reason = PageFailure::LoadError("the helper ended".to_owned());
+    let page = PageId::HOST;
+    assert_eq!(ui.raise(UiEvent::PageFailed { page, reason }).len(), 1);
+    assert!(ui.is(UiState::Failed));
+}
+
+/// The exit test of D1 leaves a server and comes back, and a process can load the library only once.
+#[test]
+fn leaving_and_coming_back_does_not_end_the_browser() {
+    let (mut ui, page) = with_a_page();
+    ui.service.disconnected();
+    assert!(ui.is(UiState::Draining));
+    assert_eq!(ui.did(), [Did::Destroy(page), Did::Drain]);
+    assert_eq!(ui.wait(600_000), []);
+
+    let again = ui.begin("hud");
+    assert_ne!(again, page);
+    ui.show(again);
+    ui.wait(1);
+    assert!(ui.is(UiState::Running));
+    let expected = [Did::Start, Did::Create(again), Did::Show(again)];
+    assert_eq!(ui.did(), expected);
+
+    // Left while it still starts: released as soon as it has.
+    let mut ui = Ui::stuck();
+    ui.begin("hud");
+    ui.service.disconnected();
+    assert!(ui.is(UiState::Starting));
+    ui.raise(UiEvent::PageLoaded { page: PageId::HOST });
+    assert!(ui.is(UiState::Draining));
+    assert_eq!(ui.did(), [Did::Start, Did::Drain]);
+
+    ui.service.shutdown().expect("the end");
+    assert_eq!(ui.did(), [Did::Shutdown]);
+}
+
+#[test]
+fn the_page_shown_least_recently_makes_room() {
+    let mut ui = Ui::new();
+    let pages = ["a", "b", "c", "d", "e"].map(|resource| ui.begin(resource));
+    for page in pages {
+        ui.show(page);
+    }
+    ui.wait(1);
+    let loaded =
+        |ui: &Ui| pages.map(|page| ui.service.page(page).expect("it runs").is_materialized());
+    assert_eq!(loaded(&ui), [false, true, true, true, true]);
+    ui.did();
+
+    // Shown again, `b` is newer than `c`.
+    ui.show(pages[1]);
+    ui.did();
+    ui.show(pages[0]);
+    let expected = [
+        Did::Destroy(pages[2]),
+        Did::Create(pages[0]),
+        Did::Show(pages[0]),
+    ];
+    assert_eq!(ui.did(), expected);
+
+    // A hidden one goes before all that are shown, and the one hidden first before the others.
+    ui.hide(pages[4]);
+    ui.wait(1);
+    ui.hide(pages[0]);
+    ui.did();
+    ui.show(pages[2]);
+    assert_eq!(ui.did()[0], Did::Destroy(pages[4]));
+}
+
+#[test]
+fn a_hidden_page_is_unloaded_after_thirty_seconds() {
+    let (mut ui, page) = with_a_page();
+    assert_eq!(ui.wait(3_600_000), [], "a page that is shown stays");
+    ui.hide(page);
+    ui.wait(20_000);
+    // Hidden twice is hidden since the first time.
+    ui.hide(page);
+    ui.wait(9_000);
+    assert_eq!(ui.did(), [Did::Hide(page), Did::Hide(page)]);
+    ui.wait(1_000);
+    assert_eq!(ui.did(), [Did::Destroy(page)]);
+    assert_eq!(ui.send(page), Err(CallbackError::ResourceStopped));
+    ui.show(page);
+    assert_eq!(ui.did(), [Did::Create(page), Did::Show(page)]);
+}
+
+#[test]
+fn the_browser_drains_thirty_seconds_after_the_last_page() {
+    let (mut ui, page) = with_a_page();
+    ui.hide(page);
+    ui.wait(30_000);
+    assert!(ui.is(UiState::Running));
+    ui.did();
+    assert_eq!(ui.wait(29_000), []);
+    assert!(ui.is(UiState::Running));
+    let drained = UiNotice::Unavailable(page, UiState::Draining);
+    assert_eq!(ui.wait(1_000), [drained]);
+    assert!(ui.is(UiState::Draining));
+    assert_eq!(ui.did(), [Did::Drain]);
+
+    // The same resource still runs, and shows its page again.
+    ui.show(page);
+    assert!(ui.is(UiState::Starting));
+    ui.wait(1);
+    let expected = [Did::Start, Did::Create(page), Did::Show(page)];
+    assert_eq!(ui.did(), expected);
+}
+
+#[test]
+fn a_page_that_crashes_twice_in_a_minute_is_gone() {
+    let (mut ui, page) = with_a_page();
+    let other = ui.begin("menu");
+    ui.show(other);
+    ui.did();
+    let crash = UiEvent::Crashed { page };
+    assert_eq!(ui.raise(crash.clone()), [UiNotice::Crashed(page)]);
+    let again = [Did::Destroy(page), Did::Create(page), Did::Show(page)];
+    assert_eq!(ui.did(), again);
+
+    // After the window it is as if it never had.
+    ui.wait(60_000);
+    assert_eq!(ui.raise(crash.clone()), [UiNotice::Crashed(page)]);
+    ui.did();
+    ui.wait(59_000);
+    let failed = UiNotice::Failed(page, PageFailure::Crashed);
+    assert_eq!(ui.raise(crash.clone()), [failed]);
+    assert_eq!(ui.did(), [Did::Destroy(page)]);
+    assert_eq!(ui.raise(crash), []);
+
+    ui.show(page);
+    assert_eq!(ui.send(page), Ok(()), "a script need not know");
+    assert_eq!(ui.send(other), Ok(()));
+    assert_eq!(ui.did(), [Did::Send(other)]);
+    assert!(ui.is(UiState::Running));
+
+    // Until its resource restarts.
+    let restarted = ui.begin("hud");
+    ui.show(restarted);
+    assert_eq!(ui.did(), [Did::Create(restarted), Did::Show(restarted)]);
+}
+
+#[test]
+fn a_page_that_does_not_load_is_gone_and_the_others_stay() {
+    let (mut ui, page) = with_a_page();
+    let reason = PageFailure::NotFound;
+    let event = UiEvent::PageFailed {
+        page,
+        reason: reason.clone(),
+    };
+    assert_eq!(ui.raise(event), [UiNotice::Failed(page, reason)]);
+    assert!(ui.is(UiState::Running));
+    assert_eq!(ui.did(), [Did::Destroy(page)]);
+}
+
+#[test]
+fn the_host_page_is_loaded_again_once() {
+    let (mut ui, page) = with_a_page();
+    let hidden = ui.begin("menu");
+    ui.did();
+    let crash = UiEvent::Crashed { page: PageId::HOST };
+    assert_eq!(ui.raise(crash.clone()), [UiNotice::Crashed(page)]);
+    ui.wait(1);
+    assert!(ui.is(UiState::Running));
+    let expected = [Did::Start, Did::Create(page), Did::Show(page)];
+    assert_eq!(ui.did(), expected);
+
+    let failed = [page, hidden].map(|page| UiNotice::Unavailable(page, UiState::Failed));
+    assert_eq!(ui.raise(crash), failed);
+    assert!(ui.is(UiState::Failed));
+}
+
+#[test]
+fn a_restart_begins_from_nothing() {
+    let (mut ui, page) = with_a_page();
+    let ask = |ui: &mut Ui| {
+        let asked = ui.service.request("hud.sixm", "close", b"{}", ui.now);
+        match asked {
+            Ok(UiEvent::Callback { seq, .. }) => seq,
+            other => panic!("{other:?}"),
+        }
+    };
+    ui.send(page).expect("loaded");
+    let open = ask(&mut ui);
+    assert_eq!(open, 2);
+    ui.did();
+
+    let again = ui.begin("hud");
+    let did = ui.did();
+    let Did::Reply(to, body) = &did[0] else {
+        panic!("{did:?}");
+    };
+    assert!(*to == page && body.contains("resource_stopped"), "{body}");
+    assert_eq!(did[1..], [Did::Destroy(page)]);
+    assert!(ui.service.page(page).is_none());
+    assert_eq!(ask(&mut ui), 1, "the numbers begin again");
+
+    // Its answer goes to the page that asked.
+    ui.service.complete_callback(again, 1, Ok(b"true"));
+    assert!(matches!(&ui.did()[..], [Did::Reply(to, _)] if *to == again));
+}

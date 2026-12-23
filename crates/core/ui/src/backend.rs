@@ -224,10 +224,12 @@ pub enum UiEvent {
 
 /// The backend contract between `sixm-ui` and `sixm-ui-cef` (ui.md §2).
 pub trait UiBackend: Send {
-    /// Starts the backend with `cfg` and optional CEF install information.
+    /// Starts the backend with `cfg` and optional CEF install information, and loads the host page.
+    /// [`UiEvent::PageLoaded`] of [`PageId::HOST`] says when it has. Called again after
+    /// [`drain`](Self::drain) and after a crash of the host page: then the library is loaded already.
     fn start(&mut self, cfg: &UiConfig, install: Option<&CefInstallInfo>) -> Result<()>;
-    /// Creates a page from its descriptor.
-    fn create_page(&mut self, page: &PageDescriptor) -> Result<()>;
+    /// Creates `page` from its descriptor. What is sent to it before it has loaded waits for that.
+    fn create_page(&mut self, page: PageId, descriptor: &PageDescriptor) -> Result<()>;
     /// Destroys a page and releases its backend resources.
     fn destroy_page(&mut self, page: PageId) -> Result<()>;
     /// Shows or hides a page at `rect` in z order `z`.
@@ -242,6 +244,9 @@ pub trait UiBackend: Send {
     fn resize(&mut self, viewport: CssSize, scale: f32) -> Result<()>;
     /// Drains queued events into `out`, returning the number appended.
     fn drain_events(&mut self, out: &mut Vec<UiEvent>) -> Result<usize>;
-    /// Shuts the backend down.
+    /// Releases the host page, the request context and the textures, but not the library: a process
+    /// can load that only once.
+    fn drain(&mut self) -> Result<()>;
+    /// Shuts the backend down, for good.
     fn shutdown(&mut self) -> Result<()>;
 }

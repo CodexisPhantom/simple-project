@@ -38,8 +38,8 @@ impl UiBackend for Notes {
         self.mock().start(cfg, install)
     }
 
-    fn create_page(&mut self, page: &PageDescriptor) -> sixm_ui::Result<()> {
-        self.mock().create_page(page)
+    fn create_page(&mut self, page: PageId, descriptor: &PageDescriptor) -> sixm_ui::Result<()> {
+        self.mock().create_page(page, descriptor)
     }
 
     fn destroy_page(&mut self, page: PageId) -> sixm_ui::Result<()> {
@@ -76,6 +76,10 @@ impl UiBackend for Notes {
         self.mock().drain_events(out)
     }
 
+    fn drain(&mut self) -> sixm_ui::Result<()> {
+        self.mock().drain()
+    }
+
     fn shutdown(&mut self) -> sixm_ui::Result<()> {
         self.mock().shutdown()
     }
@@ -96,7 +100,7 @@ impl Client {
         let mut scripts =
             ClientScripts::new(budget(), Arc::clone(clock) as _, Arc::clone(&game) as _);
         let notes = Notes::default();
-        scripts.show_pages_with(Box::new(notes.clone()), &UiConfig::default(), AREA);
+        scripts.show_pages_with(Box::new(notes.clone()), &UiConfig::default(), None, AREA);
         Self {
             game,
             scripts,
