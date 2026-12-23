@@ -427,7 +427,7 @@ What scripts hear of all this, each event for the resource whose page it is:
 | Event | When | `reason` |
 |---|---|---|
 | `ui:page_crashed` | the page is loaded again and has lost its state | – |
-| `ui:page_failed` | the page is gone until its resource restarts | `crashed`, `not_found`, `load_error` |
+| `ui:page_failed` | the page is gone until its resource restarts | `crashed`, `not_found`, `capability_denied`, `load_error`, `unavailable` |
 | `ui:unavailable` | no page of any resource is loaded | `idle`: showing one brings them back; `failed`: nothing does |
 | `ui:bridge_overloaded` | §6 | – |
 
