@@ -4,6 +4,7 @@
 //! carrier native every frame, so a detour of its code is a visit on a script thread, and one visit
 //! per frame is used.
 
+mod batch;
 mod election;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -13,6 +14,7 @@ use std::time::Duration;
 use sixm_telemetry::{Clock, MonotonicUs};
 
 use crate::error::{Error, Result};
+pub use batch::{Batch, Queue, Work};
 use election::Election;
 pub use election::ElectionConfig;
 
