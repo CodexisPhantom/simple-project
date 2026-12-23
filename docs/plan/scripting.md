@@ -463,6 +463,8 @@ server-side `server-entities.create` (§2.3): a distinct generated server functi
 - A build whose game has no health or velocity yet answers with `unknown-native`. `InvokeNative` is not
   served yet.
 - Whatever calls the script tick more than once in a frame of the game gets nothing the second time.
+- With `run_packages_of` it runs what the server runs: `package_feed` has one end for `fetch` (§4.6) on the
+  network runtime and one for the script tick, which starts a resource once its package is complete.
 
 ### 4.6 Sending client packages to the client at join
 
@@ -2313,6 +2315,26 @@ the M6 exit report with the build id and the layer:
 
 The client-side idle budget (`tick/idle` ≤ 50 µs for 8 resources) is also asserted in game, because
 the bot's fake game cannot show the real carrier's jitter.
+
+**Exit report of M6 (M6-025).** The sample is [tour](../guide/examples/tour/resource.toml), beside the other
+examples of the guide, where `sixm test` and the tests of the server use it as an author has it. "Exit test"
+is `cargo test -p sixm-server --test exit_sample`: the real server, and two players with the real client
+frame, script host, download and cache, over QUIC. Only the game is a fake.
+
+| Criterion | Without the game | In game |
+|---|---|---|
+| server and client scripts, a shared script, events with schemas, an export, a command, a state bag, a timer | exit test; the timer in `sixm test docs/guide/examples/tour` | open |
+| packages transfer at join, verify, cache | exit test: downloaded at the first join; nothing after a restart of the resource, nor at a second join | open, with the byte count |
+| a schema violation is reported | exit test: the server's log names the event and the field | open: dev console |
+| a CPU overrun is reported with its place | exit test: the server's log has the resource, the file and the line | open: dev console, same text |
+| profiler output is exported | exit test: `resmon json` has a record for both resources | open: under 0.4 ms for 60 s |
+| hot reload works | `hot_reload` in `sixm-server` | open: frame times |
+| the KVP store works | exit test: the value outlives a server that is killed | not needed |
+| ACEs gate restricted commands | exit test: refused for one player, run for the other | not needed |
+| client script cost within B1 | the `tick/idle` benchmark, not on Windows | open: p99 of a whole run |
+
+The rows marked open need a build of the client that implements `sixm-game-api` for the game. M6 is not over
+before they are filled in, with the build id and the layer.
 
 ### 7. Spike dependencies
 
