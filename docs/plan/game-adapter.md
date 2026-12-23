@@ -982,10 +982,14 @@ Purpose: when a new game build appears, produce the diff an engineer needs and a
 to fill, without redesigning anything.
 
 - Inputs: two build data files, and optionally two native dumps produced in game by
-  `sixm-gta6`'s debug dump (id to RVA per bound native, written only when developer mode is on).
-- Output: for each native name, one of `same`, `id changed`, `missing`, `new in dump`; then the
+  `sixm_gta6::natives::dump` as `natives-<build-id>.txt`: a line per bound native with its name or `-`,
+  its id and its RVA. The client writes it into the folder of `SIXM_BUILD_DATA`, which only a
+  developer sets, and without that variable writes nothing.
+- Output: for each native name, one of `same`, `id changed`, `missing`, `new in dump` (not in the new
+  file, but the new game still has its id); then the
   changed `[scan]` numbers, changed RVAs, changed task type hashes, changed offsets; then a
-  `confidence = "to measure"` skeleton of the new file with every unknown listed.
+  skeleton of the new file, in which everything it does not say yet is `"to measure"`. It starts from
+  what `cargo xtask build-id` prints.
 - Exit code 1 if a native the client calls disappeared or its id changed, unless `--allow-missing`.
 - No game needed for the TOML-against-TOML path, so it runs in CI; the dump path is a developer tool.
 
