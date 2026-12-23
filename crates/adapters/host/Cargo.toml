@@ -20,6 +20,7 @@ tracing = { workspace = true }
 
 sixm-game-api = { path = "../../core/game-api", version = "0.1.0" }
 sixm-gta6 = { path = "../gta6", version = "0.1.0", optional = true }
+sixm-proto = { path = "../../core/proto", version = "0.1.0" }
 sixm-telemetry = { path = "../../core/telemetry", version = "0.1.0" }
 
 [target.'cfg(windows)'.dependencies]
@@ -36,6 +37,7 @@ workspace = true
 [dev-dependencies]
 criterion = { workspace = true }
 sixm-game-api = { path = "../../core/game-api", version = "0.1.0", features = ["fake"] }
+sixm-layers = { path = "../layers", version = "0.1.0" }
 
 [[bench]]
 name = "tick_fast_path"
