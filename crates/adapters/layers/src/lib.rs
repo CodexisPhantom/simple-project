@@ -7,16 +7,22 @@
 //! scoring with the one-unique-match rule (ADR-0026, M1-011 spike 11). Which copy of the client the
 //! loader of a layer picks ([`shadow`]). The two files the launcher and the client exchange through a
 //! layer: the launch file ([`handoff`], both sides) and the launcher's view of the status file
-//! ([`status`]) with what it means for a start ([`mod@outcome`]), and the server address they carry ([`target`]).
+//! ([`status`]) with what it means for a start ([`mod@outcome`]), and the server address they carry
+//! ([`target`]).
+//!
+//! With the feature `install`, which only the launcher turns on: putting the client DLL into a mods
+//! folder (`install`) while the layer does not run (`process`), and the diagnostics report (`report`)
+//! without secrets (`privacy`).
 //!
 //! # Must not
-//! Start processes, load DLLs, or write any file but the launch file. With the `install` feature, which
-//! only the launcher turns on, it also writes the client DLL ([`mod@install`]). Know how a layer loads or runs SixM; that loading contract
-//! stays in `sixm-host`. Depend on `crates/core/` adapters or apps (layering rule 1).
+//! Start processes, load DLLs, or without `install` write any file but the launch file. Know how a
+//! layer loads or runs SixM; that loading contract stays in `sixm-host`. Depend on `crates/core/`
+//! adapters or apps (layering rule 1).
 //!
 //! # Depends on
 //! `sixm-proto` for the default port; `serde`, `serde_json`, `toml`, `semver`, `time`, `uuid`,
-//! `tracing`, `thiserror` and `sha2`; cross-platform, with no `#![cfg(windows)]` (ADR-0026).
+//! `tracing`, `thiserror` and `sha2`; `zip` and `windows-sys` with `install`. Every module builds on
+//! every system (ADR-0026).
 //!
 //! # Entry points
 //! [`profile`], [`all_profiles`], [`load_profile`], [`load_profiles`], [`LayerProfile`],
@@ -40,8 +46,12 @@ pub mod pe;
 #[cfg(feature = "install")]
 mod platform;
 #[cfg(feature = "install")]
+pub mod privacy;
+#[cfg(feature = "install")]
 pub mod process;
 pub mod profile;
+#[cfg(feature = "install")]
+pub mod report;
 pub mod scan;
 pub mod shadow;
 pub mod status;
