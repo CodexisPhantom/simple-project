@@ -293,7 +293,11 @@ fn six_bots_play_the_exit_test() {
     for (index, bot) in bots.iter().enumerate() {
         let link = [&bot["rtt_ms"], &bot["loss"], &bot["inexact"]].map(ToString::to_string);
         assert_eq!(link, ["100", "0.01", "false"]);
-        assert!(bot["seat_denials"] == 0 || was_silent, "{summary}");
+        // One who gets in while the car goes over to its driver is told to ask again (networking.md
+        // §7.2). That takes a round trip, and longer when the first update of the driver is lost.
+        let asked_early = index == 1 && bot["seat_denials"].as_u64() <= Some(2);
+        let is_fair = bot["seat_denials"] == 0 || asked_early || was_silent;
+        assert!(is_fair, "{summary}\n{}", story(&out, index + 1));
         // They came at different times, and left together.
         assert_eq!(bot["weather"], server::WEATHER);
         let minute = |bot: &Value| bot["minute_of_day"].as_i64().expect("a minute");
