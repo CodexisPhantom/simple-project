@@ -12,6 +12,8 @@ use zeroize::Zeroizing;
 use super::api::TokensResponse;
 use super::client::{ServicesClient, ServicesError};
 use super::store::{Kept, TokenStore};
+use crate::key::PUBLIC_KEY_LEN;
+use crate::token::ticket::JOIN_TICKET_LEN;
 
 /// What an access token has left when it is time for the next one.
 const REFRESH_AT_LEFT_SECS: u64 = 5 * 60;
@@ -98,6 +100,22 @@ impl Session {
             self.take(tokens);
         }
         Ok(&self.access_token)
+    }
+
+    /// A ticket to the server with `server_key`. If the services do not take the access token although
+    /// it has time left, they are asked once more with a new one.
+    pub fn join_ticket(
+        &mut self,
+        server_key: &[u8; PUBLIC_KEY_LEN],
+    ) -> Result<[u8; JOIN_TICKET_LEN], ServicesError> {
+        let client = self.around.client.clone();
+        let ticket = client.request_join_ticket(self.access_token()?, server_key);
+        if !matches!(ticket, Err(ServicesError::Refused { status: 401, .. })) {
+            return ticket;
+        }
+        let tokens = self.around.refresh(&self.kept)?;
+        self.take(tokens);
+        client.request_join_ticket(&self.access_token, server_key)
     }
 
     /// Who is logged in.
