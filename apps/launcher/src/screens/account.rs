@@ -33,6 +33,17 @@ pub fn trouble(error: &ServicesError) -> AccountTrouble {
     }
 }
 
+/// The same for a deletion. Without a good answer nobody here knows whether they did it.
+pub fn deletion_trouble(error: &ServicesError) -> AccountTrouble {
+    match error {
+        ServicesError::Refused { status: 401, .. } => AccountTrouble::DeleteOver,
+        ServicesError::Refused {
+            status: 400..=499, ..
+        } => AccountTrouble::DeleteRefused,
+        _ => AccountTrouble::DeleteUnsure,
+    }
+}
+
 /// The day of a time in Unix seconds.
 pub fn day(unix_secs: u64) -> String {
     let secs = i64::try_from(unix_secs).ok();
@@ -82,6 +93,28 @@ mod tests {
             (ServicesError::Address, AccountTrouble::Refused),
         ] {
             assert_eq!(trouble(&error), expected, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_deletion_without_a_good_answer_is_not_called_undone() {
+        let refused = |status| ServicesError::Refused {
+            status,
+            code: String::new(),
+            fields: Vec::new(),
+            retry_after: None,
+        };
+        for (error, expected) in [
+            (refused(401), AccountTrouble::DeleteOver),
+            (refused(429), AccountTrouble::DeleteRefused),
+            (refused(503), AccountTrouble::DeleteUnsure),
+            (ServicesError::Answer, AccountTrouble::DeleteUnsure),
+            (
+                ServicesError::Unreachable(String::new()),
+                AccountTrouble::DeleteUnsure,
+            ),
+        ] {
+            assert_eq!(deletion_trouble(&error), expected, "{error}");
         }
     }
 

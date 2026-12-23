@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use sixm_security::services::{ServicesError, Session};
 
 use super::Shell;
-use crate::screens::account::{day, trouble};
+use crate::screens::account::{day, deletion_trouble, trouble};
 use crate::ui::{Account, AccountForm, AccountPage, AccountState, AccountTrouble, App};
 
 /// What came of a form.
@@ -27,6 +27,46 @@ impl Shell {
         });
         let shell = Rc::clone(self);
         app.on_resume_account(move || shell.resume_account());
+        let shell = Rc::clone(self);
+        app.on_delete_account(move || shell.delete_account());
+    }
+
+    /// Closes the account, after the user has said yes to the question about it.
+    fn delete_account(self: &Rc<Self>) {
+        let session = self.state().session.clone();
+        let (Some(session), false) = (session, self.app().get_waits().account) else {
+            return;
+        };
+        self.wait(|it| it.account = true);
+        self.app().set_account_trouble(AccountTrouble::None);
+        let job = move || {
+            let mut session = session.lock().unwrap_or_else(PoisonError::into_inner);
+            session.delete_account()
+        };
+        self.work(job, |shell, deleted| {
+            shell.wait(|it| it.account = false);
+            let app = shell.app();
+            match deleted {
+                Ok(until) => {
+                    shell.state().session = None;
+                    let email = app.get_account().email;
+                    shell.show_account(AccountState::Out, |it| {
+                        it.email = email;
+                        it.until = day(until).into();
+                    });
+                    app.set_account_form(AccountForm::default());
+                    app.invoke_open_account(AccountPage::Deleted);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the account is not deleted");
+                    if error.is_session_over() {
+                        shell.session_is_over();
+                        app.invoke_open_account(AccountPage::SignIn);
+                    }
+                    app.set_account_trouble(deletion_trouble(&error));
+                }
+            }
+        });
     }
 
     /// Goes on with the session of the last time, if there was one.
@@ -146,7 +186,11 @@ impl Shell {
 
     /// The services do not know the session any more.
     pub(super) fn session_is_over(&self) {
-        self.state().session = None;
+        // A ticket or a report that was under way may say so after the player has signed out or
+        // deleted the account, which is no news.
+        if self.state().session.take().is_none() {
+            return;
+        }
         let email = self.app().get_account().email;
         self.show_account(AccountState::Over, |it| it.email = email.clone());
         self.app().set_account_form(AccountForm {

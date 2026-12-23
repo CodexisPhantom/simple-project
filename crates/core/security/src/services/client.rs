@@ -15,8 +15,9 @@ use ureq::{Agent, Body, RequestBuilder};
 use zeroize::Zeroizing;
 
 use super::api::{
-    BrowseQuery, LoginRequest, RefreshRequest, RegisterRequest, ReportResponse, ResetMailRequest,
-    ResetRequest, TicketRequest, TicketResponse, TokensResponse, VerifyRequest, escaped,
+    BrowseQuery, DeletedResponse, LoginRequest, RefreshRequest, RegisterRequest, ReportResponse,
+    ResetMailRequest, ResetRequest, TicketRequest, TicketResponse, TokensResponse, VerifyRequest,
+    escaped,
 };
 use crate::identity::ServerIdentity;
 use crate::key::{KeyList, PUBLIC_KEY_LEN, PublicKeySet};
@@ -185,6 +186,14 @@ impl ServicesClient {
         answer(request.send_empty()).map(drop)
     }
 
+    /// Closes the account of `access_token` and says until when it can be had back, in Unix seconds.
+    /// Every session of it ends.
+    pub fn delete_account(&self, access_token: &str) -> Result<u64> {
+        let request = self.agent.delete(format!("{}/v1/account", self.base_url));
+        let body = answer(with_token(request, access_token).call())?;
+        json::<DeletedResponse>(&body).map(|it| it.recoverable_until)
+    }
+
     /// Asks for a ticket to the server with `server_key`. It is good for 60 seconds, once.
     pub fn request_join_ticket(
         &self,
@@ -256,10 +265,7 @@ impl ServicesClient {
     fn post(&self, path: &str, bearer: Option<&str>) -> RequestBuilder<ureq::typestate::WithBody> {
         let request = self.agent.post(format!("{}{path}", self.base_url));
         match bearer {
-            Some(token) => {
-                let value = Zeroizing::new(format!("Bearer {token}"));
-                request.header("authorization", value.as_str())
-            }
+            Some(token) => with_token(request, token),
             None => request,
         }
     }
@@ -287,6 +293,12 @@ impl ServicesClient {
         let request = request.header(SIGNATURE_HEADER, URL_SAFE_NO_PAD.encode(signature));
         answer(request.send(&body))
     }
+}
+
+/// The request of somebody who is logged in.
+fn with_token<B>(request: RequestBuilder<B>, token: &str) -> RequestBuilder<B> {
+    let value = Zeroizing::new(format!("Bearer {token}"));
+    request.header("authorization", value.as_str())
 }
 
 /// The body of a good answer, or what the services said instead.

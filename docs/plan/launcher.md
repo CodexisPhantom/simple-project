@@ -769,6 +769,9 @@ the bottom in front of them, the others on a dark sheet. The rules:
   a new password. The rail has the way to it when the launcher knows services. Nothing else needs an
   account, so nothing else asks for one. When the services do not answer at the start, the player stays
   signed in; only their refusal ends a session.
+  A signed-in player deletes the account from the same question. The first press only asks, and the safe
+  button has the focus. The question stays until the services have answered, and without a good answer
+  the launcher says that it does not know and keeps the player signed in.
 - Nobody types a path. The launcher shows the folders itself (`browse.slint`), says at once whether the
   layer or the game is in the open one, and takes a pasted path too.
 - What comes up moves into its place in 200 ms, what is pressed gives way at once, and nothing moves

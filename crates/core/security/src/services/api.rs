@@ -92,6 +92,13 @@ pub struct ReportResponse {
     pub report_id: String,
 }
 
+/// The answer to `DELETE /v1/account`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DeletedResponse {
+    /// Until when the account can be had back, in Unix seconds.
+    pub recoverable_until: u64,
+}
+
 /// The order of a page of the browser.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Sort {

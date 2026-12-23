@@ -192,6 +192,9 @@ async fn a_player_joins_a_server_that_nobody_approved() {
             .expect("set");
         let old = client.login(&email, PASSWORD).map(drop);
         assert_eq!(refusal(old), (401, "invalid_credentials".to_owned()));
-        client.login(&email, "another password").expect("logged in");
+        let tokens = client.login(&email, "another password").expect("logged in");
+        client.delete_account(&tokens.access_token).expect("closed");
+        let closed = client.login(&email, "another password").map(drop);
+        assert_eq!(refusal(closed), (401, "invalid_credentials".to_owned()));
     });
 }
