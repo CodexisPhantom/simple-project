@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use sixm_game_api::fake::FakeGame;
 use sixm_game_api::{EntityKind, Heading, ModelKey};
 use sixm_telemetry::SystemClock;
 use sixm_telemetry::metrics::Registry;
@@ -15,7 +16,29 @@ fn game(natives: &[(&str, PlainNative)]) -> Gta6Game<FakeProcess> {
     let data = BuildData::parse(RAW).expect("the committed file");
     let metrics = SpawnMetrics::register(&Registry::new()).expect("new names");
     let spawner = Spawner::new(&data, 0..1, metrics, Arc::new(SystemClock));
-    Gta6Game::new(test_support::game(natives), spawner)
+    let fake = Arc::new(FakeGame::new(
+        Arc::new(SystemClock),
+        ModelKey(0),
+        Vec3::default(),
+    ));
+    let host = Host {
+        input: fake.clone(),
+        tick: fake.clone(),
+        frame: fake,
+    };
+    Gta6Game::new(test_support::game(natives), spawner, host)
+}
+
+#[test]
+fn the_core_gets_every_part_of_the_game() {
+    let real = game(&[("PLAYER_PED_ID", |_, _| {})]);
+    let game: &dyn Game = &real;
+    // The script thread is not here yet, and with it the player.
+    assert!(matches!(game.player().err(), Some(Error::NotReady(_))));
+    game.input().capture().expect("the made-up one");
+    assert!(game.input().captured());
+    assert!(game.tick().elected());
+    assert!(!game.frame().budget_left().is_zero());
 }
 
 #[test]

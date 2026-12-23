@@ -23,6 +23,7 @@ windows-sys = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+sixm-game-api = { path = "../../core/game-api", version = "0.1.0", features = ["fake"] }
 
 [[bench]]
 name = "invoker_call"

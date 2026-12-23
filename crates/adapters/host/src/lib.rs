@@ -36,6 +36,8 @@ pub mod crash;
 pub mod detour;
 #[cfg(feature = "spike")]
 pub mod error;
+#[cfg(all(any(windows, test), feature = "spike"))]
+mod event_queue;
 #[cfg(all(windows, feature = "spike"))]
 mod ffi;
 #[cfg(all(windows, feature = "spike"))]
