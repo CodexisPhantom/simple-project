@@ -72,6 +72,9 @@ impl fmt::Debug for SigningKeyEntry {
 pub struct Config {
     /// HTTP listen address.
     pub bind: SocketAddr,
+    /// Where `GET /metrics` is, for whoever watches the services, or `None` for nowhere. Anybody who
+    /// reaches it can read it, so not an address of the internet.
+    pub metrics_bind: Option<SocketAddr>,
     /// PostgreSQL connection URL (contains a password; `Debug` redacts it).
     pub database_url: String,
     /// Maximum PostgreSQL pool connections.
@@ -111,6 +114,7 @@ impl Default for Config {
             bind: DEFAULT_BIND_ADDR
                 .parse()
                 .unwrap_or(SocketAddr::from(([127, 0, 0, 1], 8080))),
+            metrics_bind: None,
             database_url: DEFAULT_DATABASE_URL.to_owned(),
             pool_size: DEFAULT_POOL_SIZE,
             signing_keys: Vec::new(),
@@ -135,6 +139,7 @@ impl fmt::Debug for Config {
         formatter
             .debug_struct("Config")
             .field("bind", &self.bind)
+            .field("metrics_bind", &self.metrics_bind)
             .field("database_url", &"<redacted>")
             .field("pool_size", &self.pool_size)
             .field("signing_keys", &self.signing_keys)
@@ -166,6 +171,7 @@ struct FileConfig {
 #[serde(default, deny_unknown_fields)]
 struct FileServicesConfig {
     bind: Option<SocketAddr>,
+    metrics_bind: Option<SocketAddr>,
     database_url: Option<String>,
     pool_size: Option<u32>,
     signing_keys: Option<Vec<FileSigningKey>>,
@@ -228,6 +234,13 @@ impl Config {
                 field: "bind",
                 reason: format!("invalid socket address `{value}`"),
             })?;
+        }
+        if let Some(value) = non_empty(get("SIXM_SERVICES_METRICS_BIND")) {
+            let address = value.parse().map_err(|_| Error::InvalidConfig {
+                field: "metrics_bind",
+                reason: format!("invalid socket address `{value}`"),
+            })?;
+            self.metrics_bind = Some(address);
         }
         if let Some(value) = database_url_from_env(&get) {
             self.database_url = value;
@@ -347,6 +360,7 @@ impl Config {
                 config.mail_api_key_env = mail_api_key_env;
             }
             config.reports_dir = services.reports_dir;
+            config.metrics_bind = services.metrics_bind;
             if let Some(reserved_names) = services.reserved_names {
                 config.reserved_names = reserved_names;
             }
@@ -639,6 +653,7 @@ mod tests {
              mail_from = \"SixM <no-reply@example.test>\"\n\
              mail_api_key_env = \"MY_MAIL_KEY\"\n\
              reports_dir = \"/srv/sixm/reports\"\n\
+             metrics_bind = \"127.0.0.1:9100\"\n\
              request_timeout_ms = 2500\n\
              max_auth_body_bytes = 2048\n\
              max_heartbeat_body_bytes = 256\n\
@@ -664,6 +679,7 @@ mod tests {
         );
         assert_eq!(config.mail_api_key_env, "MY_MAIL_KEY");
         assert_eq!(config.reports_dir, Some("/srv/sixm/reports".into()));
+        assert_eq!(config.metrics_bind, "127.0.0.1:9100".parse().ok());
         assert_eq!(config.request_timeout_ms, 2500);
         assert_eq!(config.max_auth_body_bytes, 2048);
         assert_eq!(config.max_heartbeat_body_bytes, 256);

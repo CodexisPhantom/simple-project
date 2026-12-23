@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 mod account;
+mod admin;
 mod app;
 mod browser;
 mod config;
@@ -29,6 +30,7 @@ mod error;
 mod license;
 mod listing;
 mod mail;
+mod metrics;
 mod moderation;
 mod rate_limit;
 mod report;
@@ -41,4 +43,5 @@ pub use app::{AppState, build_router};
 pub use config::{ADMIN_TOKEN_BYTES, Config, SigningKeyEntry};
 pub use error::{Error, Result};
 pub use mail::{Mail, MailError, Mailer};
+pub use metrics::router as build_metrics_router;
 pub use signing::{Signed, SigningKeys};
