@@ -1,4 +1,4 @@
-# The config of sixm-server, with the default of each setting. server-owner-guide.md explains them.
+# The config of sixm-server, each setting with its default. server-owner-guide.md explains them.
 # The server keeps what is its own in the folder of this file.
 
 [server]
@@ -13,6 +13,8 @@ public_info = true
 
 [net]
 bind = "0.0.0.0:30210"
+connections_per_minute_per_ip = 10
+max_half_open_per_ip = 8
 
 # [services]
 # base_url = "https://services.example"  # the server list and accounts
