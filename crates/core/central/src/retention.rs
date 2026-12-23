@@ -8,8 +8,8 @@ use std::time::Duration;
 use sqlx_core::query::query;
 use tokio::time::MissedTickBehavior;
 
-use crate::Result;
 use crate::app::AppState;
+use crate::{Result, report};
 
 const PASS_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -21,6 +21,8 @@ const MAIL_MS: i64 = 30 * DAY_MS;
 const USED_SECRET_MS: i64 = 60 * 60 * 1000;
 /// The last network a server was seen from, after it left the list.
 const OBSERVED_IP_MS: i64 = 7 * DAY_MS;
+/// A diagnostics report.
+const REPORT_MS: i64 = 30 * DAY_MS;
 /// The address of the operator, after the license was revoked.
 const OPERATOR_MS: i64 = 30 * DAY_MS;
 
@@ -33,6 +35,9 @@ async fn forget(state: &AppState, sql: &str, age_ms: i64) -> Result<u64> {
 
 /// Applies every rule once.
 pub(crate) async fn pass(state: &AppState) -> Result<()> {
+    // An account that is deleted has no younger ones, and they have to go before it.
+    let before_ms = state.clock.unix_ms().saturating_sub(REPORT_MS);
+    let reports = report::forget(state, before_ms).await?;
     // Mail has the address and not the account, so it goes first.
     let account_mails = forget(
         state,
@@ -98,6 +103,7 @@ pub(crate) async fn pass(state: &AppState) -> Result<()> {
         sessions,
         observed_ips,
         operators,
+        reports,
         "old data is gone"
     );
     Ok(())

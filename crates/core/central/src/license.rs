@@ -50,7 +50,11 @@ pub(crate) fn router(state: &AppState) -> Router<AppState> {
 }
 
 /// Lets a request through if it has the admin token.
-async fn administrator(State(state): State<AppState>, request: Request, next: Next) -> Response {
+pub(crate) async fn administrator(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
     let Some(token) = bearer_text(request.headers()) else {
         return json_error(StatusCode::UNAUTHORIZED, "admin_token_required");
     };

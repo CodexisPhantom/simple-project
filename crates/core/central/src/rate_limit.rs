@@ -47,6 +47,8 @@ pub(crate) enum Limit {
     Verify,
     ResetAddress,
     ResetAccount,
+    ReportsHour,
+    ReportsDay,
 }
 
 impl Limit {
@@ -67,6 +69,8 @@ impl Limit {
             Self::Browse => (60, MINUTE),
             Self::Verify | Self::ResetAddress => (10, HOUR),
             Self::ResetAccount => (3, HOUR),
+            Self::ReportsHour => (5, HOUR),
+            Self::ReportsDay => (10, DAY),
         };
         RatePolicy::per_period(permits, period_secs)
     }

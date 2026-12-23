@@ -5,6 +5,7 @@
 //! (services.md §2). [`build_router`] mounts the four context routers and the
 //! unauthenticated `/v1/healthz` and `/v1/signing-keys` routes.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -26,7 +27,7 @@ use crate::config::{ADMIN_TOKEN_BYTES, Config, DEFAULT_MAX_AUTH_BODY_BYTES};
 use crate::mail::{self, Mailer};
 use crate::rate_limit::{self, HashSlots, Limiter};
 use crate::signing::SigningKeys;
-use crate::{account, browser, db, license, listing, retention, session, ticket};
+use crate::{account, browser, db, license, listing, report, retention, session, ticket};
 
 /// Whether the migrations applied on boot are in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +64,8 @@ pub struct AppState {
     pub(crate) listings_expired: Counter,
     /// Whoever delivers the mail; without one, it waits in the outbox.
     mailer: Option<Arc<dyn Mailer>>,
+    /// Where diagnostics reports go; without it, none are taken.
+    pub(crate) reports_dir: Option<Arc<Path>>,
     migrations_applied: Arc<AtomicBool>,
     health_error_logged: Arc<AtomicBool>,
 }
@@ -107,6 +110,7 @@ impl AppState {
             admin_token: None,
             listings_expired: listings_expired(),
             mailer,
+            reports_dir: config.reports_dir.as_deref().map(Arc::from),
             migrations_applied: Arc::new(AtomicBool::new(migrations_applied)),
             health_error_logged: Arc::new(AtomicBool::new(logged)),
         };
@@ -141,6 +145,7 @@ impl AppState {
             admin_token: None,
             listings_expired: listings_expired(),
             mailer: None,
+            reports_dir: None,
             migrations_applied: Arc::new(AtomicBool::new(true)),
             health_error_logged: Arc::new(AtomicBool::new(false)),
         }
@@ -163,6 +168,9 @@ impl AppState {
                 event = "no_mailer",
                 "no mail provider is configured: nobody can confirm an address or reset a password"
             ),
+        }
+        if let Some(folder) = &self.reports_dir {
+            report::clear_unfinished(folder);
         }
         tokio::spawn(listing::sweep_forever(self.clone()));
         tokio::spawn(retention::run_forever(self.clone()));
@@ -261,6 +269,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(ticket::router(max_auth_body_bytes))
         .merge(listing::router())
         .merge(browser::router())
+        .merge(report::router(&state))
         .layer(from_fn_with_state(state.clone(), rate_limit::by_address))
         .with_state(state)
 }
