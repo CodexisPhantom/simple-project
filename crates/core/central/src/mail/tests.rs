@@ -15,7 +15,7 @@ const SECRET: &str = "5ec2e7";
 const NOW_MS: i64 = 1_300_000_000_000;
 
 /// The outbox is one for the whole database, so one test at a time empties it.
-static OUTBOX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static OUTBOX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Gives the answers it was told to give, and then takes everything.
 #[derive(Default)]

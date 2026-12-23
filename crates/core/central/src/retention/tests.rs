@@ -258,6 +258,8 @@ async fn a_deleted_account_is_gone_after_thirty_days() {
     let Some(it) = Setup::new("deletion").await else {
         return;
     };
+    // The mail to the new account is due for the tests of the outbox, until the account is gone.
+    let _alone = crate::mail::tests::OUTBOX.lock().await;
     let email = it
         .insert(
             "SELECT gen_random_uuid() || $2 || left($1::bigint::text, 0)",
