@@ -43,6 +43,8 @@ pub(crate) enum Limit {
     TicketAddress,
     TicketAccount,
     Register,
+    /// Servers that were never on the list, for an address.
+    NewServer,
     Heartbeat,
     Browse,
     Verify,
@@ -68,6 +70,7 @@ impl Limit {
             Self::TicketAddress => (60, MINUTE),
             Self::TicketAccount => (20, MINUTE),
             Self::Register => (10, HOUR),
+            Self::NewServer => (10, DAY),
             Self::Heartbeat => (6, MINUTE),
             Self::Browse => (60, MINUTE),
             Self::Verify | Self::ResetAddress => (10, HOUR),

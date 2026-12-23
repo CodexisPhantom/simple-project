@@ -18,9 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 use sixm_security::services::api::{LoginRequest, RefreshRequest, TokensResponse};
-use sixm_security::{
-    AUTH_ARTIFACT_LIFETIME_SECS, KeyPurpose, SessionClaims, Validity, clock_skew_secs,
-};
+use sixm_security::{AUTH_ARTIFACT_LIFETIME_SECS, SessionClaims, Validity, clock_skew_secs};
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
 use sqlx_core::transaction::Transaction;
@@ -302,7 +300,7 @@ async fn add_session(
     .await?;
     let chain: String = row.try_get("chain_id")?;
 
-    let (kid, key) = state.keys.newest(KeyPurpose::Auth)?;
+    let (kid, key) = state.keys.newest()?;
     let issued_at = unix_secs(now_ms);
     let expires_at = issued_at + AUTH_ARTIFACT_LIFETIME_SECS;
     let access = SessionClaims {

@@ -27,9 +27,7 @@ use crate::mail::{self, Mailer};
 use crate::metrics::{self, Metrics};
 use crate::rate_limit::{self, HashSlots, Limiter};
 use crate::signing::SigningKeys;
-use crate::{
-    account, admin, browser, db, license, listing, moderation, report, retention, session, ticket,
-};
+use crate::{account, admin, browser, db, listing, moderation, report, retention, session, ticket};
 
 /// Whether the migrations applied on boot are in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,7 +267,6 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/signing-keys", get(signing_keys))
         .merge(account::router(max_auth_body_bytes))
         .merge(session::router(max_auth_body_bytes))
-        .merge(license::router(&state))
         .merge(ticket::router(max_auth_body_bytes))
         .merge(listing::router())
         .merge(browser::router())

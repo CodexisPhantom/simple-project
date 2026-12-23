@@ -26,8 +26,8 @@ use tokio::sync::mpsc;
 use zip::ZipArchive;
 
 use crate::account::{internal_error, json_error, no_store};
+use crate::admin::administrator;
 use crate::app::AppState;
-use crate::license::administrator;
 use crate::rate_limit::{Limit, Limited};
 use crate::session::{bearer, uuid_number};
 use crate::{Error, Result};

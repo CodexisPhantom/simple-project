@@ -1,4 +1,4 @@
-//! The life of a server on the master list, from the license to the sweep, through the public API
+//! The life of a server on the master list, from the first message to the sweep, through the public API
 //! against the throwaway test database.
 //!
 //! The test skips when `SIXM_TEST_DATABASE_URL` is unset; set it to run it.
@@ -10,24 +10,22 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{Request, StatusCode};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sixm_central::{AppState, Config, SigningKeys, build_router};
-use sixm_security::SigningKey;
 use sixm_security::listing::{
     Delist, Heartbeat, HeartbeatAck, ListingMessage, Registered, Registration, SIGNATURE_HEADER,
     ServerStatus, seal,
 };
+use sixm_security::{Accounts, SigningKey};
 use sixm_telemetry::clock::VirtualClock;
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
 use sqlx_postgres::PgPool;
 use tower::ServiceExt;
 
-const ADMIN: &str = "an-admin-token-of-more-than-32-characters";
 /// Long ago, so that the sweep does not touch the servers of other tests.
 const NOW_MS: i64 = 900_000_000_000;
 
@@ -38,17 +36,6 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Vec<u8>) {
         .await
         .expect("body");
     (status, body.to_vec())
-}
-
-async fn post_json(app: &Router, path: &str, bearer: &str, body: &Value) -> Value {
-    let request = Request::post(path)
-        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .expect("request");
-    let (status, body) = send(app, request).await;
-    assert!(status.is_success(), "{path}: {status}");
-    serde_json::from_slice(&body).expect("JSON")
 }
 
 async fn post<M: ListingMessage>(
@@ -71,6 +58,7 @@ fn status(players_online: u16) -> ServerStatus {
     ServerStatus {
         players_online,
         max_players: 64,
+        accounts: Accounts::Optional,
         tick_rate: 30,
         protocol_version: 1,
         address: "203.0.113.7:30120".to_owned(),
@@ -92,14 +80,9 @@ async fn register_heartbeat_delist_and_sweep() {
     AppState::connect(&config).await.expect("migrated");
     let pool = PgPool::connect(&database_url).await.expect("pool");
     let clock = Arc::new(VirtualClock::new(0, NOW_MS));
-    let mut keys = SigningKeys::empty();
-    keys.insert(32_768, &[0x22; 32]).expect("key");
-    let state = AppState::new(pool.clone(), keys, clock.clone())
-        .with_admin_token(ADMIN)
-        .expect("long enough");
+    let state = AppState::new(pool.clone(), SigningKeys::empty(), clock.clone());
     let app = build_router(state.clone());
 
-    // A license, and a certificate for the key of the server.
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -107,18 +90,9 @@ async fn register_heartbeat_delist_and_sweep() {
     let seed = Sha256::digest(format!("listing {nanos} {}", std::process::id()));
     let key = SigningKey::from_seed(&seed.into());
     let server_key = *key.public_key().as_bytes();
-    let license = json!({"operator_email": "operator@example.test"});
-    let license = post_json(&app, "/v1/licenses", ADMIN, &license).await;
-    let license_key = license["license_key"].as_str().expect("a key");
-    let asked = json!({"server_key": URL_SAFE_NO_PAD.encode(server_key)});
-    let answer = post_json(&app, "/v1/licenses/certificates", license_key, &asked).await;
-    let certificate = answer["certificate"].as_str().expect("a certificate");
-    let certificate = URL_SAFE_NO_PAD.decode(certificate).expect("base64url");
-
     // Registered twice: one row, the same id.
     let mut registration = Registration {
         sequence: 1,
-        certificate: certificate.try_into().expect("135 bytes"),
         server_key,
         name: "Test server".to_owned(),
         info: "{}".to_owned(),

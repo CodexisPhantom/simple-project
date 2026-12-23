@@ -1,9 +1,8 @@
 //! The server browser: pages of the master list, and what one server says of itself.
 //!
-//! Anybody may read it. A server is there while its last heartbeat is young and its license is good:
-//! the query checks both, so nothing depends on when the sweeper last ran (services.md §7). An answer
-//! has the fields of [`Listing`] and no more: not the operator, the license or the address the
-//! heartbeats come from.
+//! Anybody may read it. A server is there while its last heartbeat is young and no
+//! administrator took it off: the query checks both, so nothing depends on when the sweeper last ran (services.md §7). An answer
+//! has the fields of [`Listing`] and no more: not the address the heartbeats come from.
 
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
@@ -23,8 +22,7 @@ use sqlx_postgres::PgRow;
 
 use crate::account::{internal_error, json_error};
 use crate::app::AppState;
-use crate::license::public_key;
-use crate::listing::{MAX_INFO_BYTES, SILENCE_MS};
+use crate::listing::{MAX_INFO_BYTES, SILENCE_MS, accounts, public_key};
 use crate::session::unix_secs;
 use crate::{Error, Result};
 
@@ -34,30 +32,27 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/v1/servers/{id}", get(server))
 }
 
-/// The servers a player may see, for a query that goes on with `AND`: `$1` is the time in ms, and
-/// `$2` the time of the oldest heartbeat that still counts.
+/// The servers a player may see, for a query that goes on with `AND`: `$1` is the time in
+/// ms of the oldest heartbeat that still counts.
 macro_rules! visible {
     () => {
-        " FROM listing.server s JOIN license.license l ON l.id = s.id \
-         WHERE s.listed AND s.moderation = 0 AND s.last_heartbeat_at > to_timestamp($2::bigint / 1000.0) \
-             AND l.status = 0 AND l.expires_at > to_timestamp($1::bigint / 1000.0) \
-             AND (l.server_key = s.public_key OR (l.previous_key = s.public_key \
-                 AND l.previous_until > to_timestamp($1::bigint / 1000.0)))"
+        " FROM listing.server s WHERE s.listed AND s.moderation = 0 \
+             AND s.last_heartbeat_at > to_timestamp($1::bigint / 1000.0)"
     };
 }
 
-/// A page before its order: `$3` to `$6` are the filters, and null is none.
+/// A page before its order: `$2` to `$5` are the filters, and null is none.
 macro_rules! browse {
     () => {
         concat!(
             "SELECT s.public_key, s.name, s.address, s.region, s.tags, s.players_online, \
-                 s.max_players, s.protocol_version, \
+                 s.max_players, s.accounts, s.protocol_version, \
                  (extract(epoch FROM s.last_heartbeat_at) * 1000)::bigint AS last_seen_ms",
             visible!(),
-            " AND ($3::text IS NULL OR s.region = $3) \
-              AND ($4::text IS NULL OR $4 = ANY (s.tags)) \
-              AND ($5::integer IS NULL OR s.protocol_version = $5) \
-              AND ($6::text IS NULL OR position(lower($6) IN lower(s.name)) > 0) \
+            " AND ($2::text IS NULL OR s.region = $2) \
+              AND ($3::text IS NULL OR $3 = ANY (s.tags)) \
+              AND ($4::integer IS NULL OR s.protocol_version = $4) \
+              AND ($5::text IS NULL OR position(lower($5) IN lower(s.name)) > 0) \
              ORDER BY "
         )
     };
@@ -137,6 +132,7 @@ fn listing_json(listing: &Listing) -> Value {
         "tags": listing.tags,
         "players_online": listing.players_online,
         "max_players": listing.max_players,
+        "accounts": listing.accounts,
         "protocol_version": listing.protocol_version,
         "last_seen": listing.last_seen,
     })
@@ -153,14 +149,12 @@ async fn page(state: &AppState, asked: &BrowseQuery) -> Result<ListingPage> {
     }
     // The id decides between equals, or a server could be on two pages or on none.
     let sql = match asked.sort {
-        Sort::Players => concat!(browse!(), "s.players_online DESC, s.id LIMIT $7 OFFSET $8"),
-        Sort::Name => concat!(browse!(), "lower(s.name), s.id LIMIT $7 OFFSET $8"),
+        Sort::Players => concat!(browse!(), "s.players_online DESC, s.id LIMIT $6 OFFSET $7"),
+        Sort::Name => concat!(browse!(), "lower(s.name), s.id LIMIT $6 OFFSET $7"),
     };
-    let now_ms = state.clock.unix_ms();
     // One more than a page has, to know whether another one follows.
     let rows = query(sql)
-        .bind(now_ms)
-        .bind(now_ms.saturating_sub(SILENCE_MS))
+        .bind(state.clock.unix_ms().saturating_sub(SILENCE_MS))
         .bind(asked.region.as_deref())
         .bind(asked.tag.as_deref())
         .bind(asked.protocol.map(i32::from))
@@ -192,6 +186,7 @@ fn listing(row: &PgRow) -> Result<Listing> {
         tags: row.try_get("tags")?,
         players_online: count("players_online")?,
         max_players: count("max_players")?,
+        accounts: accounts(row.try_get("accounts")?),
         protocol_version: count("protocol_version")?,
         last_seen: unix_secs(row.try_get("last_seen_ms")?),
     })
@@ -225,14 +220,12 @@ async fn server(
 }
 
 async fn detail(state: &AppState, key: &[u8; PUBLIC_KEY_LEN]) -> Result<Option<ServerDetail>> {
-    let now_ms = state.clock.unix_ms();
     let row = query(concat!(
         "SELECT s.info, s.info_digest",
         visible!(),
-        " AND s.public_key = $3"
+        " AND s.public_key = $2"
     ))
-    .bind(now_ms)
-    .bind(now_ms.saturating_sub(SILENCE_MS))
+    .bind(state.clock.unix_ms().saturating_sub(SILENCE_MS))
     .bind(key.to_vec())
     .fetch_optional(&state.pool)
     .await?;

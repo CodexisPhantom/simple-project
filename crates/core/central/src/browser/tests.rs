@@ -5,7 +5,7 @@ use std::sync::Arc;
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
-use sixm_security::SigningKey;
+use sixm_security::{Accounts, SigningKey};
 use sixm_telemetry::clock::VirtualClock;
 use tower::ServiceExt;
 
@@ -15,12 +15,11 @@ use crate::config::Config;
 use crate::signing::SigningKeys;
 
 const NOW_MS: i64 = 1_700_000_000_000;
-const OPERATOR: &str = "sentinel-operator@example.test";
 const OBSERVED_IP: &str = "198.51.100.0";
 
 struct Setup {
     state: AppState,
-    /// The id of the license, as PostgreSQL writes it.
+    /// Its id, as PostgreSQL writes it.
     id: String,
     key: String,
     /// The region of the one server of this test.
@@ -48,19 +47,15 @@ impl Setup {
         let key = *SigningKey::from_seed(&seed).public_key().as_bytes();
         let region = format!("{:016x}", OsRng.next_u64());
         let row = query(
-            "WITH l AS (INSERT INTO license.license (key_hash, server_key, operator_email, \
-                 expires_at) VALUES ($2, $1, $3::text::citext, \
-                 to_timestamp($4::bigint / 1000.0) + interval '1 day') RETURNING id) \
-             INSERT INTO listing.server (id, public_key, name, address, region, tags, \
-                 players_online, max_players, protocol_version, info, info_digest, \
+            "INSERT INTO listing.server (id, public_key, name, address, region, tags, \
+                 players_online, max_players, accounts, protocol_version, info, info_digest, \
                  last_heartbeat_at, observed_ip) \
-             SELECT id, $1, 'One Server', '203.0.113.7:30120', $5, '{roleplay,fr}', 3, 64, 1, \
+             VALUES (gen_random_uuid(), $1, 'One Server', '203.0.113.7:30120', $3, \
+                 '{roleplay,fr}', 3, 64, 'off', 1, \
                  '{\"site\": \"example.test\"}', '\\x000102030405060708090a0b0c0d0e0f', \
-                 to_timestamp($4::bigint / 1000.0), $6::text::inet FROM l RETURNING id::text",
+                 to_timestamp($2::bigint / 1000.0), $4::text::inet) RETURNING id::text",
         )
         .bind(key.to_vec())
-        .bind(seed.to_vec())
-        .bind(OPERATOR)
         .bind(NOW_MS)
         .bind(&region)
         .bind(OBSERVED_IP)
@@ -148,6 +143,7 @@ fn listing_encoding_is_at_most_230_bytes() {
         tags: vec!["t".repeat(8); 4],
         players_online: u16::MAX - at as u16,
         max_players: u16::MAX,
+        accounts: Accounts::Required,
         protocol_version: u16::MAX,
         last_seen: u64::MAX - at as u64,
     };
@@ -181,6 +177,7 @@ async fn a_page_says_what_the_server_said() {
         tags: vec!["roleplay".to_owned(), "fr".to_owned()],
         players_online: 3,
         max_players: 64,
+        accounts: Accounts::Off,
         protocol_version: 1,
         last_seen: 1_700_000_000,
     };
@@ -236,7 +233,6 @@ async fn no_private_field_in_response() {
     };
     let id = crate::session::uuid_number(&it.id).expect("an id");
     let secrets = [
-        OPERATOR.as_bytes().to_vec(),
         OBSERVED_IP.as_bytes().to_vec(),
         vec![198, 51, 100, 0],
         it.id.clone().into_bytes(),
@@ -261,45 +257,26 @@ async fn no_private_field_in_response() {
             );
         }
     }
-    // The id of the license is no way to a server either.
+    // The id is no way to a server either.
     let (status, _) = it.get(&format!("/v1/servers/{}", it.id)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
-async fn unlicensed_absent() {
-    let Some(it) = Setup::new("unlicensed_absent").await else {
+async fn a_hidden_server_is_absent() {
+    let Some(it) = Setup::new("a_hidden_server").await else {
         return;
     };
-    let now = format!("to_timestamp({NOW_MS} / 1000.0)");
     // Each of these hides the server, and the change after it brings it back.
     for (hide, show) in [
-        (
-            "license.license SET status = 1",
-            "license.license SET status = 0",
-        ),
-        (
-            &*format!("license.license SET expires_at = {now}"),
-            &*format!("license.license SET expires_at = {now} + interval '1 second'"),
-        ),
-        // The license went to another server, and the days of the old key are over.
-        (
-            &*format!(
-                "license.license SET previous_key = server_key, server_key = sha256(server_key), \
-                 previous_until = {now}"
-            ),
-            &*format!("license.license SET previous_until = {now} + interval '1 second'"),
-        ),
-        (
-            "listing.server SET listed = false",
-            "listing.server SET listed = true",
-        ),
+        ("listed = false", "listed = true"),
+        ("moderation = 1", "moderation = 0"),
     ] {
         assert_eq!(it.page().await.servers.len(), 1, "before {hide}");
-        it.change(hide).await;
+        it.change(&format!("listing.server SET {hide}")).await;
         assert!(it.page().await.servers.is_empty(), "{hide}");
         assert_eq!(it.detail("").await.0, StatusCode::NOT_FOUND, "{hide}");
-        it.change(show).await;
+        it.change(&format!("listing.server SET {show}")).await;
     }
     assert_eq!(it.page().await.servers.len(), 1);
 }

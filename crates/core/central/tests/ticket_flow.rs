@@ -18,7 +18,6 @@ use sqlx_postgres::PgPool;
 use tower::ServiceExt;
 use zeroize::Zeroizing;
 
-const ADMIN: &str = "an-admin-token-of-more-than-32-characters";
 const PASSWORD: &str = "correct horse battery staple";
 
 struct Services {
@@ -28,29 +27,21 @@ struct Services {
     run: String,
 }
 
-/// A licensed server.
-struct Server {
-    license: String,
-    license_key: String,
-    key: [u8; 32],
-}
-
 impl Services {
     async fn new(test: &str) -> Option<Self> {
         let Ok(database_url) = std::env::var("SIXM_TEST_DATABASE_URL") else {
             eprintln!("SIXM_TEST_DATABASE_URL is not set; skipping {test}");
             return None;
         };
-        let key = |kid, seed| SigningKeyEntry {
-            kid,
-            secret: Zeroizing::new([seed; 32]),
-        };
         let config = Config {
             database_url: database_url.clone(),
             pool_size: 2,
             argon2_memory_kib: 64,
             argon2_iterations: 1,
-            signing_keys: vec![key(1, 0x11), key(32_768, 0x22)],
+            signing_keys: vec![SigningKeyEntry {
+                kid: 1,
+                secret: Zeroizing::new([0x11; 32]),
+            }],
             ..Config::default()
         };
         let state = AppState::connect(&config).await.expect("test database");
@@ -59,7 +50,7 @@ impl Services {
             .unwrap_or_default()
             .as_nanos();
         Some(Self {
-            app: build_router(state.with_admin_token(ADMIN).expect("long enough")),
+            app: build_router(state),
             pool: PgPool::connect(&database_url).await.expect("pool"),
             run: format!("{test}-{}-{nanos}", std::process::id()),
         })
@@ -102,28 +93,6 @@ impl Services {
         (email, token)
     }
 
-    async fn server(&self, name: &str, max_players: i32) -> Server {
-        let body = json!({"operator_email": "operator@example.test", "max_players": max_players});
-        let (_, license) = self.post("/v1/licenses", ADMIN, &body).await;
-        let text = |field: &str| license[field].as_str().expect("a text").to_owned();
-        let server = Server {
-            license: text("license_id"),
-            license_key: text("license_key"),
-            key: self.key(name),
-        };
-        self.certify(&server.license_key, &server.key).await;
-        server
-    }
-
-    /// Moves the license to the server with `key`.
-    async fn certify(&self, license_key: &str, key: &[u8; 32]) {
-        let body = json!({"server_key": URL_SAFE_NO_PAD.encode(key)});
-        let (status, _) = self
-            .post("/v1/licenses/certificates", license_key, &body)
-            .await;
-        assert_eq!(status, StatusCode::OK);
-    }
-
     fn key(&self, name: &str) -> [u8; 32] {
         let seed = Sha256::digest(format!("{} {name}", self.run));
         *SigningKey::from_seed(&seed.into()).public_key().as_bytes()
@@ -153,38 +122,15 @@ fn refused(status: StatusCode, error: &str) -> (StatusCode, Value) {
     (status, json!({"error": error}))
 }
 
+/// Nobody registered this server anywhere, and its operator asked nobody.
 #[tokio::test]
-async fn the_license_decides() {
-    let Some(it) = Services::new("license").await else {
+async fn any_server_can_take_accounts() {
+    let Some(it) = Services::new("any").await else {
         return;
     };
     let (_, token) = it.player().await;
-    let forbidden = |error| refused(StatusCode::FORBIDDEN, error);
-    let unlicensed = it.key("unlicensed");
-    assert_eq!(
-        it.ticket(&token, &unlicensed).await,
-        forbidden("server_not_licensed")
-    );
-
-    let server = it.server("revoked", 0).await;
-    it.assert_admitted(&token, &server.key).await;
-    let path = format!("/v1/licenses/{}/revoke", server.license);
-    it.post(&path, ADMIN, &json!({"reason": "test"})).await;
-    assert_eq!(
-        it.ticket(&token, &server.key).await,
-        forbidden("license_revoked")
-    );
-
-    let server = it.server("expired", 0).await;
-    it.change(
-        "UPDATE license.license SET expires_at = now() - interval '1 second' WHERE id = $1::text::uuid",
-        &server.license,
-    )
-    .await;
-    assert_eq!(
-        it.ticket(&token, &server.key).await,
-        forbidden("license_expired")
-    );
+    it.assert_admitted(&token, &it.key("a server at home"))
+        .await;
 }
 
 #[tokio::test]
@@ -193,64 +139,27 @@ async fn a_full_server_gets_no_more_players() {
         return;
     };
     let (_, token) = it.player().await;
-    for (cap, is_full) in [(64, true), (0, false)] {
-        let server = it.server(&format!("cap {cap}"), cap).await;
-        // One that is not on the list has no count.
-        it.assert_admitted(&token, &server.key).await;
-        it.change(
-            "INSERT INTO listing.server (id, public_key, name, address, region, players_online, \
-                 protocol_version, info_digest) \
-             SELECT id, server_key, 'Full', '203.0.113.7:30120', 'eu', 64, 1, '' \
-             FROM license.license WHERE id = $1::text::uuid",
-            &server.license,
-        )
-        .await;
-        if !is_full {
-            it.assert_admitted(&token, &server.key).await;
-            continue;
-        }
-        let full = json!({"error": "server_full", "max_players": 64});
-        assert_eq!(
-            it.ticket(&token, &server.key).await,
-            (StatusCode::CONFLICT, full)
-        );
-        it.change(
-            "UPDATE listing.server SET players_online = 63 WHERE id = $1::text::uuid",
-            &server.license,
-        )
-        .await;
-        it.assert_admitted(&token, &server.key).await;
-        // The count of a server that went silent is old.
-        it.change(
-            "UPDATE listing.server SET players_online = 64, listed = false \
-             WHERE id = $1::text::uuid",
-            &server.license,
-        )
-        .await;
-        it.assert_admitted(&token, &server.key).await;
-    }
-}
-
-#[tokio::test]
-async fn the_old_key_works_until_the_rotation_is_over() {
-    let Some(it) = Services::new("rotation").await else {
-        return;
-    };
-    let (_, token) = it.player().await;
-    let server = it.server("old", 0).await;
-    let new = it.key("new");
-    it.certify(&server.license_key, &new).await;
-    it.assert_admitted(&token, &new).await;
-    it.assert_admitted(&token, &server.key).await;
+    let key = it.key("full");
+    let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
     it.change(
-        "UPDATE license.license SET previous_until = now() - interval '1 second' WHERE id = $1::text::uuid",
-        &server.license,
+        "INSERT INTO listing.server (id, public_key, name, address, region, players_online, \
+             max_players, protocol_version, info_digest) \
+         VALUES (gen_random_uuid(), decode($1, 'hex'), 'Full', '203.0.113.7:30120', 'eu', 64, 64, \
+             1, '')",
+        &hex,
     )
     .await;
-    assert_eq!(
-        it.ticket(&token, &server.key).await,
-        refused(StatusCode::FORBIDDEN, "server_not_licensed")
-    );
+    let full = json!({"error": "server_full", "max_players": 64});
+    let answer = it.ticket(&token, &key).await;
+    assert_eq!(answer, (StatusCode::CONFLICT, full));
+    let set =
+        |to: &str| format!("UPDATE listing.server SET {to} WHERE public_key = decode($1, 'hex')");
+    it.change(&set("players_online = 63"), &hex).await;
+    it.assert_admitted(&token, &key).await;
+    // The count of a server that went silent is old.
+    it.change(&set("players_online = 64, listed = false"), &hex)
+        .await;
+    it.assert_admitted(&token, &key).await;
 }
 
 #[tokio::test]
@@ -259,11 +168,10 @@ async fn the_player_needs_a_live_session_and_a_verified_address() {
         return;
     };
     let (email, token) = it.player().await;
-    let server = it.server("server", 0).await;
+    let server = it.key("server");
     let ended = refused(StatusCode::UNAUTHORIZED, "invalid_token");
-    // The key of a license is no access token.
-    for wrong in ["", "AAAA", &server.license_key] {
-        assert_eq!(it.ticket(wrong, &server.key).await, ended);
+    for wrong in ["", "AAAA"] {
+        assert_eq!(it.ticket(wrong, &server).await, ended);
     }
     let (status, _) = it.ticket(&token, &[0; 32]).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -273,7 +181,7 @@ async fn the_player_needs_a_live_session_and_a_verified_address() {
     };
     it.change(&set("email_verified_at = NULL"), &email).await;
     assert_eq!(
-        it.ticket(&token, &server.key).await,
+        it.ticket(&token, &server).await,
         refused(StatusCode::FORBIDDEN, "email_not_verified")
     );
     it.change(
@@ -281,12 +189,12 @@ async fn the_player_needs_a_live_session_and_a_verified_address() {
         &email,
     )
     .await;
-    assert_eq!(it.ticket(&token, &server.key).await, ended);
+    assert_eq!(it.ticket(&token, &server).await, ended);
     it.change(&set("disabled_at = NULL"), &email).await;
-    it.assert_admitted(&token, &server.key).await;
+    it.assert_admitted(&token, &server).await;
 
     // A logout counts at once, not when the access token expires.
     let (status, _) = it.post("/v1/sessions/revoke", &token, &json!({})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(it.ticket(&token, &server.key).await, ended);
+    assert_eq!(it.ticket(&token, &server).await, ended);
 }

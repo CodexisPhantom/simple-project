@@ -10,7 +10,7 @@ use crate::app::build_router;
 use crate::metrics::Metrics;
 use crate::signing::SigningKeys;
 
-const ALL: [Limit; 15] = [
+const ALL: [Limit; 16] = [
     Limit::Address,
     Limit::AccountsHour,
     Limit::AccountsDay,
@@ -21,6 +21,7 @@ const ALL: [Limit; 15] = [
     Limit::TicketAddress,
     Limit::TicketAccount,
     Limit::Register,
+    Limit::NewServer,
     Limit::Heartbeat,
     Limit::Browse,
     Limit::Verify,
@@ -53,7 +54,7 @@ async fn post(app: &Router, path: &str, peer: &str, forwarded_for: Option<&str>)
 fn bucket_refill_with_injected_clock() {
     assert_eq!(
         ALL.map(|limit| limit as u8).to_vec(),
-        (0..15).collect::<Vec<_>>()
+        (0..16).collect::<Vec<_>>()
     );
     for limit in ALL {
         let clock = Arc::new(VirtualClock::new(0, 0));
@@ -138,11 +139,11 @@ async fn every_route_counts_for_the_address() {
     let peer = "203.0.113.7:5000";
     // Also a route that nobody gave a limit, and one that does not exist.
     for at in 0..300 {
-        let path = ["/v1/licenses", "/v1/nothing"][at % 2];
+        let path = ["/v1/servers", "/v1/nothing"][at % 2];
         let status = post(&app, path, peer, None).await.status();
         assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "{at}");
     }
-    for path in ["/v1/licenses", "/v1/nothing", "/v1/servers"] {
+    for path in ["/v1/servers", "/v1/nothing"] {
         let response = post(&app, path, peer, None).await;
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS, "{path}");
         assert_eq!(response.headers()[header::RETRY_AFTER], "1");
@@ -193,9 +194,6 @@ async fn no_store_on_credential_routes() {
         "/v1/sessions",
         "/v1/sessions/refresh",
         "/v1/sessions/revoke",
-        "/v1/licenses",
-        "/v1/licenses/0/revoke",
-        "/v1/licenses/certificates",
         "/v1/join-tickets",
     ] {
         // Until the address has used up its limit as well.
