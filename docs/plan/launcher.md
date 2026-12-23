@@ -832,7 +832,8 @@ crates/adapters/layers/
     handoff.rs             launch file write/read/consume, freshness
     status.rs              the launcher's view of observability.md §4 status file, read and watch
     outcome.rs             what a start came to: the rows of §9.4
-    report.rs              diagnostics zip: launcher entries, §8 caps, privacy pass [install]
+    report.rs              diagnostics zip: entries, §8 caps, drop order           [install]
+    privacy.rs             §8's privacy pass                                       [install]
     platform/windows.rs    ReplaceFileW/MoveFileExW, Toolhelp process probe, ACL
     platform/unix.rs       the same functions for Linux; prefix path mapping and XDG handler later
   tests/
@@ -958,11 +959,13 @@ pub fn watch(path: &Path, sink: impl Fn(Status)) -> WatchHandle;
 pub fn outcome(launch: &Launch<'_>, status: Option<&Status>) -> Outcome;
 
 // sixm-layers::report            (feature = "install")
-pub struct ReportRequest { pub launch: Option<PathBuf>, pub include_dumps: bool,
-                           pub include_layer_log: bool }
-pub struct Caps { pub total_bytes: u64, pub per_file_bytes: u64 }
+pub struct ReportRequest { pub data_dir: PathBuf, pub launch: Option<PathBuf>, pub layer_logs: Vec<PathBuf>,
+                           pub machine: String, pub include_dumps: bool, pub include_recording: bool }
+pub struct Caps { pub total_bytes: u64, pub per_text_bytes: u64 }
 pub const CAPS: Caps;                    // 100 MB total and its drop order: observability.md §8
-pub fn assemble(request: &ReportRequest, out_dir: &Path) -> Result<PathBuf, ReportError>;
+pub fn collect(request: &ReportRequest, now: SystemTime, caps: Caps) -> Report;
+impl Report { pub fn entries(&self) -> &[Entry]; pub fn size(&self) -> u64;
+              pub fn write(&self, folders: &[PathBuf]) -> Result<PathBuf, Error>; }
 
 // sixm-security::signature
 pub fn verify_detached(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool;

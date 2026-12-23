@@ -11,7 +11,8 @@
 //!
 //! # Must not
 //! Start processes, load DLLs, or write any file but the launch file. With the `install` feature, which
-//! only the launcher turns on, it also writes the client DLL ([`mod@install`]). Know how a layer loads or runs SixM; that loading contract
+//! only the launcher turns on, it also writes the client DLL ([`mod@install`]) and the diagnostics
+//! report ([`report`]). Know how a layer loads or runs SixM; that loading contract
 //! stays in `sixm-host`. Depend on `crates/core/` adapters or apps (layering rule 1).
 //!
 //! # Depends on
@@ -40,8 +41,12 @@ pub mod pe;
 #[cfg(feature = "install")]
 mod platform;
 #[cfg(feature = "install")]
+pub mod privacy;
+#[cfg(feature = "install")]
 pub mod process;
 pub mod profile;
+#[cfg(feature = "install")]
+pub mod report;
 pub mod scan;
 pub mod shadow;
 pub mod status;
