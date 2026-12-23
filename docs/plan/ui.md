@@ -178,7 +178,7 @@ for our own cost.
 Implemented in `sixm-host` behind the default `spike` feature (deleted at M1 exit):
 
 - `present.rs`: the `IDXGIFactory2::CreateSwapChainForHwnd` detour on `dxgi.dll`'s code, installed
-  by the worker before the game image is mapped and before any device exists. It creates only a
+  by the worker after the build check and before any device exists. It creates only a
   DXGI factory, never a device or a swap chain. `Present`, `Present1`, `ResizeBuffers` and
   `ResizeBuffers1` detours are installed once from the first real swap chain's vtable code; every
   detour calls the original and a failed composite only logs and counts. A thread-local
