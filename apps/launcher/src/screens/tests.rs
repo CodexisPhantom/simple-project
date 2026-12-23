@@ -436,6 +436,12 @@ fn every_screen_can_be_drawn() {
         subject: "play.vicebeach.net:30311".into(),
     });
     shoot(&window, "ask", BIG);
+    let key = ["0123abcd"; 8].join(" ");
+    app.set_ask(Ask {
+        question: Question::Trust,
+        subject: format!("play.vicebeach.net:30311\n{key}").into(),
+    });
+    shoot(&window, "ask-trust", BIG);
     app.set_ask(Ask::default());
     app.set_browsing(Browsing {
         wanted: Wanted::Layer,

@@ -23,6 +23,7 @@ base64 = "0.22.1"
 bitcode = { version = "=0.6.9", default-features = false, features = ["derive", "std"] }
 camino = "1.2.6"
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["fast", "std", "zeroize"] }
+getrandom = "0.4.4"
 # The pictures behind the window of the launcher, in the version that Slint has.
 image = { version = "0.25.10", default-features = false, features = ["webp"] }
 # The Luau of the scripting host, built from its vendored C++ source (ADR-0038). `send` lets the

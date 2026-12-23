@@ -9,8 +9,10 @@
 //! Know native ids, offsets or the loading rules of a layer; those stay in the adapters.
 //!
 //! # Depends on
-//! `sixm-host` for the worker and crash/status spike, and `sixm-net` for the outbound QUIC
-//! spike 6 probe (behind the `spike` feature, default on until M1 exit).
+//! `sixm-host` for the worker, the crash handling and the status file, `sixm-client-core` for the
+//! connection to the server, `sixm-proto` for its `Hello`, `sixm-telemetry` for the file of the known
+//! servers, and `sixm-net` for the id of the build and the outbound QUIC spike 6 probe (behind the
+//! `spike` feature, default on until M1 exit).
 //!
 //! # Entry points
 //! `DllMain`: stores `HINSTANCE`, brackets the loader-lock window and spawns the worker thread
@@ -19,12 +21,20 @@
 //! thread-attach notification after crash handling is armed.
 #![cfg(all(windows, feature = "spike"))]
 
+use std::error::Error;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
+use sixm_client_core::visit::{News, visit_blocking};
 use sixm_host::attach;
 use sixm_host::crash;
 use sixm_host::crash::loader_window;
+use sixm_host::launch::{self, Launch};
+use sixm_host::status::{ClientError, ServerState};
+use sixm_net::BuildId;
+use sixm_net::identity::ServerAddress;
+use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL};
+use sixm_telemetry::paths::known_servers_file;
 use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HMODULE};
 use windows_sys::Win32::System::Threading::CreateThread;
 
@@ -40,6 +50,7 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_v
         DLL_PROCESS_ATTACH => {
             attach::store_instance(module);
             attach::set_after_load_hook(spike_after_load);
+            launch::set_connector(join_server);
             // SAFETY: `attach::worker_thread` is a valid thread start routine for the process
             // lifetime; `module` is passed through as an opaque handle value.
             let thread = unsafe {
@@ -68,6 +79,52 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_v
     }
     loader_window::exit();
     1
+}
+
+/// Joins the server of the launch file, on a thread of its own.
+fn join_server(launch: Launch) {
+    let report = launch.report.clone();
+    let joining = move || {
+        if let Err(error) = visit_server(&launch) {
+            tracing::error!(%error, "cannot join the server");
+            let error = ClientError::new("not-connected", &error);
+            launch.report.server(ServerState::Refused, Some(error));
+        }
+    };
+    let thread = std::thread::Builder::new().name("sixm-net".to_owned());
+    if let Err(error) = thread.spawn(joining) {
+        let error = ClientError::new("not-connected", &error);
+        report.server(ServerState::Refused, Some(error));
+    }
+}
+
+fn visit_server(launch: &Launch) -> Result<(), Box<dyn Error>> {
+    let server = ServerAddress::new(&launch.host, launch.port).ok_or("not the name of a server")?;
+    let build: BuildId = launch.build.parse()?;
+    let hello = Hello {
+        protocol: PROTOCOL,
+        bitcode: PINNED_BITCODE_WIRE,
+        client_version: 0,
+        game_build_timestamp: build.timestamp,
+        game_build_hash: build.hash,
+        dev_name: Some(launch.player.clone()),
+        ticket: None,
+    };
+    visit_blocking(&server, &hello, &known_servers_file(), |news| {
+        tracing::info!(?news, %server, "server");
+        let (state, trouble) = match news {
+            News::Connecting => (ServerState::Connecting, None),
+            News::Connected => (ServerState::Connected, None),
+            News::Refused(trouble) => (ServerState::Refused, Some(trouble)),
+            News::Ended(trouble) => (ServerState::None, Some(trouble)),
+        };
+        let error = trouble.map(|trouble| ClientError {
+            fingerprint: trouble.key.map(|key| key.to_string()),
+            ..ClientError::new(trouble.code, &trouble.message)
+        });
+        launch.report.server(state, error);
+    })?;
+    Ok(())
 }
 
 /// Spike 6 hook: run the outbound QUIC probe after the worker reaches `in_game` when

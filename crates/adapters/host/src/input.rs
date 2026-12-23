@@ -10,6 +10,7 @@
 //! `GetRawInputData` and `GetRawInputBuffer` so the log shows whether the game uses `WM_INPUT`.
 
 pub mod capture;
+mod hooked;
 
 use std::ffi::{CStr, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -24,7 +25,7 @@ use windows_sys::Win32::UI::Input::{
     HRAWINPUT, RAW_INPUT_DATA_COMMAND_FLAGS, RAWINPUT, RAWINPUTDEVICE,
 };
 
-use crate::detour::Detour;
+use crate::detour;
 use crate::error::{Error, Result};
 use crate::ffi;
 
@@ -32,6 +33,7 @@ pub use capture::{
     EventProducer, Forwarding, QUEUE_CAPACITY, Subscription, dropped_events, forwarding, producer,
     subscribe,
 };
+pub use hooked::HookedInput;
 
 /// Environment flag enabling the input API enumeration diagnostic.
 pub const INPUT_DIAG_ENV: &str = "SIXM_SPIKE_INPUT_DIAG";
@@ -495,25 +497,14 @@ fn install_detour(
     hook: *const (),
     trampoline: &AtomicUsize,
 ) -> bool {
-    // SAFETY: every call passes a hook declared with the target's exact extern "system"
-    // signature, and the trampoline is published before the detour is enabled.
-    let detour = match unsafe { Detour::new(target, hook) } {
-        Ok(detour) => detour,
-        Err(error) => {
-            tracing::warn!(target: LOG_TARGET, api, %error, "input detour create failed");
+    // SAFETY: every call passes a hook declared with the target's exact extern "system" signature.
+    match unsafe { detour::install(target, hook, trampoline) } {
+        Ok(_) => tracing::info!(target: LOG_TARGET, api, "input detour installed"),
+        Err(ref error) => {
+            tracing::warn!(target: LOG_TARGET, api, %error, "input detour failed");
             return false;
         }
-    };
-    trampoline.store(detour.trampoline() as usize, Ordering::Release);
-    // SAFETY: the trampoline is stored above and the leaked detour stays valid for the process
-    // lifetime, so every live caller reaches the original through it.
-    if let Err(error) = unsafe { detour.enable() } {
-        trampoline.store(0, Ordering::Release);
-        tracing::warn!(target: LOG_TARGET, api, %error, "input detour enable failed");
-        return false;
     }
-    let _leaked = Box::leak(Box::new(detour));
-    tracing::info!(target: LOG_TARGET, api, "input detour installed");
     true
 }
 
@@ -955,11 +946,13 @@ mod tests {
     };
 
     use super::{
-        KEYBOARD_STATE_LEN, NEUTRAL_XINPUT_STATE, PollSource, ReleaseTrigger, TEST_LOCK, capture,
-        captured, forwarding, game_async_key_state, game_key_state, game_keyboard_state,
-        game_xinput_state, last_release_trigger, on_process_detach, producer, real_async_key_state,
-        real_key_state, real_keyboard_state, real_xinput_state, release, subscribe,
+        CAPTURED_BIT, KEYBOARD_STATE_LEN, NEUTRAL_XINPUT_STATE, PollSource, ReleaseTrigger, STATE,
+        TEST_LOCK, capture, captured, forwarding, game_async_key_state, game_key_state,
+        game_keyboard_state, game_xinput_state, last_release_trigger, on_process_detach, producer,
+        real_async_key_state, real_key_state, real_keyboard_state, real_xinput_state, release,
+        subscribe,
     };
+    use crate::detour;
     use crate::error::Error;
     use crate::input::{Forwarding, QUEUE_CAPACITY, dropped_events};
 
@@ -1159,6 +1152,21 @@ mod tests {
     }
 
     #[test]
+    fn capture_toggles_one_atomic() {
+        let _guard = lock_tests();
+        let _ = release(ReleaseTrigger::UiClose);
+        let subscription = subscribe().expect("subscribe");
+        let mut fake = FakePollTable::new();
+        fake.press(VK_A);
+        assert_eq!(game_async_key_state(&fake, VK_A), FAKE_PRESSED);
+        STATE.fetch_or(CAPTURED_BIT, Ordering::AcqRel);
+        assert_eq!(game_async_key_state(&fake, VK_A), 0);
+        STATE.fetch_and(!CAPTURED_BIT, Ordering::AcqRel);
+        assert_eq!(game_async_key_state(&fake, VK_A), FAKE_PRESSED);
+        drop(subscription);
+    }
+
+    #[test]
     fn capture_requires_a_subscribed_ui_sink() {
         let _guard = lock_tests();
         let _ = release(ReleaseTrigger::UiClose);
@@ -1227,20 +1235,19 @@ mod tests {
                 "event {index}"
             );
         }
-        assert_eq!(forwarding(), Forwarding::Nobody);
         let dropped_before = dropped_events();
         assert_eq!(
-            producer.forward(InputEvent::KeyDown(Key(u16::MAX))),
-            Forwarding::Nobody
+            producer.forward(InputEvent::KeyDown(Key(QUEUE_CAPACITY as u16))),
+            Forwarding::UiSink
         );
         assert_eq!(dropped_events(), dropped_before + 1);
 
         let mut out = Vec::with_capacity(QUEUE_CAPACITY);
         assert_eq!(subscription.drain(&mut out), QUEUE_CAPACITY);
-        for (index, event) in out.iter().enumerate() {
-            assert_eq!(*event, InputEvent::KeyDown(Key(index as u16)));
+        // The first one had to go.
+        for (code, event) in (1..).zip(&out) {
+            assert_eq!(*event, InputEvent::KeyDown(Key(code)));
         }
-        assert_eq!(forwarding(), Forwarding::UiSink);
 
         release(ReleaseTrigger::UiClose).expect("release");
         assert_eq!(forwarding(), Forwarding::Game);
@@ -1482,21 +1489,17 @@ mod tests {
         let subscription = subscribe().expect("subscribe");
         let previous_trampoline = super::XINPUT_TRAMPOLINE.load(Ordering::Acquire);
         // SAFETY: `xinput_stub` and `hook_xinput_get_state` share the exact extern "system"
-        // signature; Detour validates the prologue and allocates its trampoline before patching.
+        // signature.
         let detour = unsafe {
-            crate::detour::Detour::new(
+            detour::install(
                 xinput_stub as *const (),
                 super::hook_xinput_get_state as *const (),
+                &super::XINPUT_TRAMPOLINE,
             )
         }
-        .expect("Detour::new");
-        super::XINPUT_TRAMPOLINE.store(detour.trampoline() as usize, Ordering::Release);
+        .expect("a function");
 
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // SAFETY: the detour is enabled once here, the trampoline is published above and the
-            // detour stays alive until after the closure.
-            unsafe { detour.enable() }.expect("enable Detour");
-
             let before = STUB_XINPUT_CALLS.load(Ordering::Relaxed);
             let mut state = MaybeUninit::<XINPUT_STATE>::uninit();
             assert_eq!(xinput_stub(7, state.as_mut_ptr()), ERROR_SUCCESS);
@@ -1536,12 +1539,12 @@ mod tests {
 
         // SAFETY: no thread is executing the hook or trampoline; this test calls it synchronously
         // on the current thread only.
-        let disable = unsafe { detour.disable() };
+        let removed = unsafe { detour::remove(detour) };
         super::XINPUT_TRAMPOLINE.store(previous_trampoline, Ordering::Release);
         drop(subscription);
         if let Err(payload) = outcome {
             std::panic::resume_unwind(payload);
         }
-        disable.expect("disable Detour");
+        removed.expect("installed");
     }
 }

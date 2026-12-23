@@ -88,6 +88,9 @@ pub struct ClientError {
     /// The resource at fault, if one is.
     #[serde(default)]
     pub resource: Option<String>,
+    /// The key of a server the user has not confirmed yet.
+    #[serde(default)]
+    pub fingerprint: Option<String>,
 }
 
 /// The status file.
