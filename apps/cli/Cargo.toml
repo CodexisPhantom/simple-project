@@ -15,6 +15,7 @@ path = "src/main.rs"
 sixm-resources = { path = "../../crates/core/resources", version = "0.1.0" }
 sixm-scripting = { path = "../../crates/core/scripting", version = "0.1.0" }
 sixm-security = { path = "../../crates/core/security", version = "0.1.0" }
+sixm-spec = { path = "../../crates/core/spec", version = "0.1.0" }
 sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 
 [lints]

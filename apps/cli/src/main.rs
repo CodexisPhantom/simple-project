@@ -9,8 +9,8 @@
 //!
 //! # Depends on
 //! `sixm-resources` for packages, archives, signatures, the lint and the scaffold, `sixm-scripting`
-//! for the syntax of scripts and the stream of the profiler, `sixm-security` for keys,
-//! `sixm-telemetry` for the clock. `sixm dev` runs the program `sixm-server`.
+//! for the syntax of scripts and the stream of the profiler, `sixm-spec` for tests, `sixm-security`
+//! for keys, `sixm-telemetry` for the clock. `sixm dev` runs the program `sixm-server`.
 //!
 //! # Entry points
 //! `main`.
