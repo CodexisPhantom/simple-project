@@ -378,4 +378,4 @@ pub(crate) fn from_config(config: &crate::Config) -> Result<Option<Arc<dyn Maile
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
