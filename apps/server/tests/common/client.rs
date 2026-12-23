@@ -16,6 +16,9 @@ use sixm_proto::{
 /// Longer than anything takes that a test waits for.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// The server sends one per second whatever happens, so a wait for anything else would never end.
+const HEARTBEATS: u32 = 20;
+
 struct AnyCertificate;
 
 impl CertificateVerifier for AnyCertificate {
@@ -29,6 +32,8 @@ pub struct Client {
     pub welcome: Welcome,
     conn: QuinnConnection,
     stream: Stream,
+    /// The heartbeats since it heard anything else.
+    heartbeats: u32,
 }
 
 impl Client {
@@ -52,6 +57,7 @@ impl Client {
             welcome: joined.welcome,
             conn,
             stream: joined.stream,
+            heartbeats: 0,
         }
     }
 
@@ -70,7 +76,17 @@ impl Client {
         let mut frame = [0; MAX_CONTROL_FRAME];
         let read = tokio::time::timeout(PATIENCE, self.stream.read_frame(&mut frame));
         let len = read.await.expect("a message in time").expect("read");
-        read_control(&frame[..len]).expect("control message")
+        let message = read_control(&frame[..len]).expect("control message");
+        self.heartbeats = match message {
+            ControlMessage::TimeSync { .. } => self.heartbeats + 1,
+            _ => 0,
+        };
+        let is_news = self.heartbeats < HEARTBEATS;
+        assert!(
+            is_news,
+            "nothing but heartbeats: what is waited for never comes"
+        );
+        message
     }
 
     /// The id the server gave to the resource `name`, once it says so.
