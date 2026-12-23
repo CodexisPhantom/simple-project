@@ -11,8 +11,8 @@
 //!
 //! # Depends on
 //! `sixm-telemetry` for the clock abstraction and `sixm-security` for token,
-//! ticket, certificate and key-list formats. None of the later context
-//! handlers exist yet; M8-001 is the frame they fill in.
+//! ticket, certificate and key-list formats. The `license` and `listing`
+//! handlers do not exist yet; M8-001 is the frame they fill in.
 //!
 //! # Entry points
 //! [`AppState`] and [`build_router`] (module `app`), [`Config`] (module
