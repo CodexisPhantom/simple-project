@@ -6,6 +6,7 @@
 //! that verifies them (security.md §2 of the implementation plan).
 
 use ed25519_dalek::{Signature, Signer};
+use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::key::{PUBLIC_KEY_LEN, PublicKey};
@@ -21,6 +22,11 @@ impl SigningKey {
     /// Builds the key from its 32-byte secret seed.
     pub fn from_seed(seed: &[u8; 32]) -> Self {
         Self(ed25519_dalek::SigningKey::from_bytes(seed))
+    }
+
+    /// The secret seed, for the one file that keeps it.
+    pub(crate) fn seed(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.0.to_bytes())
     }
 
     /// The matching public key.

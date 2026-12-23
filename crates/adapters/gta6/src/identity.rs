@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::image::Image;
+use crate::image::{self, Image};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
@@ -44,6 +44,14 @@ impl BuildId {
             guid: code_view.guid,
             age: code_view.age,
         })
+    }
+
+    /// The same from the bytes of the executable, without running it.
+    pub fn of_file(file: &[u8]) -> Result<Self> {
+        let mapped = image::lay_out(file)?;
+        // SAFETY: `mapped` holds exactly `len` readable bytes and lives longer than the image.
+        let image = unsafe { Image::from_mapped(mapped.as_ptr(), mapped.len()) }?;
+        Self::compute(&image)
     }
 
     /// The build data file stem: `<timestamp>-<first 16 hex of headers_sha256>`.

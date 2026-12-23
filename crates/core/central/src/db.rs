@@ -57,14 +57,20 @@ pub(crate) async fn migrate(pool: &PgPool) -> Result<()> {
 /// `Cargo.lock`, and `sqlx-macros` is only a build-time convenience. Keep this
 /// list in step with `migrations/` (`<version>_<description>.sql`).
 fn migrator() -> Migrator {
-    Migrator {
-        migrations: Cow::Owned(vec![Migration::new(
-            1,
-            Cow::Borrowed("account"),
+    let migration = |version, name: &'static str, sql: &'static str| {
+        Migration::new(
+            version,
+            Cow::Borrowed(name),
             MigrationType::Simple,
-            Cow::Borrowed(include_str!("../migrations/0001_account.sql")),
+            Cow::Borrowed(sql),
             false,
-        )]),
+        )
+    };
+    Migrator {
+        migrations: Cow::Owned(vec![
+            migration(1, "account", include_str!("../migrations/0001_account.sql")),
+            migration(2, "session", include_str!("../migrations/0002_session.sql")),
+        ]),
         ..Migrator::DEFAULT
     }
 }
@@ -77,7 +83,7 @@ pub(crate) async fn ping(pool: &PgPool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{connect, migrate};
+    use super::{connect, migrate, migrator};
     use crate::config::Config;
 
     #[tokio::test]
@@ -97,15 +103,14 @@ mod tests {
         migrate(&pool).await.expect("first migration run");
         migrate(&pool).await.expect("second migration run");
 
-        // The account schema itself is idempotent if applied directly twice.
-        let sql = include_str!("../migrations/0001_account.sql");
-        sqlx_core::raw_sql::raw_sql(sql)
-            .execute(&pool)
-            .await
-            .expect("first direct 0001_account.sql apply");
-        sqlx_core::raw_sql::raw_sql(sql)
-            .execute(&pool)
-            .await
-            .expect("second direct 0001_account.sql apply");
+        // Each schema itself is idempotent if applied directly twice.
+        for migration in migrator().iter() {
+            for _ in 0..2 {
+                sqlx_core::raw_sql::raw_sql(&migration.sql)
+                    .execute(&pool)
+                    .await
+                    .unwrap_or_else(|error| panic!("{}: {error}", migration.description));
+            }
+        }
     }
 }

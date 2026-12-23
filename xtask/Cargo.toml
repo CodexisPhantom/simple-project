@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 anyhow = { workspace = true }
 serde_json = { workspace = true }
+sixm-gta6 = { version = "0.1.0", path = "../crates/adapters/gta6" }
 sixm-layers = { version = "0.1.0", path = "../crates/adapters/layers" }
 sixm-resources = { version = "0.1.0", path = "../crates/core/resources" }
 sixm-security = { version = "0.1.0", path = "../crates/core/security" }

@@ -16,6 +16,7 @@
 //! # Entry points
 //! `main`.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -136,7 +137,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let router = build_router(state);
+    let router = build_router(state).into_make_service_with_connect_info::<SocketAddr>();
     if let Err(error) = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
         .await

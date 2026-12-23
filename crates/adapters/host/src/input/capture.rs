@@ -4,13 +4,12 @@
 //! While captured, the game sees only the "up" state, and input events go to the single UI sink
 //! through a bounded lock-free queue. The producer role is the single-owner [`EventProducer`]
 //! handle and the consumer role is the unique [`Subscription`]. Both handles are `Send` but not
-//! `Sync`, and the queue protocol admits exactly one of each; a full queue drops the newest event
+//! `Sync`, and the queue protocol admits exactly one of each; a full queue drops its oldest event
 //! and counts it rather than blocking the game thread.
 
-use std::cell::{Cell, UnsafeCell};
+use std::cell::Cell;
 use std::marker::PhantomData;
-use std::mem::MaybeUninit;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use sixm_game_api::InputEvent;
 
@@ -19,9 +18,8 @@ use super::{
     released_state, ui_epoch,
 };
 use crate::error::{Error, Result};
-
-/// Capacity of the bounded event queue; a power of two so the index mask is cheap.
-pub const QUEUE_CAPACITY: usize = 256;
+use crate::event_queue::EventQueue;
+pub use crate::event_queue::QUEUE_CAPACITY;
 
 /// Where an input event goes under the current capture state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,101 +28,12 @@ pub enum Forwarding {
     Game,
     /// Captured with a live UI sink: input goes to the UI queue.
     UiSink,
-    /// Captured but no sink can take the event (no subscriber, a full queue, or a stale UI epoch):
-    /// the game is still blocked and the event is dropped.
+    /// Captured but no sink can take the event (no subscriber, or a stale UI epoch): the game is
+    /// still blocked and the event is dropped.
     Nobody,
 }
 
-#[derive(Clone, Copy)]
-struct QueuedEvent {
-    epoch: u32,
-    event: InputEvent,
-}
-
-struct SpscQueue {
-    // SAFETY invariant: `head` is written only by the single consumer and `tail` only by the
-    // single producer; a slot is written before `tail` is published with Release and read after
-    // `tail` is observed with Acquire. `QueuedEvent` is `Copy`, so the consumer can leave the slot
-    // contents in place until `head` advances.
-    slots: [UnsafeCell<MaybeUninit<QueuedEvent>>; QUEUE_CAPACITY],
-    head: AtomicUsize,
-    tail: AtomicUsize,
-}
-
-// SAFETY: the queue is private and reachable only through the single-owner `EventProducer` and the
-// unique `Subscription`, both of which are `!Sync`. The only mutation paths are
-// `EventProducer::forward` (single producer), `Subscription::drain` and `Subscription::drop`
-// (single consumer); `is_full` only performs atomic loads.
-unsafe impl Sync for SpscQueue {}
-
-impl SpscQueue {
-    const fn new() -> Self {
-        Self {
-            slots: [const { UnsafeCell::new(MaybeUninit::uninit()) }; QUEUE_CAPACITY],
-            head: AtomicUsize::new(0),
-            tail: AtomicUsize::new(0),
-        }
-    }
-
-    fn is_full(&self) -> bool {
-        let tail = self.tail.load(Ordering::Relaxed);
-        let head = self.head.load(Ordering::Acquire);
-        tail.wrapping_sub(head) >= QUEUE_CAPACITY
-    }
-
-    /// Push one event tagged with its UI epoch; returns `false` when the queue is full. Only the
-    /// single producer (`EventProducer::forward`) may call this.
-    fn push(&self, epoch: u32, event: InputEvent) -> bool {
-        let tail = self.tail.load(Ordering::Relaxed);
-        let head = self.head.load(Ordering::Acquire);
-        if tail.wrapping_sub(head) >= QUEUE_CAPACITY {
-            return false;
-        }
-        let index = tail & (QUEUE_CAPACITY - 1);
-        // SAFETY: `tail - head < QUEUE_CAPACITY` means this slot is free; the single producer is
-        // the only writer and publishes it with the Release store to `tail` below.
-        unsafe {
-            (*self.slots[index].get()).write(QueuedEvent { epoch, event });
-        }
-        self.tail.store(tail.wrapping_add(1), Ordering::Release);
-        true
-    }
-
-    /// Drain at most `out.capacity() - out.len()` events for `epoch` into `out` without
-    /// reallocating it, discarding events tagged with an older UI epoch. Only the single consumer
-    /// (`Subscription::drain`) may call this.
-    fn drain(&self, epoch: u32, out: &mut Vec<InputEvent>) -> usize {
-        let room = out.capacity().saturating_sub(out.len());
-        let mut head = self.head.load(Ordering::Relaxed);
-        let tail = self.tail.load(Ordering::Acquire);
-        let start = head;
-        let mut copied = 0usize;
-        while copied < room && head != tail {
-            let index = head & (QUEUE_CAPACITY - 1);
-            // SAFETY: `head != tail` means the producer published this slot with Release; the
-            // single consumer reads it and does not free anything because `QueuedEvent` is `Copy`.
-            let queued = unsafe { (*self.slots[index].get()).assume_init() };
-            head = head.wrapping_add(1);
-            if queued.epoch == epoch {
-                out.push(queued.event);
-                copied += 1;
-            }
-        }
-        if head != start {
-            self.head.store(head, Ordering::Release);
-        }
-        copied
-    }
-
-    /// Discard every queued event. Only the single consumer (`Subscription::drop`/`subscribe`)
-    /// may call this.
-    fn clear(&self) {
-        let tail = self.tail.load(Ordering::Acquire);
-        self.head.store(tail, Ordering::Release);
-    }
-}
-
-static QUEUE: SpscQueue = SpscQueue::new();
+static QUEUE: EventQueue = EventQueue::new();
 static PRODUCER_ATTACHED: AtomicBool = AtomicBool::new(false);
 static DROPPED_EVENTS: AtomicU64 = AtomicU64::new(0);
 
@@ -212,13 +121,14 @@ pub struct EventProducer {
 
 impl EventProducer {
     /// Route one event according to [`forwarding`], pushing it to the UI queue when the decision
-    /// is [`Forwarding::UiSink`]. A dropped captured event increments [`dropped_events`].
+    /// is [`Forwarding::UiSink`]. A dropped captured event increments [`dropped_events`], which with a
+    /// full queue is the oldest one.
     pub fn forward(&self, event: InputEvent) -> Forwarding {
         self.route(STATE.load(Ordering::Acquire), event)
     }
 
     fn route(&self, state: u64, event: InputEvent) -> Forwarding {
-        match decide(state, QUEUE.is_full()) {
+        match decide(state) {
             Forwarding::Game => Forwarding::Game,
             Forwarding::Nobody => {
                 DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
@@ -226,9 +136,8 @@ impl EventProducer {
             }
             Forwarding::UiSink => {
                 let epoch = ui_epoch(state);
-                if !QUEUE.push(epoch, event) {
+                if QUEUE.push(epoch, event) {
                     DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
-                    return Forwarding::Nobody;
                 }
                 // If the UI epoch moved while this event was in flight, it is stale: the new
                 // subscription discards it by epoch, and no sink accepted it.
@@ -268,10 +177,10 @@ pub fn sink_attached() -> bool {
     STATE.load(Ordering::Acquire) & SINK_ATTACHED_BIT != 0
 }
 
-fn decide(state: u64, queue_full: bool) -> Forwarding {
+fn decide(state: u64) -> Forwarding {
     if state & CAPTURED_BIT == 0 {
         Forwarding::Game
-    } else if state & SINK_ATTACHED_BIT == 0 || queue_full {
+    } else if state & SINK_ATTACHED_BIT == 0 {
         Forwarding::Nobody
     } else {
         Forwarding::UiSink
@@ -280,7 +189,7 @@ fn decide(state: u64, queue_full: bool) -> Forwarding {
 
 /// The current forwarding decision for an input event.
 pub fn forwarding() -> Forwarding {
-    decide(STATE.load(Ordering::Acquire), QUEUE.is_full())
+    decide(STATE.load(Ordering::Acquire))
 }
 
 /// Number of captured events dropped because the queue was full, no sink was attached or the UI
@@ -296,62 +205,10 @@ mod tests {
     use sixm_game_api::{InputEvent, Key};
 
     use super::super::capture;
-    use super::{
-        Forwarding, QUEUE, QUEUE_CAPACITY, SpscQueue, dropped_events, producer, subscribe,
-    };
+    use super::{Forwarding, QUEUE, dropped_events, producer, subscribe};
 
     fn key(index: u16) -> InputEvent {
         InputEvent::KeyDown(Key(index))
-    }
-
-    const EPOCH: u32 = 7;
-
-    #[test]
-    fn queue_is_bounded_and_preserves_order() {
-        let queue = SpscQueue::new();
-        for index in 0..QUEUE_CAPACITY as u16 {
-            assert!(queue.push(EPOCH, key(index)), "push {index}");
-        }
-        assert!(
-            !queue.push(EPOCH, key(u16::MAX)),
-            "queue must stop at capacity"
-        );
-        let mut out = Vec::with_capacity(QUEUE_CAPACITY + 8);
-        assert_eq!(queue.drain(EPOCH, &mut out), QUEUE_CAPACITY);
-        for (index, event) in out.iter().enumerate() {
-            assert_eq!(*event, key(index as u16));
-        }
-        assert_eq!(queue.drain(EPOCH, &mut out), 0);
-    }
-
-    #[test]
-    fn drain_respects_the_output_capacity_without_reallocating() {
-        let queue = SpscQueue::new();
-        for index in 0..4 {
-            assert!(queue.push(EPOCH, key(index)));
-        }
-        let mut out = Vec::with_capacity(2);
-        assert_eq!(queue.drain(EPOCH, &mut out), 2);
-        assert_eq!(out.capacity(), 2);
-        assert_eq!(out, [key(0), key(1)]);
-        out.clear();
-        assert_eq!(queue.drain(EPOCH, &mut out), 2);
-        assert_eq!(out, [key(2), key(3)]);
-        let mut empty = Vec::new();
-        assert_eq!(queue.drain(EPOCH, &mut empty), 0);
-    }
-
-    #[test]
-    fn clear_discards_pending_events() {
-        let queue = SpscQueue::new();
-        assert!(queue.push(EPOCH, key(1)));
-        assert!(queue.push(EPOCH, key(2)));
-        queue.clear();
-        let mut out = Vec::with_capacity(4);
-        assert_eq!(queue.drain(EPOCH, &mut out), 0);
-        assert!(queue.push(EPOCH, key(3)));
-        assert_eq!(queue.drain(EPOCH, &mut out), 1);
-        assert_eq!(out, [key(3)]);
     }
 
     #[test]
@@ -364,7 +221,7 @@ mod tests {
         let old_epoch = subscription.epoch;
         drop(subscription);
         // Simulate an in-flight producer from the previous UI epoch publishing after the drop.
-        assert!(QUEUE.push(old_epoch, key(9)));
+        assert!(!QUEUE.push(old_epoch, key(9)));
         let mut next = subscribe().expect("resubscribe");
         let mut out = Vec::with_capacity(4);
         assert_eq!(next.drain(&mut out), 0);
@@ -403,16 +260,5 @@ mod tests {
         assert_eq!(out, [key(1)]);
         drop(event_producer);
         drop(next);
-    }
-
-    #[test]
-    fn drain_skips_stale_epoch_events_and_reclaims_capacity() {
-        let queue = SpscQueue::new();
-        assert!(queue.push(EPOCH, key(1)));
-        assert!(queue.push(EPOCH + 1, key(2)));
-        let mut out = Vec::with_capacity(2);
-        assert_eq!(queue.drain(EPOCH + 1, &mut out), 1);
-        assert_eq!(out, [key(2)]);
-        assert!(!queue.is_full());
     }
 }

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::sync::OnceLock;
 
+use crate::cell::MAX_CELLS;
 use crate::config::Gta6Config;
 use crate::error::{Error, Result};
 use crate::identity::BuildId;
@@ -19,6 +20,8 @@ pub const BUILD_SCHEMA: u64 = 1;
 pub const TO_MEASURE: &str = "to measure";
 /// The keys of `[seats]`, in the order the seats have on the wire.
 const SEAT_NAMES: [&str; 4] = ["driver", "front_right", "rear_left", "rear_right"];
+/// Largest type record there is room for.
+pub(crate) const MAX_TYPE_RECORD: usize = 256;
 const EMBEDDED_BUILD_RAW: &str =
     include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
 
@@ -85,7 +88,7 @@ pub struct InvokerData {
     /// Cells of the return buffer.
     pub ret_cells: usize,
     /// The `retc` every call passes.
-    pub retc: u32,
+    pub retc: i32,
     /// What the batch of one frame may take, in microseconds.
     pub call_budget_us: u64,
 }
@@ -542,10 +545,15 @@ fn require_table<'a>(root: &'a toml::Table, name: &str) -> Result<&'a toml::Tabl
 }
 
 fn parse_invoker(table: &toml::Table) -> Result<InvokerData> {
+    let cells = |field| match required_usize(table, field)? {
+        cells if cells > MAX_CELLS => Err(invalid_field(field, format!("more than {MAX_CELLS}"))),
+        cells => Ok(cells),
+    };
+    let retc = required_u64(table, "invoker.retc")?;
     Ok(InvokerData {
-        max_arg_cells: required_usize(table, "invoker.max_arg_cells")?,
-        ret_cells: required_usize(table, "invoker.ret_cells")?,
-        retc: u32_from_u64(required_u64(table, "invoker.retc")?, "invoker.retc")?,
+        max_arg_cells: cells("invoker.max_arg_cells")?,
+        ret_cells: cells("invoker.ret_cells")?,
+        retc: i32::try_from(retc).map_err(|_| invalid_field("invoker.retc", "too large"))?,
         call_budget_us: required_u64(table, "invoker.call_budget_us")?,
     })
 }
@@ -600,6 +608,12 @@ fn parse_cell(cell: &toml::Value, field: &str) -> Result<TemplateCell> {
 
 fn parse_program(table: &toml::Table) -> Result<ProgramData> {
     let offset = |field| required_usize(table, field);
+    let type_record_size = offset("program.type_record_size")?;
+    let type_hash_offset = offset("program.type_hash_offset")?;
+    if type_record_size > MAX_TYPE_RECORD || type_hash_offset.saturating_add(8) > type_record_size {
+        let size = format!("{type_record_size} bytes, with the hash at {type_hash_offset}");
+        return Err(invalid_field("program.type_record_size", size));
+    }
     Ok(ProgramData {
         context_offset: offset("program.context_offset")?,
         getter_offset: offset("program.getter_offset")?,
@@ -610,8 +624,8 @@ fn parse_program(table: &toml::Table) -> Result<ProgramData> {
         type_table_offset: offset("program.type_table_offset")?,
         type_entry_size: offset("program.type_entry_size")?,
         type_module_records: offset("program.type_module_records")?,
-        type_record_size: offset("program.type_record_size")?,
-        type_hash_offset: offset("program.type_hash_offset")?,
+        type_record_size,
+        type_hash_offset,
         tls_slot_max: offset("program.tls_slot_max")?,
     })
 }

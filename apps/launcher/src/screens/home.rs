@@ -219,6 +219,7 @@ mod tests {
                 code: code.to_owned(),
                 message: String::new(),
                 resource: None,
+                fingerprint: None,
             });
             is(&versions(&refused).protocol, "1", verdict, "");
         }
