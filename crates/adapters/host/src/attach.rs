@@ -360,6 +360,15 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         scan_ms = scan_elapsed_us as f64 / 1000.0,
         "native scan complete"
     );
+    // Whoever keeps build data is the one who compares builds.
+    if let Some(dir) = &host_config.build_data_dir {
+        let path = dir.join(sixm_gta6::natives::dump_name(&build_id_stem));
+        let dump = sixm_gta6::natives::dump(&build_data, &bindings, discovered.base as usize);
+        match std::fs::write(&path, dump) {
+            Ok(()) => tracing::info!(path = %path.display(), "natives written"),
+            Err(error) => tracing::warn!(path = %path.display(), %error, "natives not written"),
+        }
+    }
     let natives = match sixm_gta6::Natives::resolve(&build_data, &bindings) {
         Ok(natives) => {
             let missing: Vec<_> = natives.missing().collect();

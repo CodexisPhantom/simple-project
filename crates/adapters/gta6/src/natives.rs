@@ -86,6 +86,29 @@ pub struct Natives {
     pub create_vehicle: Handler,
 }
 
+/// The file [`dump`] belongs into, for the build with this id.
+pub fn dump_name(build_id: &str) -> String {
+    format!("natives-{build_id}.txt")
+}
+
+/// Every native the scan found in the image at `base`, for `cargo xtask build-diff`: a line with its
+/// name or `-`, its id and its RVA.
+pub fn dump(data: &BuildData, bindings: &Bindings, base: usize) -> String {
+    let names: BTreeMap<u64, &str> = data
+        .natives
+        .iter()
+        .map(|(name, native)| (native.id, name.as_str()))
+        .collect();
+    let mut found: Vec<_> = bindings.iter().collect();
+    found.sort_unstable();
+    let lines = found.into_iter().map(|(id, handler)| {
+        let name = names.get(&id).unwrap_or(&"-");
+        let rva = (handler as usize).wrapping_sub(base);
+        format!("{name} {id:#018x} {rva:#x}\n")
+    });
+    lines.collect()
+}
+
 impl Natives {
     /// Finds the code of every native the client calls. Too few natives in the image, or a missing
     /// one without which there is no tick or no entity, is an error: then nothing may be detoured.
@@ -205,6 +228,20 @@ mod tests {
             let carrier = natives.get(Native::PlayerPedId);
             carrier.expect("the carrier").address
         });
+    }
+
+    #[test]
+    fn the_dump_has_every_bound_native_with_the_name_we_know() {
+        let data = data();
+        let mut bindings = bindings(&data, "PLAYER_PED_ID");
+        bindings.bind(1, 0x1234_usize as *const ());
+        let dump = dump(&data, &bindings, 0x1000);
+        assert_eq!(dump.lines().count(), data.natives.len());
+        // In the order of the ids, so that two dumps can be compared by any tool.
+        assert!(dump.starts_with("- 0x0000000000000001 0x234\n"), "{dump}");
+        assert!(dump.contains("DOES_ENTITY_EXIST 0xd1f0e9882bd42914 0x"));
+        assert!(!dump.contains("PLAYER_PED_ID"));
+        assert_eq!(dump_name(&data.id), format!("natives-{}.txt", data.id));
     }
 
     #[test]
