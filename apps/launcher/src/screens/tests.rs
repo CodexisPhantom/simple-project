@@ -111,6 +111,7 @@ fn fill(app: &App) {
         },
     ]));
     app.set_check_on_start(true);
+    app.set_can_update(true);
     app.set_has_game(true);
     app.set_include_layer_log(true);
     app.set_game(r"D:\Games\GTA VI\game_scarlett_master.exe".into());
@@ -401,6 +402,7 @@ fn every_screen_can_be_drawn() {
         writing: false,
         removing: r"D:\Games\larp-amd-4.7.4\mods\sixm-client.dll".into(),
         taking_away: true,
+        updates: true,
     });
     app.set_is_searching(true);
     app.set_is_travelling(true);
