@@ -388,6 +388,9 @@ the file it reads afterwards is necessarily from the process it started.
   "log_dir": "C:\\Users\\u\\AppData\\Local\\SixM\\logs\\client",
   "dump_dir": "C:\\Users\\u\\AppData\\Local\\SixM\\dumps",
   "log_file": "sixm-client-15152.2026-01-01.log",
+  "launch_nonce": "0b9f2f4e-5a53-4b1c-9d5e-0d8f3c1f6a11",
+  "server_address": "play.example.net:30210",
+  "server_state": "connected",
   "last_error": null
 }
 ```
@@ -400,6 +403,9 @@ with the identity found and the known ones, `unusable-build-data` or `image-not-
 goes back: `in_game` → `image_found` is refused with a warning. A second copy leaves the file of the
 first one alone and only writes its line to the log. `commit` is left out unless `SIXM_COMMIT` was set
 when the DLL was built.
+
+The three `launch_nonce`, `server_address` and `server_state` are launcher.md §9.2; without a launch file
+they are null, null and `none`. The codes of `last_error` for the connection are in the same place.
 
 The launcher compares `dll_path` with the file it installed, and `dll_version`/`commit` with the
 versions in the package it installed; it hashes the installed file itself rather than asking the

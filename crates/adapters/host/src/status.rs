@@ -126,9 +126,33 @@ pub struct ClientStatus {
     /// Current log file name, when file logging is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_file: Option<String>,
-    /// Why the client does nothing, if it does not.
+    /// The nonce of the launch file this client took.
+    #[serde(default)]
+    pub launch_nonce: Option<String>,
+    /// The server that file names.
+    #[serde(default)]
+    pub server_address: Option<String>,
+    /// The connection to that server.
+    #[serde(default)]
+    pub server_state: ServerState,
+    /// Why the client does nothing, or is not on a server.
     #[serde(default)]
     pub last_error: Option<ClientError>,
+}
+
+/// The connection to the server (launcher.md §9.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerState {
+    /// There is none.
+    #[default]
+    None,
+    /// On the way.
+    Connecting,
+    /// The server admitted this client.
+    Connected,
+    /// It did not come about; [`ClientStatus::last_error`] says why.
+    Refused,
 }
 
 /// A failure for the launcher to show (launcher.md §9).
@@ -138,6 +162,20 @@ pub struct ClientError {
     pub code: String,
     /// What the user reads.
     pub message: String,
+    /// The key of a server the user has not confirmed yet (security.md §7.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+}
+
+impl ClientError {
+    /// `reason`, which the launcher knows by `code`.
+    pub fn new(code: &str, reason: &dyn Display) -> Self {
+        Self {
+            code: code.to_owned(),
+            message: reason.to_string(),
+            fingerprint: None,
+        }
+    }
 }
 
 /// Game build identity object nested under `game_build` (observability.md §4).
@@ -176,6 +214,9 @@ impl ClientStatus {
             log_dir: log_dir.to_string_lossy().into_owned(),
             dump_dir: dump_dir.to_string_lossy().into_owned(),
             log_file,
+            launch_nonce: None,
+            server_address: None,
+            server_state: ServerState::None,
             last_error: None,
         }
     }
@@ -192,10 +233,7 @@ impl ClientStatus {
     /// The client does nothing from now on; call [`Self::write`] to persist it.
     pub fn refuse(&mut self, loader_state: LoaderState, code: &str, reason: &dyn Display) {
         self.loader_state = loader_state;
-        self.last_error = Some(ClientError {
-            code: code.to_owned(),
-            message: reason.to_string(),
-        });
+        self.last_error = Some(ClientError::new(code, reason));
     }
 
     /// The game build is one the client does not work with (D12).
@@ -250,8 +288,8 @@ fn now_unix_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientStatus, GameBuild, Phase, STATUS_FILE_NAME, STATUS_TMP_NAME, current_phase,
-        current_phase_str,
+        ClientStatus, GameBuild, Phase, STATUS_FILE_NAME, STATUS_TMP_NAME, ServerState,
+        current_phase, current_phase_str,
     };
     use sixm_gta6::{BuildData, BuildId, Gta6Config};
     use sixm_layers::status::{self as launcher, Status};
@@ -300,6 +338,9 @@ mod tests {
             pe_timestamp: 1_794_606_036,
             image_hash: "sha256:9f2c".to_owned(),
         });
+        status.launch_nonce = Some("0b9f2f4e-5a53-4b1c-9d5e-0d8f3c1f6a11".to_owned());
+        status.server_address = Some("play.example.net:30210".to_owned());
+        status.server_state = ServerState::Connected;
         let written = serde_json::to_string(&status).expect("json");
         let (_, section) = DOCS
             .split_once("## 4. The client status file")
