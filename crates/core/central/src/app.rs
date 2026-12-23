@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 use crate::account::PasswordParams;
 use crate::config::{ADMIN_TOKEN_BYTES, Config, DEFAULT_MAX_AUTH_BODY_BYTES};
+use crate::mail::{self, Mailer};
 use crate::rate_limit::{self, HashSlots, Limiter};
 use crate::signing::SigningKeys;
 use crate::{account, browser, db, license, listing, session, ticket};
@@ -43,10 +44,6 @@ impl MigrationState {
     }
 }
 
-/// Placeholder for the outbound mail worker added by M8-011.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Mailer;
-
 /// Shared state mounted into every route.
 #[derive(Clone)]
 pub struct AppState {
@@ -64,8 +61,8 @@ pub struct AppState {
     pub(crate) admin_token: Option<[u8; 32]>,
     /// Servers the sweeper took off the list.
     pub(crate) listings_expired: Counter,
-    #[expect(dead_code, reason = "the mail worker lands with M8-011")]
-    pub(crate) mailer: Mailer,
+    /// Whoever delivers the mail; without one, it waits in the outbox.
+    mailer: Option<Arc<dyn Mailer>>,
     migrations_applied: Arc<AtomicBool>,
     health_error_logged: Arc<AtomicBool>,
 }
@@ -81,6 +78,7 @@ impl AppState {
     pub async fn connect(config: &Config) -> crate::Result<Self> {
         let keys = SigningKeys::from_entries(&config.signing_keys)?;
         let admin_token = config.admin_token()?.map(Zeroizing::new);
+        let mailer = mail::from_config(config)?;
         let boot = async {
             let pool = db::connect(config).await?;
             db::migrate(&pool).await?;
@@ -108,7 +106,7 @@ impl AppState {
             hash_slots: HashSlots::new(),
             admin_token: None,
             listings_expired: listings_expired(),
-            mailer: Mailer,
+            mailer,
             migrations_applied: Arc::new(AtomicBool::new(migrations_applied)),
             health_error_logged: Arc::new(AtomicBool::new(logged)),
         };
@@ -142,15 +140,30 @@ impl AppState {
             hash_slots: HashSlots::new(),
             admin_token: None,
             listings_expired: listings_expired(),
-            mailer: Mailer,
+            mailer: None,
             migrations_applied: Arc::new(AtomicBool::new(true)),
             health_error_logged: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    /// Take silent servers off the master list, and forget the limits of who went away, from now
-    /// on. Call it once, in the runtime that serves the router.
-    pub fn spawn_sweeper(&self) {
+    /// Deliver mail with `mailer` instead of the provider of the config.
+    pub fn with_mailer(mut self, mailer: Arc<dyn Mailer>) -> Self {
+        self.mailer = Some(mailer);
+        self
+    }
+
+    /// From now on, take silent servers off the master list, forget the limits of who went away, and
+    /// send the mail. Call it once, in the runtime that serves the router.
+    pub fn spawn_workers(&self) {
+        match &self.mailer {
+            Some(mailer) => {
+                tokio::spawn(mail::send_forever(self.clone(), Arc::clone(mailer)));
+            }
+            None => tracing::warn!(
+                event = "no_mailer",
+                "no mail provider is configured: nobody can confirm an address or reset a password"
+            ),
+        }
         tokio::spawn(listing::sweep_forever(self.clone()));
         tokio::spawn(self.limiter.clone().sweep_forever());
     }
