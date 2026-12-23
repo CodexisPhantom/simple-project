@@ -47,8 +47,26 @@ pub struct TokensResponse {
     pub access_token: String,
     /// When the access token expires, in Unix seconds.
     pub access_expires_at: u64,
+    /// How long that is, in seconds. It is right on a computer whose clock is wrong, too.
+    pub access_expires_in: u64,
     /// Gets the next pair.
     pub refresh_token: String,
+    /// When the refresh token expires, in Unix seconds.
+    pub refresh_expires_at: u64,
+}
+
+/// `POST /v1/accounts/password-resets`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ResetMailRequest {
+    /// The address of the account.
+    pub email: String,
+}
+
+/// `POST /v1/accounts/password-resets/{code}`, with the code of that mail.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ResetRequest {
+    /// The new password.
+    pub password: String,
 }
 
 /// `POST /v1/join-tickets`.
@@ -113,6 +131,19 @@ pub struct BrowseQuery {
     pub sort: Sort,
 }
 
+/// A text as a part of an address.
+pub(super) fn escaped(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            escaped.push(char::from(byte));
+        } else {
+            let _ = write!(escaped, "%{byte:02X}");
+        }
+    }
+    escaped
+}
+
 impl BrowseQuery {
     /// The query string, without its `?`. What is not asked for is not in it.
     pub fn encode(&self) -> String {
@@ -127,14 +158,7 @@ impl BrowseQuery {
             ("sort", &sort),
         ] {
             let Some(value) = value else { continue };
-            query.extend(["&", name, "="]);
-            for byte in value.bytes() {
-                if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-                    query.push(char::from(byte));
-                } else {
-                    let _ = write!(query, "%{byte:02X}");
-                }
-            }
+            query.extend(["&", name, "=", &escaped(value)]);
         }
         query
     }
