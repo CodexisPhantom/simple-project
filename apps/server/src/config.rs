@@ -8,6 +8,7 @@
 //! defaults.
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -66,6 +67,11 @@ impl Default for OperatorSettings {
 pub struct NetSettings {
     /// UDP address the server listens on.
     pub bind: SocketAddr,
+    /// New connections one address may open in a minute (networking.md §2.4). Players behind one
+    /// router share an address. 0 does not parse.
+    pub connections_per_minute_per_ip: NonZeroU32,
+    /// Connections of one address that may be in their handshake at the same time.
+    pub max_half_open_per_ip: NonZeroUsize,
     /// Refuse clients whose game build differs from the server's (networking.md §11).
     pub require_same_build: bool,
     /// The server's game build, as the name of its build data file without `.toml`.
@@ -99,8 +105,11 @@ impl Default for NetSettings {
     fn default() -> Self {
         let told = ServerSettings::default();
         let create = CreateConfig::default();
+        let limits = NetConfig::default();
         Self {
             bind: SocketAddr::from((Ipv4Addr::UNSPECIFIED, DEFAULT_PORT)),
+            connections_per_minute_per_ip: limits.connections_per_minute_per_ip,
+            max_half_open_per_ip: NonZeroUsize::MIN.saturating_add(limits.max_half_open_per_ip - 1),
             game_build: None,
             snapshot_hz: told.snapshot_hz,
             interp_delay_ms: told.interp_delay_ms,
@@ -160,11 +169,13 @@ impl NetSettings {
 }
 
 impl From<&NetSettings> for NetConfig {
-    /// The capacity comes from `[server]`; the transport config only takes the
-    /// build-compatibility switch from `[net]`.
+    /// The capacity comes from `[server]`; the transport config takes the build-compatibility
+    /// switch and the limits of one address from `[net]`.
     fn from(settings: &NetSettings) -> Self {
         Self {
             require_same_build: settings.require_same_build,
+            connections_per_minute_per_ip: settings.connections_per_minute_per_ip,
+            max_half_open_per_ip: settings.max_half_open_per_ip.get(),
             ..Self::default()
         }
     }
@@ -317,6 +328,24 @@ mod tests {
             (32, Accounts::Optional)
         );
         assert!(server.public_info);
+    }
+
+    #[test]
+    fn the_limits_of_one_address_are_settings() {
+        let text = "[net]\nconnections_per_minute_per_ip = 500\nmax_half_open_per_ip = 64\n";
+        let path = temp_file("limits", text);
+        let net = ServerSections::load(&path).expect("load sections").net;
+        let config = NetConfig::from(&net);
+        assert_eq!(config.connections_per_minute_per_ip.get(), 500);
+        assert_eq!(config.max_half_open_per_ip, 64);
+
+        for key in ["connections_per_minute_per_ip", "max_half_open_per_ip"] {
+            std::fs::write(&path, format!("[net]\n{key} = 0\n")).expect("written");
+            let refused = ServerSections::load(&path).expect_err("0 lets nobody in");
+            let said = refused.to_string();
+            assert!(said.contains("[net]") && said.contains(key), "{said}");
+        }
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

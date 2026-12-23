@@ -100,6 +100,8 @@ fn a_mistake_in_the_settings_stops_the_start() {
         said.contains("[server] max_players must be at least 1"),
         "{said}"
     );
+    let said = start("max_half_open_per_ip = 0\n");
+    assert!(said.contains("max_half_open_per_ip"), "{said}");
     let said = start("[server]\nname = \"\"\n");
     assert!(said.contains("[server] name must have"), "{said}");
     std::fs::write(folder.join("server-identity.toml"), "identity_key = \"\"\n").expect("written");

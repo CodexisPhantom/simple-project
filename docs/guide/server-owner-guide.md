@@ -138,6 +138,21 @@ Resources, rights and limits of scripts are in `server.cfg`: see the
 [guide for resources](resource-developer-guide.md). A server is in developer mode, which starts unsigned resources,
 until `server.cfg` has the line `sv_dev_mode 0`.
 
+## Many players behind one address
+
+Players behind one router share an address: a school, a LAN party, or bots that load the server from one
+computer. One address is limited, so that a stranger cannot keep the server busy:
+
+```toml
+[net]
+connections_per_minute_per_ip = 10    # new connections of one address in a minute
+max_half_open_per_ip = 8              # of one address in the handshake at the same time
+```
+
+Raise the first when more players than that arrive from one address within a minute, and the second when
+they arrive at the same moment. Both take any positive number. All addresses together never have more than
+`2 x max_players + 16` connections in the handshake, whatever `max_half_open_per_ip` says.
+
 ## How players reach it
 
 They type its address into the launcher, such as `play.example.net`. A port other than 30210 goes behind it:

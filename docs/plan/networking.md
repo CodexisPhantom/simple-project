@@ -60,15 +60,17 @@ All values are *initial, tune in M3/M9* unless derived here.
   one fixed stub (≤ 8 KiB: the capped `Hello` read buffer plus the stub record; the `Hello` itself is
   ≤ 0.5 KiB, §3). At most `2 x capacity + 16` half-open stubs may exist (derived: two full rounds of
   legitimate handshakes in flight, plus slack for churn; 80 at 32 players, 272 at 128).
-  At most 8 half-open stubs per source IP (initial). Excess connections are refused at accept time,
-  before any read. A stub expires after the handshake timeout below.
+  At most 8 half-open stubs per source IP (initial; `[net] max_half_open_per_ip`). Excess connections
+  are refused at accept time, before any read. A stub expires after the handshake timeout below.
 - **Handshake timeout.** 5 s from QUIC connect to a complete `Hello` (initial): a legitimate client
   sends `Hello` immediately after connect, and 5 s covers a loaded game process without letting a
   slow-loris peer pin a stub. Timeout closes the connection; it counts against the per-IP bucket.
 - **Per-IP connection rate.** At most 10 new connections per minute per source IP (initial: a player
-  behind NAT reconnecting a few times; a scanner does not get 600 attempts a minute of stub churn).
-  Excess is refused at accept time. Behind the §2.3 launcher relay the peer is the relay; the bucket
-  then keys on the relay connection and the cap is per relay instead (same number, different subject).
+  behind NAT reconnecting a few times; a scanner does not get 600 attempts a minute of stub churn). The
+  operator sets it with `[net] connections_per_minute_per_ip`, for a school, a LAN party or a load test
+  behind one address. The bucket holds one minute of connections and refills over a minute. Excess is
+  refused at accept time. Behind the §2.3 launcher relay the peer is the relay; the bucket then keys on
+  the relay connection and the cap is per relay instead (same number, different subject).
 - **Datagram flood.** Per admitted connection, a token bucket of 150 datagrams/s sustained, burst 300
   (derived: the legitimate rate is one `StateUpdate` per tick, 30 Hz, plus retransmitted control
   traffic on the datagram path is zero by design, so 5x headroom absorbs jitter and client bursts

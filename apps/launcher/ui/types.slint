@@ -109,7 +109,8 @@ export struct Account {
     is-kept: bool,
 }
 
-export enum AccountPage { closed, sign-in, register, confirm, forgot, reset, signed-in }
+// `delete` is the question before the account goes, `deleted` what came of it.
+export enum AccountPage { closed, sign-in, register, confirm, forgot, reset, signed-in, delete, deleted }
 
 export struct AccountForm {
     name: string,
@@ -118,7 +119,9 @@ export struct AccountForm {
     code: string,
 }
 
-export enum AccountTrouble { none, wrong, bad-code, bad-email, weak-password, bad-name, busy, offline, refused }
+export enum AccountTrouble { none, wrong, bad-code, bad-email, weak-password, bad-name, busy, offline, refused,
+    // What became of a deletion that did not go well.
+    delete-unsure, delete-refused, delete-over }
 
 // What the user looks for among the folders.
 export enum Wanted { none, layer, game }

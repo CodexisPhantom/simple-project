@@ -1,8 +1,9 @@
 //! The account, from the first mail to the next start of the launcher.
 
 use std::io;
+use std::time::Duration;
 
-use sixm_security::services::{Kept, TokenStore};
+use sixm_security::services::{Kept, ServicesClient, TokenStore};
 
 use super::browser::with_services;
 use super::http::Services;
@@ -77,6 +78,14 @@ fn services() -> Services {
             "/v1/reports/diagnostics" => {
                 assert!(asked.head.contains(&format!("bearer access-{number}\r\n")));
                 (201, r#"{"report_id":"77-ab"}"#.into())
+            }
+            "/v1/account" => {
+                if !asked.head.contains(&format!("bearer access-{number}\r\n")) {
+                    return refused(401, "invalid_token");
+                }
+                // Every session of the account ends with it.
+                number += 1;
+                (200, r#"{"recoverable_until":1800576000}"#.into())
             }
             "/v1/sessions/revoke" => {
                 let is_ours = asked.head.contains(&format!("bearer access-{number}\r\n"));
@@ -323,6 +332,117 @@ fn the_dialog_opens_from_the_rail_and_works_with_the_keyboard() {
     press(window, Key::Escape);
     assert_eq!(app.get_account_page(), AccountPage::Closed);
     assert_eq!(app.get_account_form().password, "");
+}
+
+#[test]
+fn the_account_is_deleted_after_a_yes_and_only_with_an_answer() {
+    use crate::screens::tests::{BIG, press, shoot};
+    use slint::platform::Key;
+
+    let folder = folder("delete");
+    let services = services();
+    let it = Launcher::new(&folder, &services.address);
+    let (app, window) = (&it.app, &it.window);
+    it.app.invoke_open_account(AccountPage::Register);
+    it.submit(|form| {
+        form.email = "ana@example.test".into();
+        form.password = "long enough".into();
+    });
+    it.submit(|form| form.code = "c0de".into());
+    let deletions = || {
+        let asked = services.asked.lock().expect("the requests");
+        let deletions = asked.iter().filter(|it| *it == "DELETE /v1/account");
+        deletions.count()
+    };
+    // From the account to the question: its button is the first one. A frame is drawn after each step,
+    // as a window does, and with it what is new takes the focus.
+    let ask = || {
+        app.invoke_open_account(AccountPage::Closed);
+        shoot(window, "account-closed", BIG);
+        app.invoke_open_account(AccountPage::SignedIn);
+        shoot(window, "account-signed-in", BIG);
+        shoot(window, "account-signed-in-small", (860, 560));
+        press(window, Key::Tab);
+        press(window, Key::Return);
+        assert_eq!(app.get_account_page(), AccountPage::Delete);
+        shoot(window, "account-delete", BIG);
+    };
+    // The other button of the question.
+    let agree = || {
+        press(window, Key::Tab);
+        press(window, Key::Return);
+    };
+
+    ask();
+    shoot(window, "account-delete-small", (860, 560));
+    // The safe one has the focus, and Escape is safe as well.
+    press(window, Key::Return);
+    assert_eq!(app.get_account_page(), AccountPage::SignedIn);
+    ask();
+    press(window, Key::Escape);
+    assert_eq!(app.get_account_page(), AccountPage::Closed);
+    it.shell.finish_jobs();
+    assert_eq!(deletions(), 0);
+
+    ask();
+    agree();
+    assert!(app.get_waits().account);
+    shoot(window, "account-delete-busy", BIG);
+    // Neither a second press nor Escape does anything while it is on its way.
+    press(window, Key::Return);
+    app.invoke_delete_account();
+    press(window, Key::Escape);
+    assert_eq!(app.get_account_page(), AccountPage::Delete);
+    it.shell.finish_jobs();
+    assert_eq!(deletions(), 1);
+    assert_eq!(app.get_account_page(), AccountPage::Deleted);
+    let account = app.get_account();
+    assert_eq!(account.state, AccountState::Out);
+    assert_eq!(account.until, "22 January 2027");
+    assert_eq!(it.token(), None);
+    shoot(window, "account-deleted", BIG);
+    shoot(window, "account-deleted-small", (860, 560));
+    let asked = services.asked.lock().expect("the requests").clone();
+    assert!(!asked.iter().any(|it| it.ends_with("/revoke")), "{asked:?}");
+    // What a ticket that was under way comes back with changes nothing any more.
+    it.shell.session_is_over();
+    assert_eq!(app.get_account(), account);
+    press(window, Key::Escape);
+    assert_eq!(app.get_account_page(), AccountPage::Closed);
+
+    // The session ends elsewhere: nothing is deleted by this, and the password helps.
+    it.app.invoke_open_account(AccountPage::SignIn);
+    it.submit(|form| {
+        form.email = "ana@example.test".into();
+        form.password = "long enough".into();
+    });
+    let elsewhere = ServicesClient::new(&services.address, Duration::from_secs(5));
+    let elsewhere = elsewhere.expect("a client");
+    elsewhere
+        .login("ana@example.test", "long enough")
+        .expect("logged in");
+    ask();
+    agree();
+    it.shell.finish_jobs();
+    assert_eq!(it.state(), AccountState::Over);
+    assert_eq!(app.get_account_page(), AccountPage::SignIn);
+    assert_eq!(app.get_account_trouble(), AccountTrouble::DeleteOver);
+    assert_eq!(it.token(), None);
+    shoot(window, "account-delete-over", BIG);
+
+    // Without an answer the player stays signed in, and is told that nobody knows.
+    it.submit(|form| form.password = "long enough".into());
+    let token = it.token();
+    services.stop();
+    ask();
+    agree();
+    it.shell.finish_jobs();
+    assert_eq!(it.state(), AccountState::SignedIn);
+    assert_eq!(app.get_account_page(), AccountPage::Delete);
+    assert_eq!(app.get_account_trouble(), AccountTrouble::DeleteUnsure);
+    assert_eq!(it.token(), token);
+    shoot(window, "account-delete-unsure", BIG);
+    shoot(window, "account-delete-unsure-small", (860, 560));
 }
 
 #[test]
