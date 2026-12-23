@@ -1,18 +1,18 @@
-// The look of the launcher: a highway at dusk. A server is a destination on a green guide sign, amber
-// warns, red stops, and everything else stays as quiet as asphalt.
+// The look of the launcher: a picture of a place, and in front of it a green guide sign for each
+// server. Amber warns, red stops, and everything else stays as quiet as asphalt.
 
 import "fonts/Overpass-Regular.ttf";
 import "fonts/Overpass-SemiBold.ttf";
 import "fonts/Overpass-Bold.ttf";
 
 export global Theme {
-    // The road.
+    // The ground of everything.
     out property <color> asphalt: #14171a;
     out property <color> shoulder: #0f1214;
     out property <color> raised: #1d2226;
     out property <color> hover: #272e33;
     out property <color> line: #313a40;
-    // Over the road, which shows through.
+    // Over the picture, which shows through. Quiet text stays readable even in front of white.
     out property <color> glass: #0f1214e6;
     out property <color> sheet: #14171af2;
     // What stands beside it.
@@ -37,7 +37,12 @@ export global Theme {
     out property <length> small-size: 13px;
 
     out property <length> page: 32px;
+    // Lines longer than this are hard to read.
+    out property <length> page-width: 880px;
+    out property <length> rail: 88px;
     out property <length> gap: 16px;
     out property <length> radius: 6px;
     out property <duration> quick: 120ms;
+    // Something comes up.
+    out property <duration> arrive: 200ms;
 }
