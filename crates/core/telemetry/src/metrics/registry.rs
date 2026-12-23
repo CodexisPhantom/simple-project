@@ -123,6 +123,43 @@ pub mod names {
     pub const SERVICES_IMPLAUSIBLE_COUNTS_TOTAL: &str = "sixm_services_implausible_counts_total";
     /// Password hashes the services are working on.
     pub const SERVICES_PASSWORD_HASHES: &str = "sixm_services_password_hashes";
+    /// Time of a heartbeat of a server, from the first byte of the request to the answer.
+    pub const SERVICES_HEARTBEAT_US: &str = "sixm_services_heartbeat_us";
+    /// Heartbeats that were answered with a 5xx.
+    pub const SERVICES_HEARTBEAT_ERRORS_TOTAL: &str = "sixm_services_heartbeat_errors_total";
+    /// Time of a page of the server browser.
+    pub const SERVICES_BROWSE_US: &str = "sixm_services_browse_us";
+    /// Answers with a 5xx, of every route but the health check.
+    pub const SERVICES_ERRORS_TOTAL: &str = "sixm_services_errors_total";
+    /// Requests that were refused because every password hash was busy.
+    pub const SERVICES_PASSWORD_BUSY_TOTAL: &str = "sixm_services_password_busy_total";
+    /// Mails that wait to be sent.
+    pub const SERVICES_MAIL_QUEUED: &str = "sixm_services_mail_queued";
+    /// Age of the oldest of them.
+    pub const SERVICES_MAIL_OLDEST_S: &str = "sixm_services_mail_oldest_s";
+    /// 1 while the database answers, else 0.
+    pub const SERVICES_DB_UP: &str = "sixm_services_db_up";
+    /// Connections to the database that are in use.
+    pub const SERVICES_DB_CONNECTIONS_USED: &str = "sixm_services_db_connections_used";
+    /// Passes over silent servers or old data that failed.
+    pub const SERVICES_PASS_ERRORS_TOTAL: &str = "sixm_services_pass_errors_total";
+    /// Sessions that ended because a used refresh token came back.
+    pub const SERVICES_SESSIONS_REUSED_TOTAL: &str = "sixm_services_sessions_reused_total";
+    /// Diagnostics reports that were kept.
+    pub const SERVICES_REPORTS_TAKEN_TOTAL: &str = "sixm_services_reports_taken_total";
+    /// Diagnostics reports that were refused.
+    pub const SERVICES_REPORTS_REFUSED_TOTAL: &str = "sixm_services_reports_refused_total";
+    /// Servers that reports hide until an administrator decides.
+    pub const SERVICES_SERVERS_FLAGGED: &str = "sixm_services_servers_flagged";
+    /// Join tickets that were refused, for each reason in the answer.
+    pub const SERVICES_TICKETS_REFUSED_TOTAL: [&str; 6] = [
+        "sixm_services_tickets_refused_total{reason=\"invalid_token\"}",
+        "sixm_services_tickets_refused_total{reason=\"email_not_verified\"}",
+        "sixm_services_tickets_refused_total{reason=\"server_not_licensed\"}",
+        "sixm_services_tickets_refused_total{reason=\"license_revoked\"}",
+        "sixm_services_tickets_refused_total{reason=\"license_expired\"}",
+        "sixm_services_tickets_refused_total{reason=\"server_full\"}",
+    ];
     /// Net events of clients that were refused.
     pub const SERVER_EVENT_REJECTS_TOTAL: &str = "sixm_server_event_rejects_total";
     /// Commands of players that may not run them.
@@ -425,6 +462,116 @@ pub const METRIC_TABLE: &[MetricSpec] = &[
         names::SERVICES_PASSWORD_HASHES,
         MetricKind::Gauge,
         "hashes",
+        None,
+    ),
+    spec(
+        names::SERVICES_HEARTBEAT_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_REQUEST_BOUNDS_US),
+    ),
+    spec(
+        names::SERVICES_HEARTBEAT_ERRORS_TOTAL,
+        MetricKind::Counter,
+        "answers",
+        None,
+    ),
+    spec(
+        names::SERVICES_BROWSE_US,
+        MetricKind::Histogram,
+        "us",
+        Some(super::PER_REQUEST_BOUNDS_US),
+    ),
+    spec(
+        names::SERVICES_ERRORS_TOTAL,
+        MetricKind::Counter,
+        "answers",
+        None,
+    ),
+    spec(
+        names::SERVICES_PASSWORD_BUSY_TOTAL,
+        MetricKind::Counter,
+        "requests",
+        None,
+    ),
+    spec(
+        names::SERVICES_MAIL_QUEUED,
+        MetricKind::Gauge,
+        "mails",
+        None,
+    ),
+    spec(names::SERVICES_MAIL_OLDEST_S, MetricKind::Gauge, "s", None),
+    spec(names::SERVICES_DB_UP, MetricKind::Gauge, "-", None),
+    spec(
+        names::SERVICES_DB_CONNECTIONS_USED,
+        MetricKind::Gauge,
+        "connections",
+        None,
+    ),
+    spec(
+        names::SERVICES_PASS_ERRORS_TOTAL,
+        MetricKind::Counter,
+        "passes",
+        None,
+    ),
+    spec(
+        names::SERVICES_SESSIONS_REUSED_TOTAL,
+        MetricKind::Counter,
+        "sessions",
+        None,
+    ),
+    spec(
+        names::SERVICES_REPORTS_TAKEN_TOTAL,
+        MetricKind::Counter,
+        "reports",
+        None,
+    ),
+    spec(
+        names::SERVICES_REPORTS_REFUSED_TOTAL,
+        MetricKind::Counter,
+        "reports",
+        None,
+    ),
+    spec(
+        names::SERVICES_SERVERS_FLAGGED,
+        MetricKind::Gauge,
+        "servers",
+        None,
+    ),
+    spec(
+        names::SERVICES_TICKETS_REFUSED_TOTAL[0],
+        MetricKind::Counter,
+        "requests",
+        None,
+    ),
+    spec(
+        names::SERVICES_TICKETS_REFUSED_TOTAL[1],
+        MetricKind::Counter,
+        "requests",
+        None,
+    ),
+    spec(
+        names::SERVICES_TICKETS_REFUSED_TOTAL[2],
+        MetricKind::Counter,
+        "requests",
+        None,
+    ),
+    spec(
+        names::SERVICES_TICKETS_REFUSED_TOTAL[3],
+        MetricKind::Counter,
+        "requests",
+        None,
+    ),
+    spec(
+        names::SERVICES_TICKETS_REFUSED_TOTAL[4],
+        MetricKind::Counter,
+        "requests",
+        None,
+    ),
+    spec(
+        names::SERVICES_TICKETS_REFUSED_TOTAL[5],
+        MetricKind::Counter,
+        "requests",
         None,
     ),
     spec(

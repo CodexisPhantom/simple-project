@@ -123,6 +123,44 @@ pub fn json_line(samples: &[Sample]) -> String {
     out
 }
 
+/// Render the snapshot in the text format of Prometheus, version 0.0.4.
+///
+/// A name may end with its labels, like `denied_total{reason="full"}`.
+pub fn prometheus(samples: &[Sample]) -> String {
+    let mut out = String::new();
+    let mut last = "";
+    for sample in samples {
+        let name = sample.name();
+        let family = name.split_once('{').map_or(name, |(family, _)| family);
+        if family != last {
+            let kind = match sample {
+                Sample::Counter { .. } => "counter",
+                Sample::Gauge { .. } => "gauge",
+                Sample::Histogram { .. } => "histogram",
+            };
+            let _ = writeln!(out, "# TYPE {family} {kind}");
+            last = family;
+        }
+        let _ = match sample {
+            Sample::Counter { value, .. } => writeln!(out, "{name} {value}"),
+            Sample::Gauge { value, .. } => writeln!(out, "{name} {value}"),
+            Sample::Histogram { histogram, .. } => {
+                let mut until = 0;
+                for (bound, count) in histogram.bounds().iter().zip(histogram.bucket_counts()) {
+                    until += count;
+                    let _ = writeln!(out, "{name}_bucket{{le=\"{bound}\"}} {until}");
+                }
+                let (sum, count) = (histogram.sum(), histogram.count());
+                writeln!(
+                    out,
+                    "{name}_bucket{{le=\"+Inf\"}} {count}\n{name}_sum {sum}\n{name}_count {count}"
+                )
+            }
+        };
+    }
+    out
+}
+
 fn unit_for(name: &str) -> &'static str {
     METRIC_TABLE
         .iter()
@@ -148,7 +186,7 @@ fn escape_json(input: &str, out: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{json_line, log_line, table};
+    use super::{json_line, log_line, prometheus, table};
     use crate::metrics::registry::{Registry, names};
     use crate::metrics::{PER_FRAME_BOUNDS_US, Sample};
 
@@ -242,5 +280,46 @@ mod tests {
              \"sixm_client_ram_private_mb\":-5}"
         );
         assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn prometheus_counts_buckets_from_the_first() {
+        let registry = Registry::new();
+        for (name, value) in names::SERVICES_TICKETS_REFUSED_TOTAL.into_iter().zip(1..3) {
+            registry.counter(name).expect("a counter").add(value);
+        }
+        let mut samples = sample_snapshot();
+        let mut more = Vec::new();
+        registry.snapshot(&mut more);
+        samples.append(&mut more);
+        let text = prometheus(&samples);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[..5],
+            [
+                "# TYPE sixm_client_frame_cost_us histogram",
+                "sixm_client_frame_cost_us_bucket{le=\"50\"} 0",
+                "sixm_client_frame_cost_us_bucket{le=\"100\"} 1",
+                "sixm_client_frame_cost_us_bucket{le=\"250\"} 1",
+                "sixm_client_frame_cost_us_bucket{le=\"500\"} 2",
+            ]
+        );
+        let rest = text
+            .split_once("le=\"5000\"} 2\n")
+            .expect("the last bound")
+            .1;
+        assert_eq!(
+            rest,
+            "sixm_client_frame_cost_us_bucket{le=\"+Inf\"} 2\n\
+             sixm_client_frame_cost_us_sum 400\n\
+             sixm_client_frame_cost_us_count 2\n\
+             # TYPE sixm_client_log_lines_dropped_total counter\n\
+             sixm_client_log_lines_dropped_total 3\n\
+             # TYPE sixm_client_ram_private_mb gauge\n\
+             sixm_client_ram_private_mb -5\n\
+             # TYPE sixm_services_tickets_refused_total counter\n\
+             sixm_services_tickets_refused_total{reason=\"invalid_token\"} 1\n\
+             sixm_services_tickets_refused_total{reason=\"email_not_verified\"} 2\n"
+        );
     }
 }
