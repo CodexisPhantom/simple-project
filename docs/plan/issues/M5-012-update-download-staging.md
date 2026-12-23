@@ -84,9 +84,8 @@ a new version can be used.
   signed manifest (this issue); M7-002 owns the layout and `version.txt` contract it must
   satisfy. An earlier draft of this issue left `Step::Cef` for M7 to fill in; that is withdrawn
   (launcher.md §8).
-- Open question for the owner: no plan document names the HTTP client, and the workspace declares no
-  HTTP dependency today. Whatever is chosen lands in `[workspace.dependencies]` with no heavy default
-  features (convention 7) and must not pull a runtime the launcher does not need.
+- Resolved: the HTTP client is `ureq`, blocking and without a runtime, with the certificates of the
+  system. Still open for the owner: the address of the server (launcher.md §14, 13).
 - The 10 s / two-attempt numbers are initial values tuned here
   ([launcher.md §13](../launcher.md#13-numbers-in-this-document)).
 - Anti-downgrade is M5-005's decision, applied when the plan is built; this issue only stages what it

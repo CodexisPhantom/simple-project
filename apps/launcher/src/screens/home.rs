@@ -24,6 +24,8 @@ pub struct Known {
     pub has_looked: bool,
     /// The version of the client in the newest manifest that was accepted.
     pub offered: Option<String>,
+    /// The new client is on its way: how much of it is here, of 100.
+    pub arriving: Option<u8>,
     /// The layer in use.
     pub layer: Option<String>,
     /// Its files are not the ones that were there when the user chose it.
@@ -53,6 +55,10 @@ pub fn installed(found: &[Shadowing], folders: &ModsFolders) -> Option<String> {
 }
 
 fn client(known: &Known) -> VersionRow {
+    if let Some(percent) = known.arriving {
+        let installed = known.client.as_deref().unwrap_or_default();
+        return row(installed, Verdict::Arriving, &percent.to_string());
+    }
     let Some(installed) = &known.client else {
         let is_open = known.layer.is_some() && !known.has_looked;
         return row(
