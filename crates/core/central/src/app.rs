@@ -14,12 +14,14 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use sixm_telemetry::clock::{Clock, SystemClock};
 use sqlx_postgres::PgPool;
 use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
 
 use crate::account::PasswordParams;
-use crate::config::{Config, DEFAULT_MAX_AUTH_BODY_BYTES};
+use crate::config::{ADMIN_TOKEN_BYTES, Config, DEFAULT_MAX_AUTH_BODY_BYTES};
 use crate::signing::SigningKeys;
 use crate::{account, db, license, listing, session};
 
@@ -59,6 +61,8 @@ pub struct AppState {
     pub(crate) max_auth_body_bytes: usize,
     /// Bounds concurrent argon2 work to `2 x cores` (services.md §3).
     pub(crate) hash_semaphore: Arc<Semaphore>,
+    /// SHA-256 of the admin token; without one, every admin route refuses.
+    pub(crate) admin_token: Option<[u8; 32]>,
     #[expect(dead_code, reason = "the limiter table lands with M8-009")]
     pub(crate) limiters: Limiters,
     #[expect(dead_code, reason = "the mail worker lands with M8-011")]
@@ -77,6 +81,7 @@ impl AppState {
     /// reachable.
     pub async fn connect(config: &Config) -> crate::Result<Self> {
         let keys = SigningKeys::from_entries(&config.signing_keys)?;
+        let admin_token = config.admin_token()?.map(Zeroizing::new);
         let boot = async {
             let pool = db::connect(config).await?;
             db::migrate(&pool).await?;
@@ -94,18 +99,35 @@ impl AppState {
                 (db::lazy_pool(config)?, false, true)
             }
         };
-        Ok(Self {
+        let state = Self {
             pool,
             keys,
             clock: Arc::new(SystemClock),
             password_params: PasswordParams::from_config(config),
             max_auth_body_bytes: config.max_auth_body_bytes,
             hash_semaphore: Arc::new(Semaphore::new(hash_semaphore_permits())),
+            admin_token: None,
             limiters: Limiters,
             mailer: Mailer,
             migrations_applied: Arc::new(AtomicBool::new(migrations_applied)),
             health_error_logged: Arc::new(AtomicBool::new(logged)),
-        })
+        };
+        match admin_token {
+            Some(token) => state.with_admin_token(&token),
+            None => Ok(state),
+        }
+    }
+
+    /// Accept `token` on the admin routes. Without one they refuse every request.
+    pub fn with_admin_token(mut self, token: &str) -> crate::Result<Self> {
+        if token.len() < ADMIN_TOKEN_BYTES {
+            return Err(crate::Error::InvalidConfig {
+                field: "admin_token",
+                reason: format!("needs at least {ADMIN_TOKEN_BYTES} characters"),
+            });
+        }
+        self.admin_token = Some(Sha256::digest(token).into());
+        Ok(self)
     }
 
     /// Build state from already-constructed parts, for tests and embedders.
@@ -117,6 +139,7 @@ impl AppState {
             password_params: PasswordParams::default(),
             max_auth_body_bytes: DEFAULT_MAX_AUTH_BODY_BYTES,
             hash_semaphore: Arc::new(Semaphore::new(hash_semaphore_permits())),
+            admin_token: None,
             limiters: Limiters,
             mailer: Mailer,
             migrations_applied: Arc::new(AtomicBool::new(true)),
@@ -211,7 +234,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/signing-keys", get(signing_keys))
         .merge(account::router(max_auth_body_bytes))
         .merge(session::router(max_auth_body_bytes))
-        .merge(license::router())
+        .merge(license::router(&state))
         .merge(listing::router())
         .with_state(state)
 }
