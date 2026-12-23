@@ -27,6 +27,7 @@ mod db;
 mod error;
 mod license;
 mod listing;
+mod rate_limit;
 mod session;
 mod signing;
 mod ticket;

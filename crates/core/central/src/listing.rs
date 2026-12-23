@@ -28,6 +28,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::account::{internal_error, invalid_fields, json_error};
 use crate::app::AppState;
+use crate::rate_limit::{Limit, Limited};
 use crate::session::{Caller, unix_secs, uuid_number};
 use crate::{Error, Result};
 
@@ -71,7 +72,14 @@ enum Refusal {
     /// The sequence is not above the last one.
     Stale,
     Fields(Vec<&'static str>),
+    Limited(Limited),
     Failed(Error),
+}
+
+impl From<Limited> for Refusal {
+    fn from(limited: Limited) -> Self {
+        Self::Limited(limited)
+    }
 }
 
 impl From<Error> for Refusal {
@@ -96,6 +104,7 @@ impl IntoResponse for Refusal {
             Self::NotFound => json_error(StatusCode::NOT_FOUND, "not_found"),
             Self::Stale => json_error(StatusCode::CONFLICT, "stale_sequence"),
             Self::Fields(fields) => invalid_fields(fields),
+            Self::Limited(limited) => limited.into_response(),
             Self::Failed(error) => {
                 tracing::error!(event = "listing_error", error = %error, "listing request failed");
                 internal_error()
@@ -116,6 +125,16 @@ fn signature(headers: &HeaderMap) -> Answer<[u8; SIGNATURE_LEN]> {
 /// As the column has it. No honest sequence comes near the limit: it starts at a time in ms.
 fn sequence(sequence: u64) -> Answer<i64> {
     i64::try_from(sequence).map_err(|_| Refusal::Fields(vec!["sequence"]))
+}
+
+/// Charges the limit of a server for a new message. An old one is refused first: whoever sends it
+/// again must not use up what the server itself needs.
+fn charge(state: &AppState, limit: Limit, id: u128, sequence: i64, row: &PgRow) -> Answer<()> {
+    let last: Option<i64> = row.try_get("last_sequence")?;
+    if last.is_some_and(|last| last >= sequence) {
+        return Err(Refusal::Stale);
+    }
+    Ok(state.limiter.take(limit, id.to_le_bytes())?)
 }
 
 fn is_text(text: &str, most: usize) -> bool {
@@ -228,7 +247,8 @@ async fn add_server(
     let row = query(concat!(
         "SELECT ",
         license_columns!("$3"),
-        " FROM license.license l WHERE l.id = $1::text::uuid"
+        ", s.last_sequence FROM license.license l LEFT JOIN listing.server s ON s.id = l.id \
+         WHERE l.id = $1::text::uuid"
     ))
     .bind(&id)
     .bind(now_ms)
@@ -240,6 +260,8 @@ async fn add_server(
     if license.state != LicenseState::Active || !license.is_bound {
         return Err(Refusal::Inactive);
     }
+    let sequence = sequence(message.sequence)?;
+    charge(state, Limit::Register, claims.license, sequence, &row)?;
 
     let status = &message.status;
     let mut fields = bad_status(status, license.max_players);
@@ -285,7 +307,7 @@ async fn add_server(
     .bind(i32::from(status.protocol_version))
     .bind(Value::Object(info))
     .bind(Sha256::digest(&message.info)[..16].to_vec())
-    .bind(sequence(message.sequence)?)
+    .bind(sequence)
     .bind(now_ms)
     .bind(caller.ip.as_deref())
     .execute(&state.pool)
@@ -307,14 +329,14 @@ async fn from_server<M: ListingMessage>(
     headers: &HeaderMap,
     body: &[u8],
     server_id: impl Fn(&M) -> u128,
-) -> Answer<(M, License)> {
+) -> Answer<(M, License, PgRow)> {
     let message: M = read(body).map_err(|_| Refusal::Malformed)?;
     let id = uuid_number(id).map_err(|_| Refusal::NotFound)?;
     if server_id(&message) != id {
         return Err(Refusal::Malformed);
     }
     let row = query(concat!(
-        "SELECT s.public_key, ",
+        "SELECT s.public_key, s.last_sequence, ",
         license_columns!("s.public_key"),
         " FROM listing.server s JOIN license.license l ON l.id = s.id \
          WHERE s.id = $1::text::uuid"
@@ -327,7 +349,7 @@ async fn from_server<M: ListingMessage>(
     let key: Vec<u8> = row.try_get("public_key")?;
     let key = key.try_into().map_err(|_| Refusal::Signature)?;
     verify::<M>(body, &signature(headers)?, &key).map_err(|_| Refusal::Signature)?;
-    Ok((message, License::new(&row)?))
+    Ok((message, License::new(&row)?, row))
 }
 
 async fn heartbeat(
@@ -351,11 +373,12 @@ async fn beat(
     body: &[u8],
     caller: &Caller,
 ) -> Answer<HeartbeatAck> {
-    let (message, license) = from_server(state, id, headers, body, |message: &Heartbeat| {
+    let (message, license, row) = from_server(state, id, headers, body, |message: &Heartbeat| {
         message.server_id
     })
     .await?;
     let sequence = sequence(message.sequence)?;
+    charge(state, Limit::Heartbeat, message.server_id, sequence, &row)?;
     let is_active = license.state == LicenseState::Active;
     // The key was replaced: another server may have the license by now.
     if is_active && !license.is_bound {
@@ -410,7 +433,7 @@ async fn delist(
 }
 
 async fn remove_server(state: &AppState, id: &str, headers: &HeaderMap, body: &[u8]) -> Answer<()> {
-    let (message, _) = from_server(state, id, headers, body, |message: &Delist| {
+    let (message, _, _) = from_server(state, id, headers, body, |message: &Delist| {
         message.server_id
     })
     .await?;

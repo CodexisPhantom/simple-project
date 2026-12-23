@@ -32,6 +32,7 @@ use crate::account::{
     no_store,
 };
 use crate::app::AppState;
+use crate::rate_limit::{Limit, Limited};
 use crate::{Error, Result};
 
 /// Length of a refresh token before its base64url text.
@@ -78,11 +79,24 @@ enum Refusal {
     /// The refresh token is unknown, used up, revoked or expired.
     Token,
     Busy,
+    Limited(Limited),
     Failed(Error),
 }
 
-impl<E: Into<Error>> From<E> for Refusal {
-    fn from(error: E) -> Self {
+impl From<Limited> for Refusal {
+    fn from(limited: Limited) -> Self {
+        Self::Limited(limited)
+    }
+}
+
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<sqlx_core::Error> for Refusal {
+    fn from(error: sqlx_core::Error) -> Self {
         Self::Failed(error.into())
     }
 }
@@ -94,6 +108,7 @@ impl IntoResponse for Refusal {
             Self::EmailNotVerified => json_error(StatusCode::FORBIDDEN, "email_not_verified"),
             Self::Token => json_error(StatusCode::UNAUTHORIZED, "invalid_token"),
             Self::Busy => busy(),
+            Self::Limited(limited) => limited.into_response(),
             Self::Failed(error) => {
                 tracing::error!(event = "session_error", error = %error, "session request failed");
                 internal_error()
@@ -143,6 +158,11 @@ async fn login(
         Ok(Json(request)) => request,
         Err(rejection) => return json_rejection_error(&rejection),
     };
+    // Known or not, an address has its limit, so the limit tells nothing.
+    let address = request.email.to_lowercase();
+    if let Err(limited) = state.limiter.take(Limit::LoginAccount, address) {
+        return limited.into_response();
+    }
     let caller = Caller::new(&extensions, &headers);
     match log_in(&state, &request.email, request.password.into(), &caller).await {
         Ok(tokens) => Json(tokens).into_response(),
@@ -239,17 +259,12 @@ async fn check_password(
     password: Zeroizing<String>,
     hash: String,
 ) -> Answer<Option<PasswordCheck>> {
-    let Ok(permit) = state.hash_semaphore.clone().try_acquire_owned() else {
-        return Err(Refusal::Busy);
-    };
     let params = state.password_params;
-    let checked = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        account::verify_password(&password, &hash, &params)
-    })
-    .await
-    .map_err(|error| Error::PasswordHash(error.to_string()))?;
-    match checked {
+    let checked = state
+        .hash_slots
+        .run(move || account::verify_password(&password, &hash, &params))
+        .await;
+    match checked.ok_or(Refusal::Busy)? {
         Ok(check) => Ok(Some(check)),
         Err(Error::PasswordMismatch) => Ok(None),
         Err(error) => Err(error.into()),
@@ -390,6 +405,8 @@ async fn rotate(state: &AppState, token: &str, caller: &Caller) -> Answer<Tokens
         id: row.try_get("id")?,
         chain,
     };
+    // Before the token is used up: whoever is refused here can come back with it.
+    state.limiter.take(Limit::Refresh, &old.chain)?;
     query(
         "UPDATE session.session SET revoked_at = to_timestamp($2::bigint / 1000.0), \
              last_used_at = to_timestamp($2::bigint / 1000.0) WHERE id = $1::text::uuid",
@@ -438,6 +455,9 @@ async fn revoke(State(state): State<AppState>, headers: HeaderMap) -> Response {
 
 async fn end_session(state: &AppState, headers: &HeaderMap) -> Answer<()> {
     let claims = bearer(state, headers).ok_or(Refusal::Token)?;
+    state
+        .limiter
+        .take(Limit::Revoke, claims.account.to_le_bytes())?;
     let chain = format!("{:032x}", claims.session);
     let mut tx = state.pool.begin().await?;
     lock_chain(&mut tx, &chain).await?;
