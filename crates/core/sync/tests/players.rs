@@ -288,6 +288,44 @@ fn a_lossy_link_still_shows_the_right_place() {
     assert_eq!(server.rejects.get(), 0);
 }
 
+/// The client compares the state in an echo with what it said in the update the echo names.
+#[test]
+fn an_echo_does_not_name_an_update_that_came_too_late() {
+    let stale = PlayersConfig::default().limits.stale_ticks;
+    let mut server = Server::new();
+    let mut client = server.join(1, 0);
+    client.step = 0.1;
+    server.ticks(5, std::slice::from_mut(&mut client));
+
+    let mut said = Vec::new();
+    // Just in time, too late, and in time again.
+    for (tick, late) in [(6, stale), (7, stale + 1), (8, stale)] {
+        let mut buffer = [0; MAX_DATAGRAM_PAYLOAD];
+        let update = client.act(Tick(tick), &mut buffer).expect("an update");
+        said.push((tick as u16, client.walked_to()));
+        let (players, world) = (&mut server.players, server.world.world_mut());
+        let now = Tick(tick + late);
+        assert!(players.receive_datagram(world, client.id, update, now));
+
+        let mut echo = None;
+        players.send(server.world.world(), now, |_, datagram| {
+            echo.get_or_insert_with(|| datagram.to_vec());
+        });
+        let echo = echo.expect("an echo");
+        let received = client.replica.receive(&echo).expect("readable");
+        let (input, state) = (received.input.expect("an echo"), received.records[0].state);
+        let expected = if late > stale {
+            said[0]
+        } else {
+            said[said.len() - 1]
+        };
+        assert_eq!(input, expected.0);
+        let off = (position(&state)[0] - expected.1).abs();
+        assert!(off < 0.02, "{off} m from what it said in tick {input}");
+    }
+    assert_eq!(server.rejects.get(), 0);
+}
+
 #[test]
 fn a_teleporter_loses_its_ped_and_then_its_session() {
     let mut server = Server::new();
