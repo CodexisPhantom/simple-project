@@ -13,7 +13,7 @@ use sixm_security::services::info;
 use sixm_security::{Accounts, ServerIdentity};
 
 const SETTINGS: &str = "[server]\nname = \"Nights\"\ndescription = \"Slow \\\"cars\\\" only\"\n\
-                        tags = [\"rp\"]\nmax_players = 2\naccounts = \"optional\"\n";
+                        tags = [\"rp\"]\nmax_players = 3\naccounts = \"optional\"\n";
 
 /// The whole answer to `request`.
 fn answer(address: &str, request: &str) -> String {
@@ -41,7 +41,7 @@ async fn anybody_may_ask_what_the_server_is() {
     assert_eq!(said.description, "Slow \"cars\" only");
     assert_eq!(said.tags, ["rp"]);
     assert_eq!(said.accounts, Accounts::Optional);
-    assert_eq!((said.players_online, said.max_players), (0, 2));
+    assert_eq!((said.players_online, said.max_players), (0, 3));
     let identity = ServerIdentity::load_or_create(&server.folder.join("server-identity.toml"));
     let key = *identity.expect("its key").public_key().as_bytes();
     assert_eq!(said.key(), Some(key));
@@ -49,8 +49,9 @@ async fn anybody_may_ask_what_the_server_is() {
     let _ann = Client::join(&address, "ann").await;
     assert_eq!(ask().players_online, 1);
     let _bob = Client::join(&address, "bob").await;
+    let _carl = Client::join(&address, "carl").await;
     let full = Client::greet(&address, Some("eve"), None).await.err();
-    assert!(full.is_some(), "a third player on a server for two");
+    assert!(full.is_some(), "a fourth player on a server for three");
 
     let page = answer(&address, "GET /info.json?x=1 HTTP/1.1\r\nhost: a\r\n\r\n");
     assert!(page.starts_with("HTTP/1.1 200 "), "{page}");
@@ -94,12 +95,11 @@ fn a_mistake_in_the_settings_stops_the_start() {
         assert!(!ended.status.success());
         String::from_utf8_lossy(&ended.stderr).into_owned()
     };
-    let said = start("[server]\nmax_players = 12\n");
+    let said = start("[server]\nmax_players = 0\n");
     assert!(
-        said.contains("[server] max_players is 12, and has to be a power of two"),
+        said.contains("[server] max_players must be at least 1"),
         "{said}"
     );
-    assert!(said.contains("such as 16"), "{said}");
     let said = start("[server]\nname = \"\"\n");
     assert!(said.contains("[server] name must have"), "{said}");
     std::fs::write(folder.join("server-identity.toml"), "identity_key = \"\"\n").expect("written");

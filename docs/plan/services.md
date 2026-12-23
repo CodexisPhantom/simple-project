@@ -184,7 +184,7 @@ The operator says it in `[server] accounts`:
 | `off` | is a guest: the ticket is not looked at | is a guest |
 
 A ticket that is there and not good is refused, also with `optional`: nobody becomes a guest without knowing. The
-number of places is `[server] max_players`, a power of two up to 1024.
+number of places is `[server] max_players`, any positive number.
 
 The decision lives in `sixm_security::admission::Gate` and is called by `sixm-server` for every join, so it is
 testable without a game or a network. It needs no word from the services.
@@ -1060,7 +1060,7 @@ name = "My server"
 description = ""
 region = "other"
 tags = []
-max_players = 32                  # a power of two up to 1024
+max_players = 32                  # any positive number
 accounts = "optional"             # required | optional | off
 public_info = true                # GET /info.json
 address = "203.0.113.7:30210"     # only for the master list; without it the server is not there

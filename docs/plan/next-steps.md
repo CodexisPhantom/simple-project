@@ -9,8 +9,8 @@ The launcher, the server, scripting and the central services are written, with t
 **Nothing has run in the game or been used by hand on a Windows computer yet.** Most open issues wait for exactly that:
 their code is merged as "Part of #n", and what is missing is a run by hand.
 
-There was no load test of a game server with many clients. The largest run had 8 bots over a slow link. 1024 places is
-the size of a table, not a promise.
+There was no load test of a game server with many clients. The largest run had 8 bots over a slow link. The world has
+room for 2048 entities, players included; how many players a machine carries is not known.
 
 ## 1. What can be tested now
 

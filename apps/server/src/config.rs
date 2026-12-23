@@ -22,10 +22,6 @@ use sixm_sync::{CreateConfig, EnvironmentConfig, PlayersConfig, SnapshotConfig};
 
 use crate::spawns::SpawnEntry;
 
-/// The most `[server] max_players` may be: half of the entities of the world, so that everybody has a
-/// ped and there is room for as many vehicles.
-const MOST_PLAYERS: u16 = 1024;
-
 /// `[server]` settings: all of it is for the operator to decide.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -38,7 +34,7 @@ pub struct OperatorSettings {
     pub region: String,
     /// At most 8, of at most 16 characters.
     pub tags: Vec<String>,
-    /// Places on the server, a power of two.
+    /// Places on the server: any positive number.
     pub max_players: u16,
     /// Whether players need a SixM account: `required`, `optional` or `off`.
     pub accounts: Accounts,
@@ -61,22 +57,6 @@ impl Default for OperatorSettings {
             public_info: true,
             address: None,
         }
-    }
-}
-
-impl OperatorSettings {
-    /// What is wrong with the number of players.
-    pub fn check_max_players(&self) -> Result<(), String> {
-        let most = self.max_players;
-        if most.is_power_of_two() && most <= MOST_PLAYERS {
-            return Ok(());
-        }
-        // Up, unless that is too many.
-        let near = most.checked_next_power_of_two().unwrap_or(MOST_PLAYERS);
-        Err(format!(
-            "max_players is {most}, and has to be a power of two up to {MOST_PLAYERS}, such as {}",
-            near.min(MOST_PLAYERS)
-        ))
     }
 }
 
@@ -336,7 +316,7 @@ mod tests {
             (server.max_players, server.accounts),
             (32, Accounts::Optional)
         );
-        assert!(server.public_info && server.check_max_players().is_ok());
+        assert!(server.public_info);
     }
 
     #[test]
@@ -362,30 +342,6 @@ mod tests {
         std::fs::write(&path, "[server]\nacounts = \"required\"\n").expect("written");
         assert!(ServerSections::load(&path).is_err());
         std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn places_are_a_power_of_two() {
-        let check = |max_players| {
-            let settings = OperatorSettings {
-                max_players,
-                ..OperatorSettings::default()
-            };
-            settings.check_max_players()
-        };
-        for good in [1, 2, 64, 1024] {
-            assert_eq!(check(good), Ok(()));
-        }
-        for (wrong, near) in [
-            (0, 1),
-            (12, 16),
-            (1025, 1024),
-            (2048, 1024),
-            (u16::MAX, 1024),
-        ] {
-            let error = check(wrong).expect_err("refused");
-            assert!(error.ends_with(&format!("such as {near}")), "{error}");
-        }
     }
 
     #[test]

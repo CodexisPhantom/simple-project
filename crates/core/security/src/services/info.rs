@@ -58,7 +58,7 @@ pub fn are_tags(tags: &[String]) -> bool {
 }
 
 impl ServerInfo {
-    /// What is wrong with the texts, for the operator who wrote them and for a launcher, which shows
+    /// What is wrong with it, for the operator who wrote them and for a launcher, which shows
     /// them as they are.
     pub fn problem(&self) -> Option<&'static str> {
         if !is_text(&self.name, MAX_NAME_CHARS) {
@@ -71,7 +71,10 @@ impl ServerInfo {
         if !is_text(&self.region, MAX_REGION_CHARS) {
             return Some("region must have 1 to 16 characters");
         }
-        (!are_tags(&self.tags)).then_some("tags must be at most 8, of 1 to 16 characters each")
+        if !are_tags(&self.tags) {
+            return Some("tags must be at most 8, of 1 to 16 characters each");
+        }
+        (self.max_players == 0).then_some("max_players must be at least 1")
     }
 
     /// The identity key, if it is one.
@@ -134,7 +137,8 @@ mod tests {
         };
         assert_eq!((good.problem(), good.key()), (None, None));
         type Change = fn(&mut ServerInfo);
-        let wrong: [(&str, Change); 6] = [
+        let wrong: [(&str, Change); 7] = [
+            ("max_players", |it| it.max_players = 0),
             ("name", |it| it.name = " ".to_owned()),
             ("name", |it| it.name = "a\nb".to_owned()),
             ("description", |it| it.description = "\u{1b}[2J".to_owned()),
