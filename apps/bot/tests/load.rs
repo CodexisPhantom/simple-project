@@ -61,6 +61,14 @@ fn three_steps_give_three_rows_and_a_forced_overload_ends_the_first() {
         let empty: Vec<_> = row.iter().filter(|(_, value)| value.is_null()).collect();
         assert!(empty.is_empty(), "{empty:?}: {said}");
         assert!(step["script_mean_us"].as_f64() > Some(0.0), "{said}");
+        // The steps of the server add up to its tick.
+        let of_tick = step["tick_steps_pct_of_tick"].as_f64().expect("told");
+        assert!((95.0..=105.0).contains(&of_tick), "{of_tick}: {said}");
+        assert_eq!(
+            step["tick_steps"].as_object().map(|it| it.len()),
+            Some(8),
+            "{said}"
+        );
         // What the bots got is what the server says it sent.
         let got = step["bots_rx_bytes_per_s"].as_f64().expect("bots");
         let sent = step["server_tx_bytes_per_s"].as_f64().expect("server");

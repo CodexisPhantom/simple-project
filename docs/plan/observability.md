@@ -565,6 +565,15 @@ One snapshot type, five writers:
    is computed from. The server numbers come from `buckets` on its console; memory and CPU time of
    both processes come from the operating system. The movement is scripted: there are no recordings
    yet. `sixm-bot --help` says how to run it.
+
+   Each step of `summary.json` also ranks the eight steps of the tick (`tick_steps`, what the `perf`
+   command shows, taken from that step alone) and says how much of the tick they make up. The tick is
+   not all of the server. For the rest, take a CPU profile of the whole process while a step is
+   measured, with a release build: on macOS `xcrun xctrace record --template 'Time Profiler'
+   --attach $(pgrep -n sixm-server) --time-limit 5s` (part of Xcode, counts running threads only),
+   on Linux `perf record -F 999 -g -p $(pgrep -n sixm-server) -- sleep 5` and then
+   `perf report --no-children`. `/usr/bin/sample` needs no Xcode, but it counts a thread blocked in
+   a system call like a running one, so its shares are not shares of CPU time.
 5. **`sixm-services`.** `GET /metrics` in the text format of Prometheus, on an address of its own.
 
 ## 6. The D1 position log
