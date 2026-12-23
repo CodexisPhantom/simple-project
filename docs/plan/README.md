@@ -42,12 +42,13 @@ loading ViceHook or Kerosene at runtime ([ADR-0003](decisions/0003-rust-only.md)
 | [ui.md](ui.md) | CEF UI pages, compositing, focus, script-UI bridge |
 | [game-adapter.md](game-adapter.md) | `sixm-host` and `sixm-gta6`: discovery, build data, invoker, tick, spawning |
 | [launcher.md](launcher.md) | layer detection, install, updates, connect, log export |
-| [services.md](services.md) | accounts, license keys, master list |
+| [services.md](services.md) | accounts, join tickets, master list |
 | [security.md](security.md) | threat model and controls |
 | [observability.md](observability.md) | logs, dumps, metrics, record/replay |
 | [risks.md](risks.md) | R1-R9 |
 | [milestones.md](milestones.md) | M0-M10 and Later |
-| [decisions/](decisions/) | ADR-0001 to ADR-0040 (ADR-0001 to ADR-0018 are D1-D18; later numbers are added as decisions are made) |
+| [next-steps.md](next-steps.md) | Where the work stands, what can be tested now, what can go on side by side |
+| [decisions/](decisions/) | ADR-0001 to ADR-0041 (ADR-0001 to ADR-0018 are D1-D18; later numbers are added as decisions are made) |
 | [research/third-party.md](research/third-party.md) | digest of the submodules |
 | [../bootstrap/answers-A.md](../bootstrap/answers-A.md) | owner's answers to the digest's open questions |
 
@@ -105,9 +106,8 @@ One term per concept. Seed from `docs/bootstrap/00-context.md` §6, extended.
 **Services**
 - **Account**: a SixM identity (email + password).
 - **Session token**: a short-lived signed proof of an account.
-- **Join ticket**: a short-lived proof, issued only for a licensed server, that an account may join it.
-- **License key**: the 32-byte secret issued once to an operator; it authorises requests about its own license (fetch a certificate, rotate the bound key) and signs nothing.
-- **License certificate**: the services' signature over the license id, the server's identity key, the validity and the maximum players; presenting it is what lifts developer mode and lists the server, and heartbeats are signed by the server's identity key ([services.md](services.md) §5).
-- **Developer mode**: a server without a license key, capped at 8 players.
-- **Dev auth mode**: a server setting that accepts unauthenticated local names, for development (developer mode only).
-- **Master list**: the services' list of licensed servers; **heartbeat**: a server's periodic report to it.
+- **Join ticket**: a short-lived proof of an account, for one server.
+- **Server identity**: the key pair a server makes for itself; players and services know it by the public half ([services.md](services.md) §5).
+- **Guest**: a player without an account, known by a name that nothing proves. The operator decides whether guests may join.
+- **Developer mode**: a server that starts unsigned resources (`sv_dev_mode`). It says nothing about players.
+- **Master list**: the services' list of servers that asked to be on it; **heartbeat**: a server's periodic report to it.
