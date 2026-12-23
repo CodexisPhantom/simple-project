@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Moves `staged` to `target` in one step. What was there is at `backup` afterwards, and who may do
 /// what with it holds for the new file, as on Windows.
@@ -37,19 +37,16 @@ pub(crate) fn running(_exe_name: &str, _root: &Path) -> io::Result<Option<u32>> 
 /// Waits until a process of this user has ended, and returns whether it has.
 pub(crate) fn wait_for_end(pid: u32, patience: Duration) -> io::Result<bool> {
     const LOOK: Duration = Duration::from_millis(50);
-    let started = Instant::now();
-    loop {
+    for _ in 0..=patience.as_millis() / LOOK.as_millis() {
         // Signal 0 only asks. Whatever goes wrong otherwise, there is nothing to wait for.
         let mut ask = Command::new("kill");
         let ask = ask.args(["-0", &pid.to_string()]).stderr(Stdio::null());
         if !ask.status()?.success() {
             return Ok(true);
         }
-        if started.elapsed() >= patience {
-            return Ok(false);
-        }
         thread::sleep(LOOK);
     }
+    Ok(false)
 }
 
 /// Who opens the links of this user. A desktop file does it on Linux, which is for M10.
