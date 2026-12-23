@@ -441,9 +441,21 @@ the same primitive); the pinned root keys and the certificate and manifest schem
    install is a refusal, not an install.
 6. `[cef]`, when the plan includes it, is downloaded, verified and unpacked by the launcher
    itself (§8, M5-012); never by the client DLL.
-7. Only after a step succeeds: record `updates.last_check`, the manifest hash and
-   `updates.last_sequence` for this channel. A refused manifest never moves the recorded
-   sequence.
+7. As soon as a manifest is accepted: record `updates.last_check`, its hash and its `sequence` for
+   this channel, whether or not the download that follows works. Waiting for the install would leave
+   room for an older manifest in between. A refused manifest never moves the recorded sequence.
+
+**When.** At the start (if the user wants it) and on "Look for updates now" the launcher only asks.
+Installing happens on "Install" or "Update" in the client row of Home, or on the way to a server: the
+first stop of the trip gets a missing client, a newer one that the launcher knows of, and a bundle the
+client reported as broken, with a percentage and a way back. Without an answer from the server a client
+that is there is started as it is. Without a client the user is told to try again or to install later;
+everything but a start keeps working.
+
+**Where from.** `<address>/channels/<channel>/<file>`, over HTTPS, with the certificates the system
+trusts. The address is fixed when the launcher is built, in the variable `SIXM_UPDATE_URL`. A build
+without it has no update server and says so in Settings. Every wait of the client for the server ends
+after 10 s, and nothing limits the whole file: a slow line gets there too.
 
 A failed signature, a truncated download, or an implausible `size` leaves the installed DLL in
 place and reports; the launcher never installs from a partial or unverified artifact.
@@ -495,11 +507,10 @@ the client loads it by full path; layout, process model and the texture path are
   on a failed check the client writes `cef-status.toml` atomically (`state`, `expected`, `found`,
   and `bad_file` for a hash failure) in the install root; there is no IPC and no polling. The
   launcher reads that file at startup and again before Play is enabled. While it reports a repair
-  pending (`missing`, `mismatch` or `corrupt`) Play is gated: the button stays disabled with the
-  reason named (`state`, `expected`/`found`, `bad_file`) and the repair action (the `Step::Cef`
-  download, verify and install above) is offered. The one way past the gate is the explicit
-  "Play without UI repair" action, which warns that UI stays *Dormant* for that session until the
-  bundle is repaired and the client rejoins; it never silently downloads anything. A successful
+  pending (`missing`, `mismatch` or `corrupt`) a start repairs the bundle first (the `Step::Cef`
+  download, verify and install above), visibly, as the first stop of the trip. When that fails the
+  start ends, the reason is named, and "Start anyway" is the one way past it: UI stays *Dormant* for
+  that session until the bundle is repaired and the client rejoins. A repair removes the status file. A successful
   client check writes no status file, which clears the gate.
 - Verified against `[cef].sha256` and `[cef].size` before unpacking, unpacked to a temp directory,
   renamed into place. Unpacking is defensive: entry paths must stay under the temp directory (no
@@ -857,6 +868,7 @@ apps/launcher/
       jobs.rs              work on another thread, its result between two frames
       layer.rs  diagnostics.rs  links.rs
       trip.rs              checks, start, and a look at the game until it is over
+      update.rs            the HTTPS UpdateSource, and what an update does to window and settings
     update_apply.rs        the --apply-update helper command
     scenery.rs             the pictures behind the window, scaled on a thread of their own
     screens.rs             screen enum and transitions; no policy
@@ -885,6 +897,7 @@ crates/adapters/layers/
     digest.rs              SHA-256 of a file
     manifest.rs            manifest schema, TRUST_ANCHORS, verify + channel rules
     update.rs              UpdateSource trait, download, hash and size checks     [install]
+    cef.rs                 the browser bundle: unpack, receipt, old versions     [install]
     process.rs             ProcessProbe trait, layer-running gate                [install]
     links.rs               the program of sixm:// links, the hand-over to a running launcher [install]
     start.rs               program, arguments, folder and environment of a start [install]
@@ -896,7 +909,7 @@ crates/adapters/layers/
     platform/windows.rs    ReplaceFileW/MoveFileExW, Toolhelp process probe, ACL
     platform/unix.rs       the same functions for Linux; prefix path mapping and XDG handler later
   tests/
-    detect.rs  pe.rs  shadow.rs  config.rs  install.rs  manifest.rs  handoff.rs  status.rs  report.rs
+    detect.rs  pe.rs  shadow.rs  config.rs  install.rs  manifest.rs  update.rs  handoff.rs  status.rs  report.rs
 ```
 
 `data/layers/` at the repo root holds the profile files (`larp.toml`, `larp-amd.toml`,
@@ -994,13 +1007,22 @@ pub fn verify(bytes: &[u8], signature: &[u8], anchors: &[TrustAnchor], request: 
 
 // sixm-layers::update            (feature = "install")
 pub trait UpdateSource {                        // injected: http in the app, files in tests
-    fn fetch(&self, channel: Channel, name: &str) -> Result<Vec<u8>, SourceError>;
+    fn open(&self, channel: Channel, name: &str) -> io::Result<Body>;   // a length and a reader
 }
+pub fn fetch_manifest(source: &dyn UpdateSource, anchors: &[TrustAnchor], request: &Request<'_>)
+    -> Result<(Manifest, Accepted), Error>;
 pub enum Step { Launcher, Client, Cef }
-pub struct Plan { pub steps: Vec<Step>, pub manifest_sha: Digest }
-pub fn plan_update(installed: &Installed, manifest: &Manifest, own: Version) -> Plan;
-pub fn download(source: &dyn UpdateSource, artifact: &Artifact, into: &Path)
-    -> Result<PathBuf, UpdateError>;
+pub struct Present { pub client: Option<FileDigest>, pub cef: Option<Version>, pub needs_cef: bool }
+pub fn plan_update(present: &Present, manifest: &Manifest, own: &Version) -> Vec<Step>;
+pub fn download(source: &dyn UpdateSource, channel: Channel, remote: Remote<'_>, into: &Path,
+                progress: &mut dyn FnMut(u64) -> bool) -> Result<PathBuf, Error>;
+
+// sixm-layers::cef               (feature = "install")
+pub fn install(archive: &Path, artifact: &Artifact, build: &Version, root: &Path)
+    -> Result<PathBuf, Error>;
+pub fn is_whole(root: &Path, version: &Version) -> bool;
+pub fn remove_others(root: &Path, keep: Option<&Version>);
+impl CefStatus { pub fn read(data: &Path) -> Option<Self>; }
 
 // sixm-layers::process           (feature = "install")
 pub trait ProcessProbe { fn running(&self, exe_name: &str, root: &Path) -> io::Result<Option<u32>>; }
@@ -1125,6 +1147,8 @@ auto_check_on_start = true
 last_check = "2026-02-14T09:03:11Z"
 last_sequence_stable = 42       # per channel; the anti-rollback floor of §7.1
 last_sequence_beta = 0
+manifest_sha256_stable = "4be1…"  # of that manifest: a second one with the same number is refused
+manifest_sha256_beta = ""
 
 [report]
 include_dumps = true
@@ -1376,4 +1400,6 @@ No hot-path benchmark: the launcher has no per-frame work. Its measurable budget
     launcher may replace its own binary outside a package manager's knowledge. M10.
 11. Default server port: resolved, `sixm_proto::DEFAULT_PORT = 30210` (initial; chosen not to clash with a FiveM server on 30120 on the same host), owned by [networking.md](networking.md).
 12. Launch file read side: resolved, `sixm-host` consumes it through `sixm-layers::handoff` at start-up (after logging, on the worker thread) and passes the `ConnectTarget` to `sixm-client-core::connect`; issue M5-019 implements it, and [game-adapter.md](game-adapter.md) §3 places it in the process (§9.2).
-13. One `config.toml` shared by launcher and client: resolved, kept as one file with per-section ownership.
+13. **The address of the update server.** Nothing depends on it but the release build, which sets
+    `SIXM_UPDATE_URL` (§7.3). Choose it before the first release.
+14. One `config.toml` shared by launcher and client: resolved, kept as one file with per-section ownership.
