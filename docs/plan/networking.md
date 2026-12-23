@@ -734,9 +734,24 @@ for a lost `EntityExit`. Entry is the mirror image: an entity entering the set f
 snapshot record. The interest diff therefore drives both messages; snapshot building never invents a
 spawn.
 
-Cost and cadence: `SpatialGrid::nearest` over 2 048 entities visits ≤ 9 cells and sorts a bounded
-candidate list. The **set is recomputed at 5 Hz**, not per snapshot: interest changes slowly at walking
-speed and 20 Hz selection would cost 3 ms/s per client for no visible gain (initial, tune in M9).
+Cost and cadence: `SpatialGrid::nearest_where` over 2 048 entities visits ≤ 9 cells and keeps the best
+N in the buffer of the caller. It drops entities of another bucket while it searches, so the buffer
+never grows and a crowd in another bucket costs one comparison each. The **set is recomputed at 5 Hz**,
+not per snapshot: interest changes slowly at walking speed. At 128 clients that is 22 selections per
+tick. Measured on a development machine (Apple silicon, one core, not the reference server):
+
+| Bench | Layout | Time | 22 per tick |
+|---|---|---|---|
+| `grid_nearest_64` | 2 048 peds, 25 m apart | 1.4 µs | |
+| `grid_nearest_64_crowded` | 2 048 peds, all in the nine cells | 9.6 µs | |
+| `grid_nearest_64_of_4096` | 4 096 peds, 25 m apart | 1.4 µs | |
+| `grid_nearest_64_of_4096_crowded` | 4 096 peds, all in the nine cells | 21 µs | |
+| `interest_select_2048` | 2 048 entities over 700 m | 13 µs | 0.29 ms |
+| `interest_select_2048_crowded` | 2 048 within 100 m, three in four in another bucket | 21 µs | 0.46 ms |
+
+The share of the tick with 128 real sessions comes from the step-up run of M9-003; `n_ped` and
+`n_vehicle` stay initial until then, because bandwidth and the render limit of the game bound them, not
+this cost.
 
 ## 9. Interpolation on the observer
 
@@ -1332,6 +1347,7 @@ impl SpatialGrid {
     pub fn remove(&mut self, id: EntityId);
     /// Searches the 3x3 cells around `center`: complete up to one cell size, no further than two.
     pub fn nearest(&self, center: [f32; 3], kind: EntityKind, want: usize, out: &mut Vec<Neighbor>) -> usize;
+    pub fn nearest_where(&self, center: [f32; 3], kind: EntityKind, want: usize, accept: impl Fn(EntityId) -> bool, out: &mut Vec<Neighbor>) -> usize;
 }
 
 // sixm-world::tick
@@ -1630,9 +1646,9 @@ Sizes: S = one issue, M = one or two issues for one person plus AI within 1–3 
 | 10 | queue full and empty, tick timing | 30 Hz over 10 000 ticks, drift under one tick | 8 bots idle for 10 min | `world_tick_empty` ≤ 50 µs |
 | 11 | fake game trait coverage | bot connects and appears to a second bot | idle then walk | — |
 | 12 | — | non-loopback QUIC, 60 s, 0 drops at 1 % loss | this test is itself a bot run | — |
-| 13 | generation reuse, grid insert, remove, nearest | nearest-N over 2 048 entities against brute force | — | `grid_nearest_64` ≤ 50 µs |
+| 13 | generation reuse, grid insert, remove, nearest | nearest-N over 2 048 entities against brute force | — | `grid_nearest_64` ≤ 50 µs, also with 4 096 entities |
 | 14 | each check: speed, teleport, state change, silence | a violating bot is frozen and revoked | cheating-bot scenario | `validate_update` ≤ 200 ns |
-| 15 | always-include rules, hysteresis at the boundary | a client's set stable across 200 ticks | two bots crossing at 1 m | `interest_select_2048` ≤ 50 µs |
+| 15 | always-include rules, hysteresis at the boundary | a client's set stable across 200 ticks | two bots crossing at 1 m | `interest_select_2048` ≤ 50 µs, also crowded |
 | 16 | ack window, ring eviction, full resend on a stale baseline | 1 % loss: no state older than 1.6 s | 8 bots, 1 % loss, 5 min | `snapshot_build_128` ≤ 1.5 ms per tick |
 | 17 | sampling between samples, extrapolation cap, delay adaptation | 100 ms RTT: no stall in the bot log | recorded trace replay | `interp_sample` ≤ 100 ns |
 | 18 | handle map, entity table | spawn and despawn inside 2 s | — | — |

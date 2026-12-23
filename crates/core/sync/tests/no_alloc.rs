@@ -160,6 +160,12 @@ fn no_alloc_in_the_selection_of_a_set() {
         let position = [index as f32 * 0.5 - 50.0, 5.0, 0.0];
         town.world.spawn(kind, 1, position, 0.0, 0).expect("room");
     }
+    // Nearer to the player, in another bucket, and many times what a set holds.
+    for index in 0..600 {
+        let position = [index as f32 * 0.1 - 30.0, 0.0, 0.0];
+        let spawned = town.world.spawn(EntityKind::Ped, 1, position, 0.0, 7);
+        spawned.expect("room");
+    }
     let mut occupants = Occupants::default();
     occupants.refresh(&town.world);
     let mut set = InterestSet::new(&SnapshotConfig::default(), InterestConfig::default());
