@@ -724,10 +724,11 @@ and `--no-dumps`. This document owns only the launcher's share of it.
   entry that cannot be redacted; the screen says so before writing (§10 above).
 - A minidump warning is shown on the same screen: a dump contains process memory, which is why §8
   offers `--no-dumps` and why the checkbox defaults to on only after a crash.
-- Upload (M8, [M8-021](issues/M8-021-diagnostics-report-upload.md)): a separate **Send to SixM** button on the
-  same screen, enabled only when logged in. It shows the consent text (what the zip holds, that a
+- Upload (M8, [M8-021](issues/M8-021-diagnostics-report-upload.md)): a separate **Send it to SixM** button on the
+  same screen, there once the zip is written and only when logged in. It shows the consent text (what the zip holds, that a
   minidump holds process memory, the 30-day retention, who can read it) and uploads only after the
   user confirms, through `ServicesClient::upload_diagnostics`. Nothing is ever sent automatically.
+  The answer has the number of the report, which the screen shows for a question to somebody who helps.
 
 ## 11. UI screens (Slint)
 
