@@ -16,7 +16,7 @@ name = "Vice Beach Roleplay"          # up to 64 characters
 description = "Serious roleplay."     # one line, up to 500 bytes
 region = "eu-west"                    # any text, up to 16 characters
 tags = ["rp", "english"]              # up to 8, of up to 16 characters
-max_players = 64                      # 1, 2, 4, 8, ... up to 1024; 32 if you leave it out
+max_players = 64                      # any positive number; 32 if you leave it out
 accounts = "optional"                 # required, optional or off
 public_info = true                    # false: /info.json is off
 
@@ -33,7 +33,10 @@ bind = "0.0.0.0:30210"
 A name is easily changed. Bans, and rights for one player, only hold for accounts, so choose `required` if you need
 them to.
 
-The server does not start with a setting that cannot work, such as `max_players = 12`, and says why.
+The server does not start with a setting that cannot work, such as `max_players = 0`, and says why.
+
+The world has room for 2048 players, cars and other peds together. Nobody can join once it is full, whatever
+`max_players` says. How many players a machine carries well has not been measured yet.
 
 Resources, rights and limits of scripts are in `server.cfg`: see the
 [guide for resources](resource-developer-guide.md). A server is in developer mode, which starts unsigned resources,

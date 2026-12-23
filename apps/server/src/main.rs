@@ -53,7 +53,7 @@ use sixm_security::{Accounts, Bans, Gate, PublicKeySet, ServerIdentity};
 use sixm_sync::{Creator, Environment, ModelList, Players};
 use sixm_telemetry::metrics::{Registry, names};
 use sixm_telemetry::{Console, SystemClock, console};
-use sixm_world::World;
+use sixm_world::{MAX_ENTITIES, World};
 
 use crate::config::ServerSections;
 use crate::listing::Listing;
@@ -115,11 +115,6 @@ fn main() -> ExitCode {
         }
     };
 
-    if let Err(error) = sections.server.check_max_players() {
-        eprintln!("error: [server] {error}");
-        return ExitCode::from(1);
-    }
-
     let server_cfg = match server_cfg::load(&path) {
         Ok(server_cfg) => server_cfg,
         Err(error) => {
@@ -165,6 +160,13 @@ fn main() -> ExitCode {
     );
     let gate = gate.with_bans(bans.clone());
     tracing::info!(accounts = accounts.label(), max_players, "who may join");
+    if usize::from(max_players) >= MAX_ENTITIES {
+        tracing::warn!(
+            max_players,
+            MAX_ENTITIES,
+            "more places than the world has room for: nobody can join once it is full"
+        );
+    }
     let folder = path.parent().unwrap_or(Path::new(""));
     let more = args.resource.as_deref();
     let resources = resources::resources(folder, server_cfg, more, bans.clone());
