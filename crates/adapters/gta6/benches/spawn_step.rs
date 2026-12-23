@@ -1,4 +1,4 @@
-//! Criterion benchmark of a tick in which the game works on one ped (game-adapter.md §14).
+//! Criterion benchmarks of a tick in which the game works on one ped or one vehicle (game-adapter.md §14).
 //!
 //! Run with `cargo bench -p sixm-gta6 --bench spawn_step`. The game is made up, as in `invoker_call`.
 
@@ -15,9 +15,9 @@ use sixm_gta6::{SpawnMetrics, SpawnRequest, Spawner};
 use sixm_telemetry::SystemClock;
 use sixm_telemetry::metrics::Registry;
 
-fn spawn_step(criterion: &mut Criterion) {
+fn poll(criterion: &mut Criterion, name: &str, kind: EntityKind) {
     let mut data = made_up::data();
-    data.spawn.ped.task_type = TYPE;
+    (data.spawn.ped.task_type, data.spawn.vehicle.task_type) = (TYPE, TYPE);
     // It never ends, and is never late.
     data.spawn.timeout_frames = 1 << 40;
     let heap = Heap::with_program(&data.program);
@@ -29,7 +29,7 @@ fn spawn_step(criterion: &mut Criterion) {
     let metrics = SpawnMetrics::register(&Registry::new()).expect("new names");
     let mut spawner = Spawner::new(&data, heap.image(), metrics, Arc::new(SystemClock));
     let request = SpawnRequest {
-        kind: EntityKind::Ped,
+        kind,
         // The natives answer with their first argument, so this is the task they return.
         model: ModelKey(heap.at(OBJECT) as u64),
         position: Vec3::default(),
@@ -45,9 +45,14 @@ fn spawn_step(criterion: &mut Criterion) {
     };
     // It asks for the model, and then calls the native.
     assert_eq!((tick(), tick()), (0, 1));
-    criterion.bench_function("spawn_step", |bencher| {
+    criterion.bench_function(name, |bencher| {
         bencher.iter(|| assert_eq!(tick(), 1));
     });
+}
+
+fn spawn_step(criterion: &mut Criterion) {
+    poll(criterion, "spawn_step", EntityKind::Ped);
+    poll(criterion, "vehicle_poll", EntityKind::Vehicle);
 }
 
 criterion_group! {
