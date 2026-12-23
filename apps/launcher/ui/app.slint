@@ -402,8 +402,8 @@ export component App inherits Window {
                         layer: root.layer.name;
                         ground: root.horizon + 34px;
                         cancel => {
-                            root.cancel-trip();
                             root.go(Screen.home);
+                            root.cancel-trip();
                         }
                         back => { root.go(Screen.home); }
                     }

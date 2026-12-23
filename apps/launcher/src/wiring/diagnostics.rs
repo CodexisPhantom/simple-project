@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::SystemTime;
 use std::{env, fs, io};
 
-use sixm_layers::process::{SystemProbe, require_closed};
+use sixm_layers::process::require_closed;
 use sixm_layers::report::{self, ReportRequest};
 use sixm_layers::{InstallPlan, ModsFolders, Shadowing, install, shadow, status};
 
@@ -91,8 +91,9 @@ impl Shell {
         let Some((profile, root, folders)) = self.in_use() else {
             return;
         };
+        let probe = self.places.probe.clone();
         let job = move || {
-            require_closed(&SystemProbe, profile, &root)?;
+            require_closed(&*probe, profile, &root)?;
             let found = shadow::scan(&folders, &[])?;
             let is_it = |copy: &Shadowing| copy.path == path && copy.is_ours;
             if !found.iter().any(is_it) {
@@ -119,8 +120,9 @@ impl Shell {
         let Some((profile, root, folders)) = self.in_use() else {
             return;
         };
+        let probe = self.places.probe.clone();
         let job = move || {
-            require_closed(&SystemProbe, profile, &root)?;
+            require_closed(&*probe, profile, &root)?;
             install::uninstall(&InstallPlan::new(&folders), &[])
         };
         self.work(job, |shell, done| {

@@ -4861,7 +4861,9 @@ name = "sixm-launcher"
 version = "0.1.0"
 dependencies = [
  "fontique",
+ "semver",
  "serde",
+ "serde_json",
  "sixm-common",
  "sixm-layers",
  "sixm-proto",
@@ -4872,6 +4874,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

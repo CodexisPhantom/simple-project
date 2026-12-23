@@ -3,6 +3,7 @@
 pub mod connect;
 pub mod diagnostics;
 pub mod home;
+pub mod progress;
 pub mod setup;
 #[cfg(test)]
 pub mod tests;

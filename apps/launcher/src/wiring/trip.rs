@@ -1,0 +1,434 @@
+//! From the Connect button to the server: checks, the start of the layer, and a look at how it goes
+//! (launcher.md §9).
+//!
+//! The launcher only ever ends a process that it started, and only when the user says so.
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant, SystemTime};
+use std::{env, fs, io};
+
+use sixm_layers::process::require_closed;
+use sixm_layers::shadow::{self, CLIENT_DLL};
+use sixm_layers::start::{Start, mods_off};
+use sixm_layers::status::{self, ServerState, Status, WatchHandle};
+use sixm_layers::{ConnectOrigin, ConnectTarget, Launch, LaunchRequest, Outcome, handoff, outcome};
+use slint::TimerMode;
+
+use super::diagnostics::status_file;
+use super::{Shell, connect, error_text};
+use crate::screens::{diagnostics, progress};
+use crate::ui::{Ask, LayerState, Leg, Problem, Question, Screen, Trip};
+
+/// How often to look whether the process lives and what the client reported.
+const LOOK: Duration = Duration::from_millis(250);
+/// Lines of the log of the layer in an explanation.
+const LINES: usize = 8;
+
+/// Where the user wants to go, for a second try as well.
+#[derive(Clone, Debug)]
+pub(super) struct Goal {
+    pub target: ConnectTarget,
+    pub origin: ConnectOrigin,
+    /// The user knows that the layer loads no mods and wants to start anyway.
+    pub is_warned: bool,
+    /// When the button was pressed.
+    pressed: Instant,
+}
+
+/// Everything is checked and the launch file is written.
+struct Ready {
+    command: Command,
+    dll_path: PathBuf,
+    dll_version: Option<semver::Version>,
+    nonce: uuid::Uuid,
+}
+
+/// The game, after its start.
+pub(super) struct Journey {
+    child: Child,
+    goal: Goal,
+    dll_path: PathBuf,
+    dll_version: Option<semver::Version>,
+    nonce: uuid::Uuid,
+    reports: Receiver<Status>,
+    last: Option<Status>,
+    is_measured: bool,
+    _watch: WatchHandle,
+}
+
+/// Why a start ends before it began.
+enum Stop {
+    Said(Problem, String, String),
+    Failed(sixm_layers::Error),
+}
+
+impl From<sixm_layers::Error> for Stop {
+    fn from(error: sixm_layers::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl Shell {
+    /// Everything that has to be right before the game starts.
+    pub(super) fn connect(self: &Rc<Self>, address: &str, origin: ConnectOrigin) {
+        let app = self.app();
+        let target: ConnectTarget = match address.trim().parse() {
+            Ok(target) => target,
+            Err(error) => {
+                app.set_is_address_wrong(true);
+                return self.trouble(Problem::BadAddress, "", error_text(error));
+            }
+        };
+        app.set_is_address_wrong(false);
+        self.go(Goal {
+            target,
+            origin,
+            is_warned: false,
+            pressed: Instant::now(),
+        });
+    }
+
+    /// The same place again, after the user has done something about the trouble.
+    pub(super) fn retry(self: &Rc<Self>) {
+        let goal = self.state().goal.clone();
+        if let Some(goal) = goal {
+            self.go(Goal {
+                pressed: Instant::now(),
+                ..goal
+            });
+        }
+    }
+
+    fn go(self: &Rc<Self>, goal: Goal) {
+        let app = self.app();
+        let layer = app.get_layer();
+        match layer.state {
+            LayerState::Ready => {}
+            LayerState::Unsupported => {
+                return self.trouble(Problem::UnsupportedLayer, &layer.name, String::new());
+            }
+            _ => return self.trouble(Problem::NoLayer, "", layer.root.to_string()),
+        }
+        if !app.get_has_game() {
+            return self.trouble(Problem::NoGame, "", String::new());
+        }
+        if self.state().journey.is_some() {
+            // Never a second game next to the first.
+            return app.set_ask(Ask {
+                question: Question::Restart,
+                subject: goal.target.to_string().into(),
+            });
+        }
+        let trip = {
+            let state = &mut *self.state();
+            state.goal = Some(goal.clone());
+            Trip {
+                place: connect::place(&goal.target, &state.settings),
+                leg: Leg::Files,
+                file: "".into(),
+                done: 0.0,
+                can_cancel: true,
+            }
+        };
+        app.set_trip(trip);
+        app.set_is_travelling(true);
+        app.invoke_go(Screen::Progress);
+        self.prepare(goal);
+    }
+
+    fn prepare(self: &Rc<Self>, goal: Goal) {
+        let Some((profile, root, folders)) = self.in_use() else {
+            return self.stop(Stop::Said(Problem::NoLayer, String::new(), String::new()));
+        };
+        let game = self.state().settings.game.exe.clone();
+        let channel = self.state().settings.channel;
+        let probe = self.places.probe.clone();
+        let environment = self.places.environment.clone();
+        let data = self.places.data.clone();
+        let wanted = goal.clone();
+        let job = move || -> Result<Ready, Stop> {
+            if !goal.is_warned
+                && let Some(name) = mods_off(profile, &environment)
+            {
+                let value = &environment.variables[name];
+                return Err(Stop::Said(
+                    Problem::ModsOff,
+                    name.to_owned(),
+                    format!("{name}={value}"),
+                ));
+            }
+            if !game.is_file() {
+                return Err(Stop::Said(
+                    Problem::NoGame,
+                    String::new(),
+                    game.display().to_string(),
+                ));
+            }
+            require_closed(&*probe, profile, &root)?;
+            // As late as possible: whoever comes after this look gets away with it.
+            let copies = shadow::scan(&folders, &[])?;
+            if let Some(copy) = shadow::blocking(&copies, &folders) {
+                let path = copy.path.display().to_string();
+                return Err(Stop::Said(Problem::Shadowed, String::new(), path));
+            }
+            let dll_path = folders.install.join(CLIENT_DLL);
+            let Some(copy) = copies.into_iter().find(|it| it.path == dll_path) else {
+                let folder = folders.install.display().to_string();
+                return Err(Stop::Said(Problem::NoClient, String::new(), folder));
+            };
+            let start = Start::new(profile, &root, &game)?;
+            let launcher = env!("CARGO_PKG_VERSION")
+                .parse()
+                .expect("the version of a package");
+            let now = SystemTime::now();
+            let request = LaunchRequest::new(goal.target, goal.origin, channel, launcher, now);
+            let launch = handoff::write_pending(&request, &data.join("launch"))?;
+            Ok(Ready {
+                command: start.prepare(&status_file(&data), &launch)?,
+                dll_path,
+                dll_version: copy.version,
+                nonce: request.nonce,
+            })
+        };
+        self.work(job, |shell, ready| {
+            // The user may have turned back, and gone somewhere else, in the meantime.
+            let is_wanted = shell.app().get_is_travelling()
+                && (shell.state().goal.as_ref()).is_some_and(|it| it.pressed == wanted.pressed);
+            if !is_wanted {
+                return;
+            }
+            match ready {
+                Ok(ready) => shell.start(wanted, ready),
+                Err(stop) => shell.stop(stop),
+            }
+        });
+    }
+
+    fn start(self: &Rc<Self>, goal: Goal, mut ready: Ready) {
+        self.show_leg(Leg::Layer, true);
+        let command = &mut ready.command;
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide_console(command);
+        let (send, reports) = mpsc::channel();
+        let sink = move |status| {
+            // The window is gone, and with it the interest.
+            let _ = send.send(status);
+        };
+        let child = command.spawn();
+        let started = child.and_then(|child| {
+            let watch = status::watch(&status_file(&self.places.data), sink);
+            Ok((child, watch.map_err(io::Error::other)?))
+        });
+        let (child, watch) = match started {
+            Ok(started) => started,
+            Err(error) => {
+                let name = self.app().get_layer().name.to_string();
+                let details = format!("{}\n{error}", ready.command.get_program().display());
+                return self.stop(Stop::Said(Problem::NotStarted, name, details));
+            }
+        };
+        tracing::info!(pid = child.id(), nonce = %ready.nonce, target = %goal.target, "started");
+        self.change(|it| it.visit(&goal.target));
+        self.state().journey = Some(Journey {
+            child,
+            goal,
+            dll_path: ready.dll_path,
+            dll_version: ready.dll_version,
+            nonce: ready.nonce,
+            reports,
+            last: None,
+            is_measured: false,
+            _watch: watch,
+        });
+        self.show_leg(Leg::Client, true);
+        let shell = Rc::downgrade(self);
+        self.look.start(TimerMode::Repeated, LOOK, move || {
+            if let Some(shell) = shell.upgrade() {
+                shell.look_at_journey();
+            }
+        });
+    }
+
+    /// One look at the game: what the client says, and whether the process lives.
+    pub(super) fn look_at_journey(self: &Rc<Self>) {
+        let (seen, is_running, status, target) = {
+            let state = &mut *self.state();
+            let Some(journey) = &mut state.journey else {
+                return self.look.stop();
+            };
+            // First the process, then the file: what it wrote before it ended is there by then.
+            let is_running = matches!(journey.child.try_wait(), Ok(None));
+            if !is_running && let Ok(Some(status)) = status::read(&status_file(&self.places.data)) {
+                journey.last = Some(status);
+            }
+            if let Some(status) = journey.reports.try_iter().last() {
+                journey.last = Some(status);
+            }
+            journey.measure();
+            let status = journey.last.clone();
+            (
+                journey.outcome(is_running),
+                is_running,
+                status,
+                journey.goal.target.clone(),
+            )
+        };
+        let is_ours = seen != Outcome::Waiting && seen != Outcome::DidNotLoad;
+        let leg = progress::leg(status.as_ref().filter(|_| is_ours));
+        if let Some((problem, subject, mut details)) = progress::failure(&seen, &target) {
+            if problem == Problem::DidNotLoad {
+                details = self.why_not_loaded();
+            }
+            self.state().journey = None;
+            return self.stop(Stop::Said(problem, subject, details));
+        }
+        if is_running {
+            return self.show_leg(leg, leg == Leg::Client);
+        }
+        self.state().journey = None;
+        if self.app().get_trip().leg == Leg::Arrived || leg == Leg::Arrived {
+            tracing::info!("the game has ended");
+            return self.arrive_home();
+        }
+        self.stop(Stop::Said(Problem::Ended, String::new(), String::new()));
+    }
+
+    /// The facts behind "SixM did not load".
+    fn why_not_loaded(&self) -> String {
+        let mut lines = Vec::new();
+        if let Some((profile, _, folders)) = self.in_use() {
+            lines.extend(folders.folders.iter().map(|it| it.display().to_string()));
+            if let Some(switch) = &profile.mods.disable_env {
+                let value = env::var(&switch.name).unwrap_or_default();
+                lines.push(format!("{}={value}", switch.name));
+            }
+        }
+        let log = self.layer_logs().into_iter().find(|it| it.is_file());
+        if let Some(text) = log.and_then(|it| fs::read(it).ok()) {
+            lines.push(String::new());
+            lines.push(diagnostics::tail(&String::from_utf8_lossy(&text), LINES));
+        }
+        lines.join("\n")
+    }
+
+    fn show_leg(&self, leg: Leg, can_cancel: bool) {
+        let app = self.app();
+        let mut trip = app.get_trip();
+        if (trip.leg, trip.can_cancel) != (leg, can_cancel) {
+            tracing::info!(?leg, "on the way");
+            trip.leg = leg;
+            trip.can_cancel = can_cancel;
+            app.set_trip(trip);
+        }
+    }
+
+    /// The end of a trip that did not arrive.
+    fn stop(&self, stop: Stop) {
+        let (problem, subject, details) = match stop {
+            Stop::Said(problem, subject, details) => (problem, subject, details),
+            Stop::Failed(error) => {
+                self.arrive_home();
+                self.failed(&error);
+                return self.app().set_can_retry(true);
+            }
+        };
+        tracing::warn!(?problem, %subject, %details, "the start ends");
+        self.arrive_home();
+        if problem == Problem::ModsOff
+            && let Some(goal) = &mut self.state().goal
+        {
+            goal.is_warned = true;
+        }
+        self.trouble(problem, &subject, details);
+        self.app().set_can_retry(true);
+    }
+
+    fn arrive_home(&self) {
+        self.look.stop();
+        let app = self.app();
+        app.set_is_travelling(false);
+        if app.get_screen() == Screen::Progress {
+            app.invoke_go(Screen::Home);
+        }
+    }
+
+    /// The user turns back. A layer that this launcher started ends with it; one that runs the game
+    /// already cannot be cancelled any more.
+    pub(super) fn turn_back(&self) {
+        self.end_journey();
+        self.arrive_home();
+    }
+
+    /// Ends the game that this launcher started, because the user wants to go somewhere else.
+    pub(super) fn restart(self: &Rc<Self>, address: &str) {
+        self.end_journey();
+        self.arrive_home();
+        self.connect(address, ConnectOrigin::Field);
+    }
+
+    fn end_journey(&self) {
+        let journey = self.state().journey.take();
+        let Some(mut journey) = journey else {
+            return;
+        };
+        tracing::info!(pid = journey.child.id(), "ended by the user");
+        let ended = journey.child.kill().and_then(|()| journey.child.wait());
+        if let Err(error) = ended {
+            tracing::warn!(%error, "the game does not end");
+        }
+    }
+}
+
+impl Journey {
+    #[cfg(test)]
+    pub(super) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn outcome(&self, is_running: bool) -> Outcome {
+        let reported = || {
+            self.last
+                .as_ref()
+                .and_then(|it| it.dll_version.parse().ok())
+        };
+        // A copy that does not say its version is not another version.
+        let version = self.dll_version.clone().or_else(reported);
+        let launch = Launch {
+            dll_path: &self.dll_path,
+            dll_version: &version.unwrap_or(semver::Version::new(0, 0, 0)),
+            pid: self.child.id(),
+            nonce: self.nonce,
+            is_running,
+        };
+        outcome::outcome(&launch, self.last.as_ref())
+    }
+
+    /// Writes down once how long it took from the button to the first connection: a ticket has to
+    /// live at least that long (security.md, open questions 3 and 4).
+    fn measure(&mut self) {
+        let status = self.last.as_ref();
+        if !self.is_measured && status.is_some_and(|it| it.server_state != ServerState::None) {
+            self.is_measured = true;
+            let elapsed_ms = self.goal.pressed.elapsed().as_millis() as u64;
+            tracing::info!(elapsed_ms, "from Connect to the first connection");
+        }
+    }
+}
+
+/// The layers are console programs, and an empty black window next to the game helps nobody. What
+/// they say is in their log.
+#[cfg(windows)]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_: &mut Command) {}
