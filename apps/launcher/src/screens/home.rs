@@ -10,6 +10,7 @@ use sixm_layers::{ModsFolders, Shadowing};
 use crate::screens::diagnostics::version;
 use crate::ui::{Verdict, VersionRow, Versions};
 
+const OWN: &str = env!("CARGO_PKG_VERSION");
 /// The code of the client for a server that speaks another protocol.
 const PROTOCOL: &str = "protocol";
 /// Letters of the identity of a game build that are enough to tell two apart.
@@ -26,6 +27,10 @@ pub struct Known {
     pub offered: Option<String>,
     /// The new client is on its way: how much of it is here, of 100.
     pub arriving: Option<u8>,
+    /// The oldest launcher that can start that client, if this one is older.
+    pub needed_launcher: Option<String>,
+    /// The new launcher is on its way, like `arriving`.
+    pub launcher_arriving: Option<u8>,
     /// The layer in use.
     pub layer: Option<String>,
     /// Its files are not the ones that were there when the user chose it.
@@ -37,7 +42,11 @@ pub struct Known {
 pub fn versions(known: &Known) -> Versions {
     let status = known.status.as_ref();
     Versions {
-        launcher: row(env!("CARGO_PKG_VERSION"), Verdict::Unknown, ""),
+        launcher: match (known.launcher_arriving, &known.needed_launcher) {
+            (Some(percent), _) => row(OWN, Verdict::Arriving, &percent.to_string()),
+            (None, Some(needed)) => row(OWN, Verdict::NewerAvailable, needed),
+            (None, None) => row(OWN, Verdict::Unknown, ""),
+        },
         client: client(known),
         layer: match (&known.layer, known.is_layer_changed) {
             (Some(layer), true) => row(layer, Verdict::Differs, ""),
