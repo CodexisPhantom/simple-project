@@ -15,7 +15,7 @@ use sixm_resources::{Backend, ClientPackage, ClientTrust, Config, Fetched, Sessi
 use sixm_scripting::api::*;
 use sixm_scripting::{Config as ScriptConfig, LuaHost, ScriptBackend};
 use sixm_security::Fingerprint;
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 use sixm_telemetry::SystemClock;
 
 struct World;
@@ -110,7 +110,7 @@ async fn the_client_side_of_a_resource_runs_on_a_client() {
         id: client.session,
         server: Fingerprint::from_bytes([0; 32]),
         trust: ClientTrust::default(),
-        mode: AdmissionMode::Offline,
+        mode: ResourceMode::Strict,
         config,
     };
     let (adverts, heard) = tokio::sync::mpsc::channel(16);

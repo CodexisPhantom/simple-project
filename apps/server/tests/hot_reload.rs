@@ -45,7 +45,7 @@ fn a_developer_sees_each_save_run() {
 
 #[test]
 fn without_developer_mode_a_change_on_disk_changes_nothing() {
-    let mut server = Server::with("licensed", |folder| {
+    let mut server = Server::with("strict", |folder| {
         write(folder, "phone", DIAL, &says("the first"));
         let package = sixm_resources::load_dir(&folder.join("resources/phone")).expect("loads");
         let key = SigningKey::from_seed(&[7; 32]);

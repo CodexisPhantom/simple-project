@@ -29,7 +29,7 @@ const REMEMBERED: usize = 256;
 pub struct Seen {
     pub session: SessionId,
     pub name: String,
-    /// `None` on a server without a license.
+    /// `None` for who joined without one.
     pub account: Option<u128>,
 }
 

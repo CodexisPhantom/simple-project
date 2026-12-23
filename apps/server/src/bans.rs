@@ -15,8 +15,7 @@ use crate::api::{Api, Seen};
 /// Beside `server.cfg`.
 pub const FILE: &str = "bans.toml";
 /// Why a player without an account cannot be banned.
-pub const NO_ACCOUNTS: &str =
-    "only a server with a license can ban, since a name is easily changed";
+pub const NO_ACCOUNTS: &str = "a name is easily changed, so only accounts can be banned";
 
 /// Who did it, when it was typed.
 const CONSOLE: &str = "console";
