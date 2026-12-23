@@ -112,7 +112,47 @@ fn a_license_that_ends_leaves_developer_mode() {
         gate.verify(&with_ticket, AdmissionMode::Licensed),
         Err(AuthRefusal::UnverifiedTicket)
     );
-    let full = sixm_net::AdmissionPolicy::admit(&gate, &named, 20);
+    let nobody = VerifiedIdentity {
+        name: Some("bot".to_owned()),
+        account: None,
+    };
+    let full = sixm_net::AdmissionPolicy::admit(&gate, &nobody, 20);
     assert_eq!(full, Err(Rejection::Capacity { limit: 8 }));
-    assert!(sixm_net::AdmissionPolicy::admit(&gate, &named, 7).is_ok());
+    assert!(sixm_net::AdmissionPolicy::admit(&gate, &nobody, 7).is_ok());
+}
+
+/// Before the cap: a banned player hears "banned", and an honest one that the server is full.
+#[test]
+fn banned_account_refused() {
+    let nowhere = std::env::temp_dir()
+        .join("sixm-no-such-folder")
+        .join("bans.toml");
+    let bans = Bans::load(&nowhere).expect("nobody");
+    let gate = gate().with_bans(bans.clone());
+    let expires_at = unix_now() + 60;
+    bans.ban(Ban {
+        account: 5,
+        reason: "griefing".to_owned(),
+        banned_by: "console".to_owned(),
+        banned_at: NOW,
+        expires_at,
+    })
+    .expect("banned");
+    let player = |account| VerifiedIdentity {
+        name: None,
+        account: Some(account),
+    };
+    let admit = |account, players| {
+        sixm_net::AdmissionPolicy::admit(&gate.clone(), &player(account), players)
+    };
+    let banned = Err(Rejection::Banned {
+        reason: "griefing".to_owned(),
+        expires_at,
+    });
+    assert_eq!(admit(5, 0), banned);
+    assert_eq!(admit(5, 64), banned);
+    assert_eq!(admit(6, 64), Err(Rejection::Capacity { limit: 64 }));
+    assert!(admit(6, 63).is_ok());
+    bans.unban(5, "console", NOW);
+    assert!(admit(5, 0).is_ok());
 }

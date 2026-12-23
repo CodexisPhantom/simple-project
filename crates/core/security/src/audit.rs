@@ -27,6 +27,8 @@ pub enum AuditKind {
     TicketReplay,
     /// A capability check refused a call.
     CapabilityDenied,
+    /// A banned player tried to join.
+    Banned,
     /// Other suspicious behaviour.
     Suspicious,
 }
@@ -38,6 +40,8 @@ pub enum AuditSubject {
     Session(SessionId),
     /// A peer address, before identity is known.
     Peer(SocketAddr),
+    /// An account, once its ticket is verified.
+    Account(u128),
     /// A resource whose script tried something.
     Resource(ResourceId),
 }

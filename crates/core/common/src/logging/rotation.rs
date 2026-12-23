@@ -574,6 +574,13 @@ fn utc_date_from_unix_seconds(unix_secs: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// A moment for people to read, such as `2026-12-24 09:30 UTC`.
+pub fn utc_minute(unix_secs: u64) -> String {
+    let date = utc_date_from_unix_seconds(unix_secs);
+    let minutes = unix_secs % SECONDS_PER_DAY / 60;
+    format!("{date} {:02}:{:02} UTC", minutes / 60, minutes % 60)
+}
+
 /// Howard Hinnant's `civil_from_days`: days since 1970-01-01 to a proleptic Gregorian date.
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
@@ -593,6 +600,7 @@ mod tests {
     use super::{
         RollingWriter, SECONDS_PER_DAY, SESSION_RETENTION_DAYS, SweepOptions, is_current_or_part,
         log_file_name, open_log_file, sessions_root, sweep, sweep_for_role, unix_seconds_now,
+        utc_minute,
     };
     use crate::logging::LogSettings;
     use crate::paths::Role;
@@ -660,6 +668,12 @@ mod tests {
             current_session,
             dry_run,
         }
+    }
+
+    #[test]
+    fn a_moment_reads_as_date_and_minute_in_utc() {
+        assert_eq!(utc_minute(1_798_104_659), "2026-12-24 09:30 UTC");
+        assert_eq!(utc_minute(0), "1970-01-01 00:00 UTC");
     }
 
     #[test]

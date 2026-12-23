@@ -4,6 +4,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use sixm_common::Tick;
+use sixm_common::logging::utc_minute;
 use sixm_proto::version::ProtocolVersion;
 use sixm_proto::{
     ControlMessage, HELLO_MAX_BYTES, Hello, PINNED_BITCODE_WIRE, PROTOCOL, Reject, Welcome,
@@ -213,9 +214,19 @@ fn reject_message(
         client,
         client_bitcode,
     );
-    if let Rejection::Malformed(error) = rejection {
+    match rejection {
         // The versions agree or could not be read, so the mismatch sentence would mislead.
-        reject.message = format!("SixM handshake refused: malformed hello ({error}).");
+        Rejection::Malformed(error) => {
+            reject.message = format!("SixM handshake refused: malformed hello ({error}).");
+        }
+        Rejection::Banned { reason, expires_at } => {
+            let until = match expires_at {
+                0 => String::new(),
+                &end => format!(" until {}", utc_minute(end)),
+            };
+            reject.message = format!("You are banned from this server{until}. Reason: {reason}");
+        }
+        _ => {}
     }
     reject
 }
