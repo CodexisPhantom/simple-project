@@ -25,6 +25,10 @@ use tokio::sync::{oneshot, watch};
 use crate::link::{self, ClientLink, Ending, NetLink, link};
 use crate::resources::Resources;
 
+mod steps;
+
+use steps::{Step, StepCosts};
+
 /// Name of the simulation thread.
 pub const THREAD_NAME: &str = "sixm-sim";
 /// Ticks per second (D15).
@@ -63,6 +67,7 @@ pub struct SimMetrics {
     client_bytes: Gauge,
     records_dropped: Counter,
     snapshots_skipped: Counter,
+    steps: StepCosts,
 }
 
 impl SimMetrics {
@@ -85,6 +90,7 @@ impl SimMetrics {
             client_bytes: registry.gauge(names::SERVER_CLIENT_BUDGET_BYTES_PER_S)?,
             records_dropped: registry.counter(names::SERVER_SNAPSHOT_RECORDS_DROPPED_TOTAL)?,
             snapshots_skipped: registry.counter(names::SERVER_SNAPSHOTS_SKIPPED_TOTAL)?,
+            steps: StepCosts::register(registry)?,
         })
     }
 
@@ -148,6 +154,7 @@ impl Simulation {
             Some(THREAD_NAME),
             "a tick must run on the simulation thread"
         );
+        let mut steps = self.metrics.steps.begin();
         self.tick.store(tick.0, Ordering::Relaxed);
         if let Some(recorder) = &self.recorder {
             recorder.set_tick(tick.0);
@@ -159,9 +166,11 @@ impl Simulation {
         // it: nothing unchecked may be queued here.
         self.world.advance(tick, std::iter::empty());
         self.receive(tick);
+        steps.end(Step::Receive);
         // First out, then in: a player may be back within one tick.
         self.part(tick);
         self.admit(tick);
+        steps.end(Step::Sessions);
         // Before the snapshots, which take what the scripts did with them.
         let cpu = self.resources.tick();
         let cpu_us = u64::try_from(cpu.as_micros()).unwrap_or(u64::MAX);
@@ -169,9 +178,13 @@ impl Simulation {
         let denied = self.resources.take_refused_commands();
         self.metrics.commands_denied.add(denied.into());
         self.change_buckets(tick);
+        steps.end(Step::Scripts);
 
         let world = self.world.world_mut();
-        self.players.tick(world, tick);
+        self.players.pass_ownership(world, tick);
+        steps.end(Step::Ownership);
+        self.players.select_interest(world, tick);
+        steps.end(Step::Interest);
         for notice in self.players.notices() {
             if let Some(link) = find(&mut self.clients, notice.client) {
                 self.resources.told_client(link.session, &notice.message);
@@ -190,11 +203,13 @@ impl Simulation {
                 link.end(ending);
             }
         }
+        steps.end(Step::Messages);
         let outflow = self.players.send(world, tick, |client, datagram| {
             if let Some(link) = find(&mut self.clients, client) {
                 link.send(datagram);
             }
         });
+        steps.end(Step::Snapshots);
         self.announce(tick);
 
         let metrics = &self.metrics;
@@ -209,6 +224,7 @@ impl Simulation {
         self.metrics
             .entities
             .set(self.world.world().live_count() as i64);
+        steps.end(Step::Rest);
     }
 
     /// Lets the new clients in.
