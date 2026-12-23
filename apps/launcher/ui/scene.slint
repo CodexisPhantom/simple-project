@@ -1,14 +1,14 @@
-// The pictures behind the window, and the sign in front of them.
+// The pictures behind the window.
 
 import { Theme } from "theme.slint";
-import { Sign } from "parts.slint";
 
 component Picture inherits Image {
     x: 0px;
     y: 0px;
     width: 100%;
     height: 100%;
-    image-fit: fill;
+    // The one for this size takes a moment to come.
+    image-fit: cover;
 }
 
 export component Scene inherits Rectangle {
@@ -41,26 +41,6 @@ export component Scene inherits Rectangle {
     Rectangle {
         y: 0px;
         height: 76px;
-        background: @linear-gradient(180deg, #110c17c0 0%, #110c1700 100%);
+        background: @linear-gradient(180deg, #0f1214c0 0%, #0f121400 100%);
     }
-}
-
-// The sign, hung from above the window.
-export component Gantry inherits Rectangle {
-    in property <string> port;
-    in property <length> board;
-    for side in [0, 1]: Rectangle {
-        x: side == 0 ? 56px : parent.width - self.width - 56px;
-        y: -60px;
-        width: 10px;
-        height: root.height - root.board + 70px;
-        background: @linear-gradient(90deg, #4d4157 0%, #2c2334 60%, #1c1523 100%);
-    }
-    sign := Sign {
-        port: root.port;
-        board: root.board;
-        width: parent.width;
-        @children
-    }
-    height: root.board + (root.port != "" ? 36px : 0px);
 }

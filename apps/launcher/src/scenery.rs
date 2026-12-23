@@ -40,7 +40,7 @@ impl Order {
     /// Covers the window. What does not fit is cut off evenly on both sides.
     fn paint(self) -> ImageResult<Pixels> {
         let whole = image::load_from_memory_with_format(PICTURES[self.picture], ImageFormat::WebP)?;
-        let part = whole.resize_to_fill(self.width, self.height, FilterType::Triangle);
+        let part = whole.resize_to_fill(self.width, self.height, FilterType::CatmullRom);
         let part = part.into_rgb8();
         Ok(Pixels::clone_from_slice(
             part.as_raw(),
@@ -187,6 +187,7 @@ mod tests {
     #[test]
     fn another_picture_fades_in_and_the_same_one_is_replaced() {
         let (app, _window) = open();
+        app.set_front(Image::default());
         let hung = Cell::new(None);
         hang(&app, 0, paint(0, 60, 40), &hung);
         let is_front = app.get_is_front();

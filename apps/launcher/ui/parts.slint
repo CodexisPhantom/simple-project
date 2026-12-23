@@ -341,18 +341,27 @@ export component Arriving inherits Rectangle {
 // A page that scrolls when the window is small.
 export component Page inherits Arriving {
     in property <string> title;
+    // Where the page is on a way of several.
+    in property <string> step;
     flick := Flickable {
         width: root.width;
         height: root.height;
         content-height: max(root.height, body.preferred-height);
         body := VerticalLayout {
-            width: flick.width;
+            x: (flick.width - self.width) / 2;
+            width: min(flick.width, Theme.page-width + 2 * Theme.page);
             padding: Theme.page;
             padding-top: 12px;
             spacing: 24px;
             alignment: start;
-            if root.title != "": Title {
-                text: root.title;
+            if root.title != "": VerticalLayout {
+                spacing: 4px;
+                if root.step != "": Quiet {
+                    text: root.step;
+                }
+                Title {
+                    text: root.title;
+                }
             }
             @children
         }
@@ -447,7 +456,7 @@ component Plate inherits Rectangle {
     @children
 }
 
-// The guide sign over the road. A port that is not the usual one stands on a tab above it, like the
+// The guide sign. A port that is not the usual one stands on a tab above it, like the
 // number of an exit.
 export component Sign inherits Rectangle {
     in property <string> port;
@@ -506,6 +515,18 @@ export component Shield inherits Rectangle {
         font-weight: 700;
         color: Theme.white;
     }
+}
+
+// Drawn with one line of one width, on a square of 20.
+export component Icon inherits Path {
+    in property <color> ink: Theme.quiet;
+    width: 20px;
+    height: 20px;
+    viewbox-width: 20;
+    viewbox-height: 20;
+    stroke: root.ink;
+    stroke-width: 1.5px;
+    fill: transparent;
 }
 
 export component Arrow inherits Path {
