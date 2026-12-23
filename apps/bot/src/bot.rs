@@ -247,7 +247,10 @@ impl Bot {
         let counts = &mut self.counts;
         counts.unreadable += u64::from(stats.unreadable);
         counts.corrections += u64::from(stats.corrected_m.is_some());
-        let remote = self.frame.session().replica().remote().count();
+        // While the server has the own ped back it is no other's.
+        let own = self.frame.own_ped().map(|ped| ped.entity);
+        let remote = self.frame.session().replica().remote();
+        let remote = remote.filter(|it| Some(it.entity) != own).count();
         if remote != counts.remote {
             counts.remote = remote;
             tracing::info!(entities = remote, "remote entities");

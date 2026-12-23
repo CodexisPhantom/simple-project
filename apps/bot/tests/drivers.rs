@@ -304,11 +304,10 @@ fn six_bots_play_the_exit_test() {
         let apart = minute(bot) - minute(&bots[0]);
         assert!(apart.abs() <= 1, "{apart} minutes");
         assert!((620..640).contains(&minute(bot)), "{}", minute(bot));
-        // The other five, and the car. A ped the server simulates is one more.
-        let own = u64::from(bot["take_backs"] != 0);
-        let remote = bot["remote_max"].as_u64().expect("a number");
+        // The other five, and the car.
+        let remote = &bot["remote_max"];
         assert!(
-            (6..=6 + own).contains(&remote),
+            *remote == 6,
             "{remote}: {summary}\n{}",
             story(&out, index + 1)
         );
