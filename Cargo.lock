@@ -1934,7 +1934,9 @@ dependencies = [
 name = "sixm-client"
 version = "0.1.0"
 dependencies = [
+ "semver",
  "sixm-host",
+ "sixm-layers",
  "sixm-net",
  "tracing",
  "windows-sys 0.52.0",
