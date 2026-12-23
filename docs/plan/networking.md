@@ -1632,27 +1632,30 @@ Sizes: S = one issue, M = one or two issues for one person plus AI within 1–3 
 
 ### 6. Tests
 
-| Step | Unit | Integration | `sixm-bot` | Bench (budget, derivation) |
+The budget of every bench is in [benches/budgets.toml](../../benches/budgets.toml), which the CI gate
+reads ([performance.md](performance.md#how-each-budget-is-measured)).
+
+| Step | Unit | Integration | `sixm-bot` | Bench |
 |---|---|---|---|---|
 | 1 | generation wrap, free-list reuse, stale handle rejected | `World` spawn and despawn churn | — | — |
-| 2 | every width 1–32, sign extension, truncated reads | fuzz: random bytes never panic | — | `bitbuf_roundtrip` ≤ 10 ns |
-| 3 | step, range and error bound per codec | property test: `decode(encode(x))` within half a step | — | `quantize_roundtrip` ≤ 10 ns |
+| 2 | every width 1–32, sign extension, truncated reads | fuzz: random bytes never panic | — | `bitbuf_roundtrip` |
+| 3 | step, range and error bound per codec | property test: `decode(encode(x))` within half a step | — | `quantize_roundtrip` |
 | 4 | version encode and decode, compatibility table | `Cargo.lock` matches `PINNED_BITCODE` | — | — |
 | 5 | a 4.5 KiB `Hello`, all reject codes | mismatch rejected before any decode | — | — |
-| 6 | record sizes equal §5.3–§5.4 bit for bit | decode of a hand-built golden datagram | — | `encode_ped_record` ≤ 100 ns, `encode_vehicle_record` ≤ 150 ns, `decode_record` ≤ 60 ns |
-| 7 | cap clamping, stream framing | loopback connect, 60 s of datagrams | — | `send_datagram_1k` ≤ 400 ns |
+| 6 | record sizes equal §5.3–§5.4 bit for bit | decode of a hand-built golden datagram | — | `encode_ped_record`, `encode_vehicle_record`, `decode_record` |
+| 7 | cap clamping, stream framing | loopback connect, 60 s of datagrams | — | `send_datagram_1k` |
 | 8 | capacity cap, dev auth, token rejection | the ninth client rejected with `0x11` | 9 bots: 8 admitted, 1 rejected | — |
 | 9 | every rejection path | all five reject codes observed | version-mismatch bot against a bumped server | — |
-| 10 | queue full and empty, tick timing | 30 Hz over 10 000 ticks, drift under one tick | 8 bots idle for 10 min | `world_tick_empty` ≤ 50 µs |
+| 10 | queue full and empty, tick timing | 30 Hz over 10 000 ticks, drift under one tick | 8 bots idle for 10 min | `world_tick_empty` |
 | 11 | fake game trait coverage | bot connects and appears to a second bot | idle then walk | — |
 | 12 | — | non-loopback QUIC, 60 s, 0 drops at 1 % loss | this test is itself a bot run | — |
-| 13 | generation reuse, grid insert, remove, nearest | nearest-N over 2 048 entities against brute force | — | `grid_nearest_64` ≤ 50 µs, also with 4 096 entities |
-| 14 | each check: speed, teleport, state change, silence | a violating bot is frozen and revoked | cheating-bot scenario | `validate_update` ≤ 200 ns |
-| 15 | always-include rules, hysteresis at the boundary | a client's set stable across 200 ticks | two bots crossing at 1 m | `interest_select_2048` ≤ 50 µs, also crowded |
-| 16 | ack window, ring eviction, full resend on a stale baseline | 1 % loss: no state older than 1.6 s | 8 bots, 1 % loss, 5 min | `snapshot_build_128` ≤ 1.5 ms per tick |
-| 17 | sampling between samples, extrapolation cap, delay adaptation | 100 ms RTT: no stall in the bot log | recorded trace replay | `interp_sample` ≤ 100 ns |
+| 13 | generation reuse, grid insert, remove, nearest | nearest-N over 2 048 entities against brute force | — | `grid_nearest_64`, also with 4 096 entities |
+| 14 | each check: speed, teleport, state change, silence | a violating bot is frozen and revoked | cheating-bot scenario | `validate_update` |
+| 15 | always-include rules, hysteresis at the boundary | a client's set stable across 200 ticks | two bots crossing at 1 m | `interest_select_2048`, also crowded |
+| 16 | ack window, ring eviction, full resend on a stale baseline | 1 % loss: no state older than 1.6 s | 8 bots, 1 % loss, 5 min | `snapshot_build_128` per tick |
+| 17 | sampling between samples, extrapolation cap, delay adaptation | 100 ms RTT: no stall in the bot log | recorded trace replay | `interp_sample` |
 | 18 | handle map, entity table | spawn and despawn inside 2 s | — | — |
-| 19 | frame budget accounting | 1 ms per frame at 80 entities | D1 scenario, frame stats printed | `client_frame_80_entities` ≤ 1 ms |
+| 19 | frame budget accounting | 1 ms per frame at 80 entities | D1 scenario, frame stats printed | `client_frame_80_entities` |
 | 20 | seat state machine, all denials | driver handover, passenger attach, occupant derivation | both scenarios scripted | — |
 | 21 | rejoin inside and outside the window | observers see the leave within 2 s | 20 rejoin cycles | — |
 | 22 | log-format parser | error ≤ 0.5 m on foot, ≤ 2 m in a vehicle, join within 2 s | the exit test itself | — |

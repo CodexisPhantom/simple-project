@@ -1195,12 +1195,14 @@ Every step in P5 appears at least once. "Unit" is a `#[cfg(test)]` test next to 
 Benches, all in CI on the Windows runner for the graph and on Linux for the numbers; a D15
 regression fails review:
 
-| Bench | Budget | Derivation |
+The limits themselves are in [benches/budgets.toml](../../benches/budgets.toml), which the CI gate reads.
+
+| Bench | Measured | Derivation |
 |---|---|---|
-| `sixm-common/benches/log_hot_path.rs` | disabled callsite ≤ 5 ns; enabled `info` event p50 ≤ 150 ns, p99 ≤ 250 ns | §2.4: 4 events/frame × 250 ns ≤ 1 µs |
-| `sixm-telemetry/benches/metrics_record.rs` | counter `add` ≤ 20 ns, histogram `record` ≤ 40 ns | §2.4: 25 records/frame ≤ 1 µs |
-| `sixm-telemetry/benches/position_log_write.rs` | sample encode ≤ 100 ns, 10 per tick ≤ 1 µs | §2.4: 2 µs for position samples |
-| `sixm-net/benches/record_write.rs` | record into the ring ≤ 200 ns on the caller; ring → file ≥ 50 MB/s | 50 MB/s is ~125× the 400 kB/min a client capture needs; the network thread is not budgeted by D15 but must not stall the socket |
+| `sixm-common/benches/log_hot_path.rs` | disabled callsite; enabled `info` event: the mean, and in the bench itself p50 and p99 (≤ 250 ns) | §2.4: 4 events/frame × 250 ns ≤ 1 µs |
+| `sixm-telemetry/benches/metrics_record.rs` | counter `add`, histogram `record` | §2.4: 25 records/frame ≤ 1 µs |
+| `sixm-telemetry/benches/position_log_write.rs` | sample encode, and 10 per tick | §2.4: 2 µs for position samples |
+| `sixm-net/benches/record_write.rs` | record into the ring on the caller; ring → file, which the gate does not check: ≥ 50 MB/s | 50 MB/s is ~125× the 400 kB/min a client capture needs; the network thread is not budgeted by D15 but must not stall the socket |
 
 ### P7. Spike dependencies
 
