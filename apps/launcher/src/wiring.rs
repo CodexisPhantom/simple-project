@@ -3,6 +3,7 @@
 mod diagnostics;
 mod jobs;
 mod layer;
+mod links;
 #[cfg(test)]
 mod tests;
 mod trip;
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use sixm_common::Role;
 use sixm_layers::process::{ProcessProbe, SystemProbe};
 use sixm_layers::report::Report;
-use sixm_layers::{AddressError, Channel, ConnectOrigin, ConnectTarget, Detection, Environment};
+use sixm_layers::{AddressError, Channel, ConnectOrigin, Detection, Environment};
 use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::config::{Settings, SettingsFile, Unread};
@@ -25,14 +26,13 @@ use crate::ui::{App, Ask, Place, Problem, Question, Screen, Texts, Trouble};
 use crate::wiring::trip::{Goal, Journey};
 
 /// Opens the window and stays until it is closed.
-pub fn run(link: Option<Result<ConnectTarget, AddressError>>) -> Result<(), Error> {
+pub fn run(link: Option<&str>) -> Result<(), Error> {
     let app = App::new()?;
     let shell = Shell::new(&app, Places::of_this_user());
     shell.find_layer();
-    match link {
-        Some(Ok(target)) => shell.ask_about(&target),
-        Some(Err(error)) => shell.trouble(Problem::BadAddress, "", error_text(error)),
-        None => {}
+    shell.listen_to_links();
+    if let Some(link) = link {
+        shell.follow(link);
     }
     app.run()?;
     Ok(())
@@ -72,6 +72,8 @@ struct Shell {
     jobs: jobs::Jobs,
     /// Runs while a game that this launcher started does.
     look: Timer,
+    /// Looks for a link that another launcher hands over.
+    inbox: Timer,
     state: RefCell<State>,
 }
 
@@ -97,6 +99,7 @@ impl Shell {
             places,
             jobs: jobs::Jobs::default(),
             look: Timer::default(),
+            inbox: Timer::default(),
             state: RefCell::new(State {
                 file,
                 settings,
@@ -294,14 +297,6 @@ impl Shell {
             Question::Link => self.connect(&ask.subject, ConnectOrigin::Uri),
             Question::Restart => self.restart(&ask.subject),
         }
-    }
-
-    /// A page on the web wrote the link, so nothing starts before the user agrees (launcher.md §9.3).
-    fn ask_about(&self, target: &ConnectTarget) {
-        self.app().set_ask(Ask {
-            question: Question::Link,
-            subject: target.to_string().into(),
-        });
     }
 }
 
