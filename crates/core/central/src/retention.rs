@@ -23,6 +23,8 @@ const USED_SECRET_MS: i64 = 60 * 60 * 1000;
 const OBSERVED_IP_MS: i64 = 7 * DAY_MS;
 /// A diagnostics report.
 const REPORT_MS: i64 = 30 * DAY_MS;
+/// What a player said of a server, and who it was.
+const SERVER_REPORT_MS: i64 = 90 * DAY_MS;
 /// The address of the operator, after the license was revoked.
 const OPERATOR_MS: i64 = 30 * DAY_MS;
 
@@ -95,6 +97,12 @@ pub(crate) async fn pass(state: &AppState) -> Result<()> {
         OPERATOR_MS,
     )
     .await?;
+    let server_reports = forget(
+        state,
+        "DELETE FROM listing.server_report WHERE created_at <= to_timestamp($1::bigint / 1000.0)",
+        SERVER_REPORT_MS,
+    )
+    .await?;
     tracing::info!(
         event = "retention_pass",
         accounts,
@@ -104,6 +112,7 @@ pub(crate) async fn pass(state: &AppState) -> Result<()> {
         observed_ips,
         operators,
         reports,
+        server_reports,
         "old data is gone"
     );
     Ok(())

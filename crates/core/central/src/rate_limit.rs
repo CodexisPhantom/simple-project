@@ -49,6 +49,8 @@ pub(crate) enum Limit {
     ResetAccount,
     ReportsHour,
     ReportsDay,
+    ServerReportAccount,
+    ServerReportAddress,
 }
 
 impl Limit {
@@ -71,6 +73,8 @@ impl Limit {
             Self::ResetAccount => (3, HOUR),
             Self::ReportsHour => (5, HOUR),
             Self::ReportsDay => (10, DAY),
+            Self::ServerReportAccount => (5, DAY),
+            Self::ServerReportAddress => (20, DAY),
         };
         RatePolicy::per_period(permits, period_secs)
     }
@@ -82,6 +86,7 @@ impl Limit {
             ("POST", "/v1/accounts/verify") => &[Self::Verify],
             ("POST", "/v1/sessions") => &[Self::LoginAddress],
             ("POST", "/v1/join-tickets") => &[Self::TicketAddress],
+            ("POST", "/v1/server-reports") => &[Self::ServerReportAddress],
             ("GET" | "HEAD", "/v1/servers" | "/v1/servers/{id}") => &[Self::Browse],
             _ => &[],
         }

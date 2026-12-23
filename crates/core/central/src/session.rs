@@ -509,6 +509,35 @@ pub(crate) fn bearer(state: &AppState, headers: &HeaderMap) -> Option<SessionCla
     SessionClaims::verify(&token, &keys, now, skew).ok()
 }
 
+/// What an account may do now, whatever its access token says.
+pub(crate) enum Standing {
+    /// The session was revoked, or the account is disabled or gone.
+    Ended,
+    EmailNotVerified,
+    Good,
+}
+
+/// Asks the database: an access token outlives a logout by up to 15 minutes.
+pub(crate) async fn standing(state: &AppState, session: &SessionClaims) -> Result<Standing> {
+    let row = query(
+        "SELECT a.email_verified_at IS NOT NULL AS verified FROM account.account a \
+         WHERE a.id = $1::text::uuid AND a.disabled_at IS NULL AND EXISTS ( \
+             SELECT FROM session.session s WHERE s.chain_id = $2::text::uuid \
+                 AND s.account_id = a.id AND s.revoked_at IS NULL)",
+    )
+    .bind(format!("{:032x}", session.account))
+    .bind(format!("{:032x}", session.session))
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(Standing::Ended);
+    };
+    Ok(match row.try_get("verified")? {
+        true => Standing::Good,
+        false => Standing::EmailNotVerified,
+    })
+}
+
 /// The credential in `Authorization: Bearer <credential>`.
 pub(crate) fn bearer_text(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;

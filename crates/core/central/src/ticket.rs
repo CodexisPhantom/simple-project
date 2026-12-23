@@ -26,7 +26,7 @@ use crate::app::AppState;
 use crate::license::public_key;
 use crate::listing::{License, license_columns};
 use crate::rate_limit::Limit;
-use crate::session::{Body, bearer, unix_secs};
+use crate::session::{Body, Standing, bearer, standing, unix_secs};
 use crate::{Error, Result};
 
 /// Lifetime of a join ticket (security.md §7.2).
@@ -162,20 +162,10 @@ async fn admit(
     session: &SessionClaims,
     server_key: &[u8; PUBLIC_KEY_LEN],
 ) -> std::result::Result<(), Refusal> {
-    // The access token outlives a logout by up to 15 minutes; a ticket must not.
-    let row = query(
-        "SELECT a.email_verified_at IS NOT NULL AS verified FROM account.account a \
-         WHERE a.id = $1::text::uuid AND a.disabled_at IS NULL AND EXISTS ( \
-             SELECT FROM session.session s WHERE s.chain_id = $2::text::uuid \
-                 AND s.account_id = a.id AND s.revoked_at IS NULL)",
-    )
-    .bind(format!("{:032x}", session.account))
-    .bind(format!("{:032x}", session.session))
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(Reason::SessionEnded)?;
-    if !row.try_get::<bool, _>("verified")? {
-        return Err(Reason::EmailNotVerified.into());
+    match standing(state, session).await? {
+        Standing::Ended => return Err(Reason::SessionEnded.into()),
+        Standing::EmailNotVerified => return Err(Reason::EmailNotVerified.into()),
+        Standing::Good => {}
     }
 
     // The key before a rotation counts for its last seven days, but the license that has the key now
