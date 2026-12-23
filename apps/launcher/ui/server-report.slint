@@ -1,0 +1,243 @@
+// Telling the people who run SixM about an entry of their list of servers.
+
+import { Theme } from "theme.slint";
+import { Words, Quiet, Title, Button, Weight, Press, Mark, Tone } from "parts.slint";
+import { ServerRow, ReportReason, ReportAnswer } from "types.slint";
+import { Over } from "dialog.slint";
+import { Texts } from "texts.slint";
+
+// The services count bytes, and Slint only counts letters.
+export global Utf8 {
+    // What the text of a report may still grow by; less than nothing if it is too long.
+    pure callback left(string) -> int;
+}
+
+// One of the reasons, a line each: they are too long to stand side by side.
+component Reason inherits Press {
+    in property <string> text;
+    in property <bool> chosen;
+    label: root.text;
+    height: 28px;
+    accessible-role: AccessibleRole.radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    background: root.is-hovered ? Theme.hover : transparent;
+    Rectangle {
+        x: 6px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        border-width: 2px;
+        border-color: root.chosen ? Theme.white : Theme.faint;
+        if root.chosen: Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: Theme.white;
+        }
+    }
+    Words {
+        x: 32px;
+        y: (parent.height - self.height) / 2 + 1px;
+        width: parent.width - 40px;
+        text: root.text;
+        overflow: elide;
+    }
+}
+
+// A field for some sentences: it wraps, and keeps the line with the cursor in sight.
+component LongField inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder;
+    in-out property <string> text <=> input.text;
+
+    // Three whole lines.
+    height: 77px;
+    border-radius: Theme.radius;
+    background: Theme.shoulder;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.white : #56626a;
+    forward-focus: input;
+
+    flick := Flickable {
+        x: 14px;
+        y: 10px;
+        width: parent.width - 28px;
+        height: parent.height - 20px;
+        // A drag selects the text, as in any field.
+        interactive: false;
+        content-height: max(self.height, input.preferred-height);
+        input := TextInput {
+            width: flick.width;
+            height: flick.content-height;
+            single-line: false;
+            wrap: word-wrap;
+            vertical-alignment: top;
+            font-family: Theme.font;
+            font-size: Theme.body-size;
+            color: Theme.text;
+            selection-background-color: Theme.sign;
+            selection-foreground-color: Theme.white;
+            accessible-role: AccessibleRole.text-input;
+            accessible-label: root.label;
+            accessible-placeholder-text: root.placeholder;
+            cursor-position-changed(at) => {
+                if at.y + flick.content-y < 0px {
+                    flick.content-y = -at.y;
+                } else if at.y + flick.content-y > flick.height - 20px {
+                    flick.content-y = flick.height - at.y - 20px;
+                }
+            }
+        }
+    }
+    if input.text == "": Words {
+        x: 14px;
+        y: 10px;
+        text: root.placeholder;
+        color: Theme.faint;
+    }
+}
+
+// What the services said, with its mark; or that signing in comes first.
+component AnswerLine inherits HorizontalLayout {
+    in property <ReportAnswer> answer;
+    spacing: 10px;
+    if root.answer != ReportAnswer.none: VerticalLayout {
+        alignment: center;
+        Mark { tone: root.answer == ReportAnswer.sent ? Tone.good : Tone.bad; }
+    }
+    Words {
+        horizontal-stretch: 1;
+        text: Texts.report-answer(root.answer);
+        // Red is for what stopped a report that could still go.
+        color: root.answer == ReportAnswer.none || root.answer == ReportAnswer.sent || root.answer == ReportAnswer.gone ? Theme.text : Theme.stop;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.text;
+    }
+}
+
+export component ServerReportDialog inherits Over {
+    in property <ServerRow> server;
+    in property <bool> is-signed-in;
+    in property <bool> is-busy;
+    in property <ReportAnswer> answer;
+    in-out property <ReportReason> reason;
+    in-out property <string> text;
+    callback sent();
+    callback sign-in();
+
+    // There is nothing more to send.
+    private property <bool> is-done: root.answer == ReportAnswer.sent || root.answer == ReportAnswer.gone;
+    private property <bool> has-form: root.is-signed-in && !root.is-done;
+    private property <int> left: Utf8.left(root.text);
+
+    wide: 500px;
+    // With the form its focus is gone, and Escape with it.
+    is-shown: !root.has-form;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: @tr("Report {}", root.server.name);
+
+    VerticalLayout {
+        spacing: 8px;
+        Title {
+            text: @tr("Report a server");
+            font-size: 20px;
+        }
+        Rectangle {
+            background: Theme.shoulder;
+            border-radius: Theme.radius;
+            VerticalLayout {
+                padding: 8px;
+                padding-left: 12px;
+                Words {
+                    text: root.server.name;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                Quiet {
+                    text: root.server.place.address;
+                    overflow: elide;
+                }
+            }
+        }
+        if !root.is-done: Words {
+            text: @tr("This is about the server's entry in the list of SixM. It cannot close the server: with its address, people can still go there.");
+            wrap: word-wrap;
+        }
+    }
+    if root.has-form: VerticalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            accessible-role: AccessibleRole.groupbox;
+            accessible-label: @tr("What is wrong");
+            Reason {
+                text: @tr("It passes itself off as somebody else");
+                chosen: root.reason == ReportReason.impersonation;
+                clicked => { root.reason = ReportReason.impersonation; }
+            }
+            Reason {
+                text: @tr("Its name or its tags are offensive");
+                chosen: root.reason == ReportReason.abusive;
+                clicked => { root.reason = ReportReason.abusive; }
+            }
+            Reason {
+                text: @tr("Its player numbers are made up");
+                chosen: root.reason == ReportReason.fake-counts;
+                clicked => { root.reason = ReportReason.fake-counts; }
+            }
+            Reason {
+                text: @tr("Something else");
+                chosen: root.reason == ReportReason.other;
+                clicked => { root.reason = ReportReason.other; }
+            }
+        }
+        LongField {
+            label: @tr("More about it (optional)");
+            placeholder: @tr("More about it (optional)");
+            text <=> root.text;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            if root.left < 0: VerticalLayout {
+                alignment: center;
+                Mark { tone: Tone.warn; }
+            }
+            Quiet {
+                text: root.left < 0 ? @tr("Too long by {} bytes", -root.left) : @tr("{} bytes left", root.left);
+                color: root.left < 0 ? Theme.amber : Theme.quiet;
+                accessible-role: AccessibleRole.text;
+            }
+        }
+        if root.answer != ReportAnswer.none: AnswerLine {
+            answer: root.answer;
+        }
+    }
+    // What came of it, or why there is no form.
+    if !root.has-form: AnswerLine {
+        answer: root.answer;
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: end;
+        Button {
+            text: root.is-done ? @tr("Close") : @tr("Cancel");
+            // What is on its way cannot be called back.
+            enabled: !root.is-busy;
+            clicked => { root.dismissed(); }
+        }
+        if !root.is-signed-in && !root.is-done: Button {
+            text: @tr("Sign in");
+            weight: Weight.main;
+            clicked => { root.sign-in(); }
+        }
+        if root.has-form: Button {
+            text: @tr("Send the report");
+            weight: Weight.main;
+            is-busy: root.is-busy;
+            enabled: root.reason != ReportReason.none && root.left >= 0 && !root.is-busy;
+            clicked => { root.sent(); }
+        }
+    }
+}

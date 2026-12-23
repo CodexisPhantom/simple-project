@@ -123,6 +123,11 @@ export enum AccountTrouble { none, wrong, bad-code, bad-email, weak-password, ba
     // What became of a deletion that did not go well.
     delete-unsure, delete-refused, delete-over }
 
+export enum ReportReason { none, impersonation, abusive, fake-counts, other }
+
+// What came of a report of a server.
+export enum ReportAnswer { none, sent, too-many, unconfirmed, gone, over, offline, refused }
+
 // What the user looks for among the folders.
 export enum Wanted { none, layer, game }
 
@@ -163,6 +168,8 @@ export struct Waits {
     servers: bool,
     // Asks them something about the account.
     account: bool,
+    // Sends them a report of a server.
+    reporting-server: bool,
 }
 
 // What has just happened, where nothing else shows it.

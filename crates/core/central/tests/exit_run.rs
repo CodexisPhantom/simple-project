@@ -14,7 +14,10 @@ use sixm_central::{AppState, Config, SigningKeyEntry, build_router};
 use sixm_net::{AuthRefusal, TokenVerifier};
 use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL};
 use sixm_security::listing::ServerStatus;
-use sixm_security::services::{BrowseQuery, Change, ListedServer, ServicesClient, ServicesError};
+use sixm_security::services::{
+    BrowseQuery, Change, ListedServer, MAX_REPORT_TEXT_BYTES, ReportCategory, ServicesClient,
+    ServicesError,
+};
 use sixm_security::{Accounts, Gate, PublicKeySet, ServerIdentity};
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
@@ -141,6 +144,15 @@ async fn a_player_joins_a_server_that_nobody_approved() {
             .request_join_ticket(&tokens.access_token, &own_key)
             .expect("a ticket");
         assert_eq!(ticket.len(), 163);
+        // The services take what the launcher sends for a report, up to the limit it knows.
+        let report = |text: &str| {
+            let category = ReportCategory::AbusiveNameOrTags;
+            client.report_server(&tokens.access_token, &own_key, category, text)
+        };
+        assert_eq!(report(&"a".repeat(MAX_REPORT_TEXT_BYTES)), Ok(()));
+        let too_long = report(&"a".repeat(MAX_REPORT_TEXT_BYTES + 1));
+        assert_eq!(refusal(too_long), (422, "invalid_fields".to_owned()));
+
         let hello = hello(Some(ticket.to_vec()));
         let gate = Gate::new(Accounts::Required, 64, PublicKeySet::new(), own_key);
         gate.trust(beat.keys.expect("a heartbeat has them"));

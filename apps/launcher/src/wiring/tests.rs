@@ -24,6 +24,7 @@ mod server;
 mod account;
 mod browser;
 mod http;
+mod report;
 #[cfg(unix)]
 mod ticket;
 

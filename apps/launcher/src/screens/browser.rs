@@ -7,11 +7,15 @@ use sixm_proto::{PROTOCOL, decode_version, encode_version};
 use sixm_security::Accounts;
 use sixm_security::key::PUBLIC_KEY_LEN;
 use sixm_security::listing::{Listing, ListingPage};
-use sixm_security::services::{BrowseQuery, ServerInfo, ServicesError, Sort};
+use sixm_security::services::{
+    BrowseQuery, MAX_REPORT_TEXT_BYTES, ReportCategory, ServerInfo, ServicesError, Sort,
+};
 
 use super::connect;
 use crate::config::Settings;
-use crate::ui::{Filter, Greeting, ListTrouble, Needs, Said, ServerRow};
+use crate::ui::{
+    Filter, Greeting, ListTrouble, Needs, ReportAnswer, ReportReason, Said, ServerRow,
+};
 
 /// The pages that are there.
 #[derive(Default)]
@@ -141,6 +145,41 @@ pub fn trouble(error: &ServicesError) -> ListTrouble {
     }
 }
 
+/// The category of a reason, if one is chosen.
+pub fn category(reason: ReportReason) -> Option<ReportCategory> {
+    match reason {
+        ReportReason::None => None,
+        ReportReason::Impersonation => Some(ReportCategory::Impersonation),
+        ReportReason::Abusive => Some(ReportCategory::AbusiveNameOrTags),
+        ReportReason::FakeCounts => Some(ReportCategory::FakeCounts),
+        ReportReason::Other => Some(ReportCategory::Other),
+    }
+}
+
+/// The text of a report as the services take it, or `None` if it is too long for them.
+pub fn report_text(typed: &str) -> Option<String> {
+    // A pasted tab is a control character to them, and they would refuse the whole report for it.
+    let text = typed
+        .trim()
+        .replace(|it: char| it != '\n' && it.is_control(), " ");
+    (text.len() <= MAX_REPORT_TEXT_BYTES).then_some(text)
+}
+
+/// The one thing to say when a report did not go.
+pub fn report_answer(error: &ServicesError) -> ReportAnswer {
+    let ServicesError::Refused { status, code, .. } = error else {
+        return ReportAnswer::Offline;
+    };
+    match (status, &**code) {
+        (401, _) => ReportAnswer::Over,
+        (403, "email_not_verified") => ReportAnswer::Unconfirmed,
+        (404, _) => ReportAnswer::Gone,
+        (429, _) => ReportAnswer::TooMany,
+        (500.., _) => ReportAnswer::Offline,
+        _ => ReportAnswer::Refused,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +235,15 @@ mod tests {
         let shown = row(&other, &settings).expect("a row");
         assert_eq!((&*shown.version, &*shown.about), ("1.2", ""));
         assert!(row(&server(3, "not an address"), &settings).is_none());
+    }
+
+    #[test]
+    fn the_text_of_a_report_is_measured_in_bytes() {
+        // Two bytes each.
+        let text = "\u{e9}".repeat(256);
+        assert_eq!(report_text(&format!(" {text}\n")), Some(text.clone()));
+        assert_eq!(report_text(&format!("{text}a")), None);
+        assert_eq!(report_text("a\tb\r\nc").as_deref(), Some("a b \nc"));
     }
 
     #[test]
