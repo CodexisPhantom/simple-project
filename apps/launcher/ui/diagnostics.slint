@@ -1,9 +1,10 @@
 import { Theme } from "theme.slint";
-import { Page, Group, Fact, Words, Quiet, Head, Button, Weight, Line, Tone, Mark } from "parts.slint";
-import { ModFile, ReportFile, ClientStatus } from "types.slint";
+import { Page, Group, Fact, Words, Quiet, Head, Button, Weight, Line, Tone, Mark, Waiting } from "parts.slint";
+import { ModFile, ReportFile, ClientStatus, Waits } from "types.slint";
 
 component ModRow inherits HorizontalLayout {
     in property <ModFile> file;
+    in property <bool> is-going;
     callback remove();
     min-height: 44px;
     spacing: 12px;
@@ -30,7 +31,9 @@ component ModRow inherits HorizontalLayout {
         alignment: center;
         Button {
             height: 30px;
-            text: @tr("Remove");
+            text: root.is-going ? @tr("Removing") : @tr("Remove");
+            is-busy: root.is-going;
+            enabled: !root.is-going;
             clicked => {
                 root.remove();
             }
@@ -39,6 +42,7 @@ component ModRow inherits HorizontalLayout {
 }
 
 export component Diagnostics inherits Page {
+    in property <Waits> waits;
     in property <[string]> folders;
     in property <[ModFile]> copies;
     in property <ClientStatus> status;
@@ -103,20 +107,24 @@ export component Diagnostics inherits Page {
             alignment: start;
             spacing: 10px;
             if root.report.length == 0: Button {
-                text: @tr("Prepare a report");
+                text: root.waits.report ? @tr("Collecting the files") : @tr("Prepare a report");
+                is-busy: root.waits.report;
+                enabled: !root.waits.report;
                 weight: Weight.main;
                 clicked => {
                     root.prepare();
                 }
             }
             if root.report.length > 0: Button {
-                text: @tr("Write the zip, {}", root.report-size);
+                text: root.waits.writing ? @tr("Writing the zip") : @tr("Write the zip, {}", root.report-size);
+                is-busy: root.waits.writing;
+                enabled: !root.waits.writing;
                 weight: Weight.main;
                 clicked => {
                     root.write();
                 }
             }
-            if root.report.length > 0: Button {
+            if root.report.length > 0 && !root.waits.writing: Button {
                 text: @tr("Cancel");
                 clicked => {
                     root.drop-report();
@@ -136,12 +144,16 @@ export component Diagnostics inherits Page {
             overflow: elide;
             color: Theme.text;
         }
-        if root.copies.length == 0: Quiet {
+        if root.copies.length == 0 && root.waits.copies: Waiting {
+            text: @tr("Looking through the mods folders.");
+        }
+        if root.copies.length == 0 && !root.waits.copies: Quiet {
             text: @tr("There is no copy in any of them.");
         }
         VerticalLayout {
             for file in root.copies: ModRow {
                 file: file;
+                is-going: root.waits.removing == file.path;
                 remove => {
                     root.remove-copy(file);
                 }
@@ -151,7 +163,9 @@ export component Diagnostics inherits Page {
             alignment: start;
             spacing: 10px;
             Button {
-                text: @tr("Look again");
+                text: root.waits.copies ? @tr("Looking") : @tr("Look again");
+                is-busy: root.waits.copies;
+                enabled: !root.waits.copies;
                 clicked => {
                     root.look();
                 }
