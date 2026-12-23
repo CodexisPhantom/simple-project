@@ -6,14 +6,15 @@
 //!
 //! # Must not
 //! Use anything except `sixm-game-api`, `sixm-net`, `sixm-sync`, `sixm-proto`, `sixm-common`,
-//! `sixm-telemetry`, `sixm-scripting`, `sixm-security` and `sixm-ui`.
+//! `sixm-telemetry`, `sixm-resources`, `sixm-scripting`, `sixm-security` and `sixm-ui`.
 //! Touch native code, a layer or a Windows API.
 //! Use `unsafe`.
 //!
 //! # Depends on
 //! `sixm-game-api` for the game, `sixm-sync` for the state of the server, `sixm-proto` for its
 //! `Welcome`, `sixm-net` for the connection, `sixm-common` for ids and ticks, `sixm-telemetry` for
-//! the time, `sixm-scripting` for the client scripts, `sixm-security` for the ids of their resources,
+//! the time, `sixm-resources` for the packages of the server and `sixm-scripting` for the client
+//! scripts in them, `sixm-security` for the ids of their resources,
 //! `sixm-ui` for the bridge to their pages.
 //!
 //! # Entry points
@@ -52,6 +53,6 @@ pub use metrics::ClientMetrics;
 pub use ownership::{SeatRefusal, SeatState};
 pub use position_log::{LogInfo, ObserverLog, OwnerLog, PositionLogs};
 pub use queue::{GameEnd, NetEnd, Outgoing, queues};
-pub use script::ClientScripts;
+pub use script::{ClientScripts, FetchEnd, PackageFeed, package_feed};
 pub use sent::{Sent, SentUpdates};
 pub use session::{Echoed, Session};
