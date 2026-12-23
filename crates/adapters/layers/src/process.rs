@@ -47,6 +47,12 @@ pub fn require_closed(probe: &dyn ProcessProbe, profile: &LayerProfile, root: &P
     Ok(())
 }
 
+/// Waits until the process `pid` of this user has ended, and returns whether it has. One that is gone
+/// already has.
+pub fn wait_for_end(pid: u32, patience: Duration) -> io::Result<bool> {
+    platform::wait_for_end(pid, patience)
+}
+
 /// The one launcher that works on the folders of this user. The next one can start when it is
 /// dropped, and also when its process ends in any other way.
 #[derive(Debug)]
