@@ -4851,6 +4851,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "ed25519-dalek",
+ "http-body",
  "rustls",
  "serde",
  "serde_json",
@@ -4867,6 +4868,7 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

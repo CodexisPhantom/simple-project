@@ -30,6 +30,7 @@ mod license;
 mod listing;
 mod mail;
 mod rate_limit;
+mod report;
 mod retention;
 mod session;
 mod signing;
