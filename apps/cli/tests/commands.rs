@@ -112,3 +112,58 @@ fn the_values_of_a_resource_are_forgotten() {
     assert!(kept.exists(), "it belongs to another resource");
     folder.ok("kvp delete phone --server server");
 }
+
+/// What a reader of the Test Anything Protocol takes from a report: whether each test passed.
+fn read_tap(text: &str) -> Vec<bool> {
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("TAP version 14"));
+    let (mut results, mut plan) = (Vec::new(), None);
+    for line in lines {
+        // The details of a failure are indented, and a comment is for people.
+        if line.starts_with(' ') || line.starts_with('#') {
+            continue;
+        }
+        if let Some(count) = line.strip_prefix("1..") {
+            assert_eq!(plan.replace(count), None, "one plan");
+            continue;
+        }
+        let rest = line.strip_prefix("not ").unwrap_or(line);
+        let number = rest.strip_prefix("ok ").and_then(|it| it.split(' ').next());
+        assert_eq!(number, Some(&*(results.len() + 1).to_string()), "{line}");
+        results.push(rest == line);
+    }
+    assert_eq!(plan, Some(&*results.len().to_string()), "{text}");
+    results
+}
+
+#[test]
+fn a_new_resource_passes_its_tests() {
+    let folder = Folder::new("green");
+    for (template, tests) in [("basic", 2), ("server", 1), ("ui", 4)] {
+        folder.ok(&format!("new demo-{template} --template {template}"));
+        let said = folder.ok(&format!("test demo-{template}"));
+        assert_eq!(read_tap(&said), vec![true; tests], "{said}");
+    }
+}
+
+#[test]
+fn a_red_test_has_an_exit_code_and_a_place() {
+    let folder = Folder::new("red");
+    folder.ok("new demo");
+    let more = "Test(\"sums\", function() Expect(1 + 1):toBe(3) end)\n";
+    append(&folder.path("demo/tests/server_spec.lua"), more);
+    let (code, said) = folder.sixm("test demo");
+    assert_eq!(code, 1, "{said}");
+    assert_eq!(read_tap(&said), [true, true, false]);
+    assert!(
+        said.contains("not ok 3 - tests/server_spec.lua: sums\n"),
+        "{said}"
+    );
+    assert!(said.contains("expected 3, got 2"), "{said}");
+    assert!(said.contains("at: \"tests/server_spec.lua:7\""), "{said}");
+
+    std::fs::remove_dir_all(folder.path("demo/tests")).expect("removed");
+    let (code, said) = folder.sixm("test demo");
+    assert_eq!(code, 1);
+    assert!(said.starts_with("error: no tests"), "{said}");
+}

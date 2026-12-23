@@ -15,6 +15,7 @@ usage: sixm <command>
   dev [path] [--resmon <address>]          run a server for a resource, or for a folder with a
                                            server.cfg, and reload what is saved
   lint [path]                              say what is wrong with a resource
+  test [path]                              run the tests of a resource, without the game
   pack [path] [-o <file>]                  write a resource into one .sixm file
   sign <path> -k <key file>                sign a folder or .sixm file; a key comes from
                                            `openssl rand -base64 32`
@@ -50,6 +51,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Command>
             resmon: words.address("--resmon")?,
         },
         "lint" => Command::Lint {
+            path: words.path().unwrap_or_else(here),
+        },
+        "test" => Command::Test {
             path: words.path().unwrap_or_else(here),
         },
         "pack" => Command::Pack {
