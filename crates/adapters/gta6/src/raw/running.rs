@@ -4,8 +4,10 @@ use std::arch::asm;
 use std::mem;
 
 use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
 use super::{Process, Region};
+use crate::invoker::NativeContext;
 
 /// The real one.
 #[derive(Clone, Copy, Debug, Default)]
@@ -45,5 +47,18 @@ impl Process for Running {
             unsafe { mem::transmute(function) };
         // SAFETY: the caller vouches for the call.
         unsafe { function(first, second) }
+    }
+
+    fn thread(&self) -> u32 {
+        // SAFETY: it takes nothing and always works.
+        unsafe { GetCurrentThreadId() }
+    }
+
+    unsafe fn call_native(&self, handler: usize, context: &mut NativeContext) {
+        // SAFETY: the caller vouches for the address, and every native has this signature.
+        let handler: unsafe extern "system" fn(*mut NativeContext) =
+            unsafe { mem::transmute(handler) };
+        // SAFETY: the caller vouches for the call.
+        unsafe { handler(context) }
     }
 }
