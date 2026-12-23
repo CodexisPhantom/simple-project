@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 sixm-game-api = { path = "../../core/game-api", version = "0.1.0" }
+sixm-telemetry = { path = "../../core/telemetry", version = "0.1.0" }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
@@ -29,4 +30,8 @@ harness = false
 
 [[bench]]
 name = "scan_cold"
+harness = false
+
+[[bench]]
+name = "spawn_step"
 harness = false

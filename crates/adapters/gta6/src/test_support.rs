@@ -146,6 +146,9 @@ pub(crate) const fn exception_dir_rva() -> usize {
 /// What a native of a test does with its context, its arguments and its return cells.
 pub(crate) type FakeNative = Box<dyn Fn(&NativeContext, &mut [Cell], &mut [Cell]) + Send>;
 
+/// What a function of the game does with two pointers.
+pub(crate) type FakeHelper = Box<dyn Fn(usize, usize) -> usize + Send>;
+
 /// A process with the memory a test gives it.
 #[derive(Default)]
 pub(crate) struct FakeProcess {
@@ -154,6 +157,8 @@ pub(crate) struct FakeProcess {
     pub slots: usize,
     /// What [`Process::call`] returns for each function.
     pub functions: BTreeMap<usize, usize>,
+    /// Functions that do more than that.
+    pub helpers: BTreeMap<usize, FakeHelper>,
     /// The natives, by the address of their code.
     pub natives: BTreeMap<usize, FakeNative>,
     /// Number of the running thread.
@@ -230,8 +235,11 @@ impl Process for FakeProcess {
         self.slots
     }
 
-    unsafe fn call(&self, function: usize, _: usize, _: usize) -> usize {
+    unsafe fn call(&self, function: usize, first: usize, second: usize) -> usize {
         self.calls.set(self.calls.get() + 1);
+        if let Some(helper) = self.helpers.get(&function) {
+            return helper(first, second);
+        }
         self.functions[&function]
     }
 
@@ -264,12 +272,17 @@ pub(crate) type PlainNative = fn(&mut [Cell], &mut [Cell]);
 
 /// A game in the middle of a tick, on thread 1, with these natives and the required ones.
 pub(crate) fn game(natives: &[(&str, PlainNative)]) -> Invoker<FakeProcess> {
+    game_in(FakeProcess::default(), natives)
+}
+
+/// The same in a process that has memory already.
+pub(crate) fn game_in(
+    mut process: FakeProcess,
+    natives: &[(&str, PlainNative)],
+) -> Invoker<FakeProcess> {
     let mut data = BuildData::parse(RAW).expect("the committed file");
     data.scan.min_bound_natives = 0;
-    let mut process = FakeProcess {
-        thread: 1,
-        ..FakeProcess::default()
-    };
+    process.thread = 1;
     for (name, native) in natives {
         let native = *native;
         let native: FakeNative = Box::new(move |_, args, ret| native(args, ret));

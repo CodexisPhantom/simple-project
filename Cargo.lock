@@ -4836,6 +4836,7 @@ dependencies = [
  "criterion",
  "sha2",
  "sixm-game-api",
+ "sixm-telemetry",
  "thiserror 2.0.21",
  "toml",
  "tracing",

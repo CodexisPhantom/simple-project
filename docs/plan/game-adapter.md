@@ -790,6 +790,11 @@ Rules:
   (Q12 in [answers-A.md](../bootstrap/answers-A.md)).
 - **Rate limit.** At most N spawns in flight per tick (*initial 4, tune in M2*), so a burst of
   remote players cannot fill the pin table.
+- **As built** (`spawn.rs`). Finding the token, the create call and the pin are one step, because they
+  must happen in one tick. A tick without a script program is waited out, up to the timeout. A late task
+  counts as leaked after ten times the timeout (3,000 ticks) and is still looked at. A model is released
+  when no other spawn needs it. There is room for 128 spawns, with those that wait. A step of a running
+  task costs 157 ns on our side on an Apple M3 (`spawn_step`), against a budget of 10 µs.
 - **Move.** Remote peds are repositioned with `SET_ENTITY_COORDS_NO_OFFSET` +
   `SET_ENTITY_HEADING`; a ped inside a vehicle is not moved at all, the vehicle is. A ped boarding
   as driver or passenger is placed once with `SET_PED_INTO_VEHICLE(ped, vehicle, seat)` (`-1` is
@@ -1192,12 +1197,17 @@ impl Program {
 }
 
 // spawn.rs
-pub enum SpawnState { Requested, ModelWaited, TokenResolved, Created, Polled, Late, Read, Done, Failed }
-pub struct SpawnTask { /* request, state, pinned, deadline */ }
-impl SpawnTask { pub fn step(&mut self, context: &mut SpawnContext) -> Result<Progress>; }
-pub fn spawn_ped(invoker: &mut Invoker, request: PedRequest) -> Result<SpawnTask>;
-pub fn spawn_vehicle(invoker: &mut Invoker, request: VehicleRequest) -> Result<SpawnTask>;
-pub struct PinLedger { /* in flight, late, leaked */ }
+pub struct SpawnRequest { pub kind: EntityKind, pub model: ModelKey, pub position: Vec3, pub heading: Heading }
+pub struct Spawner { /* every spawn with its state, the results, the memory reader */ }
+impl Spawner {
+    pub fn spawn(&mut self, request: SpawnRequest) -> Option<SpawnId>;  // None: no room
+    pub fn status(&self, id: SpawnId) -> SpawnStatus;
+    pub fn pins(&self) -> PinLedger;
+    pub fn next_tick(&mut self);
+    pub fn waiting(&self) -> usize;                                     // steps left in this tick
+    pub fn step_next<P: Process>(&mut self, invoker: &mut Invoker<P>);
+}
+pub struct PinLedger { pub in_flight: usize, pub late: usize, pub leaked: u64 }
 ```
 
 `sixm-game-api`:
