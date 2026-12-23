@@ -47,7 +47,13 @@ impl Players for Nobody {}
 impl Ui for Nobody {}
 
 fn host(source: &str) -> LuaHost {
-    let mut host = LuaHost::client(Config::default(), Arc::new(SystemClock), Arc::new(Nobody));
+    let config = Config {
+        // The time of a script goes on while a busy machine runs something else. The slice is what is
+        // measured here, and it stays as it is.
+        cpu_deadline_client: Duration::from_millis(200),
+        ..Config::default()
+    };
+    let mut host = LuaHost::client(config, Arc::new(SystemClock), Arc::new(Nobody));
     for number in 0..RESOURCES {
         let file = "client/main.lua";
         let scripts = [Script { file, source }];
