@@ -1057,11 +1057,15 @@ size = 11010048
 Launcher config: `%LOCALAPPDATA%\SixM\config.toml`, the install-root config file that
 [`ui.md`](ui.md) also uses for its `[ui]` section (TOML per D16, user-editable). Sections below belong
 to the launcher; the launcher rewrites only the keys it owns and preserves every other section and
-unknown key, because the client's settings live in the same file.
+unknown key, because the client's settings live in the same file. A file it cannot read stays as it is:
+the launcher then runs with the defaults and saves nothing.
 
 ```toml
 schema = 1
 channel = "stable"
+
+[game]
+exe = 'D:\Games\GTA VI\game_scarlett_master.exe'    # {game_exe} of the start arguments (§9.1)
 
 [layer]
 id = "larp"
@@ -1082,6 +1086,7 @@ version = ""
 
 [connect]
 last = "play.example.net:30120"
+recent = ["play.example.net:30120"]    # the newest first, 12 at most
 
 [favorites]
 servers = ["play.example.net:30120", "192.0.2.10:30120"]
@@ -1089,8 +1094,8 @@ servers = ["play.example.net:30120", "192.0.2.10:30120"]
 [updates]
 auto_check_on_start = true
 last_check = "2026-02-14T09:03:11Z"
-last_sequence = 42              # per channel; the anti-rollback floor of §7.1 (stable shown)
-# last_sequence_stable / last_sequence_beta once both channels have been checked
+last_sequence_stable = 42       # per channel; the anti-rollback floor of §7.1
+last_sequence_beta = 0
 
 [report]
 include_dumps = true

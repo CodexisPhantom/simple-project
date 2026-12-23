@@ -8,8 +8,11 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+serde = { workspace = true }
 slint = { workspace = true }
 thiserror = { workspace = true }
+toml = { workspace = true }
+toml_edit = { workspace = true }
 tracing = { workspace = true }
 
 sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
