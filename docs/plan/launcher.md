@@ -365,7 +365,7 @@ canonicalisation bug: what is hashed is what was served, and the launcher hashes
 parses only after the signature verifies.
 
 Trust follows [ADR-0027](decisions/0027-release-signing.md), in four steps, each one failing
-closed before the next runs. M5-005 implements them, except the revocation list, which is M8-018:
+closed before the next runs:
 
 1. **Root.** The launcher pins only the offline root public key (or keys, during a planned root
    rotation) in `sixm-layers::manifest::TRUST_ANCHORS`. An unknown root `key_id` is a hard
@@ -376,6 +376,9 @@ closed before the next runs. M5-005 implements them, except the revocation list,
    [ADR-0027](decisions/0027-release-signing.md#signature-file).
    The launcher checks the root signature, then that `not_before <= now <= not_after`. No release
    key is ever pinned in the binary, so rotating one needs no launcher release (ADR-0027).
+   A key that a root key took back is refused too: `revoked.sig` beside the manifest names them, and the
+   launcher keeps them for good in `revoked-release-keys` in its data folder
+   ([ADR-0027](decisions/0027-release-signing.md#revocation-file)).
 3. **Manifest.** The manifest signature must verify under the certified release key.
 4. **Files.** Each artifact's `sha256` and `size` are checked against the downloaded bytes before
    anything is installed (§7.3).
@@ -429,7 +432,7 @@ the same primitive); the pinned root keys and the certificate and manifest schem
 
 ### 7.3 What an update decision looks like
 
-1. Fetch `manifest.toml` and `manifest.toml.sig` (timeout 10 s initial, tune in M5; two attempts).
+1. Fetch `revoked.sig` (it may be missing), `manifest.toml` and `manifest.toml.sig` (timeout 10 s initial, tune in M5; two attempts).
 2. Verify the chain of §7.1 (root -> release-key certificate -> manifest), then `schema`,
    `channel`, `sequence` against the recorded value for this channel, and `expires_at`.
 3. Compare `[launcher].min_version` with our own version: if we are older, the launcher offers
@@ -816,7 +819,7 @@ its own ([ADR-0013](decisions/0013-platforms.md), R6). What is known and what is
 | Manifest fetch: 10 s, 2 attempts | one retry on a transient failure; longer blocks the first window | initial, tune in M5 |
 | `--apply-update` wait 30 s | a launcher exits in well under a second; 30 s keeps a hung old process from blocking forever | initial, tune in M5 |
 | Manifest `expires_at` 30 days after `published` | a stalled release train must not brick updates; a served old manifest must still die (§7.1) | initial, tune in M5/M8 |
-| Release-key certificate 90 days | shorter than a quarterly release gap costs a re-sign; longer extends a leaked key's life (ADR-0027) | initial, tune in M8 |
+| Release-key certificate 90 days, renewed after 60 | a manifest of 30 days never ends early because of it; longer extends a leaked key's life (ADR-0027) | decided in M8-018 |
 | Launcher RSS ≤ 80 MB | Slint with no webview, against the 250 MB CEF budget the design avoids (D15, ADR-0011) | initial, measured in step 14 |
 | Window interactive ≤ 1 s | the launcher's only user-facing latency budget | initial, measured in step 14 |
 
@@ -1027,15 +1030,21 @@ pub enum Channel { Stable, Beta }
 pub struct TrustAnchor { pub key: [u8; 32], pub retires_after: Option<Version> }
 pub struct Request<'a> { pub channel: Channel, pub own: &'a Version, pub now: SystemTime,
                          pub last: Option<Accepted> }          // sequence and hash
-pub fn verify(bytes: &[u8], signature: &[u8], anchors: &[TrustAnchor], request: &Request<'_>)
-    -> Result<Manifest, ManifestError>;
+pub fn verify(bytes: &[u8], signature: &[u8], anchors: &[TrustAnchor], revoked: &[[u8; 32]],
+              request: &Request<'_>) -> Result<Manifest, ManifestError>;
+
+// sixm-layers::revocation
+pub struct Revocations { pub root: KeyId, pub keys: Vec<[u8; 32]> }    // `revoked.sig`
+impl Revocations {
+    pub fn verify(file: &[u8], anchors: &[TrustAnchor], own: &Version) -> Result<Self, ManifestError>;
+}
 
 // sixm-layers::update            (feature = "install")
 pub trait UpdateSource {                        // injected: http in the app, files in tests
     fn open(&self, channel: Channel, name: &str) -> io::Result<Body>;   // a length and a reader
 }
-pub fn fetch_manifest(source: &dyn UpdateSource, anchors: &[TrustAnchor], request: &Request<'_>)
-    -> Result<(Manifest, Accepted), Error>;
+pub fn fetch_manifest(source: &dyn UpdateSource, anchors: &[TrustAnchor], revoked: &Path,
+                      request: &Request<'_>) -> Result<(Manifest, Accepted), Error>;
 pub enum Step { Launcher, Client, Cef }
 pub struct Present { pub client: Option<FileDigest>, pub cef: Option<Version>, pub needs_cef: bool }
 pub fn plan_update(present: &Present, manifest: &Manifest, own: &Version) -> Vec<Step>;
@@ -1432,7 +1441,7 @@ No hot-path benchmark: the launcher has no per-frame work. Its measurable budget
    per-prefix `SixM` folder is correct or the launcher should use a host-side folder. Spike 12.
 7. Update signing key: resolved by [ADR-0027](decisions/0027-release-signing.md) (offline root key, CI release
    key behind a protected environment, launcher pins only the root; §7.1 states the chain,
-   anti-rollback and certificate-expiry behaviour, M5-005 implements it and M8-018 adds revocation).
+   anti-rollback and certificate-expiry behaviour, M5-005 implements it and M8-018 added revocation).
 8. Removing a shadowing copy: resolved, allowed only on explicit confirmation and only for a proven SixM DLL (the single documented exception to D2, listed under R5 in [risks.md](risks.md)).
 9. **Resolved (spike 11, 2026-12-19):** no uninstall registry key exists for larp, larp-amd,
     ReVictory, VIctory or SixM under HKCU/HKLM; the design does not read the registry.

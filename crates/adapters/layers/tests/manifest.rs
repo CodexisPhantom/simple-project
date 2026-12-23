@@ -8,6 +8,7 @@ use sixm_layers::manifest::{
     Accepted, Manifest, ManifestError, ManifestSignature, ReleaseKeyCert, Request, TRUST_ANCHORS,
     TrustAnchor, verify,
 };
+use sixm_layers::revocation::Revocations;
 use sixm_layers::{Channel, FileDigest};
 use sixm_security::{SigningKey, Validity};
 
@@ -94,7 +95,13 @@ fn check(
 ) -> Result<Manifest, ManifestError> {
     let anchors = [anchor(&root())];
     let signature = signature.to_text();
-    verify(manifest.as_bytes(), signature.as_bytes(), &anchors, request)
+    verify(
+        manifest.as_bytes(),
+        signature.as_bytes(),
+        &anchors,
+        &[],
+        request,
+    )
 }
 
 /// A manifest with one change, signed as it should be.
@@ -122,7 +129,7 @@ fn flipped_byte_in_the_manifest_fails_verification() {
         let mut bytes = MANIFEST.as_bytes().to_vec();
         bytes[at] ^= 1;
         let anchors = [anchor(&root())];
-        let refused = verify(&bytes, signature.as_bytes(), &anchors, &request(None));
+        let refused = verify(&bytes, signature.as_bytes(), &anchors, &[], &request(None));
         assert!(matches!(refused, Err(ManifestError::Signature)), "{at}");
     }
 }
@@ -136,6 +143,7 @@ fn unknown_key_id_is_a_hard_failure() {
             MANIFEST.as_bytes(),
             signature.as_bytes(),
             anchors,
+            &[],
             &request(None),
         );
         let root = root().public_key().key_id();
@@ -284,6 +292,7 @@ fn retires_after_makes_a_root_anchor_stop_matching() {
             MANIFEST.as_bytes(),
             signature.as_bytes(),
             &anchors,
+            &[],
             &request,
         );
         assert_eq!(checked.is_ok(), is_trusted, "{own}");
@@ -327,5 +336,57 @@ fn a_file_stays_in_its_folder() {
             let refused = changed(file, name);
             assert!(matches!(refused, Err(ManifestError::FileName(_))), "{name}");
         }
+    }
+}
+
+/// The bytes that the maintainers sign on their tokens. A change here is a new layout.
+#[test]
+fn the_list_of_revoked_keys_has_a_fixed_layout() {
+    let root_id = root().public_key().key_id();
+    let mut list = Revocations {
+        root: root_id,
+        keys: Vec::new(),
+    };
+    for count in 0..4 {
+        let bytes = list.to_bytes();
+        assert_eq!(bytes.len(), 9 + 32 * count);
+        assert_ne!(bytes.len(), 57, "the length of a certificate");
+        assert_eq!((bytes[0], &bytes[1..9]), (2, &root_id.as_bytes()[..]));
+        let text = Revocations::to_text(&bytes, &root().sign(&bytes));
+        let read = Revocations::verify(text.as_bytes(), &[anchor(&root())], &OWN);
+        assert_eq!(read.expect("signed"), list);
+        list.keys.push([count as u8; 32]);
+    }
+}
+
+#[test]
+fn a_list_of_revoked_keys_that_no_root_signed_is_refused() {
+    let bytes = Revocations {
+        root: root().public_key().key_id(),
+        keys: vec![*release().public_key().as_bytes()],
+    }
+    .to_bytes();
+    let read = |text: &str, anchors: &[TrustAnchor]| {
+        let refused = Revocations::verify(text.as_bytes(), anchors, &OWN);
+        refused.expect_err("refused")
+    };
+    let anchors = [anchor(&root())];
+    // The holder of a release key could stop every update with a list of its own.
+    let forged = Revocations::to_text(&bytes, &release().sign(&bytes));
+    assert!(matches!(
+        read(&forged, &anchors),
+        ManifestError::Revocation(_)
+    ));
+    let good = Revocations::to_text(&bytes, &root().sign(&bytes));
+    assert!(matches!(read(&good, &[]), ManifestError::UnknownRoot(_)));
+
+    let certificate = signed(MANIFEST);
+    let certificate =
+        Revocations::to_text(&certificate.certificate.to_bytes(), &certificate.by_root);
+    let cut = &bytes[..bytes.len() - 1];
+    let cut = Revocations::to_text(cut, &root().sign(cut));
+    for text in ["", "no base64!", "AgIC", &certificate, &cut] {
+        let refused = read(text, &anchors);
+        assert!(matches!(refused, ManifestError::RevocationFile), "{text}");
     }
 }
