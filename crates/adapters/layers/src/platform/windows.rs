@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
-    ERROR_USER_MAPPED_FILE, GENERIC_ALL, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
-    PSID,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES,
+    ERROR_SHARING_VIOLATION, ERROR_SUCCESS, ERROR_USER_MAPPED_FILE, GENERIC_ALL, GENERIC_WRITE,
+    HANDLE, INVALID_HANDLE_VALUE, LocalFree, PSID,
 };
 use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
@@ -27,6 +27,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE,
@@ -45,6 +48,85 @@ const WRITE: u32 = FILE_WRITE_DATA
     | WRITE_OWNER
     | GENERIC_WRITE
     | GENERIC_ALL;
+
+/// Where Windows looks for the program that opens links. This place is of the user alone.
+fn links_key(scheme: &str) -> String {
+    format!(r"Software\Classes\{scheme}")
+}
+
+/// Makes `command` open the `scheme` links of this user.
+pub(crate) fn register_links(scheme: &str, command: &str) -> io::Result<()> {
+    if links_command(scheme)?.as_deref() == Some(command) {
+        return Ok(());
+    }
+    let key = links_key(scheme);
+    set_text(&key, "", "URL:SixM")?;
+    // Its presence says that the key is a kind of link.
+    set_text(&key, "URL Protocol", "")?;
+    set_text(&format!(r"{key}\shell\open\command"), "", command)
+}
+
+/// Removes the key if it still leads to `command`.
+pub(crate) fn unregister_links(scheme: &str, command: &str) -> io::Result<()> {
+    if links_command(scheme)?.as_deref() != Some(command) {
+        return Ok(());
+    }
+    let key = wide(Path::new(&links_key(scheme)));
+    // SAFETY: the name ends with a zero and lives until the call returns.
+    registry(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) })
+}
+
+/// What opens the links now. `None` when nothing does.
+fn links_command(scheme: &str) -> io::Result<Option<String>> {
+    let key = format!(r"{}\shell\open\command", links_key(scheme));
+    let (key, name) = (wide(Path::new(&key)), wide(Path::new("")));
+    // The longest command line that Windows accepts, with its zero.
+    let mut text = vec![0_u16; 32_768];
+    let mut bytes = size_of_val(&text[..]) as u32;
+    // SAFETY: both names end with a zero. `bytes` is the size of `text`, and Windows writes no more
+    // than that into it and a zero at the end; both live until the call returns.
+    let code = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            text.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if code == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    registry(code)?;
+    text.truncate((bytes as usize / 2).saturating_sub(1));
+    Ok(Some(String::from_utf16_lossy(&text)))
+}
+
+/// Sets a text in the part of the registry that belongs to the user, and makes the keys above it.
+fn set_text(key: &str, name: &str, text: &str) -> io::Result<()> {
+    let [key, name, text] = [key, name, text].map(|it| wide(Path::new(it)));
+    // SAFETY: the names end with a zero, the size is that of `text` with its zero, and all three live
+    // until the call returns.
+    registry(unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            REG_SZ,
+            text.as_ptr().cast(),
+            size_of_val(&text[..]) as u32,
+        )
+    })
+}
+
+fn registry(code: u32) -> io::Result<()> {
+    match code {
+        ERROR_SUCCESS => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code as i32)),
+    }
+}
 
 /// Moves `staged` to `target` in one step. What was there is at `backup` afterwards.
 pub(crate) fn replace(staged: &Path, target: &Path, backup: &Path) -> io::Result<()> {
@@ -284,4 +366,30 @@ impl CurrentUser {
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With a scheme of its own: this is the real registry of whoever runs the test.
+    #[test]
+    fn links_belong_to_the_program_that_registered_last() {
+        let scheme = format!("sixm-test-{}", std::process::id());
+        let (one, two) = (r#""C:\a b\one.exe" "%1""#, r#""two.exe" "%1""#);
+        let is = |expected: Option<&str>| {
+            let found = links_command(&scheme).expect("readable");
+            assert_eq!(found.as_deref(), expected);
+        };
+        is(None);
+        for command in [one, one, two] {
+            register_links(&scheme, command).expect("registered");
+            is(Some(command));
+        }
+        unregister_links(&scheme, one).expect("nothing to do");
+        is(Some(two));
+        unregister_links(&scheme, two).expect("removed");
+        is(None);
+        unregister_links(&scheme, two).expect("nothing to do");
+    }
 }

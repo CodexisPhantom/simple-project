@@ -17,9 +17,10 @@ Usage: sixm-launcher [sixm://<host>[:<port>]]
 /// What this process is for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Start {
-    /// Open the window, and ask the user about the server of a link.
+    /// Open the window, and ask the user about the server of a link. The link is as it came: the
+    /// launcher that acts on it may be another one.
     Window {
-        link: Option<Result<ConnectTarget, AddressError>>,
+        link: Option<String>,
     },
     Version,
     Help,
@@ -39,10 +40,16 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Start, Error> {
         "--help" => Ok(Start::Help),
         // The window explains a bad one: whoever clicked the link sees no console.
         link if !link.starts_with('-') => Ok(Start::Window {
-            link: Some(ConnectTarget::from_link(link)),
+            link: Some(link.to_owned()),
         }),
         _ => Err(Error::Arguments),
     }
+}
+
+/// The server of a link, from the command line or from another launcher. Whoever sent it may have
+/// looked at it, which does not count here.
+pub fn target(link: &str) -> Result<ConnectTarget, AddressError> {
+    ConnectTarget::from_link(link)
 }
 
 #[cfg(test)]
@@ -55,7 +62,7 @@ mod tests {
 
     fn link(args: &[&str]) -> Result<ConnectTarget, AddressError> {
         match read(args) {
-            Ok(Start::Window { link: Some(link) }) => link,
+            Ok(Start::Window { link: Some(link) }) => target(&link),
             other => panic!("{other:?}"),
         }
     }
@@ -100,5 +107,26 @@ mod tests {
         assert_eq!(read(&[]).expect("a start"), Start::Window { link: None });
         assert_eq!(read(&["--version"]).expect("a start"), Start::Version);
         assert_eq!(read(&["--help"]).expect("a start"), Start::Help);
+    }
+
+    #[test]
+    fn forwarded_url_is_reparsed_on_receipt() {
+        let folder = std::env::temp_dir().join(format!("sixm-args-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let through = |link: &str| {
+            sixm_layers::links::forward(&folder, link).expect("sent");
+            target(&sixm_layers::links::receive(&folder).expect("a link"))
+        };
+        let expected = "play.example.net:7".parse().expect("an address");
+        assert_eq!(through("sixm://play.example.net:7"), Ok(expected));
+        // Whatever the other process is, or says that it has checked.
+        for bad in [
+            "play.example.net:7",
+            "sixm://a?x=1",
+            "sixm://u@a",
+            "sixm://a --apply-update",
+        ] {
+            assert!(through(bad).is_err(), "{bad}");
+        }
     }
 }
