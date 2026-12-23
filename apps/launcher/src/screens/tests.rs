@@ -54,6 +54,13 @@ fn place(address: &str, favorite: bool) -> Place {
     }
 }
 
+fn spot(kind: SpotKind, path: &str) -> Spot {
+    Spot {
+        kind,
+        path: path.into(),
+    }
+}
+
 fn version(value: &str, verdict: Verdict, other: &str) -> VersionRow {
     VersionRow {
         value: value.into(),
@@ -149,6 +156,20 @@ fn fill(app: &App) {
     });
 }
 
+/// In the place of the pictures, which are no part of what is looked at here: from white to dark, so
+/// that text without something behind it is seen.
+fn stand_in() -> slint::Image {
+    let (width, height) = (320, 200);
+    let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+    for (at, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (at as u32 % width, at as u32 / width);
+        let light = 255 - (x * 160 / width) as u8;
+        let is_stripe = (x / 20 + y / 20) % 2 == 0;
+        *pixel = Rgb8Pixel::new(light, light - 40 * u8::from(is_stripe), light / 2 + 40);
+    }
+    slint::Image::from_rgb8(pixels)
+}
+
 pub fn shoot(window: &MinimalSoftwareWindow, name: &str, size: (u32, u32)) {
     window.set_size(PhysicalSize::new(size.0, size.1));
     // Once for the elements to come up, once for their animations to end.
@@ -180,6 +201,8 @@ pub fn open() -> (App, Rc<MinimalSoftwareWindow>) {
     slint::platform::set_platform(platform).expect("one per thread");
     let app = App::new().expect("a window");
     fill(&app);
+    app.set_front(stand_in());
+    app.set_is_front(true);
     app.show().expect("shown");
     window.set_size(PhysicalSize::new(BIG.0, BIG.1));
     (app, window)
@@ -203,25 +226,39 @@ fn press(window: &MinimalSoftwareWindow, text: impl Into<SharedString>) {
 fn every_screen_has_a_reachable_route() {
     let (app, window) = open();
     app.set_is_travelling(true);
-    let at = |y: f32| (100.0, y);
+    let at = |y: f32| (44.0, y);
     for ((x, y), screen) in [
-        (at(150.0), Screen::Connect),
-        (at(194.0), Screen::Diagnostics),
-        (at(238.0), Screen::Settings),
-        (at(677.0), Screen::Setup),
-        (at(595.0), Screen::Progress),
+        (at(170.0), Screen::Connect),
+        (at(618.0), Screen::Diagnostics),
+        (at(682.0), Screen::Settings),
+        (at(554.0), Screen::Setup),
+        (at(234.0), Screen::Progress),
+        // A trip has no rail, only its own way back.
+        (at(170.0), Screen::Progress),
+        ((890.0, 646.0), Screen::Home),
+        (at(170.0), Screen::Connect),
         (at(106.0), Screen::Home),
     ] {
         click(&window, x, y);
         assert_eq!(app.get_screen(), screen);
     }
-    // The button on the sign, and the one after the favourites.
-    app.set_layer(Layer::default());
-    click(&window, 340.0, 202.0);
-    assert_eq!(app.get_screen(), Screen::Setup);
-    app.set_screen(Screen::Home);
-    click(&window, 950.0, 538.0);
+    // The one after the favourites.
+    click(&window, 938.0, 535.0);
     assert_eq!(app.get_screen(), Screen::Connect);
+    // Before the setup the sign is the only way on, and the setup ends by itself.
+    let layer = app.get_layer();
+    app.set_layer(Layer::default());
+    app.set_screen(Screen::Home);
+    click(&window, 44.0, 170.0);
+    assert_eq!(app.get_screen(), Screen::Home);
+    click(&window, 120.0, 648.0);
+    assert_eq!(app.get_screen(), Screen::Setup);
+    click(&window, 44.0, 170.0);
+    assert_eq!(app.get_screen(), Screen::Setup);
+    shoot(&window, "setup-first", BIG);
+    app.set_layer(layer);
+    shoot(&window, "setup-ended", BIG);
+    assert_eq!(app.get_screen(), Screen::Home);
 }
 
 #[test]
@@ -235,7 +272,7 @@ fn progress_cancel_returns_to_home() {
     let is_cancelled = Rc::new(Cell::new(false));
     let heard = Rc::clone(&is_cancelled);
     app.on_cancel_trip(move || heard.set(true));
-    click(&window, 975.0, 654.0);
+    click(&window, 890.0, 646.0);
     assert!(is_cancelled.get());
     assert_eq!(app.get_screen(), Screen::Home);
 }
@@ -312,6 +349,37 @@ fn a_question_takes_the_keyboard() {
     assert_eq!(app.get_ask().question, Question::None);
 }
 
+/// Every step of the browser is a key, and a long list moves with the one in hand.
+#[test]
+fn the_folders_work_with_the_keyboard() {
+    let (app, window) = open();
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&steps);
+    app.on_browse_to(move |path| heard.borrow_mut().push(path.to_string()));
+    let heard = Rc::clone(&steps);
+    app.on_browse_up(move || heard.borrow_mut().push("up".to_owned()));
+    let heard = Rc::clone(&steps);
+    app.on_stop_browsing(move || heard.borrow_mut().push("stop".to_owned()));
+    app.set_browsing(Browsing {
+        wanted: Wanted::Layer,
+        folder: r"D:\Games".into(),
+        folders: list((0..100).map(|it| format!("Folder {it}").into()).collect()),
+        ..Browsing::default()
+    });
+    shoot(&window, "browse-first", BIG);
+    (0..30).for_each(|_| press(&window, Key::DownArrow));
+    press(&window, Key::UpArrow);
+    shoot(&window, "browse-far", BIG);
+    press(&window, Key::Return);
+    press(&window, Key::Backspace);
+    press(&window, Key::Escape);
+    assert_eq!(*steps.borrow(), ["Folder 29", "up", "stop"]);
+    // The last row that fits is the one in hand.
+    steps.borrow_mut().clear();
+    click(&window, 600.0, 520.0);
+    assert_eq!(steps.borrow().len(), 1, "a row is a button");
+}
+
 #[test]
 fn every_screen_can_be_drawn() {
     let (app, window) = open();
@@ -347,6 +415,7 @@ fn every_screen_can_be_drawn() {
         app.set_notice(Notice::Copied);
         shoot(&window, name, BIG);
     }
+    app.set_notice(Notice::None);
     app.set_waits(Waits::default());
     app.set_is_searching(false);
     app.set_screen(Screen::Home);
@@ -366,8 +435,43 @@ fn every_screen_can_be_drawn() {
     });
     shoot(&window, "ask", BIG);
     app.set_ask(Ask::default());
+    app.set_browsing(Browsing {
+        wanted: Wanted::Layer,
+        folder: r"D:\Games".into(),
+        folders: list((1..2000).map(|it| format!("Folder {it}").into()).collect()),
+        at: 3,
+        found: "larp-amd".into(),
+        is_refused: false,
+        has_parent: true,
+    });
+    app.set_spots(list(vec![
+        spot(SpotKind::Downloads, r"C:\Users\ana\Downloads"),
+        spot(SpotKind::Desktop, r"C:\Users\ana\Desktop"),
+        spot(SpotKind::Home, r"C:\Users\ana"),
+        spot(SpotKind::Disk, r"C:\"),
+        spot(SpotKind::Disk, r"D:\"),
+    ]));
+    shoot(&window, "browse", BIG);
+    let mut browsing = app.get_browsing();
+    browsing.wanted = Wanted::Game;
+    browsing.folder = r"D:\Games\empty".into();
+    browsing.folders = list(vec![]);
+    browsing.found = "".into();
+    app.set_browsing(browsing);
+    shoot(&window, "browse-empty", (860, 560));
+    app.set_browsing(Browsing::default());
     app.set_last(Place::default());
     app.set_favorites(list(vec![]));
     app.set_layer(Layer::default());
     shoot(&window, "first", BIG);
+    app.set_screen(Screen::Setup);
+    shoot(&window, "setup-1", BIG);
+    app.set_layer(Layer {
+        state: LayerState::Ready,
+        name: "larp-amd".into(),
+        ..Layer::default()
+    });
+    app.set_has_game(false);
+    app.set_game("".into());
+    shoot(&window, "setup-2", BIG);
 }

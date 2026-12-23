@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Page, Group, Fact, Words, Quiet, Button, Weight, Choice, Switch, Line, Field, Tone } from "parts.slint";
+import { Page, Group, Fact, Words, Quiet, Button, Weight, Choice, Switch, Line, Tone } from "parts.slint";
 import { Layer } from "types.slint";
 import { Texts } from "texts.slint";
 
@@ -12,15 +12,14 @@ export component Settings inherits Page {
     in property <string> cef-version;
     in property <bool> include-dumps;
     in property <bool> include-layer-log;
-    in-out property <string> game;
-    in property <bool> is-game-wrong;
+    in property <string> game;
     // The file can be read and not written: nothing here is kept.
     in property <bool> is-read-only;
     callback set-channel(int);
     callback set-check-on-start(bool);
     callback set-include-dumps(bool);
     callback set-include-layer-log(bool);
-    callback set-game(string);
+    callback find-game();
     callback setup();
     callback take-away();
 
@@ -34,32 +33,16 @@ export component Settings inherits Page {
 
     Group {
         title: @tr("Game");
-        HorizontalLayout {
-            spacing: 10px;
-            Field {
-                label: @tr("Path of the game");
-                placeholder: "D:\\Games\\GTA VI\\game_scarlett_master.exe";
-                text <=> root.game;
-                is-wrong: root.is-game-wrong;
-                accepted => {
-                    root.set-game(root.game);
-                }
-            }
-            Button {
-                height: 44px;
-                text: @tr("Save");
-                clicked => {
-                    root.set-game(root.game);
-                }
-            }
-        }
-        Quiet {
-            text: root.is-game-wrong ? @tr("There is no such file. SixM needs the path of game_scarlett_master.exe.")
-                : @tr("The layer starts this program. SixM never changes or copies it.");
-            color: root.is-game-wrong ? Theme.stop : Theme.quiet;
-            wrap: word-wrap;
-        }
         VerticalLayout {
+            Fact {
+                name: @tr("Game");
+                value: root.game == "" ? @tr("Not chosen yet") : root.game;
+                action: root.game == "" ? @tr("Choose") : @tr("Change");
+                acted => {
+                    root.find-game();
+                }
+            }
+            Line { }
             Fact {
                 name: @tr("Layer");
                 value: root.layer.name == "" ? @tr("Not chosen yet") : root.layer.name;
@@ -68,6 +51,10 @@ export component Settings inherits Page {
                     root.setup();
                 }
             }
+        }
+        Quiet {
+            text: @tr("The layer starts this program. SixM never changes or copies it.");
+            wrap: word-wrap;
         }
     }
 

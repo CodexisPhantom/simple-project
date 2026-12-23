@@ -37,6 +37,29 @@ export struct Place {
     favorite: bool,
 }
 
+// What the user looks for among the folders.
+export enum Wanted { none, layer, game }
+
+export struct Browsing {
+    wanted: Wanted,
+    folder: string,
+    // The names of the ones in it.
+    folders: [string],
+    // The one in hand.
+    at: int,
+    // The layer or the program of the game in it, or empty.
+    found: string,
+    is-refused: bool,
+    has-parent: bool,
+}
+
+export enum SpotKind { home, desktop, downloads, disk }
+
+export struct Spot {
+    kind: SpotKind,
+    path: string,
+}
+
 // What the launcher is busy with, apart from a trip and a search for layers.
 export struct Waits {
     // Looks into a folder that the user named.
