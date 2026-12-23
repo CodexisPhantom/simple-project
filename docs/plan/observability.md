@@ -368,7 +368,7 @@ boundary of a cdylib is undefined; ADR-0020's "never resume"). The hook runs bef
 ## 4. The client status file (Q15)
 
 Path: `status\sixm-client.json`, one file, replaced atomically (write `…json.tmp`, then
-`MoveFileExW(MOVEFILE_REPLACE_EXISTING)`). The launcher deletes it before it starts the game, so
+rename it over the file). The launcher deletes it before it starts the game, so
 the file it reads afterwards is necessarily from the process it started.
 
 ```json
@@ -387,14 +387,19 @@ the file it reads afterwards is necessarily from the process it started.
   "loader_state": "initialised",
   "log_dir": "C:\\Users\\u\\AppData\\Local\\SixM\\logs\\client",
   "dump_dir": "C:\\Users\\u\\AppData\\Local\\SixM\\dumps",
-  "log_file": "sixm-client-15152.2026-01-01.log"
+  "log_file": "sixm-client-15152.2026-01-01.log",
+  "last_error": null
 }
 ```
 
 `phase` moves `loading` → `image_found` → `game_api_ready` → `in_game` → `shutting_down`.
 `loader_state` is `initialising`, `initialised`, `inert_second_instance` (the per-process named
 mutex, Kerosene's lesson `src/instance.cpp:10-14`), `unsupported_build` (D12: refuse, do not
-guess) or `image_not_found`.
+guess) or `image_not_found`. The last two come with `last_error { code, message }`: `unknown-build`
+with the identity found and the known ones, `unusable-build-data` or `image-not-found`. A phase never
+goes back: `in_game` → `image_found` is refused with a warning. A second copy leaves the file of the
+first one alone and only writes its line to the log. `commit` is left out unless `SIXM_COMMIT` was set
+when the DLL was built.
 
 The launcher compares `dll_path` with the file it installed, and `dll_version`/`commit` with the
 versions in the package it installed; it hashes the installed file itself rather than asking the
@@ -1166,7 +1171,7 @@ Each step is one or two issues of size S or M.
 | 5 | Crash record + panic hook in `sixm-telemetry`; wired into server, bot, launcher, services | M0 | S |
 | 6 | `sixm-host` crash: VEH, crash thread, `MiniDumpWriteDump`, free-space guard, `loader_window` | M1 spike 1 | M |
 | 7 | Crash in the DLL under larp: end-to-end from spike 1's throwaway build; record the real dump size | M1 spike 1 | S |
-| 8 | Status file write + phases; launcher-side comparison and the stale-DLL dialog | M1 (write), M5 (read) | M |
+| 8 | Status file write + phases; launcher-side comparison and the stale-DLL dialog | M2 (write), M5 (read) | M |
 | 9 | Client timing brackets (`FrameCost`) for carrier and present; frame/tick/present histograms | M1 spike 3, completed M2 | S |
 | 10 | Server tick histogram and overrun counter | M3 | S |
 | 11 | `metrics` / `metrics watch` / `metrics json` console commands | M3 | S |

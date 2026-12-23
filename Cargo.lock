@@ -4940,6 +4940,7 @@ dependencies = [
  "sixm-game-api",
  "sixm-gta6",
  "sixm-layers",
+ "sixm-proto",
  "sixm-telemetry",
  "sixm-ui",
  "thiserror 2.0.21",
