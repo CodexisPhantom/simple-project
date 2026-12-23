@@ -1,12 +1,14 @@
 import { Theme } from "theme.slint";
-import { Page, Group, Fact, Words, Quiet, Head, Button, Weight, Field, Press, Tone, Mark, Line, Waiting } from "parts.slint";
+import { Page, Group, Fact, Words, Quiet, Head, Button, Weight, Press, Tone, Mark, Line, Waiting } from "parts.slint";
 import { Layer, LayerState, Candidate } from "types.slint";
 import { Texts } from "texts.slint";
 
 component CandidateRow inherits Press {
     in property <Candidate> candidate;
+    // It is the one that SixM starts now.
+    in property <bool> is-used;
     label: @tr("Use {0} in {1}", root.candidate.name, root.candidate.root);
-    enabled: root.candidate.supported;
+    enabled: root.candidate.supported && !root.is-used;
     height: 60px;
     border-radius: Theme.radius;
     background: root.is-hovered ? Theme.hover : Theme.raised;
@@ -30,8 +32,8 @@ component CandidateRow inherits Press {
         }
         Quiet {
             vertical-alignment: center;
-            text: root.candidate.supported ? @tr("Use this one") : @tr("Cannot load SixM");
-            color: root.candidate.supported ? Theme.go : Theme.quiet;
+            text: root.is-used ? @tr("In use") : root.candidate.supported ? @tr("Use this one") : @tr("Cannot load SixM");
+            color: root.candidate.supported && !root.is-used ? Theme.go : Theme.quiet;
             font-weight: 600;
         }
     }
@@ -41,21 +43,29 @@ export component Setup inherits Page {
     in property <Layer> layer;
     in property <[Candidate]> found;
     in property <bool> is-searching;
-    // Looks into the folder below.
-    in property <bool> is-looking;
     // The folder holds what more than one layer has.
     in property <bool> is-ambiguous;
-    in-out property <string> folder;
-    in-out property <string> game;
     in property <bool> has-game;
-    in property <bool> is-game-wrong;
     callback choose(Candidate);
-    callback look-into(string);
+    // Shows the way to a folder.
+    callback find-layer();
+    callback find-game();
     callback search();
     callback forget();
-    callback set-game(string);
+    // The user goes away, or there is nothing left to do.
+    callback left();
 
-    title: @tr("Your layer");
+    // Both are chosen. Until then this is a way with two steps, and not a page to look things up.
+    in property <bool> is-ready;
+    private property <bool> has-layer: root.layer.state == LayerState.ready || root.layer.state == LayerState.updated;
+    changed is-ready => {
+        if self.is-ready {
+            root.left();
+        }
+    }
+
+    title: root.is-ready ? @tr("Your layer") : root.has-layer ? @tr("Where is the game?") : @tr("Choose your layer");
+    step: root.is-ready ? "" : root.has-layer ? @tr("Step 2 of 2") : @tr("Step 1 of 2");
 
     if root.layer.state != LayerState.none && root.layer.state != LayerState.searching: Group {
         VerticalLayout {
@@ -64,7 +74,7 @@ export component Setup inherits Page {
                 value: root.layer.name;
                 note: Texts.layer(root.layer.state);
                 tone: Texts.layer-tone(root.layer.state);
-                action: @tr("Forget");
+                action: root.is-ready || !root.has-layer ? @tr("Forget") : @tr("Choose another");
                 acted => {
                     root.forget();
                 }
@@ -87,37 +97,26 @@ export component Setup inherits Page {
         wrap: word-wrap;
     }
 
-    if (root.layer.state == LayerState.ready || root.layer.state == LayerState.updated) && !root.has-game: Group {
-        title: @tr("One more thing: where is the game?");
-        HorizontalLayout {
-            spacing: 10px;
-            Field {
-                label: @tr("Path of the game");
-                placeholder: "D:\\Games\\GTA VI\\game_scarlett_master.exe";
-                text <=> root.game;
-                is-wrong: root.is-game-wrong;
-                accepted => {
-                    root.set-game(root.game);
-                }
-            }
-            Button {
-                height: 44px;
-                text: @tr("Save");
-                weight: Weight.main;
-                enabled: root.game != "";
-                clicked => {
-                    root.set-game(root.game);
-                }
-            }
-        }
-        Quiet {
-            text: root.is-game-wrong ? @tr("There is no such file. SixM needs the path of game_scarlett_master.exe.")
-                : @tr("The layer starts this program. SixM never changes or copies it.");
-            color: root.is-game-wrong ? Theme.stop : Theme.quiet;
+    if root.has-layer && !root.has-game: Group {
+        Words {
+            text: @tr("Open the folder that holds game_scarlett_master.exe. The layer starts this program; SixM never changes or copies it.");
             wrap: word-wrap;
         }
+        HorizontalLayout {
+            padding-top: 6px;
+            alignment: start;
+            Button {
+                height: 44px;
+                text: @tr("Find the game");
+                weight: Weight.main;
+                clicked => {
+                    root.find-game();
+                }
+            }
+        }
     }
-    Group {
+    // The second step is about the game only.
+    if root.is-ready || !root.has-layer: Group {
         title: root.is-ambiguous ? @tr("Which layer is this?") : @tr("Found on this computer");
         if root.is-ambiguous: Words {
             text: @tr("The files in this folder fit more than one. Choose the one you installed.");
@@ -127,12 +126,13 @@ export component Setup inherits Page {
             text: @tr("Looking in your programs, on the desktop and in your downloads.");
         }
         if !root.is-searching && root.found.length == 0: Quiet {
-            text: @tr("Nothing in your programs, on the desktop or in your downloads. Write its folder below.");
+            text: @tr("Nothing in your programs, on the desktop or in your downloads. Show SixM where it is.");
         }
         VerticalLayout {
             spacing: 8px;
             for candidate in root.found: CandidateRow {
                 candidate: candidate;
+                is-used: root.has-layer && candidate.root == root.layer.root && candidate.name == root.layer.name;
                 clicked => {
                     root.choose(candidate);
                 }
@@ -140,6 +140,14 @@ export component Setup inherits Page {
         }
         HorizontalLayout {
             alignment: start;
+            spacing: 10px;
+            Button {
+                text: @tr("Choose a folder");
+                weight: root.found.length == 0 && !root.is-searching ? Weight.main : Weight.plain;
+                clicked => {
+                    root.find-layer();
+                }
+            }
             Button {
                 text: @tr("Search again");
                 weight: Weight.plain;
@@ -151,26 +159,12 @@ export component Setup inherits Page {
         }
     }
 
-    Group {
-        title: @tr("Somewhere else");
-        HorizontalLayout {
-            spacing: 10px;
-            Field {
-                label: @tr("Folder of the layer");
-                placeholder: "D:\\Games\\larp";
-                text <=> root.folder;
-                accepted => {
-                    root.look-into(root.folder);
-                }
-            }
-            Button {
-                height: 44px;
-                text: root.is-looking ? @tr("Looking") : @tr("Look there");
-                is-busy: root.is-looking;
-                enabled: root.folder != "" && !root.is-looking;
-                clicked => {
-                    root.look-into(root.folder);
-                }
+    if !root.is-ready: HorizontalLayout {
+        alignment: start;
+        Button {
+            text: @tr("Not now");
+            clicked => {
+                root.left();
             }
         }
     }

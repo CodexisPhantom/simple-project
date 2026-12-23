@@ -61,7 +61,7 @@ export global Texts {
         if problem == Problem.bad-address { return @tr("Check it with whoever gave it to you."); }
         if problem == Problem.unknown-folder { return @tr("Choose the folder that holds the program of the layer."); }
         if problem == Problem.no-layer || problem == Problem.unsupported-layer { return @tr("Pick the folder of a layer that SixM supports."); }
-        if problem == Problem.no-game { return @tr("Set the path of the game in Settings."); }
+        if problem == Problem.no-game { return @tr("Choose the folder of the game in Settings."); }
         if problem == Problem.no-client { return @tr("Copy sixm-client.dll into the folder below, then try again."); }
         if problem == Problem.layer-runs { return @tr("Close it, then try again."); }
         if problem == Problem.shadowed || problem == Problem.other-copy || problem == Problem.second-copy { return @tr("Remove the copies you did not mean to keep. Diagnostics lists them all."); }
@@ -115,7 +115,7 @@ export global Texts {
 
     public pure function notice(notice: Notice) -> string {
         if notice == Notice.copied { return @tr("Copied"); }
-        if notice == Notice.game-saved { return @tr("The path of the game is saved"); }
+        if notice == Notice.game-saved { return @tr("The game is found"); }
         if notice == Notice.copy-removed { return @tr("The copy is removed"); }
         if notice == Notice.taken-away { return @tr("SixM is removed"); }
         ""

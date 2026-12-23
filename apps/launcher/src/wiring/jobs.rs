@@ -13,7 +13,7 @@ use super::Shell;
 use crate::ui::Waits;
 
 /// How often to look for a result. A person does not notice it, and it is only while there is work.
-const LOOK: Duration = Duration::from_millis(30);
+const LOOK: Duration = Duration::from_millis(8);
 
 /// Says whether the work is over.
 type Job = Box<dyn FnMut(&Rc<Shell>) -> bool>;
