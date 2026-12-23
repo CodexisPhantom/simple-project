@@ -14,7 +14,7 @@ use sixm_telemetry::metrics::Counter;
 use sixm_world::{EntityKind, PlayerRecord, World};
 
 use crate::baseline::BaselineRing;
-use crate::config::PlayersConfig;
+use crate::config::{Limits, PlayersConfig};
 use crate::create::{Creation, Creator, kind_from_wire};
 use crate::intake::{Intake, Screened};
 use crate::interest::InterestSet;
@@ -38,7 +38,7 @@ struct Player {
     handles: HandleTable,
     ring: BaselineRing,
     builder: SnapshotBuilder,
-    /// The newest input tick received, for the echo.
+    /// The newest input tick that did not come too late, for the echo.
     input: Tick,
 }
 
@@ -83,7 +83,8 @@ impl Players {
         self.players.is_empty()
     }
 
-    /// The newest input tick of a player, 0 before its first state update.
+    /// The newest input tick of a player that did not come too late, 0 before its first state
+    /// update.
     pub fn input_tick(&self, client: ClientId) -> Tick {
         self.index(client)
             .map_or(Tick(0), |index| self.players[index].input)
@@ -204,7 +205,8 @@ impl Players {
         };
         let player = &mut self.players[index];
         self.updates.clear();
-        match read_update(player, world, bytes, now, &mut self.updates) {
+        let limits = &self.config.limits;
+        match read_update(player, world, bytes, limits, now, &mut self.updates) {
             Screened::Pass => {}
             Screened::Drop => return true,
             Screened::Refuse(reason) => return self.refuse(client, now, reason),
@@ -369,6 +371,7 @@ fn read_update(
     player: &mut Player,
     world: &World,
     bytes: &[u8],
+    limits: &Limits,
     now: Tick,
     updates: &mut Vec<Update>,
 ) -> Screened {
@@ -406,7 +409,11 @@ fn read_update(
         }
     }
     player.ring.ack(header.ack);
-    player.input = header.input.tick;
+    // The echo says what the server made of this input. Nothing, if it comes too late: naming it
+    // would tell an honest client that it is not where it said.
+    if !limits.is_stale(header.tick, now) {
+        player.input = header.input.tick;
+    }
     Screened::Pass
 }
 
