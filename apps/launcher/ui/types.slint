@@ -3,7 +3,16 @@
 
 export enum Screen { home, connect, setup, settings, progress, diagnostics }
 
-export enum LayerState { none, searching, ready, chosen-missing, unsupported, changed }
+export enum LayerState {
+    none,
+    searching,
+    ready,
+    // The same layer with other files: it was updated, and goes on working.
+    updated,
+    chosen-missing,
+    unsupported,
+    changed,
+}
 
 export struct Layer {
     state: LayerState,
@@ -29,7 +38,17 @@ export struct Place {
 }
 
 // How a version stands next to the one it should be.
-export enum Verdict { unknown, current, newer-available, stale, refused, differs, missing }
+export enum Verdict {
+    unknown,
+    current,
+    newer-available,
+    stale,
+    refused,
+    differs,
+    missing,
+    unsupported,
+    not-started,
+}
 
 export struct VersionRow {
     value: string,

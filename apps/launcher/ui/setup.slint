@@ -85,7 +85,7 @@ export component Setup inherits Page {
         wrap: word-wrap;
     }
 
-    if root.layer.state == LayerState.ready && !root.has-game: Group {
+    if (root.layer.state == LayerState.ready || root.layer.state == LayerState.updated) && !root.has-game: Group {
         title: @tr("One more thing: where is the game?");
         HorizontalLayout {
             spacing: 10px;
