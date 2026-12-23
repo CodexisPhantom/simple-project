@@ -272,7 +272,7 @@ receives the `sixm://` URL over a named pipe, or shows the existing window. Rati
 launchers installing at once produce the `.part`/`.old` dance twice (Kerosene's duplicated-plugin
 lesson, `third_party/Kerosene/src/instance.cpp:10-14`, digest gotcha 17).
 
-**Paths, ACLs and DLL planting.** Five rules, all fail closed:
+**Paths, ACLs and DLL planting.** Six rules, all fail closed:
 
 - The launcher loads nothing by bare file name. Every executable it spawns (the layer, its own
   `--apply-update` helper) and every DLL the client loads (`libcef.dll`, `sixm-ui-helper.exe`,
@@ -286,6 +286,9 @@ lesson, `third_party/Kerosene/src/instance.cpp:10-14`, digest gotcha 17).
 - The staged `.part` write uses `create_new` and never follows a symlink or reparse point that
   appeared at the staged path; the same rule covers the update staging folder (§7.3), so a
   swapped staged file shows up as a hash mismatch, not as installed code.
+- "Another user" is every account but this one, the administrators and the system. The owner of the
+  folder counts, and so does a right that is only for files made in it later. On Linux it is the write
+  bit for everybody.
 - The launcher never requests elevation to fix a permission. Unwritable target, read-only
   folder, locked file: report the path and the OS error and stop (§5, §9.4).
 - Replacement is verified twice: the hash checked before the rename (step 3 above) is checked
@@ -823,7 +826,7 @@ crates/adapters/layers/
     status.rs              the launcher's view of observability.md §4 status file, read and watch
     report.rs              diagnostics zip: launcher entries, §8 caps, privacy pass [install]
     platform/windows.rs    ReplaceFileW/MoveFileExW, Toolhelp process probe, ACL
-    platform/linux.rs      prefix path mapping, XDG handler; starts empty
+    platform/unix.rs       the same functions for Linux; prefix path mapping and XDG handler later
   tests/
     detect.rs  pe.rs  shadow.rs  config.rs  install.rs  manifest.rs  handoff.rs  status.rs  report.rs
 ```
@@ -882,13 +885,13 @@ pub fn candidate_roots(env: &Environment, remembered: &[PathBuf]) -> Vec<PathBuf
 pub fn digest(root: &Path) -> Result<FingerprintDigest, DetectError>;
 
 // sixm-layers::install           (feature = "install")
-pub struct Installed { pub path: PathBuf, pub version: Version, pub sha256: Digest }
+pub struct Download { pub path: PathBuf, pub version: Version, pub sha256: FileDigest }
+pub struct Installed { pub path: PathBuf, pub version: Version, pub sha256: FileDigest }
 pub struct InstallPlan { pub target: PathBuf, pub staged: PathBuf, pub backup: PathBuf }
-pub fn plan(profile: &LayerProfile, root: &Path, env: &Environment, artifact: &Artifact)
-    -> Result<InstallPlan, InstallError>;
-pub fn install(plan: &InstallPlan, artifact: &Artifact) -> Result<Installed, InstallError>;
-pub fn revert(plan: &InstallPlan) -> Result<(), InstallError>;
-pub fn uninstall(profile: &LayerProfile, root: &Path, env: &Environment) -> Result<Removed, InstallError>;
+impl InstallPlan { pub fn new(folders: &ModsFolders) -> Self; }
+pub fn install(plan: &InstallPlan, download: &Download) -> Result<Installed, Error>;
+pub fn revert(plan: &InstallPlan) -> Result<(), Error>;
+pub fn uninstall(plan: &InstallPlan, installed: &[FileDigest]) -> Result<Removed, Error>;
 
 // sixm-layers::shadow
 pub struct Shadowing { pub path: PathBuf, pub version: Option<Version>, pub wins: bool, pub is_ours: bool }

@@ -6,6 +6,7 @@ use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::digest::FileDigest;
 use crate::target::AddressError;
 
 /// Errors returned by profile parsing, folder resolution, fingerprint scoring, and
@@ -60,6 +61,28 @@ pub enum Error {
         /// Why.
         #[source]
         source: std::io::Error,
+    },
+    /// A file of an install cannot be read, written or moved.
+    #[error("`{path}`: {source}")]
+    File {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: std::io::Error,
+    },
+    /// Other users of this machine can write to the folder, so they could replace the client.
+    #[error("other users can write to `{0}`, so nothing is installed there")]
+    SharedFolder(PathBuf),
+    /// A file is not the one that the manifest names.
+    #[error("`{path}` has the SHA-256 {found}, not {expected}")]
+    DigestMismatch {
+        /// The file.
+        path: PathBuf,
+        /// What it should be.
+        expected: FileDigest,
+        /// What it is.
+        found: FileDigest,
     },
     /// The launch file is not the JSON its schema describes.
     #[error("invalid launch file: {0}")]
