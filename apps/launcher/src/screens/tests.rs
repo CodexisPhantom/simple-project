@@ -217,7 +217,7 @@ fn every_screen_has_a_reachable_route() {
     }
     // The button on the sign, and the one after the favourites.
     app.set_layer(Layer::default());
-    click(&window, 340.0, 202.0);
+    click(&window, 340.0, 184.0);
     assert_eq!(app.get_screen(), Screen::Setup);
     app.set_screen(Screen::Home);
     click(&window, 950.0, 538.0);

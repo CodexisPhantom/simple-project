@@ -21,6 +21,7 @@ use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::config::{Settings, SettingsFile, Unread};
 use crate::error::Error;
+use crate::scenery;
 use crate::screens::connect;
 use crate::screens::home::{self, Known};
 use crate::ui::{App, Ask, Notice, Place, Problem, Question, Screen, Texts, Trouble, Waits};
@@ -30,6 +31,7 @@ use crate::wiring::trip::{Goal, Journey};
 pub fn run(link: Option<&str>) -> Result<(), Error> {
     let app = App::new()?;
     let shell = Shell::new(&app, Places::of_this_user());
+    scenery::follow(&app);
     shell.find_layer();
     shell.look_at_status();
     shell.listen_to_links();

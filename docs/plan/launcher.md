@@ -718,16 +718,16 @@ and `--no-dumps`. This document owns only the launcher's share of it.
 | Error dialog | one failure, one cause, one next step, paths and OS error codes | retry, copy, export | M5 |
 | Server browser | master list rows, filters, player counts | join | M8 |
 
-**The look: a highway at dusk.** A server is a destination, so it stands on a green guide sign over the
-road, and a port that is not the usual one on a tab above it, like the number of an exit. A start is a
-route with stops. The road fills the window behind every screen; Home and Progress stand in it, the
-others are a dark sheet in front of it. The rules:
+**The look: signs in front of a place.** A server is a destination, so it stands on a green guide sign,
+and a port that is not the usual one on a tab above it, like the number of an exit. A start is a
+route with stops. Three pictures (`ui/art/`) take turns behind every screen; Home and Progress stand in
+front of them, the others on a dark sheet. The rules:
 
 - Colour has one meaning each: green is a place or a yes, amber warns, red stops. No screen uses one of
   them as decoration, and each state also has a shape and a word (§14).
 - The window has no bar of the system. Its three buttons stand in the corner of the screen itself, the
   strip beside them moves it, and its edges resize it.
-- The road moves only during a trip, and stops when the game starts, which needs the processor more.
+- The picture changes every 25 seconds, and never during a trip: the game needs the processor more.
 - One main action per screen, in green; on a sign it is white.
 - What the player did last is the first thing on Home, one press away from the game. There is no news,
   no advertising, and no server in a better place than another.
@@ -848,6 +848,7 @@ apps/launcher/
       layer.rs  diagnostics.rs  links.rs
       trip.rs              checks, start, and a look at the game until it is over
     update_apply.rs        the --apply-update helper command
+    scenery.rs             the pictures behind the window, scaled on a thread of their own
     screens.rs             screen enum and transitions; no policy
     screens/
       home.rs  setup.rs  settings.rs  connect.rs  progress.rs  diagnostics.rs  browser.rs

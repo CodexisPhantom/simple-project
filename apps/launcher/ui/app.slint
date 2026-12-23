@@ -1,4 +1,4 @@
-// The window: the road behind everything, the menu on the left, the screen beside it, and a question
+// The window: a picture behind everything, the menu on the left, the screen beside it, and a question
 // over them when there is one.
 
 import { Theme } from "theme.slint";
@@ -64,7 +64,7 @@ component WindowButton inherits Press {
     }
 }
 
-// The bar of the window. It has no colour and no title, so the road begins at the edge; everything
+// The bar of the window. It has no colour and no title, so the picture begins at the edge; everything
 // beside the buttons moves the window.
 component Bar inherits Rectangle {
     in property <bool> is-maximized;
@@ -120,6 +120,11 @@ export component App inherits Window {
     default-font-size: Theme.body-size;
 
     in-out property <Screen> screen: Screen.home;
+    // What is behind it (src/scenery.rs).
+    in property <image> front;
+    in property <image> back;
+    in-out property <bool> is-front;
+    callback look-changed();
     in property <Layer> layer;
     in property <Place> last;
     in property <[Place]> favorites;
@@ -211,7 +216,6 @@ export component App inherits Window {
         triggered => { root.seconds += 1; }
     }
     private property <bool> is-outside: root.screen == Screen.home || root.screen == Screen.progress;
-    private property <length> horizon: root.height * 0.62;
     private property <bool> is-asked: root.trouble.problem != Problem.none || root.ask.question != Question.none;
 
     forward-focus: keys;
@@ -233,11 +237,10 @@ export component App inherits Window {
             visible: false;
         }
         Scene {
-            horizon: root.horizon;
-            away: 216px + (root.width - 216px) / 2;
-            // It stands still while the game starts, which needs the processor more.
-            is-moving: root.screen == Screen.progress && root.is-travelling
-                && (root.trip.leg == Leg.files || root.trip.leg == Leg.layer || root.trip.leg == Leg.client);
+            front: root.front;
+            back: root.back;
+            is-front: root.is-front;
+            look-changed => { root.look-changed(); }
         }
         HorizontalLayout {
             Rectangle {
@@ -361,7 +364,7 @@ export component App inherits Window {
             }
             Rectangle {
                 horizontal-stretch: 1;
-                // The other screens are a sheet in front of the same road.
+                // The other screens are a sheet in front of the same picture.
                 background: root.is-outside ? transparent : Theme.sheet;
                 animate background { duration: 180ms; }
                 // Below the bar.
@@ -373,7 +376,6 @@ export component App inherits Window {
                         last: root.last;
                         favorites: root.favorites;
                         versions: root.versions;
-                        ground: root.horizon + 34px;
                         connect(address) => { root.connect(address); }
                         star(address) => { root.star(address); }
                         setup => { root.go(Screen.setup); }
@@ -431,7 +433,6 @@ export component App inherits Window {
                         seconds: root.seconds;
                         trip: root.trip;
                         layer: root.layer.name;
-                        ground: root.horizon + 34px;
                         cancel => {
                             root.go(Screen.home);
                             root.cancel-trip();

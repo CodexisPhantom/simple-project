@@ -247,7 +247,7 @@ mod tests {
         let went = Rc::new(RefCell::new(String::new()));
         let heard = Rc::clone(&went);
         app.on_connect(move |address| *heard.borrow_mut() = address.to_string());
-        click(&window, 340.0, 202.0);
+        click(&window, 340.0, 184.0);
         assert_eq!(*went.borrow(), "play.vicebeach.net");
     }
 
