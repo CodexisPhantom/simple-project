@@ -1926,6 +1926,7 @@ dependencies = [
  "sixm-resources",
  "sixm-scripting",
  "sixm-security",
+ "sixm-spec",
  "sixm-telemetry",
 ]
 
@@ -2146,6 +2147,23 @@ dependencies = [
  "sixm-telemetry",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "sixm-spec"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sixm-client-core",
+ "sixm-common",
+ "sixm-game-api",
+ "sixm-proto",
+ "sixm-resources",
+ "sixm-scripting",
+ "sixm-security",
+ "sixm-telemetry",
+ "sixm-ui",
+ "thiserror",
 ]
 
 [[package]]
