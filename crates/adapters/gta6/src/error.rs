@@ -1,5 +1,7 @@
 //! The one error type of `sixm-gta6`.
 
+use std::path::PathBuf;
+
 use thiserror::Error;
 
 /// Errors returned by image parsing, build identity, build data and the native scan.
@@ -37,6 +39,14 @@ pub enum Error {
         field: String,
         /// What failed validation.
         reason: String,
+    },
+    /// A build-data file of the developer folder cannot be read.
+    #[error("cannot read {}: {source}", path.display())]
+    BuildFile {
+        /// The file.
+        path: PathBuf,
+        /// What went wrong.
+        source: std::io::Error,
     },
     /// The build-data schema version is not understood.
     #[error("unsupported build data schema {found} (expected {expected})")]
