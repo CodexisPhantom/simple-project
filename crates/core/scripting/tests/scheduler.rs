@@ -10,7 +10,7 @@ use sixm_scripting::api::*;
 use sixm_scripting::{Config, Error, ErrorKind, LuaHost, Script, TickReport};
 use sixm_security::ResourceId;
 use sixm_security::capability::{Capability, CapabilitySet, Grant};
-use sixm_telemetry::{SystemClock, VirtualClock};
+use sixm_telemetry::VirtualClock;
 
 /// Notes what scripts say with `DeleteResourceKvp`.
 #[derive(Default)]
@@ -262,7 +262,8 @@ fn a_resource_has_64_threads_and_1024_timeouts() {
 #[test]
 fn a_loop_without_a_wait_ends_and_the_fifth_stops_the_resource() {
     let said = Arc::new(Said::default());
-    let mut host = LuaHost::server(Config::default(), Arc::new(SystemClock), said.clone());
+    // With a real clock, a computer that is busy ends the thread that starts the loops.
+    let mut host = LuaHost::server(Config::default(), common::Looks::new(10, 10), said.clone());
     let source = "CreateThread(function()
         for _ = 1, 9 do CreateThread(function() while true do end end) Wait(0) end
     end)";

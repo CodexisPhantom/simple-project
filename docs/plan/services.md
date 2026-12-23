@@ -1286,6 +1286,25 @@ run and the recorded numbers). The driver is M8-010's in-process router test; an
 paragraph asked `sixm-bot` for a `--fake-servers N` mode, but no bot module owns HTTP load and the bot
 links a fake game it would not use here, so that request is withdrawn (M8-010 notes it).
 
+**Measured** on 2026-12-23 with `cargo test -p sixm-central --test loadtest -- --ignored --nocapture`: an Apple M3
+with 8 cores, PostgreSQL 16 in a container on the same computer, the services **not optimized**, one minute
+for each run, 500 browsers at 2 pages/min next to the heartbeats.
+
+| | 2 000 servers | 20 000 servers | Limit at 2 000 |
+|---|---|---|---|
+| Heartbeats | 4 000, 66.7/s | 40 000, 667/s | |
+| Heartbeat p50 / p99 / max | 1.9 / 4.3 / 31 ms | 0.9 / 2.7 / 65 ms | p99 < 50 ms: pass |
+| Page p50 / p99 / max | 9.2 / 11.4 / 29 ms | 36 / 40 / 45 ms | p99 < 100 ms: pass |
+| Answers that are not `200` | 0 | 0 | 0: pass |
+| Servers lost from the list | 0 | 0 | 0: pass |
+| Memory, services and driver | 15 to 16 MiB | 31 MiB | flat: pass for a minute |
+| Rows written | 67/s | 660/s | |
+| CPU of the database, of one core | 15 % | 66 % | < 25 %: pass |
+
+At 20 000 servers nothing breaks. The browser is what would first: a page reads every listed server, so its time
+and most of the CPU of the database grow with the list, while a heartbeat takes as long as before. The run of
+30 minutes (`SIXM_LOADTEST_SECS=1800`) is still to be done by hand.
+
 ### 7. Spike dependencies
 
 - **M1 spike 6 (outbound networking from the DLL under larp, R3).** No services call is made from the game
