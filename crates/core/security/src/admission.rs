@@ -15,6 +15,7 @@ use sixm_telemetry::{Clock, SystemClock};
 
 pub use sixm_net::auth::AdmissionMode;
 
+use crate::ban::{Ban, Bans};
 use crate::config::Limits;
 use crate::error::Error;
 use crate::key::{PUBLIC_KEY_LEN, PublicKeySet};
@@ -70,7 +71,7 @@ impl LicenseCertificate {
     }
 }
 
-/// Why admission refused a join.
+/// Why the policy refused a join.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionRefusal {
     /// The server is full at `limit` players.
@@ -80,8 +81,6 @@ pub enum AdmissionRefusal {
     },
     /// Credential missing or not accepted in the active mode.
     Auth,
-    /// Account or local id is banned (produced by the M8 ban list).
-    Banned,
 }
 
 impl AdmissionRefusal {
@@ -90,7 +89,6 @@ impl AdmissionRefusal {
         match self {
             Self::Capacity { limit } => Rejection::Capacity { limit },
             Self::Auth => Rejection::Auth,
-            Self::Banned => Rejection::Banned,
         }
     }
 }
@@ -179,12 +177,6 @@ impl AdmissionPolicy {
         }
         Ok(())
     }
-
-    /// Admission decision for one join; capacity only, because credential
-    /// verification runs first through `sixm-net`'s token verifier.
-    pub fn admit(&self, _hello: &Hello, players: PlayerCount) -> Result<(), AdmissionRefusal> {
-        self.check(players)
-    }
 }
 
 impl sixm_net::AdmissionPolicy for AdmissionPolicy {
@@ -196,8 +188,9 @@ impl sixm_net::AdmissionPolicy for AdmissionPolicy {
         Self::capacity(self).map(|limit| usize::try_from(limit).unwrap_or(usize::MAX))
     }
 
-    fn admit(&self, hello: &Hello, players: usize) -> Result<(), Rejection> {
-        Self::admit(self, hello, PlayerCount::new(players)).map_err(AdmissionRefusal::rejection)
+    fn admit(&self, _: &VerifiedIdentity, players: usize) -> Result<(), Rejection> {
+        self.check(PlayerCount::new(players))
+            .map_err(AdmissionRefusal::rejection)
     }
 }
 
@@ -224,6 +217,7 @@ struct GateState {
 pub struct Gate {
     state: Arc<Mutex<GateState>>,
     dev: DevAuth,
+    bans: Option<Bans>,
 }
 
 impl Gate {
@@ -233,6 +227,19 @@ impl Gate {
         Self {
             state: Arc::new(Mutex::new(GateState { policy, tickets })),
             dev,
+            bans: None,
+        }
+    }
+
+    /// Keeps out who is on `bans`. The clones made before do not.
+    ///
+    /// shortcut: only accounts, so nobody is kept out in developer mode; add local ids when `Hello`
+    /// carries one.
+    #[must_use]
+    pub fn with_bans(self, bans: Bans) -> Self {
+        Self {
+            bans: Some(bans),
+            ..self
         }
     }
 
@@ -310,13 +317,18 @@ impl Gate {
     }
 }
 
+fn unix_now() -> u64 {
+    (SystemClock.unix_ms() / 1000)
+        .try_into()
+        .unwrap_or_default()
+}
+
 impl TokenVerifier for Gate {
     fn verify(&self, hello: &Hello, mode: AdmissionMode) -> Result<VerifiedIdentity, AuthRefusal> {
         if mode != AdmissionMode::Licensed {
             return self.dev.verify(hello, mode);
         }
-        let now_secs = SystemClock.unix_ms() / 1000;
-        self.redeem(hello, now_secs.try_into().unwrap_or_default())
+        self.redeem(hello, unix_now())
     }
 }
 
@@ -329,8 +341,17 @@ impl sixm_net::AdmissionPolicy for Gate {
         sixm_net::AdmissionPolicy::capacity(&self.policy())
     }
 
-    fn admit(&self, hello: &Hello, players: usize) -> Result<(), Rejection> {
-        sixm_net::AdmissionPolicy::admit(&self.policy(), hello, players)
+    /// A banned player hears that, and not that the server is full.
+    fn admit(&self, identity: &VerifiedIdentity, players: usize) -> Result<(), Rejection> {
+        if let (Some(bans), Some(account)) = (&self.bans, identity.account)
+            && let Some(ban) = bans.refuse(account, unix_now())
+        {
+            let Ban {
+                reason, expires_at, ..
+            } = ban;
+            return Err(Rejection::Banned { reason, expires_at });
+        }
+        sixm_net::AdmissionPolicy::admit(&self.policy(), identity, players)
     }
 }
 

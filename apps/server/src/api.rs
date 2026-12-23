@@ -5,25 +5,37 @@
 //! which has no hand on the players. So the API answers from what it was told, and keeps what a
 //! script wants done until the scripts are through.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sixm_common::SessionId;
 use sixm_resources::KvpStore;
 use sixm_scripting::api::{
-    Caller, Convars, Entities, ErrorKind, HostError, HostResult, Kvp, PlayerId, Players,
-    ServerEntities,
+    BanDuration, Caller, Convars, Entities, ErrorKind, HostError, HostResult, Kvp, PlayerId,
+    Players, ServerEntities,
 };
-use sixm_security::{AcePolicy, AceSet};
+use sixm_security::{AcePolicy, AceSet, BanError, Bans};
 
+use crate::bans;
 use crate::link::{ClientLink, Ping};
 
 /// Longest reason a player is kicked with. It has to fit in one packet with all around it.
 const MAX_KICK_REASON: usize = 256;
+/// Players that left and can still be banned or let in again by their number.
+const REMEMBERED: usize = 256;
+
+/// A player that is here, or was a while ago.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub session: SessionId,
+    pub name: String,
+    /// `None` on a server without a license.
+    pub account: Option<u128>,
+}
 
 /// A player that scripts see.
 struct Known {
-    session: SessionId,
-    name: String,
+    seen: Seen,
     ping: Arc<Ping>,
     aces: AceSet,
     bucket: u16,
@@ -33,6 +45,8 @@ struct Known {
 struct State {
     /// In the order they came.
     players: Vec<Known>,
+    /// Who left, the last one at the end.
+    left: VecDeque<Seen>,
     kicks: Vec<(SessionId, String)>,
     /// Players that go to another routing bucket.
     moves: Vec<(SessionId, u16)>,
@@ -44,6 +58,7 @@ pub struct Api {
     state: Arc<Mutex<State>>,
     kvp: Arc<Mutex<KvpStore>>,
     aces: Arc<AcePolicy>,
+    bans: Bans,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -51,12 +66,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Api {
-    /// An API without players, over what resources keep. `aces` says what players may do.
-    pub fn new(kvp: KvpStore, aces: AcePolicy) -> Self {
+    /// An API without players, over what resources keep. `aces` says what players may do, and
+    /// `bans` who does not get in.
+    pub fn new(kvp: KvpStore, aces: AcePolicy, bans: Bans) -> Self {
         Self {
             state: Arc::default(),
             kvp: Arc::new(Mutex::new(kvp)),
             aces: Arc::new(aces),
+            bans,
         }
     }
 
@@ -67,8 +84,11 @@ impl Api {
     /// A player is there, in routing bucket `bucket`.
     pub fn join(&self, client: &ClientLink, bucket: u16) {
         self.state().players.push(Known {
-            session: client.session,
-            name: client.name.clone(),
+            seen: Seen {
+                session: client.session,
+                name: client.name.clone(),
+                account: client.principal.account_id(),
+            },
             ping: Arc::clone(&client.ping),
             aces: self.aces.resolve(&client.principal),
             bucket,
@@ -77,7 +97,27 @@ impl Api {
 
     /// A player is gone.
     pub fn leave(&self, session: SessionId) {
-        self.state().players.retain(|it| it.session != session);
+        let mut state = self.state();
+        let place = state
+            .players
+            .iter()
+            .position(|it| it.seen.session == session);
+        let Some(place) = place else { return };
+        let gone = state.players.remove(place).seen;
+        if state.left.len() == REMEMBERED {
+            state.left.pop_front();
+        }
+        state.left.push_back(gone);
+    }
+
+    /// The players that are here, and then those that left, the last one first.
+    pub fn seen(&self) -> Vec<Seen> {
+        self.state().seen().cloned().collect()
+    }
+
+    /// The ban list of the server.
+    pub fn bans(&self) -> &Bans {
+        &self.bans
     }
 
     /// Who has to go since the last time, and why.
@@ -94,8 +134,23 @@ impl Api {
 impl State {
     fn player(&self, player: PlayerId) -> HostResult<&Known> {
         let mut players = self.players.iter();
-        let found = players.find(|it| it.session.0 == player.0);
+        let found = players.find(|it| it.seen.session.0 == player.0);
         found.ok_or_else(|| gone(player))
+    }
+
+    fn seen(&self) -> impl Iterator<Item = &Seen> {
+        let here = self.players.iter().map(|it| &it.seen);
+        here.chain(self.left.iter().rev())
+    }
+
+    /// The account of a player that is or was here.
+    fn account(&self, player: PlayerId) -> HostResult<u128> {
+        let found = self.seen().find(|it| it.session.0 == player.0);
+        let seen = found.ok_or_else(|| gone(player))?;
+        seen.account.ok_or_else(|| {
+            let why = format!("player {} has no account: {}", player.0, bans::NO_ACCOUNTS);
+            HostError::new(ErrorKind::NotFound, why)
+        })
     }
 }
 
@@ -107,12 +162,12 @@ fn gone(player: PlayerId) -> HostError {
 impl Players for Api {
     fn get_all(&self, _: &Caller) -> HostResult<Vec<PlayerId>> {
         let state = self.state();
-        let ids = state.players.iter().map(|it| PlayerId(it.session.0));
+        let ids = state.players.iter().map(|it| PlayerId(it.seen.session.0));
         Ok(ids.collect())
     }
 
     fn name(&self, _: &Caller, player: PlayerId) -> HostResult<String> {
-        Ok(self.state().player(player)?.name.clone())
+        Ok(self.state().player(player)?.seen.name.clone())
     }
 
     fn ping(&self, _: &Caller, player: PlayerId) -> HostResult<u32> {
@@ -136,11 +191,53 @@ impl Players for Api {
         })?;
         let mut state = self.state();
         let mut players = state.players.iter_mut();
-        let known = players.find(|it| it.session.0 == player.0);
+        let known = players.find(|it| it.seen.session.0 == player.0);
         let known = known.ok_or_else(|| gone(player))?;
         known.bucket = bucket;
-        let session = known.session;
+        let session = known.seen.session;
         state.moves.push((session, bucket));
+        Ok(())
+    }
+
+    /// Whoever left already is kept out all the same.
+    fn ban(
+        &self,
+        caller: &Caller,
+        player: PlayerId,
+        duration: BanDuration,
+        reason: &str,
+    ) -> HostResult<()> {
+        let mut state = self.state();
+        let account = state.account(player)?;
+        let ban = bans::entry(
+            account,
+            bans::lasting(duration),
+            reason,
+            caller.resource().as_str(),
+        );
+        self.bans.ban(ban).map_err(|error| {
+            let kind = match error {
+                BanError::Full => ErrorKind::StorageFailed,
+                _ => ErrorKind::InvalidArgument,
+            };
+            HostError::new(kind, error.to_string())
+        })?;
+        bans::save_soon(&self.bans);
+        if let Ok(known) = state.player(player) {
+            let session = known.seen.session;
+            state.kicks.push((session, reason.to_owned()));
+        }
+        Ok(())
+    }
+
+    fn unban(&self, caller: &Caller, player: PlayerId) -> HostResult<()> {
+        let account = self.state().account(player)?;
+        let by = caller.resource().as_str();
+        if !self.bans.unban(account, by, bans::unix_now()) {
+            let why = format!("player {} is not banned", player.0);
+            return Err(HostError::new(ErrorKind::NotFound, why));
+        }
+        bans::save_soon(&self.bans);
         Ok(())
     }
 
@@ -150,7 +247,7 @@ impl Players for Api {
             return Err(HostError::new(ErrorKind::InvalidArgument, why));
         }
         let mut state = self.state();
-        let session = state.player(player)?.session;
+        let session = state.player(player)?.seen.session;
         let by = caller.resource();
         tracing::info!(session = session.0, %by, reason, "player kicked");
         state.kicks.push((session, reason.to_owned()));

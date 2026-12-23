@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sixm_net::handshake::join;
+use sixm_net::handshake::{JoinError, join};
 use sixm_net::{
     CertificateVerifier, Closed, ConnectionLike, NetConfig, QuinnConnection, QuinnTransport,
     Stream, StreamReader, StreamWriter, Transport,
@@ -38,6 +38,16 @@ pub struct Client {
 
 impl Client {
     pub async fn join(address: &str, name: &str) -> Self {
+        let joined = Self::greet(address, Some(name), None).await;
+        joined.expect("joined")
+    }
+
+    /// Joins with a name or a ticket, or hears why not.
+    pub async fn greet(
+        address: &str,
+        name: Option<&str>,
+        ticket: Option<Vec<u8>>,
+    ) -> Result<Self, JoinError> {
         let transport = QuinnTransport::client(NetConfig::default(), Arc::new(AnyCertificate));
         let address = address.parse().expect("an address");
         let conn = transport.expect("client").connect(address, alpn()).await;
@@ -48,17 +58,17 @@ impl Client {
             client_version: 1,
             game_build_timestamp: 0,
             game_build_hash: 0,
-            dev_name: Some(name.to_owned()),
-            ticket: None,
+            dev_name: name.map(str::to_owned),
+            ticket,
         };
-        let joined = join(&conn, &hello, PATIENCE).await.expect("joined");
-        Self {
+        let joined = join(&conn, &hello, PATIENCE).await?;
+        Ok(Self {
             session: joined.welcome.session,
             welcome: joined.welcome,
             conn,
             stream: joined.stream,
             heartbeats: 0,
-        }
+        })
     }
 
     /// The connection, for what goes besides the control stream.

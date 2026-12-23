@@ -23,6 +23,7 @@
 mod admission;
 mod api;
 mod args;
+mod bans;
 mod config;
 mod license;
 mod link;
@@ -44,7 +45,7 @@ use sixm_common::{Config, Error, Role, Tick};
 use sixm_net::record::{CaptureRole, RecordMetrics, Recording};
 use sixm_net::{NetConfig, NetError, SessionRegistry};
 use sixm_security::services::{ListedServer, ServicesClient};
-use sixm_security::{AdmissionMode, DeveloperReason, Gate, LicenseFile};
+use sixm_security::{AdmissionMode, Bans, DeveloperReason, Gate, LicenseFile};
 use sixm_sync::{Creator, Environment, ModelList, Players};
 use sixm_telemetry::metrics::{Registry, names};
 use sixm_telemetry::{Console, SystemClock, console};
@@ -135,9 +136,16 @@ fn main() -> ExitCode {
             }
         };
     }
+    let bans = match Bans::load(&path.with_file_name(bans::FILE)) {
+        Ok(bans) => bans,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+    };
     let license = LicenseFile::load(&license_path);
     let gate = match admit_by(&sections, &license, services.as_ref()) {
-        Ok(gate) => gate,
+        Ok(gate) => gate.with_bans(bans.clone()),
         Err(error) => {
             eprintln!("error: {error}");
             return ExitCode::from(1);
@@ -147,7 +155,7 @@ fn main() -> ExitCode {
     admission::log_effective_capacity(&policy);
     let folder = path.parent().unwrap_or(Path::new(""));
     let more = args.resource.as_deref();
-    let resources = resources::resources(folder, server_cfg, policy.mode(), more);
+    let resources = resources::resources(folder, server_cfg, policy.mode(), more, bans.clone());
     let (mut resources, operator) = match resources {
         Ok(resources) => resources,
         Err(error) => {
@@ -214,6 +222,7 @@ fn main() -> ExitCode {
     let input = std::io::BufReader::new(std::io::stdin());
     let console = console::metrics(Console::default(), metrics.reader());
     let console = console::perf(console, metrics.reader());
+    let console = bans::commands(console, resources.api());
     if let Err(error) = operator.commands(console).spawn(input, std::io::stdout()) {
         tracing::warn!(%error, "there is no console");
     }
@@ -275,6 +284,8 @@ fn main() -> ExitCode {
             )
         });
     drop(listing);
+    // What a script changed a moment ago.
+    bans::save(&bans);
     if let Some(recording) = recording {
         recording::finish(recording);
     }
