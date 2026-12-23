@@ -61,8 +61,8 @@ impl Config {
         }
         if limits.cpu_ms_per_tick != usual.cpu_ms_per_tick {
             let deadline = Duration::try_from_secs_f64(limits.cpu_ms_per_tick / 1000.0);
-            // Too large for a duration, and the slice of the host bounds it.
-            let deadline = deadline.unwrap_or(Duration::MAX).min(self.slice(side));
+            // Too large for a duration. The operator's `sv_max_cpu_ms_per_tick` is the bound.
+            let deadline = deadline.unwrap_or(Duration::MAX);
             config.cpu_deadline_server = deadline;
             config.cpu_deadline_client = deadline.min(self.cpu_deadline_client);
         }
@@ -97,5 +97,30 @@ impl Config {
             Side::Server => self.slice_server,
             Side::Client => self.slice_client,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_limit_above_the_slice_counts_on_a_server_only() {
+        let limits = Limits {
+            cpu_ms_per_tick: 200.0,
+            ..Limits::default()
+        };
+        let usual = Config::default();
+        let server = usual.with(&limits, Side::Server);
+        assert_eq!(
+            server.cpu_deadline(Side::Server),
+            Duration::from_millis(200)
+        );
+        assert_eq!(server.slice(Side::Server), usual.slice(Side::Server));
+        let client = usual.with(&limits, Side::Client);
+        assert_eq!(
+            client.cpu_deadline(Side::Client),
+            usual.cpu_deadline(Side::Client)
+        );
     }
 }
