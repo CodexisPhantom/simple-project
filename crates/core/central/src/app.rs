@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use serde::Serialize;
@@ -18,11 +19,11 @@ use sha2::{Digest, Sha256};
 use sixm_telemetry::clock::{Clock, SystemClock};
 use sixm_telemetry::metrics::{Counter, Registry, names};
 use sqlx_postgres::PgPool;
-use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 use crate::account::PasswordParams;
 use crate::config::{ADMIN_TOKEN_BYTES, Config, DEFAULT_MAX_AUTH_BODY_BYTES};
+use crate::rate_limit::{self, HashSlots, Limiter};
 use crate::signing::SigningKeys;
 use crate::{account, db, license, listing, session, ticket};
 
@@ -42,10 +43,6 @@ impl MigrationState {
     }
 }
 
-/// Placeholder for the in-process route limiters added by M8-009.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Limiters;
-
 /// Placeholder for the outbound mail worker added by M8-011.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Mailer;
@@ -61,13 +58,12 @@ pub struct AppState {
     /// Cap on auth request bodies in bytes (services.md §8).
     pub(crate) max_auth_body_bytes: usize,
     /// Bounds concurrent argon2 work to `2 x cores` (services.md §3).
-    pub(crate) hash_semaphore: Arc<Semaphore>,
+    pub(crate) hash_slots: HashSlots,
+    pub(crate) limiter: Limiter,
     /// SHA-256 of the admin token; without one, every admin route refuses.
     pub(crate) admin_token: Option<[u8; 32]>,
     /// Servers the sweeper took off the list.
     pub(crate) listings_expired: Counter,
-    #[expect(dead_code, reason = "the limiter table lands with M8-009")]
-    pub(crate) limiters: Limiters,
     #[expect(dead_code, reason = "the mail worker lands with M8-011")]
     pub(crate) mailer: Mailer,
     migrations_applied: Arc<AtomicBool>,
@@ -105,13 +101,13 @@ impl AppState {
         let state = Self {
             pool,
             keys,
+            limiter: Limiter::new(Arc::new(SystemClock)),
             clock: Arc::new(SystemClock),
             password_params: PasswordParams::from_config(config),
             max_auth_body_bytes: config.max_auth_body_bytes,
-            hash_semaphore: Arc::new(Semaphore::new(hash_semaphore_permits())),
+            hash_slots: HashSlots::new(),
             admin_token: None,
             listings_expired: listings_expired(),
-            limiters: Limiters,
             mailer: Mailer,
             migrations_applied: Arc::new(AtomicBool::new(migrations_applied)),
             health_error_logged: Arc::new(AtomicBool::new(logged)),
@@ -139,23 +135,24 @@ impl AppState {
         Self {
             pool,
             keys,
+            limiter: Limiter::new(Arc::clone(&clock)),
             clock,
             password_params: PasswordParams::default(),
             max_auth_body_bytes: DEFAULT_MAX_AUTH_BODY_BYTES,
-            hash_semaphore: Arc::new(Semaphore::new(hash_semaphore_permits())),
+            hash_slots: HashSlots::new(),
             admin_token: None,
             listings_expired: listings_expired(),
-            limiters: Limiters,
             mailer: Mailer,
             migrations_applied: Arc::new(AtomicBool::new(true)),
             health_error_logged: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    /// Take silent servers off the master list from now on. Call it once, in the runtime that
-    /// serves the router.
+    /// Take silent servers off the master list, and forget the limits of who went away, from now
+    /// on. Call it once, in the runtime that serves the router.
     pub fn spawn_sweeper(&self) {
         tokio::spawn(listing::sweep_forever(self.clone()));
+        tokio::spawn(self.limiter.clone().sweep_forever());
     }
 
     fn migrations_state(&self) -> MigrationState {
@@ -178,12 +175,6 @@ fn listings_expired() -> Counter {
     Registry::new()
         .counter(names::SERVICES_LISTINGS_EXPIRED_TOTAL)
         .expect("the metric table has it as a counter")
-}
-
-/// Concurrent argon2 operations allowed: `2 x cores`, at least one.
-fn hash_semaphore_permits() -> usize {
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    cores.saturating_mul(2).max(1)
 }
 
 #[derive(Serialize)]
@@ -255,6 +246,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(license::router(&state))
         .merge(ticket::router(max_auth_body_bytes))
         .merge(listing::router())
+        .layer(from_fn_with_state(state.clone(), rate_limit::by_address))
         .with_state(state)
 }
 

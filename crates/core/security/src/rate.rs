@@ -49,13 +49,24 @@ pub enum BucketKey {
         /// The peer's socket address.
         peer: SocketAddr,
     },
+    /// One limit of the central services for one address, account or server.
+    Service {
+        /// The number the services gave the limit.
+        limit: u8,
+        /// The start of a hash of whom it is for.
+        subject: [u8; 16],
+    },
 }
 
 /// The token-bucket shape for one key: sustained rate and burst capacity.
+///
+/// The rate is `permits` in `period_secs`, so that "three an hour" is exact as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RatePolicy {
-    /// Permits added per second.
-    pub rate_per_sec: u32,
+    /// Permits added in one period.
+    pub permits: u32,
+    /// Length of the period in seconds; 0 counts as 1.
+    pub period_secs: u32,
     /// Maximum permits held at once, and the permits a new bucket starts with.
     pub burst: u32,
 }
@@ -64,18 +75,25 @@ impl RatePolicy {
     /// Builds a policy with the given sustained rate and burst.
     pub const fn new(rate_per_sec: u32, burst: u32) -> Self {
         Self {
-            rate_per_sec,
+            permits: rate_per_sec,
+            period_secs: 1,
             burst,
+        }
+    }
+
+    /// Builds a policy that admits `permits` at once and gives them back over `period_secs`.
+    pub const fn per_period(permits: u32, period_secs: u32) -> Self {
+        Self {
+            permits,
+            period_secs,
+            burst: permits,
         }
     }
 
     /// Builds a policy whose burst is twice its sustained rate (security.md
     /// §5.1).
     pub const fn with_double_burst(rate_per_sec: u32) -> Self {
-        Self {
-            rate_per_sec,
-            burst: rate_per_sec.saturating_mul(2),
-        }
+        Self::new(rate_per_sec, rate_per_sec.saturating_mul(2))
     }
 }
 
@@ -122,8 +140,10 @@ impl RateLimiter {
     /// `i64::MAX` when the policy can never produce one (zero rate or burst).
     pub fn take(&mut self, key: BucketKey, policy: &RatePolicy) -> Result<()> {
         let now = self.clock.monotonic_us().0;
-        let capacity = u64::from(policy.burst).saturating_mul(TOKEN_SCALE);
-        let rate = u64::from(policy.rate_per_sec);
+        // A longer period makes a token larger instead of the refill smaller: no rounding.
+        let token = u64::from(policy.period_secs.max(1)) * TOKEN_SCALE;
+        let capacity = u64::from(policy.burst).saturating_mul(token);
+        let rate = u64::from(policy.permits);
 
         let bucket = self.buckets.entry(key).or_insert_with(|| Bucket {
             tokens: capacity,
@@ -139,12 +159,12 @@ impl RateLimiter {
         }
         bucket.last_touch_us = now;
 
-        if bucket.tokens >= TOKEN_SCALE {
-            bucket.tokens -= TOKEN_SCALE;
+        if bucket.tokens >= token {
+            bucket.tokens -= token;
             Ok(())
         } else {
-            let missing = TOKEN_SCALE - bucket.tokens;
-            let retry_after_us = if rate == 0 || capacity < TOKEN_SCALE {
+            let missing = token - bucket.tokens;
+            let retry_after_us = if rate == 0 || capacity < token {
                 i64::MAX
             } else {
                 i64::try_from(missing.div_ceil(rate)).unwrap_or(i64::MAX)
