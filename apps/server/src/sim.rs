@@ -240,6 +240,11 @@ impl Simulation {
                 link.end(Ending::WorldFull);
                 continue;
             };
+            // One who comes back is where it was.
+            let bucket = self.players.bucket(client).unwrap_or_default();
+            link.tell(self.environment.enter(bucket, tick));
+            self.resources.join(&link, bucket);
+            // Said last: whoever reads it may name the player on the console.
             let account = link.principal.account_id();
             match previous {
                 Some(previous) => tracing::info!(
@@ -258,10 +263,6 @@ impl Simulation {
                     );
                 }
             }
-            // One who comes back is where it was.
-            let bucket = self.players.bucket(client).unwrap_or_default();
-            link.tell(self.environment.enter(bucket, tick));
-            self.resources.join(&link, bucket);
             self.clients.push((client, link));
         }
     }
