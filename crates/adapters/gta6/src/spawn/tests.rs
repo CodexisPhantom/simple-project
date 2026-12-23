@@ -21,6 +21,11 @@ const REQUEST: SpawnRequest = SpawnRequest {
     heading: Heading(90.0),
 };
 
+const VEHICLE: SpawnRequest = SpawnRequest {
+    kind: EntityKind::Vehicle,
+    ..REQUEST
+};
+
 /// What the game was asked for, and how it answers.
 #[derive(Default)]
 struct Told {
@@ -264,6 +269,80 @@ fn no_task_token_never_calls_create() {
     stage.ticks(2);
     assert_eq!(stage.spawner.status(id), SpawnStatus::Failed);
     assert_eq!(stage.counts(), [0, 0, 0]);
+}
+
+#[test]
+fn vehicle_uses_its_own_template_and_task_type_hash() {
+    let mut data = BuildData::parse(RAW).expect("the committed file");
+    data.spawn.vehicle.task_type = hash(0, 9);
+    let mut stage = Stage::with(data);
+    let native = |_: &_, args: &mut [Cell], ret: &mut [Cell]| {
+        let [xy, z] = vector(REQUEST.position);
+        // The block of 96 bytes the game fills for a vehicle, a cancel token and the task token: type 9
+        // of the first range, whose first token is 0x100.
+        let expected = [
+            REQUEST.model.0,
+            0,
+            0,
+            0xffff_ffff_0000_0000,
+            xy,
+            z,
+            float(90.0),
+            0x1_0100,
+            0,
+            0,
+            0xbf80_0000_0000_0000,
+            0,
+            0,
+            0x109,
+        ];
+        assert_eq!(args, expected);
+        ret[0] = (TASKS + TASK_SIZE) as u64;
+    };
+    let native: crate::test_support::FakeNative = Box::new(native);
+    let at = native_address("VI_CREATE_VEHICLE_ASYNC");
+    stage.invoker.process_mut().natives.insert(at, native);
+    let id = stage.spawner.spawn(VEHICLE).expect("there is room");
+    stage.ticks(2);
+    // No ped was created, whose native would have failed the test.
+    assert_eq!((stage.counts(), stage.pins()), ([0, 1, 0], (1, 0, 0)));
+    stage.end(1, 0, PED);
+    stage.ticks(1);
+    assert_eq!(stage.spawner.status(id), SpawnStatus::Done(PED));
+    assert_eq!((stage.counts(), stage.pins()), ([0, 1, 1], (0, 0, 0)));
+}
+
+#[test]
+fn vehicle_model_key_above_32_bits_survives_to_the_cell() {
+    let data = BuildData::parse(RAW).expect("the committed file");
+    for how in [&data.spawn.ped, &data.spawn.vehicle] {
+        for model in [0x6b13_b6b4_3f95_9856, u64::MAX, 1 << 63] {
+            let request = SpawnRequest {
+                model: ModelKey(model),
+                ..VEHICLE
+            };
+            assert_eq!(cells(how, &request, 1)[0], model);
+        }
+    }
+}
+
+#[test]
+fn vehicle_spawn_shares_the_pin_ledger() {
+    let mut data = BuildData::parse(RAW).expect("the committed file");
+    (data.spawn.ped.task_type, data.spawn.vehicle.task_type) = (hash(1, 7), hash(0, 9));
+    let mut stage = Stage::with(data);
+    let last = (TASKS + 2 * AT_ONCE * TASK_SIZE) as u64;
+    let native = move |_: &_, _: &mut [Cell], ret: &mut [Cell]| ret[0] = last;
+    let at = native_address("VI_CREATE_VEHICLE_ASYNC");
+    let process = stage.invoker.process_mut();
+    process.natives.insert(at, Box::new(native));
+    stage.spawner.spawn(VEHICLE).expect("there is room");
+    for _ in 0..AT_ONCE {
+        stage.spawn();
+    }
+    stage.ticks(2);
+    // The vehicle and three of the four peds.
+    assert_eq!((stage.counts(), stage.pins()), ([3, 4, 0], (AT_ONCE, 0, 0)));
 }
 
 /// Between two scripts no program runs. That is no reason to give up.
