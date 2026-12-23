@@ -1,5 +1,6 @@
 //! Between the window and the rest: every callback of `ui/app.slint` ends here.
 
+mod browse;
 mod diagnostics;
 mod jobs;
 mod layer;
@@ -21,15 +22,17 @@ use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::config::{Settings, SettingsFile, Unread};
 use crate::error::Error;
+use crate::scenery;
 use crate::screens::connect;
 use crate::screens::home::{self, Known};
-use crate::ui::{App, Ask, Place, Problem, Question, Screen, Texts, Trouble};
+use crate::ui::{App, Ask, Place, Problem, Question, Screen, Texts, Trouble, Waits};
 use crate::wiring::trip::{Goal, Journey};
 
 /// Opens the window and stays until it is closed.
 pub fn run(link: Option<&str>) -> Result<(), Error> {
     let app = App::new()?;
     let shell = Shell::new(&app, Places::of_this_user());
+    scenery::follow(&app);
     shell.find_layer();
     shell.look_at_status();
     shell.listen_to_links();
@@ -88,6 +91,7 @@ struct State {
     /// Shown to the user, and not written yet.
     report: Option<Report>,
     known: Known,
+    way: browse::Way,
     goal: Option<Goal>,
     journey: Option<Journey>,
 }
@@ -110,6 +114,7 @@ impl Shell {
                 has_searched: false,
                 report: None,
                 known: Known::default(),
+                way: browse::Way::default(),
                 goal: None,
                 journey: None,
             }),
@@ -127,6 +132,7 @@ impl Shell {
         }
         shell.listen(app);
         shell.listen_to_setup(app);
+        shell.listen_to_browser(app);
         shell.listen_to_diagnostics(app);
         shell
     }
@@ -177,8 +183,6 @@ impl Shell {
         let shell = Rc::clone(self);
         app.on_set_include_layer_log(move |on| shell.change(|it| it.report.include_layer_log = on));
         let shell = Rc::clone(self);
-        app.on_set_game(move |path| shell.set_game(path.trim().trim_matches('"')));
-        let shell = Rc::clone(self);
         app.on_set_channel(move |index| shell.ask_for_channel(channel_at(index)));
         let shell = Rc::clone(self);
         app.on_agreed(move |ask| shell.agreed(&ask));
@@ -195,6 +199,14 @@ impl Shell {
             }
             _ => {}
         }
+    }
+
+    /// Says what goes on, or that it is over.
+    fn wait(&self, change: impl FnOnce(&mut Waits)) {
+        let app = self.app();
+        let mut waits = app.get_waits();
+        change(&mut waits);
+        app.set_waits(waits);
     }
 
     /// Learns something about the versions, and shows them.
@@ -275,15 +287,6 @@ impl Shell {
         app.set_cef_version(settings.cef.version.as_str().into());
         app.set_has_game(!settings.game.exe.as_os_str().is_empty());
         app.set_game(settings.game.exe.to_string_lossy().as_ref().into());
-    }
-
-    fn set_game(&self, path: &str) {
-        let path = PathBuf::from(path);
-        let is_file = path.is_file();
-        self.app().set_is_game_wrong(!is_file);
-        if is_file {
-            self.change(|it| it.game.exe = path);
-        }
     }
 
     /// A channel brings other versions to the user, so one click is not enough.

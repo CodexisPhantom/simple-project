@@ -38,8 +38,6 @@ impl Shell {
         let shell = Rc::clone(self);
         app.on_search_layers(move || shell.search());
         let shell = Rc::clone(self);
-        app.on_look_into(move |folder| shell.look_into(folder.trim().trim_matches('"')));
-        let shell = Rc::clone(self);
         app.on_choose_layer(move |row| shell.choose(&row));
         let shell = Rc::clone(self);
         app.on_forget_layer(move || {
@@ -112,21 +110,28 @@ impl Shell {
         );
     }
 
-    fn look_into(self: &Rc<Self>, folder: &str) {
-        let folder = PathBuf::from(folder);
+    /// Takes the layer in a folder that the user chose.
+    pub(super) fn look_into(self: &Rc<Self>, folder: PathBuf) {
+        let step = self.step();
         let environment = self.places.environment.clone();
         let limits = ScanLimits {
             depth: NEAR,
             ..ScanLimits::default()
         };
         let named = folder.clone();
+        self.wait(|it| it.folder = true);
         self.work(
             move || scan(&[folder], &environment, limits).layers,
             move |shell, found| {
+                shell.wait(|it| it.folder = false);
+                if !shell.is_at_step(step) {
+                    return;
+                }
                 if found.is_empty() {
                     let folder = named.display().to_string();
                     return shell.trouble(Problem::UnknownFolder, "", folder);
                 }
+                shell.stop_browsing();
                 let rows = setup::candidates(&found);
                 shell.show_found(found);
                 match &rows[..] {
