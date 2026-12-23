@@ -3,6 +3,7 @@
 //!
 //! The test skips when `SIXM_TEST_DATABASE_URL` is unset; set it to run it.
 
+use std::fs::File;
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -60,12 +61,14 @@ async fn a_player_joins_a_licensed_server_until_its_license_is_revoked() {
         kid,
         secret: Zeroizing::new([seed; 32]),
     };
+    let reports = std::env::temp_dir().join(format!("sixm-client-flow-{}", std::process::id()));
     let config = Config {
         database_url: database_url.clone(),
         pool_size: 2,
         argon2_memory_kib: 64,
         argon2_iterations: 1,
         signing_keys: vec![key(1, 0x11), key(32_768, 0x22)],
+        reports_dir: Some(reports.clone()),
         ..Config::default()
     };
     let state = AppState::connect(&config).await.expect("test database");
@@ -191,6 +194,22 @@ async fn a_player_joins_a_licensed_server_until_its_license_is_revoked() {
         let ended = Some(Change::Ended(LicenseEnd::Revoked));
         assert_eq!(server.beat(&status).change, ended);
         assert_eq!(server.delist(), Ok(()), "also without a license");
+
+        // A report of the player, and a file that is none.
+        std::fs::create_dir_all(&reports).expect("a folder");
+        let file = reports.join("of-the-player");
+        std::fs::write(&file, "no zip").expect("a file");
+        let send =
+            || client.upload_diagnostics(&tokens.access_token, &File::open(&file).expect("it"));
+        assert_eq!(refusal(send()), (422, "not_a_report".to_owned()));
+        let mut zip = zip::ZipWriter::new(File::create(&file).expect("a file"));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("manifest.txt", options).expect("an entry");
+        zip.finish().expect("a zip");
+        let number = send().expect("taken");
+        let kept = std::fs::read(reports.join(format!("{number}.zip"))).expect("kept");
+        assert_eq!(kept, std::fs::read(&file).expect("the same"));
+        std::fs::remove_dir_all(&reports).expect("removed");
 
         client.revoke(&tokens.access_token).expect("logged out");
         let refresh = client.refresh(&tokens.refresh_token).map(drop);
