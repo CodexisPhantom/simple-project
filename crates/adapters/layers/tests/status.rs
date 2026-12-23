@@ -266,6 +266,11 @@ fn a_new_server_is_a_question_and_a_lost_one_is_the_end() {
     assert!(!new.is_failure());
     assert_eq!(new, Outcome::NewServer { fingerprint: key });
 
+    let error = json!({ "code": "ticket_expired", "message": "too old" });
+    let expired = outcome_of(&[("server_state", json!("refused")), ("last_error", error)]);
+    assert!(!expired.is_failure());
+    assert_eq!(expired, Outcome::TicketExpired);
+
     let error = json!({ "code": "connection-lost", "message": "timed out" });
     let lost = [("server_state", json!("none")), ("last_error", error)];
     assert!(matches!(
