@@ -7,9 +7,9 @@ mod windows;
 
 #[cfg(unix)]
 pub(crate) use unix::{
-    is_locked, others_can_write, register_links, replace, running, unregister_links,
+    is_locked, others_can_write, register_links, replace, running, unregister_links, wait_for_end,
 };
 #[cfg(windows)]
 pub(crate) use windows::{
-    is_locked, others_can_write, register_links, replace, running, unregister_links,
+    is_locked, others_can_write, register_links, replace, running, unregister_links, wait_for_end,
 };
