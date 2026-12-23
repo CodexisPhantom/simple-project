@@ -70,6 +70,8 @@ budget_ns = 5_000
 budget_ns = 100_000
 [spawn_step]
 budget_ns = 10_000
+[vehicle_poll]
+budget_ns = 10_000
 
 # Telemetry (observability.md §2.4 and P6).
 ["log_hot_path/disabled_callsite"]

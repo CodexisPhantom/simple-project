@@ -48,6 +48,11 @@ impl<P: Process> Gta6Game<P> {
         if ![x, y, z, request.heading.0].iter().all(|it| it.is_finite()) {
             return Err(Error::InvalidArgument("a position that is not finite"));
         }
+        // The game has 64-bit keys, and the reference types them as 32. A cut one names no model, or
+        // another one.
+        if request.model.0 >> 32 == 0 {
+            return Err(Error::InvalidArgument("a model key without its upper half"));
+        }
         let id = self.spawner().spawn(request);
         id.ok_or(Error::NotReady("room for another spawn"))
     }
@@ -131,11 +136,25 @@ mod tests {
     }
 
     #[test]
-    fn a_spawn_waits_for_its_tick_and_needs_a_place() {
+    fn truncated_model_key_is_detected() {
+        let game = game(&[]);
+        let request = |model| SpawnRequest {
+            kind: EntityKind::Vehicle,
+            model: ModelKey(model),
+            position: Vec3::default(),
+            heading: Heading(0.0),
+        };
+        let error = Error::InvalidArgument("a model key without its upper half");
+        assert_eq!(game.spawn(request(0x3f95_9856)), Err(error));
+        assert!(game.spawn(request(0x6b13_b6b4_3f95_9856)).is_ok());
+    }
+
+    #[test]
+    fn a_spawn_waits_for_its_tick() {
         let game = game(&[("REQUEST_MODEL", |_, _| {})]);
         let mut request = SpawnRequest {
             kind: EntityKind::Ped,
-            model: ModelKey(1),
+            model: ModelKey(0x6b13_b6b4_3f95_9856),
             position: Vec3::default(),
             heading: Heading(0.0),
         };
