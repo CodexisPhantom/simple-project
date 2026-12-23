@@ -33,7 +33,7 @@ pub struct Counts {
     pub take_backs: u64,
     /// Those of them because it was not heard for too long.
     pub silences: u64,
-    /// Entities others simulate: now, and at most.
+    /// Entities of others: now, and at most.
     pub remote: usize,
     pub most_remote: usize,
     /// Entities the server announced, and those it took back.
