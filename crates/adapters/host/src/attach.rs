@@ -229,7 +229,13 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         .log_file()
         .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned());
-    let mut status = ClientStatus::new(dll_path, log_dir, dump_dir.clone(), log_file);
+    let mut status = ClientStatus::new(
+        dll_path,
+        log_dir,
+        dump_dir.clone(),
+        log_file,
+        host_profile.name,
+    );
     status.set_loader_state(LoaderState::Initialising);
     status.set_phase(Phase::Loading);
     status.write()?;
@@ -264,7 +270,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         Ok(discovered) => discovered,
         Err(error) => {
             tracing::error!(%error, "game image discovery failed");
-            status.set_loader_state(LoaderState::ImageNotFound);
+            status.refuse(LoaderState::ImageNotFound, "image-not-found", &error);
             status.write()?;
             guard.flush();
             return Ok(());
@@ -278,7 +284,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         Ok(image) => image,
         Err(error) => {
             tracing::error!(module = %discovered.module_name, %error, "selected game image failed to parse");
-            status.set_loader_state(LoaderState::ImageNotFound);
+            status.refuse(LoaderState::ImageNotFound, "image-not-found", &error);
             status.write()?;
             guard.flush();
             return Ok(());
@@ -288,7 +294,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         Ok(build_id) => build_id,
         Err(error) => {
             tracing::error!(%error, "game build identity failed");
-            status.set_loader_state(LoaderState::UnsupportedBuild);
+            status.refuse_build(&error);
             status.write()?;
             guard.flush();
             return Ok(());
@@ -323,7 +329,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
                 %error,
                 "game build is not supported; refusing to start"
             );
-            status.set_loader_state(LoaderState::UnsupportedBuild);
+            status.refuse_build(&error);
             status.write()?;
             guard.flush();
             return Ok(());
@@ -342,7 +348,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         Ok(bindings) => bindings,
         Err(error) => {
             tracing::error!(%error, "native scan failed; refusing to start");
-            status.set_loader_state(LoaderState::UnsupportedBuild);
+            status.refuse_build(&error);
             status.write()?;
             guard.flush();
             return Ok(());
@@ -379,7 +385,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         }
         Err(error) => {
             tracing::error!(%error, "refusing to start");
-            status.set_loader_state(LoaderState::UnsupportedBuild);
+            status.refuse_build(&error);
             status.write()?;
             guard.flush();
             return Ok(());
@@ -715,7 +721,7 @@ mod tests {
     }
 
     #[test]
-    fn inert_instance_appends_one_line_to_the_client_log() {
+    fn second_instance_writes_inert_second_instance() {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "sixm-host-attach-inert-{}-{id}",

@@ -1,25 +1,24 @@
 //! The client status file (observability.md §4).
 //!
-//! The spike writes the phases up to `in_game` and replaces `status\sixm-client.json`
-//! atomically: write the JSON to `sixm-client.json.tmp`, then `MoveFileExW` it over the
-//! target with `MOVEFILE_REPLACE_EXISTING`. The launcher read half is M5-007.
+//! `status\sixm-client.json` is replaced as a whole: the JSON goes to `sixm-client.json.tmp`, which is
+//! then renamed over it. Only the worker writes it, never the thread of the game. The launcher reads it
+//! with `sixm_layers::status`.
 
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use serde::{Deserialize, Serialize};
+use sixm_proto::{PROTOCOL, encode_version};
 use sixm_telemetry::Clock;
 use sixm_telemetry::SystemClock;
 use sixm_telemetry::crash::record;
 use sixm_telemetry::paths;
 
 use crate::error::Result;
-use crate::ffi;
 
 /// Status file schema version (observability.md §4).
 pub const STATUS_SCHEMA: u32 = 1;
-/// Protocol version recorded in the status file until `sixm-proto` exists.
-pub const PROTOCOL_VERSION: u32 = 1;
 /// Status file name inside `status\`.
 pub const STATUS_FILE_NAME: &str = "sixm-client.json";
 /// Temporary name used for the atomic replace.
@@ -27,14 +26,14 @@ const STATUS_TMP_NAME: &str = "sixm-client.json.tmp";
 static CURRENT_PHASE: AtomicU8 = AtomicU8::new(Phase::Loading.code());
 
 /// Client lifecycle phase (observability.md §4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     /// The DLL loaded and the worker is starting.
     Loading,
-    /// A game image candidate was selected (spike placeholder).
+    /// A game image candidate was selected.
     ImageFound,
-    /// The game API is ready (spike placeholder).
+    /// The game API is ready.
     GameApiReady,
     /// The client is in game.
     InGame,
@@ -111,7 +110,7 @@ pub struct ClientStatus {
     /// Git commit, when the build embeds one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
-    /// Host profile name from [`crate::profile::active`].
+    /// Name of the host profile.
     pub host_profile: String,
     /// Game build identity, once image discovery exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +126,18 @@ pub struct ClientStatus {
     /// Current log file name, when file logging is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_file: Option<String>,
+    /// Why the client does nothing, if it does not.
+    #[serde(default)]
+    pub last_error: Option<ClientError>,
+}
+
+/// A failure for the launcher to show (launcher.md §9).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientError {
+    /// What the launcher knows it by, such as `unknown-build`.
+    pub code: String,
+    /// What the user reads.
+    pub message: String,
 }
 
 /// Game build identity object nested under `game_build` (observability.md §4).
@@ -145,6 +156,7 @@ impl ClientStatus {
         log_dir: PathBuf,
         dump_dir: PathBuf,
         log_file: Option<String>,
+        host_profile: &str,
     ) -> Self {
         let started_unix_ms = now_unix_ms();
         Self {
@@ -155,20 +167,44 @@ impl ClientStatus {
             written_unix_ms: started_unix_ms,
             dll_path,
             dll_version: env!("CARGO_PKG_VERSION").to_owned(),
-            commit: None,
-            host_profile: crate::profile::active().name.to_owned(),
+            // The release build sets it.
+            commit: option_env!("SIXM_COMMIT").map(str::to_owned),
+            host_profile: host_profile.to_owned(),
             game_build: None,
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: encode_version(PROTOCOL).into(),
             loader_state: LoaderState::Initialising,
             log_dir: log_dir.to_string_lossy().into_owned(),
             dump_dir: dump_dir.to_string_lossy().into_owned(),
             log_file,
+            last_error: None,
         }
     }
 
-    /// Change the lifecycle phase; call [`Self::write`] to persist it.
+    /// Goes on to `phase`; call [`Self::write`] to persist it. There is no way back to an earlier one.
     pub fn set_phase(&mut self, phase: Phase) {
+        if phase < self.phase {
+            tracing::warn!(from = ?self.phase, to = ?phase, "the phase does not go back");
+            return;
+        }
         self.phase = phase;
+    }
+
+    /// The client does nothing from now on; call [`Self::write`] to persist it.
+    pub fn refuse(&mut self, loader_state: LoaderState, code: &str, reason: &dyn Display) {
+        self.loader_state = loader_state;
+        self.last_error = Some(ClientError {
+            code: code.to_owned(),
+            message: reason.to_string(),
+        });
+    }
+
+    /// The game build is one the client does not work with (D12).
+    pub fn refuse_build(&mut self, reason: &sixm_gta6::Error) {
+        let code = match reason {
+            sixm_gta6::Error::UnknownBuild { .. } => "unknown-build",
+            _ => "unusable-build-data",
+        };
+        self.refuse(LoaderState::UnsupportedBuild, code, reason);
     }
 
     /// Change the loader state; call [`Self::write`] to persist it.
@@ -191,22 +227,7 @@ impl ClientStatus {
         let tmp = dir.join(STATUS_TMP_NAME);
         let target = dir.join(STATUS_FILE_NAME);
         std::fs::write(&tmp, bytes)?;
-
-        let tmp_wide = ffi::wide_path(&tmp);
-        let target_wide = ffi::wide_path(&target);
-        // SAFETY: both pointers are valid NUL-terminated UTF-16 strings for the duration of the call.
-        let replaced = unsafe {
-            windows_sys::Win32::Storage::FileSystem::MoveFileExW(
-                tmp_wide.as_ptr(),
-                target_wide.as_ptr(),
-                windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING,
-            )
-        };
-        if replaced == 0 {
-            let error = crate::error::last_error("MoveFileExW(status)");
-            let _ = std::fs::remove_file(&tmp);
-            return Err(error);
-        }
+        std::fs::rename(&tmp, target).inspect_err(|_| _ = std::fs::remove_file(&tmp))?;
         CURRENT_PHASE.store(self.phase.code(), Ordering::Release);
         Ok(())
     }
@@ -229,23 +250,22 @@ fn now_unix_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientStatus, LoaderState, Phase, STATUS_FILE_NAME, STATUS_SCHEMA, current_phase,
+        ClientStatus, GameBuild, Phase, STATUS_FILE_NAME, STATUS_TMP_NAME, current_phase,
         current_phase_str,
     };
+    use sixm_gta6::{BuildData, BuildId, Gta6Config};
+    use sixm_layers::status::{self as launcher, Status};
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Mutex, PoisonError};
 
-    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
-    // Both tests exercise the process-wide CURRENT_PHASE written by write_in.
-    static STATUS_TEST_LOCK: Mutex<()> = Mutex::new(());
+    const DOCS: &str = include_str!("../../../../docs/plan/observability.md");
 
+    /// A folder of its own for one test.
     fn temp_dir(tag: &str) -> PathBuf {
-        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!(
-            "sixm-host-status-{tag}-{}-{id}",
-            std::process::id()
-        ))
+        let name = format!("sixm-host-status-{tag}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
     }
 
     fn sample_status() -> ClientStatus {
@@ -254,57 +274,109 @@ mod tests {
             PathBuf::from(r"C:\SixM\logs\client"),
             PathBuf::from(r"C:\SixM\dumps"),
             Some("client-1.2026-12-16.log".to_owned()),
+            "larp",
         )
     }
 
-    #[test]
-    fn status_round_trips_the_documented_schema() {
-        let _guard = STATUS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let _profile_guard = crate::profile::PROFILE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let dir = temp_dir("roundtrip");
-        let status = sample_status();
+    /// What the launcher makes of `status`.
+    fn read_by_launcher(tag: &str, status: &ClientStatus) -> Status {
+        let dir = temp_dir(tag);
         status.write_in(&dir).expect("write status");
-        let bytes = std::fs::read(dir.join(STATUS_FILE_NAME)).expect("read status");
-        let parsed: ClientStatus = serde_json::from_slice(&bytes).expect("parse status");
-        assert_eq!(parsed.schema, STATUS_SCHEMA);
-        assert_eq!(parsed.phase, Phase::Loading);
-        assert_eq!(parsed.loader_state, LoaderState::Initialising);
-        assert_eq!(parsed.dll_path, r"C:\mods\sixm-client.dll");
-        assert_eq!(parsed.dll_version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(parsed.host_profile, "larp");
-        assert_eq!(parsed.protocol_version, 1);
-        assert!(parsed.written_unix_ms >= parsed.started_unix_ms);
-        assert!(!dir.join("sixm-client.json.tmp").exists());
+        let read = launcher::read(&dir.join(STATUS_FILE_NAME));
+        let _ = std::fs::remove_dir_all(&dir);
+        read.expect("a file the launcher reads").expect("a file")
+    }
+
+    fn keys(json: &str) -> BTreeSet<String> {
+        let value: serde_json::Value = serde_json::from_str(json).expect("json");
+        value.as_object().expect("object").keys().cloned().collect()
+    }
+
+    #[test]
+    fn status_round_trips_every_documented_key() {
+        let mut status = sample_status();
+        status.commit = Some("7434e5c".to_owned());
+        status.game_build = Some(GameBuild {
+            pe_timestamp: 1_794_606_036,
+            image_hash: "sha256:9f2c".to_owned(),
+        });
+        let written = serde_json::to_string(&status).expect("json");
+        let (_, section) = DOCS
+            .split_once("## 4. The client status file")
+            .expect("section");
+        let (_, block) = section.split_once("```json").expect("block");
+        let (documented, _) = block.split_once("```").expect("end of the block");
+        assert_eq!(keys(&written), keys(documented));
+        let back: ClientStatus = serde_json::from_str(&written).expect("parse");
+        assert_eq!(back, status);
+
+        let seen = read_by_launcher("roundtrip", &status);
+        assert_eq!(seen.phase, launcher::Phase::Loading);
+        assert_eq!(seen.loader_state, launcher::LoaderState::Initialising);
+        assert_eq!(seen.dll_path, PathBuf::from(&status.dll_path));
+        assert_eq!(seen.protocol_version, 1);
+        assert_eq!(seen.commit, status.commit);
+        assert_eq!(seen.last_error, None);
+    }
+
+    #[test]
+    fn atomic_replace_leaves_no_tmp_file() {
+        let dir = temp_dir("replace");
+        // A folder in the place of the file makes the rename fail.
+        let target = dir.join(STATUS_FILE_NAME);
+        std::fs::create_dir_all(target.join("in the way")).expect("folder");
+        sample_status()
+            .write_in(&dir)
+            .expect_err("nothing to replace");
+        assert!(!dir.join(STATUS_TMP_NAME).exists());
+
+        std::fs::remove_dir_all(&target).expect("folder");
+        for _ in 0..2 {
+            sample_status().write_in(&dir).expect("write");
+            assert!(target.is_file());
+            assert!(!dir.join(STATUS_TMP_NAME).exists());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn atomic_replace_leaves_no_partial_file_and_advances_phase() {
-        let _guard = STATUS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let _profile_guard = crate::profile::PROFILE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let dir = temp_dir("replace");
+    fn phase_order_is_monotonic() {
         let mut status = sample_status();
-        status.write_in(&dir).expect("first write");
-        status.set_phase(Phase::GameApiReady);
-        status.set_loader_state(LoaderState::Initialised);
-        status.write_in(&dir).expect("second write");
-        assert!(!dir.join("sixm-client.json.tmp").exists());
-        let parsed: ClientStatus =
-            serde_json::from_slice(&std::fs::read(dir.join(STATUS_FILE_NAME)).expect("read"))
-                .expect("parse");
-        assert_eq!(parsed.phase, Phase::GameApiReady);
-        assert_eq!(parsed.loader_state, LoaderState::Initialised);
-        assert_eq!(current_phase(), Phase::GameApiReady);
-        assert_eq!(current_phase_str(), "game_api_ready");
-        let _ = std::fs::remove_dir_all(&dir);
+        for phase in [
+            Phase::ImageFound,
+            Phase::GameApiReady,
+            Phase::InGame,
+            Phase::InGame,
+        ] {
+            status.set_phase(phase);
+            assert_eq!(status.phase, phase);
+        }
+        status.set_phase(Phase::ImageFound);
+        assert_eq!(status.phase, Phase::InGame);
+        status.set_phase(Phase::ShuttingDown);
+        assert_eq!(status.phase, Phase::ShuttingDown);
+    }
+
+    #[test]
+    fn unknown_build_writes_unsupported_build_with_the_computed_id() {
+        let build = BuildId {
+            timestamp: 1_700_000_000,
+            headers_sha256: [0xab; 32],
+            guid: [0; 16],
+            age: 1,
+        };
+        let error = BuildData::load(&build, &Gta6Config::default()).expect_err("unknown build");
+        let mut status = sample_status();
+        status.set_phase(Phase::ImageFound);
+        status.refuse_build(&error);
+
+        let seen = read_by_launcher("unknown", &status);
+        assert_eq!(seen.loader_state, launcher::LoaderState::UnsupportedBuild);
+        assert_eq!(seen.phase, launcher::Phase::ImageFound);
+        let shown = seen.last_error.expect("reason");
+        assert_eq!(shown.code, "unknown-build");
+        let id = "unknown build 1700000000-abababababababab";
+        assert!(shown.message.starts_with(id), "{}", shown.message);
     }
 
     #[test]
@@ -314,5 +386,6 @@ mod tests {
         assert_eq!(Phase::GameApiReady.as_str(), "game_api_ready");
         assert_eq!(Phase::InGame.as_str(), "in_game");
         assert_eq!(Phase::ShuttingDown.as_str(), "shutting_down");
+        assert_eq!(current_phase_str(), current_phase().as_str());
     }
 }
