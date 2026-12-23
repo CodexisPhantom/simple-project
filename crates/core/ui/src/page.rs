@@ -31,6 +31,10 @@ pub fn is_valid_resource_name(name: &str) -> bool {
 pub struct PageId(u32);
 
 impl PageId {
+    /// The host page of the backend, which holds those of the resources (ui.md §2). Theirs count from
+    /// 1.
+    pub const HOST: Self = Self(0);
+
     /// Creates a page id.
     pub const fn new(id: u32) -> Self {
         Self(id)

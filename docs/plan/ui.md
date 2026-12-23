@@ -377,12 +377,15 @@ State machine, per client process:
 
 ```mermaid
 stateDiagram-v2
-  Dormant --> Starting: first connected resource declares ui_page
+  Dormant --> Starting: a resource uses its page for the first time
   Starting --> Running: CefInitialize + host page loaded
   Starting --> Failed: install missing, init error, helper exits
+  Starting --> Failed: host page not loaded after 10 s
   Running --> Running: page shown, hidden, created, destroyed
+  Running --> Starting: host page crashed, first time in the crash window
+  Running --> Failed: host page crashed again
   Running --> Draining: disconnect, or last page gone for idle_shutdown_secs
-  Draining --> Running: a page is needed again
+  Draining --> Starting: a page is needed again, the host page loads anew
   Failed --> Failed: logged once, UI unavailable for the session
 ```
 
@@ -416,8 +419,20 @@ bench.
 
 A crashed helper (any CEF subprocess) is not fatal: CEF reports the child exit, the affected page is
 reloaded once, a second crash within `page_crash_window_secs` (60, initial) marks that page **Failed**
-for the session and logs, and other pages keep working. The game process is never restarted for a UI
-fault.
+until its resource restarts and logs, and other pages keep working. The host page follows the same rule,
+and when it fails there is no UI for the session. The game process is never restarted for a UI fault.
+
+What scripts hear of all this, each event for the resource whose page it is:
+
+| Event | When | `reason` |
+|---|---|---|
+| `ui:page_crashed` | the page is loaded again and has lost its state | – |
+| `ui:page_failed` | the page is gone until its resource restarts | `crashed`, `not_found`, `load_error` |
+| `ui:unavailable` | no page of any resource is loaded | `idle`: showing one brings them back; `failed`: nothing does |
+| `ui:bridge_overloaded` | §6 | – |
+
+A message for a page that is shown but not loaded yet waits for it, at most 64 of them. After **Failed**
+a message is dropped without an error, so a script need not check first.
 
 Install layout, outside every mods folder (R7):
 
@@ -652,7 +667,7 @@ crates/adapters/host/src/
 // crates/core/ui/src/backend.rs
 pub trait UiBackend: Send {
     fn start(&mut self, cfg: &UiConfig, install: Option<&CefInstallInfo>) -> Result<()>;
-    fn create_page(&mut self, page: &PageDescriptor) -> Result<()>;
+    fn create_page(&mut self, page: PageId, descriptor: &PageDescriptor) -> Result<()>;
     fn destroy_page(&mut self, page: PageId) -> Result<()>;
     fn set_visible(&mut self, page: PageId, visible: bool, rect: CssRect, z: u8) -> Result<()>;
     fn send_message(&mut self, page: PageId, payload: &[u8]) -> Result<u32>;
@@ -660,6 +675,7 @@ pub trait UiBackend: Send {
     fn set_frame_rate(&mut self, fps: u32) -> Result<()>;
     fn resize(&mut self, viewport: CssSize, scale: f32) -> Result<()>;
     fn drain_events(&mut self, out: &mut Vec<UiEvent>) -> Result<usize>;
+    fn drain(&mut self) -> Result<()>; // everything but the library; `start` may follow
     fn shutdown(&mut self) -> Result<()>;
 }
 
@@ -679,14 +695,18 @@ pub struct CompositeFrame { pub viewport: PixelSize, pub quads: [Option<FrameQua
 
 // crates/core/ui/src/surface.rs
 impl UiService {
-    pub fn new(backend: Box<dyn UiBackend>, cfg: UiConfig) -> Self;
-    pub fn on_connected(&mut self, now: Instant, pages: &[PageDescriptor]) -> Result<()>;
-    pub fn on_disconnected(&mut self, now: Instant) -> Result<()>;
-    pub fn on_resources_changed(&mut self, now: Instant, pages: &[PageDescriptor]) -> Result<()>;
+    pub fn new(backend: Box<dyn UiBackend>, cfg: UiConfig, install: Option<CefInstallInfo>, area: CssRect) -> Self;
+    // One resource at a time: a set of descriptors cannot say that one of them restarted.
+    pub fn resource_started(&mut self, page: PageDescriptor, now: MonotonicUs) -> Result<PageId>;
+    pub fn resource_stopped(&mut self, page: PageId);
+    pub fn disconnected(&mut self);
+    pub fn set_visible(&mut self, page: PageId, visible: bool, now: MonotonicUs);
     pub fn set_focus(&mut self, page: Option<PageId>, cursor: bool) -> Result<()>;
-    pub fn send_message(&mut self, page: PageId, payload: &[u8]) -> Result<u32>;
-    pub fn complete_callback(&mut self, seq: u32, reply: Result<&[u8], CallbackError>) -> Result<()>;
-    pub fn tick(&mut self, now: Instant, events: &mut Vec<UiEvent>) -> Result<()>;
+    pub fn send_message(&mut self, page: PageId, payload: &[u8], now: MonotonicUs) -> Result<(), CallbackError>;
+    pub fn request(&mut self, host: &str, name: &str, body: &[u8], now: MonotonicUs) -> Result<UiEvent, CallbackError>;
+    pub fn complete_callback(&mut self, page: PageId, seq: u32, answer: Result<&[u8], CallbackError>);
+    pub fn tick(&mut self, now: MonotonicUs, notices: &mut Vec<UiNotice>);
+    pub fn shutdown(&mut self) -> Result<()>;
     pub fn frame_source(&self) -> &dyn FrameSource;
 }
 
@@ -756,8 +776,8 @@ counted in §8.
 1. Server advertises its resources with digests ([scripting.md](scripting.md) §4.6); the client
    fetches, verifies and promotes any missing package, *then* client scripts start; a resource
    with `ui_page` calls nothing yet.
-2. The client tells `UiService` the descriptor set. If no descriptor has a page, return: **Dormant**,
-   no library loaded.
+2. The client tells `UiService` of a resource when its script first uses the page. As long as none
+   does: **Dormant**, no library loaded.
 3. `UiService` → `Starting`: check install, load `libcef.dll` by full path, `CefInitialize` once,
    create the request context with the default-deny handler, create the host page.
 4. Host page `PageLoaded` → **Running**. The resource's page is not materialized until the script
@@ -803,9 +823,9 @@ counted in §8.
 **Helper process crash.**
 
 1. CEF reports a subprocess exit for page P. `UiEvent::Crashed`.
-2. `CefBackend` records the time and reloads P's iframe once (state is gone; the resource is told
+2. `UiService` records the time and has P's iframe made again once (state is gone; the resource is told
    `ui:page_crashed` so it can resend state).
-3. A second crash of the same page within 60 s (initial) marks it `Failed` for the session: its
+3. A second crash of the same page within 60 s (initial) marks it `Failed` until its resource restarts: its
    iframe is replaced by nothing, `ui:page_failed` fires, the log carries the exit code.
 4. The composite keeps working for other pages; the game process is untouched. If the exit was the
    GPU process, the composite stops drawing until a paint arrives again and logs once.
