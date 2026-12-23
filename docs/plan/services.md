@@ -497,8 +497,8 @@ A listing is worth spoofing because the browser sends players to an address. Con
    alone does not (§5). Listing moderation state is a column (`listing.server.moderation`: 0 ok,
    1 flagged, 2 delisted-by-moderation), never exposed in browse responses beyond presence/absence (§7).
 
-The launcher trusts listings because it reaches the services over TLS with a pinned public key set; it does
-not need a per-listing signature (`launcher.md`).
+The launcher trusts listings because it reaches the services over TLS, with a certificate that the
+system trusts; it does not need a per-listing signature (`launcher.md`).
 
 ### 6.5 Developer-mode and revoked servers on the list
 
