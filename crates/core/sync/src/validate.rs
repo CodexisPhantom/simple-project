@@ -162,7 +162,7 @@ impl Validator {
             // It was despawned while the update was on its way.
             return Verdict::Drop;
         };
-        if tick <= last_tick || tick.wrapping_add(self.limits.stale_ticks) < now {
+        if tick <= last_tick || self.limits.is_stale(tick, now) {
             return Verdict::Drop;
         }
         if simulator(world, entity) != Some(client) {

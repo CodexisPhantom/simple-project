@@ -154,3 +154,31 @@ impl Drop for Server {
         let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
+
+/// Copies an example of the guide into the resources of a server. It gets the time of a slow machine.
+pub fn install(folder: &Path, name: &str) {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/guide/examples");
+    let mut folders = vec![(examples.join(name), folder.join("resources").join(name))];
+    while let Some((from, to)) = folders.pop() {
+        std::fs::create_dir_all(&to).expect("a folder");
+        for entry in std::fs::read_dir(from).expect("a folder") {
+            let entry = entry.expect("an entry");
+            let copy = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                folders.push((entry.path(), copy));
+            } else {
+                std::fs::copy(entry.path(), copy).expect("copied");
+            }
+        }
+    }
+    let manifest = folder.join("resources").join(name).join("resource.toml");
+    let text = std::fs::read_to_string(&manifest).expect("a manifest");
+    // Git writes another end of a line on Windows.
+    let text = text.replace("\r\n", "\n");
+    let more = "[limits]\ncpu_ms_per_tick = 4\n";
+    let text = match text.contains("[limits]\n") {
+        true => text.replace("[limits]\n", more),
+        false => text + "\n" + more,
+    };
+    std::fs::write(manifest, text).expect("written");
+}
