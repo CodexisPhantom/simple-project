@@ -10,7 +10,7 @@ use super::*;
 use crate::ui::{AccountForm, AccountPage, AccountState, AccountTrouble};
 
 #[derive(Default)]
-struct Memory(Mutex<Option<Kept>>);
+pub struct Memory(Mutex<Option<Kept>>);
 
 impl TokenStore for Memory {
     fn load(&self) -> io::Result<Option<Kept>> {

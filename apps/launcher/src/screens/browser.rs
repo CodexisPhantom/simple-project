@@ -1,7 +1,10 @@
 //! The list of the services, as the window shows it.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sixm_layers::ConnectTarget;
 use sixm_proto::{PROTOCOL, decode_version, encode_version};
+use sixm_security::key::PUBLIC_KEY_LEN;
 use sixm_security::listing::{Listing, ListingPage};
 use sixm_security::services::{BrowseQuery, ServicesError, Sort};
 
@@ -38,6 +41,13 @@ impl Catalog {
         self.has_more = page.has_more && self.next > number;
     }
 
+    /// The key of the server at `target`, if the list has one there.
+    pub fn key_of(&self, target: &ConnectTarget) -> Option<[u8; PUBLIC_KEY_LEN]> {
+        let mut servers = self.servers.iter();
+        let server = servers.find(|it| it.address.parse().as_ref() == Ok(target));
+        server.map(|it| it.server_key)
+    }
+
     /// A row for every server that a player can go to.
     pub fn rows(&self, settings: &Settings) -> Vec<ServerRow> {
         let rows = self.servers.iter().filter_map(|it| row(it, settings));
@@ -54,6 +64,7 @@ fn row(server: &Listing, settings: &Settings) -> Option<ServerRow> {
     let version = decode_version(server.protocol_version);
     Some(ServerRow {
         place: connect::place(&target, settings),
+        key: URL_SAFE_NO_PAD.encode(server.server_key).into(),
         name: (&server.name).into(),
         about: about.join(", ").into(),
         players: server.players_online.into(),

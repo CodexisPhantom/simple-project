@@ -597,7 +597,8 @@ Two mechanisms, one payload:
   (§10).
 - If the ticket expires before the DLL connects (a slow layer start), the DLL reports
   `ticket_expired` in `last_error` and waits; the launcher mints a fresh ticket and rewrites the
-  launch file, so the long-lived credentials stay in the launcher process
+  launch file, once per start and with the same nonce. The client calls a ticket too old 50 s after
+  `created_at`, which both read from the clock of this computer, so the long-lived credentials stay in the launcher process
   ([`security.md`](security.md) §7.2).
 - Whether environment variables survive the layer's Proton wrapper scripts is **unknown** (spike 12);
   the fixed-path fallback exists so a Proton build without env pass-through still connects.
@@ -693,6 +694,10 @@ Failure cases and what the user sees:
 | `dll_path` differs from the installed path | shadowing copy (§6), with both paths |
 | `dll_version` differs from the manifest | offer the update, mark the shown state as stale |
 | `phase` stops moving but the process lives | stay at that phase — a cold start maps the game image and compiles pipelines, so there is no honest timeout; the UI offers "export diagnostics" |
+| No account, or the session is over | "Sign in to go there", before anything starts |
+| The services give no ticket | their reason; the game does not start |
+| `ticket_expired` | a second ticket without a word; the second time in one start ends it and says so |
+| Another key than the list has for the server | end the game, show both keys |
 | Server refuses the protocol version | show the server's reason and the two versions; link the channel setting |
 | URI with a malformed address | refuse before spawning, keep the window open |
 
@@ -1157,6 +1162,9 @@ version = ""
 [connect]
 last = "play.example.net:30120"
 recent = ["play.example.net:30120"]    # the newest first, 12 at most
+# Public keys from the list of the services, for a ticket when the player goes there from Home. Only for
+# servers in `recent` and `favorites`.
+keys = { "play.example.net:30120" = "<32 B, base64url>" }
 
 [favorites]
 servers = ["play.example.net:30120", "192.0.2.10:30120"]
@@ -1204,7 +1212,8 @@ The codes of the connection, from `sixm-client-core::visit`: `protocol-mismatch`
 `no-answer`, `unknown-host`, `connection-lost` and `ended` are about the way there;
 `new-server` has the key of a server nobody has confirmed yet in `fingerprint`, and the client waits
 until that key is in `servers.txt` ([security.md](security.md) §7.3); `changed-server` (another key
-than the one in that file) and `known-servers` (the file cannot be read) are final. A launch file that
+than the one in that file) and `known-servers` (the file cannot be read) are final. With
+`ticket_expired` the client waits for a launch file with the same nonce. A launch file that
 is refused is `stale-launch` or `bad-launch-file`, with `server_state = none`.
 
 Launch file, `%LOCALAPPDATA%\SixM\launch\pending.json`:
@@ -1218,7 +1227,7 @@ Launch file, `%LOCALAPPDATA%\SixM\launch\pending.json`:
   "channel": "stable",
   "origin": "uri",
   "target": { "address": "play.example.net:30120" },
-  "ticket": "<163 B, base64url; null in developer mode>"
+  "ticket": "<163 B, base64url; absent for a server that is not from the list>"
 }
 ```
 

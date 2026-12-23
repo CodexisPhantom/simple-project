@@ -40,6 +40,8 @@ export struct Place {
 // A server on the list of the services. The words are the ones of whoever runs it.
 export struct ServerRow {
     place: Place,
+    // Its public key: two servers may say that they are at the same address.
+    key: string,
     name: string,
     // The region and the tags.
     about: string,
@@ -210,6 +212,12 @@ export enum Problem {
     no-connection,
     // It has another key than the one the user trusts.
     changed-server,
+    // It has another key than the list of the services says.
+    other-server,
+    // Only players with an account can go there.
+    no-account,
+    // The services give no ticket for the server.
+    no-ticket,
     settings-refused,
     report-failed,
     blind,

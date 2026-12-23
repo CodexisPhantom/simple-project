@@ -186,3 +186,16 @@ fn a_certificate_that_cannot_be_read_is_refused_before_any_comparison() {
         "{outcome:?}"
     );
 }
+
+/// The list of the services has the key alone, and the certificate has it in its usual wrapping.
+#[test]
+fn a_listed_key_has_the_fingerprint_of_its_certificate() {
+    let key = KeyPair::generate_for(&PKCS_ED25519).expect("key");
+    let raw = key.public_key_raw().try_into().expect("32 bytes");
+    let certificate = CertificateParams::default().self_signed(&key);
+    let certificate = certificate.expect("certificate");
+    assert_eq!(
+        Fingerprint::of_certificate(certificate.der()),
+        Ok(Fingerprint::of_ed25519(&raw))
+    );
+}

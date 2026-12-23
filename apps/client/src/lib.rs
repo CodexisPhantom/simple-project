@@ -85,10 +85,11 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_v
 fn join_server(launch: Launch) {
     let report = launch.report.clone();
     let joining = move || {
-        if let Err(error) = visit_server(&launch) {
+        let report = launch.report.clone();
+        if let Err(error) = visit_server(launch) {
             tracing::error!(%error, "cannot join the server");
             let error = ClientError::new("not-connected", &error);
-            launch.report.server(ServerState::Refused, Some(error));
+            report.server(ServerState::Refused, Some(error));
         }
     };
     let thread = std::thread::Builder::new().name("sixm-net".to_owned());
@@ -98,19 +99,33 @@ fn join_server(launch: Launch) {
     }
 }
 
-fn visit_server(launch: &Launch) -> Result<(), Box<dyn Error>> {
+fn visit_server(launch: Launch) -> Result<(), Box<dyn Error>> {
     let server = ServerAddress::new(&launch.host, launch.port).ok_or("not the name of a server")?;
     let build: BuildId = launch.build.parse()?;
+    let Launch {
+        mut pass,
+        player,
+        report,
+        ..
+    } = launch;
     let hello = Hello {
         protocol: PROTOCOL,
         bitcode: PINNED_BITCODE_WIRE,
         client_version: 0,
         game_build_timestamp: build.timestamp,
         game_build_hash: build.hash,
-        dev_name: Some(launch.player.clone()),
+        dev_name: Some(player),
         ticket: None,
     };
-    visit_blocking(&server, &hello, &known_servers_file(), |news| {
+    // A server in developer mode reads the name, and a licensed one the ticket.
+    let next = || {
+        let ticket = pass.ticket(launch::now())?;
+        Some(Hello {
+            ticket,
+            ..hello.clone()
+        })
+    };
+    visit_blocking(&server, next, &known_servers_file(), |news| {
         tracing::info!(?news, %server, "server");
         let (state, trouble) = match news {
             News::Connecting => (ServerState::Connecting, None),
@@ -122,7 +137,7 @@ fn visit_server(launch: &Launch) -> Result<(), Box<dyn Error>> {
             fingerprint: trouble.key.map(|key| key.to_string()),
             ..ClientError::new(trouble.code, &trouble.message)
         });
-        launch.report.server(state, error);
+        report.server(state, error);
     })?;
     Ok(())
 }

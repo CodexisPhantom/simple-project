@@ -24,6 +24,8 @@ mod server;
 mod account;
 mod browser;
 mod http;
+#[cfg(unix)]
+mod ticket;
 
 use server::Server;
 

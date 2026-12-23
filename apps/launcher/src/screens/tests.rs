@@ -404,6 +404,7 @@ fn servers(count: usize) -> ServerList {
     let row = |at: usize| {
         let (name, about, players, places) = names[at % names.len()];
         ServerRow {
+            key: "".into(),
             place: place(&format!("192.0.2.{at}"), at == 1),
             name: name.into(),
             about: about.into(),
@@ -424,7 +425,7 @@ fn the_servers_work_with_the_keyboard_and_the_mouse() {
     let (app, window) = open();
     let steps = Rc::new(RefCell::new(Vec::new()));
     let heard = Rc::clone(&steps);
-    app.on_join(move |address| heard.borrow_mut().push(address.to_string()));
+    app.on_join(move |row| heard.borrow_mut().push(row.place.address.to_string()));
     let heard = Rc::clone(&steps);
     let seen = app.as_weak();
     app.on_list_servers(move || {
@@ -526,6 +527,17 @@ fn every_screen_can_be_drawn() {
     });
     app.set_can_retry(true);
     shoot(&window, "trouble", BIG);
+    app.set_can_retry(false);
+    app.set_trouble(Trouble {
+        problem: Problem::NoAccount,
+        subject: "play.vicebeach.net".into(),
+        details: "".into(),
+    });
+    shoot(&window, "trouble-no-account", BIG);
+    click(&window, 752.0, 416.0);
+    assert_eq!(app.get_account_page(), AccountPage::SignIn);
+    assert_eq!(app.get_trouble().problem, Problem::None);
+    app.invoke_open_account(AccountPage::Closed);
     app.set_trouble(Trouble::default());
     app.set_ask(Ask {
         question: Question::Link,

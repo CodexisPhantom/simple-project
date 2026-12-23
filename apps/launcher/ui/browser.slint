@@ -100,7 +100,7 @@ export component Servers inherits Arriving {
     callback look();
     // The page after the last one.
     callback more();
-    callback join(string);
+    callback join(ServerRow);
     callback star(string);
     callback own();
 
@@ -288,7 +288,7 @@ export component Servers inherits Arriving {
                     return accept;
                 }
                 if event.text == Key.Return {
-                    root.join(root.list.servers[root.at].place.address);
+                    root.join(root.list.servers[root.at]);
                     return accept;
                 }
                 reject
@@ -305,7 +305,7 @@ export component Servers inherits Arriving {
                     visible: self.index >= 0 && self.index < root.count;
                     server: root.list.servers[self.index];
                     is-current: list.has-focus && self.index == root.at;
-                    joined => { root.join(self.server.place.address); }
+                    joined => { root.join(self.server); }
                     starred => { root.star(self.server.place.address); }
                 }
             }

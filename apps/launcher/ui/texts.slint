@@ -27,6 +27,9 @@ export global Texts {
         if problem == Problem.refused { return @tr("{} refused the connection", subject); }
         if problem == Problem.no-connection { return @tr("No connection to {}", subject); }
         if problem == Problem.changed-server { return @tr("{} is not the server you know", subject); }
+        if problem == Problem.other-server { return @tr("{} is not the server on the list", subject); }
+        if problem == Problem.no-account { return @tr("Sign in to go to {}", subject); }
+        if problem == Problem.no-ticket { return @tr("You cannot go to {} right now", subject); }
         if problem == Problem.settings-refused { return @tr("Your settings cannot be saved"); }
         if problem == Problem.report-failed { return @tr("The report could not be written"); }
         if problem == Problem.blind { return @tr("The launcher cannot see whether the game runs"); }
@@ -60,6 +63,9 @@ export global Texts {
         if problem == Problem.refused { return @tr("The server gave this reason:"); }
         if problem == Problem.no-connection { return @tr("This is what SixM met on the way:"); }
         if problem == Problem.changed-server { return @tr("It has another key than before. It was set up again, or somebody poses as it."); }
+        if problem == Problem.other-server { return @tr("Another server answers at this address, with another key than the list has."); }
+        if problem == Problem.no-account { return @tr("This server only lets in players with a SixM account."); }
+        if problem == Problem.no-ticket { return @tr("This server needs a ticket from the services of SixM, and there is none:"); }
         if problem == Problem.settings-refused { return @tr("Windows does not let the launcher write its settings file."); }
         if problem == Problem.report-failed { return @tr("Windows does not let the launcher write the file."); }
         if problem == Problem.blind { return @tr("The system did not give the list of programs, and files of a running game are never touched."); }
@@ -89,6 +95,9 @@ export global Texts {
         if problem == Problem.refused { return @tr("Try again, or ask the people who run the server."); }
         if problem == Problem.no-connection { return @tr("Close the game, check the address and your connection, then try again."); }
         if problem == Problem.changed-server { return @tr("Ask the people who run the server for its new key. Only if it is the one below, remove the line of this server from servers.txt in the data folder of SixM."); }
+        if problem == Problem.other-server { return @tr("Choose another server, or tell the people who run this one."); }
+        if problem == Problem.no-account { return @tr("Sign in, or make an account, then go there again."); }
+        if problem == Problem.no-ticket { return @tr("Check your connection and try again. If the reason stays, choose another server."); }
         if problem == Problem.blind { return @tr("Close the game and try again. If it stays, restart the computer."); }
         if problem == Problem.report-failed { return @tr("Free some space on the disk, then try again."); }
         if problem == Problem.offline { return @tr("Check your connection, then try again. You can also go on without it and install SixM later."); }

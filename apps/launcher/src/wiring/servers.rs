@@ -2,6 +2,8 @@
 
 use std::rc::Rc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sixm_layers::ConnectOrigin;
 use slint::Model;
 
@@ -21,7 +23,14 @@ impl Shell {
             shell.fetch_servers(next);
         });
         let shell = Rc::clone(self);
-        app.on_join(move |address| shell.connect(&address, ConnectOrigin::Browser));
+        app.on_join(move |row| {
+            let key = URL_SAFE_NO_PAD.decode(&*row.key).ok();
+            let key = key.and_then(|it| it.try_into().ok());
+            if let (Some(key), Ok(target)) = (key, row.place.address.parse()) {
+                shell.change(|it| it.learn(&target, &key));
+            }
+            shell.connect(&row.place.address, ConnectOrigin::Browser);
+        });
     }
 
     /// Asks for the first page with the filter of the window. The old list stays until the answer.
