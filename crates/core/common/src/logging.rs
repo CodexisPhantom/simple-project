@@ -252,6 +252,8 @@ mod tests {
             dir: Some(bad_dir),
             file: true,
             console: true,
+            // The sweeps of the tests beside this one log at `info`, and into the same subscriber.
+            filter: Some("warn".to_owned()),
             ..LogSettings::default()
         };
         let guard = init_with_capture(Role::Server, &settings, Arc::clone(&capture))

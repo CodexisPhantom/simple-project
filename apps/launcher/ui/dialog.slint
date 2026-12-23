@@ -1,10 +1,11 @@
 import { Theme } from "theme.slint";
-import { Words, Quiet, Head, Title, Button, Weight } from "parts.slint";
+import { Arriving, Words, Quiet, Head, Title, Button, Weight } from "parts.slint";
 import { Trouble, Problem, Ask, Question } from "types.slint";
 import { Texts } from "texts.slint";
 
 // Over the screen, which cannot be used until there is an answer.
-component Over inherits Rectangle {
+export component Over inherits Arriving {
+    in property <length> wide: 560px;
     background: #0a0c0dd9;
     callback dismissed();
     in-out property <bool> is-shown;
@@ -26,7 +27,8 @@ component Over inherits Rectangle {
             reject
         }
         Rectangle {
-            width: min(560px, root.width - 48px);
+            y: (parent.height - self.height) / 2 + root.lift;
+            width: min(root.wide, root.width - 48px);
             height: inner.preferred-height;
             background: Theme.raised;
             border-radius: 10px;
