@@ -10,6 +10,7 @@
 //! `GetRawInputData` and `GetRawInputBuffer` so the log shows whether the game uses `WM_INPUT`.
 
 pub mod capture;
+mod hooked;
 
 use std::ffi::{CStr, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -32,6 +33,7 @@ pub use capture::{
     EventProducer, Forwarding, QUEUE_CAPACITY, Subscription, dropped_events, forwarding, producer,
     subscribe,
 };
+pub use hooked::HookedInput;
 
 /// Environment flag enabling the input API enumeration diagnostic.
 pub const INPUT_DIAG_ENV: &str = "SIXM_SPIKE_INPUT_DIAG";
@@ -944,10 +946,11 @@ mod tests {
     };
 
     use super::{
-        KEYBOARD_STATE_LEN, NEUTRAL_XINPUT_STATE, PollSource, ReleaseTrigger, TEST_LOCK, capture,
-        captured, forwarding, game_async_key_state, game_key_state, game_keyboard_state,
-        game_xinput_state, last_release_trigger, on_process_detach, producer, real_async_key_state,
-        real_key_state, real_keyboard_state, real_xinput_state, release, subscribe,
+        CAPTURED_BIT, KEYBOARD_STATE_LEN, NEUTRAL_XINPUT_STATE, PollSource, ReleaseTrigger, STATE,
+        TEST_LOCK, capture, captured, forwarding, game_async_key_state, game_key_state,
+        game_keyboard_state, game_xinput_state, last_release_trigger, on_process_detach, producer,
+        real_async_key_state, real_key_state, real_keyboard_state, real_xinput_state, release,
+        subscribe,
     };
     use crate::detour;
     use crate::error::Error;
@@ -1149,6 +1152,21 @@ mod tests {
     }
 
     #[test]
+    fn capture_toggles_one_atomic() {
+        let _guard = lock_tests();
+        let _ = release(ReleaseTrigger::UiClose);
+        let subscription = subscribe().expect("subscribe");
+        let mut fake = FakePollTable::new();
+        fake.press(VK_A);
+        assert_eq!(game_async_key_state(&fake, VK_A), FAKE_PRESSED);
+        STATE.fetch_or(CAPTURED_BIT, Ordering::AcqRel);
+        assert_eq!(game_async_key_state(&fake, VK_A), 0);
+        STATE.fetch_and(!CAPTURED_BIT, Ordering::AcqRel);
+        assert_eq!(game_async_key_state(&fake, VK_A), FAKE_PRESSED);
+        drop(subscription);
+    }
+
+    #[test]
     fn capture_requires_a_subscribed_ui_sink() {
         let _guard = lock_tests();
         let _ = release(ReleaseTrigger::UiClose);
@@ -1217,20 +1235,19 @@ mod tests {
                 "event {index}"
             );
         }
-        assert_eq!(forwarding(), Forwarding::Nobody);
         let dropped_before = dropped_events();
         assert_eq!(
-            producer.forward(InputEvent::KeyDown(Key(u16::MAX))),
-            Forwarding::Nobody
+            producer.forward(InputEvent::KeyDown(Key(QUEUE_CAPACITY as u16))),
+            Forwarding::UiSink
         );
         assert_eq!(dropped_events(), dropped_before + 1);
 
         let mut out = Vec::with_capacity(QUEUE_CAPACITY);
         assert_eq!(subscription.drain(&mut out), QUEUE_CAPACITY);
-        for (index, event) in out.iter().enumerate() {
-            assert_eq!(*event, InputEvent::KeyDown(Key(index as u16)));
+        // The first one had to go.
+        for (code, event) in (1..).zip(&out) {
+            assert_eq!(*event, InputEvent::KeyDown(Key(code)));
         }
-        assert_eq!(forwarding(), Forwarding::UiSink);
 
         release(ReleaseTrigger::UiClose).expect("release");
         assert_eq!(forwarding(), Forwarding::Game);
