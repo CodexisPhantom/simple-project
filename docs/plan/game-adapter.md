@@ -29,17 +29,15 @@ are described in §2 and §11.
 ## 2. The boundary that makes rules 2 and 3 hold at once
 
 The tick carrier is a game native, so its id is `sixm-gta6`'s knowledge, and the detour engine is
-`sixm-host`'s. `sixm-gta6` therefore passes the *resolved handler address* and two small probe
-functions, never an id:
+`sixm-host`'s. `sixm-gta6` therefore passes the *resolved handler address* (`Natives::carrier`) and the
+answers to three questions (`sixm_gta6::Carrier`), never an id:
 
 ```rust
 // sixm-host::tick — what host needs, all facts already resolved by the adapter
-pub struct Carrier {
-    pub handler: *const (),                               // code of the carrier native
-    pub is_id_probe: unsafe fn(context: *mut ()) -> bool, // reads argc; layout stays in gta6
-    pub frame: unsafe fn() -> i64,                        // GET_FRAME_COUNT, one native call
-    pub thread: unsafe fn() -> i64,                       // GET_ID_OF_THIS_THREAD
-    pub elect: ElectionConfig,                            // 60 / 90 frames, from build data
+pub trait Carrier: Send {
+    unsafe fn is_id_probe(&self, context: *mut ()) -> bool; // reads argc; layout stays in gta6
+    unsafe fn frame(&self) -> i64;                          // GET_FRAME_COUNT, one native call
+    unsafe fn thread(&self) -> i64;                         // GET_ID_OF_THIS_THREAD
 }
 ```
 
@@ -972,7 +970,7 @@ lands each module, not before it exists.
 
 ### 1. Crates and modules
 
-`crates/adapters/host` (`sixm-host`, `#![cfg(windows)]`):
+`crates/adapters/host` (`sixm-host`; only `tick` works without Windows):
 
 ```
 src/
@@ -1006,7 +1004,8 @@ src/
   identity.rs     BuildId: timestamp, headers SHA-256, CodeView GUID and age
   build_data.rs   schema, loader, validation, confidence rules
   scan.rs         .pdata native scan, Bindings map
-  natives.rs      name to handler resolution, Carrier construction, build checks
+  natives.rs      name to handler resolution, build checks
+  carrier.rs      what a visit of the carrier has to know: frame, script thread, id probe
   cell.rs         Cell, the encoding of entities, vectors and numbers
   invoker.rs      NativeContext, Invoker, call path, cell-count checks; calls.rs: one method per native
   memory.rs       bounds-checked game memory reads, region cache (ADR-0020)
@@ -1079,20 +1078,20 @@ pub unsafe fn install(target: *const (), hook: *const (), original: &AtomicUsize
 pub unsafe fn remove(detour: &'static Detour) -> Result<()>;
 
 // tick.rs
-pub struct Carrier {
-    pub handler: *const (),
-    pub is_id_probe: unsafe fn(context: *mut ()) -> bool,
-    pub frame: unsafe fn() -> i64,
-    pub thread: unsafe fn() -> i64,
-    pub elect: ElectionConfig,
-}
-pub struct ElectionConfig { pub elect_frames: i64, pub lost_frames: i64 }
-pub struct TickStats { pub frame: i64, pub thread: i64, pub elected: bool, pub spent: Duration }
+pub trait Carrier: Send { /* §2 */ }
+pub struct ElectionConfig { pub elect_frames: u64, pub lost_frames: u64 }
+pub struct TickStats { pub frame: i64, pub thread: i64, pub elected: bool, pub ticks: u64, pub spent: Duration }
 pub trait TickSink: Send {
     /// Called at most once per game frame, on the game's script thread.
-    unsafe fn on_tick(&mut self, tick: TickStats, budget: Duration);
+    unsafe fn on_tick(&mut self, tick: TickStats);
 }
-pub fn start(carrier: Carrier, sink: Box<dyn TickSink>) -> Result<()>;
+impl Ticker { pub fn new(Box<dyn Carrier>, ElectionConfig, Box<dyn TickSink>, Arc<dyn Clock>) -> Self; }
+/// Detours the carrier and returns where it can be called without a visit. No ticks before `start`,
+/// because what runs in them needs that address.
+pub unsafe fn install(address: usize) -> Result<usize>;
+pub fn start(ticker: Ticker) -> Result<()>;
+/// `Error::CarrierSilent` while the game shows no new frame for 2 s; called from the worker thread.
+impl Watch { pub fn check(&mut self, now: MonotonicUs) -> Result<()>; }
 
 // present.rs
 pub trait FrameSource: Send + Sync {
@@ -1306,7 +1305,7 @@ re-enters the detour.
 
 **4.4 Tick election and re-election** — §10.1. Failure cases: `GET_ID_OF_THIS_THREAD` returns ≤ 0
 (treat as not elected, keep counting); the elected thread not seen for `lost_frames` (log, re-elect);
-the carrier never fires (frame count frozen: log once after 120 frames ≈ 2 s,
+the carrier never fires (no new frame for 2 s ≈ 120 frames: the worker thread logs it once,
 `Error::CarrierSilent`); the carrier stops firing in menus or loading screens — spike 3 decides
 whether a second carrier is needed and which name goes into `[tick] carrier`.
 
