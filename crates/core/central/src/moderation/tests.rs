@@ -197,7 +197,8 @@ async fn the_fifth_player_hides_a_server_until_an_administrator_decides() {
     let open = list.open().await;
     assert_eq!(open.len(), 6);
     assert_eq!(open[0]["is_hidden"], true);
-    assert_eq!(open[0]["reporter"], players[0].0);
+    // They all came at the same time here, so any of them may be the first.
+    assert!(players.iter().any(|(id, _)| open[0]["reporter"] == **id));
     assert_eq!(open[0]["server_id"].as_str().map(str::len), Some(36));
     for token in ["", first] {
         let refused = list
