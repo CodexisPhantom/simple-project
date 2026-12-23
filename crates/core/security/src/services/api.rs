@@ -99,6 +99,34 @@ pub struct DeletedResponse {
     pub recoverable_until: u64,
 }
 
+/// What is wrong with a listed server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportCategory {
+    /// It passes itself off as somebody else.
+    Impersonation,
+    /// Its name or its tags insult people.
+    AbusiveNameOrTags,
+    /// Its number of players is not true.
+    FakeCounts,
+    /// What the text says.
+    Other,
+}
+
+/// The longest text of a report that the services take.
+pub const MAX_REPORT_TEXT_BYTES: usize = 512;
+
+/// `POST /v1/server-reports`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ServerReportRequest {
+    /// The public key of the server, in unpadded base64url.
+    pub server_key: String,
+    /// What is wrong.
+    pub category: ReportCategory,
+    /// More about it, or empty: no control characters but line breaks.
+    pub text: String,
+}
+
 /// The order of a page of the browser.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Sort {

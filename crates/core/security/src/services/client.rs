@@ -15,9 +15,9 @@ use ureq::{Agent, Body, RequestBuilder};
 use zeroize::Zeroizing;
 
 use super::api::{
-    BrowseQuery, DeletedResponse, LoginRequest, RefreshRequest, RegisterRequest, ReportResponse,
-    ResetMailRequest, ResetRequest, TicketRequest, TicketResponse, TokensResponse, VerifyRequest,
-    escaped,
+    BrowseQuery, DeletedResponse, LoginRequest, RefreshRequest, RegisterRequest, ReportCategory,
+    ReportResponse, ResetMailRequest, ResetRequest, ServerReportRequest, TicketRequest,
+    TicketResponse, TokensResponse, VerifyRequest, escaped,
 };
 use crate::identity::ServerIdentity;
 use crate::key::{KeyList, PUBLIC_KEY_LEN, PublicKeySet};
@@ -216,6 +216,24 @@ impl ServicesClient {
             .timeout_per_write(Some(UPLOAD_PAUSE))
             .build();
         json::<ReportResponse>(&answer(request.send(report))?).map(|it| it.report_id)
+    }
+
+    /// Reports the entry of the server with `server_key` in the list, with at most
+    /// [`MAX_REPORT_TEXT_BYTES`](super::MAX_REPORT_TEXT_BYTES) of text.
+    pub fn report_server(
+        &self,
+        access_token: &str,
+        server_key: &[u8; PUBLIC_KEY_LEN],
+        category: ReportCategory,
+        text: &str,
+    ) -> Result<()> {
+        let request = ServerReportRequest {
+            server_key: URL_SAFE_NO_PAD.encode(server_key),
+            category,
+            text: text.to_owned(),
+        };
+        self.post_json("/v1/server-reports", Some(access_token), &request)
+            .map(drop)
     }
 
     /// Reads one page of the server browser.
