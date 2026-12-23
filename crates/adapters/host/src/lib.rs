@@ -20,7 +20,7 @@
 //! `attach::worker_thread` (spawned by `sixm-client`'s `DllMain`), `attach::fault_mode`,
 //! `crash::arm_crash_handling`, `crash::loader_window::{enter, exit, is_inside}`,
 //! `crash::raise_access_violation`, `detour::install`,
-//! `image::{discover, discover_default, select_candidate}`,
+//! `image::{discover, select_candidate}`,
 //! `input::{install, capture, release, captured, subscribe, producer}`,
 //! `present::set_overlay_visible`, `profile::{HostProfile, detect, active}` and
 //! `status::{ClientStatus, Phase, LoaderState}`. The spike modules are behind the default-on
@@ -40,7 +40,7 @@ pub mod error;
 mod event_queue;
 #[cfg(all(windows, feature = "spike"))]
 mod ffi;
-#[cfg(all(windows, feature = "spike"))]
+#[cfg(feature = "spike")]
 pub mod image;
 #[cfg(all(windows, feature = "spike"))]
 pub mod input;
