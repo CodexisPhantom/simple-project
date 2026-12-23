@@ -72,6 +72,26 @@ pub enum Error {
         /// Builds the crate knows.
         known: String,
     },
+    /// The scan found too few natives: its constants do not fit this image.
+    #[error("the scan bound {bound} natives, fewer than the {minimum} this build needs")]
+    ScanIncomplete {
+        /// Natives that were found.
+        bound: usize,
+        /// `[scan] min_bound_natives`.
+        minimum: usize,
+    },
+    /// A native without which the client cannot run was not found.
+    #[error("the native {native} was not found in the image")]
+    RequiredNativeMissing {
+        /// Its name.
+        native: String,
+    },
+    /// This build does not have the native, or nobody measured which one it is.
+    #[error("not in this build: {native}")]
+    NotInBuild {
+        /// Name of the native or of the slot, never an id.
+        native: &'static str,
+    },
 }
 
 /// The result type used by `sixm-gta6`.

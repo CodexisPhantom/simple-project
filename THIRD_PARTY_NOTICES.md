@@ -6,6 +6,7 @@ this table with the submodule commit it came from.
 | Source | Path | License | Commit |
 |---|---|---|---|
 | Native names, ids and argument types of `data/builds/`: [GTA VI NativeDB](https://github.com/modpapi/scripthook-vi) | `third_party/vicehook/sdk/inc/natives.h` | CC BY 4.0 (`third_party/vicehook/data/LICENSE-nativedb`), a selection in another format | `10d4c35` |
+| `sixm-gta6::scan`: the native scan of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/core.cpp:167-192` | MIT | `10d4c35` |
 
 Files of other projects that are part of a program we ship:
 

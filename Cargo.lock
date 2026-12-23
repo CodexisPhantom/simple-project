@@ -4918,6 +4918,7 @@ dependencies = [
 name = "sixm-gta6"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "sha2",
  "thiserror 2.0.21",
  "toml",
