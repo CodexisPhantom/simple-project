@@ -207,17 +207,30 @@ impl Spawner {
         self.left
     }
 
-    /// The next one does its step. Those a tick had no time for are the first in the next.
-    pub fn step_next<P: Process>(&mut self, invoker: &mut Invoker<P>) {
+    /// How many there are that have no result yet.
+    pub fn len(&self) -> usize {
+        self.spawns.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.spawns.is_empty()
+    }
+
+    /// The next one does its step. Those a tick had no time for are the first in the next. Gives the
+    /// entity if it is in the world now.
+    pub fn step_next<P: Process>(
+        &mut self,
+        invoker: &mut Invoker<P>,
+    ) -> Option<(EntityKind, EntityHandle)> {
         self.left = self.left.saturating_sub(1);
-        let Some(mut spawn) = self.spawns.pop_front() else {
-            return;
-        };
+        let mut spawn = self.spawns.pop_front()?;
+        let kind = spawn.request.kind;
         let status = match self.step(invoker, &mut spawn) {
             Ok(None) => {
                 self.spawns.push_back(spawn);
                 self.publish();
-                return;
+                return None;
             }
             Ok(Some(entity)) => {
                 let took_us = self.clock.monotonic_us().0.saturating_sub(spawn.asked_us);
@@ -244,6 +257,10 @@ impl Spawner {
         if !matches!(spawn.state, State::Waiting) && !self.spawns.iter().any(is_loading) {
             let released = invoker.release_model(spawn.request.model);
             released.unwrap_or_else(|error| tracing::debug!(%error, "the model stays loaded"));
+        }
+        match status {
+            SpawnStatus::Done(entity) => Some((kind, entity)),
+            _ => None,
         }
     }
 

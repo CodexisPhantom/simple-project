@@ -19,6 +19,11 @@ pub fn int(value: i32) -> Cell {
     u64::from(value as u32)
 }
 
+/// A returned signed number.
+pub fn as_int(cell: Cell) -> i32 {
+    cell as u32 as i32
+}
+
 /// A vector as an argument: `x` and `y` in the first cell, `z` in the second.
 pub fn vector(value: Vec3) -> [Cell; 2] {
     [float(value.x) | float(value.y) << 32, float(value.z)]
