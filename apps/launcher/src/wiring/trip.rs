@@ -3,11 +3,11 @@
 //!
 //! The launcher only ever ends a process that it started, and only when the user says so.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
 
 use sixm_layers::cef::CefStatus;
@@ -19,6 +19,7 @@ use sixm_layers::status::{self, ServerState, Status, WatchHandle};
 use sixm_layers::{
     ConnectOrigin, ConnectTarget, Error, Launch, LaunchRequest, Outcome, handoff, outcome,
 };
+use sixm_net::identity::{PinStore, ServerAddress};
 use slint::TimerMode;
 
 use super::diagnostics::status_file;
@@ -61,6 +62,8 @@ pub(super) struct Journey {
     reports: Receiver<Status>,
     last: Option<Status>,
     is_measured: bool,
+    /// Whether the user has confirmed the key of the server.
+    is_trusted: bool,
     _watch: WatchHandle,
 }
 
@@ -307,6 +310,7 @@ impl Shell {
             reports,
             last: None,
             is_measured: false,
+            is_trusted: false,
             _watch: watch,
         });
         self.show_leg(Leg::Client, true);
@@ -353,7 +357,13 @@ impl Shell {
             return self.stop(Stop::Said(problem, subject, details));
         }
         if is_running {
+            if let Outcome::NewServer { fingerprint } = seen {
+                self.ask_for_trust(&target, &fingerprint);
+            }
             return self.show_leg(leg, leg == Leg::Client);
+        }
+        if self.app().get_ask().question == Question::Trust {
+            self.app().set_ask(Ask::default());
         }
         self.state().journey = None;
         if self.app().get_trip().leg == Leg::Arrived || leg == Leg::Arrived {
@@ -361,6 +371,48 @@ impl Shell {
             return self.arrive_home();
         }
         self.stop(Stop::Said(Problem::Ended, String::new(), String::new()));
+    }
+
+    /// Nobody has confirmed the key of this server yet, and the client waits for that.
+    fn ask_for_trust(&self, target: &ConnectTarget, fingerprint: &str) {
+        let app = self.app();
+        let is_trusted = (self.state().journey.as_ref()).is_some_and(|it| it.is_trusted);
+        if is_trusted || app.get_ask().question != Question::None {
+            return;
+        }
+        tracing::info!(%target, fingerprint, "a new server");
+        // With spaces, so that it fits and can be compared.
+        let digits: Vec<char> = fingerprint.chars().collect();
+        let key: Vec<String> = digits.chunks(8).map(String::from_iter).collect();
+        app.set_ask(Ask {
+            question: Question::Trust,
+            subject: format!("{target}\n{}", key.join(" ")).into(),
+        });
+    }
+
+    /// The user trusts the server the client waits for. The client looks into the file.
+    pub(super) fn trust(self: &Rc<Self>) {
+        let (target, key) = {
+            let state = &mut *self.state();
+            let Some(journey) = &mut state.journey else {
+                return;
+            };
+            let reason = journey.last.as_ref().and_then(|it| it.last_error.as_ref());
+            let Some(key) = reason.and_then(|it| it.fingerprint.clone()) else {
+                return;
+            };
+            journey.is_trusted = true;
+            (journey.goal.target.clone(), key)
+        };
+        if let Err(error) = pin(&self.places.data.join("servers.txt"), &target, &key) {
+            tracing::warn!(%error, "the server is not remembered");
+            self.end_journey();
+            self.stop(Stop::Said(
+                Problem::NoConnection,
+                target.host(),
+                error.to_string(),
+            ));
+        }
     }
 
     /// The facts behind "SixM did not load".
@@ -451,6 +503,23 @@ impl Shell {
             tracing::warn!(%error, "the game does not end");
         }
     }
+}
+
+/// Writes the key of `target` into the file with the known servers (security.md §7.3).
+fn pin(file: &Path, target: &ConnectTarget, key: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut store: PinStore = match fs::read_to_string(file) {
+        Ok(text) => text.parse()?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => PinStore::default(),
+        Err(error) => return Err(error.into()),
+    };
+    let server = ServerAddress::new(&target.host(), target.port()).ok_or("not a server")?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    store.pin(server, key.parse()?, i64::try_from(now)?)?;
+    // As a whole or not at all: the client reads it meanwhile, and a lost line is a lost pin.
+    let new = file.with_extension("txt.new");
+    fs::write(&new, store.to_string())?;
+    fs::rename(&new, file)?;
+    Ok(())
 }
 
 impl Journey {

@@ -108,6 +108,12 @@ pub fn launch_dir() -> PathBuf {
     state_root().join("launch")
 }
 
+/// `<root>/servers.txt`, the keys of the servers the user trusts (security.md §7.3). The launcher
+/// writes it once the user has confirmed a key, and the client goes by it.
+pub fn known_servers_file() -> PathBuf {
+    state_root().join("servers.txt")
+}
+
 /// `<root>/sessions/<session-id>/`, holding that session's position logs and
 /// recordings. The id is rendered in decimal. Takes no role: §2.3 defines
 /// `sessions\<session-id>\` and M4-012 consumes `session_dir` for that
