@@ -10,16 +10,16 @@
 //! Guess an unknown game build; it refuses to start and logs the reason (D12).
 //!
 //! # Depends on
-//! `sha2`, `thiserror` and `toml`. M1-002 adds image discovery support (`image`, `memory`),
-//! build identity (`identity`), the minimum build-data loader (`build_data`) and the `.pdata`
-//! native scan (`scan`).
+//! `sha2`, `thiserror` and `toml`. It reads the mapped image (`image`, `memory`), knows its
+//! identity (`identity`) and the data of its build (`build_data`), and finds its natives (`scan`).
+//! Nothing in it needs Windows to compile, so its tests run everywhere.
 //!
 //! # Entry points
-//! `image::Image`, `identity::BuildId`, `build_data::BuildData::parse`/`load_embedded` and
+//! `image::Image`, `identity::BuildId`, `build_data::BuildData::load` and
 //! `scan::scan`.
-#![cfg(windows)]
 
 pub mod build_data;
+pub mod config;
 pub mod error;
 pub mod identity;
 pub mod image;
@@ -30,6 +30,7 @@ pub mod scan;
 mod test_support;
 
 pub use build_data::BuildData;
+pub use config::Gta6Config;
 pub use error::{Error, Result};
 pub use identity::BuildId;
 pub use image::Image;
