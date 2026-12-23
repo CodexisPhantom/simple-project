@@ -72,6 +72,7 @@ fn migrator() -> Migrator {
             migration(2, "session", include_str!("../migrations/0002_session.sql")),
             migration(3, "license", include_str!("../migrations/0003_license.sql")),
             migration(4, "listing", include_str!("../migrations/0004_listing.sql")),
+            migration(5, "ticket", include_str!("../migrations/0005_ticket.sql")),
         ]),
         ..Migrator::DEFAULT
     }
