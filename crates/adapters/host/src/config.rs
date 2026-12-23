@@ -1,4 +1,4 @@
-//! Host configuration: dump directory and the `SIXM_DUMP=0` switch.
+//! Host configuration: dump directory, the `SIXM_DUMP=0` switch and the build data of a developer.
 //!
 //! `HostConfig` is resolved once on the worker before crash handling is armed. The dump
 //! directory defaults to [`sixm_telemetry::paths::dump_dir`] for the client role; `SIXM_DUMP=0`
@@ -14,13 +14,18 @@ use crate::crash::CrashPolicy;
 /// Environment switch that disables minidumps when set to `0`/`false`/`no`/`off`.
 pub const DUMP_ENV: &str = "SIXM_DUMP";
 
-/// Host crash-related configuration resolved from the environment.
+/// Folder with build data files of a developer. Whoever sets it wants them before the embedded ones.
+pub const BUILD_DATA_ENV: &str = "SIXM_BUILD_DATA";
+
+/// Host configuration resolved from the environment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostConfig {
     /// Directory receiving the crash record and the `.dmp` file.
     pub dump_dir: PathBuf,
     /// Whether minidumps are enabled; `SIXM_DUMP=0` turns this off.
     pub dump_enabled: bool,
+    /// Where a developer keeps build data, `None` for players.
+    pub build_data_dir: Option<PathBuf>,
 }
 
 impl Default for HostConfig {
@@ -28,6 +33,7 @@ impl Default for HostConfig {
         Self {
             dump_dir: paths::dump_dir(Role::Client),
             dump_enabled: true,
+            build_data_dir: None,
         }
     }
 }
@@ -44,6 +50,7 @@ impl HostConfig {
         if let Some(value) = get(DUMP_ENV) {
             config.dump_enabled = !is_disabled(&value);
         }
+        config.build_data_dir = get(BUILD_DATA_ENV).map(PathBuf::from);
         config
     }
 
@@ -66,7 +73,7 @@ fn is_disabled(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{DUMP_ENV, HostConfig};
+    use super::{BUILD_DATA_ENV, DUMP_ENV, HostConfig};
     use sixm_telemetry::paths::{self, Role};
     use std::path::PathBuf;
 
@@ -90,6 +97,14 @@ mod tests {
             });
             assert!(config.dump_enabled, "{value:?}");
         }
+    }
+
+    #[test]
+    fn build_data_of_a_developer_is_asked_for_by_name() {
+        assert_eq!(HostConfig::from_lookup(|_| None).build_data_dir, None);
+        let get = |name: &str| (name == BUILD_DATA_ENV).then(|| r"C:\builds".to_owned());
+        let dir = HostConfig::from_lookup(get).build_data_dir;
+        assert_eq!(dir, Some(PathBuf::from(r"C:\builds")));
     }
 
     #[test]
