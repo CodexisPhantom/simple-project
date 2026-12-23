@@ -7,6 +7,102 @@ sixm-server --config server.toml
 ```
 
 Every setting has a default, so an empty file works. The server keeps what is its own beside the config file.
+On Linux, the [package](#on-linux) runs it as a service.
+
+## On Linux
+
+The package `sixm-server-<version>-x86_64-linux.tar.gz` runs the server as a systemd service, under a user of its
+own. Its `README.md` says what it needs. Everything the server keeps is in `/var/lib/sixm`.
+
+### Install
+
+```bash
+tar -xzf sixm-server-*-linux.tar.gz
+cd sixm-server-*-linux
+id sixm || sudo useradd --system --home-dir /var/lib/sixm --shell /usr/sbin/nologin sixm
+sudo install -d -o sixm -g sixm -m 0750 /var/lib/sixm
+sudo test -e /var/lib/sixm/config.toml || sudo install -o root -g sixm -m 0640 config.toml server.cfg /var/lib/sixm/
+sudo install -m 0755 sixm-server /usr/local/bin/
+sudo install -m 0644 sixm-server.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+### Configure
+
+The settings are [above](#what-you-decide); the port is in `[net] bind` and the places in `max_players`. After a change,
+`sudo systemctl restart sixm-server`.
+
+```bash
+sudoedit /var/lib/sixm/config.toml
+sudoedit /var/lib/sixm/server.cfg
+```
+
+Resources go into `/var/lib/sixm/resources`, and `server.cfg` says which of them start. For a resource in the folder
+`phone`:
+
+```bash
+sudo mkdir -p /var/lib/sixm/resources
+sudo cp -r phone /var/lib/sixm/resources/
+sudo chown -R sixm:sixm /var/lib/sixm/resources
+```
+
+### Firewall
+
+Open the port for UDP and TCP, as [below](#how-players-reach-it). With `ufw`:
+
+```bash
+sudo ufw allow 30210/udp
+sudo ufw allow 30210/tcp
+```
+
+### Start
+
+```bash
+sudo systemctl enable --now sixm-server
+systemctl status sixm-server
+```
+
+### Logs
+
+The journal has what the server prints, with the fingerprint of its key at each start:
+
+```bash
+sudo journalctl -u sixm-server -n 100
+sudo journalctl -u sixm-server | grep fingerprint
+```
+
+The same lines are in `/var/lib/sixm/logs/server/`, for 7 days and up to 200 MB (`retention_days` and `max_dir_mb`
+in `[log]`). A crash leaves a record in `/var/lib/sixm/dumps/`; the
+empty files there are starts that did not crash.
+
+### Console
+
+The service has no console, so `ban`, `resmon` and the other commands cannot be typed into it. To use them, run the
+server by hand for a while. Ctrl+C ends it; then start the service again.
+
+```bash
+sudo systemctl stop sixm-server
+sudo -u sixm XDG_STATE_HOME=/var/lib sixm-server --config /var/lib/sixm/config.toml
+```
+
+### Upgrade
+
+Run the commands of [Install](#install) with the new package, then restart. Your config, key, bans and data stay. The
+unit file is replaced, so keep changes of your own to it in a drop-in file.
+
+```bash
+sudo systemctl restart sixm-server
+```
+
+### Uninstall
+
+```bash
+sudo systemctl disable --now sixm-server
+sudo rm /etc/systemd/system/sixm-server.service /usr/local/bin/sixm-server
+sudo systemctl daemon-reload
+```
+
+`/var/lib/sixm` stays, with your key, config, bans and data, and so does the user `sixm`, which owns it.
 
 ## What you decide
 
