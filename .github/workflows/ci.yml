@@ -153,8 +153,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Package
         run: ops/linux/package.sh
-      # The players of the test. It is no part of the package.
+      # The players of the test, no part of the package. Static, because the runner has a newer glibc than the
+      # Ubuntu 24.04 that the test installs the package on.
       - name: Build the bot
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked --package sixm-bot --target x86_64-unknown-linux-gnu
       - name: Install, play, upgrade, stop and uninstall under systemd
         run: ops/linux/test.sh target/linux-package/*.tar.gz target/x86_64-unknown-linux-gnu/release/sixm-bot

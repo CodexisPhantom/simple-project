@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tries a package on a clean Ubuntu with systemd, in a container, by the commands of the guide in it.
-# usage: ops/linux/test.sh <package.tar.gz> <sixm-bot of the same processor>
+# usage: ops/linux/test.sh <package.tar.gz> <sixm-bot>, the bot of the same processor and static or built for 24.04
 set -euo pipefail
 archive=$1
 bot=$2
