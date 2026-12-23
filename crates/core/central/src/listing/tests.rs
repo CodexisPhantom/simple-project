@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
+use sixm_security::SigningKey;
 use sixm_security::listing::seal;
-use sixm_security::{KeyPurpose, LICENSE_CERTIFICATE_LEN, SigningKey, Validity};
+use sixm_security::services::info::{MAX_TAG_CHARS, MAX_TAGS};
 use sixm_telemetry::clock::VirtualClock;
 use tower::ServiceExt;
 use zeroize::Zeroizing;
@@ -16,15 +17,13 @@ use crate::config::{Config, SigningKeyEntry};
 
 /// Long ago, so that a sweep at this time does not touch the servers of other tests.
 const NOW_MS: i64 = 1_000_000_000_000;
-const YEAR_S: u64 = 365 * 24 * 60 * 60;
 
-/// The services, and one server with a license.
+/// The services, and one server.
 pub(crate) struct Setup {
     pub(crate) state: AppState,
     pub(crate) clock: Arc<VirtualClock>,
     pub(crate) key: SigningKey,
     pub(crate) id: u128,
-    certificate: [u8; LICENSE_CERTIFICATE_LEN],
 }
 
 impl Setup {
@@ -37,60 +36,31 @@ impl Setup {
         let config = Config {
             database_url,
             pool_size: 2,
-            signing_keys: [(1, 0x11), (32_768, 0x22)]
-                .map(|(kid, seed)| SigningKeyEntry {
-                    kid,
-                    secret: Zeroizing::new([seed; 32]),
-                })
-                .into(),
+            signing_keys: vec![SigningKeyEntry {
+                kid: 1,
+                secret: Zeroizing::new([0x11; 32]),
+            }],
             ..Config::default()
         };
         let mut state = AppState::connect(&config).await.expect("test database");
         let clock = Arc::new(VirtualClock::new(0, NOW_MS + day * 24 * 60 * 60 * 1000));
         state.clock = clock.clone();
-        let now = unix_secs(state.clock.unix_ms());
 
         let mut seed = [0; 32];
         getrandom(&mut seed);
         let key = SigningKey::from_seed(&seed);
-        let row = query(
-            "INSERT INTO license.license (key_hash, server_key, operator_email, max_players, \
-                 expires_at) \
-             VALUES ($1, $2, 'operator@example.test', 64, to_timestamp($3::bigint)) \
-             RETURNING id::text",
-        )
-        .bind(seed.to_vec())
-        .bind(key.public_key().as_bytes().to_vec())
-        .bind(i64::try_from(now + YEAR_S).expect("a date"))
-        .fetch_one(&state.pool)
-        .await
-        .expect("license");
-        let id = uuid_number(row.try_get("id").expect("id")).expect("uuid");
-        let (kid, signer) = state.keys.newest(KeyPurpose::License).expect("key");
-        let certificate = LicenseClaims {
-            kid,
-            validity: Validity {
-                issued_at: now,
-                expires_at: now + YEAR_S,
-            },
-            license: id,
-            server_key: *key.public_key().as_bytes(),
-            max_players: 64,
-        }
-        .encode(&signer);
+        let id = server_id(key.public_key().as_bytes());
         Some(Self {
             state,
             clock,
             key,
             id,
-            certificate,
         })
     }
 
     pub(crate) fn registration(&self, sequence: u64) -> Registration {
         Registration {
             sequence,
-            certificate: self.certificate,
             server_key: *self.key.public_key().as_bytes(),
             name: "Test server".to_owned(),
             info: r#"{"discord":"none"}"#.to_owned(),
@@ -149,16 +119,6 @@ impl Setup {
             .expect("row");
         row.try_get("listed").expect("a flag")
     }
-
-    async fn change_license(&self, set: &str) {
-        query(&format!(
-            "UPDATE license.license SET {set} WHERE id = $1::text::uuid"
-        ))
-        .bind(format!("{:032x}", self.id))
-        .execute(&self.state.pool)
-        .await
-        .expect("changed");
-    }
 }
 
 fn getrandom(bytes: &mut [u8]) {
@@ -171,6 +131,7 @@ fn status() -> ServerStatus {
     ServerStatus {
         players_online: 3,
         max_players: 64,
+        accounts: Accounts::Required,
         tick_rate: 30,
         protocol_version: 1,
         address: format!("{}.example.test:30120", "a".repeat(45)),
@@ -208,7 +169,7 @@ async fn heartbeat_signature_is_over_sha256_body() {
     let (status, body) = it.send("heartbeat", body, &signature).await;
     assert_eq!(status, StatusCode::OK);
     let ack = ack(&body);
-    assert!(ack.listed && ack.license == LicenseState::Active);
+    assert!(ack.listed);
     assert_eq!(ack.signing_keys, Some(it.state.keys.key_list()));
 }
 
@@ -283,90 +244,52 @@ async fn address_is_inside_the_signature() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
+/// Nobody has to know a server first. Its key is all it needs, and nobody else has that.
 #[tokio::test]
-async fn revoked_license_acks_revoked() {
-    let Some(mut it) = Setup::new("revoked", 4).await else {
+async fn any_server_gets_a_place_and_only_its_own() {
+    let Some(it) = Setup::new("any_server", 4).await else {
         return;
     };
-    let admin = "an-admin-token-of-more-than-32-characters";
-    it.state = it
-        .state
-        .clone()
-        .with_admin_token(admin)
-        .expect("long enough");
-    it.register().await;
-    let request = Request::post(format!("/v1/licenses/{:032x}/revoke", it.id))
-        .header("authorization", format!("Bearer {admin}"))
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"reason":"test"}"#))
-        .expect("request");
-    let response = build_router(it.state.clone())
-        .oneshot(request)
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    // Players do not see it from this moment on, and the server hears why.
-    assert!(!it.is_listed().await);
-    let (status, body) = it.post("heartbeat", &it.heartbeat(2)).await;
-    assert_eq!(status, StatusCode::OK);
-    let ack = ack(&body);
-    assert_eq!((ack.listed, ack.license), (false, LicenseState::Revoked));
-    let (status, _) = it.post("", &it.registration(3)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
-async fn unlicensed_server_cannot_register() {
-    let Some(it) = Setup::new("unlicensed", 5).await else {
-        return;
-    };
-    let forged = LicenseClaims::verify(
-        &it.certificate,
-        &it.state.keys.key_list().key_set().expect("keys"),
-        it.key.public_key().as_bytes(),
-        unix_secs(it.state.clock.unix_ms()),
-    )
-    .expect("a good one")
-    .encode(&SigningKey::from_seed(&[1; 32]));
+    let (status, _) = it.post("heartbeat", &it.heartbeat(1)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "there is no row yet");
     let stranger = SigningKey::from_seed(&[2; 32]);
-    for (certificate, server_key) in [
-        ([0; LICENSE_CERTIFICATE_LEN], &it.key),
-        (forged, &it.key),
-        // The certificate of another server.
-        (it.certificate, &stranger),
-    ] {
-        let message = Registration {
-            certificate,
-            server_key: *server_key.public_key().as_bytes(),
-            ..it.registration(1)
-        };
-        let (body, signature) = seal(&message, |bytes| server_key.sign(bytes));
-        let (status, _) = it.send("", body, &signature).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-    }
-    let (status, _) = it.post("heartbeat", &it.heartbeat(2)).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "there is no row");
+    let (body, signature) = seal(&it.registration(1), |bytes| stranger.sign(bytes));
+    let (status, _) = it.send("", body, &signature).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    it.register().await;
+    assert!(it.is_listed().await);
 }
 
+/// A key costs nothing, so the network that asks has a limit. Servers it had before do not count.
 #[tokio::test]
-async fn a_replaced_key_has_its_last_days_and_no_more() {
-    let Some(it) = Setup::new("replaced", 6).await else {
+async fn one_network_adds_only_so_many_servers() {
+    let Some(mut it) = Setup::new("many_servers", 5).await else {
         return;
     };
     it.register().await;
-    let soon = unix_secs(it.state.clock.unix_ms()) + 60;
-    it.change_license(&format!(
-        "previous_key = server_key, server_key = sha256(server_key), \
-         previous_until = to_timestamp({soon})"
-    ))
-    .await;
-    let (status, _) = it.post("heartbeat", &it.heartbeat(2)).await;
+    let first = (it.key.clone(), it.id);
+    let mut add = async || {
+        let mut seed = [0; 32];
+        getrandom(&mut seed);
+        it.key = SigningKey::from_seed(&seed);
+        it.id = server_id(it.key.public_key().as_bytes());
+        it.post("", &it.registration(1)).await.0
+    };
+    for number in 2..=10 {
+        assert_eq!(add().await, StatusCode::OK, "{number}");
+    }
+    assert_eq!(add().await, StatusCode::TOO_MANY_REQUESTS);
+    (it.key, it.id) = first;
+    let (status, _) = it.post("", &it.registration(2)).await;
     assert_eq!(status, StatusCode::OK);
-    it.clock.advance(60_000_000);
-    let (status, _) = it.post("heartbeat", &it.heartbeat(3)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = it.post("", &it.registration(4)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn every_word_for_accounts_comes_back() {
+    for setting in [Accounts::Required, Accounts::Optional, Accounts::Off] {
+        assert_eq!(accounts(setting.label()), setting);
+        assert!(setting.label().len() <= 8, "the column has 8 characters");
+    }
 }
 
 #[tokio::test]
@@ -412,17 +335,24 @@ fn an_address_has_one_spelling() {
 
 #[test]
 fn what_cannot_go_on_the_list_is_named() {
-    assert_eq!(bad_status(&status(), 64), Vec::<&str>::new());
+    assert_eq!(bad_status(&status()), Vec::<&str>::new());
     let bad = ServerStatus {
-        players_online: 65,
-        max_players: 65,
+        players_online: 1,
+        max_players: 0,
+        accounts: Accounts::Off,
         tick_rate: 0,
         protocol_version: 1,
         address: "nowhere".to_owned(),
         region: "\u{7}".to_owned(),
         tags: vec!["t".to_owned(); MAX_TAGS + 1],
     };
-    let all = ["players_online", "tick_rate", "address", "region", "tags"];
-    assert_eq!(bad_status(&bad, 64), all);
-    assert_eq!(bad_status(&bad, 0), all[1..], "0 is no cap");
+    let all = [
+        "players_online",
+        "max_players",
+        "tick_rate",
+        "address",
+        "region",
+        "tags",
+    ];
+    assert_eq!(bad_status(&bad), all);
 }

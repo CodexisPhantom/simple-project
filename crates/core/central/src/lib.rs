@@ -1,9 +1,9 @@
-//! Central services for SixM: accounts, sessions, licenses and the master list.
+//! Central services for SixM: accounts, sessions and the master list.
 //!
 //! # Owns
 //! The HTTP surface, PostgreSQL access, migrations and signing keys of the
 //! `sixm-services` binary: the four bounded contexts (`account`, `session`,
-//! `license`, `listing`), the one router that mounts them, configuration,
+//! `listing`), the one router that mounts them, configuration,
 //! the connection pool and services signing keys (services.md §1, ADR-0024).
 //!
 //! # Must not
@@ -27,7 +27,6 @@ mod browser;
 mod config;
 mod db;
 mod error;
-mod license;
 mod listing;
 mod mail;
 mod metrics;

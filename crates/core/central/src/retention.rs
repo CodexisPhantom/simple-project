@@ -25,8 +25,8 @@ const OBSERVED_IP_MS: i64 = 7 * DAY_MS;
 const REPORT_MS: i64 = 30 * DAY_MS;
 /// What a player said of a server, and who it was.
 const SERVER_REPORT_MS: i64 = 90 * DAY_MS;
-/// The address of the operator, after the license was revoked.
-const OPERATOR_MS: i64 = 30 * DAY_MS;
+/// A server that left the list, unless an administrator took it off: that has to last.
+const SERVER_MS: i64 = 90 * DAY_MS;
 
 /// Changes what is older than `age_ms`, and returns how many rows that were.
 async fn forget(state: &AppState, sql: &str, age_ms: i64) -> Result<u64> {
@@ -90,17 +90,18 @@ pub(crate) async fn pass(state: &AppState) -> Result<()> {
         OBSERVED_IP_MS,
     )
     .await?;
-    let operators = forget(
-        state,
-        "UPDATE license.license SET operator_email = NULL WHERE operator_email IS NOT NULL \
-             AND revoked_at <= to_timestamp($1::bigint / 1000.0)",
-        OPERATOR_MS,
-    )
-    .await?;
     let server_reports = forget(
         state,
         "DELETE FROM listing.server_report WHERE created_at <= to_timestamp($1::bigint / 1000.0)",
         SERVER_REPORT_MS,
+    )
+    .await?;
+    let servers = forget(
+        state,
+        "DELETE FROM listing.server s WHERE NOT listed AND moderation = 0 \
+             AND last_heartbeat_at <= to_timestamp($1::bigint / 1000.0) \
+             AND NOT EXISTS (SELECT FROM listing.server_report r WHERE r.server_id = s.id)",
+        SERVER_MS,
     )
     .await?;
     tracing::info!(
@@ -110,7 +111,7 @@ pub(crate) async fn pass(state: &AppState) -> Result<()> {
         secrets,
         sessions,
         observed_ips,
-        operators,
+        servers,
         reports,
         server_reports,
         "old data is gone"

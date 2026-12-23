@@ -9,7 +9,7 @@ use axum::http::Request;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
-use sixm_security::{KeyPurpose, SessionClaims, Validity};
+use sixm_security::{SessionClaims, Validity};
 use sixm_telemetry::clock::VirtualClock;
 use tower::ServiceExt;
 use zeroize::Zeroizing;
@@ -82,7 +82,7 @@ impl Setup {
 
     /// An access token of the account.
     fn token(&self) -> String {
-        let (kid, key) = self.state.keys.newest(KeyPurpose::Auth).expect("a key");
+        let (kid, key) = self.state.keys.newest().expect("a key");
         let issued_at = unix_secs(self.state.clock.unix_ms());
         let claims = SessionClaims {
             kid,

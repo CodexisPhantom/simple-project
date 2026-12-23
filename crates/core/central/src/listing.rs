@@ -2,6 +2,7 @@
 //!
 //! Every message is signed by the identity key of the server and has a sequence that only goes up,
 //! so nobody else can move an address, and a captured message is worth nothing (services.md §6.4).
+//! Any server may ask for a place: nobody has to know it before (ADR-0041).
 //! What players read of the list is in `browser`.
 
 use std::time::Duration;
@@ -16,11 +17,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use sixm_security::key::PUBLIC_KEY_LEN;
 use sixm_security::listing::{
-    Delist, Heartbeat, HeartbeatAck, LicenseState, ListingMessage, MAX_HEARTBEAT_BYTES,
-    MAX_REGISTRATION_BYTES, Registered, Registration, SIGNATURE_HEADER, ServerStatus, read, verify,
+    Delist, Heartbeat, HeartbeatAck, ListingMessage, MAX_HEARTBEAT_BYTES, MAX_REGISTRATION_BYTES,
+    Registered, Registration, SIGNATURE_HEADER, ServerStatus, read, server_id, verify,
 };
-use sixm_security::{LicenseClaims, SIGNATURE_LEN, ServerAddress};
+use sixm_security::services::info::{MAX_NAME_CHARS, MAX_REGION_CHARS, are_tags, is_text};
+use sixm_security::{Accounts, PublicKey, SIGNATURE_LEN, ServerAddress};
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
 use sqlx_postgres::PgRow;
@@ -29,8 +32,8 @@ use tokio::time::MissedTickBehavior;
 use crate::account::{internal_error, invalid_fields, json_error};
 use crate::app::AppState;
 use crate::moderation::{folded, is_implausible};
-use crate::rate_limit::{Limit, Limited};
-use crate::session::{Caller, unix_secs, uuid_number};
+use crate::rate_limit::{Limit, Limited, asking};
+use crate::session::{Caller, uuid_number};
 use crate::{Error, Result};
 
 /// Seconds between two heartbeats of a server.
@@ -39,11 +42,7 @@ const HEARTBEAT_INTERVAL_S: u16 = 30;
 pub(crate) const SILENCE_MS: i64 = 90_000;
 /// Time between two passes of the sweeper.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(15);
-const MAX_NAME_CHARS: usize = 64;
 const MAX_ADDRESS_CHARS: usize = 64;
-const MAX_REGION_CHARS: usize = 16;
-const MAX_TAGS: usize = 8;
-const MAX_TAG_CHARS: usize = 16;
 pub(crate) const MAX_INFO_BYTES: usize = 1024;
 
 pub(crate) fn router() -> Router<AppState> {
@@ -64,10 +63,6 @@ enum Refusal {
     Malformed,
     /// The key of this server did not sign the message.
     Signature,
-    /// No good certificate came with the registration.
-    Certificate,
-    /// The license is revoked, has expired, or moved to another key.
-    Inactive,
     /// No server has this id.
     NotFound,
     /// The sequence is not above the last one.
@@ -102,8 +97,6 @@ impl IntoResponse for Refusal {
         match self {
             Self::Malformed => json_error(StatusCode::BAD_REQUEST, "invalid_request"),
             Self::Signature => json_error(StatusCode::UNAUTHORIZED, "invalid_signature"),
-            Self::Certificate => json_error(StatusCode::UNAUTHORIZED, "invalid_certificate"),
-            Self::Inactive => json_error(StatusCode::FORBIDDEN, "license_inactive"),
             Self::NotFound => json_error(StatusCode::NOT_FOUND, "not_found"),
             Self::Stale => json_error(StatusCode::CONFLICT, "stale_sequence"),
             Self::ReservedName => json_error(StatusCode::UNPROCESSABLE_ENTITY, "reserved_name"),
@@ -141,10 +134,6 @@ fn charge(state: &AppState, limit: Limit, id: u128, sequence: i64, row: &PgRow) 
     Ok(state.limiter.take(limit, id.to_le_bytes())?)
 }
 
-fn is_text(text: &str, most: usize) -> bool {
-    !text.trim().is_empty() && text.chars().count() <= most && !text.chars().any(char::is_control)
-}
-
 /// The one spelling of `host:port`, or `None` if it is not one.
 fn address(text: &str) -> Option<String> {
     let (host, port) = text.rsplit_once(':')?;
@@ -157,19 +146,15 @@ fn address(text: &str) -> Option<String> {
     (address.chars().count() <= MAX_ADDRESS_CHARS).then_some(address)
 }
 
-/// The fields of `status` that cannot go on the list. A `cap` of 0 is no cap.
-fn bad_status(status: &ServerStatus, cap: u32) -> Vec<&'static str> {
-    let is_over_cap = cap != 0 && u32::from(status.players_online) > cap;
+/// The fields of `status` that cannot go on the list.
+fn bad_status(status: &ServerStatus) -> Vec<&'static str> {
     [
-        ("players_online", is_over_cap),
+        ("players_online", status.players_online > status.max_players),
+        ("max_players", status.max_players == 0),
         ("tick_rate", status.tick_rate == 0),
         ("address", address(&status.address).is_none()),
         ("region", !is_text(&status.region, MAX_REGION_CHARS)),
-        (
-            "tags",
-            status.tags.len() > MAX_TAGS
-                || !status.tags.iter().all(|tag| is_text(tag, MAX_TAG_CHARS)),
-        ),
+        ("tags", !are_tags(&status.tags)),
     ]
     .into_iter()
     .filter_map(|(field, is_bad)| is_bad.then_some(field))
@@ -185,46 +170,17 @@ fn check_reserved<'a>(state: &AppState, texts: impl IntoIterator<Item = &'a Stri
     Ok(())
 }
 
-/// The license of a row, as it is at a moment.
-pub(crate) struct License {
-    pub(crate) state: LicenseState,
-    /// The key of the server is the bound one, or the one before it in its last seven days.
-    is_bound: bool,
-    pub(crate) max_players: u32,
+/// `None` as well for 32 bytes that are not a point of the curve: nothing could ever verify.
+pub(crate) fn public_key(text: &str) -> Option<[u8; PUBLIC_KEY_LEN]> {
+    let bytes = URL_SAFE_NO_PAD.decode(text).ok()?.try_into().ok()?;
+    PublicKey::from_bytes(&bytes).ok().map(|_| bytes)
 }
 
-/// The columns [`License::new`] reads, for a query with the license as `l`, the key of the server as
-/// `key` and the time in ms as `$2`.
-macro_rules! license_columns {
-    ($key:literal) => {
-        concat!(
-            "l.status <> 0 AS revoked, l.expires_at <= to_timestamp($2::bigint / 1000.0) AS expired, \
-             l.max_players AS cap, \
-             coalesce(l.server_key = ",
-            $key,
-            " OR (l.previous_key = ",
-            $key,
-            " AND l.previous_until > to_timestamp($2::bigint / 1000.0)), false) AS bound"
-        )
-    };
-}
-pub(crate) use license_columns;
-
-impl License {
-    pub(crate) fn new(row: &PgRow) -> Result<Self> {
-        let state = if row.try_get("revoked")? {
-            LicenseState::Revoked
-        } else if row.try_get("expired")? {
-            LicenseState::Expired
-        } else {
-            LicenseState::Active
-        };
-        Ok(Self {
-            state,
-            is_bound: row.try_get("bound")?,
-            max_players: u32::try_from(row.try_get::<i32, _>("cap")?).unwrap_or(1),
-        })
-    }
+/// The setting that a column has as its word.
+pub(crate) fn accounts(word: &str) -> Accounts {
+    let all = [Accounts::Required, Accounts::Off];
+    let known = all.into_iter().find(|it| it.label() == word);
+    known.unwrap_or(Accounts::Optional)
 }
 
 async fn register(
@@ -234,7 +190,7 @@ async fn register(
     body: Bytes,
 ) -> Response {
     let caller = Caller::new(&extensions, &headers);
-    match add_server(&state, &headers, &body, &caller).await {
+    match add_server(&state, &headers, &body, &caller, asking(&extensions)).await {
         Ok(registered) => registered.encode().into_response(),
         Err(refusal) => refusal.into_response(),
     }
@@ -245,39 +201,27 @@ async fn add_server(
     headers: &HeaderMap,
     body: &[u8],
     caller: &Caller,
+    network: [u8; 16],
 ) -> Answer<Registered> {
     let message: Registration = read(body).map_err(|_| Refusal::Malformed)?;
     verify::<Registration>(body, &signature(headers)?, &message.server_key)
         .map_err(|_| Refusal::Signature)?;
     let now_ms = state.clock.unix_ms();
-    let keys = state.keys.key_list().key_set();
-    let keys = keys.map_err(|error| Error::Signature(error.to_string()))?;
-    let (certificate, server_key) = (&message.certificate, &message.server_key);
-    let claims = LicenseClaims::verify(certificate, &keys, server_key, unix_secs(now_ms))
-        .map_err(|_| Refusal::Certificate)?;
-    let id = format!("{:032x}", claims.license);
-
-    let row = query(concat!(
-        "SELECT ",
-        license_columns!("$3"),
-        ", s.last_sequence FROM license.license l LEFT JOIN listing.server s ON s.id = l.id \
-         WHERE l.id = $1::text::uuid"
-    ))
-    .bind(&id)
-    .bind(now_ms)
-    .bind(server_key.to_vec())
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(Refusal::Certificate)?;
-    let license = License::new(&row)?;
-    if license.state != LicenseState::Active || !license.is_bound {
-        return Err(Refusal::Inactive);
-    }
+    let number = server_id(&message.server_key);
+    let id = format!("{number:032x}");
     let sequence = sequence(message.sequence)?;
-    charge(state, Limit::Register, claims.license, sequence, &row)?;
+    let known = query("SELECT last_sequence FROM listing.server WHERE id = $1::text::uuid")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await?;
+    match known {
+        Some(row) => charge(state, Limit::Register, number, sequence, &row)?,
+        // A key costs nothing, so a list full of servers that do not exist would not either.
+        None => state.limiter.take(Limit::NewServer, network)?,
+    }
 
     let status = &message.status;
-    let mut fields = bad_status(status, license.max_players);
+    let mut fields = bad_status(status);
     if !is_text(&message.name, MAX_NAME_CHARS) {
         fields.push("name");
     }
@@ -298,28 +242,30 @@ async fn add_server(
 
     let done = query(
         "INSERT INTO listing.server AS s (id, public_key, name, address, region, tags, \
-             players_online, max_players, tick_rate, protocol_version, info, info_digest, \
+             players_online, max_players, accounts, tick_rate, protocol_version, info, info_digest, \
              last_sequence, first_seen_at, last_heartbeat_at, observed_ip) \
-         VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
-             to_timestamp($14::bigint / 1000.0), to_timestamp($14::bigint / 1000.0), \
-             $15::text::inet) \
-         ON CONFLICT (id) DO UPDATE SET public_key = excluded.public_key, name = excluded.name, \
+         VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
+             to_timestamp($15::bigint / 1000.0), to_timestamp($15::bigint / 1000.0), \
+             $16::text::inet) \
+         ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
              address = excluded.address, region = excluded.region, tags = excluded.tags, \
              players_online = excluded.players_online, max_players = excluded.max_players, \
-             tick_rate = excluded.tick_rate, protocol_version = excluded.protocol_version, \
+             accounts = excluded.accounts, tick_rate = excluded.tick_rate, \
+             protocol_version = excluded.protocol_version, \
              info = excluded.info, info_digest = excluded.info_digest, \
              last_sequence = excluded.last_sequence, listed = true, \
              last_heartbeat_at = excluded.last_heartbeat_at, observed_ip = excluded.observed_ip \
          WHERE s.last_sequence < excluded.last_sequence",
     )
     .bind(&id)
-    .bind(server_key.to_vec())
+    .bind(message.server_key.to_vec())
     .bind(&message.name)
     .bind(address(&status.address))
     .bind(&status.region)
     .bind(&status.tags)
     .bind(i32::from(status.players_online))
     .bind(i32::from(status.max_players))
+    .bind(status.accounts.label())
     .bind(i16::from(status.tick_rate))
     .bind(i32::from(status.protocol_version))
     .bind(info)
@@ -334,7 +280,7 @@ async fn add_server(
     }
     tracing::info!(event = "server_listed", server = %id, "server registered");
     Ok(Registered {
-        server_id: claims.license,
+        server_id: number,
         next_interval_s: HEARTBEAT_INTERVAL_S,
     })
 }
@@ -345,28 +291,25 @@ async fn from_server<M: ListingMessage>(
     id: &str,
     headers: &HeaderMap,
     body: &[u8],
-    server_id: impl Fn(&M) -> u128,
-) -> Answer<(M, License, PgRow)> {
+    named: impl Fn(&M) -> u128,
+) -> Answer<(M, PgRow)> {
     let message: M = read(body).map_err(|_| Refusal::Malformed)?;
     let id = uuid_number(id).map_err(|_| Refusal::NotFound)?;
-    if server_id(&message) != id {
+    if named(&message) != id {
         return Err(Refusal::Malformed);
     }
-    let row = query(concat!(
-        "SELECT s.public_key, s.last_sequence, s.players_online, ",
-        license_columns!("s.public_key"),
-        " FROM listing.server s JOIN license.license l ON l.id = s.id \
-         WHERE s.id = $1::text::uuid"
-    ))
+    let row = query(
+        "SELECT public_key, last_sequence, players_online FROM listing.server \
+         WHERE id = $1::text::uuid",
+    )
     .bind(format!("{id:032x}"))
-    .bind(state.clock.unix_ms())
     .fetch_optional(&state.pool)
     .await?
     .ok_or(Refusal::NotFound)?;
     let key: Vec<u8> = row.try_get("public_key")?;
     let key = key.try_into().map_err(|_| Refusal::Signature)?;
     verify::<M>(body, &signature(headers)?, &key).map_err(|_| Refusal::Signature)?;
-    Ok((message, License::new(&row)?, row))
+    Ok((message, row))
 }
 
 async fn heartbeat(
@@ -390,46 +333,38 @@ async fn beat(
     body: &[u8],
     caller: &Caller,
 ) -> Answer<HeartbeatAck> {
-    let (message, license, row) = from_server(state, id, headers, body, |message: &Heartbeat| {
+    let (message, row) = from_server(state, id, headers, body, |message: &Heartbeat| {
         message.server_id
     })
     .await?;
     let sequence = sequence(message.sequence)?;
     charge(state, Limit::Heartbeat, message.server_id, sequence, &row)?;
-    let is_active = license.state == LicenseState::Active;
-    // The key was replaced: another server may have the license by now.
-    if is_active && !license.is_bound {
-        return Err(Refusal::Inactive);
-    }
     let status = &message.status;
-    let fields = bad_status(status, license.max_players);
+    let fields = bad_status(status);
     if !fields.is_empty() {
         return Err(Refusal::Fields(fields));
     }
     check_reserved(state, &status.tags)?;
-    let most = match license.max_players {
-        0 => status.max_players.into(),
-        cap => cap,
-    };
-    if is_implausible(row.try_get("players_online")?, status.players_online, most) {
+    let before = row.try_get("players_online")?;
+    if is_implausible(before, status.players_online, status.max_players.into()) {
         state.metrics.implausible_counts.add(1);
     }
     // It does not come back on the list this way: only a registration puts it there.
     let row = query(
-        "UPDATE listing.server SET listed = listed AND $3, last_sequence = $2, address = $4, \
-             region = $5, tags = $6, players_online = $7, max_players = $8, tick_rate = $9, \
+        "UPDATE listing.server SET last_sequence = $2, address = $3, region = $4, \
+             tags = $5, players_online = $6, max_players = $7, accounts = $8, tick_rate = $9, \
              protocol_version = $10, last_heartbeat_at = to_timestamp($11::bigint / 1000.0), \
              observed_ip = $12::text::inet \
          WHERE id = $1::text::uuid AND last_sequence < $2 RETURNING listed",
     )
     .bind(format!("{:032x}", message.server_id))
     .bind(sequence)
-    .bind(is_active)
     .bind(address(&status.address))
     .bind(&status.region)
     .bind(&status.tags)
     .bind(i32::from(status.players_online))
     .bind(i32::from(status.max_players))
+    .bind(status.accounts.label())
     .bind(i16::from(status.tick_rate))
     .bind(i32::from(status.protocol_version))
     .bind(state.clock.unix_ms())
@@ -439,7 +374,6 @@ async fn beat(
     .ok_or(Refusal::Stale)?;
     Ok(HeartbeatAck {
         listed: row.try_get("listed")?,
-        license: license.state,
         next_interval_s: HEARTBEAT_INTERVAL_S,
         signing_keys: Some(state.keys.key_list()),
     })
@@ -458,7 +392,7 @@ async fn delist(
 }
 
 async fn remove_server(state: &AppState, id: &str, headers: &HeaderMap, body: &[u8]) -> Answer<()> {
-    let (message, _, _) = from_server(state, id, headers, body, |message: &Delist| {
+    let (message, _) = from_server(state, id, headers, body, |message: &Delist| {
         message.server_id
     })
     .await?;

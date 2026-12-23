@@ -87,19 +87,15 @@ async fn two_thousand_servers() {
     // and the last two were silent for 89 and 91 seconds.
     let seeded = query(
         "WITH n AS (SELECT n, sha256(convert_to($1 || n, 'UTF8')) AS key \
-                 FROM generate_series(1, 2000) AS n), \
-             l AS (INSERT INTO license.license (key_hash, server_key, operator_email, expires_at) \
-                 SELECT key, key, 'operator@example.test', \
-                     to_timestamp($2::bigint / 1000.0) + interval '1 day' \
-                 FROM n RETURNING id, server_key) \
+                 FROM generate_series(1, 2000) AS n) \
          INSERT INTO listing.server (id, public_key, name, address, region, tags, players_online, \
              max_players, protocol_version, info_digest, last_heartbeat_at) \
-         SELECT l.id, n.key, 'Server ' || lpad(n.n::text, 4, '0'), 'example.test:30120', \
+         SELECT gen_random_uuid(), n.key, 'Server ' || lpad(n.n::text, 4, '0'), 'example.test:30120', \
              CASE WHEN n.n % 4 = 0 THEN 'us-east' ELSE 'eu-west' END, ARRAY[$1, 'freeroam'], \
              n.n % 100, 128, CASE WHEN n.n % 10 = 0 THEN 2 ELSE 1 END, '', \
              to_timestamp($2::bigint / 1000.0) - make_interval(secs => \
                  CASE n.n WHEN 1999 THEN 89 WHEN 2000 THEN 91 ELSE 5 END) \
-         FROM n JOIN l ON l.server_key = n.key",
+         FROM n",
     )
     .bind(&tag)
     .bind(NOW_MS)

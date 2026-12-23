@@ -1,8 +1,8 @@
-//! Join tickets, and the license gate in front of them.
+//! Join tickets: how a player shows a server which account it is.
 //!
-//! The launcher asks for a ticket before each join. It is for one server key, and a key without an
-//! active license gets none, so this is where a revoked license takes effect: the server itself
-//! checks tickets alone and never asks (services.md §4).
+//! The launcher asks for one before each join. It is for one server key, and any server may have
+//! one: the player is asked who they are, not the server (ADR-0041). The server checks tickets alone
+//! and never asks (services.md §4).
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use axum::Router;
@@ -15,16 +15,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
 use sixm_security::key::PUBLIC_KEY_LEN;
-use sixm_security::listing::LicenseState;
 use sixm_security::services::api::{TicketRequest, TicketResponse};
-use sixm_security::{KeyPurpose, SessionClaims, TicketClaims, Validity};
+use sixm_security::{SessionClaims, TicketClaims, Validity};
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
 
 use crate::account::{internal_error, invalid_fields, json_error, json_rejection_error, no_store};
 use crate::app::AppState;
-use crate::license::public_key;
-use crate::listing::{License, license_columns};
+use crate::listing::public_key;
 use crate::rate_limit::Limit;
 use crate::session::{Body, Standing, bearer, standing, unix_secs};
 use crate::{Error, Result};
@@ -45,12 +43,8 @@ enum Reason {
     /// The session was revoked, or the account is disabled or gone.
     SessionEnded,
     EmailNotVerified,
-    /// No license has the key of this server.
-    NoLicense,
-    LicenseRevoked,
-    LicenseExpired,
-    /// The server had this many players, its cap, at its last heartbeat.
-    ServerFull(u32),
+    /// The server had this many players, all it takes, at its last heartbeat.
+    ServerFull(u16),
 }
 
 impl Reason {
@@ -59,28 +53,19 @@ impl Reason {
         match self {
             Self::SessionEnded => "invalid_token",
             Self::EmailNotVerified => "email_not_verified",
-            Self::NoLicense => "server_not_licensed",
-            Self::LicenseRevoked => "license_revoked",
-            Self::LicenseExpired => "license_expired",
             Self::ServerFull(_) => "server_full",
         }
     }
 }
 
 enum Refusal {
-    Gate {
-        reason: Reason,
-        license: Option<String>,
-    },
+    Gate(Reason),
     Failed(Error),
 }
 
 impl From<Reason> for Refusal {
     fn from(reason: Reason) -> Self {
-        Self::Gate {
-            reason,
-            license: None,
-        }
+        Self::Gate(reason)
     }
 }
 
@@ -93,8 +78,8 @@ impl<E: Into<Error>> From<E> for Refusal {
 impl Refusal {
     /// Writes the one log line of the refusal and makes its answer.
     fn answer(self, session: &SessionClaims) -> Response {
-        let (reason, license) = match self {
-            Self::Gate { reason, license } => (reason, license),
+        let reason = match self {
+            Self::Gate(reason) => reason,
             Self::Failed(error) => {
                 tracing::error!(event = "ticket_error", error = %error, "ticket request failed");
                 return internal_error();
@@ -103,7 +88,6 @@ impl Refusal {
         tracing::info!(
             event = "ticket_refused",
             account = %format_args!("{:032x}", session.account),
-            license = license.as_deref().unwrap_or("none"),
             reason = ?reason,
             "no join ticket"
         );
@@ -124,7 +108,7 @@ impl Refusal {
 #[derive(Serialize)]
 struct FullResponse {
     error: &'static str,
-    max_players: u32,
+    max_players: u16,
 }
 
 async fn join_ticket(
@@ -153,7 +137,7 @@ async fn join_ticket(
             Err(error) => Refusal::Failed(error).answer(&session),
         },
         Err(refusal) => {
-            if let Refusal::Gate { reason, .. } = &refusal {
+            if let Refusal::Gate(reason) = &refusal {
                 state.metrics.ticket_refused(reason.code());
             }
             refusal.answer(&session)
@@ -173,37 +157,21 @@ async fn admit(
         Standing::Good => {}
     }
 
-    // The key before a rotation counts for its last seven days, but the license that has the key now
-    // comes first. A server that is off the list sends no heartbeats: its old count says nothing.
-    let row = query(concat!(
-        "SELECT l.id::text, coalesce(s.players_online, 0) AS players_online, ",
-        license_columns!("$1"),
-        " FROM license.license l LEFT JOIN listing.server s ON s.id = l.id AND s.listed \
-         WHERE l.server_key = $1 OR (l.previous_key = $1 \
-             AND l.previous_until > to_timestamp($2::bigint / 1000.0)) \
-         ORDER BY (l.server_key = $1) DESC NULLS LAST LIMIT 1"
-    ))
+    // Any server may take accounts, whether it is on the list or not. One that is off the list sends
+    // no heartbeats: its old count says nothing.
+    let row = query(
+        "SELECT players_online, max_players FROM listing.server WHERE public_key = $1 AND listed",
+    )
     .bind(server_key.to_vec())
-    .bind(state.clock.unix_ms())
     .fetch_optional(&state.pool)
-    .await?
-    .ok_or(Reason::NoLicense)?;
-    let license = License::new(&row)?;
-    let players_online = u32::try_from(row.try_get::<i32, _>("players_online")?).unwrap_or(0);
-    let reason = match license.state {
-        LicenseState::Revoked => Reason::LicenseRevoked,
-        LicenseState::Expired => Reason::LicenseExpired,
-        LicenseState::Active
-            if license.max_players != 0 && players_online >= license.max_players =>
-        {
-            Reason::ServerFull(license.max_players)
-        }
-        LicenseState::Active => return Ok(()),
-    };
-    Err(Refusal::Gate {
-        reason,
-        license: Some(row.try_get("id")?),
-    })
+    .await?;
+    let Some(row) = row else { return Ok(()) };
+    let max_players = row.try_get::<i32, _>("max_players")?;
+    if row.try_get::<i32, _>("players_online")? < max_players {
+        return Ok(());
+    }
+    let max_players = u16::try_from(max_players).unwrap_or(u16::MAX);
+    Err(Reason::ServerFull(max_players).into())
 }
 
 fn sign_ticket(
@@ -213,7 +181,7 @@ fn sign_ticket(
 ) -> Result<TicketResponse> {
     let mut nonce = [0; 16];
     OsRng.fill_bytes(&mut nonce);
-    let (kid, key) = state.keys.newest(KeyPurpose::Auth)?;
+    let (kid, key) = state.keys.newest()?;
     let issued_at = unix_secs(state.clock.unix_ms());
     let expires_at = issued_at + TICKET_TTL_SECS;
     let ticket = TicketClaims {
