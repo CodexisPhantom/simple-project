@@ -194,6 +194,13 @@ impl Shell {
         let shell = Rc::clone(self);
         app.on_agreed(move |ask| shell.agreed(&ask));
         let shell = Rc::clone(self);
+        app.on_declined(move |ask| {
+            // The game waits for the answer, and has no other server to go to.
+            if ask.question == Question::Trust {
+                shell.turn_back();
+            }
+        });
+        let shell = Rc::clone(self);
         app.on_copy_trouble(move || shell.copy_trouble());
     }
 
@@ -322,6 +329,7 @@ impl Shell {
             Question::TakeAway => self.take_away(),
             Question::Link => self.connect(&ask.subject, ConnectOrigin::Uri),
             Question::Restart => self.restart(&ask.subject),
+            Question::Trust => self.trust(),
         }
     }
 }

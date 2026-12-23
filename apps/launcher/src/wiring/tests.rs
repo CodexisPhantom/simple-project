@@ -664,6 +664,61 @@ fn a_trip_from_the_button_to_the_server_and_back() {
     assert_eq!(app.get_screen(), Screen::Home);
 }
 
+/// The client waits for the user to confirm the key of the server.
+#[cfg(unix)]
+#[test]
+fn a_new_server_is_trusted_only_after_the_question() {
+    let _turn = TURN.lock();
+    let folder = folder("trust");
+    let (app, _window) = open();
+    let (shell, root) = with_client(&app, &folder);
+    plays(&root, "exec sleep 20");
+    let key = "0123abcd".repeat(8);
+    let servers = folder.join("servers.txt");
+    let start = || {
+        app.invoke_connect("play.example.net:7".into());
+        wait(&shell, "the start", |app| app.get_trip().leg == Leg::Client);
+        let install = shell.in_use().expect("a layer").2.install;
+        let pid = shell.state().journey.as_ref().expect("a journey").pid();
+        let status = serde_json::json!({
+            "schema": 1, "phase": "in_game", "loader_state": "initialised", "pid": pid,
+            "written_unix_ms": 1, "dll_path": install.join("sixm-client.dll"),
+            "dll_version": "0.1.0", "host_profile": "larp-amd", "protocol_version": 1,
+            "server_state": "refused",
+            "last_error": { "code": "new-server", "message": "new", "fingerprint": key },
+        });
+        let file = folder.join("status").join("sixm-client.json");
+        fs::create_dir_all(folder.join("status")).expect("a folder");
+        fs::write(file, status.to_string()).expect("a file");
+        wait(&shell, "the question", |app| {
+            app.get_ask().question == Question::Trust
+        });
+    };
+
+    start();
+    let ask = app.get_ask();
+    assert!(
+        ask.subject
+            .starts_with("play.example.net:7\n0123abcd 0123abcd")
+    );
+    assert!(!servers.exists());
+    // No is no, and the game ends.
+    app.invoke_declined(ask);
+    app.set_ask(Ask::default());
+    assert!(shell.state().journey.is_none() && !servers.exists());
+
+    start();
+    app.invoke_agreed(app.get_ask());
+    app.set_ask(Ask::default());
+    let known = fs::read_to_string(&servers).expect("a file");
+    assert!(known.starts_with(&format!("play.example.net 7 {key} ")));
+    // The client needs a moment to see it, and nobody is asked twice.
+    shell.look_at_journey();
+    assert_eq!(app.get_ask().question, Question::None);
+    assert!(shell.state().journey.is_some());
+    app.invoke_cancel_trip();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_layer_that_ends_without_a_word_is_explained() {

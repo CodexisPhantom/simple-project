@@ -140,6 +140,10 @@ export enum Problem {
     unknown-build,
     no-image,
     refused,
+    // The server was not reached, or the connection is over.
+    no-connection,
+    // It has another key than the one the user trusts.
+    changed-server,
     settings-refused,
     report-failed,
     blind,
@@ -159,7 +163,7 @@ export struct Trouble {
     details: string,
 }
 
-export enum Question { none, channel, remove-copy, take-away, link, restart }
+export enum Question { none, channel, remove-copy, take-away, link, restart, trust }
 
 export struct Ask {
     question: Question,
