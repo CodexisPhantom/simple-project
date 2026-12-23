@@ -985,7 +985,7 @@ CREATE TABLE session.session (
 CREATE TABLE license.license (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   key_hash       bytea NOT NULL UNIQUE,          -- 32 B, SHA-256 of the 32-byte license key
-  server_key     bytea NOT NULL UNIQUE,          -- 32 B, Ed25519 public key
+  server_key     bytea NULL UNIQUE,              -- 32 B, Ed25519 public key; null until the first certificate
   previous_key   bytea NULL,                     -- 32 B, kept only during a rotation window
   previous_until timestamptz NULL,
   operator_email citext NOT NULL,
