@@ -89,3 +89,4 @@ budget_ns = 100
 budget_ns = 1_000
 ["record_write/ring_push_640"]
 budget_ns = 200
+runner_ns = 400 # The Windows runner has measured 278 ns.
