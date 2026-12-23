@@ -2,8 +2,9 @@
 //!
 //! # Owns
 //! The layering check (`cargo xtask layering`), the no-wall-clock check (`cargo xtask lints`), the
-//! exit run of M3 (`cargo xtask soak`), the verdict of D1 (`cargo xtask exit-test`), the signed manifest
-//! of a release (`cargo xtask release`) and codegen (`cargo xtask codegen`).
+//! exit run of M3 (`cargo xtask soak`), the verdict of D1 (`cargo xtask exit-test`), what a new build
+//! of the game changes (`cargo xtask build-diff`), the signed manifest of a release (`cargo xtask
+//! release`) and codegen (`cargo xtask codegen`).
 //!
 //! # Must not
 //! Be a dependency of any crate, or end up in a product binary.
@@ -16,6 +17,7 @@
 //! `cargo xtask <command>` (the alias lives in `.cargo/config.toml`).
 
 mod bench;
+mod build_diff;
 mod codegen;
 mod exit_test;
 mod layering;
@@ -100,6 +102,20 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some(command @ ("build-id" | "build-diff")) => {
+            let remaining: Vec<String> = args.collect();
+            let result = match command {
+                "build-id" => build_diff::build_id(&remaining),
+                _ => build_diff::run(&remaining),
+            };
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some(command) => {
             eprintln!("error: unknown command `{command}`");
             usage();
@@ -121,5 +137,7 @@ fn usage() {
     eprintln!("  exit-test   compare the position logs of a session with the thresholds of D1");
     eprintln!("  release     certify a release key, or write the signed manifest of a channel");
     eprintln!("  bench       compare criterion benchmarks against the stored baseline");
+    eprintln!("  build-id    print the identity of a game executable, as build data");
+    eprintln!("  build-diff  compare the build data of two builds of the game");
     eprintln!("  codegen     generate the scripting API outputs from wit/ (--check compares)");
 }

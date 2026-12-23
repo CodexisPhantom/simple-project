@@ -23,6 +23,7 @@ uuid = { workspace = true }
 
 sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
 sixm-layers = { path = "../../crates/adapters/layers", version = "0.1.0", features = ["install"] }
+sixm-net = { path = "../../crates/core/net", version = "0.1.0" }
 sixm-proto = { path = "../../crates/core/proto", version = "0.1.0" }
 sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 

@@ -259,6 +259,22 @@ fn refused_carries_the_server_reason() {
 }
 
 #[test]
+fn a_new_server_is_a_question_and_a_lost_one_is_the_end() {
+    let key = "ab".repeat(32);
+    let error = json!({ "code": "new-server", "message": "new", "fingerprint": key });
+    let new = outcome_of(&[("server_state", json!("refused")), ("last_error", error)]);
+    assert!(!new.is_failure());
+    assert_eq!(new, Outcome::NewServer { fingerprint: key });
+
+    let error = json!({ "code": "connection-lost", "message": "timed out" });
+    let lost = [("server_state", json!("none")), ("last_error", error)];
+    assert!(matches!(
+        outcome_of(&lost),
+        Outcome::Refused { reason: Some(_) }
+    ));
+}
+
+#[test]
 fn poll_is_quarter_second_and_writes_once() {
     let file = TempStatus::new();
     let (seen, reports) = mpsc::channel();

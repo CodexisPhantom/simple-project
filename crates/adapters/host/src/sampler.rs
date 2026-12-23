@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use sixm_common::logging::LoggingGuard;
 use sixm_telemetry::SystemClock;
-use sixm_telemetry::metrics::{export, names, sampler};
+use sixm_telemetry::metrics::{Window, export, names, sampler};
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
@@ -27,7 +27,7 @@ pub(crate) fn start(guard: &Arc<LoggingGuard>, interval_ms: u64) -> Result<Sende
     let ram = guard.registry().gauge(names::CLIENT_RAM_PRIVATE_MB)?;
     let guard = Arc::clone(guard);
     let (stop, stopped) = mpsc::channel();
-    let mut samples = Vec::new();
+    let (mut samples, mut window) = (Vec::new(), Window::default());
     let step = move |due: sampler::Due| {
         if due.ram {
             match private_bytes() {
@@ -37,6 +37,7 @@ pub(crate) fn start(guard: &Arc<LoggingGuard>, interval_ms: u64) -> Result<Sende
         }
         if due.line {
             guard.metrics_snapshot(&mut samples);
+            window.roll(&mut samples);
             tracing::info!("{}", export::log_line(&samples));
         }
         Ok::<_, Infallible>(())

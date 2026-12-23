@@ -13,8 +13,10 @@ pub mod export;
 pub mod registry;
 pub mod sampler;
 pub mod steps;
+mod window;
 
 pub use registry::{METRIC_TABLE, MetricKind, MetricSpec, MetricsReader, Registry, names};
+pub use window::Window;
 
 /// Number of atomic bucket slots in a [`Histogram`] (observability.md §5.1).
 ///
@@ -176,17 +178,29 @@ impl HistogramSnapshot {
         self.max
     }
 
-    /// What was recorded since `earlier`, an older snapshot of the same histogram. The maximum is
-    /// that of all time.
+    /// What was recorded since `earlier`, an older snapshot of the same histogram. If the largest value
+    /// of all time is older, the maximum is only known to be in the last bucket that was hit, and its
+    /// bound is given.
     #[must_use]
     pub fn since(&self, earlier: &Self) -> Self {
+        let buckets: [u64; BUCKET_SLOTS] =
+            std::array::from_fn(|slot| self.buckets[slot].saturating_sub(earlier.buckets[slot]));
+        let max = if self.max > earlier.max {
+            self.max
+        } else {
+            let last = buckets.iter().rposition(|&count| count > 0);
+            last.map_or(0, |slot| {
+                self.bounds
+                    .get(slot)
+                    .map_or(self.max, |&bound| bound.min(self.max))
+            })
+        };
         Self {
-            buckets: std::array::from_fn(|slot| {
-                self.buckets[slot].saturating_sub(earlier.buckets[slot])
-            }),
+            bounds: self.bounds,
+            buckets,
             sum: self.sum.saturating_sub(earlier.sum),
             count: self.count.saturating_sub(earlier.count),
-            ..*self
+            max,
         }
     }
 

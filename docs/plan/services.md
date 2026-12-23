@@ -969,13 +969,14 @@ CREATE TABLE account.mail_job (                  -- outbox so a provider outage 
 -- session.*
 CREATE TABLE session.session (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  chain_id     uuid NOT NULL,                    -- the login all rows of a rotation come from; `session` in the token
   account_id   uuid NOT NULL REFERENCES account.account(id) ON DELETE CASCADE,
   refresh_hash bytea NOT NULL UNIQUE,            -- 32 B, SHA-256 of the 32-byte refresh token
-  parent_id    uuid NULL REFERENCES session.session(id),  -- rotation chain, for reuse detection
+  parent_id    uuid NULL REFERENCES session.session(id) ON DELETE SET NULL,  -- the row this one replaced
   created_at   timestamptz NOT NULL DEFAULT now(),
   last_used_at timestamptz NOT NULL DEFAULT now(),
   expires_at   timestamptz NOT NULL,             -- created_at + 30 days
-  revoked_at   timestamptz NULL,
+  revoked_at   timestamptz NULL,                 -- set by a rotation too: the token is used up
   client_ip    inet NULL,                        -- truncated to /24 or /64
   user_agent   varchar(128) NULL
 );

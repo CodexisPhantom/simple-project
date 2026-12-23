@@ -13,7 +13,7 @@ fails review. Where each budget is spent: [architecture.md](architecture.md#wher
 | B4 | CEF processes RAM | <= 250 MB (initial; set from M1 spike 8) | D15 |
 | B5 | Server tick | 30 Hz fixed, `sixm_server_tick_us` p99 <= 16 600 µs (initial: 50% of the 33 333 µs period so a 2x spike still fits; tune in M9) | D15 |
 | B6 | Bandwidth per client | per [networking.md](networking.md) (budget with arithmetic) | D16 |
-| B7 | Tick carrier fast path | <= 1 µs per call (initial, tune in M1 spike 3) | [ADR-0021](decisions/0021-tick-without-fibers.md) |
+| B7 | Tick carrier fast path | <= 1 µs per call (initial, tune in M1 spike 3); our part takes 7 ns on an Apple M3, and 54 ns with its cost measured | [ADR-0021](decisions/0021-tick-without-fibers.md) |
 | B8 | Hot-loop allocations on the server | 0 per tick in steady state | D15 |
 
 **Spike 7 result (2026-12-20, harness only):** no in-game PresentMon capture was possible because
@@ -40,7 +40,7 @@ are still requirements and a regression fails review. Measured in
 
 | Budget | Benchmark (CI) | In-game / in-process counter | Load test |
 |---|---|---|---|
-| B1 | criterion benches for each step on the fake game in `sixm-bot` (interpolation, state read mapping, script resume) | `QueryPerformanceCounter` around the client tick; p50/p99/max over 1 s windows, shown in the dev overlay and logged in the metrics line every 5 s by default (`SIXM_METRICS_INTERVAL_MS`, [observability.md](observability.md#54-export); set to 10 000 for a 10 s window) | D1 exit test logs the histogram |
+| B1 | criterion benches for each step on the fake game in `sixm-bot` (interpolation, state read mapping, script resume) | `QueryPerformanceCounter` around the client tick; p50/p99/max over the time since the last metrics line, shown in the dev overlay and logged in that line every 5 s by default (`SIXM_METRICS_INTERVAL_MS`, [observability.md](observability.md#54-export); set to 10 000 for a 10 s window) | D1 exit test logs the histogram |
 | B2 | - | timer around our draw in the present hook (`present_metrics` p50/p99/max per 1 s window) | PresentMon frame-time p50/p99 with and without SixM (spike 7 harness ready, in-game run pending; M7) |
 | B3 | - | process private bytes at menu, after connect, after 30 min; delta vs the same layer without SixM | D1 exit test |
 | B4 | - | sum of private bytes of CEF processes (job object or process tree walk) | M7 UI test with 4 UI pages |

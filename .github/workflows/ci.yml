@@ -111,6 +111,31 @@ jobs:
       - name: No wall clock below the apps
         run: cargo run --package xtask --profile ci --locked -- lints
 
+  database:
+    name: services with a database
+    if: github.event_name != 'schedule'
+    runs-on: avrea-ubuntu-latest-2-vcpu
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      # Only `dev` saves the cache; pull requests restore it. This keeps PR branches from evicting it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      # Without the database these tests skip themselves, as they do in the other jobs.
+      - name: Tests of the services
+        run: |
+          docker run -d --name postgres -e POSTGRES_USER=sixm -e POSTGRES_PASSWORD=sixm \
+            -e POSTGRES_DB=sixm_test -p 127.0.0.1:5432:5432 postgres:16-alpine
+          timeout 60 sh -c 'until docker exec postgres pg_isready -h 127.0.0.1 -U sixm; do sleep 1; done'
+          cargo test -p sixm-central --profile ci --locked
+        env:
+          SIXM_TEST_DATABASE_URL: postgres://sixm:sixm@127.0.0.1:5432/sixm_test
+
   bench:
     name: bench (${{ matrix.os }})
     if: github.event_name != 'schedule'

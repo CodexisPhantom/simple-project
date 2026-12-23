@@ -20,10 +20,10 @@ fn parses_1021_file() {
         ["PLAYER_PED_ID", "GET_FRAME_COUNT", "GET_ID_OF_THIS_THREAD"]
     );
     assert_eq!(data.native_id("PLAYER_PED_ID"), Some(0x6471_f11f_f69d_8a77));
-    assert_eq!(data.natives.len(), 25);
+    assert_eq!(data.natives.len(), 30);
     assert_eq!(
         data.unverified_natives(),
-        25,
+        30,
         "none was run in the game yet"
     );
     let player = &data.natives["PLAYER_PED_ID"];
@@ -334,5 +334,15 @@ fn rejects_mismatched_identity() {
         let error = BuildData::load_embedded(&unknown).expect_err("unknown build");
         assert!(matches!(error, Error::UnknownBuild { .. }), "{error}");
         assert!(error.to_string().contains("known builds"), "{error}");
+    }
+}
+
+#[test]
+fn rejects_type_records_that_cannot_be_read() {
+    for (size, hash) in [(0, 16), (23, 16), (257, 16), (136, usize::MAX)] {
+        let raw = replace_field(RAW, "type_record_size", &size.to_string());
+        let raw = replace_field(&raw, "type_hash_offset", &(hash as i64).to_string());
+        let error = BuildData::parse(&raw).expect_err("no such record");
+        assert!(error.to_string().contains("program.type_"), "{error}");
     }
 }

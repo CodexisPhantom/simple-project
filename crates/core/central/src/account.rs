@@ -78,6 +78,17 @@ impl PasswordParams {
             .map_err(|error| Error::PasswordHash(error.to_string()))?;
         Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
     }
+
+    /// A PHC string no password matches, that takes as long to check as a real one.
+    pub(crate) fn dummy_hash(self) -> String {
+        let (salt, hash) = ("A".repeat(22), "A".repeat(43));
+        let Self {
+            memory_kib,
+            iterations,
+            parallelism,
+        } = self;
+        format!("$argon2id$v=19$m={memory_kib},t={iterations},p={parallelism}${salt}${hash}")
+    }
 }
 
 /// Outcome of checking a password against a stored PHC string.
@@ -105,13 +116,6 @@ pub(crate) fn hash_password(password: &str, params: &PasswordParams) -> Result<S
 /// matches but the stored parameters differ from `current`, the returned
 /// `Rehash` carries a fresh hash made with `current` so the login path can
 /// persist it without a migration (services.md §3).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "rehash hook shared with the login path added in M8-003"
-    )
-)]
 pub(crate) fn verify_password(
     password: &str,
     stored_hash: &str,
@@ -155,10 +159,6 @@ pub(crate) struct LockoutState {
 }
 
 /// Compute the next `failed_attempts` / `locked_until` state after one failure.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "shared with the login path added in M8-003")
-)]
 pub(crate) fn next_failed_attempt(failed_attempts: i16, now_unix_ms: i64) -> LockoutState {
     let failed_attempts = failed_attempts.saturating_add(1);
     let locked_until_unix_ms = if failed_attempts >= MAX_FAILED_ATTEMPTS {
@@ -177,31 +177,11 @@ pub(crate) fn next_failed_attempt(failed_attempts: i16, now_unix_ms: i64) -> Loc
 }
 
 /// Whether `locked_until_unix_ms` is still in the future at `now_unix_ms`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "shared with the login path added in M8-003")
-)]
 pub(crate) fn lockout_active(locked_until_unix_ms: Option<i64>, now_unix_ms: i64) -> bool {
     locked_until_unix_ms.is_some_and(|until| until > now_unix_ms)
 }
 
-/// The cleared lockout state after a successful login.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "shared with the login path added in M8-003")
-)]
-pub(crate) fn reset_lockout_state() -> LockoutState {
-    LockoutState {
-        failed_attempts: 0,
-        locked_until_unix_ms: None,
-    }
-}
-
 /// Record one failed attempt for `account_id`, locking after ten in a row.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "shared with the login path added in M8-003")
-)]
 pub(crate) async fn record_failed_attempt(
     pool: &PgPool,
     account_id: &str,
@@ -234,10 +214,6 @@ pub(crate) async fn record_failed_attempt(
 }
 
 /// Reset `failed_attempts` and `locked_until` after a successful login.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "shared with the login path added in M8-003")
-)]
 pub(crate) async fn clear_failed_attempts(pool: &PgPool, account_id: &str) -> Result<()> {
     sqlx_core::query::query(
         "UPDATE account.account \
@@ -285,7 +261,7 @@ pub(crate) fn router(max_auth_body_bytes: usize) -> Router<AppState> {
         .layer(map_response(no_store))
 }
 
-async fn no_store(mut response: Response) -> Response {
+pub(crate) async fn no_store(mut response: Response) -> Response {
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -348,7 +324,7 @@ fn invalid_registration_fields(
     fields
 }
 
-fn json_rejection_error(rejection: &JsonRejection) -> Response {
+pub(crate) fn json_rejection_error(rejection: &JsonRejection) -> Response {
     let (status, error) = match rejection.status() {
         StatusCode::PAYLOAD_TOO_LARGE => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
         StatusCode::UNPROCESSABLE_ENTITY => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_request"),
@@ -357,7 +333,7 @@ fn json_rejection_error(rejection: &JsonRejection) -> Response {
     json_error(status, error)
 }
 
-fn json_error(status: StatusCode, error: &'static str) -> Response {
+pub(crate) fn json_error(status: StatusCode, error: &'static str) -> Response {
     (status, Json(ErrorResponse { error })).into_response()
 }
 
@@ -446,7 +422,7 @@ async fn store_registration(
     Ok(())
 }
 
-fn email_is_valid(email: &str) -> bool {
+pub(crate) fn email_is_valid(email: &str) -> bool {
     if email.is_empty() || email.len() > MAX_EMAIL_BYTES {
         return false;
     }
@@ -515,7 +491,7 @@ fn invalid_fields(fields: Vec<&'static str>) -> Response {
         .into_response()
 }
 
-fn busy() -> Response {
+pub(crate) fn busy() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         [(header::RETRY_AFTER, "1")],
@@ -524,7 +500,7 @@ fn busy() -> Response {
         .into_response()
 }
 
-fn internal_error() -> Response {
+pub(crate) fn internal_error() -> Response {
     json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
 }
 
@@ -553,7 +529,7 @@ mod tests {
     use super::{
         LOCKOUT_BASE_MS, LOCKOUT_CAP_MS, LockoutState, MAX_FAILED_ATTEMPTS, PasswordCheck,
         PasswordParams, clear_failed_attempts, hash_password, lockout_active, next_failed_attempt,
-        record_failed_attempt, reset_lockout_state, verify_password,
+        record_failed_attempt, verify_password,
     };
     use crate::app::{AppState, build_router};
     use crate::config::Config;
@@ -699,13 +675,6 @@ mod tests {
             state = next_failed_attempt(state.failed_attempts, now);
         }
         assert_eq!(state.locked_until_unix_ms, Some(now + LOCKOUT_CAP_MS));
-        assert_eq!(
-            reset_lockout_state(),
-            LockoutState {
-                failed_attempts: 0,
-                locked_until_unix_ms: None,
-            }
-        );
     }
 
     fn dead_pool() -> sqlx_postgres::PgPool {
