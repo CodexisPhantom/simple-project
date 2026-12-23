@@ -1,6 +1,8 @@
-//! The JSON bodies of the services' routes.
+//! The JSON bodies of the services' routes, and the query of the server browser.
 //!
-//! None of them has `Debug`: most hold a password, a key or a token.
+//! None of the bodies has `Debug`: most hold a password, a key or a token.
+
+use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
@@ -82,4 +84,101 @@ pub struct CertificateResponse {
     /// Until when the public key before this one stays good, in Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_until: Option<u64>,
+}
+
+/// The order of a page of the browser.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Sort {
+    /// The fullest first.
+    #[default]
+    Players,
+    /// By name.
+    Name,
+}
+
+/// Which servers `GET /v1/servers` lists. The default is the first page of all of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrowseQuery {
+    /// The first page is 0.
+    pub page: u16,
+    /// Only this region.
+    pub region: Option<String>,
+    /// Only with this tag.
+    pub tag: Option<String>,
+    /// Only with this protocol.
+    pub protocol: Option<u16>,
+    /// A part of the name, in upper or lower case.
+    pub name: Option<String>,
+    /// The order.
+    pub sort: Sort,
+}
+
+impl BrowseQuery {
+    /// The query string, without its `?`. What is not asked for is not in it.
+    pub fn encode(&self) -> String {
+        let mut query = format!("page={}", self.page);
+        let protocol = self.protocol.map(|protocol| protocol.to_string());
+        let sort = (self.sort == Sort::Name).then(|| "name".to_owned());
+        for (name, value) in [
+            ("region", &self.region),
+            ("tag", &self.tag),
+            ("protocol", &protocol),
+            ("name", &self.name),
+            ("sort", &sort),
+        ] {
+            let Some(value) = value else { continue };
+            query.extend(["&", name, "="]);
+            for byte in value.bytes() {
+                if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                    query.push(char::from(byte));
+                } else {
+                    let _ = write!(query, "%{byte:02X}");
+                }
+            }
+        }
+        query
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browse_query_encoding() {
+        assert_eq!(BrowseQuery::default().encode(), "page=0");
+        let filters = [
+            ("region", "eu west", "&region=eu%20west"),
+            ("tag", "rp", "&tag=rp"),
+            ("protocol", "7", "&protocol=7"),
+            (
+                "name",
+                "50% & Ma\u{e7}\u{e3}=1+1 #?/_\\",
+                "&name=50%25%20%26%20Ma%C3%A7%C3%A3%3D1%2B1%20%23%3F%2F_%5C",
+            ),
+            ("sort", "name", "&sort=name"),
+        ];
+        for chosen in 0..1_u8 << filters.len() {
+            let mut query = BrowseQuery {
+                page: 3,
+                ..BrowseQuery::default()
+            };
+            let mut expected = "page=3".to_owned();
+            for (bit, (field, value, encoded)) in filters.iter().enumerate() {
+                if chosen & 1 << bit == 0 {
+                    continue;
+                }
+                expected += encoded;
+                let value = Some((*value).to_owned());
+                match *field {
+                    "region" => query.region = value,
+                    "tag" => query.tag = value,
+                    "protocol" => query.protocol = Some(7),
+                    "name" => query.name = value,
+                    _ => query.sort = Sort::Name,
+                }
+            }
+            assert_eq!(query.encode(), expected);
+        }
+    }
 }

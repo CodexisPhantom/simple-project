@@ -5,6 +5,7 @@ mod diagnostics;
 mod jobs;
 mod layer;
 mod links;
+mod servers;
 #[cfg(test)]
 mod tests;
 mod trip;
@@ -19,11 +20,13 @@ use sixm_common::Role;
 use sixm_layers::process::{ProcessProbe, SystemProbe};
 use sixm_layers::report::Report;
 use sixm_layers::{AddressError, Channel, ConnectOrigin, Detection, Environment};
+use sixm_security::services::{ServicesClient, ServicesError};
 use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::config::{Settings, SettingsFile, Unread};
 use crate::error::Error;
 use crate::scenery;
+use crate::screens::browser::Catalog;
 use crate::screens::connect;
 use crate::screens::home::{self, Known};
 use crate::ui::{App, Ask, Place, Problem, Question, Screen, Texts, Trouble, Waits};
@@ -80,6 +83,8 @@ impl Places {
 struct Shell {
     app: slint::Weak<App>,
     places: Places,
+    /// The services, if this launcher knows any.
+    services: Option<Result<ServicesClient, ServicesError>>,
     jobs: jobs::Jobs,
     /// Runs while a game that this launcher started does.
     look: Timer,
@@ -97,6 +102,7 @@ struct State {
     /// Shown to the user, and not written yet.
     report: Option<Report>,
     known: Known,
+    servers: Catalog,
     way: browse::Way,
     goal: Option<Goal>,
     journey: Option<Journey>,
@@ -110,6 +116,7 @@ impl Shell {
         let shell = Rc::new(Self {
             app: app.as_weak(),
             places,
+            services: settings.services.client(),
             jobs: jobs::Jobs::default(),
             look: Timer::default(),
             inbox: Timer::default(),
@@ -120,6 +127,7 @@ impl Shell {
                 has_searched: false,
                 report: None,
                 known: Known::default(),
+                servers: Catalog::default(),
                 way: browse::Way::default(),
                 goal: None,
                 journey: None,
@@ -139,6 +147,7 @@ impl Shell {
         shell.listen(app);
         shell.listen_to_setup(app);
         shell.listen_to_browser(app);
+        shell.listen_to_servers(app);
         shell.listen_to_diagnostics(app);
         shell.listen_to_updates(app);
         shell
@@ -206,6 +215,7 @@ impl Shell {
 
     fn visited(self: &Rc<Self>, screen: Screen) {
         match screen {
+            Screen::Browser => self.list_servers(),
             Screen::Setup if !self.state().has_searched => self.search(),
             Screen::Diagnostics => {
                 self.look_at_copies();
@@ -291,6 +301,7 @@ impl Shell {
         app.set_last(last.map_or_else(Place::default, |it| connect::place(&it, settings)));
         app.set_favorites(list(connect::places(&settings.favorites.servers, settings)));
         app.set_recent(list(connect::known(settings)));
+        self.show_favorites(settings);
         app.set_channel(match settings.channel {
             Channel::Stable => 0,
             Channel::Beta => 1,

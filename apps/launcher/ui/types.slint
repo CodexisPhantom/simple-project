@@ -1,7 +1,7 @@
 // What the program tells the window. It says which state something is in; the words are in
 // `texts.slint`.
 
-export enum Screen { home, connect, setup, settings, progress, diagnostics }
+export enum Screen { home, browser, connect, setup, settings, progress, diagnostics }
 
 export enum LayerState {
     none,
@@ -35,6 +35,37 @@ export struct Place {
     // Empty for the usual one.
     port: string,
     favorite: bool,
+}
+
+// A server on the list of the services. The words are the ones of whoever runs it.
+export struct ServerRow {
+    place: Place,
+    name: string,
+    // The region and the tags.
+    about: string,
+    players: int,
+    // 0 is no limit.
+    places: int,
+    // The protocol, when it is not the one of this launcher.
+    version: string,
+}
+
+// Why there is no list, or no new one.
+export enum ListTrouble { none, offline, busy, refused }
+
+export struct ServerList {
+    servers: [ServerRow],
+    has-more: bool,
+    trouble: ListTrouble,
+    details: string,
+}
+
+export struct Filter {
+    name: string,
+    region: string,
+    tag: string,
+    every-version: bool,
+    by-name: bool,
 }
 
 // What the user looks for among the folders.
@@ -72,6 +103,8 @@ export struct Waits {
     taking-away: bool,
     // Asks the update server what is new.
     updates: bool,
+    // Asks the services for a page of servers.
+    servers: bool,
 }
 
 // What has just happened, where nothing else shows it.

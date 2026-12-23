@@ -1,7 +1,7 @@
 // Every sentence of the launcher that depends on a state. A translation starts here and with the
 // `@tr` of the screens.
 
-import { Problem, Question, Leg, Verdict, LayerState, Notice } from "types.slint";
+import { Problem, Question, Leg, Verdict, LayerState, Notice, ListTrouble } from "types.slint";
 import { Tone } from "parts.slint";
 
 export global Texts {
@@ -166,6 +166,13 @@ export global Texts {
         if state == LayerState.searching { return Tone.calm; }
         if state == LayerState.unsupported || state == LayerState.chosen-missing { return Tone.bad; }
         Tone.warn
+    }
+
+    public pure function list-trouble(trouble: ListTrouble) -> string {
+        if trouble == ListTrouble.offline { return @tr("The list of servers does not answer"); }
+        if trouble == ListTrouble.busy { return @tr("Too many requests. Try again in a minute"); }
+        if trouble == ListTrouble.refused { return @tr("The list of servers cannot be shown"); }
+        ""
     }
 
     public pure function question(question: Question, subject: string) -> string {
