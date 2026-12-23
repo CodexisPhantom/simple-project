@@ -110,7 +110,7 @@ impl Session {
     ) -> Result<[u8; JOIN_TICKET_LEN], ServicesError> {
         let client = self.around.client.clone();
         let ticket = client.request_join_ticket(self.access_token()?, server_key);
-        if !matches!(ticket, Err(ServicesError::Refused { status: 401, .. })) {
+        if !(ticket.as_ref()).is_err_and(ServicesError::is_session_over) {
             return ticket;
         }
         let tokens = self.around.refresh(&self.kept)?;
@@ -145,7 +145,7 @@ impl Session {
 impl Surroundings {
     fn refresh(&self, kept: &Kept) -> Result<TokensResponse, ServicesError> {
         let tokens = self.client.refresh(&kept.refresh_token);
-        if let Err(ServicesError::Refused { status: 401, .. }) = tokens {
+        if (tokens.as_ref()).is_err_and(ServicesError::is_session_over) {
             let _ = self.store.clear();
         }
         tokens

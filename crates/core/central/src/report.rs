@@ -19,7 +19,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
-use serde::Serialize;
+use sixm_security::services::api::ReportResponse;
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
 use tokio::sync::mpsc;
@@ -140,12 +140,6 @@ impl IntoResponse for Refusal {
 
 type Answer<T> = std::result::Result<T, Refusal>;
 
-#[derive(Serialize)]
-struct UploadResponse {
-    /// For the player to name when they ask for help.
-    report_id: String,
-}
-
 async fn upload(State(state): State<AppState>, request: Request) -> Response {
     let Some(claims) = bearer(&state, request.headers()) else {
         return Refusal::Token.into_response();
@@ -154,7 +148,7 @@ async fn upload(State(state): State<AppState>, request: Request) -> Response {
     match receive(&state, &account, request).await {
         Ok((report_id, bytes)) => {
             tracing::info!(event = "report_kept", account, bytes, report = %report_id, "report kept");
-            (StatusCode::CREATED, Json(UploadResponse { report_id })).into_response()
+            (StatusCode::CREATED, Json(ReportResponse { report_id })).into_response()
         }
         Err(refusal) => {
             let reason = refusal.reason();
