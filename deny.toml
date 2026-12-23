@@ -1,4 +1,4 @@
-# Supply-chain policy for SixM (GPL-3.0-or-later). Enforced by
+# Supply-chain policy for SixM. Enforced by
 # `cargo deny check licenses advisories bans sources` on every pull request
 # (M0-011, ADR-0029). `cargo audit` re-checks advisories weekly.
 #
@@ -27,7 +27,7 @@ ignore = [
 yanked = "warn"
 
 [licenses]
-# Explicit allow-list compatible with GPL-3.0-or-later (ADR-0004, ADR-0029).
+# Explicit allow-list compatible with a program that is not under the GPL (ADR-0040, ADR-0029).
 # Every license expression not matched here is denied, not warned. The list is
 # policy for future dependencies, so unused entries are not flagged.
 unused-allowed-license = "allow"
@@ -43,20 +43,21 @@ allow = [
   "Unicode-3.0",
   "Unicode-DFS-2016",
   "MPL-2.0",
-  "GPL-3.0-only",
-  "GPL-3.0-or-later",
+  "LicenseRef-Slint-Royalty-free-2.0",
+  "PolyForm-Noncommercial-1.0.0",
 ]
 # No crate-level exceptions are in use. Each entry below is a recorded reason
 # and decision for an allow-list entry that is not a plain permissive license:
 #
 # | License | Reason | Decision |
 # |---|---|---|
-# | `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib` | Permissive licenses compatible with GPL-3.0-or-later. | [ADR-0004](docs/plan/decisions/0004-license.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
-# | `BSL-1.0` | Permissive and compatible with GPL-3.0; `clipboard-win` and `error-code`, through the window toolkit of the launcher. | [ADR-0011](docs/plan/decisions/0011-delivery-launcher.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
-# | `Unicode-3.0`, `Unicode-DFS-2016` | Unicode data licenses compatible with GPL-3.0-or-later; `Unicode-DFS-2016` is the older spelling still used by some crates. | [ADR-0004](docs/plan/decisions/0004-license.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
-# | `Apache-2.0 WITH LLVM-exception` | Apache-2.0 is GPLv3-compatible; the LLVM exception is the standard expression used by LLVM/rustc crates. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
-# | `MPL-2.0` | File-level copyleft exception: modified MPL files stay MPL and the rest may be GPL-3.0-or-later; compatible with GPL-3.0-or-later. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md), [ADR-0004](docs/plan/decisions/0004-license.md) |
-# | `GPL-3.0-only`, `GPL-3.0-or-later` | Cover the SixM workspace crates and GPL-licensed components combined with GPL-3.0-or-later. | [ADR-0004](docs/plan/decisions/0004-license.md) |
+# | `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib` | Permissive licenses. | [ADR-0040](docs/plan/decisions/0040-noncommercial-license.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
+# | `BSL-1.0` | Permissive; `clipboard-win` and `error-code`, through the window toolkit of the launcher. | [ADR-0011](docs/plan/decisions/0011-delivery-launcher.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
+# | `Unicode-3.0`, `Unicode-DFS-2016` | Permissive licenses of Unicode data; `Unicode-DFS-2016` is the older spelling still used by some crates. | [ADR-0040](docs/plan/decisions/0040-noncommercial-license.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
+# | `Apache-2.0 WITH LLVM-exception` | Permissive; the LLVM exception is the standard expression used by LLVM/rustc crates. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
+# | `MPL-2.0` | File-level copyleft exception: modified MPL files stay MPL and the rest may have any license. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md), [ADR-0040](docs/plan/decisions/0040-noncommercial-license.md) |
+# | `LicenseRef-Slint-Royalty-free-2.0` | The window toolkit of the launcher; asks for the `AboutSlint` mark, which is in its settings. | [ADR-0040](docs/plan/decisions/0040-noncommercial-license.md) |
+# | `PolyForm-Noncommercial-1.0.0` | The crates of SixM. | [ADR-0040](docs/plan/decisions/0040-noncommercial-license.md) |
 
 [bans]
 # One version of each crate, and no wildcard version requirements (convention 7:

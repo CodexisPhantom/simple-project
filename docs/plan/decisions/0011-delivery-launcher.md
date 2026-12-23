@@ -10,7 +10,7 @@ SixM code must run in the game process, which a layer starts. Source:
 ## Decision
 Users install the SixM Launcher. It detects the installed layer, installs the SixM client DLL into
 that layer's mods folder, checks versions and starts the game. UI in Slint (native, low memory,
-GPL-3 option, no webview).
+royalty-free option, [ADR-0040](0040-noncommercial-license.md), no webview).
 
 ## Consequences
 - See [launcher.md](../launcher.md). The launcher never redistributes a layer or game files (R5).

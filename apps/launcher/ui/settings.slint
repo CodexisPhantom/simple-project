@@ -1,3 +1,4 @@
+import { AboutSlint, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Page, Group, Fact, Words, Quiet, Button, Weight, Choice, Switch, Line, Tone } from "parts.slint";
 import { Layer } from "types.slint";
@@ -158,6 +159,20 @@ export component Settings inherits Page {
                     root.take-away();
                 }
             }
+        }
+    }
+
+    Group {
+        title: @tr("About");
+        Quiet {
+            text: @tr("SixM is free for everything that is not commercial. For commercial use, ask the owners for a license.");
+            wrap: word-wrap;
+        }
+        // The license of Slint asks for this mark (ADR-0040). Its text has the colour of the system otherwise.
+        HorizontalLayout {
+            alignment: start;
+            init => { Palette.color-scheme = ColorScheme.dark; }
+            AboutSlint { }
         }
     }
 }
