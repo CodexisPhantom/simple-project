@@ -92,25 +92,6 @@ pub struct ReportResponse {
     pub report_id: String,
 }
 
-/// `POST /v1/licenses/certificates`.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct CertificateRequest {
-    /// The public key of the server, in unpadded base64url.
-    pub server_key: String,
-}
-
-/// The answer to a [`CertificateRequest`].
-#[derive(Clone, Serialize, Deserialize)]
-pub struct CertificateResponse {
-    /// Unpadded base64url.
-    pub certificate: String,
-    /// In Unix seconds.
-    pub expires_at: u64,
-    /// Until when the public key before this one stays good, in Unix seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub previous_until: Option<u64>,
-}
-
 /// The order of a page of the browser.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Sort {

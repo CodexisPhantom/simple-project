@@ -1,13 +1,11 @@
-//! Known-answer vectors and refusals of the session token, the join ticket and
-//! the license certificate.
+//! Known-answer vectors and refusals of the session token and the join ticket.
 //!
-//! The signed bytes were written by hand from the tables of security.md §7.1,
-//! §7.2 and services.md §3.1, and signed with OpenSSL, not with this crate.
+//! The signed bytes were written by hand from the tables of security.md §7.1
+//! and §7.2, and signed with OpenSSL, not with this crate.
 
 use sixm_security::{
-    Error, JOIN_TICKET_LEN, KeyPurpose, KeySet, LICENSE_CERTIFICATE_LEN, LicenseCertificate,
-    LicenseClaims, RedemptionCache, RegisteredKid, ReplayError, SESSION_TOKEN_LEN, SessionClaims,
-    SigningKey, TicketClaims, Validity,
+    Error, JOIN_TICKET_LEN, KeySet, RedemptionCache, RegisteredKid, ReplayError, SESSION_TOKEN_LEN,
+    SessionClaims, SigningKey, TicketClaims, Validity,
 };
 
 /// RFC 8032 §7.1, TEST 2.
@@ -23,18 +21,10 @@ const TICKET: &str = "01020100f15365000000003cf1536500000000\
     404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f\
     233518bf97115a0e65c8843b40bd1c64841b821802506c215709710134784751\
     75e3421dffc59f8365de7e4813de8b07cc21a181fd29283ba47d3522dac4bd01";
-const LICENSE: &str = "010180606162636465666768696a6b6c6d6e6f\
-    404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f\
-    00f1536500000000802435670000000040000000\
-    dafbfa8af9048bf6e1e5eed97a6a933e0e1705ebb8d26f1fd180486c924b944d\
-    8dd3a76c6e5dbcddab0f0e64c29aae7b4ee28c65b8a5d30cc2210fa4d79d380d";
-
 const AUTH_KID: RegisteredKid = RegisteredKid(0x0102);
-const LICENSE_KID: RegisteredKid = RegisteredKid(0x8001);
 const ISSUED_AT: u64 = 1_700_000_000;
 const TOKEN_EXPIRY: u64 = ISSUED_AT + 900;
 const TICKET_EXPIRY: u64 = ISSUED_AT + 60;
-const LICENSE_EXPIRY: u64 = 1_731_536_000;
 /// `min(60 s, lifetime / 6)` of each artifact (security.md §7.1).
 const TOKEN_SKEW: u64 = 60;
 const TICKET_SKEW: u64 = 10;
@@ -60,15 +50,6 @@ fn key() -> SigningKey {
 fn trusting(kid: RegisteredKid) -> KeySet<RegisteredKid> {
     let mut keys = KeySet::new();
     keys.insert(kid, key().public_key()).expect("empty set");
-    keys
-}
-
-fn trusting_both_purposes() -> KeySet<RegisteredKid> {
-    let mut keys = KeySet::new();
-    keys.insert(AUTH_KID, key().public_key())
-        .expect("empty set");
-    keys.insert(LICENSE_KID, key().public_key())
-        .expect("empty set");
     keys
 }
 
@@ -99,26 +80,12 @@ fn ticket() -> TicketClaims {
     }
 }
 
-fn license() -> LicenseClaims {
-    LicenseClaims {
-        kid: LICENSE_KID,
-        validity: validity(LICENSE_EXPIRY),
-        license: id(0x60),
-        server_key: run(0x40),
-        max_players: 64,
-    }
-}
-
 fn open_session(bytes: &[u8], now: u64) -> Result<SessionClaims, Error> {
     SessionClaims::verify(bytes, &trusting(AUTH_KID), now, TOKEN_SKEW)
 }
 
 fn open_ticket(bytes: &[u8], now: u64) -> Result<TicketClaims, Error> {
     TicketClaims::verify(bytes, &trusting(AUTH_KID), &run(0x40), now, TICKET_SKEW)
-}
-
-fn open_license(bytes: &[u8], now: u64) -> Result<LicenseClaims, Error> {
-    LicenseClaims::verify(bytes, &trusting(LICENSE_KID), &run(0x40), now)
 }
 
 #[test]
@@ -130,10 +97,6 @@ fn each_format_matches_its_vector_both_ways() {
     let bytes = hex::<163>(TICKET);
     assert_eq!(ticket().encode(&key()), bytes);
     assert_eq!(open_ticket(&bytes, ISSUED_AT), Ok(ticket()));
-
-    let bytes = hex::<135>(LICENSE);
-    assert_eq!(license().encode(&key()), bytes);
-    assert_eq!(open_license(&bytes, ISSUED_AT), Ok(license()));
 }
 
 /// The offsets are the documents', written out again on purpose.
@@ -156,14 +119,6 @@ fn each_field_sits_at_its_documented_offset() {
     assert_eq!(ticket[51..67], run::<16>(0x20), "session");
     assert_eq!(ticket[67..99], run::<32>(0x40), "server key");
     assert_eq!(ticket[99..], key().sign(&ticket[..99]));
-
-    let license = hex::<135>(LICENSE);
-    assert_eq!((license[0], &license[1..3]), (1, &[0x01, 0x80][..]));
-    assert_eq!(license[3..19], run::<16>(0x60), "license");
-    assert_eq!(license[19..51], run::<32>(0x40), "server key");
-    assert_eq!(license[51..67], window(LICENSE_EXPIRY));
-    assert_eq!(license[67..71], 64u32.to_le_bytes(), "max_players");
-    assert_eq!(license[71..], key().sign(&license[..71]));
 }
 
 /// Damaged input of one format, and the error each damage must give.
@@ -212,9 +167,6 @@ fn damaged_input_is_refused() {
     refuses_damage(&hex::<JOIN_TICKET_LEN>(TICKET), |bytes| {
         open_ticket(bytes, ISSUED_AT)
     });
-    refuses_damage(&hex::<LICENSE_CERTIFICATE_LEN>(LICENSE), |bytes| {
-        open_license(bytes, ISSUED_AT)
-    });
 }
 
 #[test]
@@ -236,18 +188,10 @@ fn expiry_is_refused_past_the_allowance_of_each_format() {
         open_ticket(&bytes, late),
         expired(TICKET_EXPIRY, late).map(|()| ticket())
     );
-
-    let bytes = hex::<135>(LICENSE);
-    assert!(open_license(&bytes, LICENSE_EXPIRY + 59).is_ok());
-    let late = LICENSE_EXPIRY + 61;
-    assert_eq!(
-        open_license(&bytes, late),
-        expired(LICENSE_EXPIRY, late).map(|()| license())
-    );
 }
 
 #[test]
-fn a_ticket_or_certificate_for_another_server_is_refused() {
+fn a_ticket_for_another_server_is_refused() {
     let other = run(0x41);
     assert_eq!(
         TicketClaims::verify(
@@ -256,15 +200,6 @@ fn a_ticket_or_certificate_for_another_server_is_refused() {
             &other,
             ISSUED_AT,
             TICKET_SKEW
-        ),
-        Err(Error::WrongServer)
-    );
-    assert_eq!(
-        LicenseClaims::verify(
-            &hex::<135>(LICENSE),
-            &trusting(LICENSE_KID),
-            &other,
-            ISSUED_AT
         ),
         Err(Error::WrongServer)
     );
@@ -321,53 +256,4 @@ fn a_refused_ticket_does_not_spend_its_nonce() {
     };
     assert_eq!(redeem(0x41), Err(Error::WrongServer));
     assert_eq!(redeem(0x40), Ok(ticket()));
-}
-
-#[test]
-fn cross_purpose_kids_are_refused() {
-    let keys = trusting_both_purposes();
-
-    let token = SessionClaims {
-        kid: LICENSE_KID,
-        ..session()
-    }
-    .encode(&key());
-    assert_eq!(
-        SessionClaims::verify(&token, &keys, ISSUED_AT, TOKEN_SKEW),
-        Err(Error::WrongKeyPurpose {
-            kid: LICENSE_KID,
-            expected: KeyPurpose::Auth,
-        })
-    );
-
-    let ticket = TicketClaims {
-        kid: LICENSE_KID,
-        ..ticket()
-    }
-    .encode(&key());
-    assert_eq!(
-        TicketClaims::verify(&ticket, &keys, &run(0x40), ISSUED_AT, TICKET_SKEW),
-        Err(Error::WrongKeyPurpose {
-            kid: LICENSE_KID,
-            expected: KeyPurpose::Auth,
-        })
-    );
-
-    let certificate = LicenseClaims {
-        kid: AUTH_KID,
-        ..license()
-    }
-    .encode(&key());
-    assert_eq!(
-        LicenseClaims::verify(&certificate, &keys, &run(0x40), ISSUED_AT),
-        Err(Error::WrongKeyPurpose {
-            kid: AUTH_KID,
-            expected: KeyPurpose::License,
-        })
-    );
-}
-
-#[test]
-fn a_certificate_gives_admission_its_player_cap() {
-    assert_eq!(LicenseCertificate::from(license()).max_players, 64);
 }

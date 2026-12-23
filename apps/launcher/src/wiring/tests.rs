@@ -63,6 +63,7 @@ fn places(folder: &Path) -> Places {
         exports: vec![folder.join("exports")],
         updates: None,
         store: None,
+        ask: |_| None,
         environment,
     }
 }

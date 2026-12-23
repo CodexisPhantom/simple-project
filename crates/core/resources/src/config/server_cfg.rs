@@ -258,7 +258,7 @@ mod tests {
         parse_server_cfg, split,
     };
     use crate::manifest::{LimitCaps, ResourceName};
-    use sixm_security::admission::AdmissionMode;
+    use sixm_security::ResourceMode;
     use sixm_security::capability::{Capability, CapabilitySet, Side};
 
     fn name(name: &str) -> ResourceName {
@@ -349,7 +349,7 @@ mod tests {
         let config = parse_server_cfg(text).expect("valid");
         let granted = |resource| {
             let (declared, rules) = (CapabilitySet::default(), config.grants_of(&name(resource)));
-            CapabilitySet::granted(&declared, Side::Server, AdmissionMode::Licensed, &rules)
+            CapabilitySet::granted(&declared, Side::Server, ResourceMode::Strict, &rules)
         };
         assert!(granted("bank").grants(Capability::ConvarRead));
         assert!(granted("bank").grants_command("kick"));

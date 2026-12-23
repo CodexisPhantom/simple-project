@@ -1,4 +1,4 @@
-//! A licensed server whose services go away, come back and take its license, against a stub of them.
+//! A server whose services go away and come back, against a stub of them.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -8,16 +8,15 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sixm_net::{DevAuth, NetConfig, Rejection, SessionRegistry};
+use sixm_net::{NetConfig, SessionRegistry};
 use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL};
 use sixm_security::listing::{
-    Delist, Heartbeat, HeartbeatAck, LicenseState, Registered, Registration, SIGNATURE_HEADER,
-    ServerStatus, read,
+    Delist, Heartbeat, HeartbeatAck, Registered, Registration, SIGNATURE_HEADER, ServerStatus, read,
 };
-use sixm_security::services::{Change, LicenseEnd, ListedServer, ServicesClient, ServicesError};
+use sixm_security::services::{Change, ListedServer, ServicesClient, ServicesError};
 use sixm_security::{
-    Gate, KeyList, LicenseCertificate, LicenseClaims, LicenseFile, PublicKeySet, RegisteredKid,
-    ServerIdentity, SigningKey, TicketClaims, Validity,
+    Accounts, Gate, KeyList, PublicKeySet, RegisteredKid, ServerIdentity, SigningKey, TicketClaims,
+    Validity,
 };
 use sixm_telemetry::SystemClock;
 
@@ -27,7 +26,6 @@ const SERVER_ID: u128 = 0x2a;
 /// What the stub knows of the one server.
 struct Listing {
     is_listed: bool,
-    license: LicenseState,
     last_sequence: u64,
     /// How often each kind of message came.
     calls: BTreeMap<&'static str, usize>,
@@ -64,7 +62,6 @@ impl Listing {
         self.count("heartbeat", message.sequence);
         let ack = HeartbeatAck {
             listed: self.is_listed,
-            license: self.license,
             next_interval_s: 30,
             signing_keys: Some(KeyList::from_set(&keys())),
         };
@@ -163,29 +160,12 @@ fn status() -> ServerStatus {
     ServerStatus {
         players_online: 1,
         max_players: 64,
+        accounts: Accounts::Required,
         tick_rate: 30,
         protocol_version: 1,
         address: "203.0.113.7:30120".to_owned(),
         region: "eu".to_owned(),
         tags: Vec::new(),
-    }
-}
-
-fn license() -> LicenseFile {
-    let identity = ServerIdentity::generate().expect("a key");
-    let claims = LicenseClaims {
-        kid: RegisteredKid(32_768),
-        validity: Validity {
-            issued_at: 0,
-            expires_at: 1,
-        },
-        license: SERVER_ID,
-        server_key: *identity.public_key().as_bytes(),
-        max_players: 64,
-    };
-    LicenseFile {
-        certificate: claims.encode(&services_key()),
-        identity,
     }
 }
 
@@ -201,7 +181,6 @@ impl Scene {
     fn new() -> Self {
         let listing = Arc::new(Mutex::new(Listing {
             is_listed: false,
-            license: LicenseState::Active,
             last_sequence: 0,
             calls: BTreeMap::new(),
             instead: None,
@@ -209,12 +188,12 @@ impl Scene {
         let stub = Stub::start(([127, 0, 0, 1], 0).into(), Arc::clone(&listing));
         let base_url = format!("http://{}", stub.address);
         let client = ServicesClient::new(&base_url, Duration::from_secs(5)).expect("a client");
-        let license = license();
-        let own_key = *license.identity.public_key().as_bytes();
+        let identity = ServerIdentity::generate().expect("a key");
+        let own_key = *identity.public_key().as_bytes();
         Self {
             listing,
             stub: Some(stub),
-            server: ListedServer::new(client, license, "Test server".to_owned()),
+            server: ListedServer::new(client, identity, "Test server".to_owned(), "{}".to_owned()),
             own_key,
         }
     }
@@ -265,8 +244,7 @@ impl Scene {
 #[test]
 fn an_outage_touches_nobody_and_the_server_comes_back() {
     let mut scene = Scene::new();
-    let certificate = LicenseCertificate::new(64);
-    let gate = Gate::licensed(certificate, keys(), scene.own_key, DevAuth::default());
+    let gate = Gate::new(Accounts::Required, 64, keys(), scene.own_key);
     let mut sessions = SessionRegistry::new(
         NetConfig::default(),
         Box::new(gate.clone()),
@@ -298,42 +276,6 @@ fn an_outage_touches_nobody_and_the_server_comes_back() {
     assert_eq!(sessions.len(), 2);
 }
 
-/// F5: whoever plays stays, and nobody new gets in with a ticket.
-#[test]
-fn a_revoked_license_ends_in_developer_mode() {
-    let mut scene = Scene::new();
-    let certificate = LicenseCertificate::new(64);
-    let gate = Gate::licensed(certificate, keys(), scene.own_key, DevAuth::default());
-    let mut sessions = SessionRegistry::new(
-        NetConfig::default(),
-        Box::new(gate.clone()),
-        Box::new(gate.clone()),
-        Arc::new(SystemClock),
-    );
-    let peer = SocketAddr::from(([203, 0, 113, 9], 5000));
-    assert_eq!(scene.beat().1, Some(Change::Listed));
-    for account in 1..=9 {
-        let admitted = sessions.try_admit(&scene.player(account), peer);
-        assert!(admitted.is_ok(), "{account}");
-    }
-
-    scene.change(|listing| listing.license = LicenseState::Revoked);
-    assert_eq!(scene.beat().1, Some(Change::Ended(LicenseEnd::Revoked)));
-    gate.end_license(8);
-    assert_eq!(scene.server.delist(), Ok(()));
-    assert_eq!(scene.calls("delist"), 1);
-    assert_eq!(sessions.len(), 9);
-    let ticket = sessions.try_admit(&scene.player(10), peer);
-    assert_eq!(ticket.map(drop), Err(Rejection::Auth));
-    let named = Hello {
-        dev_name: Some("bot".to_owned()),
-        ticket: None,
-        ..scene.player(11)
-    };
-    let full = sessions.try_admit(&named, peer);
-    assert_eq!(full.map(drop), Err(Rejection::Capacity { limit: 8 }));
-}
-
 #[test]
 fn a_refusal_is_told_once_with_its_reason() {
     let mut scene = Scene::new();
@@ -357,10 +299,6 @@ fn a_refusal_is_told_once_with_its_reason() {
     scene.change(|listing| listing.instead = busy("retry-after: 86400\r\n"));
     assert_eq!(scene.beat(), (600, None));
 
-    // Another server has the license.
-    let inactive = r#"{"error":"license_inactive"}"#;
-    scene.change(|listing| listing.instead = Some((403, "", inactive)));
-    assert_eq!(scene.beat().1, Some(Change::Ended(LicenseEnd::Inactive)));
     // There is nothing to take off the list.
     assert_eq!(scene.server.delist(), Ok(()));
     assert_eq!(scene.calls("delist"), 0);

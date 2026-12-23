@@ -17,10 +17,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sixm_central::{AppState, Config, SigningKeys, build_router};
-use sixm_security::SigningKey;
 use sixm_security::listing::{
-    Heartbeat, ListingMessage, Registration, SIGNATURE_HEADER, ServerStatus, seal,
+    Heartbeat, ListingMessage, Registration, SIGNATURE_HEADER, ServerStatus, seal, server_id,
 };
+use sixm_security::{Accounts, SigningKey};
 use sixm_telemetry::clock::VirtualClock;
 use sqlx_core::query::query;
 use sqlx_postgres::PgPool;
@@ -165,7 +165,7 @@ async fn an_address_has_its_limits() {
         ("/v1/sessions", 30, 2 * 60),
         ("/v1/join-tickets", 60, 1),
         // A route without a limit of its own has the one of all routes.
-        ("/v1/licenses/certificates", 300, 1),
+        ("/v1/sessions/revoke-all", 300, 1),
         ("/v1/healthz", 300, 1),
     ] {
         let peer = it.stranger();
@@ -257,23 +257,11 @@ async fn a_server_has_its_limits() {
     };
     let key = SigningKey::from_seed(&Sha256::digest(&it.run).into());
     let server_key = *key.public_key().as_bytes();
-    let operator = json!({"operator_email": "operator@example.test"});
-    let license = it.post("/v1/licenses", ADMIN, &operator).await;
-    let asked = json!({"server_key": URL_SAFE_NO_PAD.encode(server_key)});
-    let answer = it
-        .post(
-            "/v1/licenses/certificates",
-            &license.text("license_key"),
-            &asked,
-        )
-        .await;
-    let certificate = URL_SAFE_NO_PAD
-        .decode(answer.text("certificate"))
-        .expect("base64url");
-    let id = license.text("license_id");
+    let id = server_id(&server_key);
     let status = ServerStatus {
         players_online: 1,
         max_players: 64,
+        accounts: Accounts::Optional,
         tick_rate: 30,
         protocol_version: 1,
         address: "203.0.113.7:30120".to_owned(),
@@ -281,7 +269,6 @@ async fn a_server_has_its_limits() {
         tags: Vec::new(),
     };
     let register = |sequence| Registration {
-        certificate: certificate.clone().try_into().expect("135 bytes"),
         server_key,
         sequence,
         name: "Limits".to_owned(),
@@ -294,26 +281,27 @@ async fn a_server_has_its_limits() {
         let expected = [StatusCode::OK, StatusCode::CONFLICT][usize::from(at > 0)];
         assert_eq!(reply.status, expected, "{at}");
     }
-    for sequence in 2..=11 {
+    // The first one counted for the network, and not for the server.
+    for sequence in 2..=12 {
         let reply = it
             .post_signed("/v1/servers", &register(sequence), &key)
             .await;
-        assert_eq!(reply.is_limited(), sequence == 11, "{sequence}");
+        assert_eq!(reply.is_limited(), sequence == 12, "{sequence}");
     }
 
-    let path = format!("/v1/servers/{id}/heartbeat");
+    let path = format!("/v1/servers/{id:032x}/heartbeat");
     let beat = |sequence| Heartbeat {
-        server_id: u128::from_str_radix(&id.replace('-', ""), 16).expect("an id"),
+        server_id: id,
         sequence,
         status: status.clone(),
     };
-    for sequence in 12..=18 {
+    for sequence in 13..=19 {
         let reply = it.post_signed(&path, &beat(sequence), &key).await;
-        assert_eq!(reply.is_limited(), sequence == 18, "{sequence}");
-        let again = it.post_signed(&path, &beat(12), &key).await;
+        assert_eq!(reply.is_limited(), sequence == 19, "{sequence}");
+        let again = it.post_signed(&path, &beat(13), &key).await;
         assert_eq!(again.status, StatusCode::CONFLICT);
     }
     it.clock.advance(10 * SECOND_US);
-    let reply = it.post_signed(&path, &beat(18), &key).await;
+    let reply = it.post_signed(&path, &beat(19), &key).await;
     assert_eq!(reply.status, StatusCode::OK);
 }

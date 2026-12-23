@@ -3,7 +3,7 @@
 **A draft. It must not go online before the maintainers have filled in what is in brackets, and somebody who knows
 the law has read it.**
 
-This is about the central services of SixM: accounts, the server browser and joining licensed servers. The launcher
+This is about the central services of SixM: accounts, the server browser and joining servers with an account. The launcher
 also downloads updates from us. Apart from that, it and the client send us nothing. A game server belongs to its operator, who is responsible for what it keeps.
 
 Responsible: [name and address of the maintainers]. Contact: [address for privacy and abuse].
@@ -17,14 +17,13 @@ Responsible: [name and address of the maintainers]. Contact: [address for privac
 | Your sessions: when, the hash of the token, the program | to keep you logged in, and to notice a stolen token | 30 days after each was made |
 | The network you logged in from: the address without its last part | to find abuse | with the session, 30 days |
 | Mails we sent you: address, kind, time | to send them again if that fails | 30 days |
-| If you run a licensed server: your email address | to reach you about the license | until 30 days after the license was revoked. The license itself stays, without the address |
-| What your server says of itself: name, address, region, tags, players | for the server browser | the last state only. There is no history |
+| What your server says of itself: name, address, region, tags, players | if you put it on our list: for the server browser | the last state only. There is no history. 90 days after it left the list it is deleted, unless we took it off or a report about it is open |
 | The network your server last came from, without its last part | to find abuse | until 7 days after it left the list |
 | A diagnostics report, if you send one: logs, and crash dumps with memory of the game unless you turn that off in the settings | to find the bug | 30 days |
 | A report about a server, if you send one: your account, the reason, your text | to check the server | 90 days. The operator never learns who it was |
 | Logs and measurements of the services, with account numbers but no addresses | to run them | 30 days |
 
-A license to log in for 15 minutes and a ticket to join a server are not stored. The ticket tells the server the number
+What logs you in for 15 minutes, and a ticket to join a server are not stored. The ticket tells the server the number
 of your account.
 
 **Bans** are in a file on the computer of the operator. We do not see them.

@@ -23,9 +23,9 @@ These are the rules for accounts and for servers on the server list of SixM. The
 ## What happens
 
 1. Players can report a server. Reports of 5 different players within 7 days hide it until a maintainer has looked.
-2. A maintainer puts it back on the list, or takes it off. Its license goes on, and players can still join by address.
-3. In serious cases the license is revoked. The server then runs with at most 8 players and is not on the list.
-4. An account that breaks the rules is disabled. After 30 days it is deleted.
+2. A maintainer puts it back on the list, or takes it off. The server itself goes on, and players can still join by
+   address: it belongs to its operator, not to us.
+3. An account that breaks the rules is disabled. After 30 days it is deleted.
 
 If you think that we are wrong, write to [address for privacy and abuse]. The other maintainer looks at it then.
 

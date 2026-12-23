@@ -117,7 +117,7 @@ fn visit_server(launch: Launch) -> Result<(), Box<dyn Error>> {
         dev_name: Some(player),
         ticket: None,
     };
-    // A server in developer mode reads the name, and a licensed one the ticket.
+    // A server reads the ticket if it looks at accounts, and the name of a guest.
     let next = || {
         let ticket = pass.ticket(launch::now())?;
         Some(Hello {

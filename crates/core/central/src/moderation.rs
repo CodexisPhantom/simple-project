@@ -2,8 +2,8 @@
 //!
 //! A name, a tag and a player count are what an operator says of itself, and nobody can check them
 //! before a player is there. So enough reports hide a server from the browser until an administrator
-//! has looked. Neither that nor a delisting touches the license: tickets go on, and only a
-//! revocation ends them (services.md §6.4). No answer tells the operator or a player who reported.
+//! has looked. That is all we can do to a server, and all we want to: it runs on, players join it by
+//! its address, and they get tickets for it (services.md §6.4, ADR-0041). No answer tells the operator or a player who reported.
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -18,8 +18,9 @@ use sqlx_core::query::query;
 use sqlx_core::row::Row;
 
 use crate::account::{internal_error, invalid_fields, json_error, json_rejection_error, no_store};
+use crate::admin::administrator;
 use crate::app::AppState;
-use crate::license::{administrator, public_key};
+use crate::listing::public_key;
 use crate::rate_limit::{Limit, Limited};
 use crate::session::{Body, Standing, bearer, standing, unix_secs, uuid_number};
 use crate::{Error, Result};

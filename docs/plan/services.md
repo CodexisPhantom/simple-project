@@ -1,26 +1,29 @@
 # Central services
 
-Own accounts ([D8](../bootstrap/00-context.md)), license keys and developer mode ([D9](../bootstrap/00-context.md)),
-the master list and heartbeat, the server browser the launcher reads, offline/LAN mode, and what a fork can
+Own accounts ([D8](../bootstrap/00-context.md)), join tickets, the master list and heartbeat, the server browser the launcher reads, offline/LAN mode, and what a fork can
 and cannot bypass. Decisions: [ADR-0007](decisions/0007-security.md),
-[ADR-0008](decisions/0008-identity.md), [ADR-0009](decisions/0009-server-licensing.md),
+[ADR-0008](decisions/0008-identity.md), [ADR-0041](decisions/0041-open-servers.md),
 [ADR-0016](decisions/0016-base-stack.md). Threat model: [security.md](security.md). Launcher side:
-[launcher.md](launcher.md). Milestone M8; the developer-mode path lands in M3.
+[launcher.md](launcher.md). Milestone M8.
+
+> **Since [ADR-0041](decisions/0041-open-servers.md) there are no server licenses.** Where the text below still speaks
+> of a license, a certificate, a licensed server or the limit of 8 players, that is history. "Developer mode" is only
+> about resources now: `sv_dev_mode` in `server.cfg`.
 
 Two properties drive every choice below:
 
 1. **Gameplay does not depend on the services** once a player is admitted (CAP: a partition must not stop
    a running session). Services are on the join path, never in the tick.
-2. **Licensing is enforced where the secrets are**, in the services, not in the public binary. The binary-level
-   cap is a speed bump; the enforceable part is "who gets a signed admission and who appears on the list".
+2. **No server needs the services.** They know players and list servers. They cannot stop a server, limit it or
+   change how it is run ([ADR-0041](decisions/0041-open-servers.md)).
 
 ## 1. Scope and boundaries
 
 In scope:
 
 - Accounts: register, email verification, login, password reset, sessions.
-- License keys: issuance, binding to a server identity key, revocation, the license file.
-- Admission to a server: short-lived join tickets for licensed servers, local identities in developer mode.
+- The identity key of a server, which it makes itself.
+- Admission to a server: short-lived join tickets for players with an account, names for guests.
 - Master list: server registration, heartbeat, delisting, anti-spoofing.
 - Server browser API for the launcher ([launcher.md](launcher.md)) and later the in-game browser (M7).
 - Rate limits, abuse controls, secrets handling, retention.
@@ -53,7 +56,6 @@ with their own module tree, their own tables and their own router, mounted by on
 |---|---|---|
 | `account` | accounts, credentials, verification, password reset | `account.*` |
 | `session` | access and refresh tokens, revocation | `session.*` |
-| `license` | license keys, certificates, revocation | `license.*` |
 | `listing` | master list registration, heartbeat, delisting, browse queries | `listing.*` |
 | `report` | diagnostics reports of players (§8.1) | `report.*`, and a folder |
 
@@ -65,13 +67,12 @@ move of its tables, which is why the schema is per-context instead of per-table.
 flowchart LR
     subgraph clients [Players and operators]
         LA[Launcher]
-        GS[Licensed game server]
-        DS[Developer-mode server]
+        GS[Game server on the list]
+        DS[Game server without services]
     end
     subgraph svc [sixm-services]
         AC[account]
         SE[session]
-        LI[license]
         LS[listing]
         DB[(PostgreSQL)]
     end
@@ -79,17 +80,15 @@ flowchart LR
     LA -->|HTTPS: sessions, join ticket| SE
     LA -->|HTTPS: server list| LS
     GS -->|HTTPS heartbeat| LS
-    GS -->|HTTPS certificate| LI
     DS -.->|no services| DS
     AC --> DB
     SE --> DB
-    LI --> DB
     LS --> DB
     GS -.->|offline verify| GS
 ```
 
-`DS` never talks to the services ([D9](../bootstrap/00-context.md)). `GS` verifies players offline with keys
-embedded in the release; only issuance, registration and heartbeat cross the network.
+`DS` never talks to the services, and lacks nothing but the list. Both verify players offline with keys
+embedded in the release; only registration and heartbeat cross the network.
 
 ### 2.1 Framework and database: proposals for owner review
 
@@ -164,7 +163,6 @@ join (networking.md owns the handshake budget).
 |---|---|---|---|---|
 | Session (access) token | v1, kid u16, issued u64, expires u64, account u128, session u128 + 64-byte signature | 51 + 64 = **115** | 15 min | launcher |
 | Join ticket | v1, kid u16, issued u64, expires u64, nonce 16, account 16, session 16, server key 32 + 64 | 99 + 64 = **163** | 60 s | launcher, then the launch file, the game process and the game server |
-| License certificate | v1, kid u16, license id 16, server key 32, issued u64, expires u64, max_players u32 + 64 | 71 + 64 = **135** | 1 year (initial) | server operator, on disk |
 | Refresh token | random 32 bytes; the database stores SHA-256 of it | 32 | 30 days | launcher |
 | Email verification / reset secret | random 32 bytes; the database stores SHA-256 of it | 32 | 24 h / 30 min | the user's mailbox |
 
@@ -175,68 +173,49 @@ The session token **never reaches a game server or the game process**. It authen
 services, and only the launcher holds it. The game process receives one join ticket and asks the launcher for
 another if it needs one. §4 explains why the server gets a join ticket instead.
 
-### 3.2 Three kinds of admission, one decision point
+### 3.2 Who may join, one decision point
 
-| Mode | Who may join | Cap | Needs services |
-|---|---|---|---|
-| Licensed | players with a join ticket minted for this server's key | license `max_players`, 0 = uncapped | at join time only |
-| Developer | players with a developer-mode identity, or local identity | **8** | no |
-| Offline/LAN | local identity, same as developer | **8** | no |
+The operator says it in `[server] accounts`:
 
-The decision lives in `sixm_security::admission` and is called by `sixm-server` for every join, so it is
-testable without a game or a network. `sixm-server` is still the process that enforces it, exactly as
-[D9](../bootstrap/00-context.md) requires.
+| `accounts` | A player with a ticket | A player without one |
+|---|---|---|
+| `required` | is known by the account | is refused |
+| `optional` (default) | is known by the account | is a guest with the name they give |
+| `off` | is a guest: the ticket is not looked at | is a guest |
+
+A ticket that is there and not good is refused, also with `optional`: nobody becomes a guest without knowing. The
+number of places is `[server] max_players`, any positive number.
+
+The decision lives in `sixm_security::admission::Gate` and is called by `sixm-server` for every join, so it is
+testable without a game or a network. It needs no word from the services.
 
 ### 3.3 Keys, rotation and what is embedded
 
-The services sign with Ed25519 keys identified by a `u16` key id, in **two purpose-separated sets** —
-this split is what makes rotation arithmetic possible:
-
-| Set | Signs | Longest artifact | Retire a `kid` only after |
-|---|---|---|---|
-| Auth (`kid` allocation from 1) | session tokens (15 min), join tickets (60 s) | 15 min | last issuance + 15 min + 1 day grace (initial, tune in M8-015) |
-| License (`kid` allocation from 32768) | license certificates (1 year) | 1 year | every certificate it signed has expired or been re-signed, + 1 day grace |
-
-One shared set was the earlier text and it cannot work: a 1-day overlap retires the key that signed
-1-year certificates, and every offline server holding one stops verifying its own license. With the
-split, an auth rotation completes in about a day; a license rotation completes only when the last old
-certificate expires or every operator has re-fetched (operators fetch on rotation, §5, so in practice
-the re-sign path is the fast one). Each SixM release embeds the current public keys of both sets in
-`sixm-security::key`, so verification works offline. `GET /v1/signing-keys` returns both sets so a
-server or launcher that has been offline across a rotation can refresh without a release. Key
+The services sign session tokens (15 min) and join tickets (60 s) with Ed25519 keys identified by a `u16` key id.
+`kid` 0 is reserved. A key is retired after its last issuance + 15 min + 1 day grace (initial, tune in M8-015). Each
+SixM release embeds the current public keys in `sixm-security::key`, so verification works offline.
+`GET /v1/signing-keys` returns them as well, so that a server that is older than a key gets it without a release: with
+every heartbeat if it is on the list, once an hour if it is not and has services, and never if it has none. Key
 compromise is not rotation: see the runbook in §13.
 
 **Rotation runbook.** Rotation is a deploy action plus a release; there is no code path that retires a
 key on its own in v1.
 
-1. Generate a new Ed25519 keypair offline and assign it the next free `kid` in the set being rotated:
-   auth `1..=32767`, license `32768..=65535` (`AUTH_KID_MIN`, `LICENSE_KID_MIN`). Never reuse a retired
-   `kid`.
-2. Publish its public key under the new `kid` in the next release by adding it to
-   `sixm-security::key::PublicKeySet::embedded()` and its checked-in fixture
-   (`crates/core/security/tests/fixtures/embedded_keys.toml`: `purpose`, `kid` and `public_key`;
-   never commit a production private seed — `seed` is optional and test-only), and add its secret to
-   the services config outside the repository. Signing picks the newest `kid` for the artifact's
-   purpose (`SigningKeys::sign_for`: the largest loaded `kid` in that purpose's range), so auth and
-   license rotations are independent and new artifacts use the new key while the old key remains
-   loaded for verification.
-3. Keep the old key loaded and embedded until its `retired_at` deadline: an auth `kid` at
-   `auth_retired_at(last_issuance)` — last issuance + 15 min (900 s,
-   `AUTH_ARTIFACT_LIFETIME_SECS`) + the 1-day grace; a license `kid` at
-   `license_retired_at(last_certificate_expiry_or_resign)` — once every certificate it signed has
-   expired or been re-signed, + the same 1-day grace. The 1-day overlap is **86,400 s**
-   (the constant `RETIRED_KEY_OVERLAP_SECS = 86_400` the code reads).
-4. At or after `retired_at`, retire it: remove the old public key from the embedded set and fixture,
-   remove its secret from the services config, and ship the next release with the `kid` gone.
-   Verification then fails closed with `UnknownKid` for artifacts signed by the retired `kid`.
-5. A server or launcher offline across the whole overlap window cannot verify new artifacts after the
-   old `kid` is removed: once it can reach the services it refreshes through `GET /v1/signing-keys`
-   (the same `KeyList` encoding the heartbeat ack carries) and replaces its key set; the endpoint and
-   `PublicKeySet::embedded()` carry the same `kid`s and keys (`signing_keys_matches_embedded`).
+1. Generate a new Ed25519 keypair offline and give it the next free `kid`. Never reuse a retired one.
+2. Add its public key to `sixm-security::key::PublicKeySet::embedded()` and to its checked-in fixture
+   (`crates/core/security/tests/fixtures/embedded_keys.toml`; never commit a production private seed — `seed` is
+   optional and test-only), release, and add its secret to the services config outside the repository. Signing picks
+   the largest loaded `kid`, while the old key remains loaded for verification.
+3. Keep the old key loaded and embedded until `auth_retired_at(last_issuance)`: last issuance + 900 s
+   (`AUTH_ARTIFACT_LIFETIME_SECS`) + 86,400 s (`RETIRED_KEY_OVERLAP_SECS`).
+4. After that, remove its public key from the embedded set and the fixture and its secret from the services config, and
+   ship the next release. Verification then fails closed with `UnknownKid`.
+5. A server or launcher that was offline across the whole overlap refreshes through `GET /v1/signing-keys` once it can
+   reach the services (the same `KeyList` encoding the heartbeat ack carries); the endpoint and
+   `PublicKeySet::embedded()` carry the same keys (`signing_keys_matches_embedded`).
 
 Clock skew on expiry checks is per artifact, `min(60 s, lifetime / 6)` (initial, tune in M8):
-session token 60 s (900/6 = 150, capped), join ticket 10 s (60/6), certificate 60 s (its real
-protection is the services' own expiry check at mint/registration time, §5–§6). A single flat 60 s
+session token 60 s (900/6 = 150, capped), join ticket 10 s (60/6). A single flat 60 s
 allowance on the 60-second ticket would triple its usable window (issued−60 s to expiry+60 s) and
 quietly defeat the revocation-within-a-minute property of §4.
 
@@ -244,11 +223,11 @@ quietly defeat the revocation-within-a-minute property of §4.
 
 Three designs were on the table.
 
-| Design | Join cost | Fails how | Licensing |
+| Design | Join cost | Fails how | Trust |
 |---|---|---|---|
-| Online introspection: the server asks the services about each player at join | one round trip per join, on the join path | services down means no joins (violates property 1) | services can refuse |
-| Offline check of the long-lived session token | none | revocation only after expiry; the token names no server, so any licensed server accepts any player's token | services issue tokens to players, not to servers: no license gate |
-| **Offline check of a per-server, short-lived join ticket** (chosen) | one round trip **when the ticket is requested**, before the handshake | ticket expires in 60 s, so revocation is visible within a minute | the services only mint tickets whose `server key` field matches an active license |
+| Online introspection: the server asks the services about each player at join | one round trip per join, on the join path | services down means no joins (violates property 1) | the server learns who it asks about |
+| Offline check of the long-lived session token | none | revocation only after expiry; the token names no server, so any operator could use a player's token at every other server | none |
+| **Offline check of a per-server, short-lived join ticket** (chosen) | one round trip **when the ticket is requested**, before the handshake | ticket expires in 60 s, so revocation is visible within a minute | a ticket is worth nothing at any other server |
 
 The chosen design puts the services round trip where it can be refused — at ticket issue — and keeps it off
 the handshake. It also means the game server never holds a long-lived player credential, which satisfies
@@ -268,11 +247,11 @@ so a ticket captured before a server restart can be replayed once after it withi
 residual is accepted and stated in [security.md](security.md) §13; persisting nonces would put a
 database write on every join to close a 60-second window.
 
-A licensed server that has been delisted or revoked keeps verifying tickets it already accepted; it stops
-being able to *get* new ones within the ticket lifetime of the last mint.
+The services mint a ticket for any server key: a server that is off the list, or was never on it, checks accounts all
+the same.
 
 The credential travels in the `Hello` field `ticket_len` + `ticket` of [networking.md](networking.md): the join
-ticket (163 B) in licensed mode, absent in developer mode, where `dev_name` names the player.
+ticket (163 B) of a player with an account, and `dev_name`, which names a guest.
 
 ### 4.1 Per-server ban list
 
@@ -286,7 +265,7 @@ the code existed with nothing producing it. There is no shared or global ban lis
   past that has a moderation operation, not a bigger file. Writes are atomic (temp file + rename)
   under one lock; a corrupt file fails the boot with the parse error named, never silently empties the
   list — a ban list that vanishes on a typo is worse than a server that refuses to start.
-- **Subject.** Licensed mode: the 16-byte `AccountId` from the verified ticket — stable, unforgeable,
+- **Subject.** The 16-byte `AccountId` from the verified ticket — stable, unforgeable,
   and the only identity the services vouch for. Developer/offline mode: the persisted 16-byte local
   id (§11), recorded with the display name at ban time for the operator's benefit. A name-only ban is
   not offered: names are client-chosen and changeable, so a name ban is a suggestion an attacker
@@ -308,7 +287,7 @@ the code existed with nothing producing it. There is no shared or global ban lis
 - **Privacy.** A ban entry never leaves the server. The services see only the resulting absence of a
   join. Operators see only the `AccountId` already in their own ticket log — never an email (§7).
 - **Built so far (M8-020): accounts.** The `Hello` carries no local id yet (open question 10), so a
-  server without a license bans nobody and says why. The console takes the number of a player as the
+  guest cannot be banned, and the console says why. The console takes the number of a player as the
   log has it (`player joined session=3 ... account=...`), a name or an account id, also of one of the
   last 256 players who left:
 
@@ -328,83 +307,41 @@ the code existed with nothing producing it. There is no shared or global ban lis
   operator's (the project's) decision, recorded as such. A shared list can be revisited only by a
   new ADR with an appeal process designed first.
 
-## 5. License keys
+## 5. The identity of a server
 
-Three separate objects, deliberately not conflated:
+An Ed25519 keypair that `sixm-server` makes at its first start, in `server-identity.toml` beside the config (mode 0600
+on Unix, owner-only ACL on Windows). Nobody hands it out and nobody can take it away. The private half never leaves the
+machine, so a compromise of the services cannot pass for an honest server. The public half
 
-1. **License key** — a 32-byte random secret, shown once to the operator, stored as SHA-256. It authorises
-   requests about *that* license: fetch a certificate, rotate the bound key. It is never used to sign
-   anything and never leaves the operator's machine after issuance.
-2. **Server identity key** — an Ed25519 keypair **generated on the server machine**, private key never
-   transmitted. Its public half is what a certificate binds and what signs heartbeats.
-3. **License certificate** — the services' signature over `license id, server key, validity, max_players`.
-   Public data. This is what the server presents as proof of license, and what makes "only licensed servers
-   validate central sessions" mechanical.
+- is the key of its QUIC certificate, which players pin ([security.md](security.md) §7.3);
+- is what a join ticket is for (§4);
+- signs what the server says to the master list (§6), whose id for it is the first 16 bytes of the SHA-256 of the key.
 
-Generating the identity keypair locally is the point: the services never hold a secret that can impersonate
-a server, so a services compromise cannot forge heartbeats for honest servers.
+A file that is there and has no key in it stops the start: it may be the damaged only copy. An operator who loses the
+key gets a new one by moving the file away, and players are warned that this is another server.
 
-The glossary in [README.md](README.md) now follows this (§5): the license key authorises requests about
-its own license (fetch a certificate, rotate the bound key) and signs nothing; the certificate is what
-lifts developer mode and lists the server; and heartbeats are signed by the server identity key, not by
-either of them.
+**What a server says to anybody** is `GET /info.json` (`sixm_security::services::info`), on the TCP port with the number
+of its UDP port: name, description, region, tags, players, places, whether players need an account, version, protocol,
+game build and public key. No names or addresses of players. 64 answers at a time, 5 s and 8 KiB for each request, so
+whoever floods it takes nothing from the game. It is plain HTTP, and nothing in it is trusted
+([ADR-0041](decisions/0041-open-servers.md)). `[server] public_info = false` turns it off. The launcher asks when a
+player types an address, and once more before the start of the game, to know whether a ticket is needed.
 
-**Issuance.** An administrator creates a license over the operator API (v1: manual, by the project owner;
-the gating policy is open question 4), receiving a license key. On the server machine,
-`sixm-server --issue-license` generates the identity keypair, calls
-`POST /v1/licenses/certificates` with the license key and the public key, and writes
-`sixm-license.toml` (mode 0600 on Unix, owner-only ACL on Windows). Two public keys per license are allowed
-at once during rotation, for a **7-day window** (initial, tune in M8-004): long enough for an operator
-to restart and re-heartbeat, short enough that a lost identity key stops working within a week even if
-nobody checks. The window is recorded per license (`previous_until`, §3 data).
-
-The command reads the license key from its standard input: every program on the machine can read an
-argument. A `sixm-license.toml` that is there keeps its identity key, and with it the fingerprint that
-players pinned; only the certificate is new. One that cannot be read is left alone, because the key in it
-may be the only copy.
-
-**Revocation** sets `license.status = revoked` with a reason. Effects, in order of speed: (a) no new join
-tickets are minted for that key — immediate, at the next ticket request; (b) the listing disappears from
-the browser — immediate, because browse filters on active licenses (§7) and revocation also clears
-`listed`; (c) the server itself learns of it at its next heartbeat (≤ 30 s later, if the server can
-reach the services), delists itself and drops to developer mode for new joins; if it cannot reach the
-services it keeps its last known state until it can (property 1). The often-quoted "revoked delists
-within one heartbeat interval" is effect (c) only; effects (a) and (b) are immediate and are what a
-player in the browser experiences. (d) Already-connected players stay. That last choice is deliberate (property 1) and is the
-one place where "revoked" is not "disconnected"; the server refuses new joins instead, and §6.5 explains the
-count-down to the cap. It needs the owner's confirmation (open question 5).
-
-**Operator loss of the identity keypair** means generating a new one and requesting a new certificate with the
-same license key; the old public key stops being accepted at the next heartbeat. No grace window: a rotation
-is an operator action, taken on purpose.
-
-**Admin token.** The privileged credential above is a 32-byte random secret read from the environment
-(`SIXM_SERVICES_ADMIN_TOKEN`), never from the config file, never logged, compared in constant time.
-Rotation is a restart with a new value (v1); the blast radius of a leaked token is license issuance and
-revocation, which is why there is exactly one such token, held by the project owner, and why §13's
-key-compromise runbook covers it. (M8-004 asked what shape this has; this paragraph is the answer.)
-
-**`[admission] mode = "auto"`** is decided in this order: no license file is developer mode; a certificate
-that verifies with the embedded keys is licensed mode; one that another key signed is checked once more
-with `GET /v1/signing-keys`, if `[services]` allows it (§3.3 step 5); everything else, an expired one too,
-is developer mode with the reason in the log. With `mode = "licensed"` the server does not start instead.
-The identity key of the file is the certificate key of the server in every mode.
-
-**Developer mode** is the absence of a valid certificate: no `sixm-license.toml`, an expired one, or one that
-fails verification against the embedded key set. The server logs the reason it is in developer mode, never
-"guesses" a license, and caps at 8 players. The cap is a single constant in `sixm_security::admission`, and
-the server refuses the ninth join with a message the client shows verbatim.
-
-D9 accepts that a fork can delete the constant. §12 states plainly what remains enforceable.
+**Admin token.** The routes for the project owner need a 32-byte random secret read from the environment
+(`SIXM_SERVICES_ADMIN_TOKEN`), never from the config file, never logged, compared in constant time. Rotation is a restart
+with a new value (v1). Whoever has it can moderate the list, end sessions and read reports, which is why there is
+exactly one, and why §13's key-compromise runbook covers it.
 
 ## 6. Master list and heartbeat
 
 ### 6.1 Registration
 
-`POST /v1/servers` with the license certificate, the server's public key, name, address, region, tick rate,
-protocol version and tags, signed by the identity key. The master list verifies the certificate and signature,
-checks the license is active, and stores one row per license. Registration is idempotent: repeating it
-updates the row and returns the same `server id` (= license id).
+`POST /v1/servers` with the server's public key, name, address, region, tick rate, protocol version, places, account
+rule and tags, signed by the identity key. The master list verifies the signature and stores one row per key. Any key
+is welcome: a network may bring 10 new ones a day (initial), and a server that is off the list for 90 days is
+forgotten, unless a moderation decision or a report has to outlast it. Registration is idempotent: repeating it updates
+the row and returns the same `server id` (§5). A server registers if its config has `[server] address` and
+`[services] base_url`.
 
 That public key **is** the server's QUIC certificate key (one keypair, §5, [security.md](security.md) §7.3):
 the server presents a self-signed certificate made with the identity key, so the fingerprint the client
@@ -436,6 +373,7 @@ pub struct Heartbeat {
     pub sequence: u64,            // 8 B, only goes up; a server starts at its Unix time in ms
     pub players_online: u16,      // 2 B
     pub max_players: u16,         // 2 B
+    pub accounts: Accounts,       // 1 B: required, optional or off
     pub tick_rate: u8,            // 1 B
     pub protocol_version: u16,    // 2 B
     pub address: String,          // 1 + up to 64 B, e.g. "203.0.113.7:30120" or "[2001:db8::1]:30120"
@@ -462,17 +400,17 @@ Arithmetic at 2 000 listed servers, the initial target:
   first wall (20,000 listings × 230 B = 4.6 MB scanned per unfiltered query path, §7), which is why
   ADR-0035's triggers name browse p99 and listed-server count, not heartbeat rate.
 
-The response is a small `bitcode` `HeartbeatAck { listed: bool, license: LicenseState, next_interval_s: u16,
-signing_keys: Option<KeyList> }`, so revocation and interval changes reach the server without a deploy.
+The response is a small `bitcode` `HeartbeatAck { listed: bool, next_interval_s: u16, signing_keys: Option<KeyList> }`,
+so new keys and interval changes reach the server without a deploy.
 
 ### 6.3 Delisting
 
-- A heartbeat never puts a server back on the list. `listed: false` with an active license tells it to register
+- A heartbeat never puts a server back on the list. `listed: false` tells it to register
   again.
 - Automatic: no heartbeat for 90 s (three intervals) → `listed = false` by the sweeper. The browser filters
   on `last_heartbeat_at > now - 90 s` anyway, so the sweeper only tidies the table and the metric.
 - Operator: `POST /v1/servers/{id}/delist`, signed, clears `listed` until the next registration.
-- Revocation: as in §5, the heartbeat ack carries `LicenseState::Revoked` and the server delists itself.
+- Moderation: §6.4 item 8. The server itself goes on as before, and players still join by address.
 
 ### 6.4 Anti-spoofing
 
@@ -481,8 +419,8 @@ A listing is worth spoofing because the browser sends players to an address. Con
 1. Registration and heartbeats are signed by the identity key, and a heartbeat signed by any other key is
    rejected: `server_id` is bound to `public_key` in the row.
 2. The advertised address is inside the signed payload, so an attacker cannot move an honest server's players
-   elsewhere. Only the license holder can change its own address, and abuse is a revocation decision, not a
-   parser problem.
+   elsewhere. Only the holder of the key can change its address, and abuse is a decision of moderation, not a
+   parser problem. Nobody checks that the server is at the address it names (ADR-0041).
 3. The observed source IP is recorded next to the advertised address. A mismatch is not an error (NAT, proxy,
    relay) but it is counted per server and surfaced in the abuse metric. It is a metric only — an
    earlier draft delisted after three sightings, which punishes exactly the relay/NAT-shaped servers
@@ -491,13 +429,11 @@ A listing is worth spoofing because the browser sends players to an address. Con
 5. Name and region are the operator's own strings; the browser marks nothing as "official". There is no
    verified-name tier in v1 (open question 7). The reserved-name refusal at registration (§6.1) is the
    only name control; it does not make any listed name trustworthy.
-6. A captured license certificate is worthless alone: registration must be signed by the identity key
-   the certificate binds (§5), and the private half never leaves the server. Certificate replay is
-   therefore a non-attack — the presenter would still need the key, at which point they are the operator.
+6. A new key is free, so a server that was taken off can come back under another one. The limit of new servers for
+   each network makes that slow, not impossible.
 7. **Player counts are self-reported.** The heartbeat's `players_online` is the operator's number; the
    services cannot observe a game session (property 1) and do not pretend otherwise. Bounds that exist:
-   a capped license (`max_players != 0`) refuses counts above the cap at heartbeat and refuses ticket
-   mints at the cap (§4); a count that jumps by more than the cap headroom between heartbeats, or sits
+   a count above `max_players` is refused at heartbeat, and no ticket is minted for a full server; a count that jumps by more than the cap headroom between heartbeats, or sits
    permanently at a round suspicious maximum, increments an `implausible_count` metric. Repeated
    implausibility flags the listing for moderation (item 8). Fake counts buy a server a higher browser
    sort position and nothing else — players still discover the truth by joining — so the control is
@@ -509,14 +445,13 @@ A listing is worth spoofing because the browser sends players to an address. Con
    timestamp; retention 90 days (§10). Thresholds (initial): 5 distinct reporters in 7 days flags the
    listing (browser shows it with a "under review" marker? No — v1 hides flagged listings from browse
    until reviewed, because a flagged impersonation server is exactly the one players must not be sent
-   to meanwhile); an operator (project admin token, §5) clears the flag, delists, or revokes the
-   license — revocation is the takedown of last resort and also kills ticket minting, which delisting
-   alone does not (§5). Listing moderation state is a column (`listing.server.moderation`: 0 ok,
+   to meanwhile); an operator (project admin token, §5) clears the flag or delists.
+   That is all we can do to a server, on purpose (ADR-0041). Listing moderation state is a column (`listing.server.moderation`: 0 ok,
    1 flagged, 2 delisted-by-moderation), never exposed in browse responses beyond presence/absence (§7).
 
 What M8-023 built of items 7 and 8:
 
-- A count above the cap of the license is refused, not lowered. A rise of 32 players or more that is also
+- A count above the places of the server is refused, not lowered. A rise of 32 players or more that is also
   at least half of the server's size increments `sixm_services_implausible_counts_total`. That is only a
   metric: it does not flag the listing, because a server that restarts fills up as fast. A count that
   stays at a round maximum is not looked at.
@@ -529,13 +464,6 @@ What M8-023 built of items 7 and 8:
 The launcher trusts listings because it reaches the services over TLS, with a certificate that the
 system trusts; it does not need a per-listing signature (`launcher.md`).
 
-### 6.5 Developer-mode and revoked servers on the list
-
-Neither appears: a developer-mode server cannot register (no certificate), and a revoked one vanishes
-from browse at once (§5 effects a–b) while its own delist-and-fallback completes at its next heartbeat
-(effect c). A revoked server that still has more than 8 players connected keeps them, refuses new
-joins (§5), and the count-down to the cap is the operator's problem to manage; the server logs the numbers.
-
 ## 7. Server browser API
 
 The launcher reads the browser ([launcher.md](launcher.md)); the in-game browser (M7) shows the page the
@@ -544,12 +472,10 @@ Full endpoint list in the implementation plan, part 3. Semantics:
 
 - `GET /v1/servers` returns a page of listings, 50 per page: `page` from 0, filters `region`, `tag`,
   `protocol` and `name` (a part of the name, in upper or lower case), and `sort` by `players` (the default) or
-  by `name`. **Only servers whose heartbeat is younger than 90 s and whose license is active and bound to the
-  key that registered.** The answer says whether another page follows, not how many there are.
+  by `name`. **Only servers whose heartbeat is younger than 90 s and that moderation did not hide.** The answer says whether another page follows, not how many there are.
 - `GET /v1/servers/{server key}` returns the detail document: the `info` JSON the server publishes (at most
   1 KiB) and its digest. A client that sends the digest back as `?digest=` gets `204` and no body while the
-  detail is the same. The server is named by its public key, because its id is the id of the license, which
-  nobody else is told.
+  detail is the same. The server is named by its public key.
 - Both answer in `bitcode`; `?format=json` is there to read an answer by eye.
 - Size: one listing encodes in ≤ 230 B (name 64 + address 64 + region 8 + two counts 4 + protocol 2 + tags 32
   + last seen 8 + public key 32, and their lengths; 225 B measured). A page of 50 is ≤ 11.5 KB (10.2 KB
@@ -557,7 +483,7 @@ Full endpoint list in the implementation plan, part 3. Semantics:
   17 GB/day ≈ 530 GB/month (initial). A region of 16 characters and eight tags of 16 are allowed and make a
   listing longer than that.
 - Field visibility is a privacy decision: a listing exposes name, address, region, tags, counts, protocol
-  version and the server's **public** key. It never exposes the operator's email, the license id, the source
+  version and the server's **public** key. It never exposes the source
   IP, or the retry/abuse counters.
 
 ## 8. Rate limits and abuse controls
@@ -577,7 +503,7 @@ trust, and anybody else can write the header.
 | `POST /v1/sessions/revoke` | 30/h per account | idempotent, listed in the launcher's session panel |
 | `POST /v1/accounts/password-resets` | 3/h per account, 10/h per IP | each one sends mail; the account limit is the anti-harassment control |
 | `POST /v1/join-tickets` | 20/min per account, 60/min per IP | joining and retrying costs a handful; 20 covers a server-restart loop |
-| `POST /v1/servers` | 10/h per license | registration is a restart-time action |
+| `POST /v1/servers` | 10/h per server, 10 new servers a day per network | registration is a restart-time action |
 | `POST /v1/servers/{id}/heartbeat` | 6/min per server | nominal is 2/min, three times headroom for a clock-skewed or restarted process |
 | `POST /v1/server-reports` | 5/day per account, 20/day per IP | §6.4 item 8: enough for a genuine report, too slow to brigade |
 | `POST /v1/reports/diagnostics` | 5/h and 10/day per account (§8.1) | a human files a handful of reports; the cap is what stops the upload endpoint becoming free storage |
@@ -617,7 +543,7 @@ path is the password reset, which needs the mailbox anyway. See [security.md](se
 
 Denial of service on the services themselves (beyond per-route buckets): request timeout 5 s
 (initial, §3 config), header count/size caps at the HTTP layer, heartbeat verification ordered
-cheapest-first (body cap → license lookup → signature → sequence), and the argon2 semaphore as the
+cheapest-first (body cap → server lookup → signature → sequence), and the argon2 semaphore as the
 memory backstop (§3). Volumetric floods are a hosting problem, not an application one
 ([security.md](security.md) §1) — but nothing in this section may make one cheaper to mount.
 
@@ -662,13 +588,11 @@ of the export action.
 | Argon2id password hash | yes | no | no |
 | Refresh token (hashed) | yes | no | the plaintext, for its own session |
 | Services Ed25519 signing key | **only here** | no | never (public keys only) |
-| License key secret | hash only | yes, shown once | no |
 | Server identity private key | never | yes, on disk | no |
 | Join ticket | mints it, stores nothing (no nonce record) | receives it as a bearer artifact | the launcher requests it; the launch file carries it to the game process |
 | Player session token | mints it | **never sees it** | the launcher holds its own; never the game process |
 
-Rules that follow: no endpoint returns another account's data; the license key is displayed exactly once and
-stored as a hash; tokens and emails never appear in logs (the `tracing` layer redacts the `Authorization`
+Rules that follow: no endpoint returns another account's data; tokens and emails never appear in logs (the `tracing` layer redacts the `Authorization`
 header and the `token` field by name, and a test asserts it); mail outbox payloads hold a live secret
 only until send, at which point the worker clears `payload` in the same transaction that stamps
 `sent_at`, or gives the mail up (M8-011/M8-016 — a sent verification secret sitting in `mail_job` for an hour is a credential
@@ -689,7 +613,7 @@ up to an hour after its time.
 | Access token | never stored | self-contained |
 | Client IP on a session | truncated to /24 (IPv4) or /64 (IPv6) at write, gone with the row after 30 days | abuse attribution without a full address trail |
 | Heartbeat source IP | truncated; only ever the *last* observed value, overwritten each heartbeat; cleared 7 days after the last heartbeat of a server that left the list | there is no history to retain — a live row's observed IP is current operational data, and "nulled after 7 days" on a live row would be overwritten 30 s later (M8-016 wording corrected to this) |
-| Operator email on a license | while the license exists; the license row itself is kept after revocation for audit, email nulled 30 days after revocation | the column needs a rule or it has none (M8-004/M8-016 asked); audit keeps ids and dates, not addresses |
+| A server that left the list | 90 days, unless a moderation decision or a report has to outlast it | a new registration brings it back |
 | Diagnostics reports (§8.1) | 30 days, then deleted with metadata | user-submitted logs; the shortest life that still allows a support conversation |
 | Server reports (§6.4 item 8) | 90 days | enough for a moderation backlog; reporter account ids are personal data on the same clock |
 | Ban entries (§4.1) | on the operator's server, not the services | expiry is the operator's field; the services hold nothing to retain |
@@ -703,35 +627,24 @@ No third-party analytics, no ad identifiers, no fingerprinting; the launcher ([l
 sends nothing the services did not ask for. A data export and a privacy page are release-blocking and are
 owned by M8-022 (§13) — code (the export) plus documents (the pages), neither of them optional.
 
-## 11. Offline and LAN mode
+## 11. Without the services
 
-`sixm-server` runs with `[services] enabled = false` (the default in the developer profile): no registration,
-no heartbeat, no tickets. Combined with `[admission] mode = "developer"` (M3, dev auth mode) nothing leaves
-the machine.
+That is the default: `[services]` has no `base_url`, or `enabled = false`. Nothing leaves the machine but the game itself
+and `/info.json`. Players join by address, and as many as `max_players` says. Tickets are still checked with the
+embedded keys, so accounts work as long as the launcher of the player reaches the services. A LAN server sets
+`accounts = "off"`.
 
-- Identity: the server assigns a random 16-byte local id per player and, if the operator sets
-  `[admission] join_secret`, requires the client to present it so a LAN server is not open to the street.
-- Persistence: local ids are stored in the client's config dir so a player keeps their progress on that
-  server across sessions. They are not authenticated beyond the shared secret, and the client can regenerate
-  one. Acceptable because a developer-mode server is not on the master list and its data is the operator's own
-  problem (open question 10 asks whether the owner wants them signed with the server's identity key instead;
-  that would make them unforgeable but still local).
-- Cap: still 8, still enforced (§3.2).
-- Consequences stated in the server log and the launcher: no central accounts, no browser listing, no
-  cross-server identity.
-
-Transition when the services come back: a licensed server restarts into licensed mode, or sends its first
-heartbeat and gets listed within one interval. Nothing is migrated; nothing was stored centrally.
+A guest is known by a name, and nothing proves it. Rights and bans that have to hold need an account.
 
 ## 12. What a fork can and cannot bypass
 
-The code is public ([ADR-0040](decisions/0040-noncommercial-license.md), [ADR-0009](decisions/0009-server-licensing.md)), so
+The code is public ([ADR-0040](decisions/0040-noncommercial-license.md), [ADR-0041](decisions/0041-open-servers.md)), so
 this is a description, not a defence. The license forbids commercial use without an agreement, for a fork
 as well; that is for a court, and nothing here depends on it.
 
 **A fork can:**
 
-- Remove or raise the 8-player cap. It is one constant in `sixm_security::admission`.
+- Change every limit of the server.
 - Run without the services entirely, and implement its own accounts, its own master list and its own browser;
   the crate boundary (`sixm-security::services`) is where its code would go.
 - Run unlisted with any number of players, and patch its client to ignore its own lack of a ticket.
@@ -739,23 +652,15 @@ as well; that is for a court, and nothing here depends on it.
 
 **A fork cannot:**
 
-- **Appear on the SixM master list.** Registration and heartbeat need a services-signed certificate for a
-  public key the master list knows; a fork has no certificate, so the API has nothing to accept. Its own list
-  is its own.
-- **Validate central sessions.** A join ticket is only minted when the requested server key matches an active
-  license. Without one, the services refuse, and a self-signed ticket fails verification against the embedded
-  key set in every unmodified client.
-- **Forge tokens or certificates.** Those need the services' Ed25519 private keys, which never leave the
-  services (`sixm-security::key` on the other side of the process holds public keys only).
-- **Impersonate a listed server.** Heartbeats and registrations are signed by the identity key bound to the
-  license, and the advertised address is inside the signature (§6.4).
-- **Keep a revoked license working.** Ticket minting and browser visibility stop at once; the
-  server's own delist-and-fallback lands at its next heartbeat (§5).
+- **Validate accounts it should not.** A ticket is for one server key and lives for 60 s. No server gets to know a player
+  who did not go there, and a self-signed ticket fails verification at every other server.
+- **Forge tokens.** Those need the services' Ed25519 private keys, which never leave the services
+  (`sixm-security::key` on the other side of the process holds public keys only).
+- **Impersonate another server.** Heartbeats and registrations are signed by the identity key of the server, and the
+  advertised address is inside the signature (§6.4).
 
-**A licensed operator can** run a patched binary: a certificate names a public key, not a binary hash, and
-a check of the binary can be patched out as well. The remedy is revocation, not verification. This
-is the accepted residual risk of [ADR-0009](decisions/0009-server-licensing.md) and it is written here so it
-is not rediscovered as a surprise.
+A fork can use our master list and our accounts like any other server, and can be taken off the list like any other
+(§6.4). It can lie about its players and its version; nothing can check a binary from outside.
 
 ## 13. Operations
 
@@ -774,7 +679,7 @@ two-person team, stated so nobody improvises it during an incident. The steps ar
   > 50 events/5 min; mail queue oldest job > 1 h; disk > 80 %. Ticket everything else. An alert
   with no runbook line is deleted, not kept.
 - **Backup and restore.** PostgreSQL: one `pg_dump` a day (`ops/backup.sh`), kept 14 days, **RPO 24 h, RTO 4 h**
-  (initial — accounts and licenses are re-creatable painfully, listings re-register themselves, so
+  (initial — accounts are re-creatable painfully, listings re-register themselves, so
   the database is the asset; a day-old restore loses a day of accounts, which is stated on the
   privacy page, not discovered). A base backup with WAL archiving would lose less, and the RPO does not ask for
   it. **Restore drill**: `ops/restore.sh` restores into a new database and the M8-019 exit flow runs
@@ -787,14 +692,11 @@ two-person team, stated so nobody improvises it during an incident. The steps ar
   sessions unaffected — property 1 is the incident headline), one owner, one timeline log, comms on
   the status page within 1 h for sev-1. Post-incident note in the runbook with the
   timeline; repeated causes become issues, not lore.
-- **Key-compromise runbook.** Services signing keys (both sets, §3.3): on suspected compromise,
-  (1) publish a new `kid` per set and stop signing with the old, (2) ship/embed the new public keys —
-  for auth keys this needs a launcher+server release, which is why the sets are separate and a
-  license-key compromise does not also burn session trust, (3) force-rotate: license operators
-  re-fetch certificates (old license `kid` stops verifying at the §3.3 deadline, accelerated by
-  retiring it in a release), (4) treat every unexpired session/ticket artifact as forged and
-  revoke all sessions (`POST /v1/sessions/revoke-all`). Admin-token compromise: rotate
-  (§5), revoke licenses issued since the suspected window, audit `license` rows by `issued_at`.
+- **Key-compromise runbook.** The services signing key (§3.3): on suspected compromise,
+  (1) publish a new `kid` and stop signing with the old, (2) ship the new public key in a launcher+server release,
+  (3) treat every unexpired session/ticket artifact as forged and revoke all sessions
+  (`POST /v1/sessions/revoke-all`). Admin-token compromise: rotate (§5), and undo the moderation decisions since the
+  suspected window. The identity key of a server is its operator's: they move the file away and tell their players.
   Update-signing and resource-publisher keys are other people's runbooks
   ([ADR-0027](decisions/0027-release-signing.md), [security.md](security.md) §9) — named here so the
   boundary is explicit.
@@ -806,6 +708,9 @@ two-person team, stated so nobody improvises it during an incident. The steps ar
   disabling for ToS abuse (§4.1) needs this page to exist before it is used on anyone. Drafts are in [`docs/legal`](../legal/).
 
 ## Implementation plan
+
+This is the plan as it was carried out. [ADR-0041](decisions/0041-open-servers.md) took the parts about licenses out
+again: `license.rs`, `license.*`, `--issue-license` and `AdmissionMode` are gone, and migration 0010 drops the tables.
 
 ### 1. Crates and modules
 
@@ -828,8 +733,7 @@ crates/core/central/
     signing.rs               loads the services' Ed25519 keys by kid; the only place that signs
     account.rs               register, verify email, login, lockout, password reset, argon2id params
     session.rs               access token mint, refresh rotation and reuse detection, revoke
-    license.rs               license key issuance, certificate signing, rotation, revocation
-    ticket.rs                join ticket issuance; the license gate lives here
+    ticket.rs                join ticket issuance
     report.rs                upload, scan and storage of diagnostics reports
     retention.rs             the hourly pass that deletes what §10 says
     listing.rs               server registration, heartbeat verification, delisting, sweeper task
@@ -839,7 +743,7 @@ crates/core/central/
     migrations/
       0001_account.sql       account.* schema
       0002_session.sql       session.* schema
-      0003_license.sql       license.* schema
+      0003_license.sql       license.* schema, dropped by 0010
       0004_listing.sql       listing.* schema
       0005_ticket.sql        index for the license lookup of a join ticket
       0006_mail.sql          when a mail is tried again, when a password changed
@@ -1136,11 +1040,8 @@ anything carrying a credential:
 | POST | `/sessions/refresh` | refresh token | rotate, return a new access token |
 | POST | `/sessions/revoke` | access token | revoke this session |
 | DELETE | `/account` | access token | soft-delete, then hard delete after 30 days; answers `recoverable_until` (JSON) |
-| POST | `/licenses` | admin token | issue a license key (v1: manual) |
-| POST | `/licenses/certificates` | license key | sign a certificate for a public key; rotate |
-| POST | `/licenses/{id}/revoke` | admin token | revoke with a reason |
 | POST | `/join-tickets` | access token | mint a 60 s ticket for one server key |
-| POST | `/servers` | license certificate + identity signature | register or update a listing |
+| POST | `/servers` | identity signature | register or update a listing |
 | POST | `/servers/{id}/heartbeat` | identity signature | heartbeat (§6.2) |
 | POST | `/servers/{id}/delist` | identity signature | leave the list until re-registration |
 | GET | `/servers` | none | browse: page, filters, sort |
@@ -1148,27 +1049,26 @@ anything carrying a credential:
 | POST | `/server-reports` | access token | report a listing (§6.4 item 8) |
 | POST | `/reports/diagnostics` | access token | upload a diagnostics zip (§8.1); `201` with `report_id` (JSON) |
 | GET | `/reports/diagnostics/{id}` | admin token | the zip |
-| GET | `/signing-keys` | none | current `kid` → public key, both sets (§3.3), for rotation recovery |
+| GET | `/signing-keys` | none | current `kid` → public key (§3.3), for rotation recovery |
 | GET | `/healthz` | none | liveness and migration state, no version detail |
 
 `sixm-server` config additions:
 
 ```toml
-[license]
-path = "sixm-license.toml"        # missing file means developer mode; the log says why
-
-[services]
-enabled = true                    # false = offline/LAN mode, no registration and no heartbeat
-base_url = "https://services.sixm.example"   # no default; https:// unless it is this machine
-request_timeout_ms = 5000         # initial; a failed heartbeat is tried again after 5 s, 15 s, then every interval
-name = "My server"                # without a name and an address the server is not on the list
-address = "203.0.113.7:30120"
+[server]                          # all of it is the operator's: docs/guide/server-owner-guide.md
+name = "My server"
+description = ""
 region = "other"
 tags = []
+max_players = 32                  # any positive number
+accounts = "optional"             # required | optional | off
+public_info = true                # GET /info.json
+address = "203.0.113.7:30210"     # only for the master list; without it the server is not there
 
-[admission]
-mode = "auto"                     # auto | licensed | developer | offline; the order is in §5
-join_secret = ""                  # not built: `Hello` has no field for it
+[services]
+enabled = true                    # false: nothing is sent to anybody
+base_url = "https://services.sixm.example"   # no default; https:// unless it is this machine
+request_timeout_ms = 5000         # initial; a failed heartbeat is tried again after 5 s, 15 s, then every interval
 ```
 
 ### 4. Flows
@@ -1204,20 +1104,20 @@ address has an account, a mail brings a code that is good for 30 minutes and wor
 `POST /accounts/password-resets/{code}` with the new password sets it, ends the lock, uses up every other
 reset code, revokes every session, and tells the owner by mail. An unknown, used or old code is `400`.
 
-**F2 — A player joins a licensed server.**
+**F2 — A player with an account joins a server.**
 
 ```mermaid
 sequenceDiagram
     participant L as Launcher
     participant S as sixm-services
     participant C as Client DLL in the game process
-    participant G as Licensed server
+    participant G as Game server
     L->>S: POST /sessions
     S-->>L: access 15 min, refresh 30 d
     L->>S: GET /servers?region=eu
     S-->>L: listings incl. server public key
     L->>S: POST /join-tickets for that key
-    S->>S: license active and bound to that key
+    S->>S: session good, email confirmed, server not full
     S-->>L: join ticket 163 B, 60 s, single use
     L->>C: launch file: address and ticket
     C->>G: QUIC connect plus ticket
@@ -1225,10 +1125,9 @@ sequenceDiagram
     G-->>C: admitted as account id
 ```
 
-1. Browse (§7), pick a server, read its public key from the listing.
+1. Browse (§7) and read the public key from the listing, or type an address and read it from `/info.json` (§5).
 2. The launcher requests a ticket. Services check the access token and that its session was not ended since,
-   the license is `active` and has the requested key as its `server_key` (or as `previous_key`, during a
-   rotation), and `max_players` is not reached by the last heartbeat of a server that is on the list; mint the
+   that the email is confirmed, and that `max_players` is not reached by the last heartbeat of a server that is on the list; mint the
    ticket with a fresh nonce. This is the only services call on the join path, and the game process makes none
    ([security.md](security.md) §7.2).
 3. The launcher writes the address and the ticket to the launch file; the game process connects and the
@@ -1237,25 +1136,19 @@ sequenceDiagram
    `server_key == own identity key`, nonce unseen, `players_online < cap`. It records the nonce for 60 s,
    admits the player as `account_id`, and the game session begins with no further services traffic.
 
-Failure cases: no ticket but licensed mode → `MissingTicket`, the launcher requests one and rewrites the
-launch file once; expired ticket → `BadTicket(Expired)`, the game process reports `ticket_expired` and retries
+Failure cases: no ticket and `accounts = "required"` → `AccountNeeded`, and the launcher offers to sign in; no ticket
+from the services for a server that takes guests → the launcher asks whether to go as a guest; expired ticket → `BadTicket(Expired)`, the game process reports `ticket_expired` and retries
 once with a new ticket from the launcher, then a message; wrong server key (a ticket for another
 server) → `ServerKeyMismatch` and an audit log line; nonce seen → `TicketReused`, rejected and logged as
 possible theft; services unreachable at step 2 → the launcher offers the other servers and states why;
 services unreachable at step 4 → irrelevant, the check is offline; over cap → `OverCap` with the number.
 
-**F3 — A player joins a developer-mode server with no services.**
+**F3 — A guest joins a server.**
 
-1. The launcher sees the server is not in the list (direct connect by address), reads no access token.
-2. The client connects with a local identity: a 16-byte id from its config dir, or a fresh one, plus the
-   `join_secret` if the operator set it.
-3. The server is in `Developer` mode: `admit` checks the cap and the secret and returns the local id.
-4. Nothing leaves the machine except the QUIC session itself.
-
-Failure cases: ninth player → `OverCap { cap: 8 }`, shown verbatim; wrong or missing secret →
-`LocalIdRequired`/refused with one retry; the player expected central identity → the launcher says the server
-is in developer mode and their central account will not be used there; the operator later installs a license →
-restart in licensed mode, and local ids do not carry over (documented, no migration).
+1. The player types an address. The launcher shows what `/info.json` says of the server.
+2. With `accounts = "optional"` or `"off"` and nobody signed in, the game starts without a ticket.
+3. The client connects and gives a name. The first time, the player confirms the fingerprint of the server.
+4. The gate looks at the number of players, and the server at nothing else. The services hear nothing of it.
 
 **F4 — Expired access token.**
 
@@ -1268,17 +1161,11 @@ session in the chain and a mail to the account; services down during a game sess
 game continues (property 1), and the next API call refreshes or asks for a re-login; clock skew in the
 launcher → the launcher always trusts `expires_at` from the response, never its own clock.
 
-**F5 — Revoked license.**
+**F5 — A server is taken off the list.**
 
-1. The next heartbeat (≤ 30 s) returns `LicenseState::Revoked`.
-2. The server delists itself, logs the reason, switches admission to `Developer`, keeps playing users.
-3. Services refuse new tickets for that key at once, so new joins fail at F2 step 2 even before the server
-   hears the news.
-
-Failure cases: the server is offline when revocation happens → it discovers it on the first heartbeat after
-returning, and until then its tickets were already refused by the services; the server is a fork that ignores
-the ack → it stays delisted and its players cannot obtain tickets; more than 8 connected → they stay, new
-joins are refused until the count drops (§5).
+1. A maintainer decides `delist` (§6.4 item 8). The browser stops showing it at once.
+2. The server goes on, players still join by address, and accounts are still checked. Its heartbeats are answered with
+   `listed: false`.
 
 **F6 — Heartbeat loss.**
 
@@ -1384,11 +1271,11 @@ exit_run`, over HTTP against real services and a database. Each part of the crit
 | Criterion | Checked by |
 |---|---|
 | A player registers and logs in | `exit_run`: account, code from the outbox, login, refresh |
-| They see a licensed server in the browser | `exit_run`: one server on the page, with its key |
+| They see a server in the browser | `exit_run`: one server on the page, with its key |
 | They join it with a join ticket | `exit_run`: a ticket of 163 bytes, admitted once and refused the second time |
-| A server without a license is capped at 8 | `exit_run`: the eighth player gets in, the ninth does not |
-| It is absent from the list | `exit_run`: no license, no ticket; `browser::tests::unlicensed_absent` |
-| A revoked license delists within one heartbeat | `exit_run`: off the page and no ticket at once, "revoked" in the answer to the next heartbeat, then developer mode |
+| A server that nobody registered takes as many players as its operator says | `security/tests/admission.rs` and `apps/server/tests/public_info.rs`: the third player on a server for two is refused |
+| It is absent from the list | by reading: without `[server] address` it registers nowhere (`status` in `apps/server/src/main.rs`) |
+| A server that is taken off disappears at once | `browser::tests::a_hidden_server_is_absent` |
 
 Not done: the run by hand with the launcher and the game, its two times with a stopwatch, and the search for
 credentials in the logs of it.
@@ -1421,10 +1308,8 @@ credentials in the logs of it.
    `mail_from`, and the key in the variable that `mail_api_key_env` names. Without an endpoint, mail waits
    in the outbox. Still open: the choice of the provider, and a sending domain with SPF and DKIM.
 3. **Where the services code lives.** Resolved by [ADR-0024](decisions/0024-central-services-crate.md).
-4. Who may obtain a license: resolved. v1 keys are issued manually by the maintainers over the admin API;
-   self-service is Later and needs its own abuse design.
-5. Revoked license with more than 8 players: resolved. Connected players stay, new joins are refused, nobody is
-   kicked. Enforcement lives in the services (D9); punishing players for an operator's revocation buys nothing.
+4. Who may run a server: resolved. Anybody ([ADR-0041](decisions/0041-open-servers.md)).
+5. Revoked licenses: gone with the licenses.
 6. Rate limiting and heartbeat capacity beyond one instance: resolved for v1 by
    [ADR-0035](decisions/0035-single-instance-services-v1.md). Counters are in-process; the supported
    envelope is the §6.2 target (2,000 listed servers) with headroom measured to 20,000 heartbeats
@@ -1445,8 +1330,6 @@ credentials in the logs of it.
 10. **Developer-mode local ids (M3).** Proposed: client-generated, stored in the client config dir, unsigned,
     optionally protected by a shared `join_secret`. Signing them with the server's identity key would make
     them unforgeable but still local. Needs the owner's call before step 3.
-11. Signing-key rotation overlap: resolved in §3.3. Two purpose-separated sets (auth, license);
-    auth kids retire last-issuance + 15 min + 1 day grace, license kids retire when every certificate
-    they signed has expired or been re-signed + 1 day. A single shared set with a 1-day overlap was
-    wrong for 1-year certificates and is withdrawn. M8-015 confirms the constants against the code.
+11. Signing-key rotation overlap: resolved in §3.3: last issuance + 15 min + 1 day grace. M8-015 confirms the constants
+    against the code.
 12. **Handshake field name.** Resolved: `Hello` carries the join ticket ([networking.md](networking.md)).

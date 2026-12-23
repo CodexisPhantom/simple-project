@@ -92,7 +92,7 @@ impl Own {
 /// Ann has everything that an account can have, and Bob has the same.
 const TWO_PLAYERS: &str = "
 DO $$
-DECLARE who text; it uuid; lic uuid;
+DECLARE who text; it uuid; server uuid;
 BEGIN
   FOREACH who IN ARRAY ARRAY['ann', 'bob'] LOOP
     INSERT INTO account.account (email, email_verified_at, password_hash, display_name)
@@ -104,13 +104,11 @@ BEGIN
         'agent of ' || who FROM generate_series(1, 2) n;
     INSERT INTO account.mail_job (to_address, template, payload)
       VALUES (who || '@example.test', 'verify_email', jsonb_build_object('secret', 'secret-of-' || who));
-    INSERT INTO license.license (key_hash, server_key, operator_email, expires_at)
-      VALUES (('license-of-' || who)::bytea, ('server-of-' || who)::bytea, who || '@example.test', now())
-      RETURNING id INTO lic;
     INSERT INTO listing.server (id, public_key, name, address, region, protocol_version, info_digest)
-      VALUES (lic, '\\x00', 'Server of ' || who, 'a:1', 'eu', 1, '\\x00');
+      VALUES (gen_random_uuid(), ('server-of-' || who)::bytea, 'Server of ' || who, 'a:1', 'eu', 1, '\\x00')
+      RETURNING id INTO server;
     INSERT INTO listing.server_report (server_id, reporter_account_id, category, text, created_at)
-      VALUES (lic, it, 'other', 'says ' || who, now());
+      VALUES (server, it, 'other', 'says ' || who, now());
     INSERT INTO report.diagnostics (id, account_id, bytes, files, has_dump, created_at)
       VALUES (gen_random_uuid(), it, 1, 1, false, now());
   END LOOP;
@@ -149,8 +147,7 @@ async fn revoke_all_sessions() {
     assert_eq!(answer, r#"{"sessions":2}"#);
     assert_eq!(it.count(live).await, 0);
     // The servers go on.
-    let listed = "SELECT count(*) FROM listing.server s JOIN license.license l ON l.id = s.id \
-                  WHERE listed AND status = 0";
+    let listed = "SELECT count(*) FROM listing.server WHERE listed";
     assert_eq!(it.count(listed).await, 2);
     it.remove().await;
 }
@@ -206,35 +203,18 @@ async fn an_export_has_all_of_one_account_and_no_secret() {
     for (list, length) in [
         ("sessions", 2),
         ("mails", 1),
-        ("licenses", 1),
         ("server_reports", 1),
         ("diagnostics", 1),
     ] {
         assert_eq!(data[list].as_array().map(Vec::len), Some(length), "{list}");
     }
-    assert_eq!(data["licenses"][0]["name"], "Server of ann");
     assert_eq!(data["server_reports"][0]["text"], "says ann");
     assert_eq!(data["sessions"][0]["user_agent"], "agent of ann");
     let text = text.to_lowercase();
     assert!(!text.contains("bob"), "{text}");
-    for secret in [
-        "hash",
-        "code-of",
-        "refresh",
-        "secret",
-        "license-of",
-        "server-of",
-        "\\\\x",
-    ] {
+    for secret in ["hash", "code-of", "refresh", "secret", "server-of", "\\\\x"] {
         assert!(!text.contains(secret), "{secret}: {text}");
     }
-
-    // Whoever has not shown that the address is theirs gets no license of it.
-    it.run("UPDATE account.account SET email_verified_at = NULL")
-        .await;
-    let (_, text) = it.post(path, ADMIN, &ann).await;
-    let data: Value = serde_json::from_str(&text).expect("JSON");
-    assert_eq!(data["licenses"], json!([]));
     it.remove().await;
 }
 
@@ -245,10 +225,10 @@ async fn every_column_was_thought_of() {
         return;
     };
     let columns = "SELECT count(*) FROM information_schema.columns \
-                   WHERE table_schema IN ('account', 'session', 'license', 'listing', 'report')";
+                   WHERE table_schema IN ('account', 'session', 'listing', 'report')";
     assert_eq!(
         it.count(columns).await,
-        84,
+        73,
         "is the new column part of an export, and of docs/legal/privacy.md? Then change the number"
     );
     it.remove().await;

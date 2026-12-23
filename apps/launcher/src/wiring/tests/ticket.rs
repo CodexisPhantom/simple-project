@@ -5,13 +5,14 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sixm_layers::handoff::{PENDING_FILE, USED_FILE};
 use sixm_net::Fingerprint;
 use sixm_proto::{PROTOCOL, encode_version};
+use sixm_security::Accounts;
 use sixm_security::listing::{Listing, ListingPage};
-use sixm_security::services::{Kept, TokenStore};
+use sixm_security::services::{Kept, ServerInfo, TokenStore};
 
 use super::account::Memory;
 use super::http::Services;
 use super::*;
-use crate::ui::{AccountPage, AccountState};
+use crate::ui::{AccountPage, AccountState, Needs, Said};
 
 const PLACE: &str = "play.example.net:7";
 
@@ -25,8 +26,32 @@ fn listed(number: u8) -> Listing {
         players_online: 0,
         max_players: 0,
         protocol_version: encode_version(PROTOCOL),
+        accounts: Accounts::Required,
         last_seen: 0,
     }
+}
+
+/// Servers that are on no list and whose address says what they want. The others say nothing.
+fn says(target: &ConnectTarget) -> Option<ServerInfo> {
+    let accounts = match &*target.host() {
+        "members.example" => Accounts::Required,
+        "open.example" => Accounts::Optional,
+        "lan.example" => Accounts::Off,
+        _ => return None,
+    };
+    Some(ServerInfo {
+        name: "Nights".to_owned(),
+        description: "Slow cars only".to_owned(),
+        region: "eu".to_owned(),
+        tags: vec!["rp".to_owned()],
+        players_online: 3,
+        max_players: 64,
+        accounts,
+        version: "0.1.0".to_owned(),
+        protocol: encode_version(PROTOCOL),
+        game_build: None,
+        server_key: URL_SAFE_NO_PAD.encode([9; 32]),
+    })
 }
 
 /// What the services do and were asked.
@@ -109,6 +134,7 @@ impl Player {
         store.save(&kept).expect("saved");
         let places = Places {
             store: Some(Arc::new(store)),
+            ask: says,
             ..places(&folder)
         };
         let shell = Shell::new(&app, places);
@@ -274,11 +300,11 @@ fn without_a_ticket_no_game_starts_and_the_reason_is_said() {
     let _turn = TURN.lock();
     let it = Player::new("no-ticket");
     it.sign_in();
-    it.desk.lock().expect("the desk").refusal = Some((403, "license_revoked"));
+    it.desk.lock().expect("the desk").refusal = Some((403, "email_not_verified"));
     it.join();
     let trouble = it.wait_for(Problem::NoTicket);
     assert!(
-        trouble.details.contains("license_revoked"),
+        trouble.details.contains("email_not_verified"),
         "{}",
         trouble.details
     );
@@ -312,4 +338,80 @@ fn without_a_ticket_no_game_starts_and_the_reason_is_said() {
         "{}",
         trouble.details
     );
+}
+
+#[test]
+fn a_server_that_is_on_no_list_says_itself_whom_it_lets_in() {
+    let _turn = TURN.lock();
+    let it = Player::new("own-word");
+    let go = |address: &str| {
+        it.app.set_trouble(Trouble::default());
+        it.app.invoke_connect(address.into());
+    };
+    let arrive = |ticket: bool| {
+        it.wait_for_start();
+        let launch = it.take();
+        assert_eq!(launch.get("ticket").is_some(), ticket, "{launch}");
+        it.app.invoke_cancel_trip();
+    };
+    // As a guest.
+    go("members.example");
+    it.wait_for(Problem::NoAccount);
+    for address in ["open.example", "lan.example"] {
+        go(address);
+        arrive(false);
+    }
+    assert_eq!(it.asked(), 0);
+
+    it.sign_in();
+    go("lan.example");
+    arrive(false);
+    assert_eq!(it.asked(), 0);
+    go("members.example");
+    arrive(true);
+    go("open.example");
+    // Nobody but the user vouches for the key of such a server.
+    it.wait_for_start();
+    it.report(1, "refused", stranger(Fingerprint::of_ed25519(&[9; 32])));
+    wait(&it.shell, "the question", |app| {
+        app.get_ask().question == Question::Trust
+    });
+    it.app.set_ask(Ask::default());
+    assert!(it.take().get("ticket").is_some());
+    it.app.invoke_cancel_trip();
+    let key = URL_SAFE_NO_PAD.encode([9; 32]);
+    assert_eq!(it.desk.lock().expect("the desk").asked, [&*key, &*key]);
+
+    // Without the services one needs a guest, and nobody becomes one without knowing.
+    it.desk.lock().expect("the desk").refusal = Some((503, "busy"));
+    go("members.example");
+    it.wait_for(Problem::NoTicket);
+    go("open.example");
+    it.wait_for(Problem::OnlyAsGuest);
+    it.app.set_trouble(Trouble::default());
+    it.app.invoke_retry();
+    arrive(false);
+}
+
+#[test]
+fn a_server_is_shown_before_anybody_goes_there() {
+    let _turn = TURN.lock();
+    let it = Player::new("greeting");
+    let ask = |address: &str| {
+        it.app.invoke_ask_server(address.into());
+        it.app.get_greeting().said
+    };
+    assert_eq!(ask("not an address"), Said::Nothing);
+    assert_eq!(ask("open.example"), Said::Asking);
+    it.shell.finish_jobs();
+    let shown = it.app.get_greeting();
+    assert_eq!((&*shown.name, &*shown.about), ("Nights", "eu, rp"));
+    assert_eq!((shown.players, shown.places), (3, 64));
+    assert_eq!((shown.needs, &*shown.version), (Needs::Any, ""));
+
+    // The answer for an address that is not in the field any more.
+    ask("members.example");
+    assert_eq!(ask("silent.example"), Said::Asking);
+    it.shell.finish_jobs();
+    assert_eq!(it.app.get_greeting().said, Said::Silent);
 }

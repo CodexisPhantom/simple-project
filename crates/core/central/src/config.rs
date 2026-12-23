@@ -484,7 +484,7 @@ impl Config {
         })?;
         let mut kids = BTreeSet::new();
         for key in &self.signing_keys {
-            if RegisteredKid(key.kid).purpose().is_none() {
+            if RegisteredKid(key.kid).is_reserved() {
                 return Err(Error::InvalidConfig {
                     field: "signing_keys",
                     reason: format!("kid {} is reserved", key.kid),

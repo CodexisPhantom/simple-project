@@ -1,7 +1,7 @@
 # ADR-0009: Developer mode cap and license keys
 
 ## Status
-Accepted
+Replaced by [ADR-0041](0041-open-servers.md): there are no license keys and no cap.
 
 ## Context
 The code of SixM is public ([ADR-0040](0040-noncommercial-license.md)); any cap in the binary can be removed by a fork.

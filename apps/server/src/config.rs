@@ -1,11 +1,11 @@
 //! The sections of the config that belong to the server.
 //!
 //! The shared config file keeps one section per owner (M0-002); the server reads
-//! `[net]` for the developer-mode player cap and build check, `[admission]`
-//! for the admission mode and developer-auth switch, `[license]` and
-//! `[services]` for a licensed server, the `[[spawn]]` entries and the
-//! `[environment]` everyone starts in. Fields omitted from a
-//! section take the documented defaults.
+//! `[server]` for what the operator says of it and who may join, `[net]` for
+//! the network and the build check, `[services]` for the central services,
+//! which no server needs, the `[[spawn]]` entries and the `[environment]`
+//! everyone starts in. Fields omitted from a section take the documented
+//! defaults.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -16,21 +16,56 @@ use serde::Deserialize;
 use sixm_net::handshake::ServerSettings;
 use sixm_net::{InvalidBuildId, NetConfig};
 use sixm_proto::DEFAULT_PORT;
-use sixm_security::admission::{AdmissionMode, DEFAULT_MAX_PLAYERS};
+use sixm_security::Accounts;
 use sixm_security::services::{ServicesClient, ServicesError};
 use sixm_sync::{CreateConfig, EnvironmentConfig, PlayersConfig, SnapshotConfig};
 
 use crate::spawns::SpawnEntry;
 
-/// `[net]` settings consumed by the admission and handshake gates.
+/// `[server]` settings: all of it is for the operator to decide.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OperatorSettings {
+    /// At most 64 characters.
+    pub name: String,
+    /// At most 500 bytes.
+    pub description: String,
+    /// Free text, at most 16 characters.
+    pub region: String,
+    /// At most 8, of at most 16 characters.
+    pub tags: Vec<String>,
+    /// Places on the server: any positive number.
+    pub max_players: u16,
+    /// Whether players need a SixM account: `required`, `optional` or `off`.
+    pub accounts: Accounts,
+    /// Whether `GET /info.json` says to anybody what this server is.
+    pub public_info: bool,
+    /// Where players connect: `host:port`, with an IPv6 address in brackets. Only the master list
+    /// needs it, and a server without it is not on that list.
+    pub address: Option<String>,
+}
+
+impl Default for OperatorSettings {
+    fn default() -> Self {
+        Self {
+            name: "SixM server".to_owned(),
+            description: String::new(),
+            region: "other".to_owned(),
+            tags: Vec::new(),
+            max_players: 32,
+            accounts: Accounts::default(),
+            public_info: true,
+            address: None,
+        }
+    }
+}
+
+/// `[net]` settings consumed by the transport and the handshake.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct NetSettings {
     /// UDP address the server listens on.
     pub bind: SocketAddr,
-    /// Developer-mode player cap; `0` falls back to 8. Licensed mode uses the
-    /// license certificate's `max_players` instead.
-    pub max_players: u16,
     /// Refuse clients whose game build differs from the server's (networking.md §11).
     pub require_same_build: bool,
     /// The server's game build, as the name of its build data file without `.toml`.
@@ -71,7 +106,6 @@ impl Default for NetSettings {
             interp_delay_ms: told.interp_delay_ms,
             n_ped: told.n_ped,
             n_vehicle: told.n_vehicle,
-            max_players: DEFAULT_MAX_PLAYERS,
             require_same_build: true,
             budget_bytes_per_s: PlayersConfig::default().budget_bytes_per_s,
             spawn_position: PlayersConfig::default().spawn_position,
@@ -126,8 +160,8 @@ impl NetSettings {
 }
 
 impl From<&NetSettings> for NetConfig {
-    /// Player capacity belongs to the admission policy; the transport config
-    /// only takes the build-compatibility switch from `[net]`.
+    /// The capacity comes from `[server]`; the transport config only takes the
+    /// build-compatibility switch from `[net]`.
     fn from(settings: &NetSettings) -> Self {
         Self {
             require_same_build: settings.require_same_build,
@@ -136,58 +170,7 @@ impl From<&NetSettings> for NetConfig {
     }
 }
 
-/// `[admission] mode` setting; `auto` resolves to licensed when a verified
-/// certificate is loaded and developer mode otherwise.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AdmissionModeSetting {
-    /// Licensed if a certificate is present, developer mode otherwise.
-    #[default]
-    Auto,
-    /// Require a license certificate.
-    Licensed,
-    /// Developer mode with `dev_name` auth.
-    Developer,
-    /// Offline/LAN mode with local names.
-    Offline,
-}
-
-/// `[admission]` settings.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct AdmissionSettings {
-    /// Licensed, developer, offline or auto resolution.
-    pub mode: AdmissionModeSetting,
-    /// Accept developer-mode names (`dev_name`) in developer/offline mode.
-    pub dev_auth: bool,
-}
-
-impl Default for AdmissionSettings {
-    fn default() -> Self {
-        Self {
-            mode: AdmissionModeSetting::Auto,
-            dev_auth: true,
-        }
-    }
-}
-
-/// `[license]` settings.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct LicenseSettings {
-    /// The license file. Relative to the folder of the config.
-    pub path: PathBuf,
-}
-
-impl Default for LicenseSettings {
-    fn default() -> Self {
-        Self {
-            path: PathBuf::from("sixm-license.toml"),
-        }
-    }
-}
-
-/// `[services]` settings: where the central services are, and the row of the server in the browser.
+/// `[services]` settings: where the central services are. A server without them works all the same.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct ServicesSettings {
@@ -197,14 +180,6 @@ pub struct ServicesSettings {
     pub base_url: Option<String>,
     /// How long one request may take.
     pub request_timeout_ms: u64,
-    /// The name in the browser.
-    pub name: Option<String>,
-    /// Where players connect: `host:port`, with an IPv6 address in brackets.
-    pub address: Option<String>,
-    /// Free text, at most 16 characters.
-    pub region: String,
-    /// At most 8, of at most 16 characters.
-    pub tags: Vec<String>,
 }
 
 impl Default for ServicesSettings {
@@ -213,10 +188,6 @@ impl Default for ServicesSettings {
             enabled: true,
             base_url: None,
             request_timeout_ms: 5000,
-            name: None,
-            address: None,
-            region: "other".to_owned(),
-            tags: Vec::new(),
         }
     }
 }
@@ -276,12 +247,10 @@ impl EnvironmentSettings {
 /// The server-owned sections of the shared config file.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ServerSections {
+    /// `[server]` section.
+    pub server: OperatorSettings,
     /// `[net]` section.
     pub net: NetSettings,
-    /// `[admission]` section.
-    pub admission: AdmissionSettings,
-    /// `[license]` section.
-    pub license: LicenseSettings,
     /// `[services]` section.
     pub services: ServicesSettings,
     /// `[[spawn]]` entries.
@@ -298,15 +267,13 @@ impl ServerSections {
     pub fn load(path: impl AsRef<Path>) -> sixm_common::Result<Self> {
         let path = path.as_ref();
         let net = sixm_common::config::load_section(path, "net")?;
-        let admission = sixm_common::config::load_section(path, "admission")?;
-        let license = sixm_common::config::load_section(path, "license")?;
+        let server = sixm_common::config::load_section(path, "server")?;
         let services = sixm_common::config::load_section(path, "services")?;
         let spawns = sixm_common::config::load_section(path, "spawn")?;
         let environment = sixm_common::config::load_section(path, "environment")?;
         Ok(Self {
+            server,
             net,
-            admission,
-            license,
             services,
             spawns,
             environment,
@@ -314,28 +281,15 @@ impl ServerSections {
     }
 }
 
-/// Resolves the configured admission mode to the effective mode. Only a
-/// certificate that was verified counts: with an expired one `auto` is
-/// developer mode, as without any.
-pub fn resolve_mode(setting: AdmissionModeSetting, has_certificate: bool) -> AdmissionMode {
-    match setting {
-        AdmissionModeSetting::Auto if has_certificate => AdmissionMode::Licensed,
-        AdmissionModeSetting::Auto => AdmissionMode::Developer,
-        AdmissionModeSetting::Licensed => AdmissionMode::Licensed,
-        AdmissionModeSetting::Developer => AdmissionMode::Developer,
-        AdmissionModeSetting::Offline => AdmissionMode::Offline,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        AdmissionModeSetting, AdmissionSettings, EnvironmentSettings, NetSettings, ServerSections,
-        ServicesError, ServicesSettings, resolve_mode,
+        EnvironmentSettings, NetSettings, OperatorSettings, ServerSections, ServicesError,
+        ServicesSettings,
     };
     use sixm_net::handshake::ServerSettings;
     use sixm_net::{BuildId, NetConfig};
-    use sixm_security::admission::AdmissionMode;
+    use sixm_security::Accounts;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -354,45 +308,40 @@ mod tests {
     #[test]
     fn defaults_match_plan_numbers() {
         let net = NetSettings::default();
-        assert_eq!(net.max_players, 8);
         assert!(net.require_same_build);
         assert_eq!(NetConfig::from(&net), NetConfig::default());
 
-        let admission = AdmissionSettings::default();
-        assert_eq!(admission.mode, AdmissionModeSetting::Auto);
-        assert!(admission.dev_auth);
-    }
-
-    #[test]
-    fn net_config_ignores_admission_max_players() {
-        let net = NetSettings {
-            max_players: 12,
-            require_same_build: false,
-            ..NetSettings::default()
-        };
-        let config = NetConfig::from(&net);
-        assert!(!config.require_same_build);
+        let server = OperatorSettings::default();
         assert_eq!(
-            config,
-            NetConfig {
-                require_same_build: false,
-                ..NetConfig::default()
-            }
+            (server.max_players, server.accounts),
+            (32, Accounts::Optional)
         );
+        assert!(server.public_info);
     }
 
     #[test]
-    fn sections_parse_and_missing_fields_fall_back() {
-        let path = temp_file(
-            "parse",
-            "[net]\nmax_players = 12\n\n[admission]\nmode = \"developer\"\ndev_auth = false\n",
-        );
+    fn the_operator_decides_who_may_join() {
+        let text = "[server]\nname = \"Nights\"\ndescription = \"Slow cars.\"\ntags = [\"rp\"]\n\
+                    max_players = 128\naccounts = \"required\"\npublic_info = false\n\n\
+                    [net]\nrequire_same_build = false\n";
+        let path = temp_file("parse", text);
         let sections = ServerSections::load(&path).expect("load sections");
+        assert!(!NetConfig::from(&sections.net).require_same_build);
+        let expected = OperatorSettings {
+            name: "Nights".to_owned(),
+            description: "Slow cars.".to_owned(),
+            tags: vec!["rp".to_owned()],
+            max_players: 128,
+            accounts: Accounts::Required,
+            public_info: false,
+            ..OperatorSettings::default()
+        };
+        assert_eq!(sections.server, expected);
+
+        // A slip would leave the door open.
+        std::fs::write(&path, "[server]\nacounts = \"required\"\n").expect("written");
+        assert!(ServerSections::load(&path).is_err());
         std::fs::remove_file(&path).ok();
-        assert_eq!(sections.net.max_players, 12);
-        assert!(sections.net.require_same_build);
-        assert_eq!(sections.admission.mode, AdmissionModeSetting::Developer);
-        assert!(!sections.admission.dev_auth);
     }
 
     #[test]
@@ -404,7 +353,6 @@ mod tests {
             sections
         };
         let defaults = load("");
-        assert_eq!(defaults.license.path, PathBuf::from("sixm-license.toml"));
         assert!(defaults.services.enabled);
         assert_eq!(defaults.services.request_timeout_ms, 5000);
         assert!(defaults.services.client().expect("no address").is_none());
@@ -490,21 +438,5 @@ mod tests {
         let sections = ServerSections::load(&path).expect("load sections");
         std::fs::remove_file(&path).ok();
         assert_eq!(sections, ServerSections::default());
-    }
-
-    #[test]
-    fn auto_resolves_licensed_only_with_a_certificate() {
-        assert_eq!(
-            resolve_mode(AdmissionModeSetting::Auto, true),
-            AdmissionMode::Licensed
-        );
-        assert_eq!(
-            resolve_mode(AdmissionModeSetting::Auto, false),
-            AdmissionMode::Developer
-        );
-        assert_eq!(
-            resolve_mode(AdmissionModeSetting::Offline, true),
-            AdmissionMode::Offline
-        );
     }
 }

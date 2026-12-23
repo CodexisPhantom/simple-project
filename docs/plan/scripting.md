@@ -695,7 +695,7 @@ undeclared event is a start error, not a runtime surprise.
 
 ### 7.3 Hot reload
 
-Developer mode only (`sv_dev_mode 1`, or a server without a license key, D9, [ADR-0009](decisions/0009-server-licensing.md)). A thread
+Developer mode only (`sv_dev_mode 1`, which is the default until `server.cfg` says `0`). A thread
 (`sixm_resources::Watcher`) looks at the folder of each started resource 20 times a second. It compares
 names, sizes and times instead of asking the system for events, which get lost on network folders and in
 containers, and it needs no dependency. A change debounces 200 ms (a save that writes three files restarts
@@ -1152,7 +1152,7 @@ convar that is not secret is public: any server script reads it without a grant.
 | Setting | Meaning |
 |---|---|
 | `sv_trusted_key <key-id> <base64>` | a publisher whose signatures are accepted |
-| `sv_dev_mode 0\|1` | developer mode for resources |
+| `sv_dev_mode 0\|1` | developer mode for resources; `1` if the line is missing |
 | `sv_max_memory_mb`, `sv_max_cpu_ms_per_tick`, `sv_max_threads` | how far the `[limits]` of a resource may go; the §4 defaults without such a line |
 
 ### 10.7 Per-resource persistence: KVP (server side only)

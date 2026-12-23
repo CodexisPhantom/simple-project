@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use sixm_net::{ConnectionLike, Fingerprint, Stream};
 use sixm_proto::{AdvertisedResource, CapKind, ControlMessage, ResourceFileHeader};
+use sixm_security::ResourceMode;
 use sixm_security::Side;
-use sixm_security::admission::AdmissionMode;
 use sixm_security::capability::CapabilitySet;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinSet};
@@ -42,7 +42,7 @@ pub struct Session {
     /// Whom the player trusts.
     pub trust: ClientTrust,
     /// Whether this is developer mode, which the player decides and not the server.
-    pub mode: AdmissionMode,
+    pub mode: ResourceMode,
     /// The caps.
     pub config: Config,
 }

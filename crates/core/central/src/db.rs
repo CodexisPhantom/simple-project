@@ -85,6 +85,11 @@ fn migrator() -> Migrator {
                 "moderation",
                 include_str!("../migrations/0009_moderation.sql"),
             ),
+            migration(
+                10,
+                "open_servers",
+                include_str!("../migrations/0010_open_servers.sql"),
+            ),
         ]),
         ..Migrator::DEFAULT
     }

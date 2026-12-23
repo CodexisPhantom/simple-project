@@ -1065,7 +1065,7 @@ impl Instance { pub fn acquire(folder: &Path) -> io::Result<Option<Instance>>; }
 
 // sixm-layers::handoff
 pub struct LaunchRequest { pub nonce: Uuid, pub created_at: SystemTime, pub target: ConnectTarget,
-                           pub ticket: Option<JoinTicket>,   // None in developer mode; never a token
+                           pub ticket: Option<JoinTicket>,   // None for a guest; never a token
                            pub channel: Channel, pub launcher: Version, pub origin: ConnectOrigin }
 pub fn write_pending(request: &LaunchRequest, dir: &Path) -> Result<PathBuf, HandoffError>;
 pub fn consume(dir: &Path, now: SystemTime) -> Result<Option<LaunchRequest>, HandoffError>;

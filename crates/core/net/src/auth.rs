@@ -1,56 +1,21 @@
 //! Identity material carried by a `Hello`: the token verifier seam and the
-//! developer-mode verifier.
+//! verifier of a server without accounts.
 //!
-//! `sixm-net` cannot depend on `sixm-security`, so the admission mode and the
-//! verifier trait live here and are supplied by the server. The developer
-//! verifier accepts a `dev_name` only in developer or offline mode; tickets
-//! are verified by `sixm_security::admission`.
+//! `sixm-net` cannot depend on `sixm-security`, so the verifier trait lives here
+//! and the server supplies the verifier. [`DevAuth`] takes everybody at the name
+//! they give; `sixm_security::admission` checks tickets too.
 
 use sixm_proto::Hello;
-
-/// Which admission mode the server is running in.
-///
-/// Re-exported by `sixm_security::admission` so both sides of the seam name
-/// one type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AdmissionMode {
-    /// A licensed server: join tickets only.
-    Licensed,
-    /// Developer mode: a `dev_name`, capped at 8 players by default (D9).
-    Developer,
-    /// Offline/LAN mode: same admission rules as developer mode.
-    Offline,
-}
-
-impl AdmissionMode {
-    /// Short label used in startup logs and diagnostics.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Licensed => "licensed",
-            Self::Developer => "developer",
-            Self::Offline => "offline",
-        }
-    }
-
-    /// Whether a developer-mode name is an acceptable credential.
-    pub const fn allows_dev_names(self) -> bool {
-        matches!(self, Self::Developer | Self::Offline)
-    }
-}
 
 /// Why the identity material of a `Hello` was refused (`0x13` auth reject).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AuthRefusal {
-    /// The `Hello` carried neither a join ticket nor a developer-mode name.
+    /// The `Hello` carried nothing that this server looks at.
     MissingCredentials,
-    /// A developer-mode name was empty.
+    /// The name was empty.
     EmptyDevName,
-    /// A developer-mode name was presented in a mode that does not allow it.
-    DeveloperNameNotAllowed,
-    /// Developer auth is disabled by configuration.
-    DevAuthDisabled,
-    /// A join ticket was presented to a server without a license, which cannot verify it.
-    UnverifiedTicket,
+    /// Only a name, and this server wants an account.
+    AccountNeeded,
     /// The join ticket is malformed, or no key of the services signed it.
     BadTicket,
     /// The join ticket is too old, or the two clocks are far apart.
@@ -66,10 +31,8 @@ impl AuthRefusal {
     pub const fn label(self) -> &'static str {
         match self {
             Self::MissingCredentials => "missing credentials",
-            Self::EmptyDevName => "empty developer name",
-            Self::DeveloperNameNotAllowed => "developer name not allowed in this mode",
-            Self::DevAuthDisabled => "developer auth is disabled",
-            Self::UnverifiedTicket => "a ticket, and the server has no license",
+            Self::EmptyDevName => "empty name",
+            Self::AccountNeeded => "no account, and this server wants one",
             Self::BadTicket => "bad ticket",
             Self::ExpiredTicket => "expired ticket",
             Self::TicketForAnotherServer => "ticket for another server",
@@ -81,64 +44,31 @@ impl AuthRefusal {
 /// The identity established by a successfully verified `Hello`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedIdentity {
-    /// Developer-mode name, when admitted with a name.
+    /// The name a player without an account gave.
     pub name: Option<String>,
-    /// Account id from a verified join ticket; `None` in developer mode.
+    /// Account id from a verified join ticket.
     pub account: Option<u128>,
 }
 
-/// Verifies the ticket or developer-mode name carried by a `Hello`.
+/// Verifies the ticket or the name carried by a `Hello`.
 pub trait TokenVerifier: Send + Sync {
-    /// Checks the credential in `hello` for the active `mode`.
-    fn verify(&self, hello: &Hello, mode: AdmissionMode) -> Result<VerifiedIdentity, AuthRefusal>;
+    /// Checks the credential in `hello`.
+    fn verify(&self, hello: &Hello) -> Result<VerifiedIdentity, AuthRefusal>;
 }
 
-/// Developer-mode verifier: accepts `dev_name` only when the mode allows it.
+/// Lets everybody in under the name they give, and looks at no ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DevAuth {
-    allow_dev_names: bool,
-}
-
-impl Default for DevAuth {
-    fn default() -> Self {
-        Self::new(true)
-    }
-}
-
-impl DevAuth {
-    /// Builds the verifier; `allow_dev_names` is the `[admission] dev_auth`
-    /// setting. Licensed mode never accepts a developer name regardless.
-    pub const fn new(allow_dev_names: bool) -> Self {
-        Self { allow_dev_names }
-    }
-
-    /// Whether configuration permits developer-mode names.
-    pub const fn allow_dev_names(&self) -> bool {
-        self.allow_dev_names
-    }
-}
+pub struct DevAuth;
 
 impl TokenVerifier for DevAuth {
-    fn verify(&self, hello: &Hello, mode: AdmissionMode) -> Result<VerifiedIdentity, AuthRefusal> {
-        if let Some(name) = &hello.dev_name {
-            if !mode.allows_dev_names() {
-                return Err(AuthRefusal::DeveloperNameNotAllowed);
-            }
-            if !self.allow_dev_names {
-                return Err(AuthRefusal::DevAuthDisabled);
-            }
-            if name.is_empty() {
-                return Err(AuthRefusal::EmptyDevName);
-            }
-            return Ok(VerifiedIdentity {
+    fn verify(&self, hello: &Hello) -> Result<VerifiedIdentity, AuthRefusal> {
+        match &hello.dev_name {
+            None => Err(AuthRefusal::MissingCredentials),
+            Some(name) if name.is_empty() => Err(AuthRefusal::EmptyDevName),
+            Some(name) => Ok(VerifiedIdentity {
                 name: Some(name.clone()),
                 account: None,
-            });
+            }),
         }
-        if hello.ticket.is_some() {
-            // Tickets are for licensed servers, whose verifier is in `sixm-security`.
-            return Err(AuthRefusal::UnverifiedTicket);
-        }
-        Err(AuthRefusal::MissingCredentials)
     }
 }

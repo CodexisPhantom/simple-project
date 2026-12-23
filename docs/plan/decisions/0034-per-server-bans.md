@@ -1,7 +1,7 @@
 # ADR-0034: Per-server ban lists, no global bans in v1
 
 ## Status
-Accepted
+Accepted. Since [ADR-0041](0041-open-servers.md) "licensed mode" reads "a player with an account".
 
 ## Context
 `Rejection::Banned` (`0x14`) existed in the handshake with nothing producing it: M3-004 noted

@@ -50,7 +50,7 @@ pub(crate) struct Metrics {
     /// Sessions that ended because a used refresh token came back.
     pub(crate) sessions_reused: Counter,
     /// In the order of [`names::SERVICES_TICKETS_REFUSED_TOTAL`].
-    tickets_refused: [Counter; 6],
+    tickets_refused: [Counter; 3],
     reports_taken: Counter,
     reports_refused: Counter,
 }

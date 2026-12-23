@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sixm_client_core::{ConnectError, ConnectState, connect};
 use sixm_common::Tick;
-use sixm_net::auth::{AdmissionMode, DevAuth, VerifiedIdentity};
+use sixm_net::auth::{DevAuth, VerifiedIdentity};
 use sixm_net::handshake::{ServerSettings, accept};
 use sixm_net::{
     AdmissionPolicy, BuildId, CertificateVerifier, Listener, NetConfig, QuinnConnection,
@@ -32,10 +32,6 @@ impl CertificateVerifier for AnyCertificate {
 struct Doorman;
 
 impl AdmissionPolicy for Doorman {
-    fn mode(&self) -> AdmissionMode {
-        AdmissionMode::Developer
-    }
-
     fn capacity(&self) -> Option<usize> {
         Some(8)
     }
@@ -114,7 +110,7 @@ async fn a_client_goes_by_what_the_welcome_says() {
 fn registry() -> Mutex<SessionRegistry> {
     Mutex::new(SessionRegistry::new(
         NetConfig::default(),
-        Box::new(DevAuth::default()),
+        Box::new(DevAuth),
         Box::new(Doorman),
         Arc::new(VirtualClock::new(0, 0)),
     ))

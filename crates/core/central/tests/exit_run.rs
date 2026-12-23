@@ -1,6 +1,5 @@
-//! The exit run of M8, without the launcher and the game: a player registers, logs in, finds a licensed
-//! server and joins it with a ticket, a server without a license stays small and off the list, and a
-//! revoked license ends all of it.
+//! The exit run of M8, without the launcher and the game: a player registers, logs in, finds a server
+//! that nobody had to approve, and joins it with a ticket.
 //!
 //! It goes through every call that the client of launchers and servers has, over HTTP. It is also what a
 //! restored backup has to pass (services.md §13), so it needs nothing but a database.
@@ -11,56 +10,24 @@ use std::fs::File;
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
 use sixm_central::{AppState, Config, SigningKeyEntry, build_router};
-use sixm_net::{AdmissionMode, AdmissionPolicy as _, AuthRefusal, DevAuth, TokenVerifier};
+use sixm_net::{AuthRefusal, TokenVerifier};
 use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL};
 use sixm_security::listing::ServerStatus;
-use sixm_security::services::{
-    BrowseQuery, Change, LicenseEnd, ListedServer, ServicesClient, ServicesError,
-};
-use sixm_security::{AdmissionPolicy, Gate, LicenseFile, PublicKeySet, ServerIdentity};
+use sixm_security::services::{BrowseQuery, Change, ListedServer, ServicesClient, ServicesError};
+use sixm_security::{Accounts, Gate, PublicKeySet, ServerIdentity};
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
 use sqlx_postgres::PgPool;
 use zeroize::Zeroizing;
 
-const ADMIN: &str = "an-admin-token-of-more-than-32-characters";
 const PASSWORD: &str = "correct horse battery staple";
-
-/// An administrator, who has no client: `body` as JSON to `path`.
-async fn administer(address: SocketAddr, path: &str, body: &str) -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut stream = tokio::net::TcpStream::connect(address)
-        .await
-        .expect("connected");
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nhost: here\r\nauthorization: Bearer {ADMIN}\r\n\
-         content-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(request.as_bytes()).await.expect("written");
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).await.expect("an answer");
-    assert!(answer.starts_with("HTTP/1.1 2"), "{path}: {answer}");
-    let (_, body) = answer.split_once("\r\n\r\n").expect("a body");
-    body.to_owned()
-}
 
 fn refusal<T: std::fmt::Debug>(result: Result<T, ServicesError>) -> (u16, String) {
     match result {
         Err(ServicesError::Refused { status, code, .. }) => (status, code),
         other => panic!("{other:?}"),
     }
-}
-
-/// Names get into this server, and only eight players.
-fn assert_small(gate: &Gate) {
-    let ann = gate.verify(&hello(None), AdmissionMode::Developer);
-    let ann = ann.expect("a name is enough");
-    assert_eq!(ann.account, None);
-    assert!(gate.admit(&ann, 7).is_ok(), "the eighth");
-    assert!(gate.admit(&ann, 8).is_err(), "the ninth");
 }
 
 fn hello(ticket: Option<Vec<u8>>) -> Hello {
@@ -70,22 +37,17 @@ fn hello(ticket: Option<Vec<u8>>) -> Hello {
         client_version: 1,
         game_build_timestamp: 0,
         game_build_hash: 0,
-        // The client always sends the name, and with a ticket it does not count.
+        // The client always sends the name, and next to a ticket it does not count.
         dev_name: Some("ann".to_owned()),
         ticket,
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_player_joins_a_licensed_server_until_its_license_is_revoked() {
+async fn a_player_joins_a_server_that_nobody_approved() {
     let Ok(database_url) = std::env::var("SIXM_TEST_DATABASE_URL") else {
         eprintln!("SIXM_TEST_DATABASE_URL is not set; skipping the exit run");
         return;
-    };
-    // The keys of the fixture, which this build embeds.
-    let key = |kid, seed| SigningKeyEntry {
-        kid,
-        secret: Zeroizing::new([seed; 32]),
     };
     let reports = std::env::temp_dir().join(format!("sixm-exit-run-{}", std::process::id()));
     let config = Config {
@@ -93,12 +55,15 @@ async fn a_player_joins_a_licensed_server_until_its_license_is_revoked() {
         pool_size: 2,
         argon2_memory_kib: 64,
         argon2_iterations: 1,
-        signing_keys: vec![key(1, 0x11), key(32_768, 0x22)],
+        // The key of the fixture, which this build embeds.
+        signing_keys: vec![SigningKeyEntry {
+            kid: 1,
+            secret: Zeroizing::new([0x11; 32]),
+        }],
         reports_dir: Some(reports.clone()),
         ..Config::default()
     };
     let state = AppState::connect(&config).await.expect("test database");
-    let state = state.with_admin_token(ADMIN).expect("long enough");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a port");
@@ -112,12 +77,6 @@ async fn a_player_joins_a_licensed_server_until_its_license_is_revoked() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.expect("a clock");
     let email = format!("exit-{}@example.test", now.as_nanos());
-    let license = r#"{"operator_email": "operator@example.test", "max_players": 64}"#;
-    let license = administer(address, "/v1/licenses", license).await;
-    let license: Value = serde_json::from_str(&license).expect("JSON");
-    let text = |field: &str| license[field].as_str().expect("a text").to_owned();
-    let (license_id, license_key) = (text("license_id"), text("license_key"));
-
     // The client blocks.
     tokio::task::block_in_place(|| {
         let run = tokio::runtime::Handle::current();
@@ -135,35 +94,16 @@ async fn a_player_joins_a_licensed_server_until_its_license_is_revoked() {
         assert_eq!(tokens.access_expires_in, 15 * 60);
         assert!(tokens.refresh_expires_at >= now.as_secs() + 30 * 24 * 60 * 60);
 
-        // The operator gets a certificate, and the server goes on the list.
+        // An operator starts a server, and it goes on the list.
         let identity = ServerIdentity::generate().expect("a key");
         let own_key = *identity.public_key().as_bytes();
-        let ticket = client.request_join_ticket(&tokens.access_token, &own_key);
-        assert_eq!(
-            refusal(ticket),
-            (403, "server_not_licensed".to_owned()),
-            "before it has a license"
-        );
-        // Without one it has nothing to register with either, and takes eight players.
-        assert_small(&Gate::without_license(
-            AdmissionPolicy::developer(0),
-            DevAuth::default(),
-        ));
-        let wrong = client.issue_certificate("AAAA", &own_key);
-        assert_eq!(refusal(wrong), (401, "invalid_license_key".to_owned()));
-        let certificate = client.issue_certificate(&license_key, &own_key);
-        let file = LicenseFile {
-            certificate: certificate.expect("a certificate"),
-            identity,
-        };
-        let keys = client.signing_keys().expect("keys");
-        let claims = file.verify(&keys, now.as_secs()).expect("a good one");
-        assert!(file.verify(PublicKeySet::embedded(), now.as_secs()).is_ok());
+        let info = r#"{"description":"a test"}"#.to_owned();
         let name = format!("Exit run {}", now.as_nanos());
-        let mut server = ListedServer::new(client.clone(), file, name.clone());
+        let mut server = ListedServer::new(client.clone(), identity, name.clone(), info);
         let status = ServerStatus {
             players_online: 3,
             max_players: 64,
+            accounts: Accounts::Required,
             tick_rate: 30,
             protocol_version: 1,
             address: "203.0.113.7:30120".to_owned(),
@@ -185,6 +125,7 @@ async fn a_player_joins_a_licensed_server_until_its_license_is_revoked() {
         let page = client.browse(&asked).expect("a page");
         assert_eq!(page.servers.len(), 1);
         assert_eq!(page.servers[0].server_key, own_key);
+        assert_eq!(page.servers[0].accounts, Accounts::Required);
         let other_tag = BrowseQuery {
             tag: Some("role".to_owned()),
             ..asked.clone()
@@ -201,24 +142,15 @@ async fn a_player_joins_a_licensed_server_until_its_license_is_revoked() {
             .expect("a ticket");
         assert_eq!(ticket.len(), 163);
         let hello = hello(Some(ticket.to_vec()));
-        let gate = Gate::licensed(claims.into(), keys, own_key, DevAuth::default());
+        let gate = Gate::new(Accounts::Required, 64, PublicKeySet::new(), own_key);
         gate.trust(beat.keys.expect("a heartbeat has them"));
-        let admitted = gate.verify(&hello, AdmissionMode::Licensed);
+        let admitted = gate.verify(&hello);
         assert!(admitted.expect("admitted").account.is_some());
-        let again = gate.verify(&hello, AdmissionMode::Licensed);
+        let again = gate.verify(&hello);
         assert_eq!(again, Err(AuthRefusal::ReplayedTicket));
 
-        // The license is taken back.
-        let revoke = format!("/v1/licenses/{license_id}/revoke");
-        run.block_on(administer(address, &revoke, r#"{"reason": "a test"}"#));
+        assert_eq!(server.delist(), Ok(()));
         assert!(client.browse(&asked).expect("a page").servers.is_empty());
-        let ticket = client.request_join_ticket(&tokens.access_token, &own_key);
-        assert_eq!(refusal(ticket), (403, "license_revoked".to_owned()));
-        let ended = Some(Change::Ended(LicenseEnd::Revoked));
-        assert_eq!(server.beat(&status).change, ended, "the next heartbeat");
-        assert_eq!(server.delist(), Ok(()), "also without a license");
-        gate.end_license(8);
-        assert_small(&gate);
 
         // A report of the player, and a file that is none.
         std::fs::create_dir_all(&reports).expect("a folder");

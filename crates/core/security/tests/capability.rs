@@ -1,6 +1,6 @@
 //! Capability names, deny by default, the grant sources and their order.
 
-use sixm_net::auth::AdmissionMode::{self, Developer, Licensed};
+use sixm_security::ResourceMode::{self, Developer, Strict};
 use sixm_security::{
     Capability, CapabilitySet, Error, Grant, GrantRule, MissingGrants, Side, UnknownCapability,
 };
@@ -30,7 +30,7 @@ fn rules(lines: &[&str]) -> Vec<GrantRule> {
 fn start(
     declared: &[&str],
     side: Side,
-    mode: AdmissionMode,
+    mode: ResourceMode,
     lines: &[&str],
 ) -> Result<CapabilitySet, MissingGrants> {
     let declared = set(declared).on_side(side);
@@ -109,7 +109,7 @@ fn a_missing_grant_lists_every_name_and_the_lines_to_paste() {
             "command.kick",
         ],
         Side::Server,
-        Licensed,
+        Strict,
         &[],
     )
     .expect_err("three of them are denied by default");
@@ -136,7 +136,7 @@ fn an_unrequested_grant_is_reported_and_not_given() {
         "+players.ban",
     ];
     let declared = set(&["game.spawn"]);
-    let effective = start(&["game.spawn"], Side::Server, Licensed, &lines).expect("granted");
+    let effective = start(&["game.spawn"], Side::Server, Strict, &lines).expect("granted");
     assert_eq!(effective, declared);
     assert_eq!(declared.unrequested(&rules(&lines)), set(&["players.ban"]));
 }
@@ -145,7 +145,7 @@ fn an_unrequested_grant_is_reported_and_not_given() {
 fn a_server_cfg_line_grants_and_a_later_revoke_denies_again() {
     let declared = ["game.spawn"];
     // An explicit grant is needed on the server in either mode.
-    for mode in [Licensed, Developer] {
+    for mode in [Strict, Developer] {
         assert!(start(&declared, Side::Server, mode, &[]).is_err());
         let granted = start(&declared, Side::Server, mode, &["+game.spawn"]).expect("granted");
         assert!(granted.grants(Capability::GameSpawn));
@@ -175,9 +175,7 @@ fn developer_mode_grants_what_is_declared_until_a_line_revokes_it() {
     let declared = ["game.spawn", "game.write"];
     let granted = start(&declared, Side::Client, Developer, &[]).expect("auto-granted");
     assert_eq!(granted, set(&declared));
-    for mode in [AdmissionMode::Offline, Licensed] {
-        assert!(start(&declared, Side::Client, mode, &[]).is_err());
-    }
+    assert!(start(&declared, Side::Client, Strict, &[]).is_err());
 
     let refused = start(&declared, Side::Client, Developer, &["-game.spawn"]).expect_err("revoked");
     assert_eq!(refused.0, set(&["game.spawn"]));
@@ -188,42 +186,29 @@ fn developer_mode_grants_what_is_declared_until_a_line_revokes_it() {
 #[test]
 fn a_revoke_line_takes_a_default_away() {
     let declared = ["statebag.write"];
-    assert!(start(&declared, Side::Server, Licensed, &[]).is_ok());
-    assert!(start(&declared, Side::Server, Licensed, &["-statebag.write"]).is_err());
+    assert!(start(&declared, Side::Server, Strict, &[]).is_ok());
+    assert!(start(&declared, Side::Server, Strict, &["-statebag.write"]).is_err());
 }
 
 #[test]
 fn a_capability_of_the_other_side_is_neither_asked_nor_given() {
     let declared = ["game.write", "players.read", "convar.read"];
     let lines = ["+convar.read", "+game.write"];
-    let server = start(&declared, Side::Server, Licensed, &lines).expect("server side");
+    let server = start(&declared, Side::Server, Strict, &lines).expect("server side");
     assert_eq!(server, set(&["players.read", "convar.read"]));
-    let client = start(&declared, Side::Client, Licensed, &lines).expect("client side");
+    let client = start(&declared, Side::Client, Strict, &lines).expect("client side");
     assert_eq!(client, set(&["game.write"]));
 }
 
 #[test]
 fn a_command_is_granted_by_its_exact_name() {
-    let granted = start(
-        &["command.kick"],
-        Side::Server,
-        Licensed,
-        &["+command.kick"],
-    )
-    .expect("granted");
+    let granted =
+        start(&["command.kick"], Side::Server, Strict, &["+command.kick"]).expect("granted");
     assert!(granted.grants_command("kick"));
     for name in ["kickx", "kic", "Kick", "command.kick", ""] {
         assert!(!granted.grants_command(name), "{name}");
     }
-    assert!(
-        start(
-            &["command.kick"],
-            Side::Server,
-            Licensed,
-            &["+command.kickx"]
-        )
-        .is_err()
-    );
+    assert!(start(&["command.kick"], Side::Server, Strict, &["+command.kickx"]).is_err());
     // Restricted commands are the operator's call in developer mode too.
     assert!(start(&["command.kick"], Side::Server, Developer, &[]).is_err());
 }

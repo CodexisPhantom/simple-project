@@ -5,7 +5,7 @@ use std::time::Duration;
 use sixm_net::ConnectionLike;
 use sixm_proto::{ControlMessage, ResourceFileHeader, ResourceWant};
 use sixm_resources::{Advert, Fetched, Reason};
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 
 use crate::harness::{Joining, Link, Player, Server, names};
 
@@ -72,7 +72,7 @@ async fn a_cut_stream_goes_on_where_it_ended() {
     let offer = server.offer();
     let advert = offer.adverts().next().expect("one");
     let (player, link) = (Player::new("cut"), Link::new().await);
-    let mut session = player.session(&link, AdmissionMode::Offline);
+    let mut session = player.session(&link, ResourceMode::Strict);
     session.offer(&offer).await;
     assert_eq!(wants(&mut session).await[0].files.len(), 2);
     send_part(
@@ -107,7 +107,7 @@ async fn the_next_session_goes_on_too_unless_it_is_another_package() {
     let player = Player::new("back");
     {
         let link = Link::new().await;
-        let mut session = player.session(&link, AdmissionMode::Offline);
+        let mut session = player.session(&link, ResourceMode::Strict);
         session.offer(&offer).await;
         wants(&mut session).await;
         let raw = &server.packages[0].package.manifest_raw;
@@ -141,7 +141,7 @@ async fn the_next_session_goes_on_too_unless_it_is_another_package() {
     }
     // The cache opens again, as after a restart of the game.
     let link = Link::new().await;
-    let mut session = player.session(&link, AdmissionMode::Offline);
+    let mut session = player.session(&link, ResourceMode::Strict);
     session.offer(&offer).await;
     let wanted = wants(&mut session).await;
     assert_eq!(wanted[0].files.len(), 1, "the manifest is there");
@@ -172,7 +172,7 @@ async fn a_file_that_is_cut_twice_fails_its_package() {
     let offer = server.offer();
     let advert = offer.adverts().next().expect("one");
     let (player, link) = (Player::new("twice"), Link::new().await);
-    let mut session = player.session(&link, AdmissionMode::Offline);
+    let mut session = player.session(&link, ResourceMode::Strict);
     session.offer(&offer).await;
     wants(&mut session).await;
     send_part(
@@ -199,7 +199,7 @@ async fn silence_counts_as_a_cut() {
     let mut player = Player::new("silent");
     player.config.transfer_stall = Duration::from_millis(200);
     let link = Link::new().await;
-    let mut session = player.session(&link, AdmissionMode::Offline);
+    let mut session = player.session(&link, ResourceMode::Strict);
     session.offer(&offer).await;
     assert_eq!(wants(&mut session).await[0].files.len(), 2);
     assert_eq!(wants(&mut session).await[0].files.len(), 2, "once more");
@@ -213,7 +213,7 @@ async fn a_stream_that_is_not_what_was_asked_for_writes_nothing() {
     let offer = server.offer();
     let advert = offer.adverts().next().expect("one");
     let (player, link) = (Player::new("forged"), Link::new().await);
-    let mut session = player.session(&link, AdmissionMode::Offline);
+    let mut session = player.session(&link, ResourceMode::Strict);
     session.offer(&offer).await;
     let wanted = wants(&mut session).await;
     let changes: [fn(&mut ResourceFileHeader); 5] = [
@@ -239,7 +239,7 @@ async fn more_bytes_than_announced_fail_the_package() {
     let offer = server.offer();
     let advert = offer.adverts().next().expect("one");
     let (player, link) = (Player::new("long"), Link::new().await);
-    let mut session = player.session(&link, AdmissionMode::Offline);
+    let mut session = player.session(&link, ResourceMode::Strict);
     session.offer(&offer).await;
     wants(&mut session).await;
     let long = contents().repeat(2);

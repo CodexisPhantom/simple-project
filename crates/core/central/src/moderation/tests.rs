@@ -5,7 +5,7 @@ use axum::http::Request;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sixm_security::listing::{Heartbeat, Registration, ServerStatus};
-use sixm_security::{KeyPurpose, SessionClaims, Validity};
+use sixm_security::{SessionClaims, Validity};
 use tower::ServiceExt;
 
 use super::*;
@@ -97,7 +97,7 @@ impl List {
         .await
         .expect("an account");
         let account: String = row.try_get("account").expect("an id");
-        let (kid, key) = self.it.state.keys.newest(KeyPurpose::Auth).expect("a key");
+        let (kid, key) = self.it.state.keys.newest().expect("a key");
         let issued_at = unix_secs(now_ms);
         let claims = SessionClaims {
             kid,
