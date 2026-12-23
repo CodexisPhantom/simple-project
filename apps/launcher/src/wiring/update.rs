@@ -6,17 +6,19 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 use semver::Version;
 use sixm_layers::cef::{self, CefStatus};
-use sixm_layers::manifest::{Accepted, Artifact, Request, TRUST_ANCHORS, TrustAnchor};
+use sixm_layers::manifest::{
+    Accepted, ManifestError, PlatformFile, Request, TRUST_ANCHORS, TrustAnchor,
+};
 use sixm_layers::process::{ProcessProbe, require_closed};
 use sixm_layers::shadow::CLIENT_DLL;
 use sixm_layers::update::{
-    Body, Present, Step, UpdateSource, download, fetch_manifest, plan_update,
+    Body, Present, Remote, Step, UpdateSource, download, fetch_manifest, plan_update,
 };
 use sixm_layers::{
     Channel, Download, Error, FileDigest, InstallPlan, Installed, LayerProfile, Manifest,
@@ -28,10 +30,14 @@ use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
 use super::Shell;
-use crate::ui::{App, Notice};
+use crate::ui::{App, Ask, Notice, Problem, Question};
+use crate::update_apply::{Swap, take_reason};
 
 /// How long the server may say nothing, in every step (launcher.md §7.3).
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// What this launcher was built for, as the manifest calls it.
+pub(super) const TARGET: &str = env!("SIXM_TARGET");
 
 /// Where updates come from.
 pub(super) struct Updates {
@@ -39,6 +45,8 @@ pub(super) struct Updates {
     pub anchors: Vec<TrustAnchor>,
     /// One at a time: they write the same files.
     pub turn: Mutex<()>,
+    /// Starts the helper that replaces this launcher.
+    pub begin: fn(&Swap) -> io::Result<()>,
 }
 
 impl Updates {
@@ -49,7 +57,13 @@ impl Updates {
             source: Box::new(source),
             anchors: TRUST_ANCHORS.to_vec(),
             turn: Mutex::default(),
+            begin: Swap::begin,
         }))
+    }
+
+    /// Waits until no other update runs. It guards no value that a panic could have broken.
+    fn turn(&self) -> MutexGuard<'_, ()> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -113,10 +127,29 @@ pub(super) struct Heard {
     pub done: f32,
 }
 
+/// What an accepted manifest means for this launcher.
+struct Offer {
+    accepted: Accepted,
+    client: Version,
+    /// The oldest launcher that can start that client, if this one is older.
+    launcher: Option<Version>,
+}
+
+impl Offer {
+    fn new(manifest: &Manifest, accepted: Accepted) -> Self {
+        let needed = &manifest.launcher.min_version;
+        Self {
+            accepted,
+            client: manifest.client.version.clone(),
+            launcher: (own() < *needed).then(|| needed.clone()),
+        }
+    }
+}
+
 /// What an update did, also when it did not get to the end.
 #[derive(Default)]
 pub(super) struct Done {
-    offer: Option<(Version, Accepted)>,
+    offer: Option<Offer>,
     client: Option<Installed>,
     cef: Option<Version>,
 }
@@ -137,12 +170,11 @@ pub(super) struct Update {
 impl Update {
     /// Renews what is old. Everything that worked is in `done`.
     pub fn run(&self, done: &mut Done, heard: &Sender<Heard>) -> Result<(), Error> {
-        // It guards no value that a panic could have broken.
-        let _turn = (self.updates.turn.lock()).unwrap_or_else(PoisonError::into_inner);
+        let _turn = self.updates.turn();
         require_closed(&*self.probe, self.profile, &self.root)?;
         let own = own();
         let (manifest, accepted) = fetch(&self.updates, self.channel, self.last)?;
-        done.offer = Some((manifest.client.version.clone(), accepted));
+        done.offer = Some(Offer::new(&manifest, accepted));
         manifest.client_for(&own)?;
 
         let bundles = self.data.join("cef");
@@ -159,7 +191,7 @@ impl Update {
                     let client = &manifest.client;
                     let name = format!("SixM {}", client.version);
                     let download = Download {
-                        path: self.get(client, name, heard)?,
+                        path: self.get(client.into(), name, heard)?,
                         version: client.version.clone(),
                         sha256: client.sha256,
                     };
@@ -169,7 +201,7 @@ impl Update {
                 }
                 (Step::Cef, Some(cef)) => {
                     let name = format!("SixM pages {}", cef.version);
-                    let archive = self.get(cef, name, heard)?;
+                    let archive = self.get(cef.into(), name, heard)?;
                     let installed = cef::install(&archive, cef, &own, &bundles);
                     forget(&archive);
                     installed?;
@@ -183,21 +215,45 @@ impl Update {
         Ok(())
     }
 
+    /// Gets the launcher that the manifest wants, and starts the helper that puts it in the place of
+    /// this one. The user goes on to `link` with the new one.
+    fn replace_launcher(&self, link: Option<String>, heard: &Sender<Heard>) -> Result<(), Error> {
+        let _turn = self.updates.turn();
+        require_closed(&*self.probe, self.profile, &self.root)?;
+        let (manifest, _) = fetch(&self.updates, self.channel, self.last)?;
+        let launcher = manifest.launcher;
+        // What is packed for Linux is no program yet (M10-008).
+        let is_ours = |it: &&PlatformFile| it.target == TARGET && !it.file.ends_with(".tar.gz");
+        let Some(file) = launcher.platform.iter().find(is_ours) else {
+            return Err(ManifestError::LauncherTooOld(launcher.min_version).into());
+        };
+        let staged = self.get(file.into(), "SixM Launcher".to_owned(), heard)?;
+        let swap = Swap {
+            pid: std::process::id(),
+            staged,
+            sha256: file.sha256,
+            target: std::env::current_exe()?,
+            link,
+        };
+        tracing::info!(target = %swap.target.display(), "a new launcher takes over");
+        Ok((self.updates.begin)(&swap)?)
+    }
+
     fn get(
         &self,
-        artifact: &Artifact,
+        remote: Remote<'_>,
         name: String,
         heard: &Sender<Heard>,
     ) -> Result<PathBuf, Error> {
         // Nobody listens any more when the user turned back.
         let mut progress = |bytes: u64| {
-            let done = bytes as f32 / artifact.size.max(1) as f32;
+            let done = bytes as f32 / remote.size.max(1) as f32;
             let name = name.clone();
             heard.send(Heard { name, done }).is_ok()
         };
         let into = self.data.join("updates");
         let source = &*self.updates.source;
-        download(source, self.channel, artifact.into(), &into, &mut progress)
+        download(source, self.channel, remote, &into, &mut progress)
     }
 }
 
@@ -238,6 +294,9 @@ impl Shell {
 
     /// At the start of the launcher.
     pub(super) fn start_updates(self: &Rc<Self>) {
+        if let Some(reason) = take_reason(&self.places.data.join("updates")) {
+            self.trouble(Problem::LauncherStays, "", reason);
+        }
         let version = self.state().settings.cef.version.parse::<Version>().ok();
         if version.is_some() {
             let bundles = self.places.data.join("cef");
@@ -267,7 +326,7 @@ impl Shell {
                     Err(error) if is_asked => return shell.failed(&error),
                     Err(error) => return tracing::warn!(%error, "no news about updates"),
                 };
-                if shell.accept(channel, manifest.client.version, accepted) && is_asked {
+                if shell.accept(channel, Offer::new(&manifest, accepted)) && is_asked {
                     let is_new = {
                         let known = &shell.state().known;
                         known.client.is_none() || known.offered != known.client
@@ -287,8 +346,16 @@ impl Shell {
         let Some(update) = self.next_update() else {
             return;
         };
-        if self.state().known.arriving.is_some() {
+        let (is_busy, is_too_old) = {
+            let known = &self.state().known;
+            let is_busy = known.arriving.or(known.launcher_arriving).is_some();
+            (is_busy, known.needed_launcher.is_some())
+        };
+        if is_busy {
             return;
+        }
+        if is_too_old {
+            return self.ask_for_launcher("");
         }
         self.show_versions(|it| it.arriving = Some(0));
         let mut done = Done::default();
@@ -304,6 +371,46 @@ impl Shell {
                 match result {
                     Ok(()) => shell.app().set_notice(Notice::Updated),
                     Err(error) => shell.failed(&error),
+                }
+            },
+        );
+    }
+
+    /// The launcher ends for it, so the user has to agree. `address` is where they were about to go.
+    pub(super) fn ask_for_launcher(&self, address: &str) {
+        self.app().set_ask(Ask {
+            question: Question::Launcher,
+            subject: address.into(),
+        });
+    }
+
+    pub(super) fn renew_launcher(self: &Rc<Self>, address: &str) {
+        let Some(update) = self.next_update() else {
+            return;
+        };
+        self.show_versions(|it| it.launcher_arriving = Some(0));
+        let link = (!address.is_empty()).then(|| format!("sixm://{address}"));
+        self.work_reporting(
+            move |heard| update.replace_launcher(link, heard),
+            |shell, heard: Heard| {
+                shell.show_versions(|it| {
+                    it.launcher_arriving = Some((heard.done * 100.0) as u8);
+                });
+                true
+            },
+            |shell, done| {
+                shell.show_versions(|it| it.launcher_arriving = None);
+                let ended = match done {
+                    // The helper waits for the end of this process.
+                    Ok(()) => slint::quit_event_loop(),
+                    Err(Error::Manifest(ManifestError::LauncherTooOld(needed))) => {
+                        let needed = needed.to_string();
+                        return shell.trouble(Problem::LauncherTooOld, "", needed);
+                    }
+                    Err(error) => return shell.failed(&error),
+                };
+                if let Err(error) = ended {
+                    tracing::warn!(%error, "the launcher does not end for the new one");
                 }
             },
         );
@@ -334,24 +441,27 @@ impl Shell {
     }
 
     /// Remembers a manifest, and whether it is about the channel that the user is on.
-    fn accept(&self, channel: Channel, client: Version, accepted: Accepted) -> bool {
+    fn accept(&self, channel: Channel, offer: Offer) -> bool {
         let now = OffsetDateTime::now_utc().format(&Rfc3339);
         self.change(|it| {
             it.updates
-                .accept(channel, accepted, now.unwrap_or_default());
+                .accept(channel, offer.accepted, now.unwrap_or_default());
         });
         // The user may have switched while the server was asked.
         let is_current = self.state().settings.channel == channel;
         if is_current {
-            self.show_versions(|it| it.offered = Some(client.to_string()));
+            self.show_versions(|it| {
+                it.offered = Some(offer.client.to_string());
+                it.needed_launcher = offer.launcher.map(|it| it.to_string());
+            });
         }
         is_current
     }
 
     /// Remembers what an update did.
     pub(super) fn updated(self: &Rc<Self>, channel: Channel, done: Done) {
-        if let Some((client, accepted)) = done.offer {
-            self.accept(channel, client, accepted);
+        if let Some(offer) = done.offer {
+            self.accept(channel, offer);
         }
         if let Some(client) = done.client {
             tracing::info!(version = %client.version, path = %client.path.display(), "installed");
