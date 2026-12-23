@@ -117,6 +117,31 @@ fn grid_nearest_matches_bruteforce() {
     }
 }
 
+/// Those that are left out take no place, and the buffer never outgrows what was asked for.
+#[test]
+fn a_filtered_query_finds_the_nearest_that_pass() {
+    let mut rng = Rng(0x51A7_0002);
+    let entries: Vec<Entry> = (0..2_048)
+        .map(|index| (id(index, 0), EntityKind::Ped, rng.position(90)))
+        .collect();
+    let mut grid = SpatialGrid::new(CELL, 2_048);
+    for &(entity, kind, position) in &entries {
+        grid.insert(entity, kind, position);
+    }
+    let passes = |entity: EntityId| entity.index() % 16 == 3;
+    let few: Vec<Entry> = (entries.iter().copied())
+        .filter(|(entity, ..)| passes(*entity))
+        .collect();
+    let mut out = Vec::with_capacity(64);
+    let room = out.capacity();
+    for _ in 0..50 {
+        let center = rng.position(90);
+        let found = grid.nearest_where(center, EntityKind::Ped, 64, passes, &mut out);
+        assert_eq!((found, out.capacity()), (64, room));
+        assert_eq!(out, brute_force(&few, center, EntityKind::Ped, 64));
+    }
+}
+
 /// Whatever the centre's place in its cell, nothing closer than one cell size is missed.
 #[test]
 fn everything_within_one_cell_size_is_found() {
