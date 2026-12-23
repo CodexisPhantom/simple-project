@@ -3,7 +3,7 @@
 
 import { Theme } from "theme.slint";
 import { Words, Quiet, Head, Press, Mark, Shield, Tone, Spinner, Icon, Arriving } from "parts.slint";
-import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice, Browsing, Spot, Wanted, ServerList, Filter } from "types.slint";
+import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice, Browsing, Spot, Wanted, ServerList, Filter, Account, AccountPage, AccountState, AccountForm, AccountTrouble } from "types.slint";
 import { Texts } from "texts.slint";
 import { Home } from "home.slint";
 import { Scene } from "scene.slint";
@@ -15,6 +15,7 @@ import { Progress } from "progress.slint";
 import { Diagnostics } from "diagnostics.slint";
 import { TroubleDialog, AskDialog } from "dialog.slint";
 import { Browser } from "browse.slint";
+import { AccountDialog } from "account.slint";
 
 export { Theme, Texts, Screen, LayerState, Problem, Question }
 
@@ -163,6 +164,10 @@ export component App inherits Window {
     in property <bool> can-browse;
     in property <ServerList> servers;
     in-out property <Filter> filter;
+    in property <Account> account;
+    in-out property <AccountPage> account-page;
+    in-out property <AccountForm> account-form;
+    in-out property <AccountTrouble> account-trouble;
 
     in property <[Candidate]> candidates;
     in property <bool> is-searching;
@@ -210,6 +215,11 @@ export component App inherits Window {
     callback more-servers();
     // To a server of the list.
     callback join(string);
+    // Sends the form of the page that is open.
+    callback submit-account();
+    callback sign-out();
+    // Asks again whether the last session holds.
+    callback resume-account();
     callback star(string);
     callback clear-recent();
     callback cancel-trip();
@@ -247,6 +257,18 @@ export component App inherits Window {
         root.visited(to);
     }
 
+    public function open-account(page: AccountPage) {
+        root.account-page = page;
+        root.account-trouble = AccountTrouble.none;
+        root.account-form.code = "";
+        if page == AccountPage.closed || page == AccountPage.reset {
+            root.account-form.password = "";
+        }
+        if page == AccountPage.closed {
+            keys.focus();
+        }
+    }
+
     public function copy(text: string) {
         clipboard.text = text;
         clipboard.select-all();
@@ -267,7 +289,7 @@ export component App inherits Window {
     private property <bool> has-rail: root.screen != Screen.progress && (root.screen != Screen.setup || root.is-ready)
         && (root.screen != Screen.home || root.layer.state != LayerState.none);
     private property <bool> is-asked: root.trouble.problem != Problem.none || root.ask.question != Question.none
-        || root.browsing.wanted != Wanted.none;
+        || root.browsing.wanted != Wanted.none || root.account-page != AccountPage.closed;
 
     forward-focus: keys;
     keys := FocusScope {
@@ -331,6 +353,16 @@ export component App inherits Window {
                     }
                     Rectangle {
                         vertical-stretch: 1;
+                    }
+                    if root.can-browse: Way {
+                        text: root.account.state == AccountState.out || root.account.state == AccountState.over ? @tr("Sign in") : @tr("Account");
+                        icon: "M 10 2.5 C 14.7 2.5 14.7 9.5 10 9.5 C 5.3 9.5 5.3 2.5 10 2.5 Z M 3 17.5 C 3 11 17 11 17 17.5 Z";
+                        tone: root.account.state == AccountState.over || root.account.state == AccountState.offline ? Tone.warn : Tone.good;
+                        is-busy: root.account.state == AccountState.checking;
+                        is-here: root.account-page != AccountPage.closed;
+                        clicked => {
+                            root.open-account(root.account.state == AccountState.out || root.account.state == AccountState.over ? AccountPage.sign-in : AccountPage.signed-in);
+                        }
                     }
                     Way {
                         text: @tr("Layer");
@@ -514,6 +546,18 @@ export component App inherits Window {
             root.stop-browsing();
             keys.focus();
         }
+    }
+    if root.account-page != AccountPage.closed: AccountDialog {
+        account: root.account;
+        page: root.account-page;
+        form <=> root.account-form;
+        trouble: root.account-trouble;
+        is-busy: root.waits.account;
+        turned(page) => { root.open-account(page); }
+        submitted => { root.submit-account(); }
+        signed-out => { root.sign-out(); }
+        retried => { root.resume-account(); }
+        dismissed => { root.open-account(AccountPage.closed); }
     }
     if root.ask.question != Question.none: AskDialog {
         ask: root.ask;

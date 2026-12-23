@@ -1,7 +1,7 @@
 // Every sentence of the launcher that depends on a state. A translation starts here and with the
 // `@tr` of the screens.
 
-import { Problem, Question, Leg, Verdict, LayerState, Notice, ListTrouble } from "types.slint";
+import { Problem, Question, Leg, Verdict, LayerState, Notice, ListTrouble, Account, AccountPage, AccountState, AccountTrouble } from "types.slint";
 import { Tone } from "parts.slint";
 
 export global Texts {
@@ -172,6 +172,51 @@ export global Texts {
         if trouble == ListTrouble.offline { return @tr("The list of servers does not answer"); }
         if trouble == ListTrouble.busy { return @tr("Too many requests. Try again in a minute"); }
         if trouble == ListTrouble.refused { return @tr("The list of servers cannot be shown"); }
+        ""
+    }
+
+    public pure function account-title(page: AccountPage, state: AccountState) -> string {
+        if page == AccountPage.register { return @tr("Create an account"); }
+        if page == AccountPage.confirm { return @tr("Confirm your email"); }
+        if page == AccountPage.forgot { return @tr("Get a new password"); }
+        if page == AccountPage.reset { return @tr("Set a new password"); }
+        if page == AccountPage.signed-in { return @tr("Your account"); }
+        if state == AccountState.over { return @tr("Sign in again"); }
+        @tr("Sign in")
+    }
+
+    public pure function account-note(page: AccountPage, account: Account, email: string) -> string {
+        if page == AccountPage.confirm { return @tr("A mail with a code is on its way to {}. It can take a few minutes.", email); }
+        if page == AccountPage.forgot { return @tr("A mail brings you a code. Until you use it, your password stays."); }
+        if page == AccountPage.reset { return @tr("If {} has an account, a mail with a code is on its way there. The code works for 30 minutes.", email); }
+        if page == AccountPage.signed-in {
+            if account.state == AccountState.checking { return account.email; }
+            if account.state == AccountState.offline { return @tr("{} was signed in last time. The services do not answer right now.", account.email); }
+            if !account.is-kept { return @tr("{} is signed in until you close the launcher.", account.email); }
+            return @tr("{0} is signed in until {1}, and longer each time you use it.", account.email, account.until);
+        }
+        if page == AccountPage.sign-in && account.state == AccountState.over { return @tr("Your last session is over."); }
+        if page == AccountPage.sign-in { return @tr("Servers with a license want to know who comes. Others do not need an account."); }
+        ""
+    }
+
+    public pure function account-action(page: AccountPage) -> string {
+        if page == AccountPage.register { return @tr("Create the account"); }
+        if page == AccountPage.confirm { return @tr("Confirm"); }
+        if page == AccountPage.forgot { return @tr("Send the code"); }
+        if page == AccountPage.reset { return @tr("Set the password"); }
+        @tr("Sign in")
+    }
+
+    public pure function account-trouble(trouble: AccountTrouble) -> string {
+        if trouble == AccountTrouble.wrong { return @tr("The email or the password is wrong."); }
+        if trouble == AccountTrouble.bad-code { return @tr("This code is wrong, too old or used up."); }
+        if trouble == AccountTrouble.bad-email { return @tr("That is not an email address."); }
+        if trouble == AccountTrouble.weak-password { return @tr("The password needs 8 to 128 characters."); }
+        if trouble == AccountTrouble.bad-name { return @tr("The name can have up to 32 characters."); }
+        if trouble == AccountTrouble.busy { return @tr("That was too often. Try again later."); }
+        if trouble == AccountTrouble.offline { return @tr("The services do not answer. Try again in a minute."); }
+        if trouble == AccountTrouble.refused { return @tr("The services gave an answer that this launcher does not know."); }
         ""
     }
 
