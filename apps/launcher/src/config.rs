@@ -11,7 +11,6 @@ use sixm_layers::{Channel, ConnectTarget, LayerId, LayerRecord};
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 /// Servers in the list of the ones the user has been on.
-#[cfg_attr(not(test), expect(dead_code, reason = "the start uses it (#106)"))]
 const RECENT: usize = 12;
 
 /// What the launcher keeps from one run to the next.
@@ -120,7 +119,6 @@ impl Default for Report {
 
 impl Settings {
     /// Remembers that the user went to a server.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the start uses it (#106)"))]
     pub fn visit(&mut self, target: &ConnectTarget) {
         let address = target.to_string();
         self.connect.recent.retain(|it| *it != address);
@@ -147,7 +145,6 @@ impl Settings {
     }
 
     /// The layer as detection wants it back.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the setup uses it (#103)"))]
     pub fn layer_record(&self) -> Option<LayerRecord> {
         let layer = self.layer.clone()?;
         let mods_folder = &self.install.mods_folder;

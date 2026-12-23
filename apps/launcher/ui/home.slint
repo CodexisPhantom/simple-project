@@ -271,7 +271,8 @@ export component Home inherits Arriving {
     callback other-server();
     callback channel-settings();
 
-    private property <bool> is-ready: root.layer.state == LayerState.ready;
+    in property <bool> has-game;
+    private property <bool> is-ready: root.layer.state == LayerState.ready && root.has-game;
     private property <length> wide: min(root.width - 2 * Theme.page, 1040px);
 
     gantry := Gantry {
@@ -290,13 +291,17 @@ export component Home inherits Arriving {
                 horizontal-stretch: 1;
                 alignment: space-between;
                 Words {
-                    text: !root.is-ready ? @tr("Before the first trip")
+                    text: !root.is-ready ? (root.layer.state == LayerState.none ? @tr("Before the first trip") : @tr("Before you go"))
                         : root.last.address == "" ? @tr("Welcome") : @tr("Last server");
                     color: Theme.white;
                     font-weight: 600;
                 }
                 Words {
-                    text: !root.is-ready ? @tr("Choose your layer")
+                    text: root.layer.state == LayerState.searching ? @tr("Looking for your layer")
+                        : root.layer.state == LayerState.changed ? @tr("Your layer has changed")
+                        : root.layer.state == LayerState.chosen-missing ? @tr("Your layer is gone")
+                        : root.layer.state != LayerState.ready ? @tr("Choose your layer")
+                        : !root.has-game ? @tr("Where is the game?")
                         : root.last.address == "" ? @tr("Where to?") : root.last.host;
                     color: Theme.white;
                     font-size: Theme.sign-size;
@@ -310,7 +315,7 @@ export component Home inherits Arriving {
                         tall: true;
                         on-sign: true;
                         weight: Weight.main;
-                        text: !root.is-ready ? @tr("Set up")
+                        text: !root.is-ready ? (root.layer.state == LayerState.changed ? @tr("Check it") : @tr("Set up"))
                             : root.last.address == "" ? @tr("Choose a server") : @tr("Connect");
                         clicked => {
                             if !root.is-ready {
