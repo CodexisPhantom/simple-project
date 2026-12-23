@@ -1,0 +1,245 @@
+//! The natives the client calls: from their names through the build data to the code the scan found.
+
+use std::collections::BTreeMap;
+
+use crate::build_data::{BuildData, NativeData, Slot};
+use crate::error::{Error, Result};
+use crate::scan::Bindings;
+
+macro_rules! natives {
+    ($($native:ident = $name:literal,)*) => {
+        /// A native the client calls. A new one goes here and in the build data.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[expect(missing_docs, reason = "each is the native with its name")]
+        pub enum Native {
+            $($native,)*
+        }
+
+        impl Native {
+            /// Every one, in the order of their numbers.
+            pub const ALL: &[Self] = &[$(Self::$native,)*];
+
+            /// Its name in the build data.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$native => $name,)*
+                }
+            }
+        }
+    };
+}
+
+natives! {
+    PlayerPedId = "PLAYER_PED_ID",
+    DoesEntityExist = "DOES_ENTITY_EXIST",
+    DeleteEntity = "DELETE_ENTITY",
+    IsEntityDead = "IS_ENTITY_DEAD",
+    GetEntityCoords = "GET_ENTITY_COORDS",
+    GetEntityHeading = "GET_ENTITY_HEADING",
+    GetEntitySpeed = "GET_ENTITY_SPEED",
+    GetEntityForwardVector = "GET_ENTITY_FORWARD_VECTOR",
+    SetEntityCoordsNoOffset = "SET_ENTITY_COORDS_NO_OFFSET",
+    SetEntityHeading = "SET_ENTITY_HEADING",
+    GetVehiclePedIsUsing = "GET_VEHICLE_PED_IS_USING",
+    GetVehiclePedIsEntering = "GET_VEHICLE_PED_IS_ENTERING",
+    IsPedInAnyVehicle = "IS_PED_IN_ANY_VEHICLE",
+    GetPedInVehicleSeat = "GET_PED_IN_VEHICLE_SEAT",
+    SetPedIntoVehicle = "SET_PED_INTO_VEHICLE",
+    GetPedDesiredMoveBlendRatio = "GET_PED_DESIRED_MOVE_BLEND_RATIO",
+    IsEntityPlayingAnim = "IS_ENTITY_PLAYING_ANIM",
+    GetEntityAnimCurrentTime = "GET_ENTITY_ANIM_CURRENT_TIME",
+    RequestModel = "REQUEST_MODEL",
+    HasModelLoaded = "HAS_MODEL_LOADED",
+    SetModelAsNoLongerNeeded = "SET_MODEL_AS_NO_LONGER_NEEDED",
+}
+
+/// The code of a native and the cells it takes and returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Handler {
+    /// Address of its code. A number, so that whoever holds it can be sent to the script thread.
+    pub address: usize,
+    /// Argument cells.
+    pub args_cells: usize,
+    /// Return cells.
+    pub returns_cells: usize,
+}
+
+/// The handlers of one running game.
+#[derive(Debug)]
+pub struct Natives {
+    handlers: Vec<Option<Handler>>,
+    slots: BTreeMap<Slot, Handler>,
+    /// The native whose code carries the tick.
+    pub carrier: Handler,
+    /// The native that counts the frames.
+    pub frame_gate: Handler,
+    /// The native that names the running script thread.
+    pub thread_probe: Handler,
+    /// Creates a ped.
+    pub create_ped: Handler,
+    /// Creates a vehicle.
+    pub create_vehicle: Handler,
+}
+
+impl Natives {
+    /// Finds the code of every native the client calls. Too few natives in the image, or a missing
+    /// one without which there is no tick or no entity, is an error: then nothing may be detoured.
+    pub fn resolve(data: &BuildData, bindings: &Bindings) -> Result<Self> {
+        let (bound, minimum) = (bindings.len(), data.scan.min_bound_natives);
+        if bound < minimum {
+            return Err(Error::ScanIncomplete { bound, minimum });
+        }
+        let find = |name: &str| {
+            let NativeData {
+                id,
+                args_cells,
+                returns_cells,
+                ..
+            } = *data.natives.get(name)?;
+            Some(Handler {
+                address: bindings.get(id)? as usize,
+                args_cells,
+                returns_cells,
+            })
+        };
+        let require = |name: &str| {
+            find(name).ok_or_else(|| Error::RequiredNativeMissing {
+                native: name.to_owned(),
+            })
+        };
+        let slots = data.slots.iter();
+        Ok(Self {
+            handlers: Native::ALL.iter().map(|it| find(it.name())).collect(),
+            slots: slots
+                .filter_map(|(slot, name)| Some((*slot, find(name)?)))
+                .collect(),
+            carrier: require(&data.tick.carrier)?,
+            frame_gate: require(&data.tick.frame_gate)?,
+            thread_probe: require(&data.tick.thread_probe)?,
+            create_ped: require(&data.spawn.ped.native)?,
+            create_vehicle: require(&data.spawn.vehicle.native)?,
+        })
+    }
+
+    /// The handler of `native`, if this build has it.
+    pub fn get(&self, native: Native) -> Result<Handler> {
+        let handler = self.handlers[native as usize];
+        handler.ok_or(Error::NotInBuild {
+            native: native.name(),
+        })
+    }
+
+    /// The handler of `slot`, if one was measured.
+    pub fn slot(&self, slot: Slot) -> Result<Handler> {
+        let handler = self.slots.get(&slot).copied();
+        handler.ok_or(Error::NotInBuild {
+            native: slot.name(),
+        })
+    }
+
+    /// The names of the natives this build does not have.
+    pub fn missing(&self) -> impl Iterator<Item = &'static str> {
+        let natives = Native::ALL.iter().zip(&self.handlers);
+        let missing = natives.filter(|(_, handler)| handler.is_none());
+        missing.map(|(native, _)| native.name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RAW: &str = include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
+
+    /// The committed data, for an image that has only what it names.
+    fn data() -> BuildData {
+        let mut data = BuildData::parse(RAW).expect("the committed file");
+        data.scan.min_bound_natives = data.natives.len() - 1;
+        data
+    }
+
+    /// Every native of `data` but `without`, each at its own address.
+    fn bindings(data: &BuildData, without: &str) -> Bindings {
+        let mut bindings = Bindings::new();
+        for (index, (name, native)) in data.natives.iter().enumerate() {
+            if name != without {
+                bindings.bind(native.id, (0x1000 + index * 16) as *const ());
+            }
+        }
+        bindings
+    }
+
+    #[test]
+    fn every_native_of_the_client_is_in_the_committed_file() {
+        let data = data();
+        let bindings = bindings(&data, "");
+        let natives = Natives::resolve(&data, &bindings).expect("all there");
+        assert_eq!(natives.missing().count(), 0);
+        for native in Native::ALL {
+            let handler = natives.get(*native).expect("bound");
+            let expected = &data.natives[native.name()];
+            let address = bindings.get(expected.id).expect("bound") as usize;
+            assert_eq!(handler.address, address, "{}", native.name());
+            assert_eq!(handler.args_cells, expected.args_cells);
+            assert_eq!(handler.returns_cells, expected.returns_cells);
+        }
+        assert_eq!(natives.carrier.address, {
+            let carrier = natives.get(Native::PlayerPedId);
+            carrier.expect("the carrier").address
+        });
+    }
+
+    #[test]
+    fn a_scan_that_found_too_little_is_refused() {
+        let mut data = data();
+        data.scan.min_bound_natives = 26;
+        let error = Natives::resolve(&data, &bindings(&data, "")).expect_err("one short");
+        assert_eq!(
+            error.to_string(),
+            "the scan bound 25 natives, fewer than the 26 this build needs"
+        );
+    }
+
+    #[test]
+    fn a_missing_required_native_is_named() {
+        let data = data();
+        for name in [
+            "PLAYER_PED_ID",
+            "GET_FRAME_COUNT",
+            "GET_ID_OF_THIS_THREAD",
+            "VI_CREATE_PED_ASYNC",
+            "VI_CREATE_VEHICLE_ASYNC",
+        ] {
+            let error = Natives::resolve(&data, &bindings(&data, name)).expect_err(name);
+            assert!(
+                matches!(&error, Error::RequiredNativeMissing { native } if native == name),
+                "{error}"
+            );
+        }
+    }
+
+    /// The client runs without one of the others, and says which when it is asked for it.
+    #[test]
+    fn another_missing_native_is_an_error_of_its_calls_only() {
+        let data = data();
+        let bindings = bindings(&data, "GET_ENTITY_SPEED");
+        let natives = Natives::resolve(&data, &bindings).expect("enough");
+        assert_eq!(natives.missing().collect::<Vec<_>>(), ["GET_ENTITY_SPEED"]);
+        let error = natives.get(Native::GetEntitySpeed).expect_err("missing");
+        assert_eq!(error.to_string(), "not in this build: GET_ENTITY_SPEED");
+        let error = natives.slot(Slot::Autosave).expect_err("to measure");
+        assert_eq!(error.to_string(), "not in this build: autosave");
+    }
+
+    #[test]
+    fn a_measured_slot_has_the_handler_of_its_native() {
+        let mut data = data();
+        let slot = (Slot::Autosave, "DELETE_ENTITY".to_owned());
+        data.slots.extend([slot]);
+        let natives = Natives::resolve(&data, &bindings(&data, "")).expect("all there");
+        assert_eq!(
+            natives.slot(Slot::Autosave).expect("measured"),
+            natives.get(Native::DeleteEntity).expect("there")
+        );
+    }
+}
