@@ -386,7 +386,7 @@ impl Shell {
 }
 
 impl Journey {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn pid(&self) -> u32 {
         self.child.id()
     }
