@@ -71,6 +71,17 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    /// The layer runs, and a DLL it has loaded cannot be replaced.
+    #[error("close {exe} first (process {pid})")]
+    LayerRuns {
+        /// The name of its executable.
+        exe: String,
+        /// The process.
+        pid: u32,
+    },
+    /// Whether the layer runs is not known.
+    #[error("cannot tell whether the layer runs: {0}")]
+    Processes(#[source] std::io::Error),
     /// Other users of this machine can write to the folder, so they could replace the client.
     #[error("other users can write to `{0}`, so nothing is installed there")]
     SharedFolder(PathBuf),

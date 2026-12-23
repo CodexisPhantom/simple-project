@@ -28,6 +28,7 @@ sixm-proto = { path = "../../core/proto", version = "0.1.0" }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, optional = true, features = [
   "Win32_Security_Authorization",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_SystemServices",
 ] }
 
