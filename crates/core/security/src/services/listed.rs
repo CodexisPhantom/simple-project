@@ -4,7 +4,9 @@
 //! sleeps nor logs: the server does both, away from its simulation thread.
 
 use std::fmt;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+use sixm_telemetry::{Clock, SystemClock};
 
 use super::client::{ServicesClient, ServicesError};
 use crate::key::PublicKeySet;
@@ -231,8 +233,7 @@ impl ListedServer {
     /// The time in ms: above everything this server sent before it was started. It goes up by one
     /// when the clock does not.
     fn next_sequence(&mut self) -> u64 {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now_ms = u64::try_from(now.unwrap_or_default().as_millis()).unwrap_or(u64::MAX);
+        let now_ms = u64::try_from(SystemClock.unix_ms()).unwrap_or_default();
         self.sequence = now_ms.max(self.sequence.saturating_add(1));
         self.sequence
     }

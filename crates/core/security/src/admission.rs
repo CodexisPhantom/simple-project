@@ -8,10 +8,10 @@
 //! server that runs, with what it needs to check tickets, and lets both change under it.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use sixm_net::{AuthRefusal, DevAuth, Rejection, TokenVerifier, VerifiedIdentity};
 use sixm_proto::Hello;
+use sixm_telemetry::{Clock, SystemClock};
 
 pub use sixm_net::auth::AdmissionMode;
 
@@ -315,8 +315,8 @@ impl TokenVerifier for Gate {
         if mode != AdmissionMode::Licensed {
             return self.dev.verify(hello, mode);
         }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        self.redeem(hello, now.unwrap_or_default().as_secs())
+        let now_secs = SystemClock.unix_ms() / 1000;
+        self.redeem(hello, now_secs.try_into().unwrap_or_default())
     }
 }
 
