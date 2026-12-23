@@ -3,7 +3,8 @@
 //! # Owns
 //! The layering check (`cargo xtask layering`), the no-wall-clock check (`cargo xtask lints`), the
 //! exit run of M3 (`cargo xtask soak`), the verdict of D1 (`cargo xtask exit-test`), what a new build
-//! of the game changes (`cargo xtask build-diff`) and, later, codegen and packaging.
+//! of the game changes (`cargo xtask build-diff`), the signed manifest of a release (`cargo xtask
+//! release`) and codegen (`cargo xtask codegen`).
 //!
 //! # Must not
 //! Be a dependency of any crate, or end up in a product binary.
@@ -21,6 +22,7 @@ mod codegen;
 mod exit_test;
 mod layering;
 mod lints;
+mod release;
 mod soak;
 
 use std::process::ExitCode;
@@ -80,6 +82,16 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("release") => {
+            let remaining: Vec<String> = args.collect();
+            match release::run(&remaining) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("exit-test") => {
             let remaining: Vec<String> = args.collect();
             match exit_test::run(&remaining) {
@@ -123,6 +135,7 @@ fn usage() {
     eprintln!("  lints       check that nothing below the apps reads the wall clock");
     eprintln!("  soak        run a server and eight bots for ten minutes and judge the result");
     eprintln!("  exit-test   compare the position logs of a session with the thresholds of D1");
+    eprintln!("  release     certify a release key, or write the signed manifest of a channel");
     eprintln!("  bench       compare criterion benchmarks against the stored baseline");
     eprintln!("  build-id    print the identity of a game executable, as build data");
     eprintln!("  build-diff  compare the build data of two builds of the game");

@@ -1,0 +1,71 @@
+# Release runbook
+
+How a version of SixM gets to the players. The decisions are in
+[ADR-0027](decisions/0027-release-signing.md) and [launcher.md §7](launcher.md#7-updates); this page is the
+steps.
+
+Nothing here has been run for real yet: there is no root key, no update server and no code signing
+certificate. The workflow stops at the first of them that is missing.
+
+## Before the first release
+
+1. **Root keys.** Each of the two maintainers makes an Ed25519 key on their own hardware token. Put the two
+   public keys into `TRUST_ANCHORS` in `crates/adapters/layers/src/manifest.rs`, in one pull request that
+   both approve. A launcher built before that accepts no manifest.
+2. **Update server.** Choose the address (launcher.md, open question 13) and set it as the repository
+   variable `SIXM_UPDATE_URL`. It serves `channels/<channel>/` as plain files over HTTPS.
+3. **Environment.** Make the GitHub environment `release` with both maintainers as required reviewers, and
+   allow only tags in it. Without required reviewers the release key is open to every workflow.
+4. **Release key.** Follow "A new release key" below.
+5. **Code signing** ([ADR-0036](decisions/0036-windows-code-signing.md)). The workflow does not do it yet.
+   It belongs between the comparison of the two builds and the hashes. `stable` waits for it.
+
+## A release
+
+1. Raise the version in `Cargo.toml`, merge, and push the tag `v<version>`.
+2. Run the workflow *Release* with that tag and the channel `beta`. It builds the tag twice and stops if the
+   two builds differ, then waits for the approval of a maintainer. For the very first manifest of a channel
+   tick "The channel has no manifest yet". Never tick it because the server does not answer: the numbers
+   would begin again, and every launcher would refuse them.
+3. Download the artifact `release-beta`. Compare `SHA256SUMS` with the log of the build jobs.
+4. Copy the files to `channels/beta/`: first everything else, `manifest.toml.sig` and `manifest.toml` last.
+   Between those two a launcher sees a wrong signature, says so and changes nothing.
+5. Start a launcher of the version before on `beta`. It has to offer the update and install it.
+6. After the exit test, run the workflow again with the same tag and the channel `stable`. It refuses files
+   that are not the ones in `beta`.
+
+A manifest is good for 30 days. Without a new version, run the workflow again with the same tag before that:
+it makes the next number for the same files.
+
+## A new release key
+
+Every 90 days at the latest, and at once after a leak.
+
+1. On an offline machine: `openssl rand -base64 32 > release.key`.
+2. `cargo xtask release certificate --root <key id> --release-key release.key --days 90 --out certificate`
+   writes 57 bytes. The key id is the one of the root key that is going to sign.
+3. Sign those bytes with the root key. With a PKCS #11 token:
+   `pkcs11-tool --sign --mechanism EDDSA --input-file certificate --output-file certificate.sig`.
+   The result has 64 bytes.
+4. In the environment `release`: the secret `SIXM_RELEASE_KEY` is the content of `release.key`, the variable
+   `SIXM_RELEASE_CERTIFICATE` is `base64 < certificate`, and `SIXM_ROOT_SIGNATURE` is
+   `base64 < certificate.sig`.
+5. Delete `release.key`. Nobody needs it outside the environment.
+6. Run a `beta` release. The tool checks the chain as the launcher does before it writes anything.
+
+## When something is wrong
+
+- **The release key leaked.** Delete the secret, make a new key as above, and release both channels at once.
+  Until revocation exists (M8-018) the old key can sign until its certificate ends, so that date is the
+  real end of the leak. Compare everything that is on the update server with the logs of the build jobs.
+- **A root key leaked.** There is no way to tell the installed launchers. Release a launcher without that key
+  in `TRUST_ANCHORS`, publish its SHA-256 on the page of the release, and tell the players to download it
+  by hand. Take the update server offline until then.
+- **A root key is lost, and nobody has it.** The other root key signs the next certificate. The next launcher
+  gets a new second key, and `retires_after` for the lost one.
+- **A manifest or a certificate ran out.** Players keep what they have, and can play. Make a new certificate if
+  that is the one, and run the workflow again. The number goes up as always. Never set a clock back.
+- **The two builds differ.** The log names the file. Look for a path, a time or a build id that got into it. Do
+  not release one of them.
+- **Antivirus reports a file.** Keep the SHA-256 and the name of the product. The submissions and their log are
+  M5-021.

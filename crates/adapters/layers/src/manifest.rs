@@ -154,8 +154,13 @@ pub struct ManifestSignature {
 impl ManifestSignature {
     /// Reads the file. It says nothing about who signed.
     pub fn parse(file: &[u8]) -> Result<Self, ManifestError> {
-        let bytes = STANDARD.decode(file.trim_ascii()).ok();
-        let read = |bytes: Vec<u8>| {
+        let bytes = STANDARD.decode(file.trim_ascii());
+        Self::from_bytes(&bytes.map_err(|_| ManifestError::SignatureFile)?)
+    }
+
+    /// Reads what the file holds in base64.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ManifestError> {
+        let read = || {
             let rest = &mut &bytes[..];
             let [LAYOUT] = take(rest)? else {
                 return None;
@@ -174,7 +179,7 @@ impl ManifestSignature {
             };
             rest.is_empty().then_some(signature)
         };
-        bytes.and_then(read).ok_or(ManifestError::SignatureFile)
+        read().ok_or(ManifestError::SignatureFile)
     }
 
     /// The text of the file.
@@ -308,7 +313,8 @@ impl Manifest {
         Ok(&self.client)
     }
 
-    fn parse(bytes: &[u8]) -> Result<Self, ManifestError> {
+    /// Reads a manifest. It says nothing about who made it: see [`verify`].
+    pub fn parse(bytes: &[u8]) -> Result<Self, ManifestError> {
         let text = std::str::from_utf8(bytes).map_err(|_| ManifestError::NotText)?;
         let table: toml::Table = text.parse()?;
         // First, because another schema has other keys.

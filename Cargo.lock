@@ -7055,9 +7055,14 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "semver",
  "serde_json",
  "sixm-gta6",
+ "sixm-layers",
+ "sixm-resources",
+ "sixm-security",
  "sixm-telemetry",
+ "time",
  "toml",
  "wit-parser",
 ]
