@@ -96,6 +96,7 @@ flowchart BT
   clientcore --> sync
   clientcore --> gameapi
   clientcore --> scripting
+  clientcore --> resources
   clientcore --> ui
   clientcore --> proto
   spec[sixm-spec] --> clientcore
