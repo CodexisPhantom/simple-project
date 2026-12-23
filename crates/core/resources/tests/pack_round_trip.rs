@@ -12,7 +12,7 @@ use sixm_resources::{
     Config, Installed, PackageSignature, Store, TrustPolicy, hex_encode, load_archive, load_dir,
     pack, read_archive,
 };
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 
 fn load(archive: &[u8]) -> Result<Installed, String> {
     load_archive(Path::new("a.sixm"), archive, &Config::default()).map_err(|it| it.to_string())
@@ -154,7 +154,7 @@ fn an_archive_in_the_store_is_installed() {
     for (policy, trusted) in [("", false), (policy.as_str(), true)] {
         let policy = TrustPolicy::parse(policy).unwrap();
         let signature = installed.signature.as_ref();
-        let checked = policy.check(&installed.package, signature, AdmissionMode::Offline);
+        let checked = policy.check(&installed.package, signature, ResourceMode::Strict);
         assert_eq!(checked.is_ok(), trusted, "{checked:?}");
     }
     std::fs::remove_dir_all(store).unwrap();

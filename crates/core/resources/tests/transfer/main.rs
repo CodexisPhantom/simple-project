@@ -7,7 +7,7 @@ mod trust;
 
 use sixm_proto::{CapKind, ControlMessage, ResourceWant, WantFile, frame_control};
 use sixm_resources::{Config, Reason, Uploads};
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 
 use harness::{Link, Player, Server, names};
 
@@ -326,7 +326,7 @@ async fn another_version_during_the_session_is_fetched_too() {
     server.install("phone", CLIENT, &[SCRIPT]);
     let player = Player::new("version");
     let link = Link::new().await;
-    let mut session = player.session(&link, AdmissionMode::Offline);
+    let mut session = player.session(&link, ResourceMode::Strict);
     session.offer(&server.offer()).await;
     session.until(1).await;
     server.packages.clear();
@@ -359,7 +359,7 @@ async fn a_long_list_of_files_takes_several_messages() {
 
     let player = Player::new("long");
     let link = Link::new().await;
-    let mut session = player.session(&link, AdmissionMode::Offline);
+    let mut session = player.session(&link, ResourceMode::Strict);
     session.uploads.offer(&offer);
     // One page is missing.
     let mut gap = pages.clone();

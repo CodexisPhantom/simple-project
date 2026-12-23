@@ -19,9 +19,8 @@ fn keys(seed: u8) -> PublicKeySet {
     keys
 }
 
-fn gate() -> Gate {
-    let certificate = LicenseCertificate::new(64);
-    Gate::licensed(certificate, keys(7), OWN_KEY, DevAuth::default())
+fn gate(accounts: Accounts) -> Gate {
+    Gate::new(accounts, 64, keys(7), OWN_KEY)
 }
 
 fn hello(name: Option<&str>, ticket: Option<Vec<u8>>) -> Hello {
@@ -54,8 +53,8 @@ fn ticket(seed: u8, server_key: [u8; PUBLIC_KEY_LEN], nonce: u128) -> Hello {
 
 #[test]
 fn a_ticket_gets_one_player_in_once() {
-    let gate = gate();
-    let admitted = gate.redeem(&ticket(7, OWN_KEY, 1), NOW).expect("admitted");
+    let gate = gate(Accounts::Required);
+    let admitted = gate.check(&ticket(7, OWN_KEY, 1), NOW).expect("admitted");
     assert_eq!((admitted.name, admitted.account), (None, Some(5)));
 
     for (hello, now, refusal) in [
@@ -69,56 +68,58 @@ fn a_ticket_gets_one_player_in_once() {
         ),
         (ticket(6, OWN_KEY, 5), NOW, AuthRefusal::BadTicket),
         (hello(None, Some(vec![1; 163])), NOW, AuthRefusal::BadTicket),
-        (
-            hello(Some("bot"), None),
-            NOW,
-            AuthRefusal::DeveloperNameNotAllowed,
-        ),
-        (hello(None, None), NOW, AuthRefusal::MissingCredentials),
+        (hello(Some("bot"), None), NOW, AuthRefusal::AccountNeeded),
+        (hello(None, None), NOW, AuthRefusal::AccountNeeded),
     ] {
-        assert_eq!(gate.redeem(&hello, now), Err(refusal));
+        assert_eq!(gate.check(&hello, now), Err(refusal));
     }
 }
 
 #[test]
 fn the_keys_change_under_a_server_that_runs() {
-    let gate = gate();
+    let gate = gate(Accounts::Required);
     let new = ticket(6, OWN_KEY, 1);
-    assert_eq!(gate.redeem(&new, NOW), Err(AuthRefusal::BadTicket));
+    assert_eq!(gate.check(&new, NOW), Err(AuthRefusal::BadTicket));
     gate.clone().trust(keys(6));
-    assert!(gate.redeem(&new, NOW).is_ok());
+    assert!(gate.check(&new, NOW).is_ok());
     let old = ticket(7, OWN_KEY, 2);
-    assert_eq!(gate.redeem(&old, NOW), Err(AuthRefusal::BadTicket));
+    assert_eq!(gate.check(&old, NOW), Err(AuthRefusal::BadTicket));
 }
 
-/// F5: no license, so no tickets, names again, and the cap of developer mode counts who stayed.
+/// A launcher sends the name with the ticket. What counts is up to the operator.
 #[test]
-fn a_license_that_ends_leaves_developer_mode() {
-    let gate = gate();
-    assert_eq!(gate.policy().mode(), AdmissionMode::Licensed);
-    assert_eq!(gate.policy().capacity(), Some(64));
-    gate.clone().end_license(8);
-
-    let policy = gate.policy();
-    let (named, with_ticket) = (hello(Some("bot"), None), ticket(7, OWN_KEY, 1));
-    assert_eq!(policy, AdmissionPolicy::developer(8));
-    assert!(gate.verify(&named, policy.mode()).is_ok());
-    assert_eq!(
-        gate.verify(&with_ticket, policy.mode()),
-        Err(AuthRefusal::UnverifiedTicket)
-    );
-    // The license may end between the two questions of the registry.
-    assert_eq!(
-        gate.verify(&with_ticket, AdmissionMode::Licensed),
-        Err(AuthRefusal::UnverifiedTicket)
-    );
-    let nobody = VerifiedIdentity {
-        name: Some("bot".to_owned()),
-        account: None,
+fn the_operator_decides_whether_accounts_count() {
+    let both = |nonce| Hello {
+        dev_name: Some("ann".to_owned()),
+        ..ticket(7, OWN_KEY, nonce)
     };
-    let full = sixm_net::AdmissionPolicy::admit(&gate, &nobody, 20);
-    assert_eq!(full, Err(Rejection::Capacity { limit: 8 }));
-    assert!(sixm_net::AdmissionPolicy::admit(&gate, &nobody, 7).is_ok());
+    let guest = || hello(Some("ann"), None);
+    let known = |identity: VerifiedIdentity| (identity.name, identity.account);
+    let ann = || Some("ann".to_owned());
+
+    let required = gate(Accounts::Required);
+    assert_eq!(
+        required.check(&both(1), NOW).map(known),
+        Ok((None, Some(5)))
+    );
+    let refused = required.check(&guest(), NOW);
+    assert_eq!(refused, Err(AuthRefusal::AccountNeeded));
+
+    let optional = gate(Accounts::Optional);
+    assert_eq!(
+        optional.check(&both(1), NOW).map(known),
+        Ok((None, Some(5)))
+    );
+    assert_eq!(optional.check(&guest(), NOW).map(known), Ok((ann(), None)));
+    // A ticket that is wrong does not make its owner a guest.
+    let again = optional.check(&both(1), NOW);
+    assert_eq!(again, Err(AuthRefusal::ReplayedTicket));
+
+    let off = gate(Accounts::Off);
+    assert_eq!(off.check(&both(1), NOW).map(known), Ok((ann(), None)));
+    assert_eq!(off.check(&guest(), NOW).map(known), Ok((ann(), None)));
+    let nameless = off.check(&ticket(7, OWN_KEY, 2), NOW);
+    assert_eq!(nameless, Err(AuthRefusal::MissingCredentials));
 }
 
 /// Before the cap: a banned player hears "banned", and an honest one that the server is full.
@@ -128,7 +129,7 @@ fn banned_account_refused() {
         .join("sixm-no-such-folder")
         .join("bans.toml");
     let bans = Bans::load(&nowhere).expect("nobody");
-    let gate = gate().with_bans(bans.clone());
+    let gate = gate(Accounts::Optional).with_bans(bans.clone());
     let expires_at = unix_now() + 60;
     bans.ban(Ban {
         account: 5,

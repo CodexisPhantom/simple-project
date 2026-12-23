@@ -3,7 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use sixm_net::auth::{AdmissionMode, DevAuth, VerifiedIdentity};
+use sixm_net::auth::{DevAuth, VerifiedIdentity};
 use sixm_net::{
     AdmissionPolicy, CONNECTIONS_PER_MINUTE_PER_IP, ConnectionRefusal, NetConfig, Rejection,
     SessionRegistry,
@@ -15,15 +15,10 @@ use sixm_world::{EntityKind, World};
 const US_PER_SECOND: i64 = 1_000_000;
 
 struct FixedPolicy {
-    mode: AdmissionMode,
     limit: Option<usize>,
 }
 
 impl AdmissionPolicy for FixedPolicy {
-    fn mode(&self) -> AdmissionMode {
-        self.mode
-    }
-
     fn capacity(&self) -> Option<usize> {
         self.limit
     }
@@ -39,11 +34,11 @@ impl AdmissionPolicy for FixedPolicy {
     }
 }
 
-fn registry(limit: Option<usize>, mode: AdmissionMode, clock: Arc<dyn Clock>) -> SessionRegistry {
+fn registry(limit: Option<usize>, clock: Arc<dyn Clock>) -> SessionRegistry {
     SessionRegistry::new(
         NetConfig::default(),
-        Box::new(DevAuth::default()),
-        Box::new(FixedPolicy { mode, limit }),
+        Box::new(DevAuth),
+        Box::new(FixedPolicy { limit }),
         clock,
     )
 }
@@ -67,7 +62,7 @@ fn peer(ip: Ipv4Addr, port: u16) -> SocketAddr {
 #[test]
 fn nine_bots_give_eight_sessions_one_capacity_reject_and_no_entity() {
     let clock: Arc<dyn Clock> = Arc::new(VirtualClock::new(0, 0));
-    let mut sessions = registry(Some(8), AdmissionMode::Developer, clock);
+    let mut sessions = registry(Some(8), clock);
     let mut world = World::new();
 
     for index in 1..=8u32 {
@@ -112,11 +107,7 @@ fn nine_bots_give_eight_sessions_one_capacity_reject_and_no_entity() {
 #[test]
 fn eleventh_connection_from_one_ip_within_a_minute_is_refused_at_bucket() {
     let clock = Arc::new(VirtualClock::new(0, 0));
-    let mut sessions = registry(
-        Some(8),
-        AdmissionMode::Developer,
-        Arc::clone(&clock) as Arc<dyn Clock>,
-    );
+    let mut sessions = registry(Some(8), Arc::clone(&clock) as Arc<dyn Clock>);
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 20));
 
     for index in 0..CONNECTIONS_PER_MINUTE_PER_IP {
@@ -139,11 +130,7 @@ fn eleventh_connection_from_one_ip_within_a_minute_is_refused_at_bucket() {
 #[test]
 fn join_bucket_refill_is_exact_at_microsecond_granularity() {
     let clock = Arc::new(VirtualClock::new(0, 0));
-    let mut sessions = registry(
-        Some(8),
-        AdmissionMode::Developer,
-        Arc::clone(&clock) as Arc<dyn Clock>,
-    );
+    let mut sessions = registry(Some(8), Arc::clone(&clock) as Arc<dyn Clock>);
     let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10));
     for _ in 0..CONNECTIONS_PER_MINUTE_PER_IP {
         assert_eq!(sessions.check_join_rate(ip), Ok(()));
@@ -170,11 +157,7 @@ fn join_bucket_refill_is_exact_at_microsecond_granularity() {
 #[test]
 fn join_bucket_sweep_drops_full_and_idle_buckets() {
     let clock = Arc::new(VirtualClock::new(0, 0));
-    let mut sessions = registry(
-        Some(8),
-        AdmissionMode::Developer,
-        Arc::clone(&clock) as Arc<dyn Clock>,
-    );
+    let mut sessions = registry(Some(8), Arc::clone(&clock) as Arc<dyn Clock>);
     let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
     for _ in 0..CONNECTIONS_PER_MINUTE_PER_IP {
         assert_eq!(sessions.check_join_rate(ip), Ok(()));
@@ -199,7 +182,7 @@ fn join_bucket_sweep_drops_full_and_idle_buckets() {
 #[test]
 fn admitted_session_is_unaffected_by_bucket_pressure() {
     let clock: Arc<dyn Clock> = Arc::new(VirtualClock::new(0, 0));
-    let mut sessions = registry(Some(8), AdmissionMode::Developer, clock);
+    let mut sessions = registry(Some(8), clock);
 
     let admitted_peer = peer(Ipv4Addr::new(10, 0, 9, 1), 30210);
     let admission = sessions
@@ -229,11 +212,7 @@ fn admitted_session_is_unaffected_by_bucket_pressure() {
 #[test]
 fn retained_session_does_not_hold_a_player_slot_and_expires_after_30s() {
     let clock = Arc::new(VirtualClock::new(0, 0));
-    let mut sessions = registry(
-        Some(8),
-        AdmissionMode::Developer,
-        Arc::clone(&clock) as Arc<dyn Clock>,
-    );
+    let mut sessions = registry(Some(8), Arc::clone(&clock) as Arc<dyn Clock>);
 
     let mut ids = Vec::new();
     for index in 1..=8u8 {
@@ -288,7 +267,7 @@ fn a_player_who_comes_back_within_30s_is_the_same_one() {
     ] {
         let clock = Arc::new(VirtualClock::new(0, 0));
         let clock_of_registry = Arc::clone(&clock) as Arc<dyn Clock>;
-        let mut sessions = registry(None, AdmissionMode::Developer, clock_of_registry);
+        let mut sessions = registry(None, clock_of_registry);
         let join = |sessions: &mut SessionRegistry, name| {
             let address = peer(Ipv4Addr::LOCALHOST, 30210);
             sessions.try_admit(&hello(name), address).expect("admitted")

@@ -8,7 +8,7 @@ use sixm_resources::{
     Store, TrustPolicy,
 };
 use sixm_security::ResourceId;
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 use sixm_security::capability::CapabilitySet;
 
 /// A store of its own, removed at the end.
@@ -79,7 +79,7 @@ fn a_chain_stops_in_the_reverse_of_the_order_it_started_in() {
     assert_eq!(folders.collect::<Vec<_>>(), ["4", "5"], "{unusable:?}");
 
     let policy = Policy {
-        mode: AdmissionMode::Developer,
+        mode: ResourceMode::Developer,
         grants: Vec::new(),
         trust: TrustPolicy::default(),
         limit_caps: LimitCaps::default(),

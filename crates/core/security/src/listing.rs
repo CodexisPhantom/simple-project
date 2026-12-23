@@ -10,10 +10,10 @@
 use bitcode::{Decode, DecodeOwned, Encode};
 use sha2::{Digest, Sha256};
 
+use crate::admission::Accounts;
 use crate::error::{Error, Result};
 use crate::key::{KeyList, PUBLIC_KEY_LEN};
 use crate::signature::{SIGNATURE_LEN, verify_detached};
-use crate::token::license::LICENSE_CERTIFICATE_LEN;
 
 /// The HTTP header with the signature, in unpadded base64url.
 pub const SIGNATURE_HEADER: &str = "x-sixm-signature";
@@ -33,8 +33,10 @@ pub trait ListingMessage: Encode + DecodeOwned {
 pub struct ServerStatus {
     /// Players on the server now, as the server counts them.
     pub players_online: u16,
-    /// Places on the server. 0 is no limit.
+    /// Places on the server.
     pub max_players: u16,
+    /// Whether players need an account.
+    pub accounts: Accounts,
     /// Ticks in a second.
     pub tick_rate: u8,
     /// The protocol a client needs.
@@ -52,8 +54,6 @@ pub struct ServerStatus {
 pub struct Registration {
     /// Higher than in every message before.
     pub sequence: u64,
-    /// The license certificate for `server_key`.
-    pub certificate: [u8; LICENSE_CERTIFICATE_LEN],
     /// The identity key that signs this message.
     pub server_key: [u8; PUBLIC_KEY_LEN],
     /// The name in the browser.
@@ -67,7 +67,7 @@ pub struct Registration {
 /// Says that a server is still there.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct Heartbeat {
-    /// The license of the server.
+    /// The [`server_id`] of the server.
     pub server_id: u128,
     /// Higher than in every message before.
     pub sequence: u64,
@@ -78,7 +78,7 @@ pub struct Heartbeat {
 /// Takes a server off the list until it registers again.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct Delist {
-    /// The license of the server.
+    /// The [`server_id`] of the server.
     pub server_id: u128,
     /// Higher than in every message before.
     pub sequence: u64,
@@ -99,7 +99,7 @@ impl ListingMessage for Delist {
 /// The answer to a registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
 pub struct Registered {
-    /// The id for the messages that follow. It is the id of the license.
+    /// The [`server_id`], for the messages that follow.
     pub server_id: u128,
     /// Seconds until the first heartbeat is due.
     pub next_interval_s: u16,
@@ -108,32 +108,19 @@ pub struct Registered {
 /// The answer to a heartbeat.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HeartbeatAck {
-    /// Whether players see the server. If not, and the license is active, it registers again.
+    /// Whether the list has the server. If not, it registers again.
     pub listed: bool,
-    /// The state of the license.
-    pub license: LicenseState,
     /// Seconds until the next heartbeat is due.
     pub next_interval_s: u16,
     /// The keys the services sign with now.
     pub signing_keys: Option<KeyList>,
 }
 
-/// What the services know of a license.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-pub enum LicenseState {
-    /// It is good.
-    Active,
-    /// Its year is over.
-    Expired,
-    /// It was taken back.
-    Revoked,
-}
-
 /// Servers on one page of the browser.
 pub const LISTINGS_PER_PAGE: usize = 50;
 
 /// One server in the browser. Its public key is its name for the services and its identity on the
-/// network; the services tell nobody the license behind it.
+/// network.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct Listing {
     /// The identity key of the server.
@@ -148,8 +135,10 @@ pub struct Listing {
     pub tags: Vec<String>,
     /// Players on the server, as the server counts them.
     pub players_online: u16,
-    /// Places on the server. 0 is no limit.
+    /// Places on the server.
     pub max_players: u16,
+    /// Whether players need an account.
+    pub accounts: Accounts,
     /// The protocol a client needs.
     pub protocol_version: u16,
     /// The time of the last heartbeat, in Unix seconds.
@@ -172,6 +161,15 @@ pub struct ServerDetail {
     pub digest: [u8; 16],
     /// A JSON object the operator wrote. Nobody checked what it says.
     pub info: String,
+}
+
+/// The number of the server with `server_key` on the list: any server may ask for a place, and no
+/// other can have this one.
+pub fn server_id(server_key: &[u8; PUBLIC_KEY_LEN]) -> u128 {
+    let digest = Sha256::digest(server_key);
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest[..16]);
+    u128::from_be_bytes(id)
 }
 
 /// Encodes `message` and lets `sign` sign it with the identity key of the server.

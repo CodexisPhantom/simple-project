@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sixm_client_core::{News, visit};
 use sixm_common::Tick;
-use sixm_net::auth::{AdmissionMode, DevAuth, VerifiedIdentity};
+use sixm_net::auth::{DevAuth, VerifiedIdentity};
 use sixm_net::handshake::{ServerSettings, accept};
 use sixm_net::identity::{Fingerprint, PinStore, ServerAddress};
 use sixm_net::{
@@ -21,10 +21,6 @@ use tokio::time::timeout;
 struct OpenDoor;
 
 impl AdmissionPolicy for OpenDoor {
-    fn mode(&self) -> AdmissionMode {
-        AdmissionMode::Developer
-    }
-
     fn capacity(&self) -> Option<usize> {
         Some(8)
     }
@@ -67,7 +63,7 @@ async fn listen() -> (Listener<QuinnConnection>, ServerAddress, Fingerprint) {
 async fn serve(listener: &mut Listener<QuinnConnection>) {
     let registry = Mutex::new(SessionRegistry::new(
         NetConfig::default(),
-        Box::new(DevAuth::default()),
+        Box::new(DevAuth),
         Box::new(OpenDoor),
         Arc::new(VirtualClock::new(0, 0)),
     ));

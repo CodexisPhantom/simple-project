@@ -3,15 +3,14 @@
 //! [`ListedServer::beat`] sends one message and says how long to wait for the next one. It neither
 //! sleeps nor logs: the server does both, away from its simulation thread.
 
-use std::fmt;
 use std::time::Duration;
 
 use sixm_telemetry::{Clock, SystemClock};
 
 use super::client::{ServicesClient, ServicesError};
+use crate::identity::ServerIdentity;
 use crate::key::PublicKeySet;
-use crate::license::LicenseFile;
-use crate::listing::{Delist, Heartbeat, LicenseState, Registration, ServerStatus};
+use crate::listing::{Delist, Heartbeat, Registration, ServerStatus};
 
 /// The waits after the first failures in a row. After them it is every interval.
 const RETRY_WAITS: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(15)];
@@ -21,27 +20,6 @@ const FIRST_INTERVAL: Duration = Duration::from_secs(30);
 /// forget them.
 const INTERVAL_SECS: std::ops::RangeInclusive<u16> = 5..=600;
 
-/// Why a license is over for a server that runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LicenseEnd {
-    /// It was taken back.
-    Revoked,
-    /// Its year is over.
-    Expired,
-    /// It was over before, or another server has it now.
-    Inactive,
-}
-
-impl fmt::Display for LicenseEnd {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Revoked => "the license was revoked",
-            Self::Expired => "the license has expired",
-            Self::Inactive => "the license is not active for the key of this server",
-        })
-    }
-}
-
 /// What is different since the last message. There is none while nothing changes, so each is worth
 /// one line in the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,8 +28,6 @@ pub enum Change {
     Listed,
     /// It is not, or will not be for long. It goes on trying.
     Failing(ServicesError),
-    /// It never will be again with this license. There is no next message.
-    Ended(LicenseEnd),
 }
 
 /// What came of one message.
@@ -81,28 +57,13 @@ impl Retry {
     }
 }
 
-enum Problem {
-    License(LicenseEnd),
-    Services(ServicesError),
-}
-
-impl From<ServicesError> for Problem {
-    fn from(error: ServicesError) -> Self {
-        match &error {
-            ServicesError::Refused { code, .. } if code == "license_inactive" => {
-                Self::License(LicenseEnd::Inactive)
-            }
-            _ => Self::Services(error),
-        }
-    }
-}
-
 /// The place of one server on the master list.
 #[derive(Debug)]
 pub struct ListedServer {
     client: ServicesClient,
-    license: LicenseFile,
+    identity: ServerIdentity,
     name: String,
+    info: String,
     /// Set once it is registered.
     server_id: Option<u128>,
     sequence: u64,
@@ -112,12 +73,19 @@ pub struct ListedServer {
 }
 
 impl ListedServer {
-    /// A server that is called `name` in the browser. Nothing is sent yet.
-    pub fn new(client: ServicesClient, license: LicenseFile, name: String) -> Self {
+    /// A server that is called `name` in the browser, with `info` on its detail page: a JSON
+    /// object. Nothing is sent yet.
+    pub fn new(
+        client: ServicesClient,
+        identity: ServerIdentity,
+        name: String,
+        info: String,
+    ) -> Self {
         Self {
             client,
-            license,
+            identity,
             name,
+            info,
             server_id: None,
             sequence: 0,
             interval: FIRST_INTERVAL,
@@ -142,12 +110,7 @@ impl ListedServer {
                     keys,
                 }
             }
-            Err(Problem::License(end)) => Beat {
-                wait: self.interval,
-                change: Some(Change::Ended(end)),
-                keys: None,
-            },
-            Err(Problem::Services(error)) => {
+            Err(error) => {
                 let asked = match &error {
                     ServicesError::Refused { retry_after, .. } => *retry_after,
                     _ => None,
@@ -175,21 +138,18 @@ impl ListedServer {
             server_id,
             sequence,
         };
-        self.client.delist(&self.license.identity, &message)
+        self.client.delist(&self.identity, &message)
     }
 
-    fn register(&mut self, status: &ServerStatus) -> Result<(), Problem> {
+    fn register(&mut self, status: &ServerStatus) -> Result<(), ServicesError> {
         let message = Registration {
             sequence: self.next_sequence(),
-            certificate: self.license.certificate,
-            server_key: *self.license.identity.public_key().as_bytes(),
+            server_key: *self.identity.public_key().as_bytes(),
             name: self.name.clone(),
-            info: "{}".to_owned(),
+            info: self.info.clone(),
             status: status.clone(),
         };
-        let registered = self
-            .client
-            .register_server(&self.license.identity, &message)?;
+        let registered = self.client.register_server(&self.identity, &message)?;
         self.server_id = Some(registered.server_id);
         self.set_interval(registered.next_interval_s);
         Ok(())
@@ -199,24 +159,19 @@ impl ListedServer {
         &mut self,
         server_id: u128,
         status: &ServerStatus,
-    ) -> Result<Option<PublicKeySet>, Problem> {
+    ) -> Result<Option<PublicKeySet>, ServicesError> {
         let message = Heartbeat {
             server_id,
             sequence: self.next_sequence(),
             status: status.clone(),
         };
-        let ack = match self.client.heartbeat(&self.license.identity, &message) {
+        let ack = match self.client.heartbeat(&self.identity, &message) {
             Ok(ack) => ack,
             Err(ServicesError::Refused { status: 404, .. }) => {
                 return self.register(status).map(|()| None);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         };
-        match ack.license {
-            LicenseState::Active => {}
-            LicenseState::Expired => return Err(Problem::License(LicenseEnd::Expired)),
-            LicenseState::Revoked => return Err(Problem::License(LicenseEnd::Revoked)),
-        }
         self.set_interval(ack.next_interval_s);
         // The services were away, or did not hear this server for 90 s.
         if !ack.listed {

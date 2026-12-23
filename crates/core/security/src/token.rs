@@ -1,18 +1,16 @@
-//! The signed envelope shared by the session token, the join ticket and the
-//! license certificate.
+//! The signed envelope shared by the session token and the join ticket.
 //!
-//! All three are fixed-width and little-endian: a version byte, the signing
+//! Both are fixed-width and little-endian: a version byte, the signing
 //! `kid`, type-specific fields, a validity window and a trailing Ed25519
 //! signature over everything before it (services.md §3.1). An
 //! [`EnvelopeLayout`] captures what differs, the total length and where the
 //! window sits, so each concrete format only reads and writes its own fields.
 
-pub mod license;
 pub mod session;
 pub mod ticket;
 
 use crate::error::{Error, Result};
-use crate::key::{KeyPurpose, KeySet, RegisteredKid};
+use crate::key::{KeySet, RegisteredKid};
 use crate::signature::{SIGNATURE_LEN, SigningKey};
 
 /// The version byte of every current envelope.
@@ -120,13 +118,12 @@ impl<const LEN: usize> EnvelopeLayout<LEN> {
     /// Verifies `bytes` and returns the opened envelope.
     ///
     /// The checks run cheapest first and each fails closed: length before any
-    /// field is read, version, `kid` lookup, purpose, signature, and only then
+    /// field is read, version, `kid` lookup, signature, and only then
     /// the validity window, so an expiry is never reported for forged bytes.
     pub fn open<'a>(
         &self,
         bytes: &'a [u8],
         keys: &KeySet<RegisteredKid>,
-        purpose: KeyPurpose,
         now: u64,
         skew_secs: u64,
     ) -> Result<Envelope<'a, LEN>> {
@@ -142,8 +139,7 @@ impl<const LEN: usize> EnvelopeLayout<LEN> {
         }
 
         let kid = RegisteredKid(u16::from_le_bytes(read(bytes, 1)));
-        keys.verify_for(
-            purpose,
+        keys.verify(
             kid,
             &bytes[..Self::SIGNED_LEN],
             &read(bytes, Self::SIGNED_LEN),
@@ -210,7 +206,7 @@ mod tests {
     fn skew_is_a_sixth_of_the_lifetime_capped_at_a_minute() {
         assert_eq!(clock_skew_secs(60), 10); // join ticket
         assert_eq!(clock_skew_secs(900), 60); // session token: 150, capped
-        assert_eq!(clock_skew_secs(365 * 24 * 3600), 60); // license certificate
+        assert_eq!(clock_skew_secs(365 * 24 * 3600), 60); // anything long
     }
 
     #[test]

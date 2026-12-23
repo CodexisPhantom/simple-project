@@ -1,19 +1,17 @@
-//! Admission policy: the three modes, the 8-player cap and the refusal reason.
+//! Who may join a server that runs, and how many: the settings of its operator and nothing else.
 //!
-//! `sixm-net` owns the handshake order and calls an [`AdmissionPolicy`] via its
-//! own trait of the same name; this module implements that trait. The
-//! developer-mode cap is data (the `[net] max_players` setting, default 8),
-//! while a licensed server's limit comes from the license certificate's
-//! `max_players` field and never from server config (D9, ADR-0009). A [`Gate`] holds the policy of a
-//! server that runs, with what it needs to check tickets, and lets both change under it.
+//! `sixm-net` owns the handshake order and asks a [`TokenVerifier`] and an
+//! [`AdmissionPolicy`](sixm_net::AdmissionPolicy); a [`Gate`] is both. It checks the tickets of
+//! players with an account against the keys of the services, which may change under it, and needs no
+//! word from them to let anybody in (ADR-0041).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use bitcode::{Decode, Encode};
+use serde::{Deserialize, Serialize};
 use sixm_net::{AuthRefusal, DevAuth, Rejection, TokenVerifier, VerifiedIdentity};
 use sixm_proto::Hello;
 use sixm_telemetry::{Clock, SystemClock};
-
-pub use sixm_net::auth::AdmissionMode;
 
 use crate::ban::{Ban, Bans};
 use crate::config::Limits;
@@ -22,179 +20,33 @@ use crate::key::{PUBLIC_KEY_LEN, PublicKeySet};
 use crate::redemption::RedemptionCache;
 use crate::token::ticket::TicketClaims;
 
-/// Default developer-mode player cap (D9, ADR-0009).
-pub const DEFAULT_MAX_PLAYERS: u16 = 8;
-
-/// Number of admitted sessions; retained sessions after a disconnect do not
-/// count.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PlayerCount(usize);
-
-impl PlayerCount {
-    /// Wraps a session count.
-    pub const fn new(count: usize) -> Self {
-        Self(count)
-    }
-
-    /// The count as a plain `usize`.
-    pub const fn get(self) -> usize {
-        self.0
-    }
+/// Whether players need a SixM account. The operator of a server decides.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Encode, Decode, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Accounts {
+    /// Only players with an account may join.
+    Required,
+    /// Whoever has an account is known by it, and everybody else by the name they give.
+    #[default]
+    Optional,
+    /// Everybody is known by the name they give. Accounts are not looked at.
+    Off,
 }
 
-impl From<usize> for PlayerCount {
-    fn from(count: usize) -> Self {
-        Self(count)
-    }
-}
-
-impl From<PlayerCount> for usize {
-    fn from(count: PlayerCount) -> Self {
-        count.0
-    }
-}
-
-/// The admission-facing view of a license certificate.
-///
-/// The signed certificate is [`LicenseClaims`](crate::LicenseClaims); admission
-/// only reads `max_players`, with `0` meaning uncapped (services.md §3.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LicenseCertificate {
-    /// License player cap; `0` means uncapped.
-    pub max_players: u32,
-}
-
-impl LicenseCertificate {
-    /// Builds the admission view of a certificate.
-    pub const fn new(max_players: u32) -> Self {
-        Self { max_players }
-    }
-}
-
-/// Why the policy refused a join.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdmissionRefusal {
-    /// The server is full at `limit` players.
-    Capacity {
-        /// Effective player capacity that refused the join.
-        limit: u16,
-    },
-    /// Credential missing or not accepted in the active mode.
-    Auth,
-}
-
-impl AdmissionRefusal {
-    /// Maps the refusal to the transport-level rejection.
-    pub const fn rejection(self) -> Rejection {
+impl Accounts {
+    /// The word in the config.
+    pub const fn label(self) -> &'static str {
         match self {
-            Self::Capacity { limit } => Rejection::Capacity { limit },
-            Self::Auth => Rejection::Auth,
+            Self::Required => "required",
+            Self::Optional => "optional",
+            Self::Off => "off",
         }
     }
 }
 
-/// Effective admission policy built from config and, when licensed, a
-/// certificate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AdmissionPolicy {
-    mode: AdmissionMode,
-    max_players: u16,
-    certificate: Option<LicenseCertificate>,
-}
-
-impl AdmissionPolicy {
-    /// Builds a policy for `mode` with the developer-mode `max_players` cap.
-    ///
-    /// Licensed mode without a certificate fails closed (capacity `0`) until
-    /// [`with_certificate`](Self::with_certificate) supplies one.
-    pub const fn new(mode: AdmissionMode, max_players: u16) -> Self {
-        Self {
-            mode,
-            max_players,
-            certificate: None,
-        }
-    }
-
-    /// Attaches a license certificate to a licensed policy.
-    pub const fn with_certificate(mut self, certificate: LicenseCertificate) -> Self {
-        self.certificate = Some(certificate);
-        self
-    }
-
-    /// Builds a developer-mode policy with the configured player cap.
-    pub const fn developer(max_players: u16) -> Self {
-        Self::new(AdmissionMode::Developer, max_players)
-    }
-
-    /// Builds an offline/LAN policy with the configured player cap.
-    pub const fn offline(max_players: u16) -> Self {
-        Self::new(AdmissionMode::Offline, max_players)
-    }
-
-    /// Builds a licensed policy whose limit comes from `certificate`.
-    pub const fn licensed(certificate: LicenseCertificate) -> Self {
-        Self::new(AdmissionMode::Licensed, 0).with_certificate(certificate)
-    }
-
-    /// The active mode.
-    pub const fn mode(&self) -> AdmissionMode {
-        self.mode
-    }
-
-    /// Effective capacity; `None` means uncapped (`max_players == 0` on a
-    /// license).
-    ///
-    /// Developer and offline modes use config's `max_players`, with `0`
-    /// falling back to the documented default of 8. Licensed mode uses the
-    /// certificate's `max_players` and ignores server config.
-    pub fn capacity(&self) -> Option<u32> {
-        match self.mode {
-            AdmissionMode::Licensed => match self.certificate {
-                Some(certificate) if certificate.max_players == 0 => None,
-                Some(certificate) => Some(certificate.max_players),
-                // Fail closed: a licensed policy without a certificate admits nobody.
-                None => Some(0),
-            },
-            AdmissionMode::Developer | AdmissionMode::Offline => {
-                let configured = if self.max_players == 0 {
-                    DEFAULT_MAX_PLAYERS
-                } else {
-                    self.max_players
-                };
-                Some(u32::from(configured))
-            }
-        }
-    }
-
-    /// Checks whether one more player fits under the effective capacity.
-    pub fn check(&self, players: PlayerCount) -> Result<(), AdmissionRefusal> {
-        if let Some(limit) = self.capacity()
-            && players.get() >= limit as usize
-        {
-            return Err(AdmissionRefusal::Capacity {
-                limit: u16::try_from(limit).unwrap_or(u16::MAX),
-            });
-        }
-        Ok(())
-    }
-}
-
-impl sixm_net::AdmissionPolicy for AdmissionPolicy {
-    fn mode(&self) -> AdmissionMode {
-        Self::mode(self)
-    }
-
-    fn capacity(&self) -> Option<usize> {
-        Self::capacity(self).map(|limit| usize::try_from(limit).unwrap_or(usize::MAX))
-    }
-
-    fn admit(&self, _: &VerifiedIdentity, players: usize) -> Result<(), Rejection> {
-        self.check(PlayerCount::new(players))
-            .map_err(AdmissionRefusal::rejection)
-    }
-}
-
-/// What a licensed server checks tickets with.
+/// What tickets are checked with.
 struct Tickets {
     keys: PublicKeySet,
     /// The identity key of this server: a ticket for another one is worth nothing here.
@@ -203,38 +55,45 @@ struct Tickets {
     skew_secs: u64,
 }
 
-struct GateState {
-    policy: AdmissionPolicy,
-    tickets: Option<Tickets>,
-}
-
-/// The admission of a server that runs: who may join, and how many.
+/// The admission of a server that runs.
 ///
 /// The clones are one gate. The registry of the sessions has two of them, as its verifier and as its
-/// policy, and whoever hears from the services has a third to change the keys or to
-/// [`end_license`](Self::end_license).
+/// policy, and whoever hears from the services has a third to change the keys.
 #[derive(Clone)]
 pub struct Gate {
-    state: Arc<Mutex<GateState>>,
-    dev: DevAuth,
+    accounts: Accounts,
+    max_players: u16,
+    tickets: Arc<Mutex<Tickets>>,
     bans: Option<Bans>,
 }
 
 impl Gate {
-    /// A gate for a server without a license: names, and no tickets.
-    pub fn without_license(policy: AdmissionPolicy, dev: DevAuth) -> Self {
-        let tickets = None;
+    /// A gate for `max_players`. A ticket counts if one of `keys` signed it for `own_key`.
+    pub fn new(
+        accounts: Accounts,
+        max_players: u16,
+        keys: PublicKeySet,
+        own_key: [u8; PUBLIC_KEY_LEN],
+    ) -> Self {
+        let limits = Limits::default();
+        let tickets = Tickets {
+            keys,
+            own_key,
+            seen: RedemptionCache::from_limits(&limits),
+            skew_secs: limits.join_ticket_skew_secs,
+        };
         Self {
-            state: Arc::new(Mutex::new(GateState { policy, tickets })),
-            dev,
+            accounts,
+            max_players,
+            tickets: Arc::new(Mutex::new(tickets)),
             bans: None,
         }
     }
 
     /// Keeps out who is on `bans`. The clones made before do not.
     ///
-    /// shortcut: only accounts, so nobody is kept out in developer mode; add local ids when `Hello`
-    /// carries one.
+    /// shortcut: only accounts, so a banned player comes back as a guest unless accounts are
+    /// required; add local ids when `Hello` carries one.
     #[must_use]
     pub fn with_bans(self, bans: Bans) -> Self {
         Self {
@@ -243,59 +102,37 @@ impl Gate {
         }
     }
 
-    /// A gate for a licensed server: only tickets for `own_key` that one of `keys` signed.
-    pub fn licensed(
-        certificate: LicenseCertificate,
-        keys: PublicKeySet,
-        own_key: [u8; PUBLIC_KEY_LEN],
-        dev: DevAuth,
-    ) -> Self {
-        let limits = Limits::default();
-        let gate = Self::without_license(AdmissionPolicy::licensed(certificate), dev);
-        gate.state().tickets = Some(Tickets {
-            keys,
-            own_key,
-            seen: RedemptionCache::from_limits(&limits),
-            skew_secs: limits.join_ticket_skew_secs,
-        });
-        gate
-    }
-
     /// Checks tickets with `keys` from now on.
     pub fn trust(&self, keys: PublicKeySet) {
-        if let Some(tickets) = &mut self.state().tickets {
-            tickets.keys = keys;
-        }
+        self.tickets().keys = keys;
     }
 
-    /// Goes on in developer mode with `max_players`. Who is on the server stays, and nobody new gets
-    /// in while there are that many.
-    pub fn end_license(&self, max_players: u16) {
-        *self.state() = GateState {
-            policy: AdmissionPolicy::developer(max_players),
-            tickets: None,
-        };
+    /// Whether players need an account.
+    pub const fn accounts(&self) -> Accounts {
+        self.accounts
     }
 
-    /// The policy as it is now.
-    pub fn policy(&self) -> AdmissionPolicy {
-        self.state().policy
+    /// Places on the server.
+    pub const fn max_players(&self) -> u16 {
+        self.max_players
     }
 
     /// Every change is one assignment, so a panic elsewhere leaves nothing half done.
-    fn state(&self) -> MutexGuard<'_, GateState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn tickets(&self) -> MutexGuard<'_, Tickets> {
+        self.tickets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn redeem(&self, hello: &Hello, now: u64) -> Result<VerifiedIdentity, AuthRefusal> {
-        let mut state = self.state();
-        let Some(tickets) = &mut state.tickets else {
-            return Err(AuthRefusal::UnverifiedTicket);
-        };
-        let ticket = hello.ticket.as_ref().ok_or(match hello.dev_name {
-            Some(_) => AuthRefusal::DeveloperNameNotAllowed,
-            None => AuthRefusal::MissingCredentials,
-        })?;
+    fn check(&self, hello: &Hello, now: u64) -> Result<VerifiedIdentity, AuthRefusal> {
+        match (self.accounts, &hello.ticket) {
+            (Accounts::Required | Accounts::Optional, Some(ticket)) => self.redeem(ticket, now),
+            (Accounts::Optional, None) | (Accounts::Off, _) => DevAuth.verify(hello),
+            (Accounts::Required, None) => Err(AuthRefusal::AccountNeeded),
+        }
+    }
+
+    fn redeem(&self, ticket: &[u8], now: u64) -> Result<VerifiedIdentity, AuthRefusal> {
+        let mut tickets = self.tickets();
+        let tickets = &mut *tickets;
         let claims = TicketClaims::redeem(
             ticket,
             &tickets.keys,
@@ -324,21 +161,14 @@ fn unix_now() -> u64 {
 }
 
 impl TokenVerifier for Gate {
-    fn verify(&self, hello: &Hello, mode: AdmissionMode) -> Result<VerifiedIdentity, AuthRefusal> {
-        if mode != AdmissionMode::Licensed {
-            return self.dev.verify(hello, mode);
-        }
-        self.redeem(hello, unix_now())
+    fn verify(&self, hello: &Hello) -> Result<VerifiedIdentity, AuthRefusal> {
+        self.check(hello, unix_now())
     }
 }
 
 impl sixm_net::AdmissionPolicy for Gate {
-    fn mode(&self) -> AdmissionMode {
-        self.policy().mode()
-    }
-
     fn capacity(&self) -> Option<usize> {
-        sixm_net::AdmissionPolicy::capacity(&self.policy())
+        Some(self.max_players.into())
     }
 
     /// A banned player hears that, and not that the server is full.
@@ -351,7 +181,11 @@ impl sixm_net::AdmissionPolicy for Gate {
             } = ban;
             return Err(Rejection::Banned { reason, expires_at });
         }
-        sixm_net::AdmissionPolicy::admit(&self.policy(), identity, players)
+        let limit = self.max_players;
+        if players >= usize::from(limit) {
+            return Err(Rejection::Capacity { limit });
+        }
+        Ok(())
     }
 }
 
