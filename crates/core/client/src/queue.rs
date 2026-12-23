@@ -2,16 +2,18 @@
 //!
 //! Datagrams go through rings that lose the oldest when nobody takes them: a game that stood still
 //! for a while wants the newest world, and not the one of a second ago. Neither end ever waits for
-//! the other, and nothing allocates after construction. Messages of the control stream are never
-//! lost, since each builds on the ones before.
+//! the other, and no datagram allocates after construction. Messages of the control stream are
+//! never lost, since each builds on the ones before: they take memory for as long as they wait.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering, fence};
 
 use sixm_net::queue::{Consumer, Producer, queue};
+use sixm_proto::limits::MAX_CONTROL_BACKLOG;
 use sixm_proto::{ControlMessage, MAX_DATAGRAM_PAYLOAD};
 use sixm_telemetry::MonotonicUs;
 use sixm_telemetry::metrics::Counter;
+use tokio::sync::mpsc;
 
 use crate::frame::{ClientFrame, Link};
 
@@ -20,7 +22,8 @@ use crate::frame::{ClientFrame, Link};
 const RECEIVED: usize = 64;
 /// State updates that wait for the network. There is one per tick.
 const UPDATES: usize = 8;
-/// Control messages in each direction.
+/// Control messages for the server. Those from it may be as many as
+/// [`MAX_CONTROL_BACKLOG`], for the join into a full server.
 const MESSAGES: usize = 1024;
 
 const WORDS: usize = MAX_DATAGRAM_PAYLOAD.div_ceil(8);
@@ -151,7 +154,7 @@ impl Reader {
 pub fn queues(dropped: Counter) -> (NetEnd, GameEnd) {
     let (received_in, received) = ring(RECEIVED, dropped);
     let (updates_in, updates) = ring(UPDATES, dropped);
-    let (heard_in, heard) = queue(MESSAGES, dropped);
+    let (heard_in, heard) = mpsc::channel(MAX_CONTROL_BACKLOG);
     let (said_in, said) = queue(MESSAGES, dropped);
     let (ring_bell, bell) = queue(1, dropped);
     let net = NetEnd {
@@ -184,7 +187,7 @@ pub enum Outgoing {
 /// The end of the network thread.
 pub struct NetEnd {
     received: Writer,
-    heard: Producer<(MonotonicUs, ControlMessage)>,
+    heard: mpsc::Sender<(MonotonicUs, ControlMessage)>,
     updates: Reader,
     said: Consumer<ControlMessage>,
     bell: Consumer<()>,
@@ -201,7 +204,7 @@ impl NetEnd {
     /// build on this one.
     #[must_use]
     pub fn message(&mut self, at: MonotonicUs, message: ControlMessage) -> bool {
-        self.heard.try_push((at, message)).is_ok()
+        self.heard.try_send((at, message)).is_ok()
     }
 
     /// What the game wants to send, if there is something. Messages go first.
@@ -231,7 +234,7 @@ impl NetEnd {
 /// The end of the game thread.
 pub struct GameEnd {
     received: Reader,
-    heard: Consumer<(MonotonicUs, ControlMessage)>,
+    heard: mpsc::Receiver<(MonotonicUs, ControlMessage)>,
     updates: Writer,
     said: Producer<ControlMessage>,
     /// Full when the network thread does not know yet that there is something. That is enough.
@@ -242,7 +245,10 @@ pub struct GameEnd {
 impl Link for GameEnd {
     fn deliver(&mut self, frame: &mut ClientFrame) {
         // First what announces entities, then the datagrams that name them.
-        for (at, message) in self.heard.drain() {
+        for _ in 0..self.heard.len() {
+            let Ok((at, message)) = self.heard.try_recv() else {
+                break;
+            };
             frame.on_control(&message, at);
         }
         // What arrives meanwhile stays for the next frame.
@@ -351,6 +357,19 @@ mod tests {
         }
         writing.join().expect("no panic");
         assert_eq!(read + dropped.get(), SENT);
+    }
+
+    #[test]
+    fn the_join_into_a_full_server_waits_for_the_game() {
+        let (mut net, _game) = queues(counter());
+        let message = ControlMessage::SpawnFailed { entity: 3 };
+        for _ in 0..MAX_CONTROL_BACKLOG {
+            assert!(net.message(MonotonicUs(0), message.clone()));
+        }
+        assert!(
+            !net.message(MonotonicUs(0), message),
+            "it stood still too long"
+        );
     }
 
     #[test]
