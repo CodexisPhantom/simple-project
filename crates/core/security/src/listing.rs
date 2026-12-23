@@ -33,7 +33,7 @@ pub trait ListingMessage: Encode + DecodeOwned {
 pub struct ServerStatus {
     /// Players on the server now, as the server counts them.
     pub players_online: u16,
-    /// Places on the server.
+    /// Places on the server. 0 is no limit.
     pub max_players: u16,
     /// Ticks in a second.
     pub tick_rate: u8,
@@ -148,7 +148,7 @@ pub struct Listing {
     pub tags: Vec<String>,
     /// Players on the server, as the server counts them.
     pub players_online: u16,
-    /// Places on the server.
+    /// Places on the server. 0 is no limit.
     pub max_players: u16,
     /// The protocol a client needs.
     pub protocol_version: u16,

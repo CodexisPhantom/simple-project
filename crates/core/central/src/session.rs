@@ -16,8 +16,8 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sixm_security::services::api::{LoginRequest, RefreshRequest, TokensResponse};
 use sixm_security::{
     AUTH_ARTIFACT_LIFETIME_SECS, KeyPurpose, SessionClaims, Validity, clock_skew_secs,
 };
@@ -50,26 +50,6 @@ pub(crate) fn router(max_auth_body_bytes: usize) -> Router<AppState> {
         .route("/v1/sessions/revoke", post(revoke))
         .layer(DefaultBodyLimit::max(max_auth_body_bytes))
         .layer(map_response(no_store))
-}
-
-#[derive(Deserialize)]
-struct LoginRequest {
-    email: String,
-    password: String,
-}
-
-#[derive(Deserialize)]
-struct RefreshRequest {
-    refresh_token: String,
-}
-
-/// Both tokens in unpadded base64url.
-#[derive(Serialize)]
-struct TokensResponse {
-    access_token: String,
-    /// When the access token expires, in Unix seconds.
-    access_expires_at: u64,
-    refresh_token: String,
 }
 
 /// Why no token was given.
