@@ -1,0 +1,155 @@
+import { Theme } from "theme.slint";
+import { Page, Group, Fact, Words, Quiet, Button, Weight, Choice, Switch, Line, Field, Tone } from "parts.slint";
+import { Layer } from "types.slint";
+import { Texts } from "texts.slint";
+
+export component Settings inherits Page {
+    in property <Layer> layer;
+    in property <int> channel;
+    in property <bool> check-on-start;
+    in property <string> client-version;
+    in property <string> cef-version;
+    in property <bool> include-dumps;
+    in property <bool> include-layer-log;
+    in-out property <string> game;
+    in property <bool> is-game-wrong;
+    // The file can be read and not written: nothing here is kept.
+    in property <bool> is-read-only;
+    callback set-channel(int);
+    callback set-check-on-start(bool);
+    callback set-include-dumps(bool);
+    callback set-include-layer-log(bool);
+    callback set-game(string);
+    callback setup();
+    callback take-away();
+
+    title: @tr("Settings");
+
+    if root.is-read-only: Words {
+        text: @tr("The settings file cannot be written, so changes last until you close the launcher.");
+        color: Theme.amber;
+        wrap: word-wrap;
+    }
+
+    Group {
+        title: @tr("Game");
+        HorizontalLayout {
+            spacing: 10px;
+            Field {
+                label: @tr("Path of the game");
+                placeholder: "D:\\Games\\GTA VI\\game_scarlett_master.exe";
+                text <=> root.game;
+                is-wrong: root.is-game-wrong;
+                accepted => {
+                    root.set-game(root.game);
+                }
+            }
+            Button {
+                height: 44px;
+                text: @tr("Save");
+                clicked => {
+                    root.set-game(root.game);
+                }
+            }
+        }
+        Quiet {
+            text: root.is-game-wrong ? @tr("There is no such file. SixM needs the path of game_scarlett_master.exe.")
+                : @tr("The layer starts this program. SixM never changes or copies it.");
+            color: root.is-game-wrong ? Theme.stop : Theme.quiet;
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+            Fact {
+                name: @tr("Layer");
+                value: root.layer.name == "" ? @tr("Not chosen yet") : root.layer.name;
+                action: @tr("Change");
+                acted => {
+                    root.setup();
+                }
+            }
+        }
+    }
+
+    Group {
+        title: @tr("Updates");
+        HorizontalLayout {
+            spacing: 24px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Words {
+                    text: @tr("Channel");
+                }
+                Quiet {
+                    text: root.channel == 0 ? @tr("Versions that passed every test.") : @tr("New things first, with rough edges.");
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Choice {
+                    options: [@tr("Stable"), @tr("Beta")];
+                    current: root.channel;
+                    chosen(index) => {
+                        root.set-channel(index);
+                    }
+                }
+            }
+        }
+        Switch {
+            text: @tr("Look for updates when the launcher starts");
+            checked: root.check-on-start;
+            clicked => {
+                root.set-check-on-start(!root.check-on-start);
+            }
+        }
+    }
+
+    Group {
+        title: @tr("Reports");
+        Switch {
+            text: @tr("Put crash dumps into reports");
+            note: @tr("A dump holds what was in the memory of the game, which can include names and messages.");
+            checked: root.include-dumps;
+            clicked => {
+                root.set-include-dumps(!root.include-dumps);
+            }
+        }
+        Switch {
+            text: @tr("Put the log of the layer into reports");
+            checked: root.include-layer-log;
+            clicked => {
+                root.set-include-layer-log(!root.include-layer-log);
+            }
+        }
+    }
+
+    Group {
+        title: @tr("Installed files");
+        VerticalLayout {
+            Fact {
+                name: @tr("SixM");
+                value: root.client-version == "" ? @tr("Not installed") : root.client-version;
+            }
+            Line { }
+            Fact {
+                name: @tr("Mods folder");
+                value: root.layer.mods-folder;
+            }
+            Line { }
+            Fact {
+                name: @tr("Page viewer");
+                value: root.cef-version == "" ? @tr("Not installed, comes with the first server that needs it") : root.cef-version;
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: @tr("Remove SixM");
+                clicked => {
+                    root.take-away();
+                }
+            }
+        }
+    }
+}

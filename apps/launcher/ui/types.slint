@@ -1,0 +1,109 @@
+// What the program tells the window. It says which state something is in; the words are in
+// `texts.slint`.
+
+export enum Screen { home, connect, setup, settings, progress, diagnostics }
+
+export enum LayerState { none, searching, ready, chosen-missing, unsupported, changed }
+
+export struct Layer {
+    state: LayerState,
+    name: string,
+    root: string,
+    mods-folder: string,
+    source: string,
+}
+
+export struct Candidate {
+    name: string,
+    root: string,
+    supported: bool,
+}
+
+export struct Place {
+    // Whole, the way a user types it.
+    address: string,
+    host: string,
+    // Empty for the usual one.
+    port: string,
+    favorite: bool,
+}
+
+// How a version stands next to the one it should be.
+export enum Verdict { unknown, current, newer-available, stale, refused, differs, missing }
+
+export struct VersionRow {
+    value: string,
+    other: string,
+    verdict: Verdict,
+}
+
+export struct Versions {
+    launcher: VersionRow,
+    client: VersionRow,
+    layer: VersionRow,
+    game: VersionRow,
+    protocol: VersionRow,
+}
+
+// The way from the button to the server, in order.
+export enum Leg { files, layer, client, game, server, arrived }
+
+export struct Trip {
+    place: Place,
+    leg: Leg,
+    // While something is copied or downloaded.
+    file: string,
+    done: float,
+    can-cancel: bool,
+}
+
+export enum Problem {
+    none,
+    bad-address,
+    unknown-folder,
+    no-layer,
+    unsupported-layer,
+    no-game,
+    no-client,
+    layer-runs,
+    shadowed,
+    mods-off,
+    folder-refused,
+    not-started,
+    did-not-load,
+    other-version,
+    other-copy,
+    second-copy,
+    unknown-build,
+    no-image,
+    refused,
+    settings-refused,
+    report-failed,
+}
+
+export struct Trouble {
+    problem: Problem,
+    // What it is about: an address, a version, a program.
+    subject: string,
+    // Paths, codes and what a server said, one to a line.
+    details: string,
+}
+
+export enum Question { none, channel, remove-copy, take-away, link }
+
+export struct Ask {
+    question: Question,
+    subject: string,
+}
+
+export struct ModFile {
+    path: string,
+    version: string,
+    wins: bool,
+    installed: bool,
+}
+
+export struct ReportFile {
+    name: string,
+    size: string,
+}

@@ -1,0 +1,27 @@
+[package]
+name = "sixm-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+slint = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
+sixm-layers = { path = "../../crates/adapters/layers", version = "0.1.0", features = ["install"] }
+sixm-proto = { path = "../../crates/core/proto", version = "0.1.0" }
+sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { workspace = true }
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[lints]
+workspace = true

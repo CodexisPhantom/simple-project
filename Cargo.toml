@@ -30,6 +30,13 @@ semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.145"
 sha2 = "0.10.9"
+# The window of the launcher (ADR-0011), drawn by the CPU: it changes rarely, and the graphics card
+# belongs to the game.
+slint = { version = "1.19.1", default-features = false, features = ["accessibility", "backend-winit-x11", "compat-1-18", "renderer-software", "software-renderer-path", "std"] }
+slint-build = { version = "1.19.1", default-features = false, features = ["compat-1-18"] }
+# Slint looks for the fonts of a Linux desktop with it. Loaded at run time, so that a build needs no
+# development package.
+fontique = { version = "0.12.0", default-features = false, features = ["fontconfig-dlopen"] }
 socket2 = "0.6.7"
 # QUIC transport behind sixm-net's Transport seam (ADR-0016). Default features off
 # (00-context.md §5.3 rule 7); ring provides the rustls crypto provider.

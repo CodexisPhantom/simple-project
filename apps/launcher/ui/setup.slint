@@ -1,0 +1,142 @@
+import { Theme } from "theme.slint";
+import { Page, Group, Fact, Words, Quiet, Head, Button, Weight, Field, Press, Tone, Mark, Line } from "parts.slint";
+import { Layer, LayerState, Candidate } from "types.slint";
+import { Texts } from "texts.slint";
+
+component CandidateRow inherits Press {
+    in property <Candidate> candidate;
+    label: @tr("Use {0} in {1}", root.candidate.name, root.candidate.root);
+    enabled: root.candidate.supported;
+    height: 60px;
+    border-radius: Theme.radius;
+    background: root.is-hovered ? Theme.hover : Theme.raised;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Words {
+                text: root.candidate.name;
+                font-weight: 700;
+                color: root.candidate.supported ? Theme.text : Theme.quiet;
+            }
+            Quiet {
+                text: root.candidate.root;
+                overflow: elide;
+            }
+        }
+        Quiet {
+            vertical-alignment: center;
+            text: root.candidate.supported ? @tr("Use this one") : @tr("Cannot load SixM");
+            color: root.candidate.supported ? Theme.go : Theme.quiet;
+            font-weight: 600;
+        }
+    }
+}
+
+export component Setup inherits Page {
+    in property <Layer> layer;
+    in property <[Candidate]> found;
+    in property <bool> is-searching;
+    // The folder holds what more than one layer has.
+    in property <bool> is-ambiguous;
+    in-out property <string> folder;
+    in-out property <string> game;
+    callback choose(Candidate);
+    callback look-into(string);
+    callback search();
+    callback forget();
+    callback open-source(string);
+
+    title: @tr("Your layer");
+
+    if root.layer.state != LayerState.none && root.layer.state != LayerState.searching: Group {
+        VerticalLayout {
+            Fact {
+                name: @tr("Layer");
+                value: root.layer.name;
+                note: Texts.layer(root.layer.state);
+                tone: Texts.layer-tone(root.layer.state);
+                action: @tr("Forget");
+                acted => {
+                    root.forget();
+                }
+            }
+            Line { }
+            Fact {
+                name: @tr("Folder");
+                value: root.layer.root;
+            }
+            Line { }
+            Fact {
+                name: @tr("Mods folder");
+                value: root.layer.mods-folder;
+            }
+        }
+    }
+
+    if root.layer.state == LayerState.none || root.layer.state == LayerState.searching: Words {
+        text: @tr("SixM runs inside a compatibility layer: larp, one of its forks, or ReVictory. It does not come with SixM. Install one, start the game with it once, then choose it here.");
+        wrap: word-wrap;
+    }
+
+    Group {
+        title: root.is-ambiguous ? @tr("Which layer is this?") : @tr("Found on this computer");
+        if root.is-ambiguous: Words {
+            text: @tr("The files in this folder fit more than one. Choose the one you installed.");
+            wrap: word-wrap;
+        }
+        if root.is-searching: Quiet {
+            text: @tr("Looking in your programs, on the desktop and in your downloads.");
+        }
+        if !root.is-searching && root.found.length == 0: Quiet {
+            text: @tr("Nothing in your programs, on the desktop or in your downloads.");
+        }
+        VerticalLayout {
+            spacing: 8px;
+            for candidate in root.found: CandidateRow {
+                candidate: candidate;
+                clicked => {
+                    root.choose(candidate);
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: @tr("Search again");
+                weight: Weight.plain;
+                enabled: !root.is-searching;
+                clicked => {
+                    root.search();
+                }
+            }
+        }
+    }
+
+    Group {
+        title: @tr("Somewhere else");
+        HorizontalLayout {
+            spacing: 10px;
+            Field {
+                label: @tr("Folder of the layer");
+                placeholder: "D:\\Games\\larp";
+                text <=> root.folder;
+                accepted => {
+                    root.look-into(root.folder);
+                }
+            }
+            Button {
+                height: 44px;
+                text: @tr("Look there");
+                enabled: root.folder != "";
+                clicked => {
+                    root.look-into(root.folder);
+                }
+            }
+        }
+    }
+}
