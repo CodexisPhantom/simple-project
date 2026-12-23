@@ -744,7 +744,7 @@ and `--no-dumps`. This document owns only the launcher's share of it.
 | Progress | download or install step, bytes, current file | cancel | M5 |
 | Diagnostics | status file contents, mods folder listing with shadow markers, log tail, dump list | copy paths, export | M5 |
 | Error dialog | one failure, one cause, one next step, paths and OS error codes | retry, copy, export | M5 |
-| Server browser | master list rows, filters, player counts | join | M8 |
+| Server browser | master list rows, filters, player counts | join, report | M8 |
 
 **The look: signs in front of a place.** A server is a destination, so it stands on a green guide sign,
 and a port that is not the usual one on a tab above it, like the number of an exit. A start is a
@@ -772,6 +772,11 @@ the bottom in front of them, the others on a dark sheet. The rules:
   A signed-in player deletes the account from the same question. The first press only asks, and the safe
   button has the focus. The question stays until the services have answered, and without a good answer
   the launcher says that it does not know and keeps the player signed in.
+- A server of the list of the services can be reported there, by a small flag beside its star: reports
+  are rare. The dialog names the server, says that the report is about the entry in the list and closes
+  no server, and asks for one of the four reasons of [`services.md`](services.md) §6.4, with up to 512
+  bytes of text. Who is not signed in is led to signing in. Addresses that are only typed or kept are on
+  no list, so they have no flag.
 - Nobody types a path. The launcher shows the folders itself (`browse.slint`), says at once whether the
   layer or the game is in the open one, and takes a pasted path too.
 - What comes up moves into its place in 200 ms, what is pressed gives way at once, and nothing moves
@@ -884,7 +889,7 @@ apps/launcher/
     app.slint              window, screen router
     types.slint  theme.slint  parts.slint  texts.slint  dialog.slint  scene.slint
     home.slint  setup.slint  settings.slint  connect.slint  browse.slint
-    progress.slint  diagnostics.slint  browser.slint  account.slint
+    progress.slint  diagnostics.slint  browser.slint  account.slint  server-report.slint
     fonts/                 Overpass and its licence
   src/
     main.rs                //! crate doc; start of the window

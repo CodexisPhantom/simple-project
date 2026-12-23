@@ -9,7 +9,7 @@ use std::sync::Arc;
 use sixm_telemetry::{Clock, MonotonicUs};
 use zeroize::Zeroizing;
 
-use super::api::TokensResponse;
+use super::api::{ReportCategory, TokensResponse};
 use super::client::{ServicesClient, ServicesError};
 use super::store::{Kept, TokenStore};
 use crate::key::PUBLIC_KEY_LEN;
@@ -124,6 +124,16 @@ impl Session {
         server_key: &[u8; PUBLIC_KEY_LEN],
     ) -> Result<[u8; JOIN_TICKET_LEN], ServicesError> {
         self.ask(|client, token| client.request_join_ticket(token, server_key))
+    }
+
+    /// Reports the entry of the server with `server_key` in the list of the services.
+    pub fn report_server(
+        &mut self,
+        server_key: &[u8; PUBLIC_KEY_LEN],
+        category: ReportCategory,
+        text: &str,
+    ) -> Result<(), ServicesError> {
+        self.ask(|client, token| client.report_server(token, server_key, category, text))
     }
 
     /// Closes the account, and says until when it can be had back, in Unix seconds. The services end

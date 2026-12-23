@@ -535,6 +535,7 @@ fn every_screen_can_be_drawn() {
         updates: true,
         servers: true,
         account: true,
+        reporting_server: true,
     });
     app.set_is_searching(true);
     app.set_is_travelling(true);

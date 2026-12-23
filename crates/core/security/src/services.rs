@@ -15,7 +15,7 @@ mod listed;
 mod session;
 mod store;
 
-pub use api::{BrowseQuery, Sort};
+pub use api::{BrowseQuery, MAX_REPORT_TEXT_BYTES, ReportCategory, Sort};
 #[cfg(feature = "services")]
 pub use client::{ServicesClient, ServicesError};
 pub use info::ServerInfo;
