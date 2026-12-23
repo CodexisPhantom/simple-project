@@ -53,7 +53,7 @@ fn new_clock() -> Arc<dyn Clock> {
 }
 
 /// A verifier that accepts any credential, used only to isolate the capacity
-/// arithmetic of a licensed policy until M8 supplies the central verifier.
+/// arithmetic of a licensed policy; tickets are tested with the gate.
 struct AcceptAll;
 
 impl TokenVerifier for AcceptAll {

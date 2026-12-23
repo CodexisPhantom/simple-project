@@ -4856,6 +4856,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sixm-net",
+ "sixm-proto",
  "sixm-security",
  "sixm-telemetry",
  "sqlx-core",
@@ -5104,7 +5106,9 @@ dependencies = [
  "criterion",
  "ed25519-dalek",
  "getrandom 0.4.4",
+ "rustls",
  "serde",
+ "serde_json",
  "sha2",
  "sixm-common",
  "sixm-net",
@@ -5112,6 +5116,7 @@ dependencies = [
  "sixm-telemetry",
  "thiserror 2.0.21",
  "toml",
+ "ureq",
  "zeroize",
 ]
 
@@ -5138,6 +5143,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]

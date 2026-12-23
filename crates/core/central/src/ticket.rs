@@ -13,9 +13,10 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sixm_security::key::PUBLIC_KEY_LEN;
 use sixm_security::listing::LicenseState;
+use sixm_security::services::api::{TicketRequest, TicketResponse};
 use sixm_security::{KeyPurpose, SessionClaims, TicketClaims, Validity};
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
@@ -124,20 +125,6 @@ impl Refusal {
 struct FullResponse {
     error: &'static str,
     max_players: u32,
-}
-
-#[derive(Deserialize)]
-struct TicketRequest {
-    /// The public key of the server, in unpadded base64url.
-    server_key: String,
-}
-
-#[derive(Serialize)]
-struct TicketResponse {
-    /// Unpadded base64url.
-    ticket: String,
-    /// In Unix seconds.
-    expires_at: u64,
 }
 
 async fn join_ticket(

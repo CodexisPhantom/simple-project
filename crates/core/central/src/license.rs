@@ -15,6 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sixm_security::services::api::{CertificateRequest, CertificateResponse};
 use sixm_security::{
     KeyPurpose, LICENSE_ARTIFACT_LIFETIME_SECS, LicenseClaims, PublicKey, Validity,
     key::PUBLIC_KEY_LEN,
@@ -170,23 +171,6 @@ async fn add_license(state: &AppState, request: &IssueRequest) -> Answer<IssueRe
         license_key: URL_SAFE_NO_PAD.encode(key.as_slice()),
         expires_at: unix_secs(expires_ms),
     })
-}
-
-#[derive(Deserialize)]
-struct CertificateRequest {
-    /// The public key of the server, in unpadded base64url.
-    server_key: String,
-}
-
-#[derive(Serialize)]
-struct CertificateResponse {
-    /// Unpadded base64url.
-    certificate: String,
-    /// In Unix seconds.
-    expires_at: u64,
-    /// Until when the public key before this one stays good, in Unix seconds.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    previous_until: Option<u64>,
 }
 
 async fn certificate(

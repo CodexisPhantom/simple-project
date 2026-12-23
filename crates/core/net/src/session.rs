@@ -292,16 +292,13 @@ impl SessionRegistry {
     ///
     /// The token verifier runs first, then the admission policy's capacity
     /// check. A rejection never allocates a session or entity.
-    pub fn try_admit(&mut self, hello: &Hello, _peer: SocketAddr) -> Result<Admission, Rejection> {
-        self.admit_inner(hello)
-    }
-
-    fn admit_inner(&mut self, hello: &Hello) -> Result<Admission, Rejection> {
+    pub fn try_admit(&mut self, hello: &Hello, peer: SocketAddr) -> Result<Admission, Rejection> {
         let mode = self.policy.mode();
-        let identity = self
-            .verifier
-            .verify(hello, mode)
-            .map_err(|_| Rejection::Auth)?;
+        let identity = self.verifier.verify(hello, mode).map_err(|refusal| {
+            // The peer only hears that it was refused.
+            tracing::warn!(%peer, reason = refusal.label(), "credential refused");
+            Rejection::Auth
+        })?;
         let players = self.active.len();
         self.policy.admit(hello, players)?;
 
