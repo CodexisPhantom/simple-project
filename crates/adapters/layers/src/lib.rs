@@ -9,7 +9,7 @@
 //! loader of a layer picks ([`shadow`]). The two files the launcher and the client exchange through a
 //! layer: the launch file ([`handoff`], both sides) and the launcher's view of the status file
 //! ([`status`]) with what it means for a start ([`mod@outcome`]), and the server address they carry
-//! ([`target`]).
+//! ([`target`]). Which update manifests are trusted, and what is in them ([`mod@manifest`]).
 //!
 //! With the feature `install`, which only the launcher turns on: putting the client DLL into a mods
 //! folder (`install`) while the layer does not run (`process`), how the layer is started (`start`),
@@ -21,7 +21,7 @@
 //! adapters or apps (layering rule 1).
 //!
 //! # Depends on
-//! `sixm-proto` for the default port; `serde`, `serde_json`, `toml`, `semver`, `time`, `uuid`,
+//! `sixm-proto` for the default port and `sixm-security` for signatures; `base64`, `serde`, `serde_json`, `toml`, `semver`, `time`, `uuid`,
 //! `tracing`, `thiserror` and `sha2`; `zip` and `windows-sys` with `install`. Every module builds on
 //! every system (ADR-0026).
 //!
@@ -29,7 +29,8 @@
 //! [`profile`], [`all_profiles`], [`load_profile`], [`load_profiles`], [`LayerProfile`],
 //! [`LayerId`], [`locate::resolve_folders`], [`locate::exe_candidates`], [`detect::detect`],
 //! [`detect::revalidate`], [`detect::candidate_roots`], [`config::migrate`], [`scan::scan`],
-//! [`shadow::scan`], [`handoff::write_pending`], [`handoff::consume`], [`status::read`], [`status::watch`] and [`ConnectTarget`].
+//! [`shadow::scan`], [`handoff::write_pending`], [`handoff::consume`], [`status::read`], [`status::watch`],
+//! [`manifest::verify`] and [`ConnectTarget`].
 // Only the Windows calls of the launcher side need it.
 #![deny(unsafe_code)]
 
@@ -45,6 +46,7 @@ pub mod layer;
 #[cfg(feature = "install")]
 pub mod links;
 pub mod locate;
+pub mod manifest;
 pub mod outcome;
 pub mod pe;
 #[cfg(feature = "install")]
@@ -76,6 +78,7 @@ pub use layer::{
     SupportState, TO_MEASURE,
 };
 pub use locate::{Environment, ModsFolders, exe_candidates, find_executable, resolve_folders};
+pub use manifest::Manifest;
 pub use outcome::{Launch, Outcome};
 pub use profile::{all_profiles, load_profile, load_profiles, override_dir, parse_profile};
 pub use scan::{Scan, ScanLimits};
