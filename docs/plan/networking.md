@@ -188,7 +188,7 @@ a reader that cannot misparse:
 | `client_version` | 32 | `sixm-client` semver, for logs only |
 | `game_build_timestamp` | 32 | PE timestamp from build data ([ADR-0022](decisions/0022-build-identity.md)) |
 | `game_build_hash` | 64 | truncated image hash from build data |
-| `dev_name_len` + `dev_name` | 8 + up to 256 | developer mode only; a name, not an identity |
+| `dev_name_len` + `dev_name` | 8 + up to 256 | developer mode only; a name, not an identity. A client with a ticket sends both, and the mode of the server decides which one counts |
 | `ticket_len` + `ticket` | 16 + 163 × 8 | join ticket minted by the services for this server's key ([services.md](services.md)); absent in developer mode. The session token never reaches a game server (D7) |
 | total | ≤ 0.5 KiB | once per connection |
 
