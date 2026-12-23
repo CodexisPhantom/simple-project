@@ -521,3 +521,40 @@ fn a_bad_address_starts_nothing() {
     );
     assert_eq!(copied.lines().count(), 3, "what, why, and the details");
 }
+
+#[test]
+fn a_link_from_another_launcher_is_a_question_and_waits_for_its_turn() {
+    let folder = folder("links");
+    let (app, _window) = open();
+    let shell = Shell::new(&app, places(&folder));
+    let send = |link| sixm_layers::links::forward(&folder, link).expect("sent");
+    app.invoke_take_away();
+    send("sixm://play.example.net:7");
+    shell.look_for_link();
+    assert_eq!(
+        app.get_ask().question,
+        Question::TakeAway,
+        "no swap under the pointer"
+    );
+    app.set_ask(Ask::default());
+    shell.look_for_link();
+    let ask = app.get_ask();
+    assert_eq!(
+        (ask.question, &*ask.subject),
+        (Question::Link, "play.example.net:7")
+    );
+    assert!(!app.get_is_travelling(), "nothing starts by itself");
+    app.set_ask(Ask::default());
+
+    send("sixm://play.example.net?x=1");
+    shell.look_for_link();
+    assert_eq!(app.get_trouble().problem, Problem::BadAddress);
+    app.set_trouble(Trouble::default());
+    send("");
+    shell.look_for_link();
+    assert_eq!(
+        app.get_ask().question,
+        Question::None,
+        "it only comes forward"
+    );
+}

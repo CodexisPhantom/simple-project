@@ -24,9 +24,12 @@ mod screens;
 mod ui;
 mod wiring;
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use sixm_common::{LogSettings, Role};
+use sixm_layers::links;
+use sixm_layers::process::Instance;
 
 use crate::args::Start;
 
@@ -55,11 +58,31 @@ fn main() -> ExitCode {
     if let Err(error) = &log {
         eprintln!("warning: no log: {error}");
     }
-    match wiring::run(link) {
+    let folder = sixm_telemetry::paths::data_dir(Role::Launcher);
+    // Held until the end. Without a folder for it there may be two, which is better than none.
+    let place = Instance::acquire(&folder);
+    if matches!(place, Ok(None)) {
+        return hand_over(&folder, &link.unwrap_or_default());
+    }
+    match wiring::run(link.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!(%error, "the launcher ends");
             eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The launcher that runs already gets the link, and comes forward.
+fn hand_over(folder: &Path, link: &str) -> ExitCode {
+    match links::forward(folder, link) {
+        Ok(()) => {
+            tracing::info!("another launcher runs, and has it from here");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            tracing::error!(%error, "another launcher runs and cannot be reached");
             ExitCode::FAILURE
         }
     }

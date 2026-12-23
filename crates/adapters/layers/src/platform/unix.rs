@@ -28,3 +28,12 @@ pub(crate) fn others_can_write(folder: &Path) -> io::Result<bool> {
 pub(crate) fn running(_exe_name: &str, _root: &Path) -> io::Result<Option<u32>> {
     Err(io::ErrorKind::Unsupported.into())
 }
+
+/// Who opens the links of this user. A desktop file does it on Linux, which is for M10.
+pub(crate) fn register_links(_scheme: &str, _command: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+pub(crate) fn unregister_links(_scheme: &str, _command: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
