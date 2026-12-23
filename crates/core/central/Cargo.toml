@@ -32,6 +32,9 @@ sixm-telemetry = { path = "../telemetry", version = "0.1.0" }
 http-body = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 tower = { workspace = true }
+sixm-net = { path = "../net", version = "0.1.0" }
+sixm-proto = { path = "../proto", version = "0.1.0" }
+sixm-security = { path = "../security", version = "0.1.0", features = ["services"] }
 
 [lints]
 workspace = true

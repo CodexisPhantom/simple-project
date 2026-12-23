@@ -22,6 +22,10 @@ use crate::token::license::{LICENSE_CERTIFICATE_LEN, LicenseClaims};
 
 const CERTIFICATE: &str = "certificate";
 const IDENTITY_KEY: &str = "identity_key";
+/// DER of an Ed25519 `PrivateKeyInfo` up to the seed (RFC 8410 §7). Every field before it is constant.
+const PKCS8_PREFIX: [u8; 16] = [
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+];
 
 /// The key pair a server is known by. It is made on the machine of the server.
 #[derive(Debug, Clone)]
@@ -38,6 +42,16 @@ impl ServerIdentity {
     /// The public half: what a certificate names.
     pub fn public_key(&self) -> PublicKey {
         self.0.public_key()
+    }
+
+    /// The key pair itself.
+    pub fn signing_key(&self) -> &SigningKey {
+        &self.0
+    }
+
+    /// The key pair as PKCS #8, for the certificate of the transport (RFC 8410).
+    pub fn to_pkcs8(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new([PKCS8_PREFIX.as_slice(), self.0.seed().as_slice()].concat())
     }
 
     /// Signs exactly `message`.
