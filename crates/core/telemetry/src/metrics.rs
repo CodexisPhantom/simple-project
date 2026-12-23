@@ -33,6 +33,19 @@ pub const PER_FRAME_BOUNDS_US: &[u64] = &[50, 100, 250, 500, 750, 1000, 1500, 20
 /// entry is the B5 budget inside the set.
 pub const PER_TICK_BOUNDS_US: &[u64] = &[1000, 2000, 5000, 10_000, 15_000, 16_600, 25_000, 33_333];
 
+/// Bounds in µs for the tick of the server and its scripts: finer than [`PER_TICK_BOUNDS_US`], so
+/// that a load test sees a p99 move long before the budget. B5 is one of them.
+pub const SERVER_TICK_BOUNDS_US: &[u64] = &[
+    100, 250, 500, 1000, 2000, 3000, 4000, 5000, 7500, 10_000, 12_500, 15_000, 16_600, 25_000,
+    33_333,
+];
+
+/// Bounds in B/s for what one client is sent. The budget of networking.md §10.3 is one of them.
+pub const BYTES_PER_S_BOUNDS: &[u64] = &[
+    1000, 2000, 4000, 6000, 8000, 10_000, 12_000, 14_000, 16_000, 18_000, 20_000, 20_480, 24_000,
+    32_000, 65_536,
+];
+
 /// Bounds in µs for a request to the services. Their own limits are in there: 50 ms for the p99 of a
 /// heartbeat, and 100 ms for a page of the browser.
 pub const PER_REQUEST_BOUNDS_US: &[u64] = &[
@@ -158,6 +171,29 @@ pub struct HistogramSnapshot {
 }
 
 impl HistogramSnapshot {
+    /// One that another process counted over `bounds`: `buckets` has one more than them, for what is
+    /// above the last. `None` when it has another number.
+    pub fn from_parts(
+        bounds: &'static [u64],
+        buckets: &[u64],
+        sum: u64,
+        count: u64,
+        max: u64,
+    ) -> Option<Self> {
+        if buckets.len() != bounds.len() + 1 || buckets.len() > BUCKET_SLOTS {
+            return None;
+        }
+        let mut all = [0; BUCKET_SLOTS];
+        all[..buckets.len()].copy_from_slice(buckets);
+        Some(Self {
+            bounds,
+            buckets: all,
+            sum,
+            count,
+            max,
+        })
+    }
+
     /// The finite bucket upper bounds; the overflow bucket follows them.
     pub fn bounds(&self) -> &'static [u64] {
         self.bounds

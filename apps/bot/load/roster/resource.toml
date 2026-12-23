@@ -1,0 +1,6 @@
+# One of the five resources of a load test: goes through the players, as a scoreboard does.
+manifest_version = 1
+name = "roster"
+version = "1.0.0"
+server_scripts = ["main.lua"]
+capabilities = ["players.read", "statebag.write"]

@@ -162,7 +162,11 @@ async fn play<T: Transport>(
     let logs = PositionLogs::create(owner.as_deref(), observer.as_deref(), &info)?;
     let mut bot = Bot::new(
         &welcome,
-        Script::new(options.scenario, options.part, welcome.session),
+        Script::new(options.scenario, options.part, welcome.session).loaded(
+            options.part,
+            options.seed,
+            options.events,
+        ),
         logs,
         Arc::clone(&clock),
         dropped,

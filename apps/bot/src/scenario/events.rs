@@ -14,7 +14,7 @@ const RESOURCE: &str = "echo";
 /// The index of `echo:ping` in the manifest.
 const PING: u32 = 0;
 /// What a server takes of one client per second, and at once.
-const RATE: u32 = 64;
+pub const RATE: u32 = 64;
 const BURST: u32 = 128;
 /// Events per tick of one that floods: 300 per second.
 const FLOOD: usize = 10;
@@ -25,6 +25,8 @@ const GARBAGE: [u8; 9] = [0xFF; 9];
 #[derive(Clone, Debug)]
 pub struct Talker {
     cheat: Option<Cheat>,
+    /// Events a second of one that does not cheat.
+    rate: u32,
     ping: EventSchema,
     /// The id the server gave to `echo`, and when the first event went there.
     resource: Option<u32>,
@@ -39,11 +41,17 @@ impl Talker {
         let ping = EventDeclaration::new("echo:ping", Direction::ClientToServer, vec![number]);
         Self {
             cheat,
+            rate: RATE,
             ping: EventSchema::declare(ping, &Limits::default()).expect("one field"),
             resource: None,
             since: None,
             next: 0,
         }
+    }
+
+    /// Sends `rate` events a second instead of all it may.
+    pub fn at_rate(self, rate: u32) -> Self {
+        Self { rate, ..self }
     }
 
     /// Looks for `echo` in what the server says. True for an event.
@@ -71,7 +79,7 @@ impl Talker {
             Some(Cheat::EventFlood) => FLOOD,
             Some(Cheat::EventFuzz) => 1,
             _ => {
-                let due = (elapsed - since).as_secs_f64() * f64::from(RATE);
+                let due = (elapsed - since).as_secs_f64() * f64::from(self.rate);
                 // After a pause of the machine it is not all sent at once.
                 self.next = self.next.max((due as u32).saturating_sub(BURST / 2));
                 (due as u32 - self.next) as usize
