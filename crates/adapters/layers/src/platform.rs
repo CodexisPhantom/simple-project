@@ -6,6 +6,6 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub(crate) use unix::{is_locked, others_can_write, replace};
+pub(crate) use unix::{is_locked, others_can_write, replace, running};
 #[cfg(windows)]
-pub(crate) use windows::{is_locked, others_can_write, replace};
+pub(crate) use windows::{is_locked, others_can_write, replace, running};

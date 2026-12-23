@@ -267,10 +267,12 @@ the write fails with `ERROR_SHARING_VIOLATION` (32), `ERROR_ACCESS_DENIED` (5) o
 - never terminates the layer process. Only a process the launcher spawned in this session may be
   terminated, and only on the user's request (a stuck pre-game start).
 
-**Single instance.** The launcher holds `Local\sixm-launcher` for its lifetime; a second instance
-receives the `sixm://` URL over a named pipe, or shows the existing window. Rationale: two
-launchers installing at once produce the `.part`/`.old` dance twice (Kerosene's duplicated-plugin
-lesson, `third_party/Kerosene/src/instance.cpp:10-14`, digest gotcha 17).
+**Single instance.** The launcher holds a lock on `%LOCALAPPDATA%\SixM\launcher.lock` for its
+lifetime, which the system frees however the process ends. It is a file and not a named mutex: a
+mutex holds for one session of Windows, and two sessions of a user share the folders that must not be
+written twice. A second instance receives the `sixm://` URL over a named pipe, or shows the existing
+window. Rationale: two launchers installing at once produce the `.part`/`.old` dance twice (Kerosene's
+duplicated-plugin lesson, `third_party/Kerosene/src/instance.cpp:10-14`, digest gotcha 17).
 
 **Paths, ACLs and DLL planting.** Six rules, all fail closed:
 
@@ -925,7 +927,9 @@ pub fn download(source: &dyn UpdateSource, artifact: &Artifact, into: &Path)
     -> Result<PathBuf, UpdateError>;
 
 // sixm-layers::process           (feature = "install")
-pub trait ProcessProbe { fn running(&self, exe_name: &str, root: &Path) -> Result<Option<u32>, ProbeError>; }
+pub trait ProcessProbe { fn running(&self, exe_name: &str, root: &Path) -> io::Result<Option<u32>>; }
+pub fn require_closed(probe: &dyn ProcessProbe, profile: &LayerProfile, root: &Path) -> Result<(), Error>;
+impl Instance { pub fn acquire(folder: &Path) -> io::Result<Option<Instance>>; }
 
 // sixm-layers::handoff
 pub struct LaunchRequest { pub nonce: Uuid, pub created_at: SystemTime, pub target: ConnectTarget,
@@ -1213,7 +1217,7 @@ Each step is one or two issues of size S or M, mapped to its milestone.
 | 3 | `detect.rs`: fingerprint scoring, ambiguity rule, candidate roots, bounded scan | M5 | M | unit: larp vs larp-amd on fixture trees; ties → `Ambiguous`; empty root → `Unknown` |
 | 4 | Launcher config: the serde struct and load/save in `apps/launcher`, schema migration in `sixm-layers::config`, fingerprint revalidation in `detect.rs` | M5 | S | unit: round-trip; schema bump; changed fingerprint triggers redetect |
 | 5 | `install.rs`: `.part` staging, hash verify, `ReplaceFileW`/`MoveFileExW`, `.old` rollback, uninstall | M5 | M | integration on a temp dir: install, reinstall, rollback, uninstall; locked target simulated by an open handle |
-| 6 | `process.rs`: `ProcessProbe`, layer-running gate, `Local\sixm-launcher` single instance | M5 | S | unit with a fake probe; manual: install blocked while the game runs |
+| 6 | `process.rs`: `ProcessProbe`, layer-running gate, single instance | M5 | S | unit with a fake probe; manual: install blocked while the game runs |
 | 7 | `shadow.rs`: three-folder scan, identity check, `wins` decision | M5 | S | unit: fixture with copies in each folder; renamed copy not matched by name |
 | 8 | `manifest.rs` + `sixm-security::signature`: schema, channel rules, root trust anchors, anti-rollback (`sequence`, `expires_at`); the root → release-key chain itself is M8-018 | M5 | M | unit: valid, bad signature, unknown root `key_id`, wrong channel, lower `sequence`, expired manifest; fixtures generated in `tests/` |
 | 9 | `update.rs`: `UpdateSource`, HTTP implementation, download, size and hash checks, staging, CEF bundle download/verify/unpack (§8) | M5 | M | integration against a local file source; truncated body; wrong hash; hostile archive paths; swapped staged file |

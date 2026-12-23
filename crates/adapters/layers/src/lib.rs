@@ -38,6 +38,8 @@ pub mod locate;
 pub mod pe;
 #[cfg(feature = "install")]
 mod platform;
+#[cfg(feature = "install")]
+pub mod process;
 pub mod profile;
 pub mod scan;
 pub mod shadow;
