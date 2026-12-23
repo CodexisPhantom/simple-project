@@ -4860,6 +4860,7 @@ dependencies = [
 name = "sixm-launcher"
 version = "0.1.0"
 dependencies = [
+ "fontique",
  "sixm-common",
  "sixm-layers",
  "sixm-proto",
