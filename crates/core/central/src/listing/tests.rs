@@ -19,17 +19,17 @@ const NOW_MS: i64 = 1_000_000_000_000;
 const YEAR_S: u64 = 365 * 24 * 60 * 60;
 
 /// The services, and one server with a license.
-struct Setup {
-    state: AppState,
-    clock: Arc<VirtualClock>,
-    key: SigningKey,
-    id: u128,
+pub(crate) struct Setup {
+    pub(crate) state: AppState,
+    pub(crate) clock: Arc<VirtualClock>,
+    pub(crate) key: SigningKey,
+    pub(crate) id: u128,
     certificate: [u8; LICENSE_CERTIFICATE_LEN],
 }
 
 impl Setup {
     /// `day` keeps the clocks of two tests apart.
-    async fn new(test: &str, day: i64) -> Option<Self> {
+    pub(crate) async fn new(test: &str, day: i64) -> Option<Self> {
         let Ok(database_url) = std::env::var("SIXM_TEST_DATABASE_URL") else {
             eprintln!("SIXM_TEST_DATABASE_URL is not set; skipping {test}");
             return None;
@@ -37,10 +37,12 @@ impl Setup {
         let config = Config {
             database_url,
             pool_size: 2,
-            signing_keys: vec![SigningKeyEntry {
-                kid: 32_768,
-                secret: Zeroizing::new([0x22; 32]),
-            }],
+            signing_keys: [(1, 0x11), (32_768, 0x22)]
+                .map(|(kid, seed)| SigningKeyEntry {
+                    kid,
+                    secret: Zeroizing::new([seed; 32]),
+                })
+                .into(),
             ..Config::default()
         };
         let mut state = AppState::connect(&config).await.expect("test database");
@@ -85,7 +87,7 @@ impl Setup {
         })
     }
 
-    fn registration(&self, sequence: u64) -> Registration {
+    pub(crate) fn registration(&self, sequence: u64) -> Registration {
         Registration {
             sequence,
             certificate: self.certificate,
@@ -96,7 +98,7 @@ impl Setup {
         }
     }
 
-    fn heartbeat(&self, sequence: u64) -> Heartbeat {
+    pub(crate) fn heartbeat(&self, sequence: u64) -> Heartbeat {
         Heartbeat {
             server_id: self.id,
             sequence,
@@ -122,7 +124,11 @@ impl Setup {
         (status, body.to_vec())
     }
 
-    async fn post<M: ListingMessage>(&self, path: &str, message: &M) -> (StatusCode, Vec<u8>) {
+    pub(crate) async fn post<M: ListingMessage>(
+        &self,
+        path: &str,
+        message: &M,
+    ) -> (StatusCode, Vec<u8>) {
         let (body, signature) = seal(message, |bytes| self.key.sign(bytes));
         self.send(path, body, &signature).await
     }
