@@ -447,7 +447,7 @@ async fn end_session(state: &AppState, headers: &HeaderMap) -> Answer<()> {
 }
 
 /// Reads the access token of a request, if this instance signed it and it is still valid.
-fn bearer(state: &AppState, headers: &HeaderMap) -> Option<SessionClaims> {
+pub(crate) fn bearer(state: &AppState, headers: &HeaderMap) -> Option<SessionClaims> {
     let token = URL_SAFE_NO_PAD.decode(bearer_text(headers)?).ok()?;
     let keys = state.keys.key_list().key_set().ok()?;
     let now = unix_secs(state.clock.unix_ms());

@@ -1127,9 +1127,10 @@ sequenceDiagram
 ```
 
 1. Browse (§7), pick a server, read its public key from the listing.
-2. The launcher requests a ticket. Services check the access token, the license is `active` and `server_key`
-   equals the requested key, and `max_players` is not exceeded by the last heartbeat; mint the ticket with a
-   fresh nonce. This is the only services call on the join path, and the game process makes none
+2. The launcher requests a ticket. Services check the access token and that its session was not ended since,
+   the license is `active` and has the requested key as its `server_key` (or as `previous_key`, during a
+   rotation), and `max_players` is not reached by the last heartbeat of a server that is on the list; mint the
+   ticket with a fresh nonce. This is the only services call on the join path, and the game process makes none
    ([security.md](security.md) §7.2).
 3. The launcher writes the address and the ticket to the launch file; the game process connects and the
    handshake carries the ticket (`networking.md` owns the message).

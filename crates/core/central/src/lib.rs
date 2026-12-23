@@ -11,8 +11,7 @@
 //!
 //! # Depends on
 //! `sixm-telemetry` for the clock abstraction and `sixm-security` for token,
-//! ticket, certificate and key-list formats. The `license` and `listing`
-//! handlers do not exist yet; M8-001 is the frame they fill in.
+//! ticket, certificate, listing-message and key-list formats.
 //!
 //! # Entry points
 //! [`AppState`] and [`build_router`] (module `app`), [`Config`] (module
@@ -30,6 +29,7 @@ mod license;
 mod listing;
 mod session;
 mod signing;
+mod ticket;
 
 pub use app::{AppState, build_router};
 pub use config::{ADMIN_TOKEN_BYTES, Config, SigningKeyEntry};

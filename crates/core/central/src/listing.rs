@@ -154,11 +154,11 @@ fn bad_status(status: &ServerStatus, cap: u32) -> Vec<&'static str> {
 }
 
 /// The license of a row, as it is at a moment.
-struct License {
-    state: LicenseState,
+pub(crate) struct License {
+    pub(crate) state: LicenseState,
     /// The key of the server is the bound one, or the one before it in its last seven days.
     is_bound: bool,
-    max_players: u32,
+    pub(crate) max_players: u32,
 }
 
 /// The columns [`License::new`] reads, for a query with the license as `l`, the key of the server as
@@ -176,9 +176,10 @@ macro_rules! license_columns {
         )
     };
 }
+pub(crate) use license_columns;
 
 impl License {
-    fn new(row: &PgRow) -> Result<Self> {
+    pub(crate) fn new(row: &PgRow) -> Result<Self> {
         let state = if row.try_get("revoked")? {
             LicenseState::Revoked
         } else if row.try_get("expired")? {
