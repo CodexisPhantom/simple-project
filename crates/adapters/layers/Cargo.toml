@@ -13,6 +13,7 @@ default = []
 install = ["dep:windows-sys", "dep:zip"]
 
 [dependencies]
+base64 = { workspace = true }
 semver = { workspace = true, features = ["serde"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -25,6 +26,7 @@ uuid = { workspace = true }
 zip = { workspace = true, optional = true }
 
 sixm-proto = { path = "../../core/proto", version = "0.1.0" }
+sixm-security = { path = "../../core/security", version = "0.1.0" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, optional = true, features = [
