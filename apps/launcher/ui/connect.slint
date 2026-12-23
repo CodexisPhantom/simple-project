@@ -2,20 +2,27 @@ import { Theme } from "theme.slint";
 import { Page, Group, Words, Quiet, Head, Button, Weight, Field } from "parts.slint";
 import { Place } from "types.slint";
 import { PlaceRow } from "home.slint";
+import { ServersHead } from "browser.slint";
 
 export component Connect inherits Page {
     in property <string> usual-port;
     in property <[Place]> recent;
     in-out property <string> address;
     in property <bool> is-wrong;
+    in property <bool> can-browse;
     callback connect(string);
     callback star(string);
     callback forget-recent();
-
-    title: @tr("Servers");
+    callback all();
 
     public function start-typing() {
         field.focus();
+    }
+
+    ServersHead {
+        is-own: true;
+        can-browse: root.can-browse;
+        turned => { root.all(); }
     }
 
     Group {

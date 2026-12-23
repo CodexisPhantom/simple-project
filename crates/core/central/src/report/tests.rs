@@ -25,6 +25,8 @@ use crate::session::unix_secs;
 
 const ADMIN: &str = "an-admin-token-of-more-than-32-characters";
 const NOW_MS: i64 = 1_200_000_000_000;
+/// Whoever deletes old reports deletes those of the other tests too.
+static REPORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 struct Setup {
@@ -174,6 +176,7 @@ async fn a_report_is_kept_and_only_an_administrator_reads_it() {
     let Some(it) = Setup::new("kept").await else {
         return;
     };
+    let _alone = REPORTS.lock().await;
     let zip = zipped(&[
         MANIFEST,
         ("logs/client/a.log", b"token=<redacted>\n"),
@@ -284,6 +287,7 @@ async fn an_account_has_limits() {
     let Some(it) = Setup::new("limits").await else {
         return;
     };
+    let _alone = REPORTS.lock().await;
     let zip = zipped(&[MANIFEST]);
     for _ in 0..5 {
         assert_eq!(it.upload(zip.clone()).await.0, StatusCode::CREATED);

@@ -10,8 +10,9 @@ mod client;
 #[cfg(feature = "services")]
 mod listed;
 
+pub use api::{BrowseQuery, Sort};
 #[cfg(feature = "services")]
-pub use client::{BrowseQuery, ServicesClient, ServicesError, Sort};
+pub use client::{ServicesClient, ServicesError};
 #[cfg(feature = "services")]
 pub use listed::{Beat, Change, LicenseEnd, ListedServer};
 

@@ -4,15 +4,19 @@
 //! keys of the launcher, and of those only the ones with another value (launcher.md, "Data").
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::{fs, io};
 
 use serde::Deserialize;
 use sixm_layers::manifest::Accepted;
 use sixm_layers::{Channel, ConnectTarget, LayerId, LayerRecord};
+use sixm_security::services::{ServicesClient, ServicesError};
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 /// Servers in the list of the ones the user has been on.
 const RECENT: usize = 12;
+/// How long the services may take for one answer.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What the launcher keeps from one run to the next.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -27,6 +31,7 @@ pub struct Settings {
     pub favorites: Favorites,
     pub updates: Updates,
     pub report: Report,
+    pub services: Services,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -118,6 +123,25 @@ impl Default for Report {
             include_dumps: true,
             include_layer_log: true,
         }
+    }
+}
+
+/// The launcher reads this section and never writes it.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Services {
+    /// Other services than the ones this launcher was built for.
+    pub base_url: String,
+}
+
+impl Services {
+    /// The services, if there are any to ask. A build of a developer has none.
+    pub fn client(&self) -> Option<Result<ServicesClient, ServicesError>> {
+        let address = match &*self.base_url {
+            "" => option_env!("SIXM_SERVICES_URL")?,
+            address => address,
+        };
+        Some(ServicesClient::new(address, PATIENCE))
     }
 }
 

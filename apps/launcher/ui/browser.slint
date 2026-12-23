@@ -1,0 +1,325 @@
+// The servers that anybody can join, as the services list them.
+
+import { Theme } from "theme.slint";
+import { Arriving, Words, Quiet, Title, Button, Field, Choice, Mark, Tone, Spinner, Scrolled } from "parts.slint";
+import { ServerRow, ServerList, ListTrouble, Filter } from "types.slint";
+import { Star } from "home.slint";
+import { Texts } from "texts.slint";
+
+// Above both lists of servers, at the same place.
+export component ServersHead inherits HorizontalLayout {
+    in property <bool> is-own;
+    // There are services to ask.
+    in property <bool> can-browse;
+    callback turned();
+    Title {
+        horizontal-stretch: 1;
+        vertical-alignment: center;
+        text: @tr("Servers");
+    }
+    if root.can-browse: Choice {
+        options: [@tr("All servers"), @tr("Your servers")];
+        current: root.is-own ? 1 : 0;
+        chosen => { root.turned(); }
+    }
+}
+
+component ListedServer inherits Rectangle {
+    in property <ServerRow> server;
+    in property <bool> is-current;
+    callback joined();
+    callback starred();
+    private property <string> players: root.server.places == 0 ? root.server.players : @tr("{0} / {1}", root.server.players, root.server.places);
+    height: 56px;
+    border-radius: Theme.radius;
+    background: touch.has-hover ? Theme.hover : Theme.raised;
+    border-width: root.is-current ? 2px : 0px;
+    border-color: Theme.white;
+    animate background { duration: Theme.quick; }
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: @tr("Connect to {0}. {1}. Players: {2}", root.server.name, root.server.about, root.players);
+    accessible-action-default => { root.joined(); }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.joined(); }
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 8px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Words {
+                text: root.server.name;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Quiet {
+                text: root.server.about;
+                overflow: elide;
+            }
+        }
+        if root.server.version != "": HorizontalLayout {
+            horizontal-stretch: 0;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Mark { tone: Tone.warn; }
+            }
+            Quiet {
+                vertical-alignment: center;
+                text: @tr("Protocol {}", root.server.version);
+                color: Theme.amber;
+            }
+        }
+        Words {
+            horizontal-stretch: 0;
+            min-width: 84px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            text: root.players;
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Star {
+                on: root.server.place.favorite;
+                clicked => { root.starred(); }
+            }
+        }
+    }
+}
+
+export component Servers inherits Arriving {
+    in property <ServerList> list;
+    in property <bool> is-loading;
+    in-out property <Filter> filter;
+    // Another filter, or the same one again.
+    callback look();
+    // The page after the last one.
+    callback more();
+    callback join(string);
+    callback star(string);
+    callback own();
+
+    private property <int> at;
+    private property <length> pitch: 60px;
+    private property <int> count: root.list.servers.length;
+    private property <bool> is-filtered: root.filter.name != "" || root.filter.region != "" || root.filter.tag != "" || !root.filter.every-version;
+    private property <bool> wants-more: root.list.has-more && !root.is-loading && root.list.trouble == ListTrouble.none
+        && flick.height - flick.content-y > (root.count - 8) * root.pitch;
+    changed wants-more => {
+        if root.wants-more {
+            root.more();
+        }
+    }
+
+    public function start-typing() {
+        name.focus();
+    }
+    function typed() {
+        // Only a timer that runs can begin again.
+        typing.start();
+        typing.restart();
+    }
+    function look-anew() {
+        typing.stop();
+        root.at = 0;
+        flick.content-y = 0px;
+        root.look();
+    }
+    function show-current() {
+        if root.at * root.pitch < -flick.content-y {
+            flick.content-y = -root.at * root.pitch;
+        }
+        if (root.at + 1) * root.pitch > flick.height - flick.content-y {
+            flick.content-y = flick.height - (root.at + 1) * root.pitch;
+        }
+    }
+    // A request for every letter would be a lot of them.
+    typing := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => { root.look-anew(); }
+    }
+
+    VerticalLayout {
+        x: (parent.width - self.width) / 2;
+        y: root.lift;
+        width: min(parent.width, Theme.page-width + 2 * Theme.page);
+        height: parent.height;
+        padding: Theme.page;
+        padding-top: 12px;
+        padding-bottom: 20px;
+        spacing: 16px;
+        ServersHead {
+            can-browse: true;
+            turned => { root.own(); }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            name := Field {
+                horizontal-stretch: 2;
+                label: @tr("Name of the server");
+                placeholder: @tr("Search by name");
+                text <=> root.filter.name;
+                edited => { root.typed(); }
+                accepted => { root.look-anew(); }
+            }
+            Field {
+                horizontal-stretch: 1;
+                label: @tr("Region");
+                placeholder: @tr("Region");
+                text <=> root.filter.region;
+                edited => { root.typed(); }
+                accepted => { root.look-anew(); }
+            }
+            Field {
+                horizontal-stretch: 1;
+                label: @tr("Tag");
+                placeholder: @tr("Tag");
+                text <=> root.filter.tag;
+                edited => { root.typed(); }
+                accepted => { root.look-anew(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Choice {
+                options: [@tr("Most players"), @tr("By name")];
+                current: root.filter.by-name ? 1 : 0;
+                chosen(index) => {
+                    root.filter.by-name = index == 1;
+                    root.look-anew();
+                }
+            }
+            Choice {
+                options: [@tr("Your version"), @tr("Every version")];
+                current: root.filter.every-version ? 1 : 0;
+                chosen(index) => {
+                    root.filter.every-version = index == 1;
+                    root.look-anew();
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                // Most answers are there before anybody would see it.
+                Spinner {
+                    opacity: root.is-loading ? 1 : 0;
+                    visible: root.is-loading;
+                    animate opacity { delay: root.is-loading ? 200ms : 0ms; duration: 1ms; }
+                }
+            }
+            if root.count > 0: Quiet {
+                horizontal-stretch: 0;
+                vertical-alignment: center;
+                text: root.list.has-more ? @tr("More than {}", root.count) : @tr("{n} server" | "{n} servers" % root.count);
+            }
+            Button {
+                text: @tr("Refresh");
+                enabled: !root.is-loading;
+                clicked => { root.look-anew(); }
+            }
+        }
+        if root.list.trouble != ListTrouble.none: Rectangle {
+            vertical-stretch: 0;
+            border-radius: Theme.radius;
+            background: Theme.raised;
+            accessible-role: AccessibleRole.text;
+            accessible-label: Texts.list-trouble(root.list.trouble);
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 16px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Mark { tone: Tone.bad; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Words {
+                        text: Texts.list-trouble(root.list.trouble);
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Quiet {
+                        text: root.list.details;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: @tr("Try again");
+                        enabled: !root.is-loading;
+                        clicked => {
+                            // The pages before the one that failed are good.
+                            if root.count > 0 {
+                                root.more();
+                            } else {
+                                root.look-anew();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        list := FocusScope {
+            vertical-stretch: 1;
+            enabled: root.count > 0;
+            accessible-role: AccessibleRole.list;
+            accessible-label: @tr("Servers");
+            key-pressed(event) => {
+                if event.text == Key.DownArrow {
+                    root.at = min(root.at + 1, root.count - 1);
+                    root.show-current();
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    root.at = max(root.at - 1, 0);
+                    root.show-current();
+                    return accept;
+                }
+                if event.text == Key.Return {
+                    root.join(root.list.servers[root.at].place.address);
+                    return accept;
+                }
+                reject
+            }
+            flick := Flickable {
+                content-width: self.width;
+                content-height: max(self.height, root.count * root.pitch);
+                // There may be thousands, so there are only as many rows as fit.
+                for slot in ceil(flick.height / root.pitch) + 1: ListedServer {
+                    property <int> index: floor(-flick.content-y / root.pitch) + slot;
+                    x: 0px;
+                    y: self.index * root.pitch;
+                    width: flick.width - 12px;
+                    visible: self.index >= 0 && self.index < root.count;
+                    server: root.list.servers[self.index];
+                    is-current: list.has-focus && self.index == root.at;
+                    joined => { root.join(self.server.place.address); }
+                    starred => { root.star(self.server.place.address); }
+                }
+            }
+            Scrolled {
+                x: parent.width - 4px;
+                height: flick.height;
+                whole: flick.content-height;
+                at: -flick.content-y;
+            }
+            if root.count == 0 && !root.is-loading && root.list.trouble == ListTrouble.none: Quiet {
+                y: 8px;
+                x: 0px;
+                text: root.is-filtered ? @tr("No server fits. Try a part of the name, or every version.") : @tr("No server is on the list right now.");
+            }
+        }
+    }
+}

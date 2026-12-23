@@ -14,8 +14,8 @@ use ureq::{Agent, Body, RequestBuilder};
 use zeroize::Zeroizing;
 
 use super::api::{
-    CertificateRequest, CertificateResponse, LoginRequest, RefreshRequest, RegisterRequest,
-    TicketRequest, TicketResponse, TokensResponse, VerifyRequest,
+    BrowseQuery, CertificateRequest, CertificateResponse, LoginRequest, RefreshRequest,
+    RegisterRequest, TicketRequest, TicketResponse, TokensResponse, VerifyRequest,
 };
 use crate::key::{KeyList, PUBLIC_KEY_LEN, PublicKeySet};
 use crate::license::ServerIdentity;
@@ -62,33 +62,6 @@ fn list(fields: &[String]) -> String {
         return String::new();
     }
     format!(": {}", fields.join(", "))
-}
-
-/// The order of a page of the browser.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Sort {
-    /// The fullest first.
-    #[default]
-    Players,
-    /// By name.
-    Name,
-}
-
-/// Which servers to list. The default is the first page of all of them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct BrowseQuery {
-    /// The first page is 0.
-    pub page: u16,
-    /// Only this region.
-    pub region: Option<String>,
-    /// Only with this tag.
-    pub tag: Option<String>,
-    /// Only with this protocol.
-    pub protocol: Option<u16>,
-    /// A part of the name, in upper or lower case.
-    pub name: Option<String>,
-    /// The order.
-    pub sort: Sort,
 }
 
 /// The services at one address.
@@ -192,23 +165,7 @@ impl ServicesClient {
 
     /// Reads one page of the server browser.
     pub fn browse(&self, query: &BrowseQuery) -> Result<ListingPage> {
-        let mut request = self
-            .get("/v1/servers")
-            .query("page", query.page.to_string());
-        let protocol = query.protocol.map(|protocol| protocol.to_string());
-        for (name, value) in [
-            ("region", &query.region),
-            ("tag", &query.tag),
-            ("protocol", &protocol),
-            ("name", &query.name),
-        ] {
-            if let Some(value) = value {
-                request = request.query(name, value);
-            }
-        }
-        if query.sort == Sort::Name {
-            request = request.query("sort", "name");
-        }
+        let request = self.get(&format!("/v1/servers?{}", query.encode()));
         ListingPage::decode(&answer(request.call())?).map_err(|_| ServicesError::Answer)
     }
 

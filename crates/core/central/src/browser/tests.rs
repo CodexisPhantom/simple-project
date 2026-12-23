@@ -107,6 +107,37 @@ impl Setup {
 }
 
 /// `services.md` §7 multiplies this number by the servers there are.
+/// The client writes what the handler reads.
+#[test]
+fn a_query_of_the_client_arrives_whole() {
+    use sixm_security::services::{BrowseQuery as Asked, Sort as Order};
+
+    let read = |asked: &Asked| {
+        let uri = format!("/v1/servers?{}", asked.encode());
+        let uri = uri.parse().expect("an address");
+        Query::<BrowseQuery>::try_from_uri(&uri).expect("a query").0
+    };
+    let all = read(&Asked::default());
+    assert_eq!((all.page, all.protocol), (0, None));
+    assert_eq!((all.region, all.tag, all.name), (None, None, None));
+    assert!(matches!(all.sort, Sort::Players));
+
+    let name = Some("50% & Ma\u{e7}\u{e3}=1+1 #?/_\\".to_owned());
+    let asked = Asked {
+        page: u16::MAX,
+        region: Some("eu west".to_owned()),
+        tag: Some(String::new()),
+        protocol: Some(7),
+        name: name.clone(),
+        sort: Order::Name,
+    };
+    let some = read(&asked);
+    assert_eq!((some.page, some.protocol), (u16::MAX, Some(7)));
+    assert_eq!((some.region, some.tag), (asked.region, asked.tag));
+    assert_eq!(some.name, name);
+    assert!(matches!(some.sort, Sort::Name));
+}
+
 #[test]
 fn listing_encoding_is_at_most_230_bytes() {
     let listing = |at: usize| Listing {

@@ -217,6 +217,14 @@ pub fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
     window.dispatch_event(WindowEvent::PointerReleased { position, button });
 }
 
+pub fn scroll(window: &MinimalSoftwareWindow, x: f32, y: f32, by: f32) {
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(x, y),
+        delta_x: 0.0,
+        delta_y: by,
+    });
+}
+
 fn press(window: &MinimalSoftwareWindow, text: impl Into<SharedString>) {
     let text = text.into();
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
@@ -381,6 +389,92 @@ fn the_folders_work_with_the_keyboard() {
     assert_eq!(steps.borrow().len(), 1, "a row is a button");
 }
 
+fn servers(count: usize) -> ServerList {
+    let names = [
+        ("Vice Beach Roleplay", "eu-west, rp, serious", 211, 256),
+        ("Port Gellhorn Drift", "us-east, drift, cars", 64, 64),
+        (
+            "Grassrivers Survival, a server with a long name that does not fit into one line of the window",
+            "eu-central",
+            58,
+            0,
+        ),
+        ("Leonida Racing", "sa-east, racing", 12, 32),
+    ];
+    let row = |at: usize| {
+        let (name, about, players, places) = names[at % names.len()];
+        ServerRow {
+            place: place(&format!("192.0.2.{at}"), at == 1),
+            name: name.into(),
+            about: about.into(),
+            players,
+            places,
+            version: if at == 3 { "0.2" } else { "" }.into(),
+        }
+    };
+    ServerList {
+        servers: list((0..count).map(row).collect()),
+        has_more: count > 100,
+        ..ServerList::default()
+    }
+}
+
+#[test]
+fn the_servers_work_with_the_keyboard_and_the_mouse() {
+    let (app, window) = open();
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&steps);
+    app.on_join(move |address| heard.borrow_mut().push(address.to_string()));
+    let heard = Rc::clone(&steps);
+    let seen = app.as_weak();
+    app.on_list_servers(move || {
+        let filter = seen.unwrap().get_filter();
+        heard.borrow_mut().push(format!("look {}", filter.name));
+    });
+    let heard = Rc::clone(&steps);
+    app.on_more_servers(move || heard.borrow_mut().push("more".to_owned()));
+
+    // With services the way to the servers leads to their list, and from there to the own ones.
+    app.set_can_browse(true);
+    app.set_servers(servers(150));
+    click(&window, 44.0, 170.0);
+    assert_eq!(app.get_screen(), Screen::Browser);
+    shoot(&window, "servers", BIG);
+
+    // What is typed goes out in one request.
+    "ab".chars().for_each(|it| press(&window, it));
+    assert!(steps.borrow().is_empty());
+    shoot(&window, "servers-typed", BIG);
+    assert_eq!(steps.take(), ["look ab"]);
+
+    // The list is after the three fields and the buttons.
+    (0..8).for_each(|_| press(&window, Key::Tab));
+    (0..30).for_each(|_| press(&window, Key::DownArrow));
+    press(&window, Key::UpArrow);
+    shoot(&window, "servers-far", BIG);
+    press(&window, Key::Return);
+    assert_eq!(steps.take(), ["192.0.2.29"]);
+    (0..200).for_each(|_| press(&window, Key::DownArrow));
+    shoot(&window, "servers-end", BIG);
+    assert_eq!(steps.take(), ["more"], "the end asks for the next page");
+    click(&window, 500.0, 500.0);
+    assert_eq!(steps.take().len(), 1, "a row is a button");
+
+    click(&window, 960.0, 62.0);
+    assert_eq!(app.get_screen(), Screen::Connect);
+    shoot(&window, "servers-own", BIG);
+    click(&window, 840.0, 62.0);
+    assert_eq!(app.get_screen(), Screen::Browser);
+
+    let mut shown = servers(2);
+    shown.trouble = ListTrouble::Offline;
+    shown.details = "the services cannot be reached: Connection refused".into();
+    app.set_servers(shown);
+    shoot(&window, "servers-offline", (860, 560));
+    app.set_servers(ServerList::default());
+    shoot(&window, "servers-none", BIG);
+}
+
 #[test]
 fn every_screen_can_be_drawn() {
     let (app, window) = open();
@@ -403,6 +497,7 @@ fn every_screen_can_be_drawn() {
         removing: r"D:\Games\larp-amd-4.7.4\mods\sixm-client.dll".into(),
         taking_away: true,
         updates: true,
+        servers: true,
     });
     app.set_is_searching(true);
     app.set_is_travelling(true);
