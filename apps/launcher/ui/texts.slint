@@ -1,7 +1,7 @@
 // Every sentence of the launcher that depends on a state. A translation starts here and with the
 // `@tr` of the screens.
 
-import { Problem, Question, Leg, Verdict, LayerState, Notice, ListTrouble, Account, AccountPage, AccountState, AccountTrouble } from "types.slint";
+import { Problem, Question, Leg, Verdict, LayerState, Notice, ListTrouble, Account, AccountPage, AccountState, AccountTrouble, ReportAnswer } from "types.slint";
 import { Tone } from "parts.slint";
 
 export global Texts {
@@ -241,6 +241,18 @@ export global Texts {
         if trouble == AccountTrouble.delete-refused { return @tr("The services refused, so the account is as it was. Try again later."); }
         if trouble == AccountTrouble.delete-over { return @tr("This did not delete the account. Sign in to try again."); }
         ""
+    }
+
+    // Without an answer: the player is not signed in.
+    public pure function report-answer(answer: ReportAnswer) -> string {
+        if answer == ReportAnswer.sent { return @tr("Thank you. The report is with the people who run SixM."); }
+        if answer == ReportAnswer.too-many { return @tr("You have sent as many reports as a day allows, so this one was not sent. Try again later."); }
+        if answer == ReportAnswer.unconfirmed { return @tr("Your email address is not confirmed, so the report was not sent. Sign out and sign in again to confirm it."); }
+        if answer == ReportAnswer.gone { return @tr("This server is not in the list any more, so there is nothing left to report."); }
+        if answer == ReportAnswer.over { return @tr("Your session is over, so the report was not sent. Sign in, then report the server again."); }
+        if answer == ReportAnswer.offline { return @tr("No answer came, so it is not known whether the report arrived. Try again in a minute."); }
+        if answer == ReportAnswer.refused { return @tr("The services did not take the report."); }
+        @tr("Only players with an account can report a server. Sign in, then report it again.")
     }
 
     public pure function question(question: Question, subject: string) -> string {

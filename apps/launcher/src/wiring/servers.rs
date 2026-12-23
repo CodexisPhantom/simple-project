@@ -1,22 +1,30 @@
 //! The servers that the services list, and what a server says of itself. Neither needs an account.
 
 use std::rc::Rc;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sixm_layers::{ConnectOrigin, ConnectTarget};
 use sixm_security::ServerAddress;
-use sixm_security::services::{ServerInfo, info};
-use slint::Model;
+use sixm_security::key::PUBLIC_KEY_LEN;
+use sixm_security::services::{MAX_REPORT_TEXT_BYTES, ServerInfo, info};
+use slint::{ComponentHandle, Model};
 
 use super::{Shell, list};
 use crate::config::Settings;
 use crate::screens::{browser, connect};
-use crate::ui::{App, Greeting, Said, ServerList};
+use crate::ui::{App, Greeting, ReportAnswer, Said, ServerList, ServerRow, Utf8};
 
 /// How long a server may take to say what it is. Nobody can see that one keeps it to itself.
 const PATIENCE: Duration = Duration::from_secs(2);
+
+/// The public key of a server of the list.
+fn key_of(row: &ServerRow) -> Option<[u8; PUBLIC_KEY_LEN]> {
+    let key = URL_SAFE_NO_PAD.decode(&*row.key).ok();
+    key.and_then(|it| it.try_into().ok())
+}
 
 /// Asks the server at `target` what it is, if it says so.
 pub(super) fn ask(target: &ConnectTarget) -> Option<ServerInfo> {
@@ -41,12 +49,54 @@ impl Shell {
         app.on_ask_server(move |address| shell.ask_server(&address));
         let shell = Rc::clone(self);
         app.on_join(move |row| {
-            let key = URL_SAFE_NO_PAD.decode(&*row.key).ok();
-            let key = key.and_then(|it| it.try_into().ok());
-            if let (Some(key), Ok(target)) = (key, row.place.address.parse()) {
+            if let (Some(key), Ok(target)) = (key_of(&row), row.place.address.parse()) {
                 shell.change(|it| it.learn(&target, &key));
             }
             shell.connect(&row.place.address, ConnectOrigin::Browser);
+        });
+        app.global::<Utf8>().on_left(|text| {
+            let used = i32::try_from(text.len()).unwrap_or(i32::MAX);
+            MAX_REPORT_TEXT_BYTES as i32 - used
+        });
+        let shell = Rc::clone(self);
+        app.on_send_server_report(move || shell.send_server_report());
+    }
+
+    /// Sends the report that is in the window, if the player is signed in.
+    fn send_server_report(self: &Rc<Self>) {
+        let app = self.app();
+        let session = self.state().session.clone();
+        let report = (
+            session,
+            key_of(&app.get_server_report()),
+            browser::category(app.get_server_report_reason()),
+            browser::report_text(&app.get_server_report_text()),
+        );
+        let (Some(session), Some(key), Some(category), Some(text)) = report else {
+            return;
+        };
+        if app.get_waits().reporting_server {
+            return;
+        }
+        self.wait(|it| it.reporting_server = true);
+        app.set_server_report_answer(ReportAnswer::None);
+        let job = move || {
+            let mut session = session.lock().unwrap_or_else(PoisonError::into_inner);
+            session.report_server(&key, category, &text)
+        };
+        self.work(job, |shell, sent| {
+            shell.wait(|it| it.reporting_server = false);
+            let answer = match sent {
+                Ok(()) => ReportAnswer::Sent,
+                Err(error) => {
+                    tracing::warn!(%error, "the server is not reported");
+                    if error.is_session_over() {
+                        shell.session_is_over();
+                    }
+                    browser::report_answer(&error)
+                }
+            };
+            shell.app().set_server_report_answer(answer);
         });
     }
 

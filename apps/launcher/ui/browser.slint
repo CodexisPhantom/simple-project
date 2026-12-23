@@ -1,7 +1,7 @@
 // The servers that anybody can join, as the services list them.
 
 import { Theme } from "theme.slint";
-import { Arriving, Words, Quiet, Title, Button, Field, Choice, Mark, Tone, Spinner, Scrolled } from "parts.slint";
+import { Arriving, Words, Quiet, Title, Button, Field, Choice, Mark, Tone, Spinner, Scrolled, Press } from "parts.slint";
 import { ServerRow, ServerList, ListTrouble, Filter } from "types.slint";
 import { Star } from "home.slint";
 import { Texts } from "texts.slint";
@@ -24,11 +24,29 @@ export component ServersHead inherits HorizontalLayout {
     }
 }
 
+// Quiet: it is for the rare server that breaks the rules of the list.
+component Flag inherits Press {
+    width: 36px;
+    height: 36px;
+    background: root.is-hovered ? Theme.line : transparent;
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.is-hovered || root.is-focused ? Theme.text : Theme.faint;
+        stroke-width: 1.5px;
+        fill: transparent;
+        commands: "M 3 15 L 3 2 L 13 2 L 10.5 5.5 L 13 9 L 3 9";
+    }
+}
+
 component ListedServer inherits Rectangle {
     in property <ServerRow> server;
     in property <bool> is-current;
     callback joined();
     callback starred();
+    callback reported();
     private property <string> players: root.server.places == 0 ? root.server.players : @tr("{0} / {1}", root.server.players, root.server.places);
     height: 56px;
     border-radius: Theme.radius;
@@ -86,12 +104,21 @@ component ListedServer inherits Rectangle {
             vertical-alignment: center;
             text: root.players;
         }
-        VerticalLayout {
+        HorizontalLayout {
             horizontal-stretch: 0;
-            alignment: center;
-            Star {
-                on: root.server.place.favorite;
-                clicked => { root.starred(); }
+            VerticalLayout {
+                alignment: center;
+                Flag {
+                    label: @tr("Report {}", root.server.name);
+                    clicked => { root.reported(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Star {
+                    on: root.server.place.favorite;
+                    clicked => { root.starred(); }
+                }
             }
         }
     }
@@ -107,6 +134,7 @@ export component Servers inherits Arriving {
     callback more();
     callback join(ServerRow);
     callback star(string);
+    callback report(ServerRow);
     callback own();
 
     private property <int> at;
@@ -312,6 +340,7 @@ export component Servers inherits Arriving {
                     is-current: list.has-focus && self.index == root.at;
                     joined => { root.join(self.server); }
                     starred => { root.star(self.server.place.address); }
+                    reported => { root.report(self.server); }
                 }
             }
             Scrolled {

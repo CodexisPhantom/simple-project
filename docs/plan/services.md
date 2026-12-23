@@ -459,7 +459,9 @@ What M8-023 built of items 7 and 8:
   Reports of one account count once. Reports from before the last decision do not count again.
 - `GET /v1/server-reports` (admin token) lists the open reports, 100 at most, those of flagged servers
   first. `POST /v1/servers/{id}/moderation` with `clear` or `delist` decides.
-- The operator is not told that the server is hidden, and the launcher has no button for a report yet.
+- The operator is not told that the server is hidden.
+- The launcher has a button for a report on every server of its browser, for a player who is signed in
+  (`launcher.md` §11).
 
 The launcher trusts listings because it reaches the services over TLS, with a certificate that the
 system trusts; it does not need a per-listing signature (`launcher.md`).

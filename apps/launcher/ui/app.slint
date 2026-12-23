@@ -3,7 +3,7 @@
 
 import { Theme } from "theme.slint";
 import { Words, Quiet, Head, Press, Mark, Shield, Tone, Spinner, Icon, Arriving } from "parts.slint";
-import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice, Browsing, Spot, Wanted, ServerRow, ServerList, Greeting, Filter, Account, AccountPage, AccountState, AccountForm, AccountTrouble } from "types.slint";
+import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice, Browsing, Spot, Wanted, ServerRow, ServerList, Greeting, Filter, Account, AccountPage, AccountState, AccountForm, AccountTrouble, ReportReason, ReportAnswer } from "types.slint";
 import { Texts } from "texts.slint";
 import { Home } from "home.slint";
 import { Scene } from "scene.slint";
@@ -16,8 +16,9 @@ import { Diagnostics } from "diagnostics.slint";
 import { TroubleDialog, AskDialog } from "dialog.slint";
 import { Browser } from "browse.slint";
 import { AccountDialog } from "account.slint";
+import { ServerReportDialog, Utf8 } from "server-report.slint";
 
-export { Theme, Texts, Screen, LayerState, Problem, Question }
+export { Theme, Texts, Utf8, Screen, LayerState, Problem, Question }
 
 // A way to a screen.
 component Way inherits Press {
@@ -172,6 +173,13 @@ export component App inherits Window {
     in-out property <AccountForm> account-form;
     in-out property <AccountTrouble> account-trouble;
 
+    // The server of the list that is being reported; without a key there is none.
+    in-out property <ServerRow> server-report;
+    in-out property <ReportReason> server-report-reason;
+    in-out property <string> server-report-text;
+    in-out property <ReportAnswer> server-report-answer;
+    callback send-server-report();
+
     in property <[Candidate]> candidates;
     in property <bool> is-searching;
     in property <Waits> waits;
@@ -275,6 +283,18 @@ export component App inherits Window {
         }
     }
 
+    public function open-server-report(server: ServerRow) {
+        root.server-report = server;
+        root.server-report-reason = ReportReason.none;
+        root.server-report-text = "";
+        root.server-report-answer = ReportAnswer.none;
+    }
+
+    public function close-server-report() {
+        root.server-report.key = "";
+        keys.focus();
+    }
+
     public function copy(text: string) {
         clipboard.text = text;
         clipboard.select-all();
@@ -296,7 +316,7 @@ export component App inherits Window {
     private property <bool> has-rail: root.screen != Screen.progress && (root.screen != Screen.setup || root.is-ready)
         && (root.screen != Screen.home || root.layer.state != LayerState.none);
     private property <bool> is-asked: root.trouble.problem != Problem.none || root.ask.question != Question.none
-        || root.browsing.wanted != Wanted.none || root.account-page != AccountPage.closed;
+        || root.browsing.wanted != Wanted.none || root.account-page != AccountPage.closed || root.server-report.key != "";
 
     forward-focus: keys;
     keys := FocusScope {
@@ -427,6 +447,7 @@ export component App inherits Window {
                         more => { root.more-servers(); }
                         join(server) => { root.join(server); }
                         star(address) => { root.star(address); }
+                        report(server) => { root.open-server-report(server); }
                         own => { root.go(Screen.connect); }
                         init => { self.start-typing(); }
                     }
@@ -557,6 +578,25 @@ export component App inherits Window {
         dismissed => {
             root.stop-browsing();
             keys.focus();
+        }
+    }
+    if root.server-report.key != "": ServerReportDialog {
+        server: root.server-report;
+        is-signed-in: root.account.state == AccountState.signed-in;
+        is-busy: root.waits.reporting-server;
+        answer: root.server-report-answer;
+        reason <=> root.server-report-reason;
+        text <=> root.server-report-text;
+        sent => { root.send-server-report(); }
+        sign-in => {
+            root.close-server-report();
+            root.open-account(root.first-account-page);
+        }
+        dismissed => {
+            // Its answer has to be read.
+            if !root.waits.reporting-server {
+                root.close-server-report();
+            }
         }
     }
     if root.account-page != AccountPage.closed: AccountDialog {
