@@ -22,6 +22,12 @@ pub enum Error {
     /// A `retour` detour operation failed.
     #[error("detour error: {0}")]
     Detour(#[from] retour::Error),
+    /// The function has a detour already.
+    #[error("the function has a detour already")]
+    AlreadyDetoured,
+    /// The detour is not installed.
+    #[error("the detour is not installed")]
+    NotDetoured,
     /// `sixm-telemetry` or `sixm-common` returned an error.
     #[error("telemetry error: {0}")]
     Telemetry(#[from] sixm_telemetry::Error),

@@ -19,7 +19,6 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 
 use crate::config::HostConfig;
 use crate::crash;
-use crate::detour;
 use crate::error::{Result, last_error};
 use crate::ffi;
 use crate::present;
@@ -242,7 +241,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     if fault == FaultMode::DllMain {
         // The crash thread's DllMain(DLL_THREAD_ATTACH) faults while the loader lock is held.
         // Stay in the loading phase so the crash record reports `phase=loading` deterministically
-        // instead of racing the phase advances and detour probe below.
+        // instead of racing the phase advances below.
         let _keep = (&guard, &arm);
         loop {
             std::thread::park();
@@ -381,22 +380,6 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         tracing::warn!(%error, "spike overlay init failed");
     }
     guard.flush();
-
-    match detour::install_probe() {
-        Ok(()) => {
-            let before = detour::probe_calls();
-            let probe_pid = detour::call_target();
-            let calls = detour::probe_calls().saturating_sub(before);
-            tracing::info!(
-                pid = probe_pid,
-                calls,
-                "retour RawDetour probe installed on GetCurrentProcessId"
-            );
-        }
-        Err(error) => {
-            tracing::warn!(%error, "detour probe failed");
-        }
-    }
 
     if let Err(error) = crate::input::install() {
         tracing::warn!(%error, "input hooks failed to install");
