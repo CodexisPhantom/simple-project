@@ -182,6 +182,10 @@ fn player_services() -> (ServicesClient, Receiver<String>) {
             } else if path.ends_with("/revoke") {
                 assert!(head.contains(&format!("Bearer a{number}\r\n")), "{head}");
                 (200, String::new())
+            } else if path == "/v1/account" {
+                assert!(head.starts_with("DELETE "), "{head}");
+                assert!(head.contains(&format!("Bearer a{number}\r\n")), "{head}");
+                (200, r#"{"recoverable_until":99}"#.to_owned())
             } else if path.ends_with("/join-tickets") {
                 // They do not take the first one, although its time is not over.
                 if number == 1 || !head.contains(&format!("Bearer a{number}\r\n")) {
@@ -275,6 +279,22 @@ fn a_ticket_is_asked_for_once_more_with_a_new_token() {
     let error = session.join_ticket(&[1; 32]).expect_err("over");
     assert!(matches!(error, ServicesError::Refused { status: 401, .. }));
     assert_eq!(store.token(), None);
+}
+
+#[test]
+fn a_deleted_account_leaves_no_session_behind() {
+    let (client, asked) = player_services();
+    let store = Arc::new(Memory::default());
+    let around = Surroundings {
+        client,
+        store: store.clone(),
+        clock: Arc::new(VirtualClock::new(0, 0)),
+    };
+    let mut session = Session::login(around, "a@b.c", "p").expect("logged in");
+    assert_eq!(session.delete_account(), Ok(99));
+    assert_eq!(store.token(), None);
+    let paths: Vec<_> = asked.try_iter().collect();
+    assert_eq!(paths, ["/v1/sessions", "/v1/account"], "no logout");
 }
 
 #[test]

@@ -128,6 +128,9 @@ address can register again. Clear `disabled_at` before that to undo it.
 codes. The diagnostics reports in it are only listed; get each file from `/v1/reports/diagnostics/<id>`. Delete
 the export once it is sent.
 
+**Somebody wants a deleted account back.** The launcher and the privacy page say to write to us from its
+address. Answer only to that address, and clear `disabled_at` before the 30 days are over.
+
 **Somebody asks to be deleted** and cannot log in: disable the account as above. Mails to them and their backups
 go within 30 and 14 days.
 
@@ -171,4 +174,3 @@ None.
   reaches the phone of the owner is not decided.
 - The status page has no address, and the timer for `ops/backup.sh` and the encrypted copy are not set up.
 - The pages in [`docs/legal`](../legal/) are drafts. Until the rules are published, do not disable an account over them.
-- The launcher has no button to delete an account. `DELETE /v1/account` exists, and until then people have to write.

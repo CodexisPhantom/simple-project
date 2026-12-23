@@ -2,8 +2,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 /// One request: `head` has the first line and the headers in lower case.
@@ -18,6 +18,8 @@ pub struct Asked {
 /// Goes away with this value.
 pub struct Services {
     pub address: String,
+    /// The first words of every request, such as `POST /v1/sessions`.
+    pub asked: Arc<Mutex<Vec<String>>>,
     is_gone: Arc<AtomicBool>,
 }
 
@@ -28,13 +30,19 @@ impl Services {
         let address = format!("http://{}", listener.local_addr().expect("an address"));
         let is_gone = Arc::new(AtomicBool::new(false));
         let is_over = Arc::clone(&is_gone);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&asked);
         thread::spawn(move || {
             for stream in listener.incoming() {
                 if is_over.load(Ordering::SeqCst) {
                     return;
                 }
                 let mut stream = stream.expect("a launcher");
-                let (status, body) = answer(&read(&stream));
+                let request = read(&stream);
+                let method = request.head.split(' ').next().unwrap_or_default();
+                let line = format!("{} {}", method.to_uppercase(), request.path);
+                heard.lock().expect("the requests").push(line);
+                let (status, body) = answer(&request);
                 let head = format!(
                     "HTTP/1.1 {status} x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
@@ -43,7 +51,11 @@ impl Services {
                 stream.write_all(&answer).expect("sent");
             }
         });
-        Self { address, is_gone }
+        Self {
+            address,
+            asked,
+            is_gone,
+        }
     }
 
     pub fn stop(&self) {
