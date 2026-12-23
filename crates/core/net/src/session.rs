@@ -24,7 +24,7 @@ use crate::config::NetConfig;
 
 /// Seconds a disconnected session keeps its state for a rejoin (networking.md §3).
 pub const SESSION_RETENTION_SECS: u64 = 30;
-/// New connections allowed per source IP per minute (§2.4).
+/// Default of the new connections allowed per source IP per minute (§2.4).
 pub const CONNECTIONS_PER_MINUTE_PER_IP: u32 = 10;
 
 const US_PER_SECOND: i64 = 1_000_000;
@@ -143,7 +143,7 @@ impl Rejection {
 /// Accept-time refusal from the per-IP connection bucket (§2.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionRefusal {
-    /// The source IP used its 10 connections for the current minute.
+    /// The source IP used its connections for the current minute.
     RateLimited {
         /// Microseconds until one more connection permit is available.
         retry_after_us: i64,
@@ -388,10 +388,11 @@ impl SessionRegistry {
     }
 
     fn sweep_join_buckets_at(&mut self, now: i64) -> usize {
+        let rate = self.config.connections_per_minute_per_ip.get();
         let before = self.join_buckets.len();
         self.join_buckets.retain(|_, bucket| {
-            refill_join_bucket(bucket, now);
-            let full = bucket.tokens >= join_bucket_capacity();
+            refill_join_bucket(bucket, now, rate);
+            let full = bucket.tokens >= join_bucket_capacity(rate);
             let idle = now.saturating_sub(bucket.last_touch_us) >= JOIN_BUCKET_IDLE_US;
             !(full || idle)
         });
@@ -403,14 +404,15 @@ impl SessionRegistry {
     }
 
     fn take_join_token(&mut self, ip: IpAddr, now: i64) -> Result<(), ConnectionRefusal> {
-        let capacity = join_bucket_capacity();
+        let rate = self.config.connections_per_minute_per_ip.get();
+        let capacity = join_bucket_capacity(rate);
         let bucket = self.join_buckets.entry(ip).or_insert(JoinBucket {
             tokens: capacity,
             last_refill_us: now,
             last_touch_us: now,
         });
 
-        refill_join_bucket(bucket, now);
+        refill_join_bucket(bucket, now, rate);
         bucket.last_touch_us = now;
 
         if bucket.tokens >= TOKEN_SCALE {
@@ -418,8 +420,7 @@ impl SessionRegistry {
             Ok(())
         } else {
             let missing = TOKEN_SCALE - bucket.tokens;
-            let units_per_minute =
-                i128::from(CONNECTIONS_PER_MINUTE_PER_IP) * i128::from(TOKEN_SCALE);
+            let units_per_minute = i128::from(rate) * i128::from(TOKEN_SCALE);
             let numerator = i128::from(missing) * i128::from(US_PER_MINUTE);
             let retry_after_us = (numerator + units_per_minute - 1) / units_per_minute;
             Err(ConnectionRefusal::RateLimited {
@@ -429,19 +430,19 @@ impl SessionRegistry {
     }
 }
 
-fn join_bucket_capacity() -> i64 {
-    i64::from(CONNECTIONS_PER_MINUTE_PER_IP) * TOKEN_SCALE
+fn join_bucket_capacity(rate: u32) -> i64 {
+    i64::from(rate) * TOKEN_SCALE
 }
 
-fn refill_join_bucket(bucket: &mut JoinBucket, now: i64) {
+fn refill_join_bucket(bucket: &mut JoinBucket, now: i64, rate: u32) {
     let elapsed = now.saturating_sub(bucket.last_refill_us);
     if elapsed > 0 {
         // With TOKEN_SCALE == US_PER_MINUTE this is exact for every whole
         // microsecond: rate_per_min * TOKEN_SCALE / US_PER_MINUTE == rate_per_min.
-        let refill = i128::from(elapsed) * i128::from(CONNECTIONS_PER_MINUTE_PER_IP);
-        let capacity = i128::from(join_bucket_capacity());
+        let refill = i128::from(elapsed) * i128::from(rate);
+        let capacity = i128::from(join_bucket_capacity(rate));
         bucket.tokens = i64::try_from((i128::from(bucket.tokens) + refill).min(capacity))
-            .unwrap_or_else(|_| join_bucket_capacity());
+            .unwrap_or_else(|_| join_bucket_capacity(rate));
         bucket.last_refill_us = now;
     }
 }

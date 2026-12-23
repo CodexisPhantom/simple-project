@@ -1,6 +1,7 @@
 //! Session admission and per-IP connection bucket tests.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use sixm_net::auth::{DevAuth, VerifiedIdentity};
@@ -125,6 +126,33 @@ fn eleventh_connection_from_one_ip_within_a_minute_is_refused_at_bucket() {
     // One minute later the burst is available again.
     clock.advance(60 * US_PER_SECOND);
     assert_eq!(sessions.check_join_rate(ip), Ok(()));
+}
+
+#[test]
+fn the_operator_sets_how_many_connections_one_ip_may_open() {
+    let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 21));
+    for rate in [3, 25] {
+        let clock = Arc::new(VirtualClock::new(0, 0));
+        let config = NetConfig {
+            connections_per_minute_per_ip: NonZeroU32::new(rate).expect("not zero"),
+            ..NetConfig::default()
+        };
+        let mut sessions = SessionRegistry::new(
+            config,
+            Box::new(DevAuth),
+            Box::new(FixedPolicy { limit: None }),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+        let mut let_in = || {
+            (0..100)
+                .filter(|_| sessions.check_join_rate(ip).is_ok())
+                .count()
+        };
+        assert_eq!(let_in(), rate as usize);
+        // Half a minute gives half of them back.
+        clock.advance(30 * US_PER_SECOND);
+        assert_eq!(let_in(), rate as usize / 2);
+    }
 }
 
 #[test]
