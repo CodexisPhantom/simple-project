@@ -10,6 +10,7 @@ use std::fmt;
 
 use ed25519_dalek::{Signature, Signer, SigningKey};
 use sixm_security::{KeyList, KeyListEntry, KeyPurpose, RegisteredKid};
+use zeroize::Zeroizing;
 
 use crate::config::{ED25519_KEY_BYTES, SigningKeyEntry};
 use crate::{Error, Result};
@@ -86,6 +87,24 @@ impl SigningKeys {
             kid,
             signature: signature.to_bytes(),
         })
+    }
+
+    /// The newest key of `purpose`, for the credentials that `sixm-security` lays out and signs.
+    pub(crate) fn newest(
+        &self,
+        purpose: KeyPurpose,
+    ) -> Result<(RegisteredKid, sixm_security::SigningKey)> {
+        let mut newest_first = self.keys.iter().rev();
+        newest_first
+            .find(|&(&kid, _)| RegisteredKid(kid).purpose() == Some(purpose))
+            .map(|(&kid, key)| {
+                let seed = Zeroizing::new(key.to_bytes());
+                (
+                    RegisteredKid(kid),
+                    sixm_security::SigningKey::from_seed(&seed),
+                )
+            })
+            .ok_or(Error::NoSigningKey)
     }
 
     /// Verify a 64-byte signature made by `kid` over `payload`.

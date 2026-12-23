@@ -1,11 +1,463 @@
 //! Session context router: login, access tokens, refresh rotation and revoke.
 //!
-//! The handlers land in M8-003; M8-001 mounts the router.
+//! A login starts a chain of rows, one for each refresh token; a refresh uses up the newest one and
+//! adds the next. A token that is used up and comes back was copied, so the whole chain is revoked
+//! (services.md §3). The access token names the chain and is never stored.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+use argon2::password_hash::rand_core::{OsRng, RngCore};
 use axum::Router;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
+use axum::http::{Extensions, HeaderMap, StatusCode, header};
+use axum::middleware::map_response;
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::post;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sixm_security::{
+    AUTH_ARTIFACT_LIFETIME_SECS, KeyPurpose, SessionClaims, Validity, clock_skew_secs,
+};
+use sqlx_core::query::query;
+use sqlx_core::row::Row;
+use sqlx_core::transaction::Transaction;
+use sqlx_postgres::Postgres;
+use zeroize::Zeroizing;
 
+use crate::account::{
+    self, PasswordCheck, busy, email_is_valid, internal_error, json_error, json_rejection_error,
+    no_store,
+};
 use crate::app::AppState;
+use crate::{Error, Result};
 
-pub(crate) fn router() -> Router<AppState> {
+/// Length of a refresh token before its base64url text.
+const REFRESH_TOKEN_BYTES: usize = 32;
+/// Lifetime of a refresh token (30 days).
+const REFRESH_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// Longest user agent kept, in characters.
+const MAX_USER_AGENT_CHARS: usize = 128;
+
+pub(crate) fn router(max_auth_body_bytes: usize) -> Router<AppState> {
     Router::new()
+        .route("/v1/sessions", post(login))
+        .route("/v1/sessions/refresh", post(refresh))
+        .route("/v1/sessions/revoke", post(revoke))
+        .layer(DefaultBodyLimit::max(max_auth_body_bytes))
+        .layer(map_response(no_store))
 }
+
+#[derive(Deserialize)]
+struct LoginRequest {
+    email: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct RefreshRequest {
+    refresh_token: String,
+}
+
+/// Both tokens in unpadded base64url.
+#[derive(Serialize)]
+struct TokensResponse {
+    access_token: String,
+    /// When the access token expires, in Unix seconds.
+    access_expires_at: u64,
+    refresh_token: String,
+}
+
+/// Why no token was given.
+enum Refusal {
+    /// The one answer for an unknown account, a wrong password, a locked and a disabled account.
+    Credentials,
+    EmailNotVerified,
+    /// The refresh token is unknown, used up, revoked or expired.
+    Token,
+    Busy,
+    Failed(Error),
+}
+
+impl<E: Into<Error>> From<E> for Refusal {
+    fn from(error: E) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Credentials => json_error(StatusCode::UNAUTHORIZED, "invalid_credentials"),
+            Self::EmailNotVerified => json_error(StatusCode::FORBIDDEN, "email_not_verified"),
+            Self::Token => json_error(StatusCode::UNAUTHORIZED, "invalid_token"),
+            Self::Busy => busy(),
+            Self::Failed(error) => {
+                tracing::error!(event = "session_error", error = %error, "session request failed");
+                internal_error()
+            }
+        }
+    }
+}
+
+type Answer<T> = std::result::Result<T, Refusal>;
+type Body<T> = std::result::Result<Json<T>, JsonRejection>;
+
+/// What a session row keeps about who asked.
+struct Caller {
+    ip: Option<String>,
+    user_agent: Option<String>,
+}
+
+impl Caller {
+    fn new(extensions: &Extensions, headers: &HeaderMap) -> Self {
+        let peer = extensions.get::<ConnectInfo<SocketAddr>>();
+        let agent = headers.get(header::USER_AGENT);
+        Self {
+            ip: peer.map(|peer| truncated(peer.0.ip()).to_string()),
+            user_agent: agent
+                .and_then(|agent| agent.to_str().ok())
+                .map(|agent| agent.chars().take(MAX_USER_AGENT_CHARS).collect()),
+        }
+    }
+}
+
+/// The network of an address: /24 for IPv4 and /64 for IPv6 (services.md §10).
+fn truncated(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => Ipv4Addr::from_bits(ip.to_bits() & (u32::MAX << 8)).into(),
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() & (u128::MAX << 64)).into(),
+    }
+}
+
+async fn login(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    headers: HeaderMap,
+    request: Body<LoginRequest>,
+) -> Response {
+    let request = match request {
+        Ok(Json(request)) => request,
+        Err(rejection) => return json_rejection_error(&rejection),
+    };
+    let caller = Caller::new(&extensions, &headers);
+    match log_in(&state, &request.email, request.password.into(), &caller).await {
+        Ok(tokens) => Json(tokens).into_response(),
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// The row of an account that asks to log in.
+struct Account {
+    id: String,
+    password_hash: String,
+    verified: bool,
+    disabled: bool,
+    locked_until_ms: Option<i64>,
+}
+
+async fn find_account(state: &AppState, email: &str) -> Result<Option<Account>> {
+    // PostgreSQL refuses some texts, a zero byte for one: no account has them.
+    if !email_is_valid(email) {
+        return Ok(None);
+    }
+    let row = query(
+        "SELECT id::text, password_hash, email_verified_at IS NOT NULL AS verified, \
+             disabled_at IS NOT NULL AS disabled, \
+             (extract(epoch FROM locked_until) * 1000)::bigint AS locked_until_ms \
+         FROM account.account WHERE email = $1::text::citext",
+    )
+    .bind(email)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    Ok(Some(Account {
+        id: row.try_get("id")?,
+        password_hash: row.try_get("password_hash")?,
+        verified: row.try_get("verified")?,
+        disabled: row.try_get("disabled")?,
+        locked_until_ms: row.try_get("locked_until_ms")?,
+    }))
+}
+
+async fn log_in(
+    state: &AppState,
+    email: &str,
+    password: Zeroizing<String>,
+    caller: &Caller,
+) -> Answer<TokensResponse> {
+    let account = find_account(state, email).await?;
+    // An unknown account costs a hash as well, or the time would tell that it does not exist.
+    let hash = account.as_ref().map_or_else(
+        || state.password_params.dummy_hash(),
+        |account| account.password_hash.clone(),
+    );
+    let check = check_password(state, password, hash).await?;
+    let now_ms = state.clock.unix_ms();
+    let account = account.ok_or(Refusal::Credentials)?;
+    // While it is locked, not even the right password is confirmed, and a failure does not count:
+    // the lock ends.
+    if account::lockout_active(account.locked_until_ms, now_ms) {
+        return Err(Refusal::Credentials);
+    }
+    let Some(check) = check else {
+        // shortcut: this one write takes about a millisecond more than an unknown account does,
+        // against some 50 ms of hashing; write a decoy row when that is measured from outside.
+        let lockout = account::record_failed_attempt(&state.pool, &account.id, now_ms).await?;
+        if lockout.locked_until_unix_ms.is_some() {
+            tracing::warn!(event = "account_locked", account = %account.id, "too many failed logins");
+        }
+        return Err(Refusal::Credentials);
+    };
+    if account.disabled {
+        return Err(Refusal::Credentials);
+    }
+    if !account.verified {
+        return Err(Refusal::EmailNotVerified);
+    }
+    if let PasswordCheck::Rehash(hash) = check {
+        query("UPDATE account.account SET password_hash = $2 WHERE id = $1::text::uuid")
+            .bind(&account.id)
+            .bind(hash)
+            .execute(&state.pool)
+            .await?;
+    }
+    account::clear_failed_attempts(&state.pool, &account.id).await?;
+
+    let mut tx = state.pool.begin().await?;
+    let tokens = add_session(state, &mut tx, &account.id, None, caller).await?;
+    tx.commit().await?;
+    Ok(tokens)
+}
+
+/// `None` for a wrong password.
+async fn check_password(
+    state: &AppState,
+    password: Zeroizing<String>,
+    hash: String,
+) -> Answer<Option<PasswordCheck>> {
+    let Ok(permit) = state.hash_semaphore.clone().try_acquire_owned() else {
+        return Err(Refusal::Busy);
+    };
+    let params = state.password_params;
+    let checked = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        account::verify_password(&password, &hash, &params)
+    })
+    .await
+    .map_err(|error| Error::PasswordHash(error.to_string()))?;
+    match checked {
+        Ok(check) => Ok(Some(check)),
+        Err(Error::PasswordMismatch) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The row a refresh token belongs to.
+struct Rotated {
+    id: String,
+    chain: String,
+}
+
+/// Adds a row, a new chain when `after` is `None`, and makes its two tokens.
+async fn add_session(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    account: &str,
+    after: Option<&Rotated>,
+    caller: &Caller,
+) -> Result<TokensResponse> {
+    let mut secret = Zeroizing::new([0; REFRESH_TOKEN_BYTES]);
+    OsRng.fill_bytes(secret.as_mut_slice());
+    let now_ms = state.clock.unix_ms();
+    let row = query(
+        "INSERT INTO session.session (id, chain_id, account_id, refresh_hash, parent_id, \
+             created_at, last_used_at, expires_at, client_ip, user_agent) \
+         SELECT new.id, coalesce($1::text::uuid, new.id), $2::text::uuid, $3, $4::text::uuid, \
+             to_timestamp($5::bigint / 1000.0), to_timestamp($5::bigint / 1000.0), \
+             to_timestamp($6::bigint / 1000.0), $7::text::inet, $8 \
+         FROM (SELECT gen_random_uuid() AS id) AS new RETURNING chain_id::text",
+    )
+    .bind(after.map(|row| row.chain.as_str()))
+    .bind(account)
+    .bind(Sha256::digest(secret.as_slice()).to_vec())
+    .bind(after.map(|row| row.id.as_str()))
+    .bind(now_ms)
+    .bind(now_ms.saturating_add(REFRESH_TTL_MS))
+    .bind(caller.ip.as_deref())
+    .bind(caller.user_agent.as_deref())
+    .fetch_one(&mut **tx)
+    .await?;
+    let chain: String = row.try_get("chain_id")?;
+
+    let (kid, key) = state.keys.newest(KeyPurpose::Auth)?;
+    let issued_at = unix_secs(now_ms);
+    let expires_at = issued_at + AUTH_ARTIFACT_LIFETIME_SECS;
+    let access = SessionClaims {
+        kid,
+        validity: Validity {
+            issued_at,
+            expires_at,
+        },
+        account: uuid_number(account)?,
+        session: uuid_number(&chain)?,
+    }
+    .encode(&key);
+    Ok(TokensResponse {
+        access_token: URL_SAFE_NO_PAD.encode(access),
+        access_expires_at: expires_at,
+        refresh_token: URL_SAFE_NO_PAD.encode(secret.as_slice()),
+    })
+}
+
+fn unix_secs(unix_ms: i64) -> u64 {
+    u64::try_from(unix_ms / 1000).unwrap_or(0)
+}
+
+/// The number a credential carries for a `uuid` that PostgreSQL wrote as text.
+fn uuid_number(uuid: &str) -> Result<u128> {
+    u128::from_str_radix(&uuid.replace('-', ""), 16)
+        .map_err(|error| Error::Database(sqlx_core::Error::Decode(error.into())))
+}
+
+async fn refresh(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    headers: HeaderMap,
+    request: Body<RefreshRequest>,
+) -> Response {
+    let token = match request {
+        Ok(Json(request)) => Zeroizing::new(request.refresh_token),
+        Err(rejection) => return json_rejection_error(&rejection),
+    };
+    let caller = Caller::new(&extensions, &headers);
+    match rotate(&state, &token, &caller).await {
+        Ok(tokens) => Json(tokens).into_response(),
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+async fn rotate(state: &AppState, token: &str, caller: &Caller) -> Answer<TokensResponse> {
+    let Ok(secret) = URL_SAFE_NO_PAD.decode(token).map(Zeroizing::new) else {
+        return Err(Refusal::Token);
+    };
+    let hash = Sha256::digest(secret.as_slice()).to_vec();
+    let mut tx = state.pool.begin().await?;
+    let row = query("SELECT chain_id::text FROM session.session WHERE refresh_hash = $1")
+        .bind(&hash)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Refusal::Token)?;
+    let chain: String = row.try_get("chain_id")?;
+    lock_chain(&mut tx, &chain).await?;
+    let now_ms = state.clock.unix_ms();
+    // Read after the lock: whoever had it may have used this token up.
+    let row = query(
+        "SELECT s.id::text, s.account_id::text, s.revoked_at IS NOT NULL AS used, \
+             s.expires_at <= to_timestamp($2::bigint / 1000.0) AS expired, \
+             a.disabled_at IS NOT NULL AS disabled \
+         FROM session.session s JOIN account.account a ON a.id = s.account_id \
+         WHERE s.refresh_hash = $1 FOR UPDATE OF s",
+    )
+    .bind(&hash)
+    .bind(now_ms)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Refusal::Token)?;
+    let (used, expired): (bool, bool) = (row.try_get("used")?, row.try_get("expired")?);
+    let account: String = row.try_get("account_id")?;
+    if used {
+        // Mail to the owner of the account comes with the mail worker of M8-011.
+        let ended = revoke_chain(&mut tx, &chain, now_ms).await?;
+        tx.commit().await?;
+        if ended > 0 {
+            tracing::warn!(
+                event = "refresh_token_reused",
+                account = %account,
+                session = %chain,
+                "a used refresh token came back; the session is revoked"
+            );
+        }
+        return Err(Refusal::Token);
+    }
+    if expired || row.try_get("disabled")? {
+        return Err(Refusal::Token);
+    }
+    let old = Rotated {
+        id: row.try_get("id")?,
+        chain,
+    };
+    query(
+        "UPDATE session.session SET revoked_at = to_timestamp($2::bigint / 1000.0), \
+             last_used_at = to_timestamp($2::bigint / 1000.0) WHERE id = $1::text::uuid",
+    )
+    .bind(&old.id)
+    .bind(now_ms)
+    .execute(&mut *tx)
+    .await?;
+    let tokens = add_session(state, &mut tx, &account, Some(&old), caller).await?;
+    tx.commit().await?;
+    Ok(tokens)
+}
+
+/// Makes this the only transaction on the chain until it ends.
+///
+/// The lock of a row is not enough: a rotation adds a row that a revocation running next to it does
+/// not see, and the copied session would live on.
+async fn lock_chain(tx: &mut Transaction<'_, Postgres>, chain: &str) -> Result<()> {
+    // Through `uuid`, so that each spelling of an id takes the same lock.
+    query("SELECT pg_advisory_xact_lock(hashtextextended($1::text::uuid::text, 0))")
+        .bind(chain)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Ends the chain and returns how many live rows it had. The caller holds [`lock_chain`].
+async fn revoke_chain(tx: &mut Transaction<'_, Postgres>, chain: &str, now_ms: i64) -> Result<u64> {
+    let done = query(
+        "UPDATE session.session SET revoked_at = to_timestamp($2::bigint / 1000.0) \
+         WHERE chain_id = $1::text::uuid AND revoked_at IS NULL",
+    )
+    .bind(chain)
+    .bind(now_ms)
+    .execute(&mut **tx)
+    .await?;
+    Ok(done.rows_affected())
+}
+
+async fn revoke(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match end_session(&state, &headers).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+async fn end_session(state: &AppState, headers: &HeaderMap) -> Answer<()> {
+    let claims = bearer(state, headers).ok_or(Refusal::Token)?;
+    let chain = format!("{:032x}", claims.session);
+    let mut tx = state.pool.begin().await?;
+    lock_chain(&mut tx, &chain).await?;
+    revoke_chain(&mut tx, &chain, state.clock.unix_ms()).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Reads the access token of a request, if this instance signed it and it is still valid.
+fn bearer(state: &AppState, headers: &HeaderMap) -> Option<SessionClaims> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = URL_SAFE_NO_PAD.decode(token).ok()?;
+    let keys = state.keys.key_list().key_set().ok()?;
+    let now = unix_secs(state.clock.unix_ms());
+    let skew = clock_skew_secs(AUTH_ARTIFACT_LIFETIME_SECS);
+    SessionClaims::verify(&token, &keys, now, skew).ok()
+}
+
+#[cfg(test)]
+mod tests;

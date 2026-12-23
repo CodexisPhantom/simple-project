@@ -210,7 +210,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/healthz", get(healthz))
         .route("/v1/signing-keys", get(signing_keys))
         .merge(account::router(max_auth_body_bytes))
-        .merge(session::router())
+        .merge(session::router(max_auth_body_bytes))
         .merge(license::router())
         .merge(listing::router())
         .with_state(state)
