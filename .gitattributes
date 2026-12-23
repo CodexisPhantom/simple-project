@@ -5,3 +5,4 @@ docs/api/** text eol=lf
 types/luau/** text eol=lf
 *.sixmrec binary
 crates/core/resources/templates/** text eol=lf
+data/builds/** text eol=lf
