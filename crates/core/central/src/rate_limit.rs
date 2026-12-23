@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
@@ -43,6 +43,7 @@ pub(crate) enum Limit {
     TicketAccount,
     Register,
     Heartbeat,
+    Browse,
 }
 
 impl Limit {
@@ -60,16 +61,18 @@ impl Limit {
             Self::TicketAccount => (20, MINUTE),
             Self::Register => (10, HOUR),
             Self::Heartbeat => (6, MINUTE),
+            Self::Browse => (60, MINUTE),
         };
         RatePolicy::per_period(permits, period_secs)
     }
 
     /// The limits of a route for the address that asks, next to [`Limit::Address`].
-    fn of_route(route: &str) -> &'static [Self] {
-        match route {
-            "/v1/accounts" => &[Self::AccountsHour, Self::AccountsDay],
-            "/v1/sessions" => &[Self::LoginAddress],
-            "/v1/join-tickets" => &[Self::TicketAddress],
+    fn of_route(method: &Method, route: &str) -> &'static [Self] {
+        match (method.as_str(), route) {
+            ("POST", "/v1/accounts") => &[Self::AccountsHour, Self::AccountsDay],
+            ("POST", "/v1/sessions") => &[Self::LoginAddress],
+            ("POST", "/v1/join-tickets") => &[Self::TicketAddress],
+            ("GET" | "HEAD", "/v1/servers" | "/v1/servers/{id}") => &[Self::Browse],
             _ => &[],
         }
     }
@@ -179,7 +182,9 @@ pub(crate) async fn by_address(
     // Without a peer, which only happens in tests, all share one count.
     let subject = peer.map_or([0; 16], |peer| subject(peer.0.ip()));
     let route = request.extensions().get::<MatchedPath>();
-    let limits = route.map_or(&[][..], |route| Limit::of_route(route.as_str()));
+    let limits = route.map_or(&[][..], |route| {
+        Limit::of_route(request.method(), route.as_str())
+    });
     for &limit in [Limit::Address].iter().chain(limits) {
         if let Err(limited) = state.limiter.take(limit, subject) {
             return limited.into_response();
