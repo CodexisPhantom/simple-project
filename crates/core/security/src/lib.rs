@@ -12,7 +12,8 @@
 //! [`CapabilitySet`] a resource is granted (security.md §5.3), the [`AcePolicy`]
 //! that says what a player may do (scripting.md §10.8), and the Ed25519
 //! primitive, the fail-closed [`KeySet`] and the signed envelope every
-//! credential shares (security.md §7, §9).
+//! credential shares (security.md §7, §9), and the signed messages of a server
+//! to the master list (module `listing`, services.md §6).
 //!
 //! # Must not
 //! Perform I/O, touch the game, or depend on an adapter or app (layering rule
@@ -50,6 +51,7 @@ pub mod config;
 pub mod error;
 pub mod event;
 pub mod key;
+pub mod listing;
 pub mod rate;
 pub mod redemption;
 pub mod signature;
@@ -82,6 +84,7 @@ pub use key::{
 pub use rate::{BucketKey, EventId, RateLimiter, RatePolicy, ResourceId};
 pub use redemption::{RedemptionCache, ReplayError};
 pub use signature::{SIGNATURE_LEN, SigningKey, verify_detached};
+pub use sixm_net::identity::ServerAddress;
 pub use sixm_net::{Fingerprint, PlayerId};
 pub use token::license::{LICENSE_CERTIFICATE_LEN, LicenseClaims};
 pub use token::session::{SESSION_TOKEN_LEN, SessionClaims};

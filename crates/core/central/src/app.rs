@@ -16,6 +16,7 @@ use axum::routing::get;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sixm_telemetry::clock::{Clock, SystemClock};
+use sixm_telemetry::metrics::{Counter, Registry, names};
 use sqlx_postgres::PgPool;
 use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
@@ -63,6 +64,8 @@ pub struct AppState {
     pub(crate) hash_semaphore: Arc<Semaphore>,
     /// SHA-256 of the admin token; without one, every admin route refuses.
     pub(crate) admin_token: Option<[u8; 32]>,
+    /// Servers the sweeper took off the list.
+    pub(crate) listings_expired: Counter,
     #[expect(dead_code, reason = "the limiter table lands with M8-009")]
     pub(crate) limiters: Limiters,
     #[expect(dead_code, reason = "the mail worker lands with M8-011")]
@@ -107,6 +110,7 @@ impl AppState {
             max_auth_body_bytes: config.max_auth_body_bytes,
             hash_semaphore: Arc::new(Semaphore::new(hash_semaphore_permits())),
             admin_token: None,
+            listings_expired: listings_expired(),
             limiters: Limiters,
             mailer: Mailer,
             migrations_applied: Arc::new(AtomicBool::new(migrations_applied)),
@@ -140,11 +144,18 @@ impl AppState {
             max_auth_body_bytes: DEFAULT_MAX_AUTH_BODY_BYTES,
             hash_semaphore: Arc::new(Semaphore::new(hash_semaphore_permits())),
             admin_token: None,
+            listings_expired: listings_expired(),
             limiters: Limiters,
             mailer: Mailer,
             migrations_applied: Arc::new(AtomicBool::new(true)),
             health_error_logged: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Take silent servers off the master list from now on. Call it once, in the runtime that
+    /// serves the router.
+    pub fn spawn_sweeper(&self) {
+        tokio::spawn(listing::sweep_forever(self.clone()));
     }
 
     fn migrations_state(&self) -> MigrationState {
@@ -160,6 +171,13 @@ impl AppState {
             tracing::error!(event = "health_error", error = %error, "{message}");
         }
     }
+}
+
+/// The counter in a registry of its own; M8-022 exports it.
+fn listings_expired() -> Counter {
+    Registry::new()
+        .counter(names::SERVICES_LISTINGS_EXPIRED_TOTAL)
+        .expect("the metric table has it as a counter")
 }
 
 /// Concurrent argon2 operations allowed: `2 x cores`, at least one.
