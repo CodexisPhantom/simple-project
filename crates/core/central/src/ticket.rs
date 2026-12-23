@@ -152,7 +152,12 @@ async fn join_ticket(
             Ok(ticket) => Json(ticket).into_response(),
             Err(error) => Refusal::Failed(error).answer(&session),
         },
-        Err(refusal) => refusal.answer(&session),
+        Err(refusal) => {
+            if let Refusal::Gate { reason, .. } = &refusal {
+                state.metrics.ticket_refused(reason.code());
+            }
+            refusal.answer(&session)
+        }
     }
 }
 

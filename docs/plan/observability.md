@@ -524,9 +524,12 @@ shows them, the most expensive first, with their share (`perf watch`, `perf json
 last look on. The steps are measured where the tick calls them, and not by `tracing` spans in the core
 crates: spans there would leave out what is between them.
 
+**The central services** have counters of their own, `sixm_services_*`, listed with their units in
+`METRIC_TABLE` of `sixm-telemetry`; the alerts on them are in [services.md §13](services.md#13-operations).
+
 ### 5.4 Export
 
-One snapshot type, four writers:
+One snapshot type, five writers:
 
 1. **Metrics line.** Every `SIXM_METRICS_INTERVAL_MS` (default 5000) each binary logs one event
    `event="metrics"` with every counter as a field: greppable, and the format the D1 analysis and
@@ -550,6 +553,7 @@ One snapshot type, four writers:
    recording. `summary.json` has for each session how long it took until another bot of the run
    heard of the join (from the first packet) and of the leave (from the goodbye), in ms. The memory
    is that of the process, with all its bots, and only Linux tells it.
+5. **`sixm-services`.** `GET /metrics` in the text format of Prometheus, on an address of its own.
 
 ## 6. The D1 position log
 

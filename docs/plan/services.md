@@ -759,29 +759,32 @@ is not rediscovered as a surprise.
 ## 13. Operations
 
 Running the services is part of the deliverable, not paperwork after it (M8-022). V1 posture for a
-two-person team, stated so nobody improvises it during an incident:
+two-person team, stated so nobody improvises it during an incident. The steps are in
+[services-runbook.md](services-runbook.md), which also lists what is not done yet:
 
 - **Monitoring.** Metrics from [observability.md](observability.md) §5, services instances additionally
   exporting: heartbeat handler p99 and 5xx rate, browse p99, argon2 semaphore saturation count and
   wait, mail outbox depth and oldest-job age, DB pool waiters, sweeper pass result, refresh-reuse
   revocations, ticket refusal counts by reason, diagnostics uploads accepted/rejected, listing
-  moderation queue depth. Logs: the §9 redaction rules apply to operational logs without exception.
-- **Alerting (initial thresholds, tune in M8-022).** Page-equivalent (the owner's phone, setup tool
-  is an M8-022 choice): heartbeat 5xx > 1 % for 5 min; DB unreachable 2 min; argon2 saturation
+  moderation queue depth. Prometheus reads them at `GET /metrics` of `[services] metrics_bind`, an address of
+  its own without a token; without the setting there is none. Logs: the §9 redaction rules apply to operational logs without exception.
+- **Alerting (initial thresholds, in [`ops/alerts.yml`](../../ops/alerts.yml)).** Page-equivalent (the owner's
+  phone; the tool is still open): heartbeat 5xx > 1 % for 5 min; DB unreachable 2 min; argon2 saturation
   > 50 events/5 min; mail queue oldest job > 1 h; disk > 80 %. Ticket everything else. An alert
   with no runbook line is deleted, not kept.
-- **Backup and restore.** PostgreSQL: daily base backup + WAL archiving, **RPO 24 h, RTO 4 h**
+- **Backup and restore.** PostgreSQL: one `pg_dump` a day (`ops/backup.sh`), kept 14 days, **RPO 24 h, RTO 4 h**
   (initial — accounts and licenses are re-creatable painfully, listings re-register themselves, so
   the database is the asset; a day-old restore loses a day of accounts, which is stated on the
-  privacy page, not discovered). **Restore drill**: M8-022 restores into a scratch instance from
-  backup and runs the M8-019 exit flow against it; "backups exist" without a drill is not a backup.
+  privacy page, not discovered). A base backup with WAL archiving would lose less, and the RPO does not ask for
+  it. **Restore drill**: `ops/restore.sh` restores into a new database and the M8-019 exit flow runs
+  against it. That was rehearsed with test data only; "backups exist" without a drill is not a backup.
   Signing keys are backed up separately, offline, two copies (§3.3) — a database restore must never
   silently resurrect a retired `kid`.
-- **Status page.** A static page outside `sixm-services` (so a services outage cannot take its own
+- **Status page.** A static page ([`ops/status/index.html`](../../ops/status/index.html)) outside `sixm-services` (so a services outage cannot take its own
   status page down), updated manually in v1; the launcher's offline state (§7) is the in-band signal.
 - **Incident response.** Severity by player impact (services down = no new joins/listings, running
   sessions unaffected — property 1 is the incident headline), one owner, one timeline log, comms on
-  the status page within 1 h for sev-1. Post-incident note appended to this section with the
+  the status page within 1 h for sev-1. Post-incident note in the runbook with the
   timeline; repeated causes become issues, not lore.
 - **Key-compromise runbook.** Services signing keys (both sets, §3.3): on suspected compromise,
   (1) publish a new `kid` per set and stop signing with the old, (2) ship/embed the new public keys —
@@ -789,7 +792,7 @@ two-person team, stated so nobody improvises it during an incident:
   license-key compromise does not also burn session trust, (3) force-rotate: license operators
   re-fetch certificates (old license `kid` stops verifying at the §3.3 deadline, accelerated by
   retiring it in a release), (4) treat every unexpired session/ticket artifact as forged and
-  revoke all sessions (a `revoke_all` admin action, M8-022 scope). Admin-token compromise: rotate
+  revoke all sessions (`POST /v1/sessions/revoke-all`). Admin-token compromise: rotate
   (§5), revoke licenses issued since the suspected window, audit `license` rows by `issued_at`.
   Update-signing and resource-publisher keys are other people's runbooks
   ([ADR-0027](decisions/0027-release-signing.md), [security.md](security.md) §9) — named here so the
@@ -798,8 +801,8 @@ two-person team, stated so nobody improvises it during an incident:
   document" any more): acceptable-use terms for accounts and listings (the moderation ladder of
   §6.4 item 8 is the enforcement text), a privacy page naming every §10 retention row and the email
   provider as processor, a data-export duty satisfied by an admin-run export of the account's own
-  rows (v1; a self-service export endpoint is Later), and an abuse contact address. Account
-  disabling for ToS abuse (§4.1) needs this page to exist before it is used on anyone.
+  rows (`POST /v1/account-exports`, v1; a self-service export endpoint is Later), and an abuse contact address. Account
+  disabling for ToS abuse (§4.1) needs this page to exist before it is used on anyone. Drafts are in [`docs/legal`](../legal/).
 
 ## Implementation plan
 

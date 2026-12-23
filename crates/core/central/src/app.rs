@@ -18,17 +18,17 @@ use axum::routing::get;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sixm_telemetry::clock::{Clock, SystemClock};
-use sixm_telemetry::metrics::{Counter, Registry, names};
 use sqlx_postgres::PgPool;
 use zeroize::Zeroizing;
 
 use crate::account::PasswordParams;
 use crate::config::{ADMIN_TOKEN_BYTES, Config, DEFAULT_MAX_AUTH_BODY_BYTES};
 use crate::mail::{self, Mailer};
+use crate::metrics::{self, Metrics};
 use crate::rate_limit::{self, HashSlots, Limiter};
 use crate::signing::SigningKeys;
 use crate::{
-    account, browser, db, license, listing, moderation, report, retention, session, ticket,
+    account, admin, browser, db, license, listing, moderation, report, retention, session, ticket,
 };
 
 /// Whether the migrations applied on boot are in place.
@@ -62,10 +62,7 @@ pub struct AppState {
     pub(crate) limiter: Limiter,
     /// SHA-256 of the admin token; without one, every admin route refuses.
     pub(crate) admin_token: Option<[u8; 32]>,
-    /// Servers the sweeper took off the list.
-    pub(crate) listings_expired: Counter,
-    /// Heartbeats with a rise in players that is hard to believe.
-    pub(crate) implausible_counts: Counter,
+    pub(crate) metrics: Metrics,
     /// Names no server may have, as `moderation::folded` writes them.
     pub(crate) reserved_names: Arc<[String]>,
     /// Whoever delivers the mail; without one, it waits in the outbox.
@@ -105,6 +102,7 @@ impl AppState {
                 (db::lazy_pool(config)?, false, true)
             }
         };
+        let metrics = Metrics::new();
         let state = Self {
             pool,
             keys,
@@ -112,10 +110,9 @@ impl AppState {
             clock: Arc::new(SystemClock),
             password_params: PasswordParams::from_config(config),
             max_auth_body_bytes: config.max_auth_body_bytes,
-            hash_slots: HashSlots::new(),
+            hash_slots: HashSlots::new(&metrics),
             admin_token: None,
-            listings_expired: counter(names::SERVICES_LISTINGS_EXPIRED_TOTAL),
-            implausible_counts: counter(names::SERVICES_IMPLAUSIBLE_COUNTS_TOTAL),
+            metrics,
             reserved_names: reserved(&config.reserved_names),
             mailer,
             reports_dir: config.reports_dir.as_deref().map(Arc::from),
@@ -142,6 +139,7 @@ impl AppState {
 
     /// Build state from already-constructed parts, for tests and embedders.
     pub fn new(pool: PgPool, keys: SigningKeys, clock: Arc<dyn Clock>) -> Self {
+        let metrics = Metrics::new();
         Self {
             pool,
             keys,
@@ -149,10 +147,9 @@ impl AppState {
             clock,
             password_params: PasswordParams::default(),
             max_auth_body_bytes: DEFAULT_MAX_AUTH_BODY_BYTES,
-            hash_slots: HashSlots::new(),
+            hash_slots: HashSlots::new(&metrics),
             admin_token: None,
-            listings_expired: counter(names::SERVICES_LISTINGS_EXPIRED_TOTAL),
-            implausible_counts: counter(names::SERVICES_IMPLAUSIBLE_COUNTS_TOTAL),
+            metrics,
             reserved_names: reserved(&Config::default().reserved_names),
             mailer: None,
             reports_dir: None,
@@ -200,13 +197,6 @@ impl AppState {
             tracing::error!(event = "health_error", error = %error, "{message}");
         }
     }
-}
-
-/// A counter in a registry of its own; M8-022 exports it.
-fn counter(name: &'static str) -> Counter {
-    Registry::new()
-        .counter(name)
-        .expect("the metric table has it as a counter")
 }
 
 fn reserved(names: &[String]) -> Arc<[String]> {
@@ -285,7 +275,9 @@ pub fn build_router(state: AppState) -> Router {
         .merge(browser::router())
         .merge(moderation::router(&state))
         .merge(report::router(&state))
+        .merge(admin::router(&state))
         .layer(from_fn_with_state(state.clone(), rate_limit::by_address))
+        .layer(from_fn_with_state(state.clone(), metrics::observe))
         .with_state(state)
 }
 
