@@ -581,7 +581,11 @@ Rules, all enforced by `sixm-gta6::invoker`:
 - TLS is re-read per call (`gs:[0x58]` through the program module); nothing is cached across ticks
   (`docs/SPAWNING.md:33`, digest gotcha 15).
 
-Cost per call: *to measure in M1 spike 4*; the D15 budget assumes ≤ 20 µs per call including
+`DELETE_ENTITY` takes one cell where an entity has two. SixM passes the address of the entity, as the
+earlier games want it; whether that is right shows in the first delete in the game.
+
+Cost of our side of a call: 8 ns on an Apple M3 (`single_call`, with a handler that copies two cells).
+What the game needs for its own side: *to measure in M1 spike 4*; the D15 budget assumes ≤ 20 µs per call including
 argument staging, which budgets 25 calls per frame inside the 500 µs batch (*initial, tune in M2*).
 
 ## 10. Script thread and tick
@@ -711,6 +715,10 @@ and offers `read_u64`, `read_array`, `read_bytes`, `region_readable`. Every read
    reports `MEM_COMMIT` and readable, with the answer cached per 64 KiB region until the next tick;
 2. rejects guard, `PAGE_NOACCESS` and write-only regions;
 3. returns `Err(Error::BadRead { at, len })`, which is logged once per place in the code.
+
+Measured on an Apple M3 with made-up memory and no question to Windows (`program_resolve_strong`): one
+poll of a spawn, which finds the script program and resolves a strong handle, takes 0.13 µs. Finding
+the token of a type as the last of 4,096 takes 14 µs, once per spawn.
 
 A native call is guarded by argument cell counts from build data and by `DOES_ENTITY_EXIST` before
 any entity-native call. A vectored exception handler in `sixm-host` writes a minidump plus one
@@ -999,8 +1007,8 @@ src/
   build_data.rs   schema, loader, validation, confidence rules
   scan.rs         .pdata native scan, Bindings map
   natives.rs      name to handler resolution, Carrier construction, build checks
-  cell.rs         Cell, staging, EntityHandle and NativeVector3 encoding
-  invoker.rs      NativeContext, Invoker, call path, cell-count checks
+  cell.rs         Cell, the encoding of entities, vectors and numbers
+  invoker.rs      NativeContext, Invoker, call path, cell-count checks; calls.rs: one method per native
   memory.rs       bounds-checked game memory reads, region cache (ADR-0020)
   program.rs      TLS slot scan, script program, type-token lookup, strong handles
   spawn.rs        spawn state machine, late list, pin ledger
@@ -1131,15 +1139,18 @@ pub fn scan(image: &Image, params: &ScanParams) -> Bindings;
 // cell.rs
 pub type Cell = u64;
 pub const CELL_BYTES: usize = 8;
-#[repr(C)] pub struct EntityHandle { pub a: u64, pub b: u64 }                        // 16 bytes
-#[repr(C)] pub struct NativeVector3 { pub x: f32, pub y: f32, pub z: f32, pub w: f32 } // 16 bytes
+pub fn vector(value: Vec3) -> [Cell; 2];              // and as_vector, float, as_float, int, as_bool
+pub fn as_entity(cells: [Cell; 2]) -> Option<EntityHandle>;
 
 // invoker.rs
 #[repr(C)] pub struct NativeContext { pub args: *mut u64, pub ret: *mut u64, pub argc: i32, pub retc: i32 } // 24 bytes
-pub struct Invoker { /* bindings, params, buffers, thread guard */ }
-impl Invoker {
-    /// SAFETY: only from the elected tick, on the game's script thread.
-    pub unsafe fn call(&mut self, name: &str, args: &[Cell]) -> Result<&[Cell]>;
+pub struct Invoker<P> { /* process, natives, buffers, thread guard */ }
+impl<P: Process> Invoker<P> {
+    /// SAFETY: only from the detour of the carrier, on the elected thread. Calls work until `leave`.
+    pub unsafe fn enter(&mut self);
+    pub fn leave(&mut self);
+    /// SAFETY: the cells must be what the native takes. One safe method per native is on top of it.
+    pub unsafe fn call(&mut self, native: Native, args: &[Cell]) -> Result<&[Cell]>;
 }
 
 // memory.rs

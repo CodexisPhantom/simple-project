@@ -52,6 +52,12 @@ budget_ns = 100
 # The game adapter (game-adapter.md §6 and §8).
 [scan_cold]
 budget_ns = 50_000_000
+[single_call]
+budget_ns = 20_000
+["program_resolve_strong/poll"]
+budget_ns = 5_000
+["program_resolve_strong/token_of_4096"]
+budget_ns = 100_000
 
 # Telemetry (observability.md §2.4 and P6).
 ["log_hot_path/disabled_callsite"]
