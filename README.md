@@ -17,7 +17,7 @@ a community compatibility layer. SixM reimplements what it needs in pure Rust; t
 | `crates/adapters/` | The only code that knows a third-party tool or the game. |
 | `data/builds/` | Per-game-build data files. |
 | `xtask/` | Repository tooling (`cargo xtask`). |
-| `docs/` | The plan, ADRs and bootstrap notes: [`docs/plan/`](docs/plan/). |
+| `docs/` | The plan, ADRs and bootstrap notes: [`docs/plan/`](docs/plan/). The [guide for resource developers](docs/guide/resource-developer-guide.md) and the script API: [`docs/api/`](docs/api/README.md). |
 | `third_party/` | Git submodules, reference only. |
 
 The folder a crate lives in is its layer, and `cargo xtask layering` enforces the dependency
