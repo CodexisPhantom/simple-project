@@ -1,11 +1,6 @@
 import { Theme } from "theme.slint";
 import { Page, Group, Fact, Words, Quiet, Head, Button, Weight, Line, Tone, Mark } from "parts.slint";
-import { ModFile, ReportFile } from "types.slint";
-
-export struct StatusFact {
-    name: string,
-    value: string,
-}
+import { ModFile, ReportFile, ClientStatus } from "types.slint";
 
 component ModRow inherits HorizontalLayout {
     in property <ModFile> file;
@@ -27,10 +22,11 @@ component ModRow inherits HorizontalLayout {
             overflow: elide;
         }
         Quiet {
-            text: root.file.wins ? @tr("{}, the game loads this one", root.file.version) : @tr("{}, not used", root.file.version);
+            text: root.file.version == "" ? (root.file.wins ? @tr("Unknown version, the game loads this one") : @tr("Unknown version, not used"))
+                : root.file.wins ? @tr("{}, the game loads this one", root.file.version) : @tr("{}, not used", root.file.version);
         }
     }
-    if !root.file.installed: VerticalLayout {
+    if root.file.ours && !root.file.installed: VerticalLayout {
         alignment: center;
         Button {
             height: 30px;
@@ -45,7 +41,7 @@ component ModRow inherits HorizontalLayout {
 export component Diagnostics inherits Page {
     in property <[string]> folders;
     in property <[ModFile]> copies;
-    in property <[StatusFact]> status;
+    in property <ClientStatus> status;
     in property <string> log;
     in property <[ReportFile]> report;
     in property <string> report-size;
@@ -172,17 +168,44 @@ export component Diagnostics inherits Page {
 
     Group {
         title: @tr("What SixM last said");
-        if root.status.length == 0: Quiet {
+        if !root.status.is-there: Quiet {
             text: @tr("Nothing yet. SixM writes this when the game loads it.");
         }
-        VerticalLayout {
-            for fact in root.status: Fact {
-                name: fact.name;
-                value: fact.value;
+        if root.status.is-there: VerticalLayout {
+            Fact {
+                name: @tr("Phase");
+                value: root.status.phase;
+            }
+            Fact {
+                name: @tr("Loader");
+                value: root.status.loader;
+            }
+            Fact {
+                name: @tr("Version");
+                value: root.status.version;
+            }
+            Fact {
+                name: @tr("Loaded from");
+                value: root.status.path;
+            }
+            if root.status.build != "": Fact {
+                name: @tr("Game build");
+                value: root.status.build;
+            }
+            if root.status.server != "": Fact {
+                name: @tr("Server");
+                value: root.status.server;
+            }
+            if root.status.error != "": Fact {
+                name: @tr("Last error");
+                value: root.status.error;
+            }
+            Fact {
+                name: @tr("Process");
+                value: root.status.pid;
             }
         }
     }
-
     Group {
         title: @tr("Last lines of the log");
         Rectangle {

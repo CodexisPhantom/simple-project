@@ -1,0 +1,82 @@
+//! Work that takes longer than a frame: it runs on a thread of its own, and its result comes back to
+//! the window between two frames.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::mpsc::{self, TryRecvError};
+use std::thread;
+use std::time::Duration;
+
+use slint::{Timer, TimerMode};
+
+use super::Shell;
+
+/// How often to look for a result. A person does not notice it, and it is only while there is work.
+const LOOK: Duration = Duration::from_millis(30);
+
+/// Says whether the work is over.
+type Job = Box<dyn FnMut(&Rc<Shell>) -> bool>;
+
+#[derive(Default)]
+pub(super) struct Jobs {
+    running: RefCell<Vec<Job>>,
+    timer: Timer,
+}
+
+impl Shell {
+    /// Runs `job` on another thread, and `then` on this one with what it returns.
+    pub(super) fn work<T: Send + 'static>(
+        self: &Rc<Self>,
+        job: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&Rc<Shell>, T) + 'static,
+    ) {
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            // Nobody waits for it any more when the window is gone.
+            let _ = send.send(job());
+        });
+        let mut then = Some(then);
+        self.jobs.running.borrow_mut().push(Box::new(move |shell| {
+            match receive.try_recv() {
+                Ok(result) => {
+                    if let Some(then) = then.take() {
+                        then(shell, result);
+                    }
+                    true
+                }
+                Err(TryRecvError::Empty) => false,
+                // The panic hook has written down what happened.
+                Err(TryRecvError::Disconnected) => true,
+            }
+        }));
+        let shell = Rc::downgrade(self);
+        self.jobs.timer.start(TimerMode::Repeated, LOOK, move || {
+            if let Some(shell) = shell.upgrade() {
+                shell.look_at_jobs();
+            }
+        });
+    }
+
+    fn look_at_jobs(self: &Rc<Self>) {
+        // What comes after a job may start the next one, so the list is not borrowed meanwhile.
+        let mut jobs = self.jobs.running.take();
+        jobs.retain_mut(|job| !job(self));
+        let mut running = self.jobs.running.borrow_mut();
+        jobs.append(&mut running);
+        *running = jobs;
+        if running.is_empty() {
+            self.jobs.timer.stop();
+        }
+    }
+
+    /// Until there is no work left.
+    #[cfg(test)]
+    pub(super) fn finish_jobs(self: &Rc<Self>) {
+        let started = std::time::Instant::now();
+        while !self.jobs.running.borrow().is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(20), "a job hangs");
+            self.look_at_jobs();
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}

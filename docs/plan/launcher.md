@@ -825,6 +825,9 @@ apps/launcher/
     error.rs               one Error enum, anyhow at the boundary
     config.rs              the config serde struct and load/save; migration lives in sixm-layers
     wiring.rs              builds the real UpdateSource, ProcessProbe, and the Slint callbacks
+    wiring/
+      jobs.rs              work on another thread, its result between two frames
+      layer.rs  diagnostics.rs
     update_apply.rs        the --apply-update helper command
     screens.rs             screen enum and transitions; no policy
     screens/
