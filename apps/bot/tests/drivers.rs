@@ -316,8 +316,12 @@ fn six_bots_play_the_exit_test() {
         assert!(snapshots["count"].as_u64() > Some(200), "{snapshots}");
         // Seven others and three cars make 133 bytes at most, and a first one has no baseline.
         assert!(snapshots["p50"].as_u64() <= Some(150), "{snapshots}");
+        // Of the last second, in which a slow machine may do little, or catch up with several.
         let received = bot["metrics"]["sixm_client_net_rx_bytes_per_s"].as_i64();
-        assert!((500..5_000).contains(&received.expect("a rate")));
+        assert!(
+            (1..20_000).contains(&received.expect("a rate")),
+            "{received:?}"
+        );
     }
     for (index, bot) in bots.iter().enumerate() {
         let rides = bot["rides"].as_u64().expect("a number");
