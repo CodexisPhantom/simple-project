@@ -20,6 +20,7 @@
 mod args;
 mod config;
 mod error;
+mod scenery;
 mod screens;
 mod ui;
 mod wiring;

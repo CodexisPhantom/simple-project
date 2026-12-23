@@ -1,20 +1,20 @@
-// The look of the launcher: a highway at dusk. A server is a destination on a green guide sign, amber
-// warns, red stops, and everything else stays as quiet as asphalt.
+// The look of the launcher: a picture of a place, and in front of it a green guide sign for each
+// server. Amber warns, red stops, and everything else stays as quiet as asphalt.
 
 import "fonts/Overpass-Regular.ttf";
 import "fonts/Overpass-SemiBold.ttf";
 import "fonts/Overpass-Bold.ttf";
 
 export global Theme {
-    // The road.
-    out property <color> asphalt: #14171a;
-    out property <color> shoulder: #0f1214;
-    out property <color> raised: #1d2226;
-    out property <color> hover: #272e33;
-    out property <color> line: #313a40;
-    // Over the road, which shows through.
-    out property <color> glass: #0f1214e6;
-    out property <color> sheet: #14171af2;
+    // The ground of everything.
+    out property <color> asphalt: #17121e;
+    out property <color> shoulder: #110c17;
+    out property <color> raised: #221a2b;
+    out property <color> hover: #2f253a;
+    out property <color> line: #3e314a;
+    // Over the picture, which shows through. Quiet text stays above 4.5:1 even in front of white.
+    out property <color> glass: #110c17e6;
+    out property <color> sheet: #17121ef2;
     // What stands beside it.
     out property <color> sign: #006747;
     out property <color> sign-hover: #007a55;
@@ -25,8 +25,8 @@ export global Theme {
     out property <color> stop-fill: #a3332e;
     // Text, 13:1, 7:1 and 4.6:1 on asphalt.
     out property <color> text: #eef1f0;
-    out property <color> quiet: #a3adb1;
-    out property <color> faint: #7f8a8f;
+    out property <color> quiet: #b6aabf;
+    out property <color> faint: #90849b;
     out property <color> white: #ffffff;
 
     out property <string> font: "Overpass";

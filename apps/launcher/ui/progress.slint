@@ -72,7 +72,6 @@ export component Progress inherits Arriving {
     in property <string> layer;
     // Since the button.
     in property <int> seconds;
-    in property <length> ground;
     callback cancel();
     callback back();
 
@@ -84,12 +83,11 @@ export component Progress inherits Arriving {
     }
 
     Gantry {
-        x: (parent.width - self.width) / 2;
+        x: (parent.width - root.wide) / 2;
         y: 12px;
-        width: root.wide;
-        board: root.height >= 620px ? 212px : 188px;
+        width: min(root.wide, max(610px, root.wide * 0.7));
+        board: 188px;
         port: root.trip.place.port;
-        ground: root.ground - self.y;
         HorizontalLayout {
             padding: 28px;
             padding-left: 36px;

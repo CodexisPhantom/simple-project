@@ -1,203 +1,60 @@
-// Where Home and a trip take place: a road at dusk, the city ahead, and the sign over it.
+// The pictures behind the window, and the sign in front of them.
 
 import { Theme } from "theme.slint";
 import { Sign } from "parts.slint";
 
-component Palm inherits Path {
-    in property <float> size: 1;
-    width: 90px * root.size;
-    height: 150px * root.size;
-    viewbox-width: 90;
-    viewbox-height: 150;
-    fill: #080b0c;
-    // A trunk that leans, and seven fronds.
-    commands: "M 44 150 Q 50 95 41 46 L 45 45 Q 56 95 51 150 Z M 43 47 Q 24 26 3 40 Q 25 36 41 50 Z M 43 47 Q 18 40 7 66 Q 24 49 43 51 Z M 43 47 Q 30 12 10 14 Q 31 22 41 48 Z M 43 47 Q 44 14 62 4 Q 50 24 46 48 Z M 43 47 Q 62 18 84 26 Q 62 30 46 50 Z M 43 47 Q 72 36 86 58 Q 66 46 45 51 Z M 43 47 Q 62 52 66 74 Q 56 58 43 51 Z";
-}
-
-export struct House {
-    at: float,
-    wide: length,
-    high: length,
-    lit: bool,
-}
-
-export struct Star {
-    x: float,
-    y: float,
-    light: float,
+component Picture inherits Image {
+    x: 0px;
+    y: 0px;
+    width: 100%;
+    height: 100%;
+    image-fit: fill;
 }
 
 export component Scene inherits Rectangle {
-    // The way passes by, as long as something is on its way.
-    in property <bool> is-moving;
-    in property <length> horizon: root.height * 0.62;
-    // Where the road meets it.
-    in property <length> away: root.width * 0.5;
-    private property <float> down: (root.height - root.horizon) / 1px;
-    private property <float> near: root.width * 0.44 / 1px;
-    // From one dash to the next.
-    private property <float> step: root.is-moving ? mod(animation-tick(), 420ms) / 420ms : 0.35;
+    // Made for this size (src/scenery.rs). One of them is seen, the other one fades.
+    in property <image> front;
+    in property <image> back;
+    in property <bool> is-front;
+    // Changes when the window comes to a display with other pixels.
+    property <float> pixel: 1px / 1phx;
+    property <float> front-light: root.is-front ? 1 : 0;
+    animate front-light { duration: 1200ms; easing: ease-in-out; }
+    callback look-changed();
+    changed width => { root.look-changed(); }
+    changed height => { root.look-changed(); }
+    changed pixel => { root.look-changed(); }
+    init => { root.look-changed(); }
+
     clip: true;
     background: Theme.asphalt;
 
-    // Things far away are close together.
-    pure function far(depth: float) -> float {
-        pow(clamp(depth, 0, 1.15), 2.6)
+    if root.back.width > 0: Picture {
+        source: root.back;
     }
-
+    if root.front.width > 0: Picture {
+        source: root.front;
+        opacity: root.front-light;
+        visible: root.front-light > 0;
+    }
+    // The buttons of the window stay readable in front of a bright picture.
     Rectangle {
         y: 0px;
-        height: root.horizon;
-        background: @linear-gradient(180deg, #0a1014 0%, #0f1e24 34%, #17393d 62%, #40604f 80%, #9a7a4c 93%, #d9944f 100%);
-    }
-    for star in [
-        { x: 0.27, y: 0.07, light: 0.5 }, { x: 0.36, y: 0.52, light: 0.35 }, { x: 0.41, y: 0.03, light: 0.6 },
-        { x: 0.52, y: 0.055, light: 0.35 }, { x: 0.63, y: 0.48, light: 0.3 }, { x: 0.68, y: 0.035, light: 0.55 },
-        { x: 0.77, y: 0.06, light: 0.3 }, { x: 0.83, y: 0.5, light: 0.45 }, { x: 0.91, y: 0.03, light: 0.4 },
-        { x: 0.05, y: 0.47, light: 0.45 }, { x: 0.12, y: 0.56, light: 0.3 }, { x: 0.96, y: 0.42, light: 0.35 },
-        { x: 0.23, y: 0.44, light: 0.4 }, { x: 0.55, y: 0.57, light: 0.25 },
-    ]: Rectangle {
-        x: root.width * star.x;
-        y: root.horizon * star.y;
-        width: 2px;
-        height: 2px;
-        border-radius: 1px;
-        background: #dfe9e4;
-        opacity: star.light;
-    }
-    // The sun has all but gone.
-    Rectangle {
-        private property <length> reach: min(root.width * 0.62, 640px);
-        x: root.away - self.width / 2;
-        y: root.horizon - self.height / 2;
-        width: self.reach;
-        height: self.reach;
-        background: @radial-gradient(circle, #ffbf6e8c 0%, #f0a45a4d 24%, #e08f4a1f 48%, #e08f4a00 70%);
-    }
-    Rectangle {
-        x: root.away - self.width / 2;
-        y: root.horizon - self.height * 0.42;
-        width: 92px;
-        height: 92px;
-        border-radius: 46px;
-        background: @linear-gradient(180deg, #ffd58a 0%, #f59a52 45%);
-    }
-    for house in [
-        { at: 0.335, wide: 26px, high: 40px, lit: true }, { at: 0.3571, wide: 30px, high: 36px, lit: true },
-        { at: 0.3827, wide: 30px, high: 44px, lit: true }, { at: 0.4083, wide: 18px, high: 56px, lit: true },
-        { at: 0.4236, wide: 30px, high: 68px, lit: true }, { at: 0.4491, wide: 30px, high: 87px, lit: true },
-        { at: 0.4747, wide: 30px, high: 38px, lit: true }, { at: 0.5003, wide: 18px, high: 64px, lit: true },
-        { at: 0.5156, wide: 30px, high: 80px, lit: true }, { at: 0.5411, wide: 22px, high: 61px, lit: true },
-        { at: 0.655, wide: 22px, high: 52px, lit: false }, { at: 0.6737, wide: 16px, high: 56px, lit: false },
-        { at: 0.6874, wide: 30px, high: 37px, lit: true }, { at: 0.7129, wide: 16px, high: 53px, lit: true },
-        { at: 0.7266, wide: 16px, high: 47px, lit: true }, { at: 0.7402, wide: 16px, high: 56px, lit: true },
-        { at: 0.7538, wide: 16px, high: 38px, lit: false }, { at: 0.7674, wide: 22px, high: 36px, lit: true },
-    ]: Rectangle {
-        x: root.width * house.at;
-        y: root.horizon - self.height;
-        width: house.wide;
-        height: house.high;
-        background: house.lit ? #0e1517 : #172124;
-        if house.lit: Rectangle {
-            x: 4px;
-            y: 6px;
-            width: 2px;
-            height: 2px;
-            background: #c9a24a;
-        }
-        if house.lit && house.high > 40px: Rectangle {
-            x: parent.width - 7px;
-            y: 17px;
-            width: 2px;
-            height: 2px;
-            background: #c9a24a;
-        }
-        if house.lit && house.high > 50px: Rectangle {
-            x: 7px;
-            y: 31px;
-            width: 2px;
-            height: 2px;
-            background: #8e7a45;
-        }
-    }
-    Rectangle {
-        y: root.horizon;
-        height: parent.height - root.horizon;
-        background: @linear-gradient(180deg, #1a1c18 0%, #0f1312 22%, #0a0d0e 100%);
-    }
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: self.width / 1px;
-        viewbox-height: self.height / 1px;
-        fill: @linear-gradient(180deg, #23292d 0%, #171b1e 100%);
-        MoveTo { x: root.away / 1px - 4; y: root.horizon / 1px; }
-        LineTo { x: root.away / 1px + 4; y: root.horizon / 1px; }
-        LineTo { x: root.away / 1px + root.near; y: root.height / 1px; }
-        LineTo { x: root.away / 1px - root.near; y: root.height / 1px; }
-        Close { }
-    }
-    // The white lines at its edges.
-    for side in [-1, 1]: Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: self.width / 1px;
-        viewbox-height: self.height / 1px;
-        fill: #5d676b;
-        MoveTo { x: root.away / 1px + side * 3.5; y: root.horizon / 1px; }
-        LineTo { x: root.away / 1px + side * root.near * 0.93; y: root.height / 1px; }
-        LineTo { x: root.away / 1px + side * root.near * 0.915; y: root.height / 1px; }
-        Close { }
-    }
-    // Rectangles, so that one frame of the moving road repaints a strip and not the window.
-    for at in 7: Rectangle {
-        private property <float> from: root.far((at + root.step) / 7);
-        private property <float> to: root.far((at + root.step + 0.5) / 7);
-        width: max(1px, 15px * to);
-        x: root.away - self.width / 2;
-        y: root.horizon + root.down * from * 1px;
-        height: root.down * (to - from) * 1px;
-        background: #b98f35;
-    }
-    Palm {
-        size: 0.9;
-        x: root.width * 0.185;
-        y: root.horizon - self.height + 28px;
-    }
-    Palm {
-        size: 0.42;
-        x: root.width * 0.325;
-        y: root.horizon - self.height + 5px;
-    }
-    Palm {
-        size: 0.42;
-        x: root.width * 0.79;
-        y: root.horizon - self.height + 4px;
-    }
-    Palm {
-        size: 0.6;
-        x: root.width * 0.815;
-        y: root.horizon - self.height + 11px;
-    }
-    Palm {
-        size: 1.15;
-        x: root.width * 0.925;
-        y: root.horizon - self.height + 40px;
+        height: 76px;
+        background: @linear-gradient(180deg, #110c17c0 0%, #110c1700 100%);
     }
 }
 
-// The sign on its two posts, in the same place on every screen that has the road.
+// The sign, hung from above the window.
 export component Gantry inherits Rectangle {
     in property <string> port;
     in property <length> board;
-    // Down to where, seen from the top of this.
-    in property <length> ground;
     for side in [0, 1]: Rectangle {
         x: side == 0 ? 56px : parent.width - self.width - 56px;
-        y: root.height - root.board / 2;
-        width: 12px;
-        height: max(0px, root.ground - self.y);
-        background: @linear-gradient(90deg, #4a5458 0%, #2b3235 60%, #1d2325 100%);
+        y: -60px;
+        width: 10px;
+        height: root.height - root.board + 70px;
+        background: @linear-gradient(90deg, #4d4157 0%, #2c2334 60%, #1c1523 100%);
     }
     sign := Sign {
         port: root.port;
