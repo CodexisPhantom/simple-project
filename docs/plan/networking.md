@@ -1022,7 +1022,7 @@ apps/bot/src/
   play.rs            one bot or several against a server, and the files of each
   live.rs            what comes next in real time: the network, the next tick
   bot.rs             one player without a socket: what it hears, what it says each tick
-  scenario.rs        scripted scenarios: idle, walk, vehicle_roundtrip, join_leave, d1, cheats, events, load_step
+  scenario.rs        scripted scenarios: idle, walk, vehicle_roundtrip, join_leave, d1, cheats, events, load_step, load_spot
   scenario/ride.rs   two bots that share a car
   scenario/cheat.rs  modified clients: a flood, old updates, a ped that leaps
   replay.rs          --replay driver: VirtualClock, ReplayTransport, digest, exit codes

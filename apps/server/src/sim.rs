@@ -17,7 +17,9 @@ use sixm_resources::Offer;
 use sixm_scripting::{Outgoing, Received};
 use sixm_security::Principal;
 use sixm_sync::{Environment, Players, simulator};
-use sixm_telemetry::metrics::{Counter, Gauge, Histogram, PER_TICK_BOUNDS_US, Registry, names};
+use sixm_telemetry::metrics::{
+    BYTES_PER_S_BOUNDS, Counter, Gauge, Histogram, Registry, SERVER_TICK_BOUNDS_US, names,
+};
 use sixm_telemetry::{Clock, SystemClock};
 use sixm_world::{World, WorldTick};
 use tokio::sync::{oneshot, watch};
@@ -65,6 +67,9 @@ pub struct SimMetrics {
     commands_denied: Counter,
     bucket_moves: Counter,
     client_bytes: Gauge,
+    client_tx: Histogram,
+    rx_bytes: Gauge,
+    tx_bytes: Gauge,
     records_dropped: Counter,
     snapshots_skipped: Counter,
     steps: StepCosts,
@@ -74,9 +79,9 @@ impl SimMetrics {
     /// Registers them; a second call on one registry is an error.
     pub fn register(registry: &Registry) -> sixm_telemetry::Result<Self> {
         Ok(Self {
-            tick_us: registry.histogram(names::SERVER_TICK_US, PER_TICK_BOUNDS_US)?,
+            tick_us: registry.histogram(names::SERVER_TICK_US, SERVER_TICK_BOUNDS_US)?,
             scripts_us: registry
-                .histogram(names::SERVER_SCRIPT_CPU_US_PER_TICK, PER_TICK_BOUNDS_US)?,
+                .histogram(names::SERVER_SCRIPT_CPU_US_PER_TICK, SERVER_TICK_BOUNDS_US)?,
             overruns: registry.counter(names::SERVER_TICK_OVERRUNS_TOTAL)?,
             rate_hz: registry.gauge(names::SERVER_TICK_RATE_HZ)?,
             players: registry.gauge(names::SERVER_PLAYERS)?,
@@ -88,6 +93,10 @@ impl SimMetrics {
             commands_denied: registry.counter(names::SERVER_COMMANDS_DENIED_TOTAL)?,
             bucket_moves: registry.counter(names::SERVER_BUCKET_MOVES_TOTAL)?,
             client_bytes: registry.gauge(names::SERVER_CLIENT_BUDGET_BYTES_PER_S)?,
+            client_tx: registry
+                .histogram(names::SERVER_CLIENT_TX_BYTES_PER_S, BYTES_PER_S_BOUNDS)?,
+            rx_bytes: registry.gauge(names::SERVER_NET_RX_BYTES_PER_S)?,
+            tx_bytes: registry.gauge(names::SERVER_NET_TX_BYTES_PER_S)?,
             records_dropped: registry.counter(names::SERVER_SNAPSHOT_RECORDS_DROPPED_TOTAL)?,
             snapshots_skipped: registry.counter(names::SERVER_SNAPSHOTS_SKIPPED_TOTAL)?,
             steps: StepCosts::register(registry)?,
@@ -140,6 +149,8 @@ struct Simulation {
     tick: Arc<AtomicU32>,
     recorder: Option<RecordHandle>,
     metrics: SimMetrics,
+    /// Bytes of datagrams taken since the bandwidth was last written down.
+    received: u64,
 }
 
 impl Simulation {
@@ -206,6 +217,7 @@ impl Simulation {
         steps.end(Step::Messages);
         let outflow = self.players.send(world, tick, |client, datagram| {
             if let Some(link) = find(&mut self.clients, client) {
+                link.sent += datagram.len() as u64;
                 link.send(datagram);
             }
         });
@@ -321,6 +333,7 @@ impl Simulation {
             let (datagrams, flooded) = link.inbox.take();
             for datagram in datagrams {
                 let bytes = datagram.as_slice();
+                self.received += bytes.len() as u64;
                 ending = ending.or_else(|| {
                     refused(self.players.receive_datagram(world, *client, bytes, tick))
                 });
@@ -370,6 +383,22 @@ impl Simulation {
         }
     }
 
+    /// Writes down what went to and came from the clients in the last `us` µs: datagrams, without
+    /// the control stream and the framing of QUIC, as a client counts its own.
+    fn note_bandwidth(&mut self, us: i64) {
+        let per_s = |bytes: u64| bytes * 1_000_000 / us.unsigned_abs().max(1);
+        let mut sent = 0;
+        for (_, link) in &mut self.clients {
+            let bytes = std::mem::take(&mut link.sent);
+            self.metrics.client_tx.record(per_s(bytes));
+            sent += bytes;
+        }
+        let received = std::mem::take(&mut self.received);
+        let gauge = |bytes| i64::try_from(per_s(bytes)).unwrap_or(i64::MAX);
+        self.metrics.tx_bytes.set(gauge(sent));
+        self.metrics.rx_bytes.set(gauge(received));
+    }
+
     /// Runs `step` 30 times per second until `stop` is set.
     ///
     /// Tick `n` is due at `n / 30` s after the start, whatever the earlier ones
@@ -413,6 +442,7 @@ impl Simulation {
                 self.metrics
                     .rate_hz
                     .set((ran * 1_000_000 + elapsed / 2) / elapsed);
+                self.note_bandwidth(elapsed);
                 second_started = begun;
                 ran = 0;
             }
@@ -512,6 +542,7 @@ impl SimThread {
             tick: Arc::clone(&handle.tick),
             recorder,
             metrics,
+            received: 0,
         };
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);

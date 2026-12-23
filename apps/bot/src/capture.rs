@@ -17,7 +17,7 @@ pub const MAX_NAME: usize = 24;
 
 /// What a replay has to know about the bot: its inputs come from the scenario, and its name is in
 /// what it sends.
-fn label(scenario: Scenario, part: u8, name: &str) -> String {
+fn label(scenario: Scenario, part: u16, name: &str) -> String {
     if part == 0 {
         format!("scenario={scenario} name={name}")
     } else {
@@ -26,7 +26,7 @@ fn label(scenario: Scenario, part: u8, name: &str) -> String {
 }
 
 /// Reads a [`label`]: the scenario, which bot of it, and its name.
-pub fn read_label(label: &str) -> Option<(Scenario, u8, &str)> {
+pub fn read_label(label: &str) -> Option<(Scenario, u16, &str)> {
     let (scenario, name) = label.strip_prefix("scenario=")?.split_once(" name=")?;
     let (scenario, part) = match scenario.split_once(" part=") {
         Some((scenario, part)) => (scenario, part.parse().ok()?),

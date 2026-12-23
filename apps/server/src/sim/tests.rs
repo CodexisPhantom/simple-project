@@ -109,6 +109,7 @@ fn simulation(registry: &Registry) -> (Simulation, Producer<ClientLink>) {
         tick: Arc::default(),
         recorder: None,
         metrics,
+        received: 0,
     };
     (simulation, joins)
 }

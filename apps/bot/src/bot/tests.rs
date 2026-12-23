@@ -73,7 +73,7 @@ impl Server {
 
     /// The first session is that of the first bot of the scenario, and so on.
     fn join_from_afar(&mut self, session: u32, scenario: Scenario, latency: usize) -> Link {
-        let script = Script::new(scenario, session as u8 - 1, session);
+        let script = Script::new(scenario, session as u16 - 1, session);
         let (world, name) = (self.world.world_mut(), format!("bot-{session}"));
         let client = self
             .players

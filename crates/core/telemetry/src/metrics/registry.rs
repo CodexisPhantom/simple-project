@@ -169,6 +169,8 @@ pub mod names {
     pub const SERVER_ENTITY_CREATE_DENIED_TOTAL: &str = "sixm_server_entity_create_denied_total";
     /// Entities spawned by the server.
     pub const SERVER_ENTITIES_SPAWNED_TOTAL: &str = "sixm_server_entities_spawned_total";
+    /// Bytes of datagrams each client was sent in a second, a value per client and second.
+    pub const SERVER_CLIENT_TX_BYTES_PER_S: &str = "sixm_server_client_tx_bytes_per_s";
     /// Bytes that the client that got most was sent in datagrams in the last second.
     pub const SERVER_CLIENT_BUDGET_BYTES_PER_S: &str = "sixm_server_client_budget_bytes_per_s";
     /// Records left out of snapshots because their client was at its budget.
@@ -576,6 +578,12 @@ pub const METRIC_TABLE: &[MetricSpec] = &[
         MetricKind::Counter,
         "entities",
         None,
+    ),
+    spec(
+        names::SERVER_CLIENT_TX_BYTES_PER_S,
+        MetricKind::Histogram,
+        "B/s",
+        Some(super::BYTES_PER_S_BOUNDS),
     ),
     spec(
         names::SERVER_CLIENT_BUDGET_BYTES_PER_S,

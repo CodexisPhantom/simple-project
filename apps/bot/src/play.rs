@@ -32,7 +32,7 @@ const APART: Duration = Duration::from_millis(50);
 
 /// A developer-mode server makes a certificate for each run, and a bot has nothing to protect: it
 /// sends no credential.
-struct AnyCertificate;
+pub(crate) struct AnyCertificate;
 
 impl CertificateVerifier for AnyCertificate {
     fn verify(&self, _: &[u8]) -> Result<(), String> {
