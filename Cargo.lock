@@ -4883,11 +4883,13 @@ dependencies = [
 name = "sixm-layers"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "semver",
  "serde",
  "serde_json",
  "sha2",
  "sixm-proto",
+ "sixm-security",
  "thiserror 2.0.21",
  "time",
  "toml",
