@@ -74,6 +74,11 @@ impl<P: Process> Invoker<P> {
     }
 
     #[cfg(test)]
+    pub(crate) fn process_mut(&mut self) -> &mut P {
+        &mut self.process
+    }
+
+    #[cfg(test)]
     pub(crate) fn into_parts(self) -> (P, Natives) {
         (self.process, self.natives)
     }

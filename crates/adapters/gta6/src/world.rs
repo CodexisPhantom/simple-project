@@ -2,23 +2,28 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use sixm_game_api::{Camera, EntityHandle, Error, Player, PlayerState, Result, Seat, Vec3};
+use sixm_game_api::{
+    Camera, EntityHandle, Error, Player, PlayerState, Result, Seat, SpawnId, SpawnStatus, Vec3,
+};
 
 use crate::camera;
 use crate::invoker::Invoker;
 use crate::raw::Process;
+use crate::spawn::{SpawnRequest, Spawner};
 
 /// The running game. It answers during a tick, on the script thread, and refuses at any other time.
 pub struct Gta6Game<P> {
     /// Only the script thread takes it for longer than a refusal, so nobody waits.
     invoker: Mutex<Invoker<P>>,
+    spawner: Mutex<Spawner>,
 }
 
 impl<P: Process> Gta6Game<P> {
-    /// The game that `invoker` calls.
-    pub fn new(invoker: Invoker<P>) -> Self {
+    /// The game that `invoker` calls and in which `spawner` creates.
+    pub fn new(invoker: Invoker<P>, spawner: Spawner) -> Self {
         Self {
             invoker: Mutex::new(invoker),
+            spawner: Mutex::new(spawner),
         }
     }
 
@@ -29,6 +34,7 @@ impl<P: Process> Gta6Game<P> {
     pub unsafe fn enter(&self) {
         // SAFETY: the caller is in the detour of the carrier.
         unsafe { self.invoker().enter() };
+        self.spawner().next_tick();
     }
 
     /// The tick ends.
@@ -36,8 +42,38 @@ impl<P: Process> Gta6Game<P> {
         self.invoker().leave();
     }
 
+    /// Asks for an entity. [`Self::spawn_status`] tells when it is there.
+    pub fn spawn(&self, request: SpawnRequest) -> Result<SpawnId> {
+        let Vec3 { x, y, z } = request.position;
+        if ![x, y, z, request.heading.0].iter().all(|it| it.is_finite()) {
+            return Err(Error::InvalidArgument("a position that is not finite"));
+        }
+        let id = self.spawner().spawn(request);
+        id.ok_or(Error::NotReady("room for another spawn"))
+    }
+
+    /// How far a spawn is.
+    pub fn spawn_status(&self, id: SpawnId) -> SpawnStatus {
+        self.spawner().status(id)
+    }
+
+    /// How many spawns have a step to do in this tick.
+    pub fn waiting_spawns(&self) -> usize {
+        self.spawner().waiting()
+    }
+
+    /// The next of them does it.
+    pub fn step_spawn(&self) {
+        self.spawner().step_next(&mut self.invoker());
+    }
+
     fn invoker(&self) -> MutexGuard<'_, Invoker<P>> {
         self.invoker.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Taken before the invoker by whoever needs both.
+    fn spawner(&self) -> MutexGuard<'_, Spawner> {
+        self.spawner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -78,12 +114,47 @@ impl<P: Process> Camera for Gta6Game<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build_data::BuildData;
     use crate::cell::vector;
-    use crate::test_support::game;
+    use crate::spawn::SpawnMetrics;
+    use crate::test_support::{PlainNative, RAW};
+    use sixm_game_api::{EntityKind, Heading, ModelKey};
+    use sixm_telemetry::SystemClock;
+    use sixm_telemetry::metrics::Registry;
+    use std::sync::Arc;
+
+    fn game(natives: &[(&str, PlainNative)]) -> Gta6Game<crate::test_support::FakeProcess> {
+        let data = BuildData::parse(RAW).expect("the committed file");
+        let metrics = SpawnMetrics::register(&Registry::new()).expect("new names");
+        let spawner = Spawner::new(&data, 0..1, metrics, Arc::new(SystemClock));
+        Gta6Game::new(crate::test_support::game(natives), spawner)
+    }
+
+    #[test]
+    fn a_spawn_waits_for_its_tick_and_needs_a_place() {
+        let game = game(&[("REQUEST_MODEL", |_, _| {})]);
+        let mut request = SpawnRequest {
+            kind: EntityKind::Ped,
+            model: ModelKey(1),
+            position: Vec3::default(),
+            heading: Heading(0.0),
+        };
+        let id = game.spawn(request).expect("there is room");
+        assert_eq!(game.waiting_spawns(), 0);
+        // SAFETY: the natives are the ones of the test.
+        unsafe { game.enter() };
+        assert_eq!(game.waiting_spawns(), 1);
+        game.step_spawn();
+        assert_eq!(game.waiting_spawns(), 0);
+        assert_eq!(game.spawn_status(id), SpawnStatus::Pending);
+        request.position.x = f32::NAN;
+        let error = Error::InvalidArgument("a position that is not finite");
+        assert_eq!(game.spawn(request), Err(error));
+    }
 
     #[test]
     fn without_a_ped_or_a_tick_the_player_is_not_ready() {
-        let game = Gta6Game::new(game(&[("PLAYER_PED_ID", |_, _| {})]));
+        let game = game(&[("PLAYER_PED_ID", |_, _| {})]);
         assert_eq!(game.state(), Err(Error::NotReady("the local ped")));
         assert_eq!(game.in_vehicle(), Err(Error::NotReady("the local ped")));
         game.leave();
@@ -93,7 +164,7 @@ mod tests {
 
     #[test]
     fn the_camera_is_the_one_the_player_looks_through() {
-        let game = Gta6Game::new(game(&[
+        let game = game(&[
             ("GET_FINAL_RENDERED_CAM_COORD", |args, ret| {
                 assert!(args.is_empty());
                 ret[..2].copy_from_slice(&vector(Vec3 {
@@ -109,7 +180,7 @@ mod tests {
                     ..Vec3::default()
                 }));
             }),
-        ]));
+        ]);
         assert_eq!(game.position().map(|it| it.z), Ok(9.0));
         assert_eq!(game.forward().map(|it| it.z), Ok(1.0));
     }
