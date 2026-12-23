@@ -8,6 +8,7 @@ mod links;
 #[cfg(test)]
 mod tests;
 mod trip;
+mod update;
 
 use std::cell::{RefCell, RefMut};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ use crate::screens::connect;
 use crate::screens::home::{self, Known};
 use crate::ui::{App, Ask, Place, Problem, Question, Screen, Texts, Trouble, Waits};
 use crate::wiring::trip::{Goal, Journey};
+use crate::wiring::update::Updates;
 
 /// Opens the window and stays until it is closed.
 pub fn run(link: Option<&str>) -> Result<(), Error> {
@@ -35,6 +37,7 @@ pub fn run(link: Option<&str>) -> Result<(), Error> {
     scenery::follow(&app);
     shell.find_layer();
     shell.look_at_status();
+    shell.start_updates();
     shell.listen_to_links();
     if let Some(link) = link {
         shell.follow(link);
@@ -53,6 +56,8 @@ struct Places {
     environment: Environment,
     /// Says which programs run.
     probe: Arc<dyn ProcessProbe + Send + Sync>,
+    /// Where updates come from, if this launcher knows a server.
+    updates: Option<Arc<Updates>>,
 }
 
 impl Places {
@@ -65,6 +70,7 @@ impl Places {
             exports: exports.map(|it| it.join("exports")).collect(),
             environment: layer::environment(),
             probe: Arc::new(SystemProbe),
+            updates: Updates::of_this_build(),
             data,
         }
     }
@@ -134,6 +140,7 @@ impl Shell {
         shell.listen_to_setup(app);
         shell.listen_to_browser(app);
         shell.listen_to_diagnostics(app);
+        shell.listen_to_updates(app);
         shell
     }
 
@@ -308,6 +315,8 @@ impl Shell {
                 let channel = channel_at(i32::from(ask.subject == "Beta"));
                 tracing::info!(?channel, "the user switches");
                 self.change(|it| it.channel = channel);
+                self.show_versions(|it| it.offered = None);
+                self.look_for_updates(false);
             }
             Question::RemoveCopy => self.remove_copy(PathBuf::from(ask.subject.as_str())),
             Question::TakeAway => self.take_away(),
