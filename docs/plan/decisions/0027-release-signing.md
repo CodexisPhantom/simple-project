@@ -14,7 +14,7 @@ developers; CI must be able to release without a person holding the key at hand.
 - The root signs a **release key** certificate with an expiry (initial: 90 days, tune in M8). CI
   holds the release key as a secret of a protected GitHub Actions environment that requires a
   maintainer's approval per release job.
-- The update manifest carries the release-key certificate; the launcher checks root -> release key
+- The signature file of the manifest carries the release-key certificate; the launcher checks root -> release key
   -> manifest -> file hashes. A compromised release key is revoked by publishing a root-signed
   revocation and expires on its own.
 - Anti-rollback is part of the manifest contract, not an afterthought: each channel manifest
@@ -24,8 +24,30 @@ developers; CI must be able to release without a person holding the key at hand.
   An expired release-key certificate refuses the manifest the same way: installed software keeps
   running, nothing new installs, and the error names the expiry. Expiry refusing updates is what
   bounds a leaked release key even before a revocation ships.
-- The chain verification itself is implemented by M8-018; the release pipeline that produces the
-  artifacts and signs manifests is M5-020. Neither changes this decision.
+- The chain is verified from the first launcher that reads manifests (M5-005): without its first step
+  anybody could make a release key. The revocation list is M8-018; the release pipeline that produces
+  the artifacts and signs manifests is M5-020. Neither changes this decision.
+- Each of the two maintainers makes a root key on their own token, and the launcher pins both. Either
+  one can sign a certificate, so a lost token is a planned rotation and not the loss of the root.
+  Until the keys are pinned, `TRUST_ANCHORS` is empty and every manifest is refused.
+
+### Signature file
+
+`manifest.toml.sig` is the base64 of these 185 bytes, integers little-endian:
+
+| Bytes | Field |
+|---|---|
+| 1 | version of the layout, `1` |
+| 8 | `key_id` of the root key: the first 8 bytes of the SHA-256 over its SubjectPublicKeyInfo |
+| 32 | release public key |
+| 8 | `not_before`, Unix seconds |
+| 8 | `not_after`, Unix seconds |
+| 64 | Ed25519 signature of the root key over the 57 bytes above |
+| 64 | Ed25519 signature of the release key over the exact bytes of `manifest.toml` |
+
+It has fixed widths, like the tokens and tickets of [security.md](../security.md), and stands outside
+the manifest, so nothing is parsed before its signature was checked. Whatever else a root key signs
+has another length than 57 bytes, so that no signature fits two things.
 
 ## Runbook
 
@@ -33,7 +55,7 @@ One page per event; the release pipeline issue (M5-020) owns the steps in CI, th
 the decisions a tired maintainer must not improvise.
 
 - **Routine rotation.** Before `not_after` (initial 90 days): generate a new release keypair in
-  the protected CI environment, publish a manifest whose `[release_key]` certificate is signed by
+  the protected CI environment, publish a manifest whose signature file has a certificate signed by
   the root for the new key, and confirm one launcher accepts it end to end. The old key retires
   when its certificate expires; no launcher release is needed. Root rotation is the planned,
   rare exception: it ships in a launcher release (new pinned root) one cycle ahead of retiring
@@ -62,5 +84,7 @@ the decisions a tired maintainer must not improvise.
 ## Alternatives rejected
 - One key on CI: a CI compromise is a permanent compromise of every player.
 - One offline key, manual signing: blocks every release on a person and invites shortcuts.
+- The certificate as a table in `manifest.toml`: it must be parsed before anything vouches for it.
+- X.509 certificates: a large parser in front of the check, for two fields that matter.
 - Pinning the release key in the binary: every rotation becomes a launcher release, and a stolen
   release key stays valid until every player updates.
