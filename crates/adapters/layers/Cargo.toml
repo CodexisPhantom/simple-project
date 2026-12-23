@@ -10,7 +10,7 @@ publish = false
 [features]
 default = []
 # The launcher side: it writes files. The client DLL links this crate without it.
-install = ["dep:windows-sys"]
+install = ["dep:windows-sys", "dep:zip"]
 
 [dependencies]
 semver = { workspace = true, features = ["serde"] }
@@ -22,6 +22,7 @@ time = { workspace = true, features = ["formatting", "parsing", "serde"] }
 toml = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
+zip = { workspace = true, optional = true }
 
 sixm-proto = { path = "../../core/proto", version = "0.1.0" }
 
