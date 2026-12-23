@@ -10,9 +10,16 @@ publish = false
 [dependencies]
 anyhow = { workspace = true }
 serde_json = { workspace = true }
+sixm-layers = { version = "0.1.0", path = "../crates/adapters/layers" }
+sixm-resources = { version = "0.1.0", path = "../crates/core/resources" }
+sixm-security = { version = "0.1.0", path = "../crates/core/security" }
 sixm-telemetry = { version = "0.1.0", path = "../crates/core/telemetry" }
-toml = { workspace = true }
+time = { workspace = true, features = ["formatting"] }
+toml = { workspace = true, features = ["display"] }
 wit-parser = { workspace = true }
+
+[dev-dependencies]
+semver = { workspace = true }
 
 [lints]
 workspace = true

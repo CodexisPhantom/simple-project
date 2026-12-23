@@ -51,7 +51,7 @@ has another length than 57 bytes, so that no signature fits two things.
 
 ## Runbook
 
-One page per event; the release pipeline issue (M5-020) owns the steps in CI, this section owns
+The steps are in [release-runbook.md](../release-runbook.md). This section owns
 the decisions a tired maintainer must not improvise.
 
 - **Routine rotation.** Before `not_after` (initial 90 days): generate a new release keypair in
