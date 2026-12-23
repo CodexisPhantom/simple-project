@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{Extensions, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
@@ -44,6 +44,9 @@ pub(crate) enum Limit {
     Register,
     Heartbeat,
     Browse,
+    Verify,
+    ResetAddress,
+    ResetAccount,
 }
 
 impl Limit {
@@ -62,6 +65,8 @@ impl Limit {
             Self::Register => (10, HOUR),
             Self::Heartbeat => (6, MINUTE),
             Self::Browse => (60, MINUTE),
+            Self::Verify | Self::ResetAddress => (10, HOUR),
+            Self::ResetAccount => (3, HOUR),
         };
         RatePolicy::per_period(permits, period_secs)
     }
@@ -70,6 +75,7 @@ impl Limit {
     fn of_route(method: &Method, route: &str) -> &'static [Self] {
         match (method.as_str(), route) {
             ("POST", "/v1/accounts") => &[Self::AccountsHour, Self::AccountsDay],
+            ("POST", "/v1/accounts/verify") => &[Self::Verify],
             ("POST", "/v1/sessions") => &[Self::LoginAddress],
             ("POST", "/v1/join-tickets") => &[Self::TicketAddress],
             ("GET" | "HEAD", "/v1/servers" | "/v1/servers/{id}") => &[Self::Browse],
@@ -172,15 +178,19 @@ fn subject(peer: IpAddr) -> [u8; 16] {
     }
 }
 
+/// Whom a request counts for. Without a peer, which only happens in tests, all share one count.
+pub(crate) fn asking(extensions: &Extensions) -> [u8; 16] {
+    let peer = extensions.get::<ConnectInfo<SocketAddr>>();
+    peer.map_or([0; 16], |peer| subject(peer.0.ip()))
+}
+
 /// Charges the address that asks, in front of every route.
 pub(crate) async fn by_address(
     State(state): State<AppState>,
     request: Request,
     next: Next,
 ) -> Response {
-    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
-    // Without a peer, which only happens in tests, all share one count.
-    let subject = peer.map_or([0; 16], |peer| subject(peer.0.ip()));
+    let subject = asking(request.extensions());
     let route = request.extensions().get::<MatchedPath>();
     let limits = route.map_or(&[][..], |route| {
         Limit::of_route(request.method(), route.as_str())
