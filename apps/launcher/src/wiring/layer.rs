@@ -120,9 +120,11 @@ impl Shell {
             ..ScanLimits::default()
         };
         let named = folder.clone();
+        self.wait(|it| it.folder = true);
         self.work(
             move || scan(&[folder], &environment, limits).layers,
             move |shell, found| {
+                shell.wait(|it| it.folder = false);
                 if found.is_empty() {
                     let folder = named.display().to_string();
                     return shell.trouble(Problem::UnknownFolder, "", folder);

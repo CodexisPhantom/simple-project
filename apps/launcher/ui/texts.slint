@@ -1,7 +1,7 @@
 // Every sentence of the launcher that depends on a state. A translation starts here and with the
 // `@tr` of the screens.
 
-import { Problem, Question, Leg, Verdict, LayerState } from "types.slint";
+import { Problem, Question, Leg, Verdict, LayerState, Notice } from "types.slint";
 import { Tone } from "parts.slint";
 
 export global Texts {
@@ -101,15 +101,29 @@ export global Texts {
         if verdict == Verdict.differs { return @tr("Changed since last time"); }
         if verdict == Verdict.missing { return @tr("Not installed"); }
         if verdict == Verdict.unsupported { return @tr("Not supported yet"); }
+        if verdict == Verdict.looking { return @tr("Looking for it"); }
         if verdict == Verdict.not-started { return @tr("Not started yet"); }
         ""
     }
 
     public pure function verdict-tone(verdict: Verdict) -> Tone {
         if verdict == Verdict.current { return Tone.good; }
-        if verdict == Verdict.unknown || verdict == Verdict.not-started { return Tone.calm; }
+        if verdict == Verdict.unknown || verdict == Verdict.not-started || verdict == Verdict.looking { return Tone.calm; }
         if verdict == Verdict.refused || verdict == Verdict.missing || verdict == Verdict.unsupported { return Tone.bad; }
         Tone.warn
+    }
+
+    public pure function notice(notice: Notice) -> string {
+        if notice == Notice.copied { return @tr("Copied"); }
+        if notice == Notice.game-saved { return @tr("The path of the game is saved"); }
+        if notice == Notice.copy-removed { return @tr("The copy is removed"); }
+        if notice == Notice.taken-away { return @tr("SixM is removed"); }
+        ""
+    }
+
+    // Minutes and seconds, as on a clock.
+    public pure function time(seconds: int) -> string {
+        floor(seconds / 60) + ":" + (mod(seconds, 60) < 10 ? "0" : "") + mod(seconds, 60)
     }
 
     public pure function layer(state: LayerState) -> string {

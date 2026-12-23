@@ -86,10 +86,12 @@ fn what_the_user_sets_is_there_the_next_time() {
     let game = folder.join("game.exe");
     app.invoke_set_game(text(&game));
     assert!(app.get_is_game_wrong(), "there is no such file");
+    assert_eq!(app.get_notice(), Notice::None);
     fs::write(&game, "").expect("a file");
     // The way Explorer copies a path.
     app.invoke_set_game(format!("\"{}\"", game.display()).into());
     assert!(!app.get_is_game_wrong());
+    assert_eq!(app.get_notice(), Notice::GameSaved);
 
     let settings = saved(&folder);
     assert_eq!(settings.favorites.servers, ["play.example.net:30210"]);
@@ -273,13 +275,19 @@ fn a_copy_of_sixm_goes_after_the_question() {
     app.invoke_remove_copy(copies[0].clone());
     assert!(old.exists(), "only asked so far");
     app.invoke_agreed(app.get_ask());
+    assert_eq!(app.get_waits().removing, text(&old));
     shell.finish_jobs();
+    assert_eq!(app.get_waits(), Waits::default());
+    assert_eq!(app.get_notice(), Notice::CopyRemoved);
     assert!(!old.exists());
     assert_eq!(app.get_copies().row_count(), 1);
 
     app.invoke_take_away();
     app.invoke_agreed(app.get_ask());
+    assert!(app.get_waits().taking_away);
     shell.finish_jobs();
+    assert_eq!(app.get_waits(), Waits::default());
+    assert_eq!(app.get_notice(), Notice::TakenAway);
     assert_eq!(app.get_copies().row_count(), 0);
     app.invoke_connect("play.example.net".into());
     shell.finish_jobs();
@@ -492,6 +500,7 @@ fn a_report_is_shown_before_it_is_written() {
     let (shell, _root) = with_layer(&app, &folder);
     let exports = folder.join("exports");
     app.invoke_prepare_report();
+    assert!(app.get_waits().report);
     shell.finish_jobs();
     let names: Vec<_> = app
         .get_report()
@@ -506,13 +515,26 @@ fn a_report_is_shown_before_it_is_written() {
     );
 
     app.invoke_write_report();
+    assert!(app.get_waits().writing);
     shell.finish_jobs();
+    assert_eq!(app.get_waits(), Waits::default());
     let written = PathBuf::from(app.get_report_written().as_str());
     assert!(
         written.starts_with(&exports) && written.is_file(),
         "{written:?}"
     );
     assert_eq!(app.get_report().row_count(), 0);
+}
+
+#[test]
+fn a_job_that_dies_leaves_no_button_waiting() {
+    let folder = folder("dies");
+    let (app, _window) = open();
+    let shell = Shell::new(&app, places(&folder));
+    shell.wait(|it| it.report = true);
+    shell.work(|| panic!("on purpose"), |_, ()| {});
+    shell.finish_jobs();
+    assert_eq!(app.get_waits(), Waits::default());
 }
 
 #[test]

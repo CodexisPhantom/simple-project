@@ -50,6 +50,40 @@ export component Quiet inherits Words {
     color: Theme.quiet;
 }
 
+// Something is going on. It moves in steps, so that a game that starts next to it keeps the processor.
+export component Spinner inherits Rectangle {
+    in property <color> ink: Theme.go;
+    property <int> at: floor(mod(animation-tick(), 800ms) / 100ms);
+    width: 16px;
+    height: 16px;
+    for dot in 8: Rectangle {
+        width: root.width * 0.2;
+        height: self.width;
+        x: root.width / 2 * (1 + 0.8 * cos(dot * 45deg)) - self.width / 2;
+        y: root.height / 2 * (1 + 0.8 * sin(dot * 45deg)) - self.height / 2;
+        border-radius: self.width / 2;
+        background: root.ink;
+        opacity: 1 - mod(root.at - dot + 8, 8) * 0.11;
+    }
+}
+
+// The same, with what it is.
+export component Waiting inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 10px;
+    accessible-role: AccessibleRole.progress-indicator;
+    accessible-label: root.text;
+    VerticalLayout {
+        alignment: center;
+        Spinner { }
+    }
+    Quiet {
+        horizontal-stretch: 1;
+        text: root.text;
+        wrap: word-wrap;
+    }
+}
+
 export component Title inherits Words {
     font-size: Theme.title-size;
     font-weight: 700;
@@ -124,13 +158,16 @@ export component Button inherits Press {
     // On a green sign.
     in property <bool> on-sign;
     in property <bool> tall;
+    // What it started is still going on. The text says what.
+    in property <bool> is-busy;
+    property <length> aside: root.is-busy ? 26px : 0px;
 
     label: root.text;
     height: root.tall ? 48px : 36px;
-    min-width: words.preferred-width + (root.tall ? 56px : 32px);
+    min-width: words.preferred-width + root.aside + (root.tall ? 56px : 32px);
     horizontal-stretch: 0;
     border-radius: Theme.radius;
-    opacity: root.enabled ? 1 : 0.45;
+    opacity: root.enabled || root.is-busy ? 1 : 0.45;
     background: root.weight == Weight.main && root.on-sign ? (root.is-hovered ? #dcebe5 : Theme.white)
         : root.weight == Weight.main ? (root.is-hovered ? Theme.sign-hover : Theme.sign)
         : root.weight == Weight.danger ? (root.is-hovered ? #b83c36 : Theme.stop-fill)
@@ -138,10 +175,14 @@ export component Button inherits Press {
         : root.is-hovered ? Theme.hover : transparent;
     animate background { duration: Theme.quick; }
 
+    if root.is-busy: Spinner {
+        x: words.x - root.aside;
+        ink: words.color;
+    }
     words := Words {
-        x: (parent.width - self.width) / 2;
+        x: (parent.width - self.width + root.aside) / 2;
         y: (parent.height - self.height) / 2 + 1px;
-        width: min(self.preferred-width, parent.width - 16px);
+        width: min(self.preferred-width, parent.width - root.aside - 16px);
         text: root.text;
         overflow: elide;
         font-size: root.tall ? 17px : Theme.body-size;

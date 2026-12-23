@@ -37,6 +37,21 @@ export struct Place {
     favorite: bool,
 }
 
+// What the launcher is busy with, apart from a trip and a search for layers.
+export struct Waits {
+    // Looks into a folder that the user named.
+    folder: bool,
+    copies: bool,
+    report: bool,
+    writing: bool,
+    // The path of the copy that goes.
+    removing: string,
+    taking-away: bool,
+}
+
+// What has just happened, where nothing else shows it.
+export enum Notice { none, copied, game-saved, copy-removed, taken-away }
+
 // How a version stands next to the one it should be.
 export enum Verdict {
     unknown,
@@ -48,6 +63,7 @@ export enum Verdict {
     missing,
     unsupported,
     not-started,
+    looking,
 }
 
 export struct VersionRow {

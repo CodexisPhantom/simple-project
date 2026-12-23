@@ -326,8 +326,30 @@ fn every_screen_can_be_drawn() {
         app.set_screen(screen);
         shoot(&window, name, BIG);
     }
-    app.set_screen(Screen::Home);
+    app.set_waits(Waits {
+        folder: true,
+        copies: true,
+        report: true,
+        writing: false,
+        removing: r"D:\Games\larp-amd-4.7.4\mods\sixm-client.dll".into(),
+        taking_away: true,
+    });
+    app.set_is_searching(true);
     app.set_is_travelling(true);
+    app.set_seconds(75);
+    for (name, screen) in [
+        ("setup-busy", Screen::Setup),
+        ("settings-busy", Screen::Settings),
+        ("progress-busy", Screen::Progress),
+        ("diagnostics-busy", Screen::Diagnostics),
+    ] {
+        app.set_screen(screen);
+        app.set_notice(Notice::Copied);
+        shoot(&window, name, BIG);
+    }
+    app.set_waits(Waits::default());
+    app.set_is_searching(false);
+    app.set_screen(Screen::Home);
     app.set_last(place("grassrivers-rp.example.org:30311", true));
     shoot(&window, "home-small", (860, 560));
     app.set_trouble(Trouble {

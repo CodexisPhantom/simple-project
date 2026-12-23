@@ -5,6 +5,7 @@ import { Texts } from "texts.slint";
 
 export component Settings inherits Page {
     in property <Layer> layer;
+    in property <bool> is-taking-away;
     in property <int> channel;
     in property <bool> check-on-start;
     in property <string> client-version;
@@ -145,7 +146,9 @@ export component Settings inherits Page {
         HorizontalLayout {
             alignment: start;
             Button {
-                text: @tr("Remove SixM");
+                text: root.is-taking-away ? @tr("Removing SixM") : @tr("Remove SixM");
+                is-busy: root.is-taking-away;
+                enabled: !root.is-taking-away;
                 clicked => {
                     root.take-away();
                 }
