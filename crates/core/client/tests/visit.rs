@@ -1,0 +1,158 @@
+//! A stay on a server: who is trusted, and what is told on the way.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use sixm_client_core::{News, visit};
+use sixm_common::Tick;
+use sixm_net::auth::{AdmissionMode, DevAuth};
+use sixm_net::handshake::{ServerSettings, accept};
+use sixm_net::identity::{Fingerprint, PinStore, ServerAddress};
+use sixm_net::{
+    AdmissionPolicy, ConnectionLike, Listener, NetConfig, QuinnConnection, QuinnTransport,
+    Rejection, ServerIdentity, SessionRegistry, Transport,
+};
+use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL};
+use sixm_telemetry::VirtualClock;
+use tokio::time::timeout;
+
+struct OpenDoor;
+
+impl AdmissionPolicy for OpenDoor {
+    fn mode(&self) -> AdmissionMode {
+        AdmissionMode::Developer
+    }
+
+    fn capacity(&self) -> Option<usize> {
+        Some(8)
+    }
+
+    fn admit(&self, _: &Hello, _: usize) -> Result<(), Rejection> {
+        Ok(())
+    }
+}
+
+fn hello() -> Hello {
+    Hello {
+        protocol: PROTOCOL,
+        bitcode: PINNED_BITCODE_WIRE,
+        client_version: 0,
+        game_build_timestamp: 7,
+        game_build_hash: 8,
+        dev_name: Some("ann".to_owned()),
+        ticket: None,
+    }
+}
+
+/// A server, the address the player typed, and its key.
+async fn listen() -> (Listener<QuinnConnection>, ServerAddress, Fingerprint) {
+    let certificate =
+        rcgen::generate_simple_self_signed(vec!["sixm".to_owned()]).expect("a certificate");
+    let der = certificate.cert.der().to_vec();
+    let key = Fingerprint::of_certificate(&der).expect("a key");
+    let identity = ServerIdentity::from_der(der, certificate.signing_key.serialize_der());
+    let listener = QuinnTransport::server(NetConfig::default(), identity)
+        .expect("a server")
+        .listen("127.0.0.1:0".parse().expect("loopback"))
+        .await
+        .expect("a port");
+    let addr: SocketAddr = listener.local_addr().expect("an address");
+    let server = ServerAddress::new("127.0.0.1", addr.port()).expect("a host");
+    (listener, server, key)
+}
+
+/// Admits the next client that trusts the server, and sends it away again.
+async fn serve(listener: &mut Listener<QuinnConnection>) {
+    let registry = Mutex::new(SessionRegistry::new(
+        NetConfig::default(),
+        Box::new(DevAuth::default()),
+        Box::new(OpenDoor),
+        Arc::new(VirtualClock::new(0, 0)),
+    ));
+    let conn = listener.accept().await.expect("a client");
+    let settings = ServerSettings::default();
+    let _accepted = accept(&conn, &registry, &settings, || Tick(1)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    conn.close_with(0, "good night");
+}
+
+fn pins_file(tag: &str) -> PathBuf {
+    let name = format!("sixm-visit-{tag}-{}.txt", std::process::id());
+    let file = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_file(&file);
+    file
+}
+
+fn pinned(server: &ServerAddress, key: Fingerprint) -> String {
+    let mut store = PinStore::default();
+    store.pin(server.clone(), key, 0).expect("a new pin");
+    store.to_string()
+}
+
+#[tokio::test]
+async fn a_new_server_is_joined_once_the_user_has_confirmed_its_key() {
+    let (mut listener, server, key) = listen().await;
+    let pins = pins_file("new");
+    let mut told = Vec::new();
+    let hello = hello();
+    let confirm = |news: News| {
+        if let News::Refused(trouble) = &news {
+            assert_eq!((trouble.code, trouble.key), ("new-server", Some(key)));
+            std::fs::write(&pins, pinned(&server, key)).expect("the pins");
+        }
+        told.push(news);
+    };
+    let both = async { tokio::join!(visit(&server, &hello, &pins, confirm), serve(&mut listener)) };
+    timeout(Duration::from_secs(20), both)
+        .await
+        .expect("an end");
+    let [
+        News::Connecting,
+        News::Refused(_),
+        News::Connecting,
+        News::Connected,
+        News::Ended(end),
+    ] = &told[..]
+    else {
+        panic!("{told:?}");
+    };
+    assert_eq!((end.code, end.message.as_str()), ("ended", "good night"));
+    let _ = std::fs::remove_file(&pins);
+}
+
+#[tokio::test]
+async fn a_server_with_another_key_than_before_is_the_end() {
+    let (_listener, server, _) = listen().await;
+    let pins = pins_file("changed");
+    let before = Fingerprint::from_bytes([7; 32]);
+    std::fs::write(&pins, pinned(&server, before)).expect("the pins");
+    let mut told = Vec::new();
+    let hello = hello();
+    let visit = visit(&server, &hello, &pins, |news| told.push(news));
+    timeout(Duration::from_secs(20), visit)
+        .await
+        .expect("an end");
+    let [News::Connecting, News::Refused(trouble)] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!((trouble.code, trouble.key), ("changed-server", None));
+    assert!(trouble.message.contains(&before.to_string()));
+    let _ = std::fs::remove_file(&pins);
+}
+
+#[tokio::test]
+async fn a_file_of_known_servers_that_cannot_be_read_trusts_nobody() {
+    let (_listener, server, _) = listen().await;
+    let pins = pins_file("broken");
+    std::fs::write(&pins, "not a pin\n").expect("the pins");
+    let mut told = Vec::new();
+    let hello = hello();
+    visit(&server, &hello, &pins, |news| told.push(news)).await;
+    let [News::Connecting, News::Refused(trouble)] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!((trouble.code, trouble.key), ("known-servers", None));
+    let _ = std::fs::remove_file(&pins);
+}

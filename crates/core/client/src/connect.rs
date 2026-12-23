@@ -57,6 +57,19 @@ impl ConnectError {
     pub fn is_retryable(&self) -> bool {
         matches!(self, Self::NoAnswer(_))
     }
+
+    /// What the launcher knows it by.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::ProtocolMismatch(_) => "protocol-mismatch",
+            Self::Full(_) => "server-full",
+            Self::BuildMismatch(_) => "build-mismatch",
+            Self::NotAuthenticated(_) => "not-authenticated",
+            Self::Banned(_) => "banned",
+            Self::Refused(_) => "refused",
+            Self::NoAnswer(_) => "no-answer",
+        }
+    }
 }
 
 impl From<JoinError> for ConnectError {
