@@ -3,13 +3,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use slint::Model;
 use slint::platform::software_renderer::MinimalSoftwareWindow;
 
 use super::*;
 use crate::screens::tests::CLIPBOARD;
-use crate::ui::{Candidate, Layer, Verdict};
+#[cfg(unix)]
+use crate::ui::Leg;
+use crate::ui::{Candidate, Layer, LayerState, Verdict};
+
+#[path = "../../../../crates/adapters/layers/tests/common/mod.rs"]
+mod common;
 
 /// A window as the program makes it: with nothing in it.
 fn open() -> (App, Rc<MinimalSoftwareWindow>) {
@@ -32,7 +38,15 @@ fn places(folder: &Path) -> Places {
     let mut environment = Environment::new(folder.join("AppData"), std::path::MAIN_SEPARATOR);
     let home = folder.to_string_lossy().into_owned();
     environment.variables.insert("USERPROFILE".to_owned(), home);
+    /// Nothing runs, whatever the machine of the test does.
+    struct Quiet;
+    impl ProcessProbe for Quiet {
+        fn running(&self, _: &str, _: &Path) -> std::io::Result<Option<u32>> {
+            Ok(None)
+        }
+    }
     Places {
+        probe: Arc::new(Quiet),
         data: folder.to_owned(),
         exports: vec![folder.join("exports")],
         environment,
@@ -210,6 +224,232 @@ fn with_layer(app: &App, folder: &Path) -> (Rc<Shell>, PathBuf) {
     shell.finish_jobs();
     assert_eq!(app.get_layer().state, LayerState::Ready);
     (shell, root)
+}
+
+/// The client where it belongs, and a file that passes for the game.
+fn with_client(app: &App, folder: &Path) -> (Rc<Shell>, PathBuf) {
+    let (shell, root) = with_layer(app, folder);
+    let (_, _, folders) = shell.in_use().expect("a layer");
+    fs::create_dir_all(&folders.install).expect("folders");
+    let client = folders.install.join("sixm-client.dll");
+    fs::write(&client, common::dll("SixM", "0.1.0")).expect("a file");
+    let game = folder.join("game.exe");
+    fs::write(&game, "").expect("a file");
+    app.invoke_set_game(text(&game));
+    (shell, root)
+}
+
+#[test]
+fn a_copy_of_sixm_goes_after_the_question() {
+    let folder = folder("remove");
+    let (app, _window) = open();
+    let (shell, root) = with_client(&app, &folder);
+    let old = root.join("mods").join("SixM-Client.dll");
+    fs::create_dir_all(root.join("mods")).expect("a folder");
+    fs::write(&old, common::dll("SixM", "0.0.9")).expect("a file");
+    app.invoke_look_at_copies();
+    shell.finish_jobs();
+    let copies: Vec<_> = app.get_copies().iter().collect();
+    assert_eq!(copies.len(), 2);
+    assert!(copies[0].wins && copies[0].ours && !copies[0].installed);
+    assert_eq!(app.get_versions().client.value, "0.1.0");
+
+    // It would run in the place of the installed one.
+    app.invoke_connect("play.example.net".into());
+    shell.finish_jobs();
+    let trouble = app.get_trouble();
+    assert_eq!(
+        (trouble.problem, trouble.details),
+        (Problem::Shadowed, text(&old))
+    );
+
+    app.invoke_remove_copy(copies[0].clone());
+    assert!(old.exists(), "only asked so far");
+    app.invoke_agreed(app.get_ask());
+    shell.finish_jobs();
+    assert!(!old.exists());
+    assert_eq!(app.get_copies().row_count(), 1);
+
+    app.invoke_take_away();
+    app.invoke_agreed(app.get_ask());
+    shell.finish_jobs();
+    assert_eq!(app.get_copies().row_count(), 0);
+    app.invoke_connect("play.example.net".into());
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::NoClient);
+    assert_eq!(app.get_screen(), Screen::Home);
+}
+
+/// Tests that start a program take turns: Linux does not run a file while another process has it open
+/// for writing, and a process that starts has the files of all threads open for a moment.
+#[cfg(unix)]
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The program of the layer as a script that does what the test needs.
+#[cfg(unix)]
+fn plays(root: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let program = root.join("bin").join("larp.exe");
+    fs::write(&program, format!("#!/bin/sh\n{script}\n")).expect("a file");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("may run");
+}
+
+/// Writes what the client would, and lets the launcher look until `is_seen`.
+#[cfg(unix)]
+fn wait(shell: &Rc<Shell>, what: &str, is_seen: impl Fn(&App) -> bool) {
+    let started = std::time::Instant::now();
+    shell.finish_jobs();
+    while !is_seen(&shell.app()) {
+        assert!(started.elapsed().as_secs() < 20, "never seen: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        shell.look_at_journey();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trip_from_the_button_to_the_server_and_back() {
+    let _turn = TURN.lock();
+    let folder = folder("trip");
+    let (app, _window) = open();
+    let (shell, root) = with_client(&app, &folder);
+    // It ends as soon as the test takes the file away, and says how it was called.
+    plays(
+        &root,
+        "echo \"$@\" > called; pwd >> called; while [ -e called ]; do sleep 0.02; done",
+    );
+    let file = folder.join("status").join("sixm-client.json");
+    fs::create_dir_all(folder.join("status")).expect("a folder");
+    fs::write(&file, "of an earlier start").expect("a file");
+
+    app.invoke_connect("play.example.net:7".into());
+    assert_eq!(app.get_screen(), Screen::Progress);
+    assert_eq!(app.get_trip().leg, Leg::Files);
+    wait(&shell, "the start", |app| app.get_trip().leg == Leg::Client);
+    assert!(!file.exists());
+    assert_eq!(app.get_last().address, "play.example.net:7");
+    let called = root.join("called");
+    wait(&shell, "the call", |_| {
+        fs::read_to_string(&called).is_ok_and(|it| it.lines().count() == 2)
+    });
+    let call = fs::read_to_string(&called).expect("a file");
+    let game = folder.join("game.exe");
+    assert!(
+        call.starts_with(&format!("run {} --execute\n", game.display())),
+        "{call}"
+    );
+    assert!(
+        call.trim_end().ends_with("larp-amd-4.7.4"),
+        "in the folder of the layer: {call}"
+    );
+
+    let report = |phase: &str, server: &str| {
+        let client = shell
+            .in_use()
+            .expect("a layer")
+            .2
+            .install
+            .join("sixm-client.dll");
+        let pid = shell.state().journey.as_ref().expect("a journey").pid();
+        let status = serde_json::json!({
+            "schema": 1, "phase": phase, "loader_state": "initialised", "pid": pid,
+            "written_unix_ms": 1, "dll_path": client, "dll_version": "0.1.0",
+            "host_profile": "larp-amd", "protocol_version": 1, "server_state": server,
+        });
+        fs::write(&file, status.to_string()).expect("a file");
+    };
+    report("image_found", "none");
+    wait(&shell, "the image", |app| app.get_trip().leg == Leg::Game);
+    assert!(
+        !app.get_trip().can_cancel,
+        "the game is not ours to close by accident"
+    );
+    report("in_game", "connecting");
+    wait(&shell, "the server", |app| {
+        app.get_trip().leg == Leg::Server
+    });
+    report("in_game", "connected");
+    wait(&shell, "the arrival", |app| {
+        app.get_trip().leg == Leg::Arrived
+    });
+
+    // Somewhere else, while the game runs: asked first, and never two games.
+    app.invoke_connect("192.0.2.10".into());
+    assert_eq!(app.get_ask().question, Question::Restart);
+    assert_eq!(app.get_trip().leg, Leg::Arrived);
+    app.set_ask(Ask::default());
+
+    fs::remove_file(&called).expect("a file");
+    wait(&shell, "the end", |app| !app.get_is_travelling());
+    assert_eq!(app.get_trouble().problem, Problem::None, "a game may end");
+    assert_eq!(app.get_screen(), Screen::Home);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_layer_that_ends_without_a_word_is_explained() {
+    let _turn = TURN.lock();
+    let folder = folder("silent");
+    let (app, _window) = open();
+    let (shell, root) = with_client(&app, &folder);
+    plays(&root, "echo 'no such option' >> play.log");
+    app.invoke_connect("play.example.net".into());
+    wait(&shell, "the end", |app| {
+        app.get_trouble().problem != Problem::None
+    });
+    let trouble = app.get_trouble();
+    assert_eq!(trouble.problem, Problem::DidNotLoad);
+    let folders = shell.in_use().expect("a layer").2.folders;
+    for folder in &folders {
+        assert!(
+            trouble.details.contains(&*folder.to_string_lossy()),
+            "{}",
+            trouble.details
+        );
+    }
+    assert!(trouble.details.contains("LARP_NO_MODS="));
+    assert!(
+        trouble.details.ends_with("no such option"),
+        "{}",
+        trouble.details
+    );
+    assert!(app.get_can_retry());
+
+    // The second try is one.
+    plays(&root, "exec sleep 20");
+    app.set_trouble(Trouble::default());
+    app.invoke_retry();
+    wait(&shell, "the start", |app| app.get_trip().leg == Leg::Client);
+    // Turning back ends what the launcher started.
+    app.invoke_cancel_trip();
+    assert!(shell.state().journey.is_none());
+    assert!(!app.get_is_travelling());
+    assert_eq!(app.get_screen(), Screen::Home);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_that_turns_mods_off_is_said_and_never_changed() {
+    let _turn = TURN.lock();
+    let folder = folder("switch");
+    let (app, _window) = open();
+    let _found = with_client(&app, &folder);
+    let mut places = places(&folder);
+    let switch = ("LARP_NO_MODS".to_owned(), "1".to_owned());
+    places.environment.variables.extend([switch]);
+    let shell = Shell::new(&app, places);
+    plays(&shell.in_use().expect("a layer").1, "exec sleep 20");
+    app.invoke_connect("play.example.net".into());
+    shell.finish_jobs();
+    let trouble = app.get_trouble();
+    assert_eq!(
+        (trouble.problem, &*trouble.details),
+        (Problem::ModsOff, "LARP_NO_MODS=1")
+    );
+    app.set_trouble(Trouble::default());
+    app.invoke_retry();
+    wait(&shell, "the start", |app| app.get_trip().leg == Leg::Client);
+    app.invoke_cancel_trip();
 }
 
 #[test]

@@ -5,20 +5,24 @@ mod jobs;
 mod layer;
 #[cfg(test)]
 mod tests;
+mod trip;
 
 use std::cell::{RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use sixm_common::Role;
+use sixm_layers::process::{ProcessProbe, SystemProbe};
 use sixm_layers::report::Report;
-use sixm_layers::{AddressError, Channel, ConnectTarget, Detection, Environment};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use sixm_layers::{AddressError, Channel, ConnectOrigin, ConnectTarget, Detection, Environment};
+use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::config::{Settings, SettingsFile, Unread};
 use crate::error::Error;
 use crate::screens::{connect, home};
-use crate::ui::{App, Ask, LayerState, Place, Problem, Question, Screen, Texts, Trouble};
+use crate::ui::{App, Ask, Place, Problem, Question, Screen, Texts, Trouble};
+use crate::wiring::trip::{Goal, Journey};
 
 /// Opens the window and stays until it is closed.
 pub fn run(link: Option<Result<ConnectTarget, AddressError>>) -> Result<(), Error> {
@@ -42,6 +46,8 @@ struct Places {
     exports: Vec<PathBuf>,
     /// Where layers are.
     environment: Environment,
+    /// Says which programs run.
+    probe: Arc<dyn ProcessProbe + Send + Sync>,
 }
 
 impl Places {
@@ -53,6 +59,7 @@ impl Places {
         Self {
             exports: exports.map(|it| it.join("exports")).collect(),
             environment: layer::environment(),
+            probe: Arc::new(SystemProbe),
             data,
         }
     }
@@ -63,6 +70,8 @@ struct Shell {
     app: slint::Weak<App>,
     places: Places,
     jobs: jobs::Jobs,
+    /// Runs while a game that this launcher started does.
+    look: Timer,
     state: RefCell<State>,
 }
 
@@ -74,6 +83,8 @@ struct State {
     has_searched: bool,
     /// Shown to the user, and not written yet.
     report: Option<Report>,
+    goal: Option<Goal>,
+    journey: Option<Journey>,
 }
 
 impl Shell {
@@ -85,12 +96,15 @@ impl Shell {
             app: app.as_weak(),
             places,
             jobs: jobs::Jobs::default(),
+            look: Timer::default(),
             state: RefCell::new(State {
                 file,
                 settings,
                 found: Vec::new(),
                 has_searched: false,
                 report: None,
+                goal: None,
+                journey: None,
             }),
         });
         app.set_usual_port(sixm_proto::DEFAULT_PORT.to_string().into());
@@ -123,7 +137,19 @@ impl Shell {
         let shell = Rc::clone(self);
         app.on_visited(move |screen| shell.visited(screen));
         let shell = Rc::clone(self);
-        app.on_connect(move |address| shell.connect(&address));
+        app.on_connect(move |address| {
+            let is_last = shell.app().get_last().address == address;
+            let origin = if is_last {
+                ConnectOrigin::Last
+            } else {
+                ConnectOrigin::Field
+            };
+            shell.connect(&address, origin);
+        });
+        let shell = Rc::clone(self);
+        app.on_cancel_trip(move || shell.turn_back());
+        let shell = Rc::clone(self);
+        app.on_retry(move || shell.retry());
         let shell = Rc::clone(self);
         app.on_star(move |address| {
             if let Ok(target) = address.parse() {
@@ -164,33 +190,10 @@ impl Shell {
         }
     }
 
-    /// Everything that has to be right before the game starts.
-    fn connect(&self, address: &str) {
-        let app = self.app();
-        let target: ConnectTarget = match address.trim().parse() {
-            Ok(target) => target,
-            Err(error) => {
-                app.set_is_address_wrong(true);
-                return self.trouble(Problem::BadAddress, "", error_text(error));
-            }
-        };
-        app.set_is_address_wrong(false);
-        let layer = app.get_layer();
-        match layer.state {
-            LayerState::Ready => {}
-            LayerState::Unsupported => {
-                return self.trouble(Problem::UnsupportedLayer, &layer.name, String::new());
-            }
-            _ => return self.trouble(Problem::NoLayer, "", layer.root.to_string()),
-        }
-        if !app.get_has_game() {
-            return self.trouble(Problem::NoGame, "", String::new());
-        }
-        self.change(|it| it.visit(&target));
-    }
-
     fn trouble(&self, problem: Problem, subject: &str, details: String) {
-        self.app().set_trouble(Trouble {
+        let app = self.app();
+        app.set_can_retry(false);
+        app.set_trouble(Trouble {
             problem,
             subject: subject.into(),
             details: details.into(),
@@ -288,7 +291,8 @@ impl Shell {
             }
             Question::RemoveCopy => self.remove_copy(PathBuf::from(ask.subject.as_str())),
             Question::TakeAway => self.take_away(),
-            Question::Link => self.connect(&ask.subject),
+            Question::Link => self.connect(&ask.subject, ConnectOrigin::Uri),
+            Question::Restart => self.restart(&ask.subject),
         }
     }
 
