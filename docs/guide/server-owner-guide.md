@@ -19,7 +19,7 @@ own. Its `README.md` says what it needs. Everything the server keeps is in `/var
 ```bash
 tar -xzf sixm-server-*-linux.tar.gz
 cd sixm-server-*-linux
-id sixm || sudo useradd --system --home-dir /var/lib/sixm --shell /usr/sbin/nologin sixm
+id -u sixm 2> /dev/null || sudo useradd --system --home-dir /var/lib/sixm --shell /usr/sbin/nologin sixm
 sudo install -d -o sixm -g sixm -m 0750 /var/lib/sixm
 sudo test -e /var/lib/sixm/config.toml || sudo install -o root -g sixm -m 0640 config.toml server.cfg /var/lib/sixm/
 sudo install -m 0755 sixm-server /usr/local/bin/
@@ -72,8 +72,8 @@ sudo journalctl -u sixm-server | grep fingerprint
 ```
 
 The same lines are in `/var/lib/sixm/logs/server/`, for 7 days and up to 200 MB (`retention_days` and `max_dir_mb`
-in `[log]`). A crash leaves a record in `/var/lib/sixm/dumps/`; the
-empty files there are starts that did not crash.
+in `[log]`). A crash leaves a record in
+`/var/lib/sixm/dumps/`; the empty files there are starts that did not crash.
 
 ### Console
 

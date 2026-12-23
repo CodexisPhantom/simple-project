@@ -7,7 +7,13 @@ state=/var/lib/sixm
 
 fail() {
     echo "FAILED: $*" >&2
-    sudo journalctl -u $unit | tail -n 60 >&2
+    sudo journalctl -u $unit | grep -v 'event="metrics"' | tail -n 40 >&2
+    for log in /tmp/bots.log /tmp/ninth.log /tmp/console.log; do
+        if [ -f $log ]; then
+            echo "--- $log" >&2
+            tail -n 30 $log >&2
+        fi
+    done
     exit 1
 }
 wait_for() {
