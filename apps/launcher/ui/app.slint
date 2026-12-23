@@ -2,8 +2,8 @@
 // over them when there is one.
 
 import { Theme } from "theme.slint";
-import { Words, Quiet, Head, Press, Mark, Shield, Tone } from "parts.slint";
-import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus } from "types.slint";
+import { Words, Quiet, Head, Press, Mark, Shield, Tone, Spinner } from "parts.slint";
+import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice } from "types.slint";
 import { Texts } from "texts.slint";
 import { Home } from "home.slint";
 import { Scene } from "scene.slint";
@@ -131,6 +131,11 @@ export component App inherits Window {
 
     in property <[Candidate]> candidates;
     in property <bool> is-searching;
+    in property <Waits> waits;
+    // Goes away by itself.
+    in-out property <Notice> notice;
+    // Since the start of the trip.
+    in-out property <int> seconds;
     in property <bool> is-ambiguous;
     in-out property <string> layer-folder;
 
@@ -197,8 +202,14 @@ export component App inherits Window {
         clipboard.text = text;
         clipboard.select-all();
         clipboard.copy();
+        root.notice = Notice.copied;
     }
 
+    Timer {
+        interval: 1s;
+        running: root.is-travelling && root.trip.leg != Leg.arrived;
+        triggered => { root.seconds += 1; }
+    }
     private property <bool> is-outside: root.screen == Screen.home || root.screen == Screen.progress;
     private property <length> horizon: root.height * 0.62;
     private property <bool> is-asked: root.trouble.problem != Problem.none || root.ask.question != Question.none;
@@ -292,10 +303,22 @@ export component App inherits Window {
                                 color: Theme.white;
                                 overflow: elide;
                             }
-                            Quiet {
-                                text: Texts.leg(root.trip.leg, root.layer.name);
-                                color: Theme.white;
-                                overflow: elide;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                if root.trip.leg != Leg.arrived: VerticalLayout {
+                                    alignment: center;
+                                    Spinner {
+                                        width: 12px;
+                                        height: 12px;
+                                        ink: Theme.white;
+                                    }
+                                }
+                                Quiet {
+                                    horizontal-stretch: 1;
+                                    text: Texts.leg(root.trip.leg, root.layer.name);
+                                    color: Theme.white;
+                                    overflow: elide;
+                                }
                             }
                         }
                     }
@@ -311,7 +334,11 @@ export component App inherits Window {
                             spacing: 12px;
                             VerticalLayout {
                                 alignment: center;
-                                Mark {
+                                if root.layer.state == LayerState.searching: Spinner {
+                                    width: 12px;
+                                    height: 12px;
+                                }
+                                if root.layer.state != LayerState.searching: Mark {
                                     tone: Texts.layer-tone(root.layer.state);
                                 }
                             }
@@ -369,6 +396,7 @@ export component App inherits Window {
                         found: root.candidates;
                         is-searching: root.is-searching;
                         is-ambiguous: root.is-ambiguous;
+                        is-looking: root.waits.folder;
                         folder <=> root.layer-folder;
                         game <=> root.game;
                         has-game: root.has-game;
@@ -380,6 +408,7 @@ export component App inherits Window {
                         forget => { root.forget-layer(); }
                     }
                     if root.screen == Screen.settings: Settings {
+                        is-taking-away: root.waits.taking-away;
                         layer: root.layer;
                         channel: root.channel;
                         check-on-start: root.check-on-start;
@@ -399,6 +428,7 @@ export component App inherits Window {
                         take-away => { root.take-away(); }
                     }
                     if root.screen == Screen.progress: Progress {
+                        seconds: root.seconds;
                         trip: root.trip;
                         layer: root.layer.name;
                         ground: root.horizon + 34px;
@@ -409,6 +439,7 @@ export component App inherits Window {
                         back => { root.go(Screen.home); }
                     }
                     if root.screen == Screen.diagnostics: Diagnostics {
+                        waits: root.waits;
                         folders: root.mods-folders;
                         copies: root.copies;
                         status: root.status;
@@ -429,6 +460,35 @@ export component App inherits Window {
         }
     }
 
+    if root.notice != Notice.none: Rectangle {
+        x: 216px + (root.width - 216px - self.width) / 2;
+        y: root.height - self.height - 20px;
+        width: said.preferred-width;
+        height: 40px;
+        border-radius: 20px;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.line;
+        accessible-role: AccessibleRole.text;
+        accessible-label: Texts.notice(root.notice);
+        said := HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 20px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Mark { tone: Tone.good; }
+            }
+            Words {
+                vertical-alignment: center;
+                text: Texts.notice(root.notice);
+            }
+        }
+        Timer {
+            interval: 4s;
+            triggered => { root.notice = Notice.none; }
+        }
+    }
     if root.ask.question != Question.none: AskDialog {
         ask: root.ask;
         dismissed => { root.ask = { question: Question.none, subject: "" }; }

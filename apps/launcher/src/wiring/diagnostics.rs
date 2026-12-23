@@ -13,7 +13,7 @@ use sixm_layers::{InstallPlan, ModsFolders, Shadowing, install, shadow, status};
 use super::{Shell, list};
 use crate::config;
 use crate::screens::{diagnostics, home};
-use crate::ui::{App, Ask, ClientStatus, Problem, Question};
+use crate::ui::{App, Ask, ClientStatus, Notice, Problem, Question};
 
 /// The lines of a log that fit the screen.
 const LINES: usize = 20;
@@ -52,6 +52,10 @@ impl Shell {
             let app = self.app();
             app.set_mods_folders(list(Vec::new()));
             app.set_copies(list(Vec::new()));
+            self.show_versions(|it| {
+                it.client = None;
+                it.has_looked = true;
+            });
             return;
         };
         let names = folders
@@ -59,11 +63,16 @@ impl Shell {
             .iter()
             .map(|it| it.to_string_lossy().as_ref().into());
         self.app().set_mods_folders(list(names.collect()));
+        self.wait(|it| it.copies = true);
         self.work(
             move || (shadow::scan(&folders, &[]), folders),
-            |shell, (found, folders)| match found {
-                Ok(found) => shell.show_copies(&found, &folders),
-                Err(error) => shell.failed(&error),
+            |shell, (found, folders)| {
+                shell.wait(|it| it.copies = false);
+                shell.show_versions(|it| it.has_looked = true);
+                match found {
+                    Ok(found) => shell.show_copies(&found, &folders),
+                    Err(error) => shell.failed(&error),
+                }
             },
         );
     }
@@ -89,6 +98,7 @@ impl Shell {
         let Some((profile, root, folders)) = self.in_use() else {
             return;
         };
+        let gone = path.to_string_lossy().as_ref().into();
         let probe = self.places.probe.clone();
         let job = move || {
             require_closed(&*probe, profile, &root)?;
@@ -105,9 +115,12 @@ impl Shell {
             tracing::info!(path = %path.display(), "copy removed");
             Ok(())
         };
+        self.wait(|it| it.removing = gone);
         self.work(job, |shell, done| {
-            if let Err(error) = done {
-                shell.failed(&error);
+            shell.wait(|it| it.removing = "".into());
+            match done {
+                Ok(()) => shell.app().set_notice(Notice::CopyRemoved),
+                Err(error) => shell.failed(&error),
             }
             shell.look_at_copies();
         });
@@ -123,9 +136,12 @@ impl Shell {
             require_closed(&*probe, profile, &root)?;
             install::uninstall(&InstallPlan::new(&folders), &[])
         };
+        self.wait(|it| it.taking_away = true);
         self.work(job, |shell, done| {
+            shell.wait(|it| it.taking_away = false);
             match done {
                 Ok(files) => {
+                    shell.app().set_notice(Notice::TakenAway);
                     tracing::info!(removed = ?files.removed, skipped = ?files.skipped, "SixM removed");
                     shell.change(|it| {
                         it.install = config::Install {
@@ -170,7 +186,9 @@ impl Shell {
         let request = self.report_request();
         self.app().set_report_written("".into());
         let job = move || report::collect(&request, SystemTime::now(), report::CAPS);
+        self.wait(|it| it.report = true);
         self.work(job, |shell, report| {
+            shell.wait(|it| it.report = false);
             let app = shell.app();
             app.set_has_dumps(report.entries().iter().any(report::Entry::is_binary));
             app.set_report_size(diagnostics::size(report.size()).into());
@@ -233,9 +251,11 @@ impl Shell {
             return;
         };
         let folders = self.places.exports.clone();
+        self.wait(|it| it.writing = true);
         self.work(
             move || report.write(&folders),
             |shell, written| {
+                shell.wait(|it| it.writing = false);
                 shell.drop_report();
                 match written {
                     Ok(path) => {

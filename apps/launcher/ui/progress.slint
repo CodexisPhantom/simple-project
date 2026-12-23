@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Arriving, Arrow, Words, Quiet, Button } from "parts.slint";
+import { Arriving, Arrow, Words, Quiet, Button, Spinner } from "parts.slint";
 import { Trip, Leg } from "types.slint";
 import { Texts } from "texts.slint";
 import { Gantry } from "scene.slint";
@@ -38,7 +38,7 @@ component Stop inherits Rectangle {
         border-radius: 10px;
         border-width: root.is-past || root.is-here ? 0px : 2px;
         border-color: #56626a;
-        background: root.is-past ? Theme.go : root.is-here ? Theme.white : transparent;
+        background: root.is-past ? Theme.go : transparent;
         animate background { duration: 300ms; }
         if root.is-past: Path {
             width: 10px;
@@ -50,11 +50,10 @@ component Stop inherits Rectangle {
             fill: transparent;
             commands: "M 1 6.5 L 4.5 10 L 11 2.5";
         }
-        if root.is-here: Rectangle {
-            width: 8px;
-            height: 8px;
-            border-radius: 4px;
-            background: Theme.sign;
+        if root.is-here: Spinner {
+            width: 20px;
+            height: 20px;
+            ink: Theme.white;
         }
     }
     Words {
@@ -71,6 +70,8 @@ component Stop inherits Rectangle {
 export component Progress inherits Arriving {
     in property <Trip> trip;
     in property <string> layer;
+    // Since the button.
+    in property <int> seconds;
     in property <length> ground;
     callback cancel();
     callback back();
@@ -156,6 +157,13 @@ export component Progress inherits Arriving {
                         vertical-alignment: center;
                         wrap: word-wrap;
                         text: root.trip.file != "" ? @tr("{0}, {1}%", root.trip.file, round(root.trip.done * 100)) : Texts.leg-note(root.trip.leg);
+                    }
+                    if root.trip.leg != Leg.arrived: Words {
+                        horizontal-stretch: 0;
+                        vertical-alignment: center;
+                        text: Texts.time(root.seconds);
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: @tr("Time since the start: {}", self.text);
                     }
                     VerticalLayout {
                         horizontal-stretch: 0;

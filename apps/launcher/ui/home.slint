@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Arriving, Words, Quiet, Button, Weight, Press, Mark, Arrow } from "parts.slint";
+import { Arriving, Words, Quiet, Button, Weight, Press, Mark, Arrow, Spinner } from "parts.slint";
 import { Layer, LayerState, Place, Versions, VersionRow, Verdict } from "types.slint";
 import { Texts } from "texts.slint";
 import { Gantry } from "scene.slint";
@@ -200,7 +200,11 @@ component Version inherits Rectangle {
                 horizontal-stretch: 0;
                 padding-top: 2px;
                 alignment: start;
-                Mark {
+                if root.of.verdict == Verdict.looking: Spinner {
+                    width: 12px;
+                    height: 12px;
+                }
+                if root.of.verdict != Verdict.looking: Mark {
                     tone: Texts.verdict-tone(root.of.verdict);
                 }
             }
@@ -321,6 +325,7 @@ export component Home inherits Arriving {
                         weight: Weight.main;
                         text: !root.is-ready ? (root.layer.state == LayerState.changed ? @tr("Check it") : @tr("Set up"))
                             : root.last.address == "" ? @tr("Choose a server") : @tr("Connect");
+                        is-busy: root.layer.state == LayerState.searching;
                         clicked => {
                             if !root.is-ready {
                                 root.setup();
