@@ -368,7 +368,7 @@ boundary of a cdylib is undefined; ADR-0020's "never resume"). The hook runs bef
 ## 4. The client status file (Q15)
 
 Path: `status\sixm-client.json`, one file, replaced atomically (write `…json.tmp`, then
-`MoveFileExW(MOVEFILE_REPLACE_EXISTING)`). The launcher deletes it before it starts the game, so
+rename it over the file). The launcher deletes it before it starts the game, so
 the file it reads afterwards is necessarily from the process it started.
 
 ```json
@@ -387,14 +387,25 @@ the file it reads afterwards is necessarily from the process it started.
   "loader_state": "initialised",
   "log_dir": "C:\\Users\\u\\AppData\\Local\\SixM\\logs\\client",
   "dump_dir": "C:\\Users\\u\\AppData\\Local\\SixM\\dumps",
-  "log_file": "sixm-client-15152.2026-01-01.log"
+  "log_file": "sixm-client-15152.2026-01-01.log",
+  "launch_nonce": "0b9f2f4e-5a53-4b1c-9d5e-0d8f3c1f6a11",
+  "server_address": "play.example.net:30210",
+  "server_state": "connected",
+  "last_error": null
 }
 ```
 
 `phase` moves `loading` → `image_found` → `game_api_ready` → `in_game` → `shutting_down`.
 `loader_state` is `initialising`, `initialised`, `inert_second_instance` (the per-process named
 mutex, Kerosene's lesson `src/instance.cpp:10-14`), `unsupported_build` (D12: refuse, do not
-guess) or `image_not_found`.
+guess) or `image_not_found`. The last two come with `last_error { code, message }`: `unknown-build`
+with the identity found and the known ones, `unusable-build-data` or `image-not-found`. A phase never
+goes back: `in_game` → `image_found` is refused with a warning. A second copy leaves the file of the
+first one alone and only writes its line to the log. `commit` is left out unless `SIXM_COMMIT` was set
+when the DLL was built.
+
+The three `launch_nonce`, `server_address` and `server_state` are launcher.md §9.2; without a launch file
+they are null, null and `none`. The codes of `last_error` for the connection are in the same place.
 
 The launcher compares `dll_path` with the file it installed, and `dll_version`/`commit` with the
 versions in the package it installed; it hashes the installed file itself rather than asking the
@@ -467,7 +478,10 @@ the console.
 
 Per-frame *cost of SixM work* is what D15 budgets, so it is measured as one number per frame at
 the two entry points we own (the carrier body and the present detour), not reconstructed from
-parts. RAM and bandwidth are sampled off the game thread because the sampling call is a syscall.
+parts. `sixm-host::tick::FrameCost` does it: each visit of the carrier and each present adds what it
+took, and the sum is recorded when the game is in another frame. `sixm_client_carrier_cost_ns` is a
+visit without its tick, so tick, carrier and present add up to the frame. The present detour does not
+call it before M7-005. RAM and bandwidth are sampled off the game thread because the sampling call is a syscall.
 
 ### 5.3 Server counters
 
@@ -519,7 +533,8 @@ One snapshot type, four writers:
    the bot read. Off the game thread (the host's sampler thread). The window over which the
    histograms' p50/p99 are computed is the same interval, which is the mechanism
    [performance.md](performance.md) B1 calls "logged every 10 s": one knob, set it to 10 000 for
-   that window.
+   that window. The client does so with `metrics::Window`; the line of the server still has its
+   histograms since the start, which the soak test reads.
 2. **Dev overlay.** `SIXM_OVERLAY=1`, developer builds only. `egui` in `sixm-host`, drawn in our
    present-hook composite pass after frame generation
    ([ADR-0019](decisions/0019-present-hook.md)) so it never smears; its own budget ≤ 100 µs per
@@ -1162,7 +1177,7 @@ Each step is one or two issues of size S or M.
 | 5 | Crash record + panic hook in `sixm-telemetry`; wired into server, bot, launcher, services | M0 | S |
 | 6 | `sixm-host` crash: VEH, crash thread, `MiniDumpWriteDump`, free-space guard, `loader_window` | M1 spike 1 | M |
 | 7 | Crash in the DLL under larp: end-to-end from spike 1's throwaway build; record the real dump size | M1 spike 1 | S |
-| 8 | Status file write + phases; launcher-side comparison and the stale-DLL dialog | M1 (write), M5 (read) | M |
+| 8 | Status file write + phases; launcher-side comparison and the stale-DLL dialog | M2 (write), M5 (read) | M |
 | 9 | Client timing brackets (`FrameCost`) for carrier and present; frame/tick/present histograms | M1 spike 3, completed M2 | S |
 | 10 | Server tick histogram and overrun counter | M3 | S |
 | 11 | `metrics` / `metrics watch` / `metrics json` console commands | M3 | S |

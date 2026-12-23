@@ -144,6 +144,20 @@ returns_cells = 1
 confidence = "reference"
 source = "natives.h:1082"
 
+[natives.GET_ENTITY_HEALTH]
+id = "0x158C3F087DC97878"
+args_cells = 2
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:996"
+
+[natives.SET_ENTITY_HEALTH]
+id = "0x742054EA53D89812"
+args_cells = 7
+returns_cells = 0
+confidence = "reference"
+source = "natives.h:1160"
+
 [natives.GET_ENTITY_COORDS]
 id = "0x6C660BB25792A0F9"
 args_cells = 3
@@ -221,6 +235,13 @@ returns_cells = 0
 confidence = "reference"
 source = "natives.h:3775"
 
+[natives.GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS]
+id = "0xEA19D1F9563AA0E3"
+args_cells = 2
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:7084"
+
 [natives.GET_PED_DESIRED_MOVE_BLEND_RATIO]
 id = "0x357AEC127AE82B59"
 args_cells = 2
@@ -241,6 +262,20 @@ args_cells = 4
 returns_cells = 1
 confidence = "reference"
 source = "natives.h:980"
+
+[natives.GET_FINAL_RENDERED_CAM_COORD]
+id = "0x13D4BE90ACAD1FDA"
+args_cells = 0
+returns_cells = 2
+confidence = "reference"
+source = "natives.h:538"
+
+[natives.GET_FINAL_RENDERED_CAM_ROT]
+id = "0x7A22D9359FD97A42"
+args_cells = 1
+returns_cells = 2
+confidence = "reference"
+source = "natives.h:542"
 
 [natives.REQUEST_MODEL]
 id = "0x9DB903CF05D701C5"

@@ -20,10 +20,10 @@ fn parses_1021_file() {
         ["PLAYER_PED_ID", "GET_FRAME_COUNT", "GET_ID_OF_THIS_THREAD"]
     );
     assert_eq!(data.native_id("PLAYER_PED_ID"), Some(0x6471_f11f_f69d_8a77));
-    assert_eq!(data.natives.len(), 25);
+    assert_eq!(data.natives.len(), 30);
     assert_eq!(
         data.unverified_natives(),
-        25,
+        30,
         "none was run in the game yet"
     );
     let player = &data.natives["PLAYER_PED_ID"];

@@ -405,7 +405,8 @@ leaves it ([services.md](services.md) §3.3). The model is **key pinning**:
 - The master list entry for a listed server carries that fingerprint; the client checks the
   presented certificate against it through a `quinn` `ServerCertVerifier`.
 - A direct connect to an address with no pinned fingerprint uses trust-on-first-use: the launcher
-  shows the fingerprint, the user confirms once, it is stored per `(host, port)`. The first attempt is
+  shows the fingerprint, the user confirms once, it is stored per `(host, port)` in `servers.txt` in the
+  data folder (`sixm-telemetry::paths::known_servers_file`). The first attempt is
   refused and reports the fingerprint; the client connects again once it is pinned. A *changed*
   fingerprint on a known server is a hard stop with both values shown — that is the case that
   matters.

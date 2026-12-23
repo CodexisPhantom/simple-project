@@ -1,11 +1,20 @@
 //! A synthetic PE image and a process that is no game, shared by the unit tests; never compiled into
 //! the crate.
 
-use std::cell::Cell;
+use std::cell::Cell as Counter;
 use std::collections::BTreeMap;
 
+use crate::build_data::BuildData;
+use crate::cell::{Cell, MAX_CELLS};
 use crate::image::Image;
+use crate::invoker::{Invoker, NativeContext};
+use crate::natives::Natives;
 use crate::raw::{Process, Region};
+use crate::scan::Bindings;
+
+/// The committed build data.
+pub(crate) const RAW: &str =
+    include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
 
 const E_LFANEW: usize = 0x80;
 const OPTIONAL_HEADER_LEN: usize = 0xf0;
@@ -134,16 +143,29 @@ pub(crate) const fn exception_dir_rva() -> usize {
     EXCEPTION_DIRECTORY_RVA
 }
 
+/// What a native of a test does with its context, its arguments and its return cells.
+pub(crate) type FakeNative = Box<dyn Fn(&NativeContext, &mut [Cell], &mut [Cell]) + Send>;
+
+/// What a function of the game does with two pointers.
+pub(crate) type FakeHelper = Box<dyn Fn(usize, usize) -> usize + Send>;
+
 /// A process with the memory a test gives it.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct FakeProcess {
     regions: BTreeMap<usize, (Vec<u8>, bool)>,
     /// Address of the thread local storage slots.
     pub slots: usize,
     /// What [`Process::call`] returns for each function.
     pub functions: BTreeMap<usize, usize>,
-    queries: Cell<u32>,
-    calls: Cell<u32>,
+    /// Functions that do more than that.
+    pub helpers: BTreeMap<usize, FakeHelper>,
+    /// The natives, by the address of their code.
+    pub natives: BTreeMap<usize, FakeNative>,
+    /// Number of the running thread.
+    pub thread: u32,
+    queries: Counter<u32>,
+    calls: Counter<u32>,
+    native_calls: Counter<u32>,
 }
 
 impl FakeProcess {
@@ -165,6 +187,11 @@ impl FakeProcess {
     /// How often a function of the game was called.
     pub fn calls(&self) -> u32 {
         self.calls.get()
+    }
+
+    /// How often a native was called.
+    pub fn native_calls(&self) -> u32 {
+        self.native_calls.get()
     }
 
     /// Writes `bytes` into a region.
@@ -208,21 +235,87 @@ impl Process for FakeProcess {
         self.slots
     }
 
-    unsafe fn call(&self, function: usize, _: usize, _: usize) -> usize {
+    unsafe fn call(&self, function: usize, first: usize, second: usize) -> usize {
         self.calls.set(self.calls.get() + 1);
+        if let Some(helper) = self.helpers.get(&function) {
+            return helper(first, second);
+        }
         self.functions[&function]
     }
+
+    fn thread(&self) -> u32 {
+        self.thread
+    }
+
+    unsafe fn call_native(&self, handler: usize, context: &mut NativeContext) {
+        // SAFETY: the invoker gives as many arguments as it says, and room for all return cells.
+        let (args, ret) = unsafe {
+            (
+                std::slice::from_raw_parts_mut(context.args, context.argc as usize),
+                std::slice::from_raw_parts_mut(context.ret, MAX_CELLS),
+            )
+        };
+        self.native_calls.set(self.native_calls.get() + 1);
+        self.natives[&handler](context, args, ret);
+    }
+}
+
+/// Address of the code of a native in every [`game`].
+pub(crate) fn native_address(name: &str) -> usize {
+    let data = BuildData::parse(RAW).expect("the committed file");
+    let index = data.natives.keys().position(|it| it == name);
+    0x1_4000_0000 + index.expect("in the file") * 16
+}
+
+/// A native of a test that only looks at its arguments and its return cells.
+pub(crate) type PlainNative = fn(&mut [Cell], &mut [Cell]);
+
+/// A game in the middle of a tick, on thread 1, with these natives and the required ones.
+pub(crate) fn game(natives: &[(&str, PlainNative)]) -> Invoker<FakeProcess> {
+    game_in(FakeProcess::default(), natives)
+}
+
+/// The same in a process that has memory already.
+pub(crate) fn game_in(
+    mut process: FakeProcess,
+    natives: &[(&str, PlainNative)],
+) -> Invoker<FakeProcess> {
+    let mut data = BuildData::parse(RAW).expect("the committed file");
+    data.scan.min_bound_natives = 0;
+    process.thread = 1;
+    for (name, native) in natives {
+        let native = *native;
+        let native: FakeNative = Box::new(move |_, args, ret| native(args, ret));
+        process.natives.insert(native_address(name), native);
+    }
+    let mut bindings = Bindings::new();
+    let required = [
+        &data.tick.carrier,
+        &data.tick.frame_gate,
+        &data.tick.thread_probe,
+        &data.spawn.ped.native,
+        &data.spawn.vehicle.native,
+    ];
+    for (name, native) in &data.natives {
+        if required.contains(&name) || natives.iter().any(|(it, _)| it == name) {
+            bindings.bind(native.id, native_address(name) as *const ());
+        }
+    }
+    let natives = Natives::resolve(&data, &bindings).expect("all that is required");
+    let mut invoker = Invoker::new(process, natives, &data.invoker);
+    // SAFETY: the natives are the ones of the test.
+    unsafe { invoker.enter() };
+    invoker
 }
 
 /// A script program as the committed build data describes it.
 pub(crate) mod script {
-    use super::FakeProcess;
+    use super::{FakeProcess, RAW};
     use crate::build_data::{BuildData, ProgramData};
     use crate::error::Result;
     use crate::memory::Memory;
     use crate::program::Program;
 
-    const RAW: &str = include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
     pub const IMAGE: usize = 0x1_4000_0000;
     pub const HEAP: usize = 0x2_0000_0000;
     const BLOCK: usize = HEAP + 0x1000;
