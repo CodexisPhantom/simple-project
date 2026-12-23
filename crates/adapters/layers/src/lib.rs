@@ -63,6 +63,7 @@ pub mod process;
 pub mod profile;
 #[cfg(feature = "install")]
 pub mod report;
+pub mod revocation;
 pub mod scan;
 pub mod shadow;
 #[cfg(feature = "install")]

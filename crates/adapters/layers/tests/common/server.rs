@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use sixm_layers::manifest::{ManifestSignature, ReleaseKeyCert, TrustAnchor};
+use sixm_layers::revocation::Revocations;
 use sixm_layers::update::{Body, UpdateSource};
 use sixm_layers::{Channel, FileDigest};
 use sixm_security::{SigningKey, Validity};
@@ -64,6 +65,21 @@ impl Server {
         files.insert(name.to_owned(), bytes.to_vec());
     }
 
+    /// Takes back the key that signs its manifests, with a signature of `by`.
+    pub fn revoke(&self, by: &SigningKey) {
+        let list = Revocations {
+            root: root().public_key().key_id(),
+            keys: vec![*release().public_key().as_bytes()],
+        }
+        .to_bytes();
+        let text = Revocations::to_text(&list, &by.sign(&list));
+        self.put("revoked.sig", text.as_bytes());
+    }
+
+    pub fn remove(&self, name: &str) {
+        self.files.lock().expect("no panic").remove(name);
+    }
+
     pub fn fail(&self, times: u32) {
         self.failures.store(times, Ordering::Relaxed);
     }
@@ -94,8 +110,12 @@ impl UpdateSource for Server {
     }
 }
 
-fn root() -> SigningKey {
+pub fn root() -> SigningKey {
     SigningKey::from_seed(&[1; 32])
+}
+
+pub fn release() -> SigningKey {
+    SigningKey::from_seed(&[2; 32])
 }
 
 /// The root key that signs for the server.
@@ -107,7 +127,7 @@ pub fn anchor() -> TrustAnchor {
 }
 
 fn sign(manifest: &[u8]) -> ManifestSignature {
-    let release = SigningKey::from_seed(&[2; 32]);
+    let release = release();
     let certificate = ReleaseKeyCert {
         root: root().public_key().key_id(),
         key: *release.public_key().as_bytes(),

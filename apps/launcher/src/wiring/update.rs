@@ -104,11 +104,19 @@ impl UpdateSource for Http {
         };
         let url = format!("{}/channels/{channel}/{name}", self.address);
         let answer = self.agent.get(&url).call();
-        let body = answer.map_err(ureq::Error::into_io)?.into_body();
+        let body = answer.map_err(into_io)?.into_body();
         Ok(Body {
             length: body.content_length(),
             reader: Box::new(body.into_reader()),
         })
+    }
+}
+
+/// Tells a file that is not there from a server that does not answer.
+fn into_io(error: ureq::Error) -> io::Error {
+    match error {
+        ureq::Error::StatusCode(404) => io::Error::new(io::ErrorKind::NotFound, error),
+        error => error.into_io(),
     }
 }
 
@@ -173,7 +181,7 @@ impl Update {
         let _turn = self.updates.turn();
         require_closed(&*self.probe, self.profile, &self.root)?;
         let own = own();
-        let (manifest, accepted) = fetch(&self.updates, self.channel, self.last)?;
+        let (manifest, accepted) = fetch(&self.updates, &self.data, self.channel, self.last)?;
         done.offer = Some(Offer::new(&manifest, accepted));
         manifest.client_for(&own)?;
 
@@ -220,7 +228,7 @@ impl Update {
     fn replace_launcher(&self, link: Option<String>, heard: &Sender<Heard>) -> Result<(), Error> {
         let _turn = self.updates.turn();
         require_closed(&*self.probe, self.profile, &self.root)?;
-        let (manifest, _) = fetch(&self.updates, self.channel, self.last)?;
+        let (manifest, _) = fetch(&self.updates, &self.data, self.channel, self.last)?;
         let launcher = manifest.launcher;
         // What is packed for Linux is no program yet (M10-008).
         let is_ours = |it: &&PlatformFile| it.target == TARGET && !it.file.ends_with(".tar.gz");
@@ -271,6 +279,7 @@ fn own() -> Version {
 
 fn fetch(
     updates: &Updates,
+    data: &Path,
     channel: Channel,
     last: Option<Accepted>,
 ) -> Result<(Manifest, Accepted), Error> {
@@ -280,7 +289,8 @@ fn fetch(
         now: SystemTime::now(),
         last,
     };
-    fetch_manifest(&*updates.source, &updates.anchors, &request)
+    let revoked = data.join("revoked-release-keys");
+    fetch_manifest(&*updates.source, &updates.anchors, &revoked, &request)
 }
 
 impl Shell {
@@ -316,9 +326,10 @@ impl Shell {
             return;
         };
         let (channel, last) = self.channel();
+        let data = self.places.data.clone();
         self.wait(|it| it.updates = true);
         self.work(
-            move || fetch(&updates, channel, last),
+            move || fetch(&updates, &data, channel, last),
             move |shell, offer| {
                 shell.wait(|it| it.updates = false);
                 let (manifest, accepted) = match offer {

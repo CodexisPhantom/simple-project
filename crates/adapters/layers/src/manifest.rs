@@ -57,6 +57,15 @@ pub enum ManifestError {
     /// The release key may not sign any more.
     #[error("the release key expired on {0}: update the launcher, or wait for a new manifest")]
     ReleaseKeyExpired(Date),
+    /// A root key took the release key back.
+    #[error("the release key {0} was revoked: wait for a new manifest")]
+    ReleaseKeyRevoked(KeyId),
+    /// The list of revoked release keys has another shape.
+    #[error("the list of revoked release keys cannot be read")]
+    RevocationFile,
+    /// The root key did not sign that list.
+    #[error("the root key {0} did not sign the list of revoked release keys")]
+    Revocation(KeyId),
     /// The manifest is not what the release key signed.
     #[error("the manifest is not the one that was signed")]
     Signature,
@@ -109,6 +118,16 @@ pub struct TrustAnchor {
 }
 
 impl TrustAnchor {
+    /// The one with this id that the launcher `own` trusts.
+    pub(crate) fn find<'a>(
+        anchors: &'a [Self],
+        id: KeyId,
+        own: &Version,
+    ) -> Result<&'a Self, ManifestError> {
+        let anchor = anchors.iter().find(|it| it.is(id, own));
+        anchor.ok_or(ManifestError::UnknownRoot(id))
+    }
+
     fn is(&self, id: KeyId, own: &Version) -> bool {
         let is_retired = self.retires_after.as_ref().is_some_and(|last| own > last);
         !is_retired && PublicKey::from_bytes(&self.key).is_ok_and(|key| key.key_id() == id)
@@ -194,6 +213,7 @@ impl ManifestSignature {
         &self,
         manifest: &[u8],
         anchors: &[TrustAnchor],
+        revoked: &[[u8; 32]],
         own: &Version,
         now: OffsetDateTime,
     ) -> Result<(), ManifestError> {
@@ -202,10 +222,13 @@ impl ManifestSignature {
             key,
             validity,
         } = self.certificate;
-        let anchor = anchors.iter().find(|it| it.is(root, own));
-        let anchor = anchor.ok_or(ManifestError::UnknownRoot(root))?;
+        let anchor = TrustAnchor::find(anchors, root, own)?;
         verify_detached(&anchor.key, &self.certificate.to_bytes(), &self.by_root)
             .map_err(|_| ManifestError::Certificate(root))?;
+        if revoked.contains(&key) {
+            let id = PublicKey::from_bytes(&key).map_err(|_| ManifestError::Signature)?;
+            return Err(ManifestError::ReleaseKeyRevoked(id.key_id()));
+        }
         // A clock before 1970 is wrong, and no key is that old.
         let now = u64::try_from(now.unix_timestamp()).unwrap_or(0);
         validity.check(now, MAX_CLOCK_SKEW_SECS).map_err(|_| {
@@ -365,14 +388,16 @@ pub struct Request<'a> {
 /// Reads a manifest that one of `anchors` vouches for, if it may be installed from now.
 ///
 /// `bytes` is `manifest.toml` and `signature` is `manifest.toml.sig`, both as they were served.
+/// `revoked` are the release keys that sign nothing any more.
 pub fn verify(
     bytes: &[u8],
     signature: &[u8],
     anchors: &[TrustAnchor],
+    revoked: &[[u8; 32]],
     request: &Request<'_>,
 ) -> Result<Manifest, ManifestError> {
     let now = OffsetDateTime::from(request.now);
-    ManifestSignature::parse(signature)?.check(bytes, anchors, request.own, now)?;
+    ManifestSignature::parse(signature)?.check(bytes, anchors, revoked, request.own, now)?;
     let manifest = Manifest::parse(bytes)?;
     if manifest.channel != request.channel {
         return Err(ManifestError::Channel {
