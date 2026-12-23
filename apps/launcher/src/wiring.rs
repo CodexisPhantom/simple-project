@@ -21,7 +21,8 @@ use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::config::{Settings, SettingsFile, Unread};
 use crate::error::Error;
-use crate::screens::{connect, home};
+use crate::screens::connect;
+use crate::screens::home::{self, Known};
 use crate::ui::{App, Ask, Place, Problem, Question, Screen, Texts, Trouble};
 use crate::wiring::trip::{Goal, Journey};
 
@@ -30,6 +31,7 @@ pub fn run(link: Option<&str>) -> Result<(), Error> {
     let app = App::new()?;
     let shell = Shell::new(&app, Places::of_this_user());
     shell.find_layer();
+    shell.look_at_status();
     shell.listen_to_links();
     if let Some(link) = link {
         shell.follow(link);
@@ -85,6 +87,7 @@ struct State {
     has_searched: bool,
     /// Shown to the user, and not written yet.
     report: Option<Report>,
+    known: Known,
     goal: Option<Goal>,
     journey: Option<Journey>,
 }
@@ -106,12 +109,13 @@ impl Shell {
                 found: Vec::new(),
                 has_searched: false,
                 report: None,
+                known: Known::default(),
                 goal: None,
                 journey: None,
             }),
         });
         app.set_usual_port(sixm_proto::DEFAULT_PORT.to_string().into());
-        app.set_versions(home::versions());
+        shell.show_versions(|_| {});
         shell.show_settings();
         if let Some(why) = unread {
             let why = match why {
@@ -191,6 +195,16 @@ impl Shell {
             }
             _ => {}
         }
+    }
+
+    /// Learns something about the versions, and shows them.
+    fn show_versions(&self, learn: impl FnOnce(&mut Known)) {
+        let versions = {
+            let known = &mut self.state().known;
+            learn(known);
+            home::versions(known)
+        };
+        self.app().set_versions(versions);
     }
 
     fn trouble(&self, problem: Problem, subject: &str, details: String) {

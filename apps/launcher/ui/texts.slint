@@ -97,16 +97,18 @@ export global Texts {
         if verdict == Verdict.current { return @tr("Up to date"); }
         if verdict == Verdict.newer-available { return @tr("{} is available", other); }
         if verdict == Verdict.stale { return @tr("{} runs in the game", other); }
-        if verdict == Verdict.refused { return @tr("The server speaks {}", other); }
-        if verdict == Verdict.differs { return @tr("Tested with {}", other); }
+        if verdict == Verdict.refused { return other == "" ? @tr("The server refuses it") : @tr("The server speaks {}", other); }
+        if verdict == Verdict.differs { return @tr("Changed since last time"); }
         if verdict == Verdict.missing { return @tr("Not installed"); }
+        if verdict == Verdict.unsupported { return @tr("Not supported yet"); }
+        if verdict == Verdict.not-started { return @tr("Not started yet"); }
         ""
     }
 
     public pure function verdict-tone(verdict: Verdict) -> Tone {
         if verdict == Verdict.current { return Tone.good; }
-        if verdict == Verdict.unknown { return Tone.calm; }
-        if verdict == Verdict.refused || verdict == Verdict.missing { return Tone.bad; }
+        if verdict == Verdict.unknown || verdict == Verdict.not-started { return Tone.calm; }
+        if verdict == Verdict.refused || verdict == Verdict.missing || verdict == Verdict.unsupported { return Tone.bad; }
         Tone.warn
     }
 
@@ -114,6 +116,7 @@ export global Texts {
         if state == LayerState.ready { return @tr("Ready"); }
         if state == LayerState.searching { return @tr("Looking for layers"); }
         if state == LayerState.unsupported { return @tr("Not supported"); }
+        if state == LayerState.updated { return @tr("Updated since last time"); }
         if state == LayerState.changed { return @tr("Changed since last time"); }
         if state == LayerState.chosen-missing { return @tr("Not found any more"); }
         @tr("Not chosen yet")

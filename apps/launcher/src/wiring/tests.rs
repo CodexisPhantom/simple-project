@@ -170,6 +170,13 @@ fn the_first_start_finds_the_layer_and_the_second_knows_it() {
     fs::remove_file(root.join("bindings.ini")).expect("gone");
     shell.find_layer();
     shell.finish_jobs();
+    assert_eq!(app.get_layer().state, LayerState::Updated);
+    assert_eq!(app.get_versions().layer.verdict, Verdict::Differs);
+    // Another layer in the same folder is a question for the user.
+    fs::remove_file(root.join("launcher.cmd")).expect("gone");
+    fs::write(root.join("LICENSE.txt"), "").expect("a file");
+    shell.find_layer();
+    shell.finish_jobs();
     assert_eq!(app.get_layer().state, LayerState::Changed);
     assert_eq!(app.get_candidates().row_count(), 1, "what is there now");
     fs::remove_dir_all(&root).expect("gone");
@@ -372,6 +379,7 @@ fn a_trip_from_the_button_to_the_server_and_back() {
     wait(&shell, "the arrival", |app| {
         app.get_trip().leg == Leg::Arrived
     });
+    assert_eq!(app.get_versions().protocol.value, "1");
 
     // Somewhere else, while the game runs: asked first, and never two games.
     app.invoke_connect("192.0.2.10".into());

@@ -349,6 +349,12 @@ Five versions matter and each has one source:
 | Game build | the DLL, D12 | the DLL refuses to start and reports `loader_state = unsupported_build` |
 | Protocol | `sixm-proto`, checked at handshake | server rejects; the launcher shows the server's reason |
 
+Home shows the five side by side (`screens/home.rs`). A row without a comparison says only its value: the
+launcher and the client have none before a manifest was accepted. The game build and the protocol come
+from the last status file and read "Not started yet" without one, and a client that is not the one which
+wrote that file marks the state as stale. A layer with other files than when it was chosen is "changed since
+last time", and Play stays enabled; another layer in the same folder asks for a new choice (§4).
+
 ### 7.1 Manifest and signature
 
 The channel manifest is TOML, published as two files: `channels/<channel>/manifest.toml` and
