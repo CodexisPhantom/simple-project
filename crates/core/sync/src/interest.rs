@@ -41,6 +41,8 @@ pub struct InterestSet {
     diff: InterestDiff,
     neighbors: Vec<Neighbor>,
     ranked: Vec<Neighbor>,
+    /// The nearest of each kind.
+    nearest: Vec<Neighbor>,
     /// What the client cannot show, and until when it is left out.
     excluded: Vec<(EntityId, Tick)>,
 }
@@ -63,6 +65,7 @@ impl InterestSet {
             neighbors: Vec::with_capacity(room),
             excluded: Vec::with_capacity(EXCLUDED),
             ranked: Vec::with_capacity(2 * room),
+            nearest: Vec::with_capacity(room),
         }
     }
 
@@ -73,7 +76,8 @@ impl InterestSet {
         turn.is_multiple_of(self.config.every_ticks.max(1))
     }
 
-    /// The entities of the set, most important first.
+    /// The entities of the set, most important first: those the player is involved with, then the
+    /// others by distance, whatever they are. A snapshot that gets too long leaves out the last.
     pub fn members(&self) -> &[EntityId] {
         &self.members
     }
@@ -100,6 +104,7 @@ impl InterestSet {
         self.other.clear();
         self.add_involved(world, occupants, viewer);
         let involved = self.other.len();
+        self.nearest.clear();
         for (kind, limit) in [
             (EntityKind::Ped, self.n_ped),
             (EntityKind::Vehicle, self.n_vehicle),
@@ -108,6 +113,9 @@ impl InterestSet {
             let taken = self.other[..involved].iter().filter(of_kind).count();
             self.add_nearest(world, viewer, kind, limit.saturating_sub(taken));
         }
+        self.nearest.sort_unstable();
+        self.other
+            .extend(self.nearest.iter().map(|found| found.entity));
         std::mem::swap(&mut self.members, &mut self.other);
 
         self.diff.entered.clear();
@@ -222,8 +230,7 @@ impl InterestSet {
                 && !is_excluded(excluded, candidate.entity)
         });
         self.ranked.sort_unstable();
-        self.other
-            .extend(self.ranked.iter().take(room).map(|found| found.entity));
+        self.nearest.extend(self.ranked.iter().take(room));
     }
 
     /// Leaves the nearest entities that are not in the set yet in `neighbors`.
