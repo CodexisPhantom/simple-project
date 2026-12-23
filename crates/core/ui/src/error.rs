@@ -16,6 +16,9 @@ pub enum Error {
     /// A UI configuration value is outside its supported range.
     #[error("invalid UI configuration: {0}")]
     InvalidConfig(String),
+    /// What draws the pages cannot do what it is told.
+    #[error("{0}")]
+    Backend(String),
     /// The shared `sixm-common` config loader failed.
     #[error("config load failed: {0}")]
     Config(#[from] sixm_common::Error),
