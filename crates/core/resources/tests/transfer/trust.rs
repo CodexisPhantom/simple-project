@@ -4,8 +4,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use sixm_resources::config::server_cfg::TrustedKey;
 use sixm_resources::{ClientTrust, Config, Offer, PackageSignature, Reason, Tier};
+use sixm_security::ResourceMode::{Developer, Strict};
 use sixm_security::SigningKey;
-use sixm_security::admission::AdmissionMode::{Developer, Offline};
 
 use crate::harness::{Joined, Link, Player, Server, names};
 
@@ -57,7 +57,7 @@ async fn the_player_or_the_operator_vouches_for_a_publisher() {
     let silent = server.offer();
 
     // Known to neither.
-    let joined = player.join_over(&link, &silent, Offline).await;
+    let joined = player.join_over(&link, &silent, Strict).await;
     assert!(
         why(&joined).contains("neither you nor the operator"),
         "{joined:?}"
@@ -66,20 +66,20 @@ async fn the_player_or_the_operator_vouches_for_a_publisher() {
     assert_eq!(joined.ready[0].tier, Tier::Developer);
 
     // The statement of the operator, which counts only from the server the player pinned.
-    let joined = player.join_over(&link, &vouched, Offline).await;
+    let joined = player.join_over(&link, &vouched, Strict).await;
     assert_eq!(joined.ready[0].tier, Tier::Operator(key_id));
     let elsewhere = Link::new().await;
-    for mode in [Offline, Developer] {
+    for mode in [Strict, Developer] {
         let joined = player.join_over(&elsewhere, &vouched, mode).await;
         assert!(why(&joined).contains("is not of this server"), "{joined:?}");
     }
 
     // The player's own list.
     player.trust = publishers(&publisher(), "");
-    let joined = player.join_over(&link, &silent, Offline).await;
+    let joined = player.join_over(&link, &silent, Strict).await;
     assert_eq!(joined.ready[0].tier, Tier::Publisher(key_id));
     player.trust = publishers(&publisher(), "revoked = true\n");
-    let joined = player.join_over(&link, &vouched, Offline).await;
+    let joined = player.join_over(&link, &vouched, Strict).await;
     assert!(why(&joined).contains("revoked"), "{joined:?}");
 }
 
@@ -131,14 +131,14 @@ async fn a_package_without_a_signature_is_the_word_of_the_server() {
     let offer: Offer = server.offer();
     let mut player = Player::new("unsigned");
     let link = Link::new().await;
-    let joined = player.join_over(&link, &offer, Offline).await;
+    let joined = player.join_over(&link, &offer, Strict).await;
     assert_eq!(joined.ready[0].tier, Tier::Server);
     let joined = player.join_over(&link, &offer, Developer).await;
     assert_eq!(joined.ready[0].tier, Tier::Developer);
 
     // Unless the player knows whose it has to be.
     player.trust = publishers(&publisher(), "resources = [\"phone\"]\n");
-    let joined = player.join_over(&link, &offer, Offline).await;
+    let joined = player.join_over(&link, &offer, Strict).await;
     assert!(
         why(&joined).contains("you trust only its publisher"),
         "{joined:?}"
@@ -150,7 +150,7 @@ async fn a_package_without_a_signature_is_the_word_of_the_server() {
     let mine = SigningKey::from_seed(&[9; 32]);
     player.trust = publishers(&mine, "resources = [\"phone\"]\n");
     let (offer, _) = server.offer_with(Some(&link.identity), &Config::default());
-    let joined = player.join_over(&link, &offer, Offline).await;
+    let joined = player.join_over(&link, &offer, Strict).await;
     assert!(
         why(&joined).contains("is not the publisher you trust"),
         "{joined:?}"

@@ -12,9 +12,9 @@ use sixm_net::record::{
     Recording, Replay, ReplayOutcome, Step,
 };
 use sixm_net::{
-    AdmissionMode, AdmissionPolicy, CertificateVerifier, Closed, ConnectionLike, DevAuth,
-    NetConfig, NetError, QuinnConnection, QuinnTransport, Rejection, ServerIdentity,
-    SessionRegistry, Stream, Transport, VerifiedIdentity,
+    AdmissionPolicy, CertificateVerifier, Closed, ConnectionLike, DevAuth, NetConfig, NetError,
+    QuinnConnection, QuinnTransport, Rejection, ServerIdentity, SessionRegistry, Stream, Transport,
+    VerifiedIdentity,
 };
 use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL, alpn};
 use sixm_telemetry::{Clock, VirtualClock};
@@ -51,10 +51,6 @@ impl CertificateVerifier for AnyCertificate {
 struct OpenPolicy;
 
 impl AdmissionPolicy for OpenPolicy {
-    fn mode(&self) -> AdmissionMode {
-        AdmissionMode::Developer
-    }
-
     fn capacity(&self) -> Option<usize> {
         None
     }
@@ -150,7 +146,7 @@ async fn record(file: &TempFile) {
     let addr = listener.local_addr().expect("address");
     let registry = Mutex::new(SessionRegistry::new(
         config.clone(),
-        Box::new(DevAuth::default()),
+        Box::new(DevAuth),
         Box::new(OpenPolicy),
         Arc::clone(&clock) as Arc<dyn Clock>,
     ));

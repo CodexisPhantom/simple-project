@@ -53,7 +53,7 @@ docs/plan/
                      figures are marked "to measure"; M9 compares against this file
   launcher.md        layer detection (larp, forks, VIctory), install into the mods folder (D2),
                      version checks, update channel, direct connect, log and crash-dump export
-  services.md        own accounts (D8), license keys and developer mode (D9), master list and
+  services.md        own accounts (D8), open servers (ADR-0041), master list and
                      heartbeat, offline/LAN mode, what a fork can and cannot bypass
   game-adapter.md    how sixm-host and sixm-gta6 work: image discovery, build identification
                      (D12), build data format (TOML schema), native table scan, invoker, script
@@ -127,7 +127,7 @@ Alternatives rejected (one line each). Each ADR cites its sources.
   debugger and headless resource tests may move to a later milestone if the plan needs it.
 - **M7 — UI v1**: `sixm-ui-cef`, the script <-> UI bridge, UI pages provided by resources, focus
   and input routing, lazy start, install layout.
-- **M8 — Central services**: own accounts, license keys and developer mode, master list,
+- **M8 — Central services**: own accounts, join tickets, master list,
   heartbeat, server browser in the launcher.
 - **M9 — Scale**: data-oriented world, spatial interest management, bandwidth budgets, load tests
   with `sixm-bot` that step up until a D15 budget breaks; publish the curve (players vs tick time

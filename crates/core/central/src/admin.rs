@@ -2,21 +2,21 @@
 //! (services.md §13).
 
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::StatusCode;
-use axum::middleware::{from_fn_with_state, map_response};
+use axum::middleware::{Next, from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::post;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
 
 use crate::Result;
 use crate::account::{internal_error, json_error, json_rejection_error, no_store};
 use crate::app::AppState;
-use crate::license::administrator;
-use crate::session::Body;
+use crate::session::{Body, bearer_text};
 
 pub(crate) fn router(state: &AppState) -> Router<AppState> {
     Router::new()
@@ -25,6 +25,23 @@ pub(crate) fn router(state: &AppState) -> Router<AppState> {
         .route_layer(from_fn_with_state(state.clone(), administrator))
         .layer(DefaultBodyLimit::max(state.max_auth_body_bytes))
         .layer(map_response(no_store))
+}
+
+/// Lets a request through if it has the admin token.
+pub(crate) async fn administrator(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(token) = bearer_text(request.headers()) else {
+        return json_error(StatusCode::UNAUTHORIZED, "admin_token_required");
+    };
+    // Two hashes are compared: the time tells nothing about the token.
+    if state.admin_token != Some(Sha256::digest(token).into()) {
+        tracing::warn!(event = "admin_refused", "a request had a wrong admin token");
+        return json_error(StatusCode::FORBIDDEN, "wrong_admin_token");
+    }
+    next.run(request).await
 }
 
 /// Whose sessions end.
@@ -130,12 +147,6 @@ async fn data_of(state: &AppState, email: &str) -> Result<Option<Value>> {
              'mails', (SELECT coalesce(json_agg(it ORDER BY it.created_at), '[]') FROM ( \
                  SELECT to_address, template, created_at, sent_at \
                  FROM account.mail_job WHERE to_address = a.email) it), \
-             'licenses', (SELECT coalesce(json_agg(it ORDER BY it.issued_at), '[]') FROM ( \
-                 SELECT l.id, l.operator_email, l.status, l.max_players, l.issued_at, l.expires_at, \
-                     l.revoked_at, l.revoke_reason, s.name, s.address, s.region, s.tags, s.info, \
-                     s.first_seen_at, s.last_heartbeat_at, s.observed_ip \
-                 FROM license.license l LEFT JOIN listing.server s ON s.id = l.id \
-                 WHERE l.operator_email = a.email AND a.email_verified_at IS NOT NULL) it), \
              'server_reports', (SELECT coalesce(json_agg(it ORDER BY it.created_at), '[]') FROM ( \
                  SELECT server_id, category, text, created_at \
                  FROM listing.server_report WHERE reporter_account_id = a.id) it), \

@@ -75,7 +75,7 @@ async fn thousand_mints_have_distinct_nonces() {
 #[tokio::test]
 async fn session_token_never_in_response() {
     let state = services();
-    let (_, key) = state.keys.newest(KeyPurpose::Auth).expect("key");
+    let (_, key) = state.keys.newest().expect("key");
     let token = SESSION.encode(&key);
     let answer = sign_ticket(&state, &SESSION, [7; PUBLIC_KEY_LEN]).expect("a ticket");
     let body = serde_json::to_value(&answer).expect("JSON");
@@ -111,17 +111,6 @@ async fn refusal_is_audited_once() {
             403,
             r#"{"error":"email_not_verified"}"#,
         ),
-        (Reason::NoLicense, 403, r#"{"error":"server_not_licensed"}"#),
-        (
-            Reason::LicenseRevoked,
-            403,
-            r#"{"error":"license_revoked"}"#,
-        ),
-        (
-            Reason::LicenseExpired,
-            403,
-            r#"{"error":"license_expired"}"#,
-        ),
         (
             Reason::ServerFull(64),
             409,
@@ -135,10 +124,7 @@ async fn refusal_is_audited_once() {
             .with_ansi(false)
             .with_writer(move || writer.clone())
             .finish();
-        let refusal = Refusal::Gate {
-            reason,
-            license: Some("license-7".to_owned()),
-        };
+        let refusal = Refusal::Gate(reason);
         let response = tracing::subscriber::with_default(subscriber, || refusal.answer(&SESSION));
         assert_eq!(response.status(), status);
         let answer = to_bytes(response.into_body(), 1024).await.expect("body");
@@ -149,7 +135,6 @@ async fn refusal_is_audited_once() {
         for part in [
             "ticket_refused".to_owned(),
             format!("account={:032x}", SESSION.account),
-            "license=\"license-7\"".to_owned(),
             format!("reason={reason:?}"),
         ] {
             assert!(log.contains(&part), "{part} is not in {log}");

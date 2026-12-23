@@ -16,7 +16,7 @@ use sixm_resources::{
     Advert, ClientPackage, ClientTrust, Config, Digest, Failure, Fetched, Installed, NotOffered,
     Offer, Session, TrustPolicy, Uploads, fetch,
 };
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 use sixm_security::{CapabilitySet, SigningKey};
 use sixm_telemetry::SystemClock;
 use tokio::sync::mpsc;
@@ -270,7 +270,7 @@ impl Player {
         std::fs::read_to_string(path).expect("an error")
     }
 
-    pub fn session(&self, link: &Link, mode: AdmissionMode) -> Joining {
+    pub fn session(&self, link: &Link, mode: ResourceMode) -> Joining {
         let (adverts, heard) = mpsc::channel(64);
         let (out, fetched) = mpsc::channel(64);
         let session = Session {
@@ -293,11 +293,11 @@ impl Player {
 
     /// Joins a server with this offer, and stays until each package runs or failed.
     pub async fn join(&self, offer: &Offer) -> Joined {
-        self.join_over(&Link::new().await, offer, AdmissionMode::Offline)
+        self.join_over(&Link::new().await, offer, ResourceMode::Strict)
             .await
     }
 
-    pub async fn join_over(&self, link: &Link, offer: &Offer, mode: AdmissionMode) -> Joined {
+    pub async fn join_over(&self, link: &Link, offer: &Offer, mode: ResourceMode) -> Joined {
         let mut session = self.session(link, mode);
         session.offer(offer).await;
         session.until(offer.adverts().count()).await;
@@ -306,7 +306,7 @@ impl Player {
 
     /// The same, where the server tells something else than it offers.
     pub async fn hear(&self, link: &Link, advert: &Advert, offer: &Offer) -> Joined {
-        let mut session = self.session(link, AdmissionMode::Offline);
+        let mut session = self.session(link, ResourceMode::Strict);
         session.uploads.offer(offer);
         session.tell(advert.pages().expect("pages")).await;
         session.until(1).await;

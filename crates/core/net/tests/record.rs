@@ -11,8 +11,8 @@ use sixm_net::record::{
     CaptureRole, RecordConfig, RecordError, RecordHeader, RecordKind, RecordReader, Recording,
 };
 use sixm_net::{
-    AdmissionMode, AdmissionPolicy, CertificateVerifier, ConnectionLike, DevAuth, NetConfig,
-    QuinnTransport, Rejection, ServerIdentity, SessionRegistry, Transport, VerifiedIdentity,
+    AdmissionPolicy, CertificateVerifier, ConnectionLike, DevAuth, NetConfig, QuinnTransport,
+    Rejection, ServerIdentity, SessionRegistry, Transport, VerifiedIdentity,
 };
 use sixm_proto::{ControlMessage, Hello, PINNED_BITCODE_WIRE, PROTOCOL, alpn, read_control};
 use sixm_telemetry::SystemClock;
@@ -168,10 +168,6 @@ impl CertificateVerifier for AnyCertificate {
 struct OpenPolicy;
 
 impl AdmissionPolicy for OpenPolicy {
-    fn mode(&self) -> AdmissionMode {
-        AdmissionMode::Developer
-    }
-
     fn capacity(&self) -> Option<usize> {
         None
     }
@@ -230,7 +226,7 @@ async fn both_ends_of_a_session_record_the_same_bytes() {
         .with_recorder(client_recording.handle());
     let registry = Mutex::new(SessionRegistry::new(
         config,
-        Box::new(DevAuth::default()),
+        Box::new(DevAuth),
         Box::new(OpenPolicy),
         Arc::new(SystemClock),
     ));

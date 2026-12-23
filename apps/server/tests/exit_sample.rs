@@ -20,7 +20,7 @@ use sixm_proto::{ControlMessage, MAX_DATAGRAM_PAYLOAD, read_control};
 use sixm_resources::store::cache::Cache;
 use sixm_resources::{ClientTrust, Config, Session, fetch};
 use sixm_scripting::{Config as ScriptConfig, ResourceProfile};
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 use sixm_security::{
     Direction, EventDeclaration, EventSchema, Field, FieldType, Fingerprint, IntKind, IntRange,
     Limits, ResourceId, Value,
@@ -106,7 +106,7 @@ impl Player {
             id: client.session,
             server: Fingerprint::from_bytes([0; 32]),
             trust: ClientTrust::default(),
-            mode: AdmissionMode::Developer,
+            mode: ResourceMode::Developer,
             config,
         };
         let (conn, mut reader, writer) = client.split();

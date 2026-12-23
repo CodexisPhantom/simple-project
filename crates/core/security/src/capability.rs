@@ -12,7 +12,6 @@ mod generated;
 use std::collections::BTreeSet;
 use std::fmt;
 
-use sixm_net::auth::AdmissionMode;
 use thiserror::Error;
 
 use crate::error::Error;
@@ -21,6 +20,15 @@ pub use generated::{Capability, NEEDED_BY};
 
 /// Prefix of a per-command grant (`command.kick`).
 const COMMAND_PREFIX: &str = "command.";
+
+/// How much a server trusts the resources that are installed on it (`sv_dev_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResourceMode {
+    /// For whoever writes them: no signature is needed, and most capabilities are granted.
+    Developer,
+    /// Only what the operator trusts and grants.
+    Strict,
+}
 
 /// The side a resource's scripts run on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -178,13 +186,13 @@ impl CapabilitySet {
     /// What the operator allows a resource on one side. Later lines of `rules`
     /// win over earlier ones, any line wins over the developer-mode grant, and
     /// that one wins over the defaults.
-    pub fn granted(declared: &Self, side: Side, mode: AdmissionMode, rules: &[GrantRule]) -> Self {
+    pub fn granted(declared: &Self, side: Side, mode: ResourceMode, rules: &[GrantRule]) -> Self {
         let mut granted = Self::default();
         for capability in Capability::ALL {
             let given = match capability.default_grant(side) {
                 DefaultGrant::Granted => true,
                 DefaultGrant::Developer => {
-                    mode == AdmissionMode::Developer && declared.grants(capability)
+                    mode == ResourceMode::Developer && declared.grants(capability)
                 }
                 DefaultGrant::Explicit | DefaultGrant::Unused => false,
             };

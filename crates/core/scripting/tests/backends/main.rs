@@ -17,7 +17,7 @@ use sixm_resources::{
 };
 use sixm_scripting::ScriptBackend;
 use sixm_scripting::api::{ErrorKind, Payload, PlayerId, Scalar};
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 use sixm_security::{Capability, CapabilitySet, Grant, ResourceId};
 
 /// What the resources did, in order. Those of every host write the same lines.
@@ -122,7 +122,7 @@ fn payload(fields: &[(&str, i64)]) -> Payload {
 fn lifecycle<B: ScriptBackend>(new: fn(&Journal) -> B) {
     let (journal, packages) = (Journal::default(), Packages::new());
     let policy = Policy {
-        mode: AdmissionMode::Developer,
+        mode: ResourceMode::Developer,
         grants: Vec::new(),
         trust: TrustPolicy::default(),
         limit_caps: LimitCaps::default(),

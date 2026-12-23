@@ -23,8 +23,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sixm_central::{AppState, Config, build_router};
-use sixm_security::SigningKey;
 use sixm_security::listing::{Heartbeat, SIGNATURE_HEADER, ServerStatus, seal};
+use sixm_security::{Accounts, SigningKey};
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
 use sqlx_postgres::PgPool;
@@ -134,14 +134,11 @@ async fn seed(pool: &PgPool, count: u32) -> Vec<(u128, SigningKey)> {
         .collect();
     let rows = query(
         "WITH k AS (SELECT key, n FROM unnest($1::bytea[]) WITH ORDINALITY AS k(key, n)), \
-             l AS (INSERT INTO license.license (key_hash, server_key, operator_email, expires_at) \
-                 SELECT key, key, 'operator@example.test', now() + interval '1 day' FROM k \
-                 RETURNING id, server_key), \
              s AS (INSERT INTO listing.server (id, public_key, name, address, region, \
                  protocol_version, info_digest) \
-                 SELECT l.id, k.key, 'Load ' || k.n, 'example.test:30120', 'eu-west', 1, '' \
-                 FROM k JOIN l ON l.server_key = k.key) \
-         SELECT replace(l.id::text, '-', '') AS id FROM l JOIN k ON k.key = l.server_key ORDER BY k.n",
+                 SELECT gen_random_uuid(), k.key, 'Load ' || k.n, 'example.test:30120', 'eu-west', 1, '' \
+                 FROM k RETURNING id, public_key) \
+         SELECT replace(s.id::text, '-', '') AS id FROM s JOIN k ON k.key = s.public_key ORDER BY k.n",
     )
     .bind(public)
     .fetch_all(pool)
@@ -195,6 +192,7 @@ async fn heartbeats_and_browsers() {
                 status: ServerStatus {
                     players_online: (n % 128) as u16,
                     max_players: 128,
+                    accounts: Accounts::Optional,
                     tick_rate: 30,
                     protocol_version: 1,
                     address: "example.test:30120".to_owned(),
@@ -238,13 +236,12 @@ async fn heartbeats_and_browsers() {
     .expect("a count")
     .get(0);
     // The next run must not find these on the list.
-    for sql in [
-        "DELETE FROM listing.server WHERE id = ANY($1::text[]::uuid[])",
-        "DELETE FROM license.license WHERE id = ANY($1::text[]::uuid[])",
-    ] {
-        query(sql).bind(&ids).execute(&pool).await.expect("deleted");
-    }
-    query("VACUUM listing.server, license.license")
+    query("DELETE FROM listing.server WHERE id = ANY($1::text[]::uuid[])")
+        .bind(&ids)
+        .execute(&pool)
+        .await
+        .expect("deleted");
+    query("VACUUM listing.server")
         .execute(&pool)
         .await
         .expect("vacuumed");

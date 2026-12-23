@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use sixm_net::record::DEFAULT_MAX_MB;
 
 pub const USAGE: &str = "usage: sixm-server [--config <path>] [--record <path>] \
-     [--record-max-mb <n>] [--resource <path>] [--resmon <address>] [--issue-license]";
+     [--record-max-mb <n>] [--resource <path>] [--resmon <address>]";
 
 /// Parsed arguments.
 #[derive(Debug, PartialEq, Eq)]
@@ -24,8 +24,6 @@ pub struct Args {
     pub resource: Option<PathBuf>,
     /// Where to stream what each resource costs.
     pub resmon: Option<SocketAddr>,
-    /// `--issue-license`: change a license key into a license file and stop.
-    pub issue_license: bool,
 }
 
 /// Parses the arguments after the program name. Both `--flag value` and `--flag=value` work.
@@ -37,7 +35,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
         record_max_mb: DEFAULT_MAX_MB,
         resource: None,
         resmon: None,
-        issue_license: false,
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -58,7 +55,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
                 parsed.help = true;
                 return Ok(parsed);
             }
-            "--issue-license" if inline.is_none() => parsed.issue_license = true,
             "--config" => parsed.config = Some(PathBuf::from(value()?)),
             "--record" => parsed.record = Some(PathBuf::from(value()?)),
             "--record-max-mb" => {
@@ -102,7 +98,6 @@ mod tests {
             record_max_mb: 5,
             resource: Some("phone".into()),
             resmon: Some(([127, 0, 0, 1], 5000).into()),
-            issue_license: false,
         };
         let spaced = [
             "--config",
@@ -141,8 +136,5 @@ mod tests {
         assert!(run(&["--record-max-mb", "0"]).is_err());
         assert!(run(&["--resmon", "0.0.0.0:5000"]).is_err());
         assert!(run(&["--help"]).expect("help").help);
-        // A license key does not belong where every program can read it.
-        assert!(run(&["--issue-license=abc"]).is_err());
-        assert!(run(&["--issue-license"]).expect("a flag").issue_license);
     }
 }

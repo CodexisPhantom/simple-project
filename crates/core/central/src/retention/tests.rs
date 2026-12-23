@@ -166,25 +166,21 @@ const ROWS: [Kept; 13] = [
     },
     Kept {
         what: "the network of a server that left",
-        add: "WITH l AS (INSERT INTO license.license (key_hash, operator_email, expires_at) \
-                  VALUES (sha256(gen_random_uuid()::text::bytea), 'operator@example.test', \
-                      to_timestamp($1::bigint / 1000.0) + interval '1 year') RETURNING id) \
-              INSERT INTO listing.server (id, public_key, name, address, region, protocol_version, \
+        add: "INSERT INTO listing.server (id, public_key, name, address, region, protocol_version, \
                   info_digest, last_heartbeat_at, observed_ip, listed) \
-              SELECT id, '\\x00', $2, 'a:1', 'eu', 1, '\\x00', to_timestamp($1::bigint / 1000.0), \
-                  '198.51.100.0', false FROM l RETURNING id::text",
+              VALUES (gen_random_uuid(), gen_random_uuid()::text::bytea, $2, 'a:1', 'eu', 1, '\\x00', \
+                  to_timestamp($1::bigint / 1000.0), '198.51.100.0', false) RETURNING id::text",
         count: "SELECT count(observed_ip) FROM listing.server WHERE id = $1::text::uuid",
         ms: Some(7 * DAY_MS),
     },
     Kept {
-        what: "the operator of a revoked license",
-        add: "INSERT INTO license.license (key_hash, operator_email, expires_at, status, revoked_at, \
-                  revoke_reason) \
-              VALUES (sha256(gen_random_uuid()::text::bytea), 'operator@example.test', \
-                  to_timestamp($1::bigint / 1000.0) + interval '1 year', 1, \
-                  to_timestamp($1::bigint / 1000.0), $2) RETURNING id::text",
-        count: "SELECT count(operator_email) FROM license.license WHERE id = $1::text::uuid",
-        ms: Some(30 * DAY_MS),
+        what: "a server that left",
+        add: "INSERT INTO listing.server (id, public_key, name, address, region, protocol_version, \
+                  info_digest, last_heartbeat_at, observed_ip, listed) \
+              VALUES (gen_random_uuid(), gen_random_uuid()::text::bytea, $2, 'a:1', 'eu', 1, '\\x00', \
+                  to_timestamp($1::bigint / 1000.0), '198.51.100.0', false) RETURNING id::text",
+        count: "SELECT count(*) FROM listing.server WHERE id = $1::text::uuid",
+        ms: Some(90 * DAY_MS),
     },
     // What is in use stays, however old it is.
     Kept {
@@ -205,33 +201,28 @@ const ROWS: [Kept; 13] = [
     },
     Kept {
         what: "a server on the list, and its network",
-        add: "WITH l AS (INSERT INTO license.license (key_hash, operator_email, expires_at) \
-                  VALUES (sha256(gen_random_uuid()::text::bytea), 'operator@example.test', \
-                      to_timestamp($1::bigint / 1000.0) + interval '1 year') RETURNING id) \
-              INSERT INTO listing.server (id, public_key, name, address, region, protocol_version, \
+        add: "INSERT INTO listing.server (id, public_key, name, address, region, protocol_version, \
                   info_digest, last_heartbeat_at, observed_ip) \
-              SELECT id, '\\x00', $2, 'a:1', 'eu', 1, '\\x00', to_timestamp($1::bigint / 1000.0), \
-                  '198.51.100.0' FROM l RETURNING id::text",
+              VALUES (gen_random_uuid(), gen_random_uuid()::text::bytea, $2, 'a:1', 'eu', 1, '\\x00', \
+                  to_timestamp($1::bigint / 1000.0), '198.51.100.0') RETURNING id::text",
         count: "SELECT count(observed_ip) FROM listing.server WHERE id = $1::text::uuid",
         ms: None,
     },
     Kept {
-        what: "the operator of a license in use",
-        add: "INSERT INTO license.license (key_hash, operator_email, expires_at, revoke_reason) \
-              VALUES (sha256(gen_random_uuid()::text::bytea), 'operator@example.test', \
-                  to_timestamp($1::bigint / 1000.0) + interval '1 year', $2) RETURNING id::text",
-        count: "SELECT count(operator_email) FROM license.license WHERE id = $1::text::uuid",
+        what: "a server that an administrator took off",
+        add: "INSERT INTO listing.server (id, public_key, name, address, region, protocol_version, \
+                  info_digest, last_heartbeat_at, observed_ip, listed, moderation) \
+              VALUES (gen_random_uuid(), gen_random_uuid()::text::bytea, $2, 'a:1', 'eu', 1, '\\x00', \
+                  to_timestamp($1::bigint / 1000.0), '198.51.100.0', false, 2) RETURNING id::text",
+        count: "SELECT count(*) FROM listing.server WHERE id = $1::text::uuid",
         ms: None,
     },
     Kept {
         what: "a report about a server",
-        add: "WITH l AS (INSERT INTO license.license (key_hash, operator_email, expires_at) \
-                  VALUES (sha256(gen_random_uuid()::text::bytea), 'operator@example.test', \
-                      to_timestamp($1::bigint / 1000.0) + interval '1 year') RETURNING id), \
-              s AS (INSERT INTO listing.server (id, public_key, name, address, region, \
+        add: "WITH s AS (INSERT INTO listing.server (id, public_key, name, address, region, \
                   protocol_version, info_digest, listed) \
-                  SELECT id, '\\x00', 'reported', 'a:1', 'eu', 1, '\\x00', false FROM l \
-                  RETURNING id) \
+                  VALUES (gen_random_uuid(), gen_random_uuid()::text::bytea, 'reported', 'a:1', \
+                      'eu', 1, '\\x00', false) RETURNING id) \
               INSERT INTO listing.server_report (server_id, reporter_account_id, category, text, \
                   created_at) \
               SELECT id, $2::text::uuid, 'other', '', to_timestamp($1::bigint / 1000.0) FROM s \
@@ -369,7 +360,7 @@ async fn pass_is_logged_once() {
         "secrets=",
         "sessions=",
         "observed_ips=",
-        "operators=",
+        "servers=",
         "server_reports=",
     ] {
         assert_eq!(text.matches(field).count(), 1, "{field}: {text}");

@@ -98,20 +98,14 @@ is there in about a minute.
 3. Release a launcher and a server without the old key. Until a server has the new list of keys, whoever has the
    old key can make tickets for it. It gets the list with its next heartbeat.
 
-**A key that signs licenses.** Steps 1 and 3 are the same. Sessions stay. Every server has to ask for a new
-certificate, so tell the operators: `sixm-server --issue-license` with their license key, then a restart. The
-fingerprint that players know stays.
-
 **The admin token.** Set another one and restart. Then look at what the old one did, since the first day it may
 have been known:
 
 ```sql
-SELECT id, operator_email, issued_at, revoked_at, revoke_reason FROM license.license
-  WHERE issued_at >= '<day>' OR revoked_at >= '<day>' ORDER BY issued_at;
 SELECT id, name, moderation, moderated_at FROM listing.server WHERE moderated_at >= '<day>';
 ```
 
-Revoke the licenses that nobody asked for. The log has a line for each account that was exported
+Undo the decisions that nobody made. The log has a line for each account that was exported
 (`account_exported`): if there is one that you did not make, personal data leaked. That is severity 1.
 
 **A release key** is in [release-runbook.md](release-runbook.md).
@@ -153,10 +147,10 @@ go within 30 and 14 days.
 1. `ops/restore.sh <file> sixm_restored` makes a new database. It ends every session and drops mails that wait, so
    nothing comes back that ended since.
 2. Try it: `SIXM_TEST_DATABASE_URL=<url of a second copy> cargo test -p sixm-central --test exit_run`. Use a second
-   copy, because the test leaves an account and a revoked license in it.
+   copy, because the test leaves an account and a server in it.
 3. Point `database_url` at it and start the services. Servers come back to the list by themselves.
-4. Licenses that were revoked and accounts that were deleted after the backup are back. Go through the log since then
-   for `license_revoked` and `account_deleted`, and do it again.
+4. Accounts that were deleted and servers that were taken off the list after the backup are back. Go through the log
+   since then for `account_deleted` and `server_moderated`, and do it again.
 
 **Drills.** Once every three months, and before the first release: the newest real backup, on another computer.
 

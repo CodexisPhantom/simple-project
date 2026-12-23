@@ -10,9 +10,7 @@ use common::client::Client;
 use common::{Server, write};
 use sixm_net::handshake::{CLOSE_KICKED, JoinError};
 use sixm_proto::REJECT_BANNED;
-use sixm_security::{
-    LicenseClaims, LicenseFile, RegisteredKid, ServerIdentity, SigningKey, TicketClaims, Validity,
-};
+use sixm_security::{RegisteredKid, ServerIdentity, SigningKey, TicketClaims, Validity};
 
 /// As large as the services make them.
 const ANN: u128 = u128::MAX - 1;
@@ -27,24 +25,10 @@ fn validity(seconds: u64) -> Validity {
     }
 }
 
-/// Makes the server in `folder` a licensed one, signed with the public test keys that every build
-/// trusts. Returns the key tickets are for.
-fn license(folder: &Path) -> [u8; 32] {
-    let identity = ServerIdentity::generate().expect("a key");
-    let server_key = *identity.public_key().as_bytes();
-    let claims = LicenseClaims {
-        kid: RegisteredKid(32_768),
-        validity: validity(3600),
-        license: 1,
-        server_key,
-        max_players: 8,
-    };
-    let file = LicenseFile {
-        certificate: claims.encode(&SigningKey::from_seed(&[0x22; 32])),
-        identity,
-    };
-    file.save(&folder.join("sixm-license.toml")).expect("saved");
-    server_key
+/// Gives the server in `folder` its key, and returns the half that tickets are for.
+fn known_by(folder: &Path) -> [u8; 32] {
+    let identity = ServerIdentity::load_or_create(&folder.join("server-identity.toml"));
+    *identity.expect("a key").public_key().as_bytes()
 }
 
 async fn join(address: &str, account: u128, server_key: [u8; 32]) -> Result<Client, String> {
@@ -57,6 +41,7 @@ async fn join(address: &str, account: u128, server_key: [u8; 32]) -> Result<Clie
         session: 1,
         server_key,
     };
+    // The public test key that every build trusts.
     let ticket = claims.encode(&SigningKey::from_seed(&[0x11; 32])).to_vec();
     match Client::greet(address, None, Some(ticket)).await {
         Ok(client) => Ok(client),
@@ -71,13 +56,11 @@ async fn join(address: &str, account: u128, server_key: [u8; 32]) -> Result<Clie
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_ban_from_the_console_counts_at_the_next_join() {
     let mut key = [0; 32];
-    let mut server = Server::with("bans", |folder| key = license(folder));
+    let mut server = Server::with("bans", |folder| key = known_by(folder));
     let address = server.address();
     let mut ann = join(&address, ANN, key).await.expect("joined");
     server.logs(&format!("account={ANN}"));
 
-    // Which a licensed server says first.
-    server.read_line();
     assert_eq!(server.answers("banlist", "\n"), "nobody is banned\n");
     let slip = server.answers("ban 1 2x griefing", "\n");
     assert!(slip.contains("no duration"), "{slip}");
@@ -116,7 +99,7 @@ async fn a_ban_from_the_console_counts_at_the_next_join() {
 async fn a_script_with_the_grant_bans_and_kicks() {
     let mut key = [0; 32];
     let mut server = Server::with("bans-script", |folder| {
-        key = license(folder);
+        key = known_by(folder);
         let commands = |capability: &str| {
             format!(
                 "capabilities = [{capability}]
@@ -169,14 +152,14 @@ async fn a_script_with_the_grant_bans_and_kicks() {
     server.logs("player 1 is not banned");
 }
 
-/// Names are free on such a server, so a ban would only look like one.
+/// Names are free, so such a ban would only look like one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_server_without_a_license_says_that_it_cannot_ban() {
+async fn who_has_no_account_cannot_be_banned() {
     let mut server = Server::start("bans-dev");
     let _ann = Client::join(&server.address(), "ann").await;
     server.logs("name=\"ann\"");
     let answer = server.answers("ban ann", "\n");
-    assert!(answer.contains("only a server with a license"), "{answer}");
+    assert!(answer.contains("only accounts can be banned"), "{answer}");
     let answer = server.answers("ban nobody", "\n");
     assert_eq!(answer, "no player nobody is or was here\n");
 }

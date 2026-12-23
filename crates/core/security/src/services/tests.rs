@@ -16,12 +16,11 @@ use super::listed::Retry;
 use super::session::{Session, Surroundings};
 use super::store::{Kept, TokenStore};
 use crate::listing::{
-    Delist, Heartbeat, HeartbeatAck, LicenseState, ListingMessage, MAX_HEARTBEAT_BYTES,
-    MAX_REGISTRATION_BYTES, Registered, Registration, ServerStatus, read, seal,
+    Delist, Heartbeat, HeartbeatAck, ListingMessage, MAX_HEARTBEAT_BYTES, MAX_REGISTRATION_BYTES,
+    Registered, Registration, ServerStatus, read, seal,
 };
-use crate::token::license::LICENSE_CERTIFICATE_LEN;
 use crate::token::ticket::JOIN_TICKET_LEN;
-use crate::{KeyList, PublicKeySet};
+use crate::{Accounts, KeyList, PublicKeySet};
 use sixm_telemetry::VirtualClock;
 
 #[test]
@@ -86,15 +85,13 @@ fn api_structs_round_trip() {
     same_json::<ResetRequest>(r#"{"password":"p"}"#);
     same_json::<TicketRequest>(r#"{"server_key":"k"}"#);
     same_json::<TicketResponse>(r#"{"ticket":"t","expires_at":1}"#);
-    same_json::<CertificateRequest>(r#"{"server_key":"k"}"#);
-    same_json::<CertificateResponse>(r#"{"certificate":"c","expires_at":1}"#);
-    same_json::<CertificateResponse>(r#"{"certificate":"c","expires_at":1,"previous_until":2}"#);
 
     // Everything as long as the services take it, in letters of four bytes.
     let longest = |chars| "\u{1F600}".repeat(chars);
     let status = ServerStatus {
         players_online: u16::MAX,
         max_players: u16::MAX,
+        accounts: Accounts::Required,
         tick_rate: u8::MAX,
         protocol_version: u16::MAX,
         address: "a".repeat(64),
@@ -109,7 +106,6 @@ fn api_structs_round_trip() {
     assert!(same_message(&heartbeat) <= MAX_HEARTBEAT_BYTES);
     let registration = Registration {
         sequence: u64::MAX,
-        certificate: [0xff; LICENSE_CERTIFICATE_LEN],
         server_key: [0xff; 32],
         name: longest(64),
         info: "i".repeat(1024),
@@ -128,7 +124,6 @@ fn api_structs_round_trip() {
     assert_eq!(Registered::decode(&registered.encode()), Ok(registered));
     let ack = HeartbeatAck {
         listed: true,
-        license: LicenseState::Active,
         next_interval_s: 30,
         signing_keys: Some(KeyList::from_set(PublicKeySet::embedded())),
     };

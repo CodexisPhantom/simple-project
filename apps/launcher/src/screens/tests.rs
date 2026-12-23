@@ -411,6 +411,7 @@ fn servers(count: usize) -> ServerList {
             players,
             places,
             version: if at == 3 { "0.2" } else { "" }.into(),
+            needs_account: at == 0,
         }
     };
     ServerList {
@@ -474,6 +475,39 @@ fn the_servers_work_with_the_keyboard_and_the_mouse() {
     shoot(&window, "servers-offline", (860, 560));
     app.set_servers(ServerList::default());
     shoot(&window, "servers-none", BIG);
+}
+
+#[test]
+fn a_server_says_what_it_is_while_its_address_is_typed() {
+    let (app, window) = open();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&asked);
+    app.on_ask_server(move |address| heard.borrow_mut().push(address.to_string()));
+    app.invoke_go(Screen::Connect);
+    shoot(&window, "connect-empty", BIG);
+    "one".chars().for_each(|it| press(&window, it));
+    assert!(asked.borrow().is_empty(), "not for every letter");
+    shoot(&window, "connect-typed", BIG);
+    assert_eq!(asked.take(), ["one"], "once");
+    app.set_greeting(Greeting {
+        said: Said::Something,
+        name: "Vice Beach Roleplay".into(),
+        description: "Serious roleplay in Vice Beach. New players start with a bicycle, a phone \
+                      and a job in the harbour."
+            .into(),
+        about: "eu-west, rp".into(),
+        players: 31,
+        places: 64,
+        needs: Needs::Account,
+        version: "0.2".into(),
+    });
+    shoot(&window, "connect-greeting", BIG);
+    shoot(&window, "connect-greeting-small", (860, 560));
+    app.set_greeting(Greeting {
+        said: Said::Silent,
+        ..Greeting::default()
+    });
+    shoot(&window, "connect-silent", BIG);
 }
 
 #[test]

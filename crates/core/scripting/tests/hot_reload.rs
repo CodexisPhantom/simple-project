@@ -6,14 +6,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Lines, roomy};
+use common::{Lines, listen, roomy};
 use sixm_resources::{
     Config, Lifecycle, LimitCaps, Policy, Reload, ResourceName, ResourcePackage, Store,
     TrustPolicy, Watcher,
 };
 use sixm_scripting::LuaHost;
 use sixm_scripting::api::*;
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 use sixm_telemetry::{MonotonicUs, SystemClock};
 
 struct World;
@@ -37,11 +37,12 @@ struct Server {
 
 impl Server {
     fn new(tag: &str, last: &str) -> Self {
+        listen();
         let name = format!("sixm-hot-{tag}-{}", std::process::id());
         let mut config = Config::for_root(std::env::temp_dir().join(name));
         config.keep_contents = true;
         let policy = Policy {
-            mode: AdmissionMode::Developer,
+            mode: ResourceMode::Developer,
             grants: Vec::new(),
             trust: TrustPolicy::default(),
             limit_caps: LimitCaps::default(),
