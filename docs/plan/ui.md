@@ -294,20 +294,23 @@ Limits, all enforced in `sixm-ui` before anything is parsed or copied:
 
 | Limit | Initial value | Derivation |
 |---|---|---|
-| message bytes, both directions | 65,536 | ~1,000 short fields of state; a larger payload belongs in `files`, fetched over the `.sixm` origin. Lowered if the M7 bench shows a 64 KiB parse costs more than 0.2 ms of the tick budget |
+| message bytes, both directions | 65,536 | ~1,000 short fields of state; a larger payload belongs in `files`, fetched over the `.sixm` origin. Lowered if the M7 bench shows a 64 KiB parse costs more than 0.2 ms of the tick budget: `serde_json` takes 0.6 ms for it on Apple silicon, so to be decided with whoever parses it; the check here takes 0.09 ms |
 | script → page rate | 60/s, 512 KiB/s per resource | one message per paint period is the useful ceiling at `max_fps` 60; the byte bucket is separate and binding at 512 KiB/s, so at the full 60/s the average message is ≤ ~8.5 KiB, or eight maximum-size messages per second sustained |
 | page → script rate | 30/s, 256 KiB/s per resource | user-driven callbacks; a fast typist is ~10/s; each callback costs a JSON parse plus a Lua call inside the D15 tick budget; the byte bucket binds the same way (four maximum-size messages per second sustained) |
 | concurrent outstanding callbacks | 64 per resource | prevents a runaway page from pinning the callback queue; excess is refused with `busy` |
 
 Over-limit behaviour: the message is dropped, a per-resource counter increments, one log line per
-second, and after 60 consecutive drops in a second the resource's script receives
-`ui:bridge_overloaded` (so a developer sees it, D18(4)). The client never blocks on the bridge.
+second, and after 60 drops in a second the resource's script receives `ui:bridge_overloaded` once, until
+a second passes without a drop (so a developer sees it, D18(4)). The drops need not follow each other:
+in a steady flood the bucket lets one message through every 17 ms. A message that is wrong, and not one
+too many, does not count for this. The client never blocks on the bridge.
 
 Direction and routing: the script side lives in the resource's Lua state, so a callback is delivered
 to that state on the client's own thread during the tick, through the same event path as net events
 ([scripting.md](scripting.md)). The page's `fetch` is answered from the request handler; the response
 is `{"v":1,"seq":N,"ok":true,"payload":…}` or `{"v":1,"seq":N,"ok":false,"error":{"code":"…","message":"…"}}`
-with codes `unknown_callback`, `invalid_payload`, `busy`, `rate_limited`, `resource_stopped`.
+with codes `unknown_callback`, `invalid_payload`, `busy`, `rate_limited`, `handler_error`,
+`resource_stopped`. A request that is refused at once has the `seq` 0.
 
 **Origin checks — the envelope is never trusted.** The `resource` and `seq` fields in the table
 above are set by SixM, not by the page, and the receiving side derives both itself:
@@ -318,7 +321,9 @@ above are set by SixM, not by the page, and the receiving side derives both itse
   listens without the origin check accepts messages forged by any other frame in the browser.
 - Page → script: routing is by the request URL's host, which the handler reads (`<resource>.sixm`),
   never by a `resource` field in the request body. A body that carries a `resource` (or `seq`) the
-  handler did not assign — or one that disagrees with the host — is `invalid_payload`. The `seq`
+  handler did not assign — or one that disagrees with the host — is `invalid_payload`. The body is
+  the payload alone, as in FiveM, so a callback cannot have a field `seq`, nor a field `resource` with
+  any value but its own name; a key of the outermost object is written without escapes. The `seq`
   in the reply echoes the handler-assigned sequence, so a page cannot ride another call's reply.
 - Callback flooding is bounded three ways, all in `sixm-ui` before parsing: the 30/s and
   256 KiB/s buckets, the 64-outstanding cap (excess answers `busy` immediately, never queues
@@ -575,8 +580,9 @@ crates/core/ui/
     focus.rs        focus lease, renewal, expiry, force release
     input.rs        UiInput, key/mouse/wheel/IME events, CSS-pixel mapping
     bridge.rs       envelope types, direction and schema checks, per-resource counters
-    bridge/limits.rs    size, depth, rate and outstanding-callback limits
-    bridge/route.rs     callback routing to a resource and reply construction
+    bridge/json.rs      looks at a payload without parsing it: grammar, depth, what it claims
+    bridge/limits.rs    rate and byte limits, who is told of a drop
+    bridge/route.rs     the callbacks that wait, their timeout, and reply construction
     surface.rs      UiService: the facade sixm-client-core talks to
   tests/
     lifecycle.rs    state machine against a mock backend
@@ -650,6 +656,7 @@ pub trait UiBackend: Send {
     fn destroy_page(&mut self, page: PageId) -> Result<()>;
     fn set_visible(&mut self, page: PageId, visible: bool, rect: CssRect, z: u8) -> Result<()>;
     fn send_message(&mut self, page: PageId, payload: &[u8]) -> Result<u32>;
+    fn reply(&mut self, page: PageId, seq: u32, body: &[u8]) -> Result<()>;
     fn set_frame_rate(&mut self, fps: u32) -> Result<()>;
     fn resize(&mut self, viewport: CssSize, scale: f32) -> Result<()>;
     fn drain_events(&mut self, out: &mut Vec<UiEvent>) -> Result<usize>;
@@ -765,8 +772,8 @@ counted in §8.
 1. Client script calls `SendNUIMessage(value)` during its tick. `sixm-scripting` serializes the
    Lua value to JSON against the manifest schema.
 2. `UiService` checks direction, size (§6), rate. Over limit: drop, count, maybe overload event, done.
-3. `CefBackend` wraps it in the envelope with the next `seq`, posts to the browser's UI thread, and
-   the host script dispatches `postMessage` with the target origin `https://<resource>.sixm`.
+3. `Bridge` wraps it in the envelope with the next `seq`, `CefBackend` posts it to the browser's UI
+   thread, and the host script dispatches `postMessage` with the target origin `https://<resource>.sixm`.
 4. The page's listener runs; it may answer with
    `fetch('https://<resource>.sixm/__callback/<name>', {method:'POST', body: json})`.
 5. The request handler validates direction, `name` against `callbacks`, size, depth, rate; enqueues
@@ -870,7 +877,7 @@ counted in §8.
 | In-game | CEF working sets (browser, GPU, per renderer) at 1 and 4 pages | ≤ 250 MB total (D15), page cap lowered if it does not fit |
 | In-game | capture and release: no game action while typing, no lost keys after release | scripted sequence, 100 iterations |
 | In-game | `ResizeBuffers`, alt-tab, resolution change with a page visible | no crash, no black frame lasting more than one present, texture re-opened once |
-| Bench | `bridge/envelope_validate` | ≤ 2 µs per message, initial |
+| Bench | `bridge/envelope_validate` | ≤ 2 µs for a message of 1 KiB, initial; the check reads every byte, so it grows with the size |
 | Bench | `composite_frame` build from 4 visible pages | ≤ 10 µs, initial (feeds the 0.05 ms present budget) |
 | Bench | texture cache open/close bookkeeping | ≤ 5 µs per entry, initial |
 
