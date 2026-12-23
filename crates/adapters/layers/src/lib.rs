@@ -10,8 +10,8 @@
 //! ([`status`]), and the server address they carry ([`target`]).
 //!
 //! # Must not
-//! Start processes, load DLLs, or write any file but the launch file (the `install` feature is
-//! reserved for M5 and is empty here). Know how a layer loads or runs SixM; that loading contract
+//! Start processes, load DLLs, or write any file but the launch file. With the `install` feature, which
+//! only the launcher turns on, it also writes the client DLL ([`mod@install`]). Know how a layer loads or runs SixM; that loading contract
 //! stays in `sixm-host`. Depend on `crates/core/` adapters or apps (layering rule 1).
 //!
 //! # Depends on
@@ -23,16 +23,21 @@
 //! [`LayerId`], [`locate::resolve_folders`], [`locate::exe_candidates`], [`detect::detect`],
 //! [`detect::candidate_roots`], [`scan::scan`], [`shadow::scan`], [`handoff::write_pending`],
 //! [`handoff::consume`], [`status::read`], [`status::watch`] and [`ConnectTarget`].
-#![forbid(unsafe_code)]
+// Only the Windows calls of the launcher side need it.
+#![deny(unsafe_code)]
 
 pub mod channel;
 pub mod detect;
 pub mod digest;
 pub mod error;
 pub mod handoff;
+#[cfg(feature = "install")]
+pub mod install;
 pub mod layer;
 pub mod locate;
 pub mod pe;
+#[cfg(feature = "install")]
+mod platform;
 pub mod profile;
 pub mod scan;
 pub mod shadow;
@@ -44,6 +49,8 @@ pub use detect::{Detection, FingerprintDigest, UnknownReason};
 pub use digest::FileDigest;
 pub use error::{Error, Result};
 pub use handoff::LaunchRequest;
+#[cfg(feature = "install")]
+pub use install::{Download, InstallPlan, Installed, Removed};
 pub use layer::{
     DisableEnv, Evidence, Executables, Fingerprint, FolderKind, FolderSpec, GAME_EXE_PLACEHOLDER,
     LayerCapabilities, LayerId, LayerProfile, ModsSpec, PROFILE_SCHEMA, StartSpec, SupportSpec,
