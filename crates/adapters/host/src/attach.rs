@@ -302,7 +302,10 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     status.set_phase(Phase::ImageFound);
     status.write()?;
 
-    let build_data = match sixm_gta6::BuildData::load_embedded(&build_id) {
+    let adapter_config = sixm_gta6::Gta6Config {
+        build_data_dir: host_config.build_data_dir.clone(),
+    };
+    let build_data = match sixm_gta6::BuildData::load(&build_id, &adapter_config) {
         Ok(build_data) => build_data,
         Err(error) => {
             tracing::error!(
@@ -316,6 +319,13 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
             return Ok(());
         }
     };
+
+    tracing::info!(
+        label = %build_data.label,
+        natives = build_data.natives.len(),
+        not_verified = build_data.unverified_natives(),
+        "build data loaded"
+    );
 
     let scan_started = SystemClock.monotonic_us();
     let bindings = match sixm_gta6::scan::scan(&parsed_image, &build_data.scan_params()) {
