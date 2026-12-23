@@ -1,0 +1,273 @@
+// The way to a folder, one click at a time. The arrows, Enter and Backspace do the same.
+
+import { Theme } from "theme.slint";
+import { Arriving, Words, Quiet, Title, Button, Weight, Field, Press, Icon, Mark, Tone, Spinner, Scrolled } from "parts.slint";
+import { Browsing, Spot, SpotKind, Wanted } from "types.slint";
+import { Over } from "dialog.slint";
+
+component FolderRow inherits Rectangle {
+    in property <string> name;
+    in property <bool> is-current;
+    callback opened();
+    height: 40px;
+    border-radius: Theme.radius;
+    background: touch.has-hover ? Theme.hover : transparent;
+    border-width: root.is-current ? 2px : 0px;
+    border-color: Theme.white;
+    animate background { duration: Theme.quick; }
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.name;
+    accessible-action-default => { root.opened(); }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.opened(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                commands: "M 2.5 4.5 L 8 4.5 L 10 6.5 L 17.5 6.5 L 17.5 16 L 2.5 16 Z";
+                ink: touch.has-hover || root.is-current ? Theme.text : Theme.quiet;
+            }
+        }
+        Words {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            text: root.name;
+            overflow: elide;
+        }
+    }
+}
+
+component SpotRow inherits Press {
+    in property <Spot> spot;
+    in property <bool> is-here;
+    property <string> name: root.spot.kind == SpotKind.home ? @tr("Your folder")
+        : root.spot.kind == SpotKind.desktop ? @tr("Desktop")
+        : root.spot.kind == SpotKind.downloads ? @tr("Downloads")
+        : @tr("Disk {}", root.spot.path);
+    label: root.name;
+    height: 36px;
+    border-radius: Theme.radius;
+    background: root.is-here ? Theme.line : root.is-hovered ? Theme.hover : transparent;
+    Words {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.name;
+        color: root.is-here || root.is-hovered ? Theme.text : Theme.quiet;
+        overflow: elide;
+    }
+}
+
+export component Browser inherits Over {
+    in property <Browsing> browsing;
+    in property <[Spot]> spots;
+    in property <bool> is-listing;
+    // Looks for the layer in the folder that was chosen.
+    in property <bool> is-busy;
+    // Another question is in front of this one.
+    in property <bool> is-covered;
+    // To a folder: a whole path, or a name in this one.
+    callback go(string);
+    callback up();
+    callback use();
+
+    private property <int> at;
+    private property <length> pitch: 40px;
+    private property <bool> is-game: root.browsing.wanted == Wanted.game;
+    private property <bool> is-found: root.browsing.found != "";
+
+    function show-current() {
+        if root.at * root.pitch < -flick.content-y {
+            flick.content-y = -root.at * root.pitch;
+        }
+        if (root.at + 1) * root.pitch > flick.height - flick.content-y {
+            flick.content-y = flick.height - (root.at + 1) * root.pitch;
+        }
+    }
+    function arrived() {
+        path.text = root.browsing.folder;
+        root.at = root.browsing.at;
+        flick.content-y = 0px;
+        root.show-current();
+    }
+
+    wide: 760px;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: heading.text;
+    property <string> folder: root.browsing.folder;
+    changed folder => { root.arrived(); }
+    changed is-covered => {
+        if !root.is-covered {
+            list.focus();
+        }
+    }
+    init => {
+        root.arrived();
+        list.focus();
+    }
+
+    HorizontalLayout {
+        heading := Title {
+            horizontal-stretch: 1;
+            text: root.is-game ? @tr("Where is the game?") : @tr("Where is the layer?");
+            font-size: 20px;
+        }
+        VerticalLayout {
+            alignment: center;
+            // Most folders are there before anybody would see it.
+            Spinner {
+                opacity: root.is-listing ? 1 : 0;
+                visible: root.is-listing;
+                animate opacity { delay: root.is-listing ? 200ms : 0ms; duration: 1ms; }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        Press {
+            label: @tr("One folder up");
+            enabled: root.browsing.has-parent;
+            width: 44px;
+            height: 44px;
+            border-radius: Theme.radius;
+            background: self.is-hovered ? Theme.line : Theme.hover;
+            opacity: self.enabled ? 1 : 0.45;
+            Icon {
+                ink: Theme.text;
+                commands: "M 10 17 L 10 3.5 M 4 9.5 L 10 3.5 L 16 9.5";
+            }
+            clicked => { root.up(); }
+        }
+        path := Field {
+            label: @tr("This folder");
+            accepted => { root.go(self.text); }
+        }
+    }
+    HorizontalLayout {
+        height: clamp(root.height - 340px, 160px, 360px);
+        spacing: 16px;
+        Flickable {
+            width: 168px;
+            content-height: max(self.height, spots.preferred-height);
+            spots := VerticalLayout {
+                alignment: start;
+                spacing: 2px;
+                for spot in root.spots: SpotRow {
+                    spot: spot;
+                    is-here: spot.path == root.browsing.folder;
+                    clicked => {
+                        root.go(spot.path);
+                        list.focus();
+                    }
+                }
+            }
+        }
+        list := FocusScope {
+            horizontal-stretch: 1;
+            accessible-role: AccessibleRole.list;
+            accessible-label: @tr("Folders in {}", root.browsing.folder);
+            key-pressed(event) => {
+                if event.text == Key.DownArrow {
+                    root.at = min(root.at + 1, max(0, root.browsing.folders.length - 1));
+                    root.show-current();
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    root.at = max(root.at - 1, 0);
+                    root.show-current();
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == Key.RightArrow) && root.browsing.folders.length > 0 {
+                    root.go(root.browsing.folders[root.at]);
+                    return accept;
+                }
+                if event.text == Key.Backspace || event.text == Key.LeftArrow {
+                    root.up();
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                background: Theme.shoulder;
+                border-radius: Theme.radius;
+            }
+            flick := Flickable {
+                x: 6px;
+                y: 6px;
+                width: parent.width - 12px;
+                height: parent.height - 12px;
+                content-width: self.width;
+                content-height: max(self.height, root.browsing.folders.length * root.pitch);
+                // Comes up anew in every folder.
+                for _ in [root.browsing.folder]: Arriving {
+                    width: flick.width;
+                    height: flick.content-height;
+                    // A folder can hold thousands, so there are only as many rows as fit.
+                    for slot in ceil(flick.height / root.pitch) + 1: FolderRow {
+                        property <int> index: floor(-flick.content-y / root.pitch) + slot;
+                        x: 0px;
+                        y: self.index * root.pitch;
+                        width: flick.width - 10px;
+                        visible: self.index >= 0 && self.index < root.browsing.folders.length;
+                        name: root.browsing.folders[self.index];
+                        is-current: list.has-focus && self.index == root.at;
+                        opened => {
+                            root.go(self.name);
+                            list.focus();
+                        }
+                    }
+                }
+            }
+            Scrolled {
+                x: parent.width - 7px;
+                y: 6px;
+                height: flick.height;
+                whole: flick.content-height;
+                at: -flick.content-y;
+            }
+            if root.browsing.folders.length == 0 && !root.is-listing: Quiet {
+                text: root.browsing.is-refused ? @tr("This folder cannot be opened.") : @tr("No folders in here.");
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Mark {
+                tone: root.is-found ? Tone.good : Tone.calm;
+            }
+        }
+        Quiet {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            text: root.is-game ? (root.is-found ? @tr("The game is in this folder.") : @tr("Open the folder that holds game_scarlett_master.exe."))
+                : root.is-found ? @tr("{} is in this folder.", root.browsing.found) : @tr("Open the folder of the layer.");
+            color: root.is-found ? Theme.text : Theme.quiet;
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: @tr("Cancel");
+                clicked => { root.dismissed(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: root.is-busy ? @tr("Looking") : @tr("Use this folder");
+                weight: Weight.main;
+                is-busy: root.is-busy;
+                enabled: !root.is-busy && !root.is-listing && !root.browsing.is-refused && (root.is-found || !root.is-game);
+                clicked => { root.use(); }
+            }
+        }
+    }
+}

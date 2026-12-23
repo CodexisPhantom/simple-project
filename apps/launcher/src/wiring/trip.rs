@@ -134,6 +134,7 @@ impl Shell {
             }
         };
         app.set_trip(trip);
+        app.set_seconds(0);
         app.set_is_travelling(true);
         app.invoke_go(Screen::Progress);
         self.prepare(goal);
