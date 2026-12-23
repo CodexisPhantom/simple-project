@@ -153,6 +153,8 @@ export enum Problem {
     launcher-too-old,
     // The bundle for the pages of servers is broken, and there is no new one.
     no-pages,
+    // The helper could not replace the launcher.
+    launcher-stays,
 }
 
 export struct Trouble {
@@ -163,7 +165,7 @@ export struct Trouble {
     details: string,
 }
 
-export enum Question { none, channel, remove-copy, take-away, link, restart, trust }
+export enum Question { none, channel, remove-copy, take-away, link, restart, launcher, trust }
 
 export struct Ask {
     question: Question,

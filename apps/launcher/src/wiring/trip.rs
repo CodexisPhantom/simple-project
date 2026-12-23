@@ -11,11 +11,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
 
 use sixm_layers::cef::CefStatus;
+use sixm_layers::manifest::ManifestError;
 use sixm_layers::process::require_closed;
 use sixm_layers::shadow::{self, CLIENT_DLL};
 use sixm_layers::start::{Start, mods_off};
 use sixm_layers::status::{self, ServerState, Status, WatchHandle};
-use sixm_layers::{ConnectOrigin, ConnectTarget, Launch, LaunchRequest, Outcome, handoff, outcome};
+use sixm_layers::{
+    ConnectOrigin, ConnectTarget, Error, Launch, LaunchRequest, Outcome, handoff, outcome,
+};
 use sixm_net::identity::{PinStore, ServerAddress};
 use slint::TimerMode;
 
@@ -447,6 +450,10 @@ impl Shell {
             Stop::Said(problem, subject, details) => (problem, subject, details),
             Stop::Failed(error) => {
                 self.arrive_home();
+                if let Error::Manifest(ManifestError::LauncherTooOld(_)) = error {
+                    let target = self.state().goal.as_ref().map(|it| it.target.to_string());
+                    return self.ask_for_launcher(&target.unwrap_or_default());
+                }
                 self.failed(&error);
                 return self.app().set_can_retry(true);
             }

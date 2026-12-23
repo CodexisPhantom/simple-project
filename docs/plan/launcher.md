@@ -465,19 +465,25 @@ place and reports; the launcher never installs from a partial or unverified arti
 A running Windows image cannot be overwritten by its own process, so the launcher updates itself
 through a hidden subcommand of the same binary:
 
+0. The user agrees: the launcher ends for it. It is offered when `[launcher].min_version` is newer than
+   this launcher, in the first row of Home and when a client could not be installed because of it.
 1. Download the platform artifact for this target triple, verify `sha256` against the manifest.
-2. Stage it at `%LOCALAPPDATA%\SixM\updates\sixm-launcher-<version><ext>` and pass the expected
+2. Stage it at `%LOCALAPPDATA%\SixM\updates\<file>.part` and pass the expected
    `sha256` and the validated restart arguments to the helper; both travel as separate arguments,
    never inside a path string.
-3. Spawn `sixm-launcher --apply-update --wait-pid <our pid> --replace <staged> --target <our exe>`
-   by absolute path (§5).
+3. Copy the running launcher to `updates\sixm-launcher-helper<ext>` and spawn the copy by absolute
+   path (§5) with `--apply-update --wait-pid <our pid> --replace <staged> --sha256 <expected>
+   --target <our exe> [sixm://<host>]`, always in this order. It has to be a copy, because the program
+   the helper runs from cannot be replaced either, and it is not the staged file, because that one has
+   to be checked by code that is already trusted.
 4. The old process exits; the helper waits for the pid to disappear (initial timeout 30 s, tune in
-   M5), re-hashes the staged file and refuses to copy on a mismatch, copies it over the target,
-   and starts the new launcher. Restart arguments come from the allowlist the launcher passed —
+   M5), re-hashes the staged file and refuses to copy on a mismatch, replaces the target in one step
+   as §5 does with the DLL, and starts the new launcher. One that does not start is taken back. Restart arguments come from the allowlist the launcher passed —
    none, or one already validated `sixm://` URL — never arbitrary inherited command-line text, so
    a URL or a stray flag cannot be smuggled through the helper into the new process.
 5. On any failure the helper leaves the staged file in place, writes
-   `%LOCALAPPDATA%\SixM\updates\last-error.txt`, and starts the old launcher again. If the target
+   `%LOCALAPPDATA%\SixM\updates\last-error.txt`, and starts the old launcher again, which shows the
+   reason once and removes that file. Without one, a start clears the folder. If the target
    sits in a folder this user cannot write to, the copy fails and is reported; the helper never
    asks for elevation (§5).
 

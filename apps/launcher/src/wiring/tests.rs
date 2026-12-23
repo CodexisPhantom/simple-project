@@ -398,6 +398,10 @@ fn with_server(app: &App, folder: &Path, server: Server) -> (Rc<Shell>, Arc<Serv
         source: Box::new(Shared(Arc::clone(&server))),
         anchors: vec![server::anchor()],
         turn: Mutex::default(),
+        begin: |swap| {
+            let folder = swap.staged.parent().expect("a folder");
+            fs::write(folder.join("began"), format!("{swap:?}"))
+        },
     };
     let places = Places {
         updates: Some(Arc::new(updates)),
@@ -482,6 +486,75 @@ fn the_launcher_installs_and_renews_the_client() {
     shell.finish_jobs();
     assert_eq!(app.get_trouble().problem, Problem::UpdateRefused);
     assert_eq!(saved(&folder).updates.last_sequence_stable, 3);
+}
+
+#[test]
+fn a_launcher_that_is_too_old_makes_way_for_the_new_one() {
+    let folder = folder("launcher");
+    fs::create_dir_all(folder.join("AppData").join("larp")).expect("folders");
+    let (app, _window) = open();
+    let new = b"the new launcher";
+    let dll = common::dll("SixM", "9.0.0");
+    let server = Server::default();
+    let offer = |server: &Server, sequence, target: &str| {
+        let digest = sixm_layers::FileDigest::of(new);
+        let lines = format!(
+            "min_version = \"9.0.0\"\n[[launcher.platform]]\ntarget = \"{target}\"\n\
+             file = \"launcher.exe\"\nsha256 = \"{digest}\"\nsize = {}\n",
+            new.len()
+        );
+        *server.launcher.lock().expect("no panic") = Some(lines);
+        server.offer(sequence, ("9.0.0", &dll), None);
+    };
+    offer(&server, 1, update::TARGET);
+    server.put("launcher.exe", new);
+    let (shell, server) = with_server(&app, &folder, server);
+
+    app.invoke_connect("play.example.net".into());
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::None);
+    let ask = app.get_ask();
+    assert_eq!(ask.question, Question::Launcher);
+    assert_eq!(ask.subject, "play.example.net:30210");
+    assert!(!client(&shell).exists(), "this launcher could not start it");
+    let launcher = app.get_versions().launcher;
+    assert_eq!(
+        (launcher.verdict, &*launcher.other),
+        (Verdict::NewerAvailable, "9.0.0")
+    );
+
+    app.invoke_agreed(ask);
+    assert_eq!(app.get_versions().launcher.verdict, Verdict::Arriving);
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::None);
+    let updates = folder.join("updates");
+    assert_eq!(
+        fs::read(updates.join("launcher.exe.part")).expect("staged"),
+        new
+    );
+    let began = fs::read_to_string(updates.join("began")).expect("the helper");
+    assert!(began.contains("sixm://play.example.net:30210"), "{began}");
+
+    // There is none for this system.
+    fs::remove_file(updates.join("began")).expect("removed");
+    offer(&server, 2, "another-system");
+    app.set_ask(Ask::default());
+    app.invoke_update();
+    assert_eq!(app.get_ask().question, Question::Launcher);
+    app.invoke_agreed(app.get_ask());
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::LauncherTooOld);
+    assert!(!updates.join("began").exists());
+
+    // What the helper left is said at the next start, once.
+    app.set_trouble(Trouble::default());
+    fs::write(updates.join("last-error.txt"), "it still runs").expect("a file");
+    shell.start_updates();
+    assert_eq!(app.get_trouble().problem, Problem::LauncherStays);
+    assert_eq!(app.get_trouble().details, "it still runs");
+    app.set_trouble(Trouble::default());
+    shell.start_updates();
+    assert_eq!(app.get_trouble().problem, Problem::None);
 }
 
 #[test]
