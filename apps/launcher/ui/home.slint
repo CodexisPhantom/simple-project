@@ -70,7 +70,6 @@ component SmallSign inherits Press {
     round: 10px;
     border-radius: 10px;
     background: root.is-hovered ? Theme.sign : Theme.small-sign;
-    animate background { duration: Theme.quick; }
     Rectangle {
         x: 3px;
         y: 3px;
@@ -118,7 +117,6 @@ component Elsewhere inherits Press {
     background: root.is-hovered ? Theme.hover : Theme.glass;
     border-width: 1px;
     border-color: root.is-hovered ? Theme.quiet : #56626a;
-    animate background { duration: Theme.quick; }
     VerticalLayout {
         x: 18px;
         width: parent.width - 36px;
@@ -136,7 +134,8 @@ component Elsewhere inherits Press {
     }
 }
 
-component Kept inherits Rectangle {
+component Kept inherits Arriving {
+    after: 60ms;
     in property <[Place]> favorites;
     callback connect(string);
     callback star(string);
@@ -230,7 +229,8 @@ component Version inherits Rectangle {
 }
 
 // The five versions that have to fit together, side by side.
-component Strip inherits Rectangle {
+component Strip inherits Arriving {
+    after: 120ms;
     in property <Versions> versions;
     callback channel-settings();
     callback diagnostics();
@@ -284,7 +284,7 @@ export component Home inherits Arriving {
     VerticalLayout {
         x: (parent.width - self.width) / 2;
         width: root.wide;
-        y: 0px;
+        y: root.lift;
         height: parent.height;
         padding-bottom: 24px;
         alignment: end;
