@@ -24,6 +24,7 @@ use crate::account::{internal_error, invalid_fields, json_error, json_rejection_
 use crate::app::AppState;
 use crate::license::public_key;
 use crate::listing::{License, license_columns};
+use crate::rate_limit::Limit;
 use crate::session::{Body, bearer, unix_secs};
 use crate::{Error, Result};
 
@@ -147,6 +148,10 @@ async fn join_ticket(
     let Some(session) = bearer(&state, &headers) else {
         return json_error(StatusCode::UNAUTHORIZED, "invalid_token");
     };
+    let account = session.account.to_le_bytes();
+    if let Err(limited) = state.limiter.take(Limit::TicketAccount, account) {
+        return limited.into_response();
+    }
     let request = match request {
         Ok(Json(request)) => request,
         Err(rejection) => return json_rejection_error(&rejection),

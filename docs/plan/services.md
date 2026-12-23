@@ -517,9 +517,11 @@ Full endpoint list in the implementation plan, part 3. Semantics:
 
 ## 8. Rate limits and abuse controls
 
-Everything below is initial and tuned in M8 step 15. Numbers are per instance, in memory, keyed by
-`(route, key)` with a token bucket; per-account keys come from the token, per-IP keys from the socket peer,
-using `X-Forwarded-For` only when a trusted proxy is configured (spoofing it otherwise is a free bypass).
+Numbers are per instance, in memory, keyed by `(route, key)` with the token bucket of `sixm-security`: a
+limit of 5 per 15 min admits five at once and gives one back every three minutes. One layer in front of all
+routes charges the address of the socket peer (the /64 for IPv6), and a handler charges an account or a server
+once it knows who asks. `X-Forwarded-For` is never read: TLS ends in the process, so there is no proxy to
+trust, and anybody else can write the header.
 
 | Route | Limit | Why this number |
 |---|---|---|
@@ -546,12 +548,16 @@ request body caps (1 KiB on auth routes, **512 B on heartbeat** — the §6.2 ca
 here disagreed with §6.2 and with M8-006, and 512 B is the number both designed to), and all auth responses carry
 `Cache-Control: no-store`.
 
-Two keying details that the table above glosses over:
+Keying details that the table above glosses over:
 
-- **Refresh is keyed by the presented refresh token's hash**, not by a parsed session id. The refresh
-  token is opaque random bytes (§3.1); there is nothing to parse before verification, and a limiter
-  that trusts an unverified claim is a limiter an attacker rotates at will. Bucket key:
-  `(route, sha256(presented_token))`; the per-account backstop still applies once the row is loaded.
+- **Refresh is keyed by the session the presented token belongs to**, read from its row. A key made from the
+  token itself would never fill up: each refresh replaces the token, so every request would start a new
+  count. The limit is charged before the token is used up, so a client that is refused can come back with it.
+  A token without a row costs only the address its share of the global limit.
+- **A server is charged only for a message that is new.** An old one is refused by its sequence first, so
+  that somebody who sends a captured heartbeat again cannot use up the limit of the server.
+- **A login is charged to the presented address**, in lower case, whether it has an account or not, so the
+  limit does not tell which addresses exist.
 - **Password-reset requests never reveal existence and never drop visibly.** `POST /password-resets`
   always returns `202`; over-limit requests (per IP 10/h; per presented-email hash 3/h) return the
   same `202` and simply send no mail (counted in a metric). A visible `429` on this route would be an
@@ -772,12 +778,13 @@ crates/core/central/
     listing.rs               server registration, heartbeat verification, delisting, sweeper task
     browser.rs               browse and detail queries, pagination, filters
     mail.rs                  outbox table + delivery worker calling the external email provider's HTTPS API behind a `Mailer` trait; a fake for tests
-    rate_limit.rs            route limits, per-IP and per-account keying, trusted-proxy handling
+    rate_limit.rs            route limits, per-IP and per-account keying, the slots for password hashing
     migrations/
       0001_account.sql       account.* schema
       0002_session.sql       session.* schema
       0003_license.sql       license.* schema
       0004_listing.sql       listing.* schema
+      0005_ticket.sql        index for the license lookup of a join ticket
   tests/
     account_flow.rs          register, verify, login, reset through the router
     signing_flow.rs          two signing keys in the set, retired kid refused, signing-keys endpoint
@@ -785,6 +792,7 @@ crates/core/central/
     license_flow.rs          issuance, certificate, rotation, revocation
     ticket_flow.rs           minting gated by license state
     listing_flow.rs          register, heartbeat, delist, sweep, spoof rejection
+    rate_limit_flow.rs       every route returns 429 at its limit and not before
     browser_flow.rs          filters, pagination, staleness
     loadtest.rs              heartbeat and browse load, ignored by default
 
@@ -1214,7 +1222,7 @@ Sizes: S ≤ 1 day, M 1–3 days.
 | 12 | `ticket.rs` join ticket issuance with the license gate | M8 | S | 9, 11 |
 | 13 | `listing.rs` registration, heartbeat verification, `sequence` guard, delisting, sweeper | M8 | M | 11 |
 | 14 | `browser.rs` browse and detail, filters, pagination, staleness window | M8 | S | 13 |
-| 15 | `rate_limit.rs` on every route plus the argon2 semaphore and trusted-proxy handling | M8 | S | 9, 13 |
+| 15 | `rate_limit.rs` on every route plus the argon2 semaphore | M8 | S | 9, 13 |
 | 16 | `sixm-security::services` client and `sixm-server` licensed mode: register, heartbeat task, admission via tickets, dev fallback | M8 | M | 4, 12, 13 |
 | 17 | Retention jobs: IP truncation and nulling, soft-delete purge, expired secret cleanup | M8 | S | 9, 11 |
 | 18 | Signing-key rotation: publish, embed, `GET /signing-keys`, runbook in this document | M8 | S | 6 |
@@ -1245,7 +1253,7 @@ primitives that M4 reuses for reconnect identity.
 | 12 | gate refuses unknown, revoked and expired licenses | ticket minted only for the licensed key | — |
 | 13 | signature over `sha256(body)`, `sequence` regression refused, stale heartbeat | register, 3 heartbeats, delist, sweep | **heartbeat load test**: 2 000 virtual servers at 30 s for 30 min, p99 handler < 50 ms, 0 lost heartbeats, CPU and DB writes/s recorded (see below) |
 | 14 | filter and page arithmetic | 2 000 seeded listings, page size, staleness exclusion | 500 simulated browsers at 2/min, p99 < 100 ms |
-| 15 | bucket refill with an injected clock, key extraction, `X-Forwarded-For` ignored without a trusted proxy | every route returns 429 at the documented limit | 1 000 rps of `/sessions` from one IP stays bounded |
+| 15 | bucket refill with an injected clock, key extraction, `X-Forwarded-For` ignored | every route returns 429 at the documented limit | 1 000 rps of `/sessions` from one IP stays bounded |
 | 16 | — | licensed server against a real services instance on localhost: register, heartbeat, admit a player, revoke, fall back to developer mode | services killed mid-session: players stay, server unlists, recovers |
 | 17 | retention boundaries with an injected clock | rows nulled and purged as documented | — |
 | 18 | two keys in the set, old still verifying until retired | `GET /signing-keys` matches the embedded set | — |
@@ -1272,8 +1280,7 @@ links a fake game it would not use here, so that request is withdrawn (M8-010 no
 - **Hosting and TLS: resolved (open question 1).** TLS terminates in-process with `rustls`; there is
   no reverse proxy and `X-Forwarded-For` is never trusted. Production packaging of the services
   (binary, systemd unit, TLS/ACME wiring, database provisioning) is M10-010, not an M8 hosting
-  decision; nothing in M8 depends on it except `rate_limit.rs`'s trusted-proxy setting staying off
-  by default.
+  decision; nothing in M8 depends on it.
 - **Nothing else in this document waits on a spike.** The services run on a machine with no game and no
   runtime layer, so M8 can proceed in parallel with the M1–M7 critical path.
 
