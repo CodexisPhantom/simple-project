@@ -50,6 +50,7 @@ export struct ServerRow {
     places: int,
     // The protocol, when it is not the one of this launcher.
     version: string,
+    needs-account: bool,
 }
 
 // Why there is no list, or no new one.
@@ -60,6 +61,24 @@ export struct ServerList {
     has-more: bool,
     trouble: ListTrouble,
     details: string,
+}
+
+// What a server says of itself, before anybody goes there.
+export enum Said { nothing, asking, silent, something }
+
+export enum Needs { no-account, any, account }
+
+export struct Greeting {
+    said: Said,
+    name: string,
+    description: string,
+    // The region and the tags.
+    about: string,
+    players: int,
+    places: int,
+    needs: Needs,
+    // Empty if it is the one of this launcher.
+    version: string,
 }
 
 export struct Filter {
@@ -219,6 +238,8 @@ export enum Problem {
     no-account,
     // The services give no ticket for the server.
     no-ticket,
+    // The same for a server that takes guests.
+    only-as-guest,
     settings-refused,
     report-failed,
     report-not-sent,

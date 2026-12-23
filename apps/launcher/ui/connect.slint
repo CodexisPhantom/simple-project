@@ -1,8 +1,67 @@
 import { Theme } from "theme.slint";
-import { Page, Group, Words, Quiet, Head, Button, Weight, Field } from "parts.slint";
-import { Place } from "types.slint";
+import { Page, Group, Words, Quiet, Head, Button, Weight, Field, Mark, Tone, Spinner } from "parts.slint";
+import { Place, Greeting, Said, Needs } from "types.slint";
 import { PlaceRow } from "home.slint";
 import { ServersHead } from "browser.slint";
+
+// A server, in its own words.
+component Greeted inherits Rectangle {
+    in property <Greeting> greeting;
+    private property <string> players: @tr("{0} / {1}", root.greeting.players, root.greeting.places);
+    private property <string> needs: root.greeting.needs == Needs.account ? @tr("You need an account")
+        : root.greeting.needs == Needs.any ? @tr("With an account or as a guest") : @tr("No account needed");
+    border-radius: Theme.radius;
+    background: Theme.raised;
+    accessible-role: AccessibleRole.text;
+    accessible-label: @tr("{0}. {1} Players: {2}. {3}", root.greeting.name, root.greeting.description, root.players, root.needs);
+    VerticalLayout {
+        padding: 16px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 16px;
+            Words {
+                horizontal-stretch: 1;
+                text: root.greeting.name;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Words {
+                horizontal-stretch: 0;
+                horizontal-alignment: right;
+                text: root.players;
+            }
+        }
+        if root.greeting.description != "": Quiet {
+            text: root.greeting.description;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            Quiet {
+                horizontal-stretch: 1;
+                text: root.greeting.about;
+                overflow: elide;
+            }
+            Quiet {
+                horizontal-stretch: 0;
+                horizontal-alignment: right;
+                text: root.needs;
+            }
+        }
+        if root.greeting.version != "": HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Mark { tone: Tone.warn; }
+            }
+            Quiet {
+                text: @tr("It runs protocol {}, which this launcher does not speak", root.greeting.version);
+                color: Theme.amber;
+            }
+        }
+    }
+}
 
 export component Connect inherits Page {
     in property <string> usual-port;
@@ -10,13 +69,25 @@ export component Connect inherits Page {
     in-out property <string> address;
     in property <bool> is-wrong;
     in property <bool> can-browse;
+    in property <Greeting> greeting;
     callback connect(string);
+    callback ask(string);
     callback star(string);
     callback forget-recent();
     callback all();
 
     public function start-typing() {
         field.focus();
+    }
+
+    // Not a request for every letter.
+    typing := Timer {
+        interval: 600ms;
+        running: false;
+        triggered => {
+            self.stop();
+            root.ask(root.address);
+        }
     }
 
     ServersHead {
@@ -37,6 +108,11 @@ export component Connect inherits Page {
                 accepted => {
                     root.connect(root.address);
                 }
+                edited => {
+                    // Only a timer that runs can begin again.
+                    typing.start();
+                    typing.restart();
+                }
             }
             Button {
                 height: 44px;
@@ -53,6 +129,25 @@ export component Connect inherits Page {
                 : @tr("Without a port the launcher uses {}.", root.usual-port);
             color: root.is-wrong ? Theme.stop : Theme.quiet;
             wrap: word-wrap;
+        }
+        if root.greeting.said == Said.asking: HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Spinner {
+                    width: 12px;
+                    height: 12px;
+                }
+            }
+            Quiet { text: @tr("Asking the server"); }
+        }
+        if root.greeting.said == Said.silent: Quiet {
+            text: @tr("This server says nothing about itself. You can go there all the same.");
+            wrap: word-wrap;
+        }
+        if root.greeting.said == Said.something: Greeted {
+            greeting: root.greeting;
         }
     }
 

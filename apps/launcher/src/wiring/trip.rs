@@ -21,8 +21,9 @@ use sixm_layers::{
     ConnectOrigin, ConnectTarget, Error, Launch, LaunchRequest, Outcome, Ticket, handoff, outcome,
 };
 use sixm_net::identity::{Fingerprint, PinStore, ServerAddress};
+use sixm_security::Accounts;
 use sixm_security::key::PUBLIC_KEY_LEN;
-use sixm_security::services::{ServicesError, Session};
+use sixm_security::services::{ServerInfo, ServicesError, Session};
 use slint::TimerMode;
 
 use super::diagnostics::status_file;
@@ -36,13 +37,17 @@ const LOOK: Duration = Duration::from_millis(250);
 /// Lines of the log of the layer in an explanation.
 const LINES: usize = 8;
 
+type Key = [u8; PUBLIC_KEY_LEN];
+
 /// Where the user wants to go, for a second try as well.
 #[derive(Clone, Debug)]
 pub(super) struct Goal {
     pub target: ConnectTarget,
     pub origin: ConnectOrigin,
-    /// The key of a server that lets nobody in without a ticket.
-    key: Option<[u8; PUBLIC_KEY_LEN]>,
+    /// The key of a server from the list: nobody else can pass for it.
+    key: Option<Key>,
+    /// Whether it wants an account, as far as the list says.
+    accounts: Option<Accounts>,
     /// What the user knows of and wants to start with anyway.
     pub warned: Vec<Problem>,
     /// When the button was pressed.
@@ -55,6 +60,7 @@ struct Ready {
     dll_path: PathBuf,
     dll_version: Option<semver::Version>,
     request: LaunchRequest,
+    ticket_key: Option<Key>,
 }
 
 /// The game, after its start.
@@ -64,6 +70,8 @@ pub(super) struct Journey {
     dll_path: PathBuf,
     dll_version: Option<semver::Version>,
     request: LaunchRequest,
+    /// The key of the server that the ticket is for, if there is one.
+    ticket_key: Option<Key>,
     reports: Receiver<Status>,
     last: Option<Status>,
     is_measured: bool,
@@ -81,6 +89,8 @@ enum Stop {
     /// The user is not signed in.
     NoAccount,
     NoTicket(ServicesError),
+    /// The same for a server that takes guests.
+    OnlyAsGuest(ServicesError),
 }
 
 impl From<sixm_layers::Error> for Stop {
@@ -102,9 +112,10 @@ impl Shell {
         };
         app.set_is_address_wrong(false);
         let key = self.state().settings.key_of(&target);
+        let accounts = key.and_then(|it| self.state().servers.accounts_of(&it));
         self.go(Goal {
-            // Without services there is nobody to ask for a ticket.
-            key: key.filter(|_| self.services.is_some()),
+            key,
+            accounts,
             target,
             origin,
             warned: Vec::new(),
@@ -136,7 +147,9 @@ impl Shell {
         if !app.get_has_game() {
             return self.trouble(Problem::NoGame, "", String::new());
         }
-        if goal.key.is_some() && self.state().session.is_none() {
+        // Without services nobody can have an account.
+        let is_guest = self.services.is_some() && self.state().session.is_none();
+        if goal.accounts == Some(Accounts::Required) && is_guest {
             return self.trouble(Problem::NoAccount, &goal.target.host(), String::new());
         }
         if self.state().journey.is_some() {
@@ -234,6 +247,7 @@ impl Shell {
         let environment = self.places.environment.clone();
         let data = self.places.data.clone();
         let session = self.state().session.clone();
+        let (ask, has_services) = (self.places.ask, self.services.is_some());
         let wanted = goal.clone();
         let job = move || -> Result<Ready, Stop> {
             if !goal.warned.contains(&Problem::ModsOff)
@@ -266,20 +280,24 @@ impl Shell {
                 return Err(Stop::Said(Problem::NoClient, String::new(), folder));
             };
             let start = Start::new(profile, &root, &game)?;
+            let ticket = match has_services {
+                true => way_in(&goal, session, ask)?,
+                false => None,
+            };
             let launcher = env!("CARGO_PKG_VERSION")
                 .parse()
                 .expect("the version of a package");
             let now = SystemTime::now();
             let mut request = LaunchRequest::new(goal.target, goal.origin, channel, launcher, now);
-            if let Some(key) = goal.key {
-                request.ticket = Some(ticket(session, &key)?);
-            }
+            let (ticket_key, ticket) = ticket.unzip();
+            request.ticket = ticket;
             let launch = handoff::write_pending(&request, &data.join("launch"))?;
             Ok(Ready {
                 command: start.prepare(&status_file(&data), &launch)?,
                 dll_path,
                 dll_version: copy.version,
                 request,
+                ticket_key,
             })
         };
         self.work(job, |shell, ready| {
@@ -327,6 +345,7 @@ impl Shell {
             dll_path: ready.dll_path,
             dll_version: ready.dll_version,
             request: ready.request,
+            ticket_key: ready.ticket_key,
             reports,
             last: None,
             is_measured: false,
@@ -434,8 +453,7 @@ impl Shell {
             if journey.expired == Some(written) {
                 return;
             }
-            // Only a launch with a key has a ticket.
-            let key = journey.goal.key.filter(|_| journey.expired.is_none());
+            let key = journey.ticket_key.filter(|_| journey.expired.is_none());
             journey.expired = Some(written);
             (key, journey.request.clone())
         };
@@ -542,11 +560,15 @@ impl Shell {
         let (problem, subject, details) = match stop {
             Stop::Said(problem, subject, details) => (problem, subject, details),
             Stop::NoAccount => (Problem::NoAccount, self.goal_host(), String::new()),
-            Stop::NoTicket(error) if error.is_session_over() => {
+            Stop::NoTicket(error) | Stop::OnlyAsGuest(error) if error.is_session_over() => {
                 self.session_is_over();
                 (Problem::NoAccount, self.goal_host(), String::new())
             }
             Stop::NoTicket(error) => (Problem::NoTicket, self.goal_host(), error.to_string()),
+            Stop::OnlyAsGuest(error) => {
+                let host = self.goal_host();
+                (Problem::OnlyAsGuest, host, error.to_string())
+            }
             Stop::Failed(error) => {
                 self.arrive_home();
                 if let Error::Manifest(ManifestError::LauncherTooOld(_)) = error {
@@ -559,8 +581,10 @@ impl Shell {
         };
         tracing::warn!(?problem, %subject, %details, "the start ends");
         self.arrive_home();
-        if matches!(problem, Problem::ModsOff | Problem::NoPages)
-            && let Some(goal) = &mut self.state().goal
+        if matches!(
+            problem,
+            Problem::ModsOff | Problem::NoPages | Problem::OnlyAsGuest
+        ) && let Some(goal) = &mut self.state().goal
         {
             goal.warned.push(problem);
         }
@@ -609,6 +633,36 @@ impl Shell {
         if let Err(error) = ended {
             tracing::warn!(%error, "the game does not end");
         }
+    }
+}
+
+/// A ticket and the key of the server it is for, or `None` for a guest. A server that is not on the
+/// list says itself what it wants. Nobody vouches for that, and it does no harm: a ticket is worth
+/// nothing at another server than the one that made its key.
+fn way_in(
+    goal: &Goal,
+    session: Option<Arc<Mutex<Session>>>,
+    ask: fn(&ConnectTarget) -> Option<ServerInfo>,
+) -> Result<Option<(Key, Ticket)>, Stop> {
+    let said = match goal.accounts {
+        Some(_) => None,
+        None => ask(&goal.target),
+    };
+    let accounts = goal.accounts.or(said.as_ref().map(|it| it.accounts));
+    if accounts == Some(Accounts::Off) {
+        return Ok(None);
+    }
+    let is_needed = accounts == Some(Accounts::Required);
+    let key = goal.key.or_else(|| said?.key());
+    match (key, session) {
+        (_, None) if is_needed => Err(Stop::NoAccount),
+        (Some(key), Some(session)) => match ticket(Some(session), &key) {
+            Ok(ticket) => Ok(Some((key, ticket))),
+            Err(Stop::NoTicket(_)) if goal.warned.contains(&Problem::OnlyAsGuest) => Ok(None),
+            Err(Stop::NoTicket(error)) if !is_needed => Err(Stop::OnlyAsGuest(error)),
+            Err(stop) => Err(stop),
+        },
+        _ => Ok(None),
     }
 }
 

@@ -30,6 +30,7 @@ export global Texts {
         if problem == Problem.other-server { return @tr("{} is not the server on the list", subject); }
         if problem == Problem.no-account { return @tr("Sign in to go to {}", subject); }
         if problem == Problem.no-ticket { return @tr("You cannot go to {} right now", subject); }
+        if problem == Problem.only-as-guest { return @tr("You can only go to {} as a guest right now", subject); }
         if problem == Problem.settings-refused { return @tr("Your settings cannot be saved"); }
         if problem == Problem.report-failed { return @tr("The report could not be written"); }
         if problem == Problem.report-not-sent { return @tr("The report was not sent"); }
@@ -67,6 +68,7 @@ export global Texts {
         if problem == Problem.other-server { return @tr("Another server answers at this address, with another key than the list has."); }
         if problem == Problem.no-account { return @tr("This server only lets in players with a SixM account."); }
         if problem == Problem.no-ticket { return @tr("This server needs a ticket from the services of SixM, and there is none:"); }
+        if problem == Problem.only-as-guest { return @tr("The services of SixM do not confirm your account:"); }
         if problem == Problem.settings-refused { return @tr("Windows does not let the launcher write its settings file."); }
         if problem == Problem.report-failed { return @tr("Windows does not let the launcher write the file."); }
         if problem == Problem.report-not-sent { return @tr("The services of SixM did not take it. It is still on your disk."); }
@@ -100,6 +102,7 @@ export global Texts {
         if problem == Problem.other-server { return @tr("Choose another server, or tell the people who run this one."); }
         if problem == Problem.no-account { return @tr("Sign in, or make an account, then go there again."); }
         if problem == Problem.no-ticket { return @tr("Check your connection and try again. If the reason stays, choose another server."); }
+        if problem == Problem.only-as-guest { return @tr("The server takes guests, but does not know then that it is you. Go as a guest, or try again later."); }
         if problem == Problem.blind { return @tr("Close the game and try again. If it stays, restart the computer."); }
         if problem == Problem.report-failed { return @tr("Free some space on the disk, then try again."); }
         if problem == Problem.report-not-sent { return @tr("Try again later, or send the file yourself to whoever helps you."); }
@@ -208,7 +211,7 @@ export global Texts {
             return @tr("{0} is signed in until {1}, and longer each time you use it.", account.email, account.until);
         }
         if page == AccountPage.sign-in && account.state == AccountState.over { return @tr("Your last session is over."); }
-        if page == AccountPage.sign-in { return @tr("Servers with a license want to know who comes. Others do not need an account."); }
+        if page == AccountPage.sign-in { return @tr("Some servers only let in players with an account. Others take guests."); }
         ""
     }
 

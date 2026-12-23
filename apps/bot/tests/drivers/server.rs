@@ -8,8 +8,8 @@ use sixm_common::{ClientId, EntityId, SessionId, Tick};
 use sixm_net::handshake::{CLOSE_VALIDATION, ServerSettings, accept};
 use sixm_net::inbox::{Inbox, inbox};
 use sixm_net::{
-    AdmissionMode, AdmissionPolicy, ConnectionLike, DevAuth, NetConfig, QuinnConnection,
-    QuinnTransport, Rejection, ServerIdentity, SessionRegistry, Transport, VerifiedIdentity,
+    AdmissionPolicy, ConnectionLike, DevAuth, NetConfig, QuinnConnection, QuinnTransport,
+    Rejection, ServerIdentity, SessionRegistry, Transport, VerifiedIdentity,
 };
 use sixm_proto::limits::MAX_CONTROL_FRAME;
 use sixm_proto::{ControlMessage, LeaveReason, read_control};
@@ -82,10 +82,6 @@ impl Clock for FastClock {
 struct Places(usize);
 
 impl AdmissionPolicy for Places {
-    fn mode(&self) -> AdmissionMode {
-        AdmissionMode::Developer
-    }
-
     fn capacity(&self) -> Option<usize> {
         Some(self.0)
     }
@@ -152,7 +148,7 @@ impl Server {
             let address = listener.local_addr().expect("address");
             let registry = Arc::new(Mutex::new(SessionRegistry::new(
                 config,
-                Box::new(DevAuth::default()),
+                Box::new(DevAuth),
                 Box::new(Places(PLACES)),
                 Arc::new(FastClock),
             )));

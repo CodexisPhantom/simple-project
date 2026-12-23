@@ -1,16 +1,31 @@
-//! The servers that the services list. Reading them needs no account.
+//! The servers that the services list, and what a server says of itself. Neither needs an account.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use sixm_layers::ConnectOrigin;
+use sixm_layers::{ConnectOrigin, ConnectTarget};
+use sixm_security::ServerAddress;
+use sixm_security::services::{ServerInfo, info};
 use slint::Model;
 
 use super::{Shell, list};
 use crate::config::Settings;
 use crate::screens::{browser, connect};
-use crate::ui::{App, ServerList};
+use crate::ui::{App, Greeting, Said, ServerList};
+
+/// How long a server may take to say what it is. Nobody can see that one keeps it to itself.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// Asks the server at `target` what it is, if it says so.
+pub(super) fn ask(target: &ConnectTarget) -> Option<ServerInfo> {
+    let address = ServerAddress::new(&target.host(), target.port())?;
+    let answer = info::ask(&address, PATIENCE);
+    answer
+        .inspect_err(|error| tracing::info!(%error, %target, "the server says nothing"))
+        .ok()
+}
 
 impl Shell {
     pub(super) fn listen_to_servers(self: &Rc<Self>, app: &App) {
@@ -23,6 +38,8 @@ impl Shell {
             shell.fetch_servers(next);
         });
         let shell = Rc::clone(self);
+        app.on_ask_server(move |address| shell.ask_server(&address));
+        let shell = Rc::clone(self);
         app.on_join(move |row| {
             let key = URL_SAFE_NO_PAD.decode(&*row.key).ok();
             let key = key.and_then(|it| it.try_into().ok());
@@ -31,6 +48,29 @@ impl Shell {
             }
             shell.connect(&row.place.address, ConnectOrigin::Browser);
         });
+    }
+
+    /// Shows what the server at `address` says of itself, unless the user goes on typing.
+    fn ask_server(self: &Rc<Self>, address: &str) {
+        let said = |said| Greeting {
+            said,
+            ..Greeting::default()
+        };
+        self.state().asked = address.to_owned();
+        let Ok(target) = address.trim().parse::<ConnectTarget>() else {
+            return self.app().set_greeting(said(Said::Nothing));
+        };
+        self.app().set_greeting(said(Said::Asking));
+        let (ask, address) = (self.places.ask, address.to_owned());
+        self.work(
+            move || ask(&target),
+            move |shell, info| {
+                if shell.state().asked == address {
+                    let greeting = browser::greeting(info.as_ref());
+                    shell.app().set_greeting(greeting);
+                }
+            },
+        );
     }
 
     /// Asks for the first page with the filter of the window. The old list stays until the answer.

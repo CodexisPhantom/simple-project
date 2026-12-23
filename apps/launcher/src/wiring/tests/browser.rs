@@ -3,6 +3,7 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use sixm_proto::{PROTOCOL, encode_version};
+use sixm_security::Accounts;
 use sixm_security::listing::{LISTINGS_PER_PAGE, Listing, ListingPage};
 
 use super::http::{Asked, Services};
@@ -23,6 +24,7 @@ fn server(number: usize) -> Listing {
         players_online: 200 - number as u16,
         max_players: 0,
         protocol_version: encode_version(PROTOCOL),
+        accounts: Accounts::Optional,
         last_seen: 0,
     }
 }
