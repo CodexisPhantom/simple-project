@@ -203,7 +203,7 @@ pub enum UiEvent {
     Callback {
         /// The calling page.
         page: PageId,
-        /// Sequence number assigned by the backend.
+        /// Sequence number assigned by the bridge.
         seq: u32,
         /// Callback name.
         name: CallbackName,
@@ -234,6 +234,8 @@ pub trait UiBackend: Send {
     fn set_visible(&mut self, page: PageId, visible: bool, rect: CssRect, z: u8) -> Result<()>;
     /// Sends a message payload to a page, returning its sequence number.
     fn send_message(&mut self, page: PageId, payload: &[u8]) -> Result<u32>;
+    /// Answers the callback `seq` of a page with the body of its response.
+    fn reply(&mut self, page: PageId, seq: u32, body: &[u8]) -> Result<()>;
     /// Sets the backend's paint frame rate.
     fn set_frame_rate(&mut self, fps: u32) -> Result<()>;
     /// Resizes the viewport in CSS pixels at device scale factor `scale`.

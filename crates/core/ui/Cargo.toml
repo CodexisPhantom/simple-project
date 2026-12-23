@@ -10,10 +10,17 @@ publish = false
 [dependencies]
 serde = { workspace = true }
 sixm-common = { path = "../common", version = "0.1.0" }
+sixm-telemetry = { path = "../telemetry", version = "0.1.0" }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
+criterion = { workspace = true }
 serde_json = { workspace = true }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "bridge"
+harness = false
