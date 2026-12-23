@@ -79,6 +79,7 @@ pub fn mods_off<'a>(profile: &'a LayerProfile, env: &Environment) -> Option<&'a 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
     use crate::layer::LayerId;
@@ -86,8 +87,11 @@ mod tests {
 
     /// A folder with the program of a layer in it.
     fn root(profile: &LayerProfile, name: &str) -> PathBuf {
-        let id = std::process::id();
-        let root = std::env::temp_dir().join(format!("sixm-start-{name}-{id}"));
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let id = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir().join(format!("sixm-start-{name}-{}-{}", id.0, id.1));
+        // Windows gives the number of a process that is gone to another one.
+        let _ = fs::remove_dir_all(&root);
         let exe = &exe_candidates(profile, &root)[0];
         fs::create_dir_all(exe.parent().expect("a folder")).expect("folders");
         fs::write(exe, "").expect("a file");

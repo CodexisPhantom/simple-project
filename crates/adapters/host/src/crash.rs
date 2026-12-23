@@ -906,8 +906,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Only one test of the process can have the handler.
+    static ARMED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn arm_and_drop_leaves_no_dump_file() {
+        let _alone = ARMED.lock().unwrap_or_else(|error| error.into_inner());
         let dir = temp_dir("armdrop");
         let arm = arm_crash_handling(CrashPolicy {
             dump_dir: dir.clone(),
@@ -922,6 +926,7 @@ mod tests {
 
     #[test]
     fn arm_with_dump_disabled_leaves_no_dmp_file() {
+        let _alone = ARMED.lock().unwrap_or_else(|error| error.into_inner());
         let dir = temp_dir("armdisabled");
         let arm = arm_crash_handling(CrashPolicy {
             dump_dir: dir.clone(),

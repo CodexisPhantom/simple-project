@@ -420,7 +420,9 @@ a long file could never start. A file that runs for the first time has the whole
 eight `CreateThread` calls and an `AddEventHandler` take more than the 0.05 ms of a client tick.
 
 A script cannot raise its own budget. `[limits] cpu_ms_per_tick` may lower it; raising it needs a
-`server.cfg` grant, so a resource author cannot smuggle a spin loop past the operator.
+`server.cfg` grant (`sv_max_cpu_ms_per_tick`), so a resource author cannot smuggle a spin loop past the
+operator. On a server a granted time may be longer than the slice: that resource then has it, and what
+else was due waits for the next tick.
 
 ### 4.5 The scheduler
 
