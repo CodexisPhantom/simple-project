@@ -19,8 +19,8 @@ Trust follows [ADR-0027](../decisions/0027-release-signing.md): the launcher pin
 root -> release key -> manifest -> file hashes — an unknown root `key_id` is a hard failure and
 never a fallback to another key. This issue builds the manifest schema, the pinned root anchors,
 the anti-rollback fields (`sequence`, `expires_at`) and the manifest-signature check; the
-certificate-chain verification itself (root signature over the certificate, certificate expiry,
-revocation) is M8-018, which builds on the types created here.
+certificate chain (root signature over the certificate, certificate expiry). Revocation is M8-018, which
+builds on the types created here.
 
 The crypto primitive is `sixm-security::signature`, shared with M6 resource signing because crypto is
 game-agnostic ([security.md](../security.md#5-work-order)); the pinned root anchors, the manifest
@@ -30,16 +30,14 @@ channel is refused (launcher.md §7.1).
 
 ## Scope
 
-- `crates/adapters/layers/src/manifest.rs`: `Manifest`, `ReleaseKeyCert`, `Artifact`, `Channel`,
-  `TrustAnchor`, `TRUST_ANCHORS` (pinned **root** keys only, each with `key_id` and
-  `retires_after`), `verify(bytes, signature, anchors, wanted, now, last_sequence)`. The
-  `ReleaseKeyCert` type and its `[release_key]` fields (`key_id`, public key, `not_before`,
-  `not_after`, root signature) are defined here so the schema is stable; verifying the root
-  signature over the certificate, the expiry check and revocation are M8-018.
+- `crates/adapters/layers/src/manifest.rs`: `Manifest`, `ManifestSignature`, `ReleaseKeyCert`,
+  `Artifact`, `TrustAnchor`, `TRUST_ANCHORS` (pinned **root** keys only, each with
+  `retires_after`), `verify(bytes, signature, anchors, request)`. The certificate is in the signature
+  file, not in the manifest ([ADR-0027](../decisions/0027-release-signing.md#signature-file)); its root
+  signature and its expiry are checked here, revocation is M8-018.
 - Schema checks after the signature: `schema`, `channel` must equal the requested channel,
-  `sequence` and `expires_at` present and well-formed, the manifest `key_id` equal to the carried
-  certificate's `key_id`, `[client]` present, `[cef]` optional, `[[launcher.platform]]` rows
-  keyed by target triple. Unknown top-level keys are rejected.
+  `sequence` and `expires_at` present and well-formed, `[client]` present, `[cef]` optional, `[[launcher.platform]]` rows
+  keyed by target triple. Unknown keys are rejected.
 - Anti-rollback rules (launcher.md §7.1): `sequence` below the recorded per-channel value is
   refused; equal `sequence` with a different manifest hash is refused; `now > expires_at` is
   refused for new installs. The `[launcher].min_version` comparison: a launcher older than the
@@ -55,8 +53,7 @@ channel is refused (launcher.md §7.1).
   (M5-012).
 - Storing the release key, its certificate and the CI environment that holds it
   ([ADR-0027](../decisions/0027-release-signing.md)); this issue pins the root public key only.
-- Verifying the release-key certificate chain, its expiry semantics and revocation (M8-018); the
-  fields and types land here, the chain check lands there.
+- Revoking a release key before its certificate expires (M8-018).
 - Producing signed manifests at all: the release pipeline is M5-020; this issue consumes
   fixtures only.
 - The channel switch UI (M5-009) and the version matrix on Home (M5-017).
@@ -72,8 +69,9 @@ channel is refused (launcher.md §7.1).
 - `cargo test -p sixm-layers --test manifest` runs `lower_sequence_is_refused`,
   `equal_sequence_different_hash_is_refused` and `expired_manifest_is_refused` (an `expires_at`
   in the past refuses a new install while leaving the installed DLL untouched), and
-  `retires_after_makes_a_root_anchor_stop_matching` once the version passes. Certificate expiry
-  behaviour is asserted by M8-018, not here.
+  `retires_after_makes_a_root_anchor_stop_matching` once the version passes.
+- `cargo test -p sixm-layers --test manifest` runs
+  `a_release_key_that_the_root_did_not_sign_is_refused` and `a_release_key_signs_only_while_it_is_valid`.
 - `cargo test -p sixm-layers --test manifest` runs `min_launcher_version_blocks_client_install`.
 - `cargo xtask layering` passes: `sixm-layers` (adapter) depends on `sixm-security` (core), never the
   reverse.
@@ -84,16 +82,15 @@ channel is refused (launcher.md §7.1).
   ceiling in the manifest follow from whether CEF works in the present hook at all
   ([launcher.md §7, spike table](../launcher.md#7-spike-dependencies)).
 - Resolved: [ADR-0027](../decisions/0027-release-signing.md) wins. launcher.md §7.1 and the
-  `Manifest` struct now carry the release-key certificate, the pinned set is root keys only, and
-  the chain is root -> release key -> manifest -> hashes. The split is deliberate: this issue
-  defines the schema, root anchors and anti-rollback; M8-018 implements the certificate
-  verification, expiry and revocation on top of these types. [security.md](../security.md)
+  signature file carry the release-key certificate, the pinned set is root keys only, and
+  the chain is root -> release key -> manifest -> hashes. This issue checks the whole chain, because
+  without its first step anybody could make a release key; M8-018 adds the revocation list. [security.md](../security.md)
   §9 describes the same root-pinned chain.
 - [security.md](../security.md#5-work-order) row 20 puts update-manifest verification in M8, while
   [launcher.md](../launcher.md#5-work-order) row 8 puts it in M5 and the frozen id M5-005 is in M5.
   This issue follows M5.
 - Root `key_id` rotation ships one release ahead through `retires_after`; release-key rotation is
-  a new certificate in the manifest and needs no launcher release. Both procedures are the
+  a new certificate in the signature file and needs no launcher release. Both procedures are the
   ADR-0027 runbook's, not this issue's.
 - A realistic TOML example is [launcher.md §3](../launcher.md#3-data); the parser must reject unknown
   top-level keys so a typo cannot silently disable a check.

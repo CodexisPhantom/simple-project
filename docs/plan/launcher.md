@@ -353,22 +353,24 @@ Five versions matter and each has one source:
 
 The channel manifest is TOML, published as two files: `channels/<channel>/manifest.toml` and
 `channels/<channel>/manifest.toml.sig`. The signature is detached Ed25519 over the **exact bytes**
-of `manifest.toml`, base64 in the `.sig` file. No canonicalisation step exists, so there is no
+of `manifest.toml`; the `.sig` file holds it in base64, after the certificate of the key that made it.
+No canonicalisation step exists, so there is no
 canonicalisation bug: what is hashed is what was served, and the launcher hashes the same bytes it
 parses only after the signature verifies.
 
 Trust follows [ADR-0027](decisions/0027-release-signing.md), in four steps, each one failing
-closed before the next runs; issue M8-018 implements steps 1-2, M5-005 the rest:
+closed before the next runs. M5-005 implements them, except the revocation list, which is M8-018:
 
 1. **Root.** The launcher pins only the offline root public key (or keys, during a planned root
    rotation) in `sixm-layers::manifest::TRUST_ANCHORS`. An unknown root `key_id` is a hard
    failure, not a fallback to another key.
-2. **Release-key certificate.** The manifest carries a `[release_key]` certificate: the release
-   public key, its `key_id`, `not_before`/`not_after`, and the root's signature over those fields.
+2. **Release-key certificate.** The `.sig` file starts with it: the root `key_id`, the release public
+   key, `not_before`/`not_after`, and the root's signature over those fields. It has fixed widths and
+   is not in the manifest, so no TOML is parsed before its signature was checked. The layout is in
+   [ADR-0027](decisions/0027-release-signing.md#signature-file).
    The launcher checks the root signature, then that `not_before <= now <= not_after`. No release
    key is ever pinned in the binary, so rotating one needs no launcher release (ADR-0027).
-3. **Manifest.** The manifest signature must verify under the certified release key, and its
-   `key_id` must equal the certificate's.
+3. **Manifest.** The manifest signature must verify under the certified release key.
 4. **Files.** Each artifact's `sha256` and `size` are checked against the downloaded bytes before
    anything is installed (§7.3).
 
@@ -952,19 +954,21 @@ pub fn blocking<'a>(copies: &'a [Shadowing], folders: &ModsFolders) -> Option<&'
 
 // sixm-layers::manifest
 pub struct Manifest { pub schema: u32, pub channel: Channel, pub sequence: u64,
-                      pub published: String, pub expires_at: String, pub key_id: String,
-                      pub release_key: ReleaseKeyCert, pub client: Artifact,
+                      pub published: OffsetDateTime, pub expires_at: OffsetDateTime,
+                      pub notes_url: Option<String>, pub client: Artifact,
                       pub cef: Option<Artifact>, pub launcher: LauncherRelease }
-pub struct ReleaseKeyCert { pub key_id: String, pub key: [u8; 32],
-                            pub not_before: String, pub not_after: String,
-                            pub root_signature: [u8; 64] }   // chain check: M8-018, §7.1 steps 1-2
+pub struct ReleaseKeyCert { pub root: KeyId, pub key: [u8; 32], pub validity: Validity }
+pub struct ManifestSignature { pub certificate: ReleaseKeyCert, pub by_root: [u8; 64],
+                               pub by_release_key: [u8; 64] }   // the `.sig` file
 pub struct Artifact { pub version: Version, pub file: String, pub sha256: Digest, pub size: u64,
                       pub min_layer: Option<String> }
 pub enum Channel { Stable, Beta }
 // TRUST_ANCHORS pins ROOT keys only (ADR-0027); release keys arrive by certificate, never pinned.
-pub struct TrustAnchor { pub key_id: &'static str, pub key: [u8; 32], pub retires_after: Option<Version> }
-pub fn verify(bytes: &[u8], signature: &[u8], anchors: &[TrustAnchor], wanted: Channel,
-              now: SystemTime, last_sequence: u64) -> Result<Manifest, ManifestError>;
+pub struct TrustAnchor { pub key: [u8; 32], pub retires_after: Option<Version> }
+pub struct Request<'a> { pub channel: Channel, pub own: &'a Version, pub now: SystemTime,
+                         pub last: Option<Accepted> }          // sequence and hash
+pub fn verify(bytes: &[u8], signature: &[u8], anchors: &[TrustAnchor], request: &Request<'_>)
+    -> Result<Manifest, ManifestError>;
 
 // sixm-layers::update            (feature = "install")
 pub trait UpdateSource {                        // injected: http in the app, files in tests
@@ -1023,17 +1027,9 @@ these exact bytes):
 schema = 1
 channel = "stable"
 sequence = 42
-key_id = "sixm-release-2026-1"
 published = "2026-02-14T09:00:00Z"
 expires_at = "2026-03-16T09:00:00Z"
 notes_url = "https://github.com/CodexisPhantom/sixm/releases/tag/v0.1.0"
-
-[release_key]
-key_id = "sixm-release-2026-1"
-public_key = "base64:…"
-not_before = "2026-01-15T00:00:00Z"
-not_after = "2026-04-15T00:00:00Z"
-root_signature = "base64:…"   # root signs these fields; the manifest [release_key] block is inside manifest.toml, so the manifest signature also covers it
 
 [client]
 version = "0.1.0"
@@ -1279,7 +1275,7 @@ Each step is one or two issues of size S or M, mapped to its milestone.
 | 5 | `install.rs`: `.part` staging, hash verify, `ReplaceFileW`/`MoveFileExW`, `.old` rollback, uninstall | M5 | M | integration on a temp dir: install, reinstall, rollback, uninstall; locked target simulated by an open handle |
 | 6 | `process.rs`: `ProcessProbe`, layer-running gate, single instance | M5 | S | unit with a fake probe; manual: install blocked while the game runs |
 | 7 | `shadow.rs`: three-folder scan, identity check, `wins` decision | M5 | S | unit: fixture with copies in each folder; renamed copy not matched by name |
-| 8 | `manifest.rs` + `sixm-security::signature`: schema, channel rules, root trust anchors, anti-rollback (`sequence`, `expires_at`); the root → release-key chain itself is M8-018 | M5 | M | unit: valid, bad signature, unknown root `key_id`, wrong channel, lower `sequence`, expired manifest; fixtures generated in `tests/` |
+| 8 | `manifest.rs` + `sixm-security::signature`: schema, channel rules, root trust anchors, anti-rollback (`sequence`, `expires_at`); the root → release-key chain; its revocation list is M8-018 | M5 | M | unit: valid, bad signature, unknown root `key_id`, wrong channel, lower `sequence`, expired manifest; fixtures generated in `tests/` |
 | 9 | `update.rs`: `UpdateSource`, HTTP implementation, download, size and hash checks, staging, CEF bundle download/verify/unpack (§8) | M5 | M | integration against a local file source; truncated body; wrong hash; hostile archive paths; swapped staged file |
 | 10 | `handoff.rs` + `status.rs`: launch write/consume, status read/watch, nonce correlation | M5 | M | unit: freshness window, consumed file, mismatch nonce; integration with a fixture status writer |
 | 11 | Start the game: profile argv, cwd, env, spawn, exit watch, "did not load" diagnostics | M5 | M | unit: argv assembly per profile; manual: larp, larp-amd, ReVictory start and load the DLL |
@@ -1350,7 +1346,7 @@ No hot-path benchmark: the launcher has no per-frame work. Its measurable budget
    per-prefix `SixM` folder is correct or the launcher should use a host-side folder. Spike 12.
 7. Update signing key: resolved by [ADR-0027](decisions/0027-release-signing.md) (offline root key, CI release
    key behind a protected environment, launcher pins only the root; §7.1 states the chain,
-   anti-rollback and certificate-expiry behaviour, M8-018 implements the chain).
+   anti-rollback and certificate-expiry behaviour, M5-005 implements it and M8-018 adds revocation).
 8. Removing a shadowing copy: resolved, allowed only on explicit confirmation and only for a proven SixM DLL (the single documented exception to D2, listed under R5 in [risks.md](risks.md)).
 9. **Resolved (spike 11, 2026-12-19):** no uninstall registry key exists for larp, larp-amd,
     ReVictory, VIctory or SixM under HKCU/HKLM; the design does not read the registry.
