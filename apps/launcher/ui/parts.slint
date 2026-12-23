@@ -113,6 +113,7 @@ export component Press inherits Rectangle {
     callback clicked();
 
     forward-focus: scope;
+    animate background { duration: Theme.quick; }
     accessible-role: AccessibleRole.button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
@@ -138,6 +139,13 @@ export component Press inherits Rectangle {
                 root.clicked();
             }
         }
+    }
+
+    // It gives way under the finger.
+    Rectangle {
+        border-radius: root.border-radius;
+        background: root.is-pressed ? #ffffff24 : transparent;
+        animate background { duration: root.is-pressed ? 0ms : Theme.arrive; }
     }
 
     @children
@@ -173,7 +181,6 @@ export component Button inherits Press {
         : root.weight == Weight.danger ? (root.is-hovered ? #b83c36 : Theme.stop-fill)
         : root.weight == Weight.plain ? (root.is-hovered ? Theme.line : Theme.hover)
         : root.is-hovered ? Theme.hover : transparent;
-    animate background { duration: Theme.quick; }
 
     if root.is-busy: Spinner {
         x: words.x - root.aside;
@@ -205,6 +212,7 @@ export component Field inherits Rectangle {
     background: Theme.shoulder;
     border-width: input.has-focus ? 2px : 1px;
     border-color: root.is-wrong ? Theme.stop : input.has-focus ? Theme.white : #56626a;
+    animate border-color { duration: Theme.quick; }
     forward-focus: input;
 
     TouchArea {
@@ -279,6 +287,7 @@ export component Switch inherits Press {
                 border-width: root.checked ? 0px : 2px;
                 border-color: Theme.faint;
                 background: root.checked ? Theme.sign-hover : transparent;
+                animate background { duration: Theme.quick; }
                 Rectangle {
                     x: root.checked ? 23px : 5px;
                     y: root.checked ? 3px : 5px;
@@ -286,7 +295,7 @@ export component Switch inherits Press {
                     height: self.width;
                     border-radius: self.width / 2;
                     background: root.checked ? Theme.white : Theme.quiet;
-                    animate x { duration: Theme.quick; easing: ease-out; }
+                    animate x, y, width, background { duration: Theme.quick; easing: ease-out; }
                 }
             }
         }
@@ -328,13 +337,31 @@ export component Choice inherits Rectangle {
     }
 }
 
-// A screen comes up out of the dark instead of jumping in.
+// Comes up out of the dark instead of jumping in.
 export component Arriving inherits Rectangle {
+    // One thing after the other.
+    in property <duration> after;
+    // What is still missing to its place, for what is in it.
+    out property <length> lift: root.is-in ? 0px : 14px;
     private property <bool> is-in;
     opacity: root.is-in ? 1 : 0;
-    animate opacity { duration: 180ms; easing: ease-out; }
+    animate opacity, lift { delay: root.after; duration: Theme.arrive; easing: ease-out; }
     init => {
         root.is-in = true;
+    }
+}
+
+// How far something is scrolled, beside it. It is not there when everything fits.
+export component Scrolled inherits Rectangle {
+    in property <length> whole;
+    in property <length> at;
+    width: 4px;
+    if root.whole > root.height + 1px: Rectangle {
+        x: 0px;
+        y: root.at * (root.height / root.whole) + 2px;
+        height: max(16px, root.height * (root.height / root.whole) - 4px);
+        border-radius: 2px;
+        background: Theme.line;
     }
 }
 
@@ -344,6 +371,7 @@ export component Page inherits Arriving {
     // Where the page is on a way of several.
     in property <string> step;
     flick := Flickable {
+        y: root.lift;
         width: root.width;
         height: root.height;
         content-height: max(root.height, body.preferred-height);
@@ -366,13 +394,12 @@ export component Page inherits Arriving {
             @children
         }
     }
-    if flick.content-height > flick.height + 1px: Rectangle {
+    Scrolled {
         x: parent.width - 8px;
-        y: -flick.content-y * (flick.height / flick.content-height) + 2px;
-        width: 4px;
-        height: flick.height * (flick.height / flick.content-height) - 4px;
-        border-radius: 2px;
-        background: Theme.line;
+        y: 0px;
+        height: flick.height;
+        whole: flick.content-height;
+        at: -flick.content-y;
     }
 }
 
@@ -399,7 +426,7 @@ export component Fact inherits HorizontalLayout {
     in property <string> action;
     callback acted();
 
-    min-height: 36px;
+    min-height: root.action != "" ? 44px : 36px;
     spacing: 12px;
     Quiet {
         width: 132px;

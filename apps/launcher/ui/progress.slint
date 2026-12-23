@@ -82,7 +82,7 @@ export component Progress inherits Arriving {
 
     VerticalLayout {
         x: (parent.width - self.width) / 2;
-        y: 0px;
+        y: root.lift;
         width: min(root.width - 2 * Theme.page, Theme.page-width);
         height: parent.height;
         padding-bottom: Theme.page;
