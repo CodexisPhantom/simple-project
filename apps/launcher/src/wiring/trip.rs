@@ -542,7 +542,7 @@ impl Shell {
         let (problem, subject, details) = match stop {
             Stop::Said(problem, subject, details) => (problem, subject, details),
             Stop::NoAccount => (Problem::NoAccount, self.goal_host(), String::new()),
-            Stop::NoTicket(ServicesError::Refused { status: 401, .. }) => {
+            Stop::NoTicket(error) if error.is_session_over() => {
                 self.session_is_over();
                 (Problem::NoAccount, self.goal_host(), String::new())
             }

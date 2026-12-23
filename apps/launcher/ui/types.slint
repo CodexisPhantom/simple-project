@@ -131,6 +131,7 @@ export struct Waits {
     copies: bool,
     report: bool,
     writing: bool,
+    sending: bool,
     // The path of the copy that goes.
     removing: string,
     taking-away: bool,
@@ -220,6 +221,7 @@ export enum Problem {
     no-ticket,
     settings-refused,
     report-failed,
+    report-not-sent,
     blind,
     // The update server does not answer.
     offline,
@@ -239,7 +241,9 @@ export struct Trouble {
     details: string,
 }
 
-export enum Question { none, channel, remove-copy, take-away, link, restart, launcher, trust }
+export enum Question { none, channel, remove-copy, take-away, link, restart, launcher, trust, send-report,
+    // The same with a crash dump in it.
+    send-dump }
 
 export struct Ask {
     question: Question,

@@ -42,7 +42,13 @@ fn services() -> (Services, Receiver<Asked>) {
         };
         let (path, head) = (it.path.clone(), it.head.clone());
         let body = String::new();
-        let _ = send.send(Asked { path, head, body });
+        let is_zip = false;
+        let _ = send.send(Asked {
+            path,
+            head,
+            body,
+            is_zip,
+        });
         (200, answer.encode())
     });
     (services, asked)
