@@ -794,7 +794,9 @@ Rules:
   must happen in one tick. A tick without a script program is waited out, up to the timeout. A late task
   counts as leaked after ten times the timeout (3,000 ticks) and is still looked at. A model is released
   when no other spawn needs it. There is room for 128 spawns, with those that wait. A step of a running
-  task costs 157 ns on our side on an Apple M3 (`spawn_step`), against a budget of 10 µs.
+  task costs 157 ns on our side on an Apple M3 (`spawn_step`, and `vehicle_poll` for a vehicle), against a budget of 10 µs.
+- **Model keys** have 64 bits. A spawn whose key has an empty upper half is refused, because that is what
+  a key looks like that went through a 32-bit `Hash` of the reference.
 - **Move.** Remote peds are repositioned with `SET_ENTITY_COORDS_NO_OFFSET` +
   `SET_ENTITY_HEADING`; a ped inside a vehicle is not moved at all, the vehicle is. A ped boarding
   as driver or passenger is placed once with `SET_PED_INTO_VEHICLE(ped, vehicle, seat)` (`-1` is
