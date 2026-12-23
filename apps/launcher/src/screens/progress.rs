@@ -43,7 +43,8 @@ pub fn failure(outcome: &Outcome, target: &ConnectTarget) -> Option<(Problem, St
         Outcome::Waiting
         | Outcome::Runs
         | Outcome::OtherVersion { .. }
-        | Outcome::NewServer { .. } => return None,
+        | Outcome::NewServer { .. }
+        | Outcome::TicketExpired => return None,
         Outcome::Shadowed { loaded, installed } => {
             let details = format!("{}\n{}", path(loaded), path(installed));
             (Problem::OtherCopy, nothing(), details)

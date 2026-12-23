@@ -144,6 +144,17 @@ impl Shell {
         self.state().session = Some(Arc::new(Mutex::new(session)));
     }
 
+    /// The services do not know the session any more.
+    pub(super) fn session_is_over(&self) {
+        self.state().session = None;
+        let email = self.app().get_account().email;
+        self.show_account(AccountState::Over, |it| it.email = email.clone());
+        self.app().set_account_form(AccountForm {
+            email,
+            ..AccountForm::default()
+        });
+    }
+
     /// Signs out here at once. If the services cannot be told, their session ends by itself.
     pub(super) fn sign_out(self: &Rc<Self>) {
         let session = self.state().session.take();

@@ -404,6 +404,9 @@ leaves it ([services.md](services.md) §3.3). The model is **key pinning**:
   that file is the operator's, and the server never writes it.
 - The master list entry for a listed server carries that fingerprint; the client checks the
   presented certificate against it through a `quinn` `ServerCertVerifier`.
+- The list has the public key, and `sixm_net::Fingerprint::of_ed25519` makes the fingerprint of it. The
+  launcher compares that when the client reports a new server, and pins the server without a question.
+  Not before: anybody may list an address that is not theirs, and must not get their key pinned to it.
 - A direct connect to an address with no pinned fingerprint uses trust-on-first-use: the launcher
   shows the fingerprint, the user confirms once, it is stored per `(host, port)` in `servers.txt` in the
   data folder (`sixm-telemetry::paths::known_servers_file`). The first attempt is

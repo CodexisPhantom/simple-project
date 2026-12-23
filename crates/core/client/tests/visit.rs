@@ -96,7 +96,7 @@ async fn a_new_server_is_joined_once_the_user_has_confirmed_its_key() {
     let (mut listener, server, key) = listen().await;
     let pins = pins_file("new");
     let mut told = Vec::new();
-    let hello = hello();
+    let hello = || Some(hello());
     let confirm = |news: News| {
         if let News::Refused(trouble) = &news {
             assert_eq!((trouble.code, trouble.key), ("new-server", Some(key)));
@@ -104,7 +104,7 @@ async fn a_new_server_is_joined_once_the_user_has_confirmed_its_key() {
         }
         told.push(news);
     };
-    let both = async { tokio::join!(visit(&server, &hello, &pins, confirm), serve(&mut listener)) };
+    let both = async { tokio::join!(visit(&server, hello, &pins, confirm), serve(&mut listener)) };
     timeout(Duration::from_secs(20), both)
         .await
         .expect("an end");
@@ -129,8 +129,8 @@ async fn a_server_with_another_key_than_before_is_the_end() {
     let before = Fingerprint::from_bytes([7; 32]);
     std::fs::write(&pins, pinned(&server, before)).expect("the pins");
     let mut told = Vec::new();
-    let hello = hello();
-    let visit = visit(&server, &hello, &pins, |news| told.push(news));
+    let hello = || Some(hello());
+    let visit = visit(&server, hello, &pins, |news| told.push(news));
     timeout(Duration::from_secs(20), visit)
         .await
         .expect("an end");
@@ -148,11 +148,44 @@ async fn a_file_of_known_servers_that_cannot_be_read_trusts_nobody() {
     let pins = pins_file("broken");
     std::fs::write(&pins, "not a pin\n").expect("the pins");
     let mut told = Vec::new();
-    let hello = hello();
-    visit(&server, &hello, &pins, |news| told.push(news)).await;
+    let hello = || Some(hello());
+    visit(&server, hello, &pins, |news| told.push(news)).await;
     let [News::Connecting, News::Refused(trouble)] = &told[..] else {
         panic!("{told:?}");
     };
     assert_eq!((trouble.code, trouble.key), ("known-servers", None));
+    let _ = std::fs::remove_file(&pins);
+}
+
+#[tokio::test]
+async fn an_old_ticket_is_told_once_and_the_next_one_goes_to_the_server() {
+    let (mut listener, server, key) = listen().await;
+    let pins = pins_file("ticket");
+    std::fs::write(&pins, pinned(&server, key)).expect("the pins");
+    let mut told = Vec::new();
+    let mut looks = 0;
+    let next = || {
+        looks += 1;
+        (looks > 3).then(hello)
+    };
+    let both = async {
+        tokio::join!(
+            visit(&server, next, &pins, |news| told.push(news)),
+            serve(&mut listener)
+        )
+    };
+    timeout(Duration::from_secs(20), both)
+        .await
+        .expect("an end");
+    let [
+        News::Refused(old),
+        News::Connecting,
+        News::Connected,
+        News::Ended(_),
+    ] = &told[..]
+    else {
+        panic!("{told:?}");
+    };
+    assert_eq!((old.code, old.key), ("ticket_expired", None));
     let _ = std::fs::remove_file(&pins);
 }

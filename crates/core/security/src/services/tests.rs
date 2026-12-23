@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{io, thread};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -18,6 +20,7 @@ use crate::listing::{
     MAX_REGISTRATION_BYTES, Registered, Registration, ServerStatus, read, seal,
 };
 use crate::token::license::LICENSE_CERTIFICATE_LEN;
+use crate::token::ticket::JOIN_TICKET_LEN;
 use crate::{KeyList, PublicKeySet};
 use sixm_telemetry::VirtualClock;
 
@@ -184,6 +187,17 @@ fn player_services() -> (ServicesClient, Receiver<String>) {
             } else if path.ends_with("/revoke") {
                 assert!(head.contains(&format!("Bearer a{number}\r\n")), "{head}");
                 (200, String::new())
+            } else if path.ends_with("/join-tickets") {
+                // They do not take the first one, although its time is not over.
+                if number == 1 || !head.contains(&format!("Bearer a{number}\r\n")) {
+                    (401, r#"{"error":"invalid_token"}"#.to_owned())
+                } else {
+                    let answer = TicketResponse {
+                        ticket: URL_SAFE_NO_PAD.encode([7; JOIN_TICKET_LEN]),
+                        expires_at: 0,
+                    };
+                    (200, serde_json::to_string(&answer).expect("JSON"))
+                }
             } else {
                 number += 1;
                 let tokens = TokensResponse {
@@ -233,6 +247,39 @@ fn refresh_before_expiry() {
     assert_eq!(store.token().as_deref(), Some("r2"));
     let asked: Vec<_> = asked.try_iter().collect();
     assert_eq!(asked, ["/v1/sessions", "/v1/sessions/refresh"]);
+}
+
+#[test]
+fn a_ticket_is_asked_for_once_more_with_a_new_token() {
+    let (client, asked) = player_services();
+    let store = Arc::new(Memory::default());
+    let around = Surroundings {
+        client,
+        store: store.clone(),
+        clock: Arc::new(VirtualClock::new(0, 0)),
+    };
+    let mut session = Session::login(around.clone(), "a@b.c", "p").expect("logged in");
+    for _ in 0..2 {
+        assert_eq!(session.join_ticket(&[1; 32]), Ok([7; JOIN_TICKET_LEN]));
+    }
+    assert_eq!(store.token().as_deref(), Some("r2"));
+    let paths: Vec<_> = asked.try_iter().collect();
+    let ticket = "/v1/join-tickets";
+    let expected = [
+        "/v1/sessions",
+        ticket,
+        "/v1/sessions/refresh",
+        ticket,
+        ticket,
+    ];
+    assert_eq!(paths, expected);
+
+    // The session is over for the services.
+    let mut session = Session::login(around.clone(), "a@b.c", "p").expect("logged in");
+    around.client.login("a@b.c", "p").expect("somebody else");
+    let error = session.join_ticket(&[1; 32]).expect_err("over");
+    assert!(matches!(error, ServicesError::Refused { status: 401, .. }));
+    assert_eq!(store.token(), None);
 }
 
 #[test]
