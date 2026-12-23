@@ -119,7 +119,7 @@ export component TroubleDialog inherits Over {
                 root.copy();
             }
         }
-        if root.trouble.problem == Problem.did-not-load || root.trouble.problem == Problem.no-image
+        if root.trouble.problem == Problem.did-not-load || root.trouble.problem == Problem.ended || root.trouble.problem == Problem.no-image
             || root.trouble.problem == Problem.refused || root.trouble.problem == Problem.unknown-build: Button {
             text: @tr("Export a report");
             weight: Weight.bare;
@@ -142,7 +142,7 @@ export component TroubleDialog inherits Over {
             }
         }
         if root.can-retry && root.fix == "": Button {
-            text: @tr("Try again");
+            text: root.trouble.problem == Problem.mods-off ? @tr("Start anyway") : @tr("Try again");
             weight: Weight.main;
             clicked => {
                 root.retry();

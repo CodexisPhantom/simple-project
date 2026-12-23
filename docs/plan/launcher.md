@@ -538,6 +538,11 @@ requires it; the layer's own configuration stays the user's business.
   load window on larp and ReVictory and is ignored by larp-amd, and `LARP_LOG` filters `play.log`,
   which is the log the diagnostics zip collects if it exists.
 
+- The layer runs without a console window: larp, larp-amd and ReVictory are console programs, and what
+  they print is in their log.
+- A cancel ends the process as long as the client has not reported the game image. After that the way
+  to stop is the game itself, or going to another server, which asks first and never leaves two games.
+
 ### 9.2 Handing the target server to the DLL
 
 Two mechanisms, one payload:
@@ -650,6 +655,7 @@ Failure cases and what the user sees:
 | Failure | Launcher behaviour |
 |---|---|
 | Layer process exits before any status file | "SixM did not load", with the three mods folder paths, the value of `LARP_NO_MODS`, and the layer's `play.log` tail if present |
+| Layer process ends after a status file and before the server | "The game closed on the way", with the export button |
 | `loader_state = unsupported_build` (D12) | show the build identity the DLL found and the supported build list; no retry |
 | `loader_state = image_not_found` | show the retry budget the DLL used and the export button |
 | `loader_state = inert_second_instance` | two SixM DLLs initialised; point at the shadow scan (§6) |
@@ -828,6 +834,7 @@ apps/launcher/
     wiring/
       jobs.rs              work on another thread, its result between two frames
       layer.rs  diagnostics.rs
+      trip.rs              checks, start, and a look at the game until it is over
     update_apply.rs        the --apply-update helper command
     screens.rs             screen enum and transitions; no policy
     screens/
@@ -856,6 +863,7 @@ crates/adapters/layers/
     manifest.rs            manifest schema, TRUST_ANCHORS, verify + channel rules
     update.rs              UpdateSource trait, download, hash and size checks     [install]
     process.rs             ProcessProbe trait, layer-running gate                [install]
+    start.rs               program, arguments, folder and environment of a start [install]
     handoff.rs             launch file write/read/consume, freshness
     status.rs              the launcher's view of observability.md §4 status file, read and watch
     outcome.rs             what a start came to: the rows of §9.4
