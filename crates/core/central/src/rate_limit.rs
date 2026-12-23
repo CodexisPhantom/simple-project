@@ -16,12 +16,13 @@ use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 use sixm_security::{BucketKey, Error as SecurityError, Limits, RateLimiter, RatePolicy};
 use sixm_telemetry::clock::Clock;
-use sixm_telemetry::metrics::{Gauge, Registry, names};
+use sixm_telemetry::metrics::{Counter, Gauge};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::MissedTickBehavior;
 
 use crate::account::json_error;
 use crate::app::AppState;
+use crate::metrics::Metrics;
 use crate::{Error, Result};
 
 const MINUTE: u32 = 60;
@@ -218,6 +219,8 @@ pub(crate) struct HashSlots {
     free: Arc<Semaphore>,
     /// How many are in use.
     in_use: Gauge,
+    /// How often there was none.
+    busy: Counter,
 }
 
 /// One slot; it is free again when this drops.
@@ -233,14 +236,12 @@ impl Drop for Slot {
 }
 
 impl HashSlots {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(metrics: &Metrics) -> Self {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        let in_use = Registry::new()
-            .gauge(names::SERVICES_PASSWORD_HASHES)
-            .expect("the metric table has it as a gauge");
         Self {
             free: Arc::new(Semaphore::new(cores.saturating_mul(2))),
-            in_use,
+            in_use: metrics.password_hashes,
+            busy: metrics.password_busy,
         }
     }
 
@@ -258,7 +259,10 @@ impl HashSlots {
         &self,
         hash: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Option<Result<T>> {
-        let slot = self.take()?;
+        let Some(slot) = self.take() else {
+            self.busy.add(1);
+            return None;
+        };
         let done = tokio::task::spawn_blocking(move || {
             let _slot = slot;
             hash()

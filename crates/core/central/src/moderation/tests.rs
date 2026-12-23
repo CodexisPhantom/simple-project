@@ -320,7 +320,7 @@ async fn over_cap_count_is_bounded() {
         return;
     };
     let players = |count| move |status: &mut ServerStatus| status.players_online = count;
-    let implausible = || list.it.state.implausible_counts.get();
+    let implausible = || list.it.state.metrics.implausible_counts.get();
     assert_eq!(list.heartbeat(2, players(0)).await.status, StatusCode::OK);
     assert_eq!(implausible(), 0);
     assert_eq!(list.heartbeat(3, players(64)).await.status, StatusCode::OK);

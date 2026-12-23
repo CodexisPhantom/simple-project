@@ -33,6 +33,12 @@ pub const PER_FRAME_BOUNDS_US: &[u64] = &[50, 100, 250, 500, 750, 1000, 1500, 20
 /// entry is the B5 budget inside the set.
 pub const PER_TICK_BOUNDS_US: &[u64] = &[1000, 2000, 5000, 10_000, 15_000, 16_600, 25_000, 33_333];
 
+/// Bounds in µs for a request to the services. Their own limits are in there: 50 ms for the p99 of a
+/// heartbeat, and 100 ms for a page of the browser.
+pub const PER_REQUEST_BOUNDS_US: &[u64] = &[
+    1000, 2500, 5000, 10_000, 25_000, 50_000, 100_000, 250_000, 1_000_000,
+];
+
 /// Bounds in µs for one step of a tick: a server with few players spends some 10 µs in one, and a
 /// full one some ms.
 pub const PER_STEP_BOUNDS_US: &[u64] = &[

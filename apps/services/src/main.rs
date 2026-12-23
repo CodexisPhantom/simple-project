@@ -20,7 +20,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use sixm_central::{AppState, Config, Error, build_router};
+use sixm_central::{AppState, Config, Error, build_metrics_router, build_router};
 use sixm_common::Config as CommonConfig;
 use sixm_telemetry::Role;
 
@@ -137,6 +137,17 @@ async fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if let Some(bind) = config.metrics_bind {
+        let listener = match tokio::net::TcpListener::bind(bind).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                tracing::error!(%bind, %error, "failed to bind the listener for metrics");
+                return ExitCode::from(1);
+            }
+        };
+        let router = build_metrics_router(state.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+    }
     state.spawn_workers();
     let router = build_router(state).into_make_service_with_connect_info::<SocketAddr>();
     if let Err(error) = axum::serve(listener, router)

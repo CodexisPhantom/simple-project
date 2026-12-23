@@ -1,0 +1,85 @@
+# Alerts about the central services, for Prometheus (services.md §13).
+#
+# `severity: page` wakes somebody up, `severity: ticket` waits until the next working day.
+# The job `sixm-services` reads `[services] metrics_bind`, and `node` a node_exporter on the same computer.
+# A test in `sixm-central` checks that every metric exists and that every alert has its page in the runbook.
+groups:
+  - name: sixm-services
+    rules:
+      - alert: ServicesDown
+        expr: up{job="sixm-services"} == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          runbook: docs/plan/services-runbook.md#servicesdown
+
+      - alert: DatabaseDown
+        expr: sixm_services_db_up == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          runbook: docs/plan/services-runbook.md#databasedown
+
+      - alert: HeartbeatsFail
+        expr: rate(sixm_services_heartbeat_errors_total[5m]) > 0.01 * rate(sixm_services_heartbeat_us_count[5m])
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          runbook: docs/plan/services-runbook.md#heartbeatsfail
+
+      - alert: PasswordHashesBusy
+        expr: increase(sixm_services_password_busy_total[5m]) > 50
+        labels:
+          severity: page
+        annotations:
+          runbook: docs/plan/services-runbook.md#passwordhashesbusy
+
+      - alert: MailStuck
+        expr: sixm_services_mail_oldest_s > 3600
+        labels:
+          severity: page
+        annotations:
+          runbook: docs/plan/services-runbook.md#mailstuck
+
+      - alert: DiskFull
+        expr: node_filesystem_avail_bytes{job="node",fstype!="tmpfs"} < 0.2 * node_filesystem_size_bytes
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          runbook: docs/plan/services-runbook.md#diskfull
+
+      - alert: BackupOld
+        expr: time() - node_textfile_mtime_seconds{file=~".*sixm_backup.prom"} > 93600
+        labels:
+          severity: page
+        annotations:
+          runbook: docs/plan/services-runbook.md#backupold
+
+      - alert: SlowAnswers
+        expr: >
+          histogram_quantile(0.99, rate(sixm_services_heartbeat_us_bucket[5m])) > 50000
+          or histogram_quantile(0.99, rate(sixm_services_browse_us_bucket[5m])) > 100000
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          runbook: docs/plan/services-runbook.md#slowanswers
+
+      - alert: PassesFail
+        expr: increase(sixm_services_pass_errors_total[1h]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          runbook: docs/plan/services-runbook.md#passesfail
+
+      - alert: ServersWaitForReview
+        expr: sixm_services_servers_flagged > 0
+        for: 12h
+        labels:
+          severity: ticket
+        annotations:
+          runbook: docs/plan/services-runbook.md#serverswaitforreview

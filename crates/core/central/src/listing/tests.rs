@@ -382,7 +382,7 @@ async fn sweep_unlists_after_90s() {
     assert_eq!(sweep(&it.state).await.expect("swept"), 1);
     assert!(!it.is_listed().await);
     assert_eq!(sweep(&it.state).await.expect("swept"), 0);
-    assert_eq!(it.state.listings_expired.get(), 1);
+    assert_eq!(it.state.metrics.listings_expired.get(), 1);
 
     // A heartbeat alone does not bring it back.
     let (_, body) = it.post("heartbeat", &it.heartbeat(2)).await;
