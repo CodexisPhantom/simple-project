@@ -8,6 +8,8 @@ export component Settings inherits Page {
     in property <bool> is-taking-away;
     in property <int> channel;
     in property <bool> check-on-start;
+    in property <bool> can-update;
+    in property <bool> is-looking;
     in property <string> client-version;
     in property <string> cef-version;
     in property <bool> include-dumps;
@@ -17,6 +19,7 @@ export component Settings inherits Page {
     in property <bool> is-read-only;
     callback set-channel(int);
     callback set-check-on-start(bool);
+    callback look-for-updates();
     callback set-include-dumps(bool);
     callback set-include-layer-log(bool);
     callback find-game();
@@ -90,6 +93,21 @@ export component Settings inherits Page {
             clicked => {
                 root.set-check-on-start(!root.check-on-start);
             }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: root.is-looking ? @tr("Looking for updates") : @tr("Look for updates now");
+                is-busy: root.is-looking;
+                enabled: root.can-update && !root.is-looking;
+                clicked => {
+                    root.look-for-updates();
+                }
+            }
+        }
+        if !root.can-update: Quiet {
+            text: @tr("This launcher was built without an update server.");
+            wrap: word-wrap;
         }
     }
 
