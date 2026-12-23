@@ -3,16 +3,21 @@
 //! Tests skip when `SIXM_TEST_DATABASE_URL` is unset, like the M8-001
 //! database tests; set it to run them.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode};
 use sixm_central::{AppState, Config, build_router};
 use sqlx_core::row::Row;
 use sqlx_postgres::{PgPool, PgPoolOptions};
 use tower::ServiceExt;
+
+/// What the services use unless their config says otherwise.
+const DEFAULT_MEMORY_KIB: u32 = 64 * 1024;
 
 static EMAIL_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -28,7 +33,7 @@ fn unique_email(tag: &str) -> String {
     )
 }
 
-async fn test_app() -> Option<(Router, PgPool, String)> {
+async fn test_app(argon2_memory_kib: u32) -> Option<(Router, PgPool, String)> {
     let Ok(database_url) = std::env::var("SIXM_TEST_DATABASE_URL") else {
         eprintln!("SIXM_TEST_DATABASE_URL is not set; skipping account_flow test");
         return None;
@@ -36,6 +41,7 @@ async fn test_app() -> Option<(Router, PgPool, String)> {
     let config = Config {
         database_url: database_url.clone(),
         pool_size: 4,
+        argon2_memory_kib,
         ..Config::default()
     };
     let state = AppState::connect(&config)
@@ -73,6 +79,13 @@ struct ResponseData {
     no_store: bool,
 }
 
+/// An address that did not register before: one address may do so three times an hour.
+fn stranger() -> SocketAddr {
+    static LAST: AtomicU32 = AtomicU32::new(0x0a00_0000);
+    let ip = LAST.fetch_add(1, Ordering::Relaxed);
+    SocketAddr::from((ip.to_be_bytes(), 5000))
+}
+
 async fn post_account(app: &Router, body: &serde_json::Value) -> ResponseData {
     let started = Instant::now();
     let response = app
@@ -82,6 +95,7 @@ async fn post_account(app: &Router, body: &serde_json::Value) -> ResponseData {
                 .method(Method::POST)
                 .uri("/v1/accounts")
                 .header("content-type", "application/json")
+                .extension(ConnectInfo(stranger()))
                 .body(Body::from(body.to_string()))
                 .unwrap(),
         )
@@ -115,7 +129,7 @@ fn registration_body(email: &str) -> serde_json::Value {
 
 #[tokio::test]
 async fn register_new_and_duplicate_share_response() {
-    let Some((app, pool, _url)) = test_app().await else {
+    let Some((app, pool, _url)) = test_app(DEFAULT_MEMORY_KIB).await else {
         return;
     };
     let email = unique_email("new");
@@ -210,20 +224,25 @@ async fn register_new_and_duplicate_share_response() {
 
 #[tokio::test]
 async fn duplicate_registration_timing_is_within_noise() {
-    let Some((app, _pool, _url)) = test_app().await else {
+    // A quarter of the usual memory: long enough to stand out, and quick in a debug build.
+    let Some((app, _pool, _url)) = test_app(DEFAULT_MEMORY_KIB / 4).await else {
         return;
     };
-    let email = unique_email("timing");
-    let body = registration_body(&email);
+    // The fastest of a few: whatever else the computer does only makes one slower.
+    let (mut first_took, mut second_took) = (Duration::MAX, Duration::MAX);
+    for _ in 0..5 {
+        let body = registration_body(&unique_email("timing"));
+        let first = post_account(&app, &body).await;
+        assert_eq!(first.status, StatusCode::ACCEPTED);
+        let second = post_account(&app, &body).await;
+        assert_eq!(second.status, StatusCode::ACCEPTED);
+        assert_eq!(first.body, second.body);
+        first_took = first_took.min(first.elapsed);
+        second_took = second_took.min(second.elapsed);
+    }
 
-    let first = post_account(&app, &body).await;
-    assert_eq!(first.status, StatusCode::ACCEPTED);
-    let second = post_account(&app, &body).await;
-    assert_eq!(second.status, StatusCode::ACCEPTED);
-    assert_eq!(first.body, second.body);
-
-    let first_ms = first.elapsed.as_secs_f64() * 1000.0;
-    let second_ms = second.elapsed.as_secs_f64() * 1000.0;
+    let first_ms = first_took.as_secs_f64() * 1000.0;
+    let second_ms = second_took.as_secs_f64() * 1000.0;
     let mean_ms = (first_ms + second_ms) / 2.0;
     let difference_ms = (first_ms - second_ms).abs();
     eprintln!(
@@ -239,7 +258,7 @@ async fn duplicate_registration_timing_is_within_noise() {
 
 #[tokio::test]
 async fn weak_password_and_malformed_email_return_422_with_fields() {
-    let Some((app, pool, _url)) = test_app().await else {
+    let Some((app, pool, _url)) = test_app(DEFAULT_MEMORY_KIB).await else {
         return;
     };
 
