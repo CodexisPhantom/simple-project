@@ -39,8 +39,8 @@ advertisements, no analytics and no fingerprints of your computer.
 
 ## What you can do
 
-- **Delete your account.** Write to the contact above from the address of your account. It is off at once and deleted
-  after 30 days, so that a mistake can be undone.
+- **Delete your account.** In the launcher, under Account, or write to the contact above from the address of your
+  account. It is off at once and deleted after 30 days. Until then a mistake can be undone: write from that address.
 - **Get a copy of your data.** Write to the same address.
 - **Correct it, or object.** Write to the same address. You can also complain to the data protection authority of your
   country.

@@ -196,6 +196,8 @@ export global Texts {
         if page == AccountPage.forgot { return @tr("Get a new password"); }
         if page == AccountPage.reset { return @tr("Set a new password"); }
         if page == AccountPage.signed-in { return @tr("Your account"); }
+        if page == AccountPage.delete { return @tr("Delete your account?"); }
+        if page == AccountPage.deleted { return @tr("Your account is closed"); }
         if state == AccountState.over { return @tr("Sign in again"); }
         @tr("Sign in")
     }
@@ -210,6 +212,9 @@ export global Texts {
             if !account.is-kept { return @tr("{} is signed in until you close the launcher.", account.email); }
             return @tr("{0} is signed in until {1}, and longer each time you use it.", account.email, account.until);
         }
+        // What is promised here is what docs/legal/privacy.md promises.
+        if page == AccountPage.delete { return @tr("The account of {} is closed at once and signed out everywhere. After 30 days it is deleted for good. Until then a mistake can be undone: write to the people who run SixM from that address.", account.email); }
+        if page == AccountPage.deleted { return @tr("The account of {0} is closed and signed out everywhere. It is deleted for good on {1}. Until then a mistake can be undone: write to the people who run SixM from that address.", account.email, account.until); }
         if page == AccountPage.sign-in && account.state == AccountState.over { return @tr("Your last session is over."); }
         if page == AccountPage.sign-in { return @tr("Some servers only let in players with an account. Others take guests."); }
         ""
@@ -232,6 +237,9 @@ export global Texts {
         if trouble == AccountTrouble.busy { return @tr("That was too often. Try again later."); }
         if trouble == AccountTrouble.offline { return @tr("The services do not answer. Try again in a minute."); }
         if trouble == AccountTrouble.refused { return @tr("The services gave an answer that this launcher does not know."); }
+        if trouble == AccountTrouble.delete-unsure { return @tr("No good answer came, so it is not known whether the account is closed. You are still signed in here. Try again in a minute."); }
+        if trouble == AccountTrouble.delete-refused { return @tr("The services refused, so the account is as it was. Try again later."); }
+        if trouble == AccountTrouble.delete-over { return @tr("This did not delete the account. Sign in to try again."); }
         ""
     }
 

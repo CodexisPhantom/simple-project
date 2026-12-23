@@ -17,8 +17,10 @@ export component AccountDialog inherits Over {
     callback submitted();
     callback signed-out();
     callback retried();
+    callback deleted();
 
-    private property <bool> has-form: root.page != AccountPage.signed-in;
+    private property <bool> has-form: root.page == AccountPage.sign-in || root.page == AccountPage.register || root.page == AccountPage.confirm
+        || root.page == AccountPage.forgot || root.page == AccountPage.reset;
     private property <bool> has-email: root.page == AccountPage.sign-in || root.page == AccountPage.register || root.page == AccountPage.forgot;
     private property <bool> has-code: root.page == AccountPage.confirm || root.page == AccountPage.reset;
     private property <bool> has-password: root.page == AccountPage.sign-in || root.page == AccountPage.register || root.page == AccountPage.reset;
@@ -31,8 +33,8 @@ export component AccountDialog inherits Over {
     }
 
     wide: 500px;
-    // With the last field its focus is gone, and Escape with it.
-    is-shown: !root.has-form;
+    // With the last field or button its focus is gone, and Escape with it. The question takes it itself.
+    is-shown: root.page == AccountPage.signed-in || root.page == AccountPage.deleted;
     accessible-role: AccessibleRole.groupbox;
     accessible-label: heading.text;
 
@@ -47,7 +49,8 @@ export component AccountDialog inherits Over {
         }
         if root.note != "": Words {
             text: root.note;
-            color: Theme.quiet;
+            // A question before something like this is no side note.
+            color: root.page == AccountPage.delete ? Theme.text : Theme.quiet;
             wrap: word-wrap;
         }
     }
@@ -94,19 +97,19 @@ export component AccountDialog inherits Over {
                 }
             }
         }
-        if root.trouble != AccountTrouble.none: HorizontalLayout {
-            spacing: 10px;
-            VerticalLayout {
-                alignment: center;
-                Mark { tone: Tone.bad; }
-            }
-            Words {
-                horizontal-stretch: 1;
-                text: Texts.account-trouble(root.trouble);
-                color: Theme.stop;
-                wrap: word-wrap;
-                accessible-role: AccessibleRole.text;
-            }
+    }
+    if root.trouble != AccountTrouble.none: HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Mark { tone: Tone.bad; }
+        }
+        Words {
+            horizontal-stretch: 1;
+            text: Texts.account-trouble(root.trouble);
+            color: Theme.stop;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.text;
         }
     }
     if root.page == AccountPage.sign-in: HorizontalLayout {
@@ -126,6 +129,15 @@ export component AccountDialog inherits Over {
     if root.page == AccountPage.signed-in && root.account.state == AccountState.checking: Waiting {
         text: @tr("Asking the services");
     }
+    // Apart from "Sign out", which is pressed far more often.
+    if root.page == AccountPage.signed-in && root.account.state == AccountState.signed-in: HorizontalLayout {
+        alignment: start;
+        Button {
+            text: @tr("Delete the account");
+            weight: Weight.bare;
+            clicked => { root.turned(AccountPage.delete); }
+        }
+    }
     HorizontalLayout {
         spacing: 10px;
         if root.has-form && root.page != AccountPage.sign-in: Button {
@@ -133,7 +145,7 @@ export component AccountDialog inherits Over {
             weight: Weight.bare;
             clicked => { root.turned(AccountPage.sign-in); }
         }
-        if !root.has-form && root.account.state != AccountState.checking: Button {
+        if root.page == AccountPage.signed-in && root.account.state != AccountState.checking: Button {
             text: @tr("Sign out");
             weight: Weight.bare;
             clicked => { root.signed-out(); }
@@ -141,9 +153,23 @@ export component AccountDialog inherits Over {
         Rectangle {
             horizontal-stretch: 1;
         }
-        Button {
+        if root.page != AccountPage.delete: Button {
             text: root.has-form ? @tr("Cancel") : @tr("Close");
             clicked => { root.dismissed(); }
+        }
+        // The safe one has the focus. What is on its way cannot be taken back.
+        if root.page == AccountPage.delete: Button {
+            text: @tr("Keep the account");
+            enabled: !root.is-busy;
+            clicked => { root.turned(AccountPage.signed-in); }
+            init => { self.focus(); }
+        }
+        if root.page == AccountPage.delete: Button {
+            text: @tr("Delete the account");
+            weight: Weight.danger;
+            is-busy: root.is-busy;
+            enabled: !root.is-busy;
+            clicked => { root.deleted(); }
         }
         if root.has-form: Button {
             text: Texts.account-action(root.page);

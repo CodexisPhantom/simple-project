@@ -222,6 +222,7 @@ export component App inherits Window {
     // Sends the form of the page that is open.
     callback submit-account();
     callback sign-out();
+    callback delete-account();
     // Asks again whether the last session holds.
     callback resume-account();
     callback star(string);
@@ -568,7 +569,13 @@ export component App inherits Window {
         submitted => { root.submit-account(); }
         signed-out => { root.sign-out(); }
         retried => { root.resume-account(); }
-        dismissed => { root.open-account(AccountPage.closed); }
+        deleted => { root.delete-account(); }
+        dismissed => {
+            // A deletion on its way cannot be called off, and its answer has to be read.
+            if root.account-page != AccountPage.delete || !root.waits.account {
+                root.open-account(AccountPage.closed);
+            }
+        }
     }
     if root.ask.question != Question.none: AskDialog {
         ask: root.ask;
