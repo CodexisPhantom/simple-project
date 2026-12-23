@@ -267,12 +267,14 @@ the write fails with `ERROR_SHARING_VIOLATION` (32), `ERROR_ACCESS_DENIED` (5) o
 - never terminates the layer process. Only a process the launcher spawned in this session may be
   terminated, and only on the user's request (a stuck pre-game start).
 
-**Single instance.** The launcher holds `Local\sixm-launcher` for its lifetime; a second instance
-receives the `sixm://` URL over a named pipe, or shows the existing window. Rationale: two
-launchers installing at once produce the `.part`/`.old` dance twice (Kerosene's duplicated-plugin
-lesson, `third_party/Kerosene/src/instance.cpp:10-14`, digest gotcha 17).
+**Single instance.** The launcher holds a lock on `%LOCALAPPDATA%\SixM\launcher.lock` for its
+lifetime, which the system frees however the process ends. It is a file and not a named mutex: a
+mutex holds for one session of Windows, and two sessions of a user share the folders that must not be
+written twice. A second instance receives the `sixm://` URL over a named pipe, or shows the existing
+window. Rationale: two launchers installing at once produce the `.part`/`.old` dance twice (Kerosene's
+duplicated-plugin lesson, `third_party/Kerosene/src/instance.cpp:10-14`, digest gotcha 17).
 
-**Paths, ACLs and DLL planting.** Five rules, all fail closed:
+**Paths, ACLs and DLL planting.** Six rules, all fail closed:
 
 - The launcher loads nothing by bare file name. Every executable it spawns (the layer, its own
   `--apply-update` helper) and every DLL the client loads (`libcef.dll`, `sixm-ui-helper.exe`,
@@ -286,6 +288,9 @@ lesson, `third_party/Kerosene/src/instance.cpp:10-14`, digest gotcha 17).
 - The staged `.part` write uses `create_new` and never follows a symlink or reparse point that
   appeared at the staged path; the same rule covers the update staging folder (§7.3), so a
   swapped staged file shows up as a hash mismatch, not as installed code.
+- "Another user" is every account but this one, the administrators and the system. The owner of the
+  folder counts, and so does a right that is only for files made in it later. On Linux it is the write
+  bit for everybody.
 - The launcher never requests elevation to fix a permission. Unwritable target, read-only
   folder, locked file: report the path and the OS error and stop (§5, §9.4).
 - Replacement is verified twice: the hash checked before the rename (step 3 above) is checked
@@ -635,6 +640,11 @@ sequenceDiagram
     L->>U: Show server, last_error text, export button
 ```
 
+`sixm_layers::outcome` turns the status file and what the launcher knows of its start into one of these
+rows. A file of another process, neither with the id of the started one nor with the nonce of its launch
+file, counts as none. Another copy of the DLL comes before everything else it reports: an old copy may
+not know this build or this server.
+
 Failure cases and what the user sees:
 
 | Failure | Launcher behaviour |
@@ -821,9 +831,11 @@ crates/adapters/layers/
     process.rs             ProcessProbe trait, layer-running gate                [install]
     handoff.rs             launch file write/read/consume, freshness
     status.rs              the launcher's view of observability.md §4 status file, read and watch
-    report.rs              diagnostics zip: launcher entries, §8 caps, privacy pass [install]
+    outcome.rs             what a start came to: the rows of §9.4
+    report.rs              diagnostics zip: entries, §8 caps, drop order           [install]
+    privacy.rs             §8's privacy pass                                       [install]
     platform/windows.rs    ReplaceFileW/MoveFileExW, Toolhelp process probe, ACL
-    platform/linux.rs      prefix path mapping, XDG handler; starts empty
+    platform/unix.rs       the same functions for Linux; prefix path mapping and XDG handler later
   tests/
     detect.rs  pe.rs  shadow.rs  config.rs  install.rs  manifest.rs  handoff.rs  status.rs  report.rs
 ```
@@ -878,17 +890,25 @@ pub enum Detection {
     Unknown { root: PathBuf, reason: UnknownReason },
 }
 pub fn detect(root: &Path, env: &Environment) -> Detection;
+pub struct LayerRecord { pub id: LayerId, pub chosen: bool, pub root: PathBuf, pub exe: PathBuf,
+                         pub fingerprint: String, pub mods_folder: Option<PathBuf> }
+pub enum Revalidation { Unchanged, Changed { before: LayerRecord, now: Detection } }
+pub fn revalidate(record: &LayerRecord, env: &Environment) -> Revalidation;
 pub fn candidate_roots(env: &Environment, remembered: &[PathBuf]) -> Vec<PathBuf>;
 pub fn digest(root: &Path) -> Result<FingerprintDigest, DetectError>;
 
+// sixm-layers::config
+pub const SCHEMA: u32 = 1;
+pub fn migrate(text: &str) -> Result<Cow<'_, str>>;
+
 // sixm-layers::install           (feature = "install")
-pub struct Installed { pub path: PathBuf, pub version: Version, pub sha256: Digest }
+pub struct Download { pub path: PathBuf, pub version: Version, pub sha256: FileDigest }
+pub struct Installed { pub path: PathBuf, pub version: Version, pub sha256: FileDigest }
 pub struct InstallPlan { pub target: PathBuf, pub staged: PathBuf, pub backup: PathBuf }
-pub fn plan(profile: &LayerProfile, root: &Path, env: &Environment, artifact: &Artifact)
-    -> Result<InstallPlan, InstallError>;
-pub fn install(plan: &InstallPlan, artifact: &Artifact) -> Result<Installed, InstallError>;
-pub fn revert(plan: &InstallPlan) -> Result<(), InstallError>;
-pub fn uninstall(profile: &LayerProfile, root: &Path, env: &Environment) -> Result<Removed, InstallError>;
+impl InstallPlan { pub fn new(folders: &ModsFolders) -> Self; }
+pub fn install(plan: &InstallPlan, download: &Download) -> Result<Installed, Error>;
+pub fn revert(plan: &InstallPlan) -> Result<(), Error>;
+pub fn uninstall(plan: &InstallPlan, installed: &[FileDigest]) -> Result<Removed, Error>;
 
 // sixm-layers::shadow
 pub struct Shadowing { pub path: PathBuf, pub version: Option<Version>, pub wins: bool, pub is_ours: bool }
@@ -922,7 +942,9 @@ pub fn download(source: &dyn UpdateSource, artifact: &Artifact, into: &Path)
     -> Result<PathBuf, UpdateError>;
 
 // sixm-layers::process           (feature = "install")
-pub trait ProcessProbe { fn running(&self, exe_name: &str, root: &Path) -> Result<Option<u32>, ProbeError>; }
+pub trait ProcessProbe { fn running(&self, exe_name: &str, root: &Path) -> io::Result<Option<u32>>; }
+pub fn require_closed(probe: &dyn ProcessProbe, profile: &LayerProfile, root: &Path) -> Result<(), Error>;
+impl Instance { pub fn acquire(folder: &Path) -> io::Result<Option<Instance>>; }
 
 // sixm-layers::handoff
 pub struct LaunchRequest { pub nonce: Uuid, pub created_at: SystemTime, pub target: ConnectTarget,
@@ -941,12 +963,17 @@ pub struct Status { pub schema: u32, pub phase: Phase, pub loader_state: LoaderS
 pub fn read(path: &Path) -> Result<Option<Status>, ReadError>;
 pub fn watch(path: &Path, sink: impl Fn(Status)) -> WatchHandle;
 
+// sixm-layers::outcome
+pub fn outcome(launch: &Launch<'_>, status: Option<&Status>) -> Outcome;
+
 // sixm-layers::report            (feature = "install")
-pub struct ReportRequest { pub launch: Option<PathBuf>, pub include_dumps: bool,
-                           pub include_layer_log: bool }
-pub struct Caps { pub total_bytes: u64, pub per_file_bytes: u64 }
+pub struct ReportRequest { pub data_dir: PathBuf, pub launch: Option<PathBuf>, pub layer_logs: Vec<PathBuf>,
+                           pub machine: String, pub include_dumps: bool, pub include_recording: bool }
+pub struct Caps { pub total_bytes: u64, pub per_text_bytes: u64 }
 pub const CAPS: Caps;                    // 100 MB total and its drop order: observability.md §8
-pub fn assemble(request: &ReportRequest, out_dir: &Path) -> Result<PathBuf, ReportError>;
+pub fn collect(request: &ReportRequest, now: SystemTime, caps: Caps) -> Report;
+impl Report { pub fn entries(&self) -> &[Entry]; pub fn size(&self) -> u64;
+              pub fn write(&self, folders: &[PathBuf]) -> Result<PathBuf, Error>; }
 
 // sixm-security::signature
 pub fn verify_detached(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool;
@@ -1210,7 +1237,7 @@ Each step is one or two issues of size S or M, mapped to its milestone.
 | 3 | `detect.rs`: fingerprint scoring, ambiguity rule, candidate roots, bounded scan | M5 | M | unit: larp vs larp-amd on fixture trees; ties → `Ambiguous`; empty root → `Unknown` |
 | 4 | Launcher config: the serde struct and load/save in `apps/launcher`, schema migration in `sixm-layers::config`, fingerprint revalidation in `detect.rs` | M5 | S | unit: round-trip; schema bump; changed fingerprint triggers redetect |
 | 5 | `install.rs`: `.part` staging, hash verify, `ReplaceFileW`/`MoveFileExW`, `.old` rollback, uninstall | M5 | M | integration on a temp dir: install, reinstall, rollback, uninstall; locked target simulated by an open handle |
-| 6 | `process.rs`: `ProcessProbe`, layer-running gate, `Local\sixm-launcher` single instance | M5 | S | unit with a fake probe; manual: install blocked while the game runs |
+| 6 | `process.rs`: `ProcessProbe`, layer-running gate, single instance | M5 | S | unit with a fake probe; manual: install blocked while the game runs |
 | 7 | `shadow.rs`: three-folder scan, identity check, `wins` decision | M5 | S | unit: fixture with copies in each folder; renamed copy not matched by name |
 | 8 | `manifest.rs` + `sixm-security::signature`: schema, channel rules, root trust anchors, anti-rollback (`sequence`, `expires_at`); the root → release-key chain itself is M8-018 | M5 | M | unit: valid, bad signature, unknown root `key_id`, wrong channel, lower `sequence`, expired manifest; fixtures generated in `tests/` |
 | 9 | `update.rs`: `UpdateSource`, HTTP implementation, download, size and hash checks, staging, CEF bundle download/verify/unpack (§8) | M5 | M | integration against a local file source; truncated body; wrong hash; hostile archive paths; swapped staged file |
