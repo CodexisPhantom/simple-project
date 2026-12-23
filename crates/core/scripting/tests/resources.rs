@@ -16,7 +16,7 @@ use sixm_resources::{
 };
 use sixm_scripting::api::*;
 use sixm_scripting::{Config, LuaHost, Order};
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 use sixm_telemetry::{Clock, SystemClock};
 
 struct World;
@@ -43,7 +43,7 @@ impl Server {
         let name = format!("sixm-resources-{}-{number}", std::process::id());
         let file = parse_server_cfg(server_cfg).expect("a server.cfg");
         let policy = Policy {
-            mode: AdmissionMode::Developer,
+            mode: ResourceMode::Developer,
             grants: file.grants,
             trust: TrustPolicy::default(),
             limit_caps: file.limit_caps,
