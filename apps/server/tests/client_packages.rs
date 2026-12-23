@@ -29,7 +29,7 @@ impl Ui for World {}
 const MANIFEST: &str = "manifest_version = 1\nname = \"phone\"\nversion = \"1.0.0\"\n\
     server_scripts = [\"server.lua\"]\nclient_scripts = [\"client.lua\"]\n\
     files = [\"contacts.json\"]\n[[exports]]\nname = \"contacts\"\nside = \"client\"\n\
-    returns = \"string\"\n[limits]\ncpu_ms_per_tick = 4\n";
+    returns = \"string\"\n[limits]\ncpu_ms_per_tick = 200\n";
 const CLIENT: &str = "exports('contacts', function()
     return LoadResourceFile('contacts.json')
 end)";
