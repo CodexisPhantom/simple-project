@@ -198,11 +198,11 @@ component Version inherits Rectangle {
                 horizontal-stretch: 0;
                 padding-top: 2px;
                 alignment: start;
-                if root.of.verdict == Verdict.looking: Spinner {
+                if root.of.verdict == Verdict.looking || root.of.verdict == Verdict.arriving: Spinner {
                     width: 12px;
                     height: 12px;
                 }
-                if root.of.verdict != Verdict.looking: Mark {
+                if root.of.verdict != Verdict.looking && root.of.verdict != Verdict.arriving: Mark {
                     tone: Texts.verdict-tone(root.of.verdict);
                 }
             }
@@ -232,8 +232,10 @@ component Version inherits Rectangle {
 component Strip inherits Arriving {
     after: 120ms;
     in property <Versions> versions;
+    in property <bool> can-update;
     callback channel-settings();
     callback diagnostics();
+    callback update();
 
     background: Theme.glass;
     border-radius: 10px;
@@ -245,6 +247,9 @@ component Strip inherits Arriving {
         Version {
             name: @tr("Client");
             of: root.versions.client;
+            action: !root.can-update ? "" : root.versions.client.verdict == Verdict.missing ? @tr("Install")
+                : root.versions.client.verdict == Verdict.newer-available ? @tr("Update") : "";
+            acted => { root.update(); }
         }
         Version {
             name: @tr("Layer");
@@ -276,7 +281,9 @@ export component Home inherits Arriving {
     callback other-server();
     callback channel-settings();
     callback diagnostics();
+    callback update();
 
+    in property <bool> can-update;
     in property <bool> has-game;
     in property <bool> is-ready;
     private property <length> wide: min(root.width - 2 * Theme.page, 1040px);
@@ -369,6 +376,8 @@ export component Home inherits Arriving {
         }
         if root.layer.state != LayerState.none: Strip {
             versions: root.versions;
+            can-update: root.can-update;
+            update => { root.update(); }
             channel-settings => { root.channel-settings(); }
             diagnostics => { root.diagnostics(); }
         }
