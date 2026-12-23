@@ -208,7 +208,7 @@ async fn certificate(
 }
 
 /// `None` as well for 32 bytes that are not a point of the curve: nothing could ever verify.
-fn public_key(text: &str) -> Option<[u8; PUBLIC_KEY_LEN]> {
+pub(crate) fn public_key(text: &str) -> Option<[u8; PUBLIC_KEY_LEN]> {
     let bytes = URL_SAFE_NO_PAD.decode(text).ok()?.try_into().ok()?;
     PublicKey::from_bytes(&bytes).ok().map(|_| bytes)
 }
