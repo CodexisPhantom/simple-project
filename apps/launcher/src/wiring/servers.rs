@@ -41,7 +41,7 @@ impl Shell {
         };
         self.wait(|it| it.servers = true);
         self.work(
-            move || services?.browse(&query),
+            move || services?.client.browse(&query),
             move |shell, answer| {
                 if shell.state().servers.step != step {
                     return;

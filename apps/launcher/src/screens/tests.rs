@@ -225,7 +225,7 @@ pub fn scroll(window: &MinimalSoftwareWindow, x: f32, y: f32, by: f32) {
     });
 }
 
-fn press(window: &MinimalSoftwareWindow, text: impl Into<SharedString>) {
+pub fn press(window: &MinimalSoftwareWindow, text: impl Into<SharedString>) {
     let text = text.into();
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
     window.dispatch_event(WindowEvent::KeyReleased { text });
@@ -498,6 +498,7 @@ fn every_screen_can_be_drawn() {
         taking_away: true,
         updates: true,
         servers: true,
+        account: true,
     });
     app.set_is_searching(true);
     app.set_is_travelling(true);
