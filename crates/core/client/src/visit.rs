@@ -16,8 +16,8 @@ use tokio::time::sleep;
 
 use crate::connect::connect;
 
-/// How often to look whether the user has confirmed the key of a new server.
-const PIN_POLL: Duration = Duration::from_millis(500);
+/// How often to look whether the user has confirmed the key of a new server, or another ticket is there.
+const POLL: Duration = Duration::from_millis(500);
 
 /// What happens on the way, for whoever shows it to the player.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,7 +26,8 @@ pub enum News {
     Connecting,
     /// The server admitted this client.
     Connected,
-    /// There is no session. With a [`key`](Trouble::key) it goes on once the user has confirmed it.
+    /// There is no session. With a [`key`](Trouble::key) it goes on once the user has confirmed it, and
+    /// after `ticket_expired` with the next ticket.
     Refused(Trouble),
     /// The session is over.
     Ended(Trouble),
@@ -55,11 +56,30 @@ impl Trouble {
 
 /// Joins `server` and stays until the connection ends. `pins` is the file with the servers the user
 /// trusts ([`PinStore`]): the server must have the key that it names. For a server that is not in it
-/// this waits until it is.
-pub async fn visit(server: &ServerAddress, hello: &Hello, pins: &Path, mut tell: impl FnMut(News)) {
+/// this waits until it is. `hello` gives the greeting for each attempt, and `None` as long as its
+/// ticket is too old.
+pub async fn visit(
+    server: &ServerAddress,
+    mut hello: impl FnMut() -> Option<Hello>,
+    pins: &Path,
+    mut tell: impl FnMut(News),
+) {
     loop {
+        let mut is_told = false;
+        let hello = loop {
+            if let Some(hello) = hello() {
+                break hello;
+            }
+            if !is_told {
+                is_told = true;
+                let trouble =
+                    Trouble::new("ticket_expired", "the ticket for the server is too old");
+                tell(News::Refused(trouble));
+            }
+            sleep(POLL).await;
+        };
         tell(News::Connecting);
-        match join(server, hello, pins).await {
+        match join(server, &hello, pins).await {
             Ok((conn, joined)) => {
                 tell(News::Connected);
                 return tell(News::Ended(stay(&conn, joined).await));
@@ -73,7 +93,7 @@ pub async fn visit(server: &ServerAddress, hello: &Hello, pins: &Path, mut tell:
             }
         }
         while !read_pins(pins).is_ok_and(|store| store.get(server).is_some()) {
-            sleep(PIN_POLL).await;
+            sleep(POLL).await;
         }
     }
 }
@@ -81,7 +101,7 @@ pub async fn visit(server: &ServerAddress, hello: &Hello, pins: &Path, mut tell:
 /// [`visit`] on this thread, which is then the thread of the network.
 pub fn visit_blocking(
     server: &ServerAddress,
-    hello: &Hello,
+    hello: impl FnMut() -> Option<Hello>,
     pins: &Path,
     tell: impl FnMut(News),
 ) -> io::Result<()> {
