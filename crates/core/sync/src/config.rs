@@ -1,5 +1,6 @@
 //! Settings of the sync layer.
 
+use sixm_common::Tick;
 use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::{MAX_DATAGRAM_PAYLOAD, TARGET_DATAGRAM_PAYLOAD};
 use sixm_world::MovementState;
@@ -279,5 +280,10 @@ impl Default for Limits {
 impl Limits {
     pub(crate) fn ped_speed(&self, movement: MovementState) -> f32 {
         self.ped_speeds[movement as usize]
+    }
+
+    /// Whether an update of `tick` that arrives at `now` no longer matters.
+    pub(crate) fn is_stale(&self, tick: Tick, now: Tick) -> bool {
+        tick.wrapping_add(self.stale_ticks) < now
     }
 }
