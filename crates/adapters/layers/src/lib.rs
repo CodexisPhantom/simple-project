@@ -76,7 +76,7 @@ pub use channel::Channel;
 pub use detect::{Detection, FingerprintDigest, LayerRecord, Revalidation, UnknownReason};
 pub use digest::FileDigest;
 pub use error::{Error, Result};
-pub use handoff::LaunchRequest;
+pub use handoff::{LaunchRequest, Ticket};
 #[cfg(feature = "install")]
 pub use install::{Download, InstallPlan, Installed, Removed};
 pub use layer::{

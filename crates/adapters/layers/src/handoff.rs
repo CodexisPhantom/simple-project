@@ -12,8 +12,11 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use sixm_security::JOIN_TICKET_LEN;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -35,6 +38,24 @@ const TEMPORARY_FILE: &str = "pending.json.tmp";
 /// More than any launch file needs.
 const MAX_FILE_BYTES: u64 = 16 * 1024;
 
+/// How old a ticket may be when the client goes to the server with it. It is good for 60 seconds
+/// (security.md §7.2), and the way takes some of them.
+pub const TICKET_FRESHNESS: Duration = Duration::from_secs(50);
+/// What [`ClientError::code`](crate::status::ClientError::code) says while the client waits for
+/// another ticket.
+pub const TICKET_EXPIRED: &str = "ticket_expired";
+
+/// A join ticket on its way from the services to the server. Nothing here reads it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Ticket(pub [u8; JOIN_TICKET_LEN]);
+
+/// Whoever reads a ticket in a log could join with it.
+impl fmt::Debug for Ticket {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Ticket")
+    }
+}
+
 /// One launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchRequest {
@@ -52,10 +73,12 @@ pub struct LaunchRequest {
     pub launcher_pid: u32,
     /// Where the address came from.
     pub origin: ConnectOrigin,
+    /// For a licensed server. It is as old as [`created_at`](Self::created_at).
+    pub ticket: Option<Ticket>,
 }
 
 impl LaunchRequest {
-    /// A launch by this process, now, with a new nonce.
+    /// A launch by this process, now, with a new nonce and no ticket.
     pub fn new(
         target: ConnectTarget,
         origin: ConnectOrigin,
@@ -71,6 +94,7 @@ impl LaunchRequest {
             launcher,
             launcher_pid: std::process::id(),
             origin,
+            ticket: None,
         }
     }
 }
@@ -94,6 +118,8 @@ struct Document {
     channel: Channel,
     origin: ConnectOrigin,
     target: Target,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ticket: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -141,6 +167,7 @@ fn encode(request: &LaunchRequest) -> Result<Vec<u8>> {
         target: Target {
             address: request.target.to_string(),
         },
+        ticket: (request.ticket.as_ref()).map(|it| URL_SAFE_NO_PAD.encode(it.0)),
     };
     serde_json::to_vec_pretty(&document).map_err(Error::LaunchFile)
 }
@@ -194,6 +221,13 @@ fn decode(bytes: &[u8]) -> Result<LaunchRequest> {
         });
     }
     let document: Document = serde_json::from_slice(bytes).map_err(Error::LaunchFile)?;
+    let ticket = document.ticket.map(|it| {
+        let bytes = URL_SAFE_NO_PAD.decode(it).ok();
+        let ticket = bytes.and_then(|it| it.try_into().ok()).map(Ticket);
+        // Without the text, which may be most of a ticket.
+        let error = || <serde_json::Error as serde::de::Error>::custom("not a ticket");
+        ticket.ok_or_else(|| Error::LaunchFile(error()))
+    });
     Ok(LaunchRequest {
         nonce: document.nonce,
         created_at: document.created_at.into(),
@@ -202,6 +236,7 @@ fn decode(bytes: &[u8]) -> Result<LaunchRequest> {
         launcher: document.launcher.version,
         launcher_pid: document.launcher.pid,
         origin: document.origin,
+        ticket: ticket.transpose()?,
     })
 }
 
