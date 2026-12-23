@@ -40,6 +40,9 @@ pub struct NetSettings {
     pub n_ped: u16,
     /// Remote vehicles in a client's interest set.
     pub n_vehicle: u16,
+    /// Bytes per second of positions sent to one client; above it, it is told less about what is
+    /// far away (networking.md §10).
+    pub budget_bytes_per_s: u32,
     /// Where new players appear, in metres.
     pub spawn_position: [f32; 3],
     /// Build data file whose `[models]` may be created. Relative to the folder of the config.
@@ -67,6 +70,7 @@ impl Default for NetSettings {
             n_vehicle: told.n_vehicle,
             max_players: DEFAULT_MAX_PLAYERS,
             require_same_build: true,
+            budget_bytes_per_s: PlayersConfig::default().budget_bytes_per_s,
             spawn_position: PlayersConfig::default().spawn_position,
             build_data: None,
             allowed_models: None,
@@ -97,6 +101,7 @@ impl NetSettings {
                 n_vehicle: usize::from(self.n_vehicle),
                 ..SnapshotConfig::default()
             },
+            budget_bytes_per_s: self.budget_bytes_per_s,
             spawn_position: self.spawn_position,
             ped_model,
             ..PlayersConfig::default()

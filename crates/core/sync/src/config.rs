@@ -6,7 +6,7 @@ use sixm_proto::{MAX_DATAGRAM_PAYLOAD, TARGET_DATAGRAM_PAYLOAD};
 use sixm_world::MovementState;
 
 /// Room for a header and the longest record there is.
-const MIN_DATAGRAM_PAYLOAD: usize = 64;
+pub(crate) const MIN_DATAGRAM_PAYLOAD: usize = 64;
 /// Far below the 65 536 snapshots after which a sequence comes back.
 const MAX_BASELINES: usize = 1_024;
 
@@ -173,6 +173,9 @@ pub struct PlayersConfig {
     pub snapshot_hz: u16,
     /// What a snapshot holds.
     pub snapshot: SnapshotConfig,
+    /// Bytes per second that a client is sent in datagrams. Above it, a snapshot leaves out the
+    /// entities that matter least.
+    pub budget_bytes_per_s: u32,
     /// Who sees what.
     pub interest: InterestConfig,
     /// Who simulates what.
@@ -186,11 +189,13 @@ pub struct PlayersConfig {
 }
 
 impl Default for PlayersConfig {
-    /// 20 snapshots per second (networking.md §4), and the defaults of the rest.
+    /// 20 snapshots per second (networking.md §4), the budget of §10.3, and the defaults of the
+    /// rest.
     fn default() -> Self {
         Self {
             snapshot_hz: 20,
             snapshot: SnapshotConfig::default(),
+            budget_bytes_per_s: 20_480,
             interest: InterestConfig::default(),
             ownership: OwnershipConfig::default(),
             limits: Limits::default(),
