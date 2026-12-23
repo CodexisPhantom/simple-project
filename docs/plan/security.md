@@ -400,8 +400,8 @@ leaves it ([services.md](services.md) §3.3). The model is **key pinning**:
   here to close the open question in M8-013: the listing needs no second key field, and a fingerprint
   mismatch can never be "the other key". Its identity is the SHA-256
   fingerprint of the SubjectPublicKeyInfo, 32 bytes, shown in the server console at licensed-mode
-  start (and derived at `--issue-license`) and in `server.toml` (`fingerprint =`); M8-014 prints the
-  console line M3-018 deferred to M8, and owns its test.
+  start and after `--issue-license`: `server fingerprint: sha256:<hex>`. It is not in `server.toml`:
+  that file is the operator's, and the server never writes it.
 - The master list entry for a listed server carries that fingerprint; the client checks the
   presented certificate against it through a `quinn` `ServerCertVerifier`.
 - A direct connect to an address with no pinned fingerprint uses trust-on-first-use: the launcher
