@@ -147,7 +147,7 @@ async fn issue_certificate_rotate_and_revoke() {
 
     // An expired license gets the same answer.
     let (id, key) = it.issue().await;
-    query("UPDATE license.license SET expires_at = now() WHERE id = $1::text::uuid")
+    query("UPDATE license.license SET expires_at = now() - interval '1 second' WHERE id = $1::text::uuid")
         .bind(&id)
         .execute(&it.pool)
         .await
