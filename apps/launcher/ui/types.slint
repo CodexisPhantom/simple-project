@@ -71,6 +71,7 @@ export enum Problem {
     folder-refused,
     not-started,
     did-not-load,
+    ended,
     other-version,
     other-copy,
     second-copy,
@@ -90,7 +91,7 @@ export struct Trouble {
     details: string,
 }
 
-export enum Question { none, channel, remove-copy, take-away, link }
+export enum Question { none, channel, remove-copy, take-away, link, restart }
 
 export struct Ask {
     question: Question,

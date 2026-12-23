@@ -12,8 +12,8 @@
 //! ([`target`]).
 //!
 //! With the feature `install`, which only the launcher turns on: putting the client DLL into a mods
-//! folder (`install`) while the layer does not run (`process`), and the diagnostics report (`report`)
-//! without secrets (`privacy`).
+//! folder (`install`) while the layer does not run (`process`), how the layer is started (`start`), and
+//! the diagnostics report (`report`) without secrets (`privacy`).
 //!
 //! # Must not
 //! Start processes, load DLLs, or without `install` write any file but the launch file. Know how a
@@ -56,6 +56,8 @@ pub mod profile;
 pub mod report;
 pub mod scan;
 pub mod shadow;
+#[cfg(feature = "install")]
+pub mod start;
 pub mod status;
 pub mod target;
 

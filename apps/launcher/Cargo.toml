@@ -8,12 +8,14 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+semver = { workspace = true }
 serde = { workspace = true }
 slint = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true }
 
 sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
 sixm-layers = { path = "../../crates/adapters/layers", version = "0.1.0", features = ["install"] }
@@ -22,6 +24,9 @@ sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 fontique = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
 
 [build-dependencies]
 slint-build = { workspace = true }
