@@ -230,6 +230,7 @@ component Version inherits Rectangle {
 component Strip inherits Rectangle {
     in property <Versions> versions;
     callback channel-settings();
+    callback diagnostics();
 
     background: Theme.glass;
     border-radius: 10px;
@@ -249,6 +250,8 @@ component Strip inherits Rectangle {
         Version {
             name: @tr("Game build");
             of: root.versions.game;
+            action: root.versions.game.verdict == Verdict.unsupported ? @tr("Report") : "";
+            acted => { root.diagnostics(); }
         }
         Version {
             name: @tr("Protocol");
@@ -270,9 +273,10 @@ export component Home inherits Arriving {
     callback setup();
     callback other-server();
     callback channel-settings();
+    callback diagnostics();
 
     in property <bool> has-game;
-    private property <bool> is-ready: root.layer.state == LayerState.ready && root.has-game;
+    private property <bool> is-ready: (root.layer.state == LayerState.ready || root.layer.state == LayerState.updated) && root.has-game;
     private property <length> wide: min(root.width - 2 * Theme.page, 1040px);
 
     gantry := Gantry {
@@ -300,7 +304,7 @@ export component Home inherits Arriving {
                     text: root.layer.state == LayerState.searching ? @tr("Looking for your layer")
                         : root.layer.state == LayerState.changed ? @tr("Your layer has changed")
                         : root.layer.state == LayerState.chosen-missing ? @tr("Your layer is gone")
-                        : root.layer.state != LayerState.ready ? @tr("Choose your layer")
+                        : root.layer.state != LayerState.ready && root.layer.state != LayerState.updated ? @tr("Choose your layer")
                         : !root.has-game ? @tr("Where is the game?")
                         : root.last.address == "" ? @tr("Where to?") : root.last.host;
                     color: Theme.white;
@@ -366,6 +370,7 @@ export component Home inherits Arriving {
         Strip {
             versions: root.versions;
             channel-settings => { root.channel-settings(); }
+            diagnostics => { root.diagnostics(); }
         }
     }
 }

@@ -149,7 +149,7 @@ fn fill(app: &App) {
     });
 }
 
-fn shoot(window: &MinimalSoftwareWindow, name: &str, size: (u32, u32)) {
+pub fn shoot(window: &MinimalSoftwareWindow, name: &str, size: (u32, u32)) {
     window.set_size(PhysicalSize::new(size.0, size.1));
     // Once for the elements to come up, once for their animations to end.
     for _ in 0..2 {
@@ -171,7 +171,7 @@ fn shoot(window: &MinimalSoftwareWindow, name: &str, size: (u32, u32)) {
     }
 }
 
-const BIG: (u32, u32) = (1080, 720);
+pub const BIG: (u32, u32) = (1080, 720);
 
 /// A window nobody sees, with something in every place.
 pub fn open() -> (App, Rc<MinimalSoftwareWindow>) {
@@ -185,7 +185,7 @@ pub fn open() -> (App, Rc<MinimalSoftwareWindow>) {
     (app, window)
 }
 
-fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
+pub fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
     let position = LogicalPosition::new(x, y);
     let button = PointerEventButton::Left;
     window.dispatch_event(WindowEvent::PointerMoved { position });

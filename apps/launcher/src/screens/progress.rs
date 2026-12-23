@@ -51,13 +51,13 @@ pub fn failure(outcome: &Outcome, target: &ConnectTarget) -> Option<(Problem, St
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use sixm_layers::status::{ClientError, GameBuild, LoaderState, STATUS_SCHEMA};
 
     use super::*;
 
     /// What a client that is fine reports.
-    fn status(phase: Phase, server_state: ServerState) -> Status {
+    pub fn status(phase: Phase, server_state: ServerState) -> Status {
         Status {
             schema: STATUS_SCHEMA,
             phase,

@@ -106,7 +106,7 @@ impl Shell {
         let app = self.app();
         let layer = app.get_layer();
         match layer.state {
-            LayerState::Ready => {}
+            LayerState::Ready | LayerState::Updated => {}
             LayerState::Unsupported => {
                 return self.trouble(Problem::UnsupportedLayer, &layer.name, String::new());
             }
@@ -279,6 +279,7 @@ impl Shell {
                 journey.goal.target.clone(),
             )
         };
+        self.show_versions(|it| it.status = status.clone().or(it.status.take()));
         let is_ours = seen != Outcome::Waiting && seen != Outcome::DidNotLoad;
         let leg = progress::leg(status.as_ref().filter(|_| is_ours));
         if let Some((problem, subject, mut details)) = progress::failure(&seen, &target) {

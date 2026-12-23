@@ -352,6 +352,7 @@ export component App inherits Window {
                         setup => { root.go(Screen.setup); }
                         other-server => { root.go(Screen.connect); }
                         channel-settings => { root.go(Screen.settings); }
+                        diagnostics => { root.go(Screen.diagnostics); }
                     }
                     if root.screen == Screen.connect: Connect {
                         usual-port: root.usual-port;
