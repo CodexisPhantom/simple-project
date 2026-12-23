@@ -1,0 +1,43 @@
+// The look of the launcher: a highway at dusk. A server is a destination on a green guide sign, amber
+// warns, red stops, and everything else stays as quiet as asphalt.
+
+import "fonts/Overpass-Regular.ttf";
+import "fonts/Overpass-SemiBold.ttf";
+import "fonts/Overpass-Bold.ttf";
+
+export global Theme {
+    // The road.
+    out property <color> asphalt: #14171a;
+    out property <color> shoulder: #0f1214;
+    out property <color> raised: #1d2226;
+    out property <color> hover: #272e33;
+    out property <color> line: #313a40;
+    // Over the road, which shows through.
+    out property <color> glass: #0f1214e6;
+    out property <color> sheet: #14171af2;
+    // What stands beside it.
+    out property <color> sign: #006747;
+    out property <color> sign-hover: #007a55;
+    out property <color> small-sign: #00523a;
+    out property <color> go: #4fbf93;
+    out property <color> amber: #f2b632;
+    out property <color> stop: #f0716a;
+    out property <color> stop-fill: #a3332e;
+    // Text, 13:1, 7:1 and 4.6:1 on asphalt.
+    out property <color> text: #eef1f0;
+    out property <color> quiet: #a3adb1;
+    out property <color> faint: #7f8a8f;
+    out property <color> white: #ffffff;
+
+    out property <string> font: "Overpass";
+    out property <length> sign-size: 34px;
+    out property <length> title-size: 24px;
+    out property <length> head-size: 16px;
+    out property <length> body-size: 15px;
+    out property <length> small-size: 13px;
+
+    out property <length> page: 32px;
+    out property <length> gap: 16px;
+    out property <length> radius: 6px;
+    out property <duration> quick: 120ms;
+}

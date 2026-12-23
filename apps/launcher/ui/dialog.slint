@@ -1,0 +1,199 @@
+import { Theme } from "theme.slint";
+import { Words, Quiet, Head, Title, Button, Weight } from "parts.slint";
+import { Trouble, Problem, Ask, Question } from "types.slint";
+import { Texts } from "texts.slint";
+
+// Over the screen, which cannot be used until there is an answer.
+component Over inherits Rectangle {
+    background: #0a0c0dd9;
+    callback dismissed();
+    in-out property <bool> is-shown;
+    changed is-shown => {
+        if self.is-shown {
+            scope.focus();
+        }
+    }
+    init => {
+        scope.focus();
+    }
+    TouchArea { }
+    scope := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismissed();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            width: min(560px, root.width - 48px);
+            height: inner.preferred-height;
+            background: Theme.raised;
+            border-radius: 10px;
+            inner := VerticalLayout {
+                padding: 28px;
+                spacing: 20px;
+                @children
+            }
+        }
+    }
+}
+
+export component TroubleDialog inherits Over {
+    in property <Trouble> trouble;
+    in property <bool> can-retry;
+    in property <string> fix;
+    callback retry();
+    callback fixed();
+    callback copy();
+    callback export();
+
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: Texts.problem(root.trouble.problem, root.trouble.subject);
+
+    HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            alignment: start;
+            // The sign for a hazard, whatever its colour looks like.
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                Path {
+                    width: 36px;
+                    height: 36px;
+                    viewbox-width: 36;
+                    viewbox-height: 36;
+                    fill: Theme.amber;
+                    commands: "M 16 1.5 Q 18 0 20 1.5 L 34.5 16 Q 36 18 34.5 20 L 20 34.5 Q 18 36 16 34.5 L 1.5 20 Q 0 18 1.5 16 Z";
+                }
+                Rectangle {
+                    y: 9px;
+                    width: 4px;
+                    height: 11px;
+                    background: Theme.asphalt;
+                }
+                Rectangle {
+                    y: 23px;
+                    width: 4px;
+                    height: 4px;
+                    background: Theme.asphalt;
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 8px;
+            Title {
+                text: Texts.problem(root.trouble.problem, root.trouble.subject);
+                font-size: 20px;
+                wrap: word-wrap;
+            }
+            Words {
+                text: Texts.cause(root.trouble.problem, root.trouble.subject);
+                wrap: word-wrap;
+            }
+        }
+    }
+    if root.trouble.details != "": Rectangle {
+        background: Theme.shoulder;
+        border-radius: Theme.radius;
+        VerticalLayout {
+            padding: 12px;
+            Quiet {
+                text: root.trouble.details;
+                wrap: word-wrap;
+            }
+        }
+    }
+    Words {
+        text: Texts.next(root.trouble.problem);
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        if root.trouble.details != "": Button {
+            text: @tr("Copy");
+            weight: Weight.bare;
+            clicked => {
+                root.copy();
+            }
+        }
+        if root.trouble.problem == Problem.did-not-load || root.trouble.problem == Problem.no-image
+            || root.trouble.problem == Problem.refused || root.trouble.problem == Problem.unknown-build: Button {
+            text: @tr("Export a report");
+            weight: Weight.bare;
+            clicked => {
+                root.export();
+            }
+        }
+        Rectangle { }
+        Button {
+            text: @tr("Close");
+            clicked => {
+                root.dismissed();
+            }
+        }
+        if root.fix != "": Button {
+            text: root.fix;
+            weight: Weight.main;
+            clicked => {
+                root.fixed();
+            }
+        }
+        if root.can-retry && root.fix == "": Button {
+            text: @tr("Try again");
+            weight: Weight.main;
+            clicked => {
+                root.retry();
+            }
+        }
+    }
+}
+
+export component AskDialog inherits Over {
+    in property <Ask> ask;
+    callback agreed();
+
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: Texts.question(root.ask.question, root.ask.subject);
+
+    Title {
+        text: Texts.question(root.ask.question, root.ask.subject);
+        font-size: 20px;
+        wrap: word-wrap;
+    }
+    if root.ask.question != Question.channel && root.ask.subject != "": Rectangle {
+        background: Theme.shoulder;
+        border-radius: Theme.radius;
+        VerticalLayout {
+            padding: 12px;
+            Words {
+                text: root.ask.subject;
+                wrap: word-wrap;
+                font-weight: 600;
+            }
+        }
+    }
+    Words {
+        text: Texts.question-note(root.ask.question);
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: end;
+        Button {
+            text: @tr("Cancel");
+            clicked => {
+                root.dismissed();
+            }
+        }
+        Button {
+            text: Texts.answer(root.ask.question);
+            weight: root.ask.question == Question.take-away || root.ask.question == Question.remove-copy ? Weight.danger : Weight.main;
+            clicked => {
+                root.agreed();
+            }
+        }
+    }
+}
