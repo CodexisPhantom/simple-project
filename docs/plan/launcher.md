@@ -890,8 +890,16 @@ pub enum Detection {
     Unknown { root: PathBuf, reason: UnknownReason },
 }
 pub fn detect(root: &Path, env: &Environment) -> Detection;
+pub struct LayerRecord { pub id: LayerId, pub chosen: bool, pub root: PathBuf, pub exe: PathBuf,
+                         pub fingerprint: String, pub mods_folder: Option<PathBuf> }
+pub enum Revalidation { Unchanged, Changed { before: LayerRecord, now: Detection } }
+pub fn revalidate(record: &LayerRecord, env: &Environment) -> Revalidation;
 pub fn candidate_roots(env: &Environment, remembered: &[PathBuf]) -> Vec<PathBuf>;
 pub fn digest(root: &Path) -> Result<FingerprintDigest, DetectError>;
+
+// sixm-layers::config
+pub const SCHEMA: u32 = 1;
+pub fn migrate(text: &str) -> Result<Cow<'_, str>>;
 
 // sixm-layers::install           (feature = "install")
 pub struct Download { pub path: PathBuf, pub version: Version, pub sha256: FileDigest }

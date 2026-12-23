@@ -10,7 +10,7 @@ use crate::digest::FileDigest;
 use crate::target::AddressError;
 
 /// Errors returned by profile parsing, folder resolution, fingerprint scoring, and
-/// by the launch and status files.
+/// by the settings, launch and status files.
 #[derive(Debug, Error)]
 pub enum Error {
     /// A profile file is not valid TOML or does not match the strict schema.
@@ -104,6 +104,9 @@ pub enum Error {
     /// The status file is not the JSON its schema describes.
     #[error("invalid status file: {0}")]
     StatusFile(#[source] serde_json::Error),
+    /// The settings file is not valid TOML, or its version is not a number.
+    #[error("invalid settings file: {0}")]
+    ConfigFile(#[source] toml::de::Error),
     /// A file has the schema of another version of SixM.
     #[error("{file} has schema {found}, this version reads {expected}")]
     SchemaVersion {

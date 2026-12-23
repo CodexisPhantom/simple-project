@@ -4,7 +4,8 @@
 //! # Owns
 //! The profile schema (`data/layers/*.toml`), embedded profile loading, resolution of the declared
 //! mods folders and install folder against an injected [`locate::Environment`], and fingerprint
-//! scoring with the one-unique-match rule (ADR-0026, M1-011 spike 11). Which copy of the client the
+//! scoring with the one-unique-match rule (ADR-0026, M1-011 spike 11), also of a layer that was found
+//! before. The version of the settings file ([`config`]). Which copy of the client the
 //! loader of a layer picks ([`shadow`]). The two files the launcher and the client exchange through a
 //! layer: the launch file ([`handoff`], both sides) and the launcher's view of the status file
 //! ([`status`]) with what it means for a start ([`mod@outcome`]), and the server address they carry
@@ -27,12 +28,13 @@
 //! # Entry points
 //! [`profile`], [`all_profiles`], [`load_profile`], [`load_profiles`], [`LayerProfile`],
 //! [`LayerId`], [`locate::resolve_folders`], [`locate::exe_candidates`], [`detect::detect`],
-//! [`detect::candidate_roots`], [`scan::scan`], [`shadow::scan`], [`handoff::write_pending`],
-//! [`handoff::consume`], [`status::read`], [`status::watch`] and [`ConnectTarget`].
+//! [`detect::revalidate`], [`detect::candidate_roots`], [`config::migrate`], [`scan::scan`],
+//! [`shadow::scan`], [`handoff::write_pending`], [`handoff::consume`], [`status::read`], [`status::watch`] and [`ConnectTarget`].
 // Only the Windows calls of the launcher side need it.
 #![deny(unsafe_code)]
 
 pub mod channel;
+pub mod config;
 pub mod detect;
 pub mod digest;
 pub mod error;
@@ -58,7 +60,7 @@ pub mod status;
 pub mod target;
 
 pub use channel::Channel;
-pub use detect::{Detection, FingerprintDigest, UnknownReason};
+pub use detect::{Detection, FingerprintDigest, LayerRecord, Revalidation, UnknownReason};
 pub use digest::FileDigest;
 pub use error::{Error, Result};
 pub use handoff::LaunchRequest;
