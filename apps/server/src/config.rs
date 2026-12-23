@@ -1,13 +1,15 @@
-//! `[net]` and `[admission]` sections of the server config.
+//! The sections of the config that belong to the server.
 //!
 //! The shared config file keeps one section per owner (M0-002); the server reads
-//! `[net]` for the developer-mode player cap and build check and `[admission]`
-//! for the admission mode and developer-auth switch, the `[[spawn]]` entries
-//! and the `[environment]` everyone starts in. Fields omitted from a
+//! `[net]` for the developer-mode player cap and build check, `[admission]`
+//! for the admission mode and developer-auth switch, `[license]` and
+//! `[services]` for a licensed server, the `[[spawn]]` entries and the
+//! `[environment]` everyone starts in. Fields omitted from a
 //! section take the documented defaults.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -15,6 +17,7 @@ use sixm_net::handshake::ServerSettings;
 use sixm_net::{InvalidBuildId, NetConfig};
 use sixm_proto::DEFAULT_PORT;
 use sixm_security::admission::{AdmissionMode, DEFAULT_MAX_PLAYERS};
+use sixm_security::services::{ServicesClient, ServicesError};
 use sixm_sync::{CreateConfig, EnvironmentConfig, PlayersConfig, SnapshotConfig};
 
 use crate::spawns::SpawnEntry;
@@ -168,6 +171,67 @@ impl Default for AdmissionSettings {
     }
 }
 
+/// `[license]` settings.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct LicenseSettings {
+    /// The license file. Relative to the folder of the config.
+    pub path: PathBuf,
+}
+
+impl Default for LicenseSettings {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::from("sixm-license.toml"),
+        }
+    }
+}
+
+/// `[services]` settings: where the central services are, and the row of the server in the browser.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ServicesSettings {
+    /// `false` sends nothing to anybody. Tickets are checked all the same.
+    pub enabled: bool,
+    /// The address of the services, `https://` unless they run on this machine.
+    pub base_url: Option<String>,
+    /// How long one request may take.
+    pub request_timeout_ms: u64,
+    /// The name in the browser.
+    pub name: Option<String>,
+    /// Where players connect: `host:port`, with an IPv6 address in brackets.
+    pub address: Option<String>,
+    /// Free text, at most 16 characters.
+    pub region: String,
+    /// At most 8, of at most 16 characters.
+    pub tags: Vec<String>,
+}
+
+impl Default for ServicesSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            base_url: None,
+            request_timeout_ms: 5000,
+            name: None,
+            address: None,
+            region: "other".to_owned(),
+            tags: Vec::new(),
+        }
+    }
+}
+
+impl ServicesSettings {
+    /// The services, if the server may talk to them and knows where they are.
+    pub fn client(&self) -> Result<Option<ServicesClient>, ServicesError> {
+        let base_url = self.base_url.as_ref().filter(|_| self.enabled);
+        let timeout = Duration::from_millis(self.request_timeout_ms);
+        base_url
+            .map(|base_url| ServicesClient::new(base_url, timeout))
+            .transpose()
+    }
+}
+
 /// `[environment]` settings: the clock and the weather at startup.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(default)]
@@ -216,6 +280,10 @@ pub struct ServerSections {
     pub net: NetSettings,
     /// `[admission]` section.
     pub admission: AdmissionSettings,
+    /// `[license]` section.
+    pub license: LicenseSettings,
+    /// `[services]` section.
+    pub services: ServicesSettings,
     /// `[[spawn]]` entries.
     pub spawns: Vec<SpawnEntry>,
     /// `[environment]` section.
@@ -223,7 +291,7 @@ pub struct ServerSections {
 }
 
 impl ServerSections {
-    /// Loads `[net]`, `[admission]`, `[[spawn]]` and `[environment]` from `path`.
+    /// Loads every section of the server from `path`.
     ///
     /// An absent section yields its defaults; a missing file is
     /// [`sixm_common::Error::ConfigNotFound`].
@@ -231,19 +299,24 @@ impl ServerSections {
         let path = path.as_ref();
         let net = sixm_common::config::load_section(path, "net")?;
         let admission = sixm_common::config::load_section(path, "admission")?;
+        let license = sixm_common::config::load_section(path, "license")?;
+        let services = sixm_common::config::load_section(path, "services")?;
         let spawns = sixm_common::config::load_section(path, "spawn")?;
         let environment = sixm_common::config::load_section(path, "environment")?;
         Ok(Self {
             net,
             admission,
+            license,
+            services,
             spawns,
             environment,
         })
     }
 }
 
-/// Resolves the configured admission mode to the effective mode once the
-/// license certificate availability is known (M8 supplies the certificate).
+/// Resolves the configured admission mode to the effective mode. Only a
+/// certificate that was verified counts: with an expired one `auto` is
+/// developer mode, as without any.
 pub fn resolve_mode(setting: AdmissionModeSetting, has_certificate: bool) -> AdmissionMode {
     match setting {
         AdmissionModeSetting::Auto if has_certificate => AdmissionMode::Licensed,
@@ -258,7 +331,7 @@ pub fn resolve_mode(setting: AdmissionModeSetting, has_certificate: bool) -> Adm
 mod tests {
     use super::{
         AdmissionModeSetting, AdmissionSettings, EnvironmentSettings, NetSettings, ServerSections,
-        resolve_mode,
+        ServicesError, ServicesSettings, resolve_mode,
     };
     use sixm_net::handshake::ServerSettings;
     use sixm_net::{BuildId, NetConfig};
@@ -320,6 +393,35 @@ mod tests {
         assert!(sections.net.require_same_build);
         assert_eq!(sections.admission.mode, AdmissionModeSetting::Developer);
         assert!(!sections.admission.dev_auth);
+    }
+
+    #[test]
+    fn the_services_are_only_used_when_they_are_named_and_allowed() {
+        let load = |text: &str| {
+            let path = temp_file("services", text);
+            let sections = ServerSections::load(&path).expect("load sections");
+            std::fs::remove_file(&path).ok();
+            sections
+        };
+        let defaults = load("");
+        assert_eq!(defaults.license.path, PathBuf::from("sixm-license.toml"));
+        assert!(defaults.services.enabled);
+        assert_eq!(defaults.services.request_timeout_ms, 5000);
+        assert!(defaults.services.client().expect("no address").is_none());
+
+        let named = "[services]\nbase_url = \"https://services.example.test\"\n";
+        let named = load(named).services;
+        assert!(named.client().expect("a good address").is_some());
+        let off = ServicesSettings {
+            enabled: false,
+            ..named.clone()
+        };
+        assert!(off.client().expect("not looked at").is_none());
+        let open = ServicesSettings {
+            base_url: Some("http://services.example.test".to_owned()),
+            ..named
+        };
+        assert_eq!(open.client().err(), Some(ServicesError::Address));
     }
 
     #[test]
