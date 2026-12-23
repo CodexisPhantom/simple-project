@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, io};
 
+use sixm_layers::cef::CefStatus;
 use sixm_layers::process::require_closed;
 use sixm_layers::shadow::{self, CLIENT_DLL};
 use sixm_layers::start::{Start, mods_off};
@@ -18,6 +19,7 @@ use sixm_layers::{ConnectOrigin, ConnectTarget, Launch, LaunchRequest, Outcome, 
 use slint::TimerMode;
 
 use super::diagnostics::status_file;
+use super::update::{Done, Heard};
 use super::{Shell, connect, error_text};
 use crate::screens::{diagnostics, progress};
 use crate::ui::{Ask, LayerState, Leg, Problem, Question, Screen, Trip};
@@ -32,8 +34,8 @@ const LINES: usize = 8;
 pub(super) struct Goal {
     pub target: ConnectTarget,
     pub origin: ConnectOrigin,
-    /// The user knows that the layer loads no mods and wants to start anyway.
-    pub is_warned: bool,
+    /// What the user knows of and wants to start with anyway.
+    pub warned: Vec<Problem>,
     /// When the button was pressed.
     pressed: Instant,
 }
@@ -86,7 +88,7 @@ impl Shell {
         self.go(Goal {
             target,
             origin,
-            is_warned: false,
+            warned: Vec::new(),
             pressed: Instant::now(),
         });
     }
@@ -137,7 +139,67 @@ impl Shell {
         app.set_seconds(0);
         app.set_is_travelling(true);
         app.invoke_go(Screen::Progress);
-        self.prepare(goal);
+        self.renew(goal);
+    }
+
+    /// Whether the user has not turned back, and gone somewhere else, in the meantime.
+    fn is_wanted(&self, goal: &Goal) -> bool {
+        self.app().get_is_travelling()
+            && (self.state().goal.as_ref()).is_some_and(|it| it.pressed == goal.pressed)
+    }
+
+    /// Gets a client if there is none, and what is newer, before the start.
+    fn renew(self: &Rc<Self>, goal: Goal) {
+        // Pages are for later when the user wants to start without them.
+        let is_broken = !goal.warned.contains(&Problem::NoPages)
+            && CefStatus::read(&self.places.data).is_some();
+        let is_old = {
+            let known = &self.state().known;
+            known.client.is_none() || known.offered.is_some() && known.offered != known.client
+        };
+        let update = (is_broken || is_old).then(|| self.next_update()).flatten();
+        let Some(update) = update else {
+            return self.prepare(goal);
+        };
+        let wanted = goal.clone();
+        let mut done = Done::default();
+        self.work_reporting(
+            move |heard| (update.run(&mut done, heard), done, update.channel),
+            move |shell, heard: Heard| {
+                let is_wanted = shell.is_wanted(&wanted);
+                if is_wanted {
+                    let app = shell.app();
+                    let mut trip = app.get_trip();
+                    (trip.file, trip.done) = (heard.name.into(), heard.done);
+                    app.set_trip(trip);
+                }
+                is_wanted
+            },
+            move |shell, (result, done, channel)| {
+                shell.updated(channel, done);
+                if !shell.is_wanted(&goal) {
+                    return;
+                }
+                let app = shell.app();
+                let mut trip = app.get_trip();
+                (trip.file, trip.done) = ("".into(), 0.0);
+                app.set_trip(trip);
+                let has_client = shell.state().known.client.is_some();
+                match result {
+                    Err(error) if !has_client => shell.stop(Stop::Failed(error)),
+                    Err(error) if is_broken => {
+                        let why = error.to_string();
+                        shell.stop(Stop::Said(Problem::NoPages, String::new(), why));
+                    }
+                    // The one that is there may work, and the server says so if it does not.
+                    Err(error) => {
+                        tracing::warn!(%error, "going on without the update");
+                        shell.prepare(goal);
+                    }
+                    Ok(()) => shell.prepare(goal),
+                }
+            },
+        );
     }
 
     fn prepare(self: &Rc<Self>, goal: Goal) {
@@ -151,7 +213,7 @@ impl Shell {
         let data = self.places.data.clone();
         let wanted = goal.clone();
         let job = move || -> Result<Ready, Stop> {
-            if !goal.is_warned
+            if !goal.warned.contains(&Problem::ModsOff)
                 && let Some(name) = mods_off(profile, &environment)
             {
                 let value = &environment.variables[name];
@@ -195,10 +257,7 @@ impl Shell {
             })
         };
         self.work(job, |shell, ready| {
-            // The user may have turned back, and gone somewhere else, in the meantime.
-            let is_wanted = shell.app().get_is_travelling()
-                && (shell.state().goal.as_ref()).is_some_and(|it| it.pressed == wanted.pressed);
-            if !is_wanted {
+            if !shell.is_wanted(&wanted) {
                 return;
             }
             match ready {
@@ -342,10 +401,10 @@ impl Shell {
         };
         tracing::warn!(?problem, %subject, %details, "the start ends");
         self.arrive_home();
-        if problem == Problem::ModsOff
+        if matches!(problem, Problem::ModsOff | Problem::NoPages)
             && let Some(goal) = &mut self.state().goal
         {
-            goal.is_warned = true;
+            goal.warned.push(problem);
         }
         self.trouble(problem, &subject, details);
         self.app().set_can_retry(true);
