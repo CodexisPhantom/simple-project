@@ -2,11 +2,23 @@
 
 use std::fmt::Write;
 
-use super::{HistogramSnapshot, Sample};
+use super::{HistogramSnapshot, Sample, names};
 
 /// The names of the steps are what is between these.
 const PREFIX: &str = "sixm_server_step_";
 const SUFFIX: &str = "_us";
+
+/// The histograms of the steps, in the order in which a tick takes them.
+pub const NAMES: [&str; 8] = [
+    names::SERVER_STEP_RECEIVE_US,
+    names::SERVER_STEP_SESSIONS_US,
+    names::SERVER_STEP_SCRIPTS_US,
+    names::SERVER_STEP_OWNERSHIP_US,
+    names::SERVER_STEP_INTEREST_US,
+    names::SERVER_STEP_MESSAGES_US,
+    names::SERVER_STEP_SNAPSHOTS_US,
+    names::SERVER_STEP_REST_US,
+];
 
 /// One step, over a number of ticks.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,7 +113,7 @@ pub fn json_line(costs: &[StepCost]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metrics::{PER_STEP_BOUNDS_US, Registry, names};
+    use crate::metrics::{PER_STEP_BOUNDS_US, Registry};
 
     #[test]
     fn steps_are_ordered_by_their_share() {

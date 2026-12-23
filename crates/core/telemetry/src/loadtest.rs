@@ -8,8 +8,9 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use crate::metrics::HistogramSnapshot;
 use crate::metrics::export::escape_json;
+use crate::metrics::steps::{self, StepCost};
+use crate::metrics::{HistogramSnapshot, Sample};
 
 /// Of `summary.json`.
 pub const SCHEMA: u32 = 1;
@@ -19,6 +20,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "tick, overruns, script, server_players, records_dropped",
         "server metrics",
+    ),
+    (
+        "tick_steps, tick_steps_pct_of_tick",
+        "server metrics: the eight steps of the tick, the most expensive first",
     ),
     (
         "client_bytes_per_s, server_tx_bytes_per_s",
@@ -115,6 +120,8 @@ pub struct Server {
     pub tx_bytes_per_s: u64,
     pub overruns: u64,
     pub records_dropped: u64,
+    /// The time of each step of the tick, in the order of [`steps::NAMES`].
+    pub steps: [HistogramSnapshot; steps::NAMES.len()],
 }
 
 /// What the bots know of themselves. All but `os` go from the start of the run.
@@ -223,6 +230,9 @@ pub struct Row {
     pub server_players: u64,
     /// `None` when the bots did not all get in.
     pub figures: Option<Figures>,
+    /// What each step of the tick cost while it was measured, the most expensive first. Empty
+    /// without figures.
+    pub tick_steps: Vec<StepCost>,
     /// Budgets the figures of the step are above.
     pub over: Vec<Budget>,
     /// All bots in from the start to the end, a whole step measured, and no budget broken.
@@ -405,7 +415,14 @@ impl StepUp {
             broken.map(Broke::Budget)
         };
         let good = is_done && self.broke.is_none() && over.is_empty();
-        self.row(look, window.server_players, Some(figures), over, good);
+        let tick_steps = step_costs(&window);
+        self.row(
+            look,
+            window.server_players,
+            Some((figures, tick_steps)),
+            over,
+            good,
+        );
         if self.broke.is_some() || self.asked >= self.plan.max {
             return Next::Stop;
         }
@@ -439,10 +456,12 @@ impl StepUp {
         &mut self,
         look: &Look,
         server_players: u64,
-        figures: Option<Figures>,
+        measured: Option<(Figures, Vec<StepCost>)>,
         over: Vec<Budget>,
         good: bool,
     ) {
+        let (figures, tick_steps) =
+            measured.map_or_else(Default::default, |(figures, steps)| (Some(figures), steps));
         self.rows.push(Row {
             step: u32::try_from(self.rows.len()).unwrap_or(u32::MAX - 1) + 1,
             asked: self.asked,
@@ -450,6 +469,7 @@ impl StepUp {
             stayed: look.bots.joined.saturating_sub(look.bots.lost),
             server_players,
             figures,
+            tick_steps,
             over,
             good,
         });
@@ -577,6 +597,8 @@ pub enum Fact<'a> {
     Text(String),
     List(Vec<Fact<'a>>),
     Object(Vec<(&'a str, Fact<'a>)>),
+    /// JSON that is written already.
+    Json(String),
 }
 
 fn write_json(fact: &Fact<'_>, out: &mut String) {
@@ -593,6 +615,7 @@ fn write_json(fact: &Fact<'_>, out: &mut String) {
             let value = if value.is_finite() { *value } else { 0.0 };
             let _ = write!(out, "{value:.1}");
         }
+        Fact::Json(json) => out.push_str(json),
         Fact::Text(text) => {
             out.push('"');
             escape_json(text, out);
@@ -684,11 +707,31 @@ fn row_fact(row: &Row) -> Fact<'static> {
         ("bots_cpu_cores", float(|it| it.bots_cpu_cores)),
         ("bots_ticks_per_s", float(|it| Some(it.bots_ticks_per_s))),
     ]);
+    // By the means, which are exact: a percentile is the bound of a bucket.
+    let of_tick = it.map(|it| {
+        let steps: f64 = row.tick_steps.iter().map(|cost| cost.mean_us).sum();
+        100.0 * steps / it.tick_mean_us
+    });
+    let tick_steps = it.map(|_| Fact::Json(steps::json_line(&row.tick_steps)));
+    fields.extend([
+        ("tick_steps_pct_of_tick", Fact::Float(of_tick)),
+        ("tick_steps", tick_steps.unwrap_or(Fact::None)),
+    ]);
     Fact::Object(fields)
 }
 
 fn cores(cores: Option<f64>) -> String {
     cores.map_or("-".to_owned(), |cores| format!("{cores:.2}"))
+}
+
+/// The steps of the ticks of a window, without those before it.
+fn step_costs(window: &Window) -> Vec<StepCost> {
+    let samples = |look: &Look| {
+        let steps = steps::NAMES.into_iter().zip(look.server.steps);
+        let sample = |(name, histogram)| Sample::Histogram { name, histogram };
+        steps.map(sample).collect::<Vec<_>>()
+    };
+    steps::costs(&samples(&window.last), &samples(&window.first))
 }
 
 #[expect(

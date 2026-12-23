@@ -1,9 +1,10 @@
 //! Splits the time of a tick into its steps, for the `perf` command.
 
-use sixm_telemetry::metrics::{Histogram, PER_STEP_BOUNDS_US, Registry, names};
+use sixm_telemetry::metrics::steps::NAMES;
+use sixm_telemetry::metrics::{Histogram, PER_STEP_BOUNDS_US, Registry};
 use sixm_telemetry::{Clock, MonotonicUs, SystemClock};
 
-/// The steps, in the order in which a tick takes them.
+/// The steps, in the order in which a tick takes them: that of [`NAMES`].
 #[derive(Clone, Copy)]
 pub enum Step {
     Receive,
@@ -15,18 +16,6 @@ pub enum Step {
     Snapshots,
     Rest,
 }
-
-/// Their metrics, in the same order.
-const NAMES: [&str; 8] = [
-    names::SERVER_STEP_RECEIVE_US,
-    names::SERVER_STEP_SESSIONS_US,
-    names::SERVER_STEP_SCRIPTS_US,
-    names::SERVER_STEP_OWNERSHIP_US,
-    names::SERVER_STEP_INTEREST_US,
-    names::SERVER_STEP_MESSAGES_US,
-    names::SERVER_STEP_SNAPSHOTS_US,
-    names::SERVER_STEP_REST_US,
-];
 
 #[derive(Clone, Copy)]
 pub struct StepCosts([Histogram; NAMES.len()]);
