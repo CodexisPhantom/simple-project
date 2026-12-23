@@ -1,5 +1,6 @@
 //! Between the window and the rest: every callback of `ui/app.slint` ends here.
 
+mod browse;
 mod diagnostics;
 mod jobs;
 mod layer;
@@ -24,7 +25,7 @@ use crate::error::Error;
 use crate::scenery;
 use crate::screens::connect;
 use crate::screens::home::{self, Known};
-use crate::ui::{App, Ask, Notice, Place, Problem, Question, Screen, Texts, Trouble, Waits};
+use crate::ui::{App, Ask, Place, Problem, Question, Screen, Texts, Trouble, Waits};
 use crate::wiring::trip::{Goal, Journey};
 
 /// Opens the window and stays until it is closed.
@@ -90,6 +91,7 @@ struct State {
     /// Shown to the user, and not written yet.
     report: Option<Report>,
     known: Known,
+    way: browse::Way,
     goal: Option<Goal>,
     journey: Option<Journey>,
 }
@@ -112,6 +114,7 @@ impl Shell {
                 has_searched: false,
                 report: None,
                 known: Known::default(),
+                way: browse::Way::default(),
                 goal: None,
                 journey: None,
             }),
@@ -129,6 +132,7 @@ impl Shell {
         }
         shell.listen(app);
         shell.listen_to_setup(app);
+        shell.listen_to_browser(app);
         shell.listen_to_diagnostics(app);
         shell
     }
@@ -178,8 +182,6 @@ impl Shell {
         app.on_set_include_dumps(move |on| shell.change(|it| it.report.include_dumps = on));
         let shell = Rc::clone(self);
         app.on_set_include_layer_log(move |on| shell.change(|it| it.report.include_layer_log = on));
-        let shell = Rc::clone(self);
-        app.on_set_game(move |path| shell.set_game(path.trim().trim_matches('"')));
         let shell = Rc::clone(self);
         app.on_set_channel(move |index| shell.ask_for_channel(channel_at(index)));
         let shell = Rc::clone(self);
@@ -285,19 +287,6 @@ impl Shell {
         app.set_cef_version(settings.cef.version.as_str().into());
         app.set_has_game(!settings.game.exe.as_os_str().is_empty());
         app.set_game(settings.game.exe.to_string_lossy().as_ref().into());
-    }
-
-    fn set_game(&self, path: &str) {
-        let path = PathBuf::from(path);
-        let is_file = path.is_file();
-        self.app().set_is_game_wrong(!is_file);
-        if is_file {
-            self.change(|it| it.game.exe = path);
-            // The settings screen says it when nothing can be saved.
-            if !self.app().get_is_read_only() {
-                self.app().set_notice(Notice::GameSaved);
-            }
-        }
     }
 
     /// A channel brings other versions to the user, so one click is not enough.

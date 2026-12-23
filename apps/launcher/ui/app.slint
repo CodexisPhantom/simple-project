@@ -2,8 +2,8 @@
 // over them when there is one.
 
 import { Theme } from "theme.slint";
-import { Words, Quiet, Head, Press, Mark, Shield, Tone, Spinner, Icon } from "parts.slint";
-import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice } from "types.slint";
+import { Words, Quiet, Head, Press, Mark, Shield, Tone, Spinner, Icon, Arriving } from "parts.slint";
+import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice, Browsing, Spot, Wanted } from "types.slint";
 import { Texts } from "texts.slint";
 import { Home } from "home.slint";
 import { Scene } from "scene.slint";
@@ -13,6 +13,7 @@ import { Settings } from "settings.slint";
 import { Progress } from "progress.slint";
 import { Diagnostics } from "diagnostics.slint";
 import { TroubleDialog, AskDialog } from "dialog.slint";
+import { Browser } from "browse.slint";
 
 export { Theme, Texts, Screen, LayerState, Problem, Question }
 
@@ -30,9 +31,16 @@ component Way inherits Press {
     border-radius: 8px;
     round: 8px;
     background: root.is-here ? Theme.hover : root.is-hovered ? Theme.raised : transparent;
-    animate background { duration: Theme.quick; }
     accessible-role: AccessibleRole.tab;
     accessible-item-selected: root.is-here;
+    Rectangle {
+        x: 0px;
+        width: 3px;
+        height: root.is-here ? 28px : 0px;
+        border-radius: 1.5px;
+        background: Theme.go;
+        animate height { duration: Theme.arrive; easing: ease-out; }
+    }
     if !root.is-busy: Icon {
         y: 10px;
         commands: root.icon;
@@ -158,7 +166,9 @@ export component App inherits Window {
     // Since the start of the trip.
     in-out property <int> seconds;
     in property <bool> is-ambiguous;
-    in-out property <string> layer-folder;
+    in property <Browsing> browsing;
+    in property <[Spot]> spots;
+    in property <bool> is-listing;
 
     in property <Trip> trip;
     in property <bool> is-travelling;
@@ -168,8 +178,7 @@ export component App inherits Window {
     in property <string> cef-version;
     in property <bool> include-dumps;
     in property <bool> include-layer-log;
-    in-out property <string> game;
-    in property <bool> is-game-wrong;
+    in property <string> game;
     in property <bool> has-game;
     in property <bool> is-read-only;
 
@@ -193,10 +202,14 @@ export component App inherits Window {
     callback clear-recent();
     callback cancel-trip();
     callback choose-layer(Candidate);
-    callback look-into(string);
+    // To a folder, inside the window.
+    callback browse(Wanted);
+    callback browse-to(string);
+    callback browse-up();
+    callback use-folder();
+    callback stop-browsing();
     callback search-layers();
     callback forget-layer();
-    callback set-game(string);
     callback set-channel(int);
     callback set-check-on-start(bool);
     callback set-include-dumps(bool);
@@ -236,7 +249,8 @@ export component App inherits Window {
     // A trip and the setup have one way on, and before the first setup there is nowhere to go.
     private property <bool> has-rail: root.screen != Screen.progress && (root.screen != Screen.setup || root.is-ready)
         && (root.screen != Screen.home || root.layer.state != LayerState.none);
-    private property <bool> is-asked: root.trouble.problem != Problem.none || root.ask.question != Question.none;
+    private property <bool> is-asked: root.trouble.problem != Problem.none || root.ask.question != Question.none
+        || root.browsing.wanted != Wanted.none;
 
     forward-focus: keys;
     keys := FocusScope {
@@ -263,7 +277,7 @@ export component App inherits Window {
             look-changed => { root.look-changed(); }
         }
         HorizontalLayout {
-            if root.has-rail: Rectangle {
+            if root.has-rail: Arriving {
                 width: Theme.rail;
                 background: Theme.glass;
                 VerticalLayout {
@@ -327,7 +341,7 @@ export component App inherits Window {
                 horizontal-stretch: 1;
                 // The other screens are a sheet in front of the same picture.
                 background: root.is-outside ? transparent : Theme.sheet;
-                animate background { duration: 180ms; }
+                animate background { duration: Theme.arrive; }
                 // Below the bar.
                 VerticalLayout {
                     padding-top: 32px;
@@ -360,15 +374,11 @@ export component App inherits Window {
                         found: root.candidates;
                         is-searching: root.is-searching;
                         is-ambiguous: root.is-ambiguous;
-                        is-looking: root.waits.folder;
-                        folder <=> root.layer-folder;
-                        game <=> root.game;
                         is-ready: root.is-ready;
                         has-game: root.has-game;
-                        is-game-wrong: root.is-game-wrong;
-                        set-game(path) => { root.set-game(path); }
+                        find-layer => { root.browse(Wanted.layer); }
+                        find-game => { root.browse(Wanted.game); }
                         choose(candidate) => { root.choose-layer(candidate); }
-                        look-into(folder) => { root.look-into(folder); }
                         search => { root.search-layers(); }
                         forget => { root.forget-layer(); }
                         left => { root.go(Screen.home); }
@@ -382,14 +392,13 @@ export component App inherits Window {
                         cef-version: root.cef-version;
                         include-dumps: root.include-dumps;
                         include-layer-log: root.include-layer-log;
-                        game <=> root.game;
-                        is-game-wrong: root.is-game-wrong;
+                        game: root.game;
                         is-read-only: root.is-read-only;
                         set-channel(index) => { root.set-channel(index); }
                         set-check-on-start(on) => { root.set-check-on-start(on); }
                         set-include-dumps(on) => { root.set-include-dumps(on); }
                         set-include-layer-log(on) => { root.set-include-layer-log(on); }
-                        set-game(path) => { root.set-game(path); }
+                        find-game => { root.browse(Wanted.game); }
                         setup => { root.go(Screen.setup); }
                         take-away => { root.take-away(); }
                     }
@@ -425,10 +434,10 @@ export component App inherits Window {
         }
     }
 
-    if root.notice != Notice.none: Rectangle {
+    if root.notice != Notice.none: Arriving {
         private property <length> rail: root.has-rail ? Theme.rail : 0px;
         x: self.rail + (root.width - self.rail - self.width) / 2;
-        y: root.height - self.height - 20px;
+        y: root.height - self.height - 20px + self.lift;
         width: said.preferred-width;
         height: 40px;
         border-radius: 20px;
@@ -453,6 +462,20 @@ export component App inherits Window {
         Timer {
             interval: 4s;
             triggered => { root.notice = Notice.none; }
+        }
+    }
+    if root.browsing.wanted != Wanted.none: Browser {
+        browsing: root.browsing;
+        spots: root.spots;
+        is-listing: root.is-listing;
+        is-busy: root.waits.folder;
+        is-covered: root.trouble.problem != Problem.none || root.ask.question != Question.none;
+        go(path) => { root.browse-to(path); }
+        up => { root.browse-up(); }
+        use => { root.use-folder(); }
+        dismissed => {
+            root.stop-browsing();
+            keys.focus();
         }
     }
     if root.ask.question != Question.none: AskDialog {
