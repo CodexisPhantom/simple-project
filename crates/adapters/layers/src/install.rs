@@ -83,6 +83,11 @@ pub struct Removed {
 /// Installs `download`. When it fails the DLL that was there is still there.
 pub fn install(plan: &InstallPlan, download: &Download) -> Result<Installed> {
     prepare(plan.folder())?;
+    swap(plan, download)
+}
+
+/// The same for a file in a folder that is what it is: the one the user put the launcher into.
+pub fn swap(plan: &InstallPlan, download: &Download) -> Result<Installed> {
     let had_target = plan.target.exists();
     let staged = stage(plan, download).and_then(|()| {
         let replace = || platform::replace(&plan.staged, &plan.target, &plan.backup);
