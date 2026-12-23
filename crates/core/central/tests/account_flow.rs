@@ -1,4 +1,4 @@
-//! Registration through the router against the throwaway test database.
+//! Registration, verification and password reset through the router against the throwaway test database.
 //!
 //! Tests skip when `SIXM_TEST_DATABASE_URL` is unset, like the M8-001
 //! database tests; set it to run them.
@@ -11,10 +11,12 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode};
-use sixm_central::{AppState, Config, build_router};
+use serde_json::{Value, json};
+use sixm_central::{AppState, Config, SigningKeyEntry, build_router};
 use sqlx_core::row::Row;
 use sqlx_postgres::{PgPool, PgPoolOptions};
 use tower::ServiceExt;
+use zeroize::Zeroizing;
 
 /// What the services use unless their config says otherwise.
 const DEFAULT_MEMORY_KIB: u32 = 64 * 1024;
@@ -42,6 +44,10 @@ async fn test_app(argon2_memory_kib: u32) -> Option<(Router, PgPool, String)> {
         database_url: database_url.clone(),
         pool_size: 4,
         argon2_memory_kib,
+        signing_keys: vec![SigningKeyEntry {
+            kid: 1,
+            secret: Zeroizing::new([0x11; 32]),
+        }],
         ..Config::default()
     };
     let state = AppState::connect(&config)
@@ -87,13 +93,17 @@ fn stranger() -> SocketAddr {
 }
 
 async fn post_account(app: &Router, body: &serde_json::Value) -> ResponseData {
+    post(app, "/v1/accounts", body).await
+}
+
+async fn post(app: &Router, path: &str, body: &serde_json::Value) -> ResponseData {
     let started = Instant::now();
     let response = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/v1/accounts")
+                .uri(path)
                 .header("content-type", "application/json")
                 .extension(ConnectInfo(stranger()))
                 .body(Body::from(body.to_string()))
@@ -316,4 +326,225 @@ async fn weak_password_and_malformed_email_return_422_with_fields() {
             .try_get("count")
             .unwrap();
     assert_eq!(accounts, 0, "invalid registration stores nothing");
+}
+
+const PASSWORD: &str = "correct horse battery staple";
+const NEW_PASSWORD: &str = "a different horse";
+const RESETS: &str = "/v1/accounts/password-resets";
+/// Little memory: these tests hash often, and none of them measures it.
+const FAST_MEMORY_KIB: u32 = 64;
+
+struct Account {
+    app: Router,
+    pool: PgPool,
+    email: String,
+}
+
+impl Account {
+    /// Registers an address that nobody has.
+    async fn new(test: &str) -> Option<Self> {
+        let (app, pool, _url) = test_app(FAST_MEMORY_KIB).await?;
+        let email = unique_email(test);
+        let reply = post_account(&app, &registration_body(&email)).await;
+        assert_eq!(reply.status, StatusCode::ACCEPTED);
+        Some(Self { app, pool, email })
+    }
+
+    /// The payloads of the mails of one kind, the oldest first.
+    async fn mails(&self, template: &str) -> Vec<Value> {
+        sqlx_core::query::query(
+            "SELECT payload FROM account.mail_job \
+             WHERE to_address = $1::text::citext AND template = $2 ORDER BY created_at",
+        )
+        .bind(&self.email)
+        .bind(template)
+        .fetch_all(&self.pool)
+        .await
+        .expect("mails")
+        .iter()
+        .map(|row| row.get("payload"))
+        .collect()
+    }
+
+    /// Asks for a reset and returns the code of its mail.
+    async fn reset_code(&self) -> String {
+        let count = self.mails("password_reset").await.len() + 1;
+        assert_eq!(self.ask_reset(&self.email).await.0, StatusCode::ACCEPTED);
+        code(&self.reset_mails(count).await[count - 1])
+    }
+
+    /// Waits until there are `count` mails with a code: one is written after the answer.
+    async fn reset_mails(&self, count: usize) -> Vec<Value> {
+        for _ in 0..500 {
+            let mails = self.mails("password_reset").await;
+            if mails.len() >= count {
+                assert_eq!(mails.len(), count);
+                return mails;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no mail in five seconds");
+    }
+
+    async fn ask_reset(&self, email: &str) -> (StatusCode, Vec<u8>) {
+        let reply = post(&self.app, RESETS, &json!({ "email": email })).await;
+        assert!(reply.no_store);
+        (reply.status, reply.body)
+    }
+
+    async fn reset(&self, code: &str, password: &str) -> StatusCode {
+        let path = format!("{RESETS}/{code}");
+        let body = json!({ "password": password });
+        post(&self.app, &path, &body).await.status
+    }
+
+    async fn verify(&self, code: &str) -> StatusCode {
+        let body = json!({ "secret": code });
+        post(&self.app, "/v1/accounts/verify", &body).await.status
+    }
+
+    async fn login(&self, password: &str) -> (StatusCode, Value) {
+        let body = json!({ "email": self.email, "password": password });
+        let reply = post(&self.app, "/v1/sessions", &body).await;
+        let body = serde_json::from_slice(&reply.body).expect("JSON");
+        (reply.status, body)
+    }
+
+    /// Makes the codes of the account in `table` older than they may be.
+    async fn expire(&self, table: &str) {
+        sqlx_core::query::query(&format!(
+            "UPDATE account.{table} SET expires_at = now() - interval '1 second' \
+             WHERE account_id = (SELECT id FROM account.account WHERE email = $1::text::citext)"
+        ))
+        .bind(&self.email)
+        .execute(&self.pool)
+        .await
+        .expect("aged");
+    }
+}
+
+/// The code in a mail, and nothing else is in it.
+fn code(payload: &Value) -> String {
+    let fields = payload.as_object().expect("an object");
+    assert_eq!(fields.len(), 1, "a mail has the code and nothing more");
+    fields["secret"].as_str().expect("a code").to_owned()
+}
+
+#[tokio::test]
+async fn an_address_is_verified_once() {
+    let Some(it) = Account::new("verify").await else {
+        return;
+    };
+    let mails = it.mails("verify_email").await;
+    assert_eq!(mails.len(), 1);
+    let secret = code(&mails[0]);
+    assert_eq!(it.login(PASSWORD).await.0, StatusCode::FORBIDDEN);
+    for wrong in ["", "no hex", &"0".repeat(64)] {
+        assert_eq!(it.verify(wrong).await, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(it.verify(&secret).await, StatusCode::NO_CONTENT);
+    assert_eq!(it.verify(&secret).await, StatusCode::BAD_REQUEST);
+    assert_eq!(it.login(PASSWORD).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_unverified_login_sends_one_mail_an_hour() {
+    let Some(it) = Account::new("again").await else {
+        return;
+    };
+    // The mail of the registration is less than an hour old.
+    assert_eq!(it.login(PASSWORD).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(it.mails("verify_email").await.len(), 1);
+
+    it.expire("email_verification").await;
+    sqlx_core::query::query(
+        "UPDATE account.email_verification SET created_at = now() - interval '61 minutes' \
+         WHERE account_id = (SELECT id FROM account.account WHERE email = $1::text::citext)",
+    )
+    .bind(&it.email)
+    .execute(&it.pool)
+    .await
+    .expect("aged");
+    // Whoever does not know the password sends nothing.
+    assert_eq!(it.login("wrong password").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(it.mails("verify_email").await.len(), 1);
+    let (first, second) = tokio::join!(it.login(PASSWORD), it.login(PASSWORD));
+    assert_eq!(first, second);
+    assert_eq!(first.0, StatusCode::FORBIDDEN);
+    let mails = it.mails("verify_email").await;
+    assert_eq!(mails.len(), 2);
+
+    let old = code(&mails[0]);
+    assert_eq!(it.verify(&old).await, StatusCode::BAD_REQUEST, "too old");
+    let new = code(&mails[1]);
+    assert_eq!(it.verify(&new).await, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn a_reset_changes_the_password_and_ends_every_session() {
+    let Some(it) = Account::new("reset").await else {
+        return;
+    };
+    let secret = code(&it.mails("verify_email").await[0]);
+    assert_eq!(it.verify(&secret).await, StatusCode::NO_CONTENT);
+    let mut tokens = Vec::new();
+    for _ in 0..2 {
+        let (status, body) = it.login(PASSWORD).await;
+        assert_eq!(status, StatusCode::OK);
+        tokens.push(body["refresh_token"].clone());
+    }
+
+    let expired = it.reset_code().await;
+    it.expire("password_reset").await;
+    let status = it.reset(&expired, NEW_PASSWORD).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "too old");
+
+    let other = it.reset_code().await;
+    let secret = it.reset_code().await;
+    // A password that is too weak does not use up the code.
+    let status = it.reset(&secret, "short").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(it.login(PASSWORD).await.0, StatusCode::OK);
+    assert!(it.mails("password_changed").await.is_empty());
+
+    // Two at the same time: the code is good for one of them.
+    let (a, b) = tokio::join!(
+        it.reset(&secret, NEW_PASSWORD),
+        it.reset(&secret, NEW_PASSWORD)
+    );
+    let mut both = [a, b];
+    both.sort();
+    assert_eq!(both, [StatusCode::NO_CONTENT, StatusCode::BAD_REQUEST]);
+    let status = it.reset(&other, "yet another horse").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the other code ended too");
+
+    assert_eq!(it.login(PASSWORD).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(it.login(NEW_PASSWORD).await.0, StatusCode::OK);
+    for token in tokens {
+        let body = json!({ "refresh_token": token });
+        let reply = post(&it.app, "/v1/sessions/refresh", &body).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(it.mails("password_changed").await, [json!({})]);
+}
+
+#[tokio::test]
+async fn a_reset_does_not_tell_whether_there_is_an_account() {
+    let Some(it) = Account::new("oracle").await else {
+        return;
+    };
+    let known = it.ask_reset(&it.email).await;
+    assert_eq!(known.0, StatusCode::ACCEPTED);
+    it.reset_mails(1).await;
+    for other in [unique_email("nobody"), "no address".to_owned()] {
+        assert_eq!(it.ask_reset(&other).await, known);
+    }
+    // Three an hour for one account, however it is written; the fourth looks the same.
+    it.reset_code().await;
+    it.reset_code().await;
+    assert_eq!(it.ask_reset(&it.email).await, known);
+    assert_eq!(it.ask_reset(&it.email.to_uppercase()).await, known);
+    // Long enough for a mail that should not be: the ones before took a few milliseconds.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(it.mails("password_reset").await.len(), 3);
 }

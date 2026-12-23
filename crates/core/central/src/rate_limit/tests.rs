@@ -9,7 +9,7 @@ use super::*;
 use crate::app::build_router;
 use crate::signing::SigningKeys;
 
-const ALL: [Limit; 12] = [
+const ALL: [Limit; 15] = [
     Limit::Address,
     Limit::AccountsHour,
     Limit::AccountsDay,
@@ -22,6 +22,9 @@ const ALL: [Limit; 12] = [
     Limit::Register,
     Limit::Heartbeat,
     Limit::Browse,
+    Limit::Verify,
+    Limit::ResetAddress,
+    Limit::ResetAccount,
 ];
 
 /// The services without a database.
@@ -49,7 +52,7 @@ async fn post(app: &Router, path: &str, peer: &str, forwarded_for: Option<&str>)
 fn bucket_refill_with_injected_clock() {
     assert_eq!(
         ALL.map(|limit| limit as u8).to_vec(),
-        (0..12).collect::<Vec<_>>()
+        (0..15).collect::<Vec<_>>()
     );
     for limit in ALL {
         let clock = Arc::new(VirtualClock::new(0, 0));
@@ -183,6 +186,9 @@ async fn no_store_on_credential_routes() {
     let mut statuses = BTreeSet::new();
     for path in [
         "/v1/accounts",
+        "/v1/accounts/verify",
+        "/v1/accounts/password-resets",
+        "/v1/accounts/password-resets/0",
         "/v1/sessions",
         "/v1/sessions/refresh",
         "/v1/sessions/revoke",

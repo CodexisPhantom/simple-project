@@ -174,7 +174,7 @@ async fn register_heartbeat_delist_and_sweep() {
     assert_eq!(status, StatusCode::OK);
     assert!(row().await.get::<bool, _>("listed"));
     clock.advance(91_000_000);
-    state.spawn_sweeper();
+    state.spawn_workers();
     let swept = async {
         while row().await.get::<bool, _>("listed") {
             tokio::time::sleep(Duration::from_millis(5)).await;
