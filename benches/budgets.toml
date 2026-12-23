@@ -60,6 +60,8 @@ budget_ns = 1_000
 budget_ns = 50_000_000
 [single_call]
 budget_ns = 20_000
+[batch_32_calls]
+budget_ns = 500_000
 ["program_resolve_strong/poll"]
 budget_ns = 5_000
 ["program_resolve_strong/token_of_4096"]
