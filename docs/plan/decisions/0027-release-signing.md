@@ -11,7 +11,7 @@ developers; CI must be able to release without a person holding the key at hand.
 ## Decision
 - An offline **root key** (Ed25519), held by the two maintainers on hardware tokens, never on CI.
   The launcher pins only the root public key.
-- The root signs a **release key** certificate with an expiry (initial: 90 days, tune in M8). CI
+- The root signs a **release key** certificate with an expiry of 90 days (see below). CI
   holds the release key as a secret of a protected GitHub Actions environment that requires a
   maintainer's approval per release job.
 - The signature file of the manifest carries the release-key certificate; the launcher checks root -> release key
@@ -25,7 +25,7 @@ developers; CI must be able to release without a person holding the key at hand.
   running, nothing new installs, and the error names the expiry. Expiry refusing updates is what
   bounds a leaked release key even before a revocation ships.
 - The chain is verified from the first launcher that reads manifests (M5-005): without its first step
-  anybody could make a release key. The revocation list is M8-018; the release pipeline that produces
+  anybody could make a release key. M8-018 added the revocation list; the release pipeline that produces
   the artifacts and signs manifests is M5-020. Neither changes this decision.
 - Each of the two maintainers makes a root key on their own token, and the launcher pins both. Either
   one can sign a certificate, so a lost token is a planned rotation and not the loss of the root.
@@ -49,19 +49,53 @@ It has fixed widths, like the tokens and tickets of [security.md](../security.md
 the manifest, so nothing is parsed before its signature was checked. Whatever else a root key signs
 has another length than 57 bytes, so that no signature fits two things.
 
+### Revocation file
+
+`channels/<channel>/revoked.sig` is there only once a release key was taken back. It is the base64 of:
+
+| Bytes | Field |
+|---|---|
+| 1 | version of the layout, `2` |
+| 8 | `key_id` of the root key |
+| 32 each | the revoked release public keys |
+| 64 | Ed25519 signature of the root key over everything above |
+
+- It names whole keys and not their ids, so that the signed part never has the 57 bytes of a certificate.
+- The launcher asks for it before the manifest. It writes the keys to `revoked-release-keys` in its data
+  folder at once, whatever becomes of the manifest, and never takes one off again. So an old list does no
+  harm, and leaving the list out later does not help a thief.
+- A list that is damaged, or not signed by a pinned root key, stops the update. So does a server that does
+  not answer. Only "404, no such file" means that no key was taken back.
+- The limit: a launcher that never saw the list cannot know of it. Whoever has the key and also controls the
+  update server can hide the list from it. For that launcher the expiry is the end of the leak.
+- During a rotation of the root, sign the list with a root key that all supported launchers know.
+
+### How long a release key lives
+
+90 days, renewed after 60. The launcher has no such number: it reads the end in the certificate.
+`cargo xtask release certificate` refuses more than 90.
+
+- A manifest installs for 30 days. With a renewal by day 60, no manifest ever ends early because of its
+  certificate, and the two maintainers have 30 days for the renewal.
+- So a release train may stall for 30 days before launchers refuse to install, because of the manifest. Up to
+  day 90 CI can end that alone, with a new number for the same files. After it a root key is needed.
+- 90 days are also the longest use of a stolen key against launchers that never see the revocation.
+- 30 days would need a hardware token every month, and one missed month stops every install. A year would
+  need it once, and give a thief four times as long.
+
 ## Runbook
 
 The steps are in [release-runbook.md](../release-runbook.md). This section owns
 the decisions a tired maintainer must not improvise.
 
-- **Routine rotation.** Before `not_after` (initial 90 days): generate a new release keypair in
+- **Routine rotation.** After 60 of the 90 days: generate a new release keypair in
   the protected CI environment, publish a manifest whose signature file has a certificate signed by
   the root for the new key, and confirm one launcher accepts it end to end. The old key retires
   when its certificate expires; no launcher release is needed. Root rotation is the planned,
   rare exception: it ships in a launcher release (new pinned root) one cycle ahead of retiring
   the old root.
-- **Release-key compromise.** Publish a root-signed revocation naming the compromised `key_id`
-  (format: M8-018), bump the manifest `sequence`, and re-sign with a fresh release key. Launchers
+- **Release-key compromise.** Publish a root-signed revocation of the compromised key
+  (`revoked.sig`, above) in every channel, bump the manifest `sequence`, and re-sign with a fresh release key. Launchers
   that fetched the revocation refuse the old key permanently; launchers offline past its
   certificate expiry refuse it anyway. Assume every artifact signed after the compromise is
   hostile until its hash is checked against a build log outside CI.
