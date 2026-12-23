@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use sixm_layers::{AddressError, ConnectTarget};
 
 use crate::error::Error;
+use crate::update_apply::{self, Swap};
 
 pub const USAGE: &str = "\
 Usage: sixm-launcher [sixm://<host>[:<port>]]
@@ -22,11 +23,17 @@ pub enum Start {
     Window {
         link: Option<String>,
     },
+    /// Put another launcher in the place of the one that asks for it.
+    Apply(Swap),
     Version,
     Help,
 }
 
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Start, Error> {
+    let args: Vec<_> = args.into_iter().collect();
+    if args.first().is_some_and(|it| it == update_apply::FLAG) {
+        return Swap::parse(&args[1..]).map(Start::Apply);
+    }
     let mut args = args.into_iter().map(OsString::into_string);
     let first = match args.next() {
         None => return Ok(Start::Window { link: None }),
