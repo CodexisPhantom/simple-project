@@ -3,7 +3,7 @@
 
 import { Theme } from "theme.slint";
 import { Words, Quiet, Head, Press, Mark, Shield, Tone, Spinner, Icon, Arriving } from "parts.slint";
-import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice, Browsing, Spot, Wanted, ServerRow, ServerList, Filter, Account, AccountPage, AccountState, AccountForm, AccountTrouble } from "types.slint";
+import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice, Browsing, Spot, Wanted, ServerRow, ServerList, Greeting, Filter, Account, AccountPage, AccountState, AccountForm, AccountTrouble } from "types.slint";
 import { Texts } from "texts.slint";
 import { Home } from "home.slint";
 import { Scene } from "scene.slint";
@@ -159,6 +159,9 @@ export component App inherits Window {
     in property <string> usual-port;
     in-out property <string> address;
     in property <bool> is-address-wrong;
+    // Of the server at the address in the field.
+    in property <Greeting> greeting;
+    callback ask-server(string);
 
     // The launcher knows where the services are.
     in property <bool> can-browse;
@@ -433,6 +436,8 @@ export component App inherits Window {
                         recent: root.recent;
                         address <=> root.address;
                         is-wrong: root.is-address-wrong;
+                        greeting: root.greeting;
+                        ask(address) => { root.ask-server(address); }
                         connect(address) => { root.connect(address); }
                         star(address) => { root.star(address); }
                         forget-recent => { root.clear-recent(); }

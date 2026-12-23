@@ -61,6 +61,11 @@ component ListedServer inherits Rectangle {
                 overflow: elide;
             }
         }
+        if root.server.needs-account: Quiet {
+            horizontal-stretch: 0;
+            vertical-alignment: center;
+            text: @tr("Account needed");
+        }
         if root.server.version != "": HorizontalLayout {
             horizontal-stretch: 0;
             spacing: 8px;

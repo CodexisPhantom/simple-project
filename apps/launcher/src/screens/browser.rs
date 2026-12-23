@@ -4,13 +4,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sixm_layers::ConnectTarget;
 use sixm_proto::{PROTOCOL, decode_version, encode_version};
+use sixm_security::Accounts;
 use sixm_security::key::PUBLIC_KEY_LEN;
 use sixm_security::listing::{Listing, ListingPage};
-use sixm_security::services::{BrowseQuery, ServicesError, Sort};
+use sixm_security::services::{BrowseQuery, ServerInfo, ServicesError, Sort};
 
 use super::connect;
 use crate::config::Settings;
-use crate::ui::{Filter, ListTrouble, ServerRow};
+use crate::ui::{Filter, Greeting, ListTrouble, Needs, Said, ServerRow};
 
 /// The pages that are there.
 #[derive(Default)]
@@ -48,6 +49,12 @@ impl Catalog {
         server.map(|it| it.server_key)
     }
 
+    /// Whether the server with `key` wants accounts, if it is on the list.
+    pub fn accounts_of(&self, key: &[u8; PUBLIC_KEY_LEN]) -> Option<Accounts> {
+        let server = self.servers.iter().find(|it| it.server_key == *key);
+        server.map(|it| it.accounts)
+    }
+
     /// A row for every server that a player can go to.
     pub fn rows(&self, settings: &Settings) -> Vec<ServerRow> {
         let rows = self.servers.iter().filter_map(|it| row(it, settings));
@@ -57,25 +64,55 @@ impl Catalog {
 
 fn row(server: &Listing, settings: &Settings) -> Option<ServerRow> {
     let target: ConnectTarget = server.address.parse().ok()?;
-    let mut about = vec![&*server.region];
-    about.extend(server.tags.iter().map(String::as_str));
-    about.retain(|it| !it.is_empty());
-    let is_ours = server.protocol_version == encode_version(PROTOCOL);
-    let version = decode_version(server.protocol_version);
     Some(ServerRow {
         place: connect::place(&target, settings),
         key: URL_SAFE_NO_PAD.encode(server.server_key).into(),
         name: (&server.name).into(),
-        about: about.join(", ").into(),
+        about: about(&server.region, &server.tags).into(),
         players: server.players_online.into(),
         places: server.max_players.into(),
-        version: if is_ours {
-            String::new()
-        } else {
-            version.to_string()
-        }
-        .into(),
+        version: other_version(server.protocol_version).into(),
+        needs_account: server.accounts == Accounts::Required,
     })
+}
+
+fn about(region: &str, tags: &[String]) -> String {
+    let mut about = vec![region];
+    about.extend(tags.iter().map(String::as_str));
+    about.retain(|it| !it.is_empty());
+    about.join(", ")
+}
+
+/// Empty for the protocol of this launcher.
+fn other_version(protocol: u16) -> String {
+    if protocol == encode_version(PROTOCOL) {
+        return String::new();
+    }
+    decode_version(protocol).to_string()
+}
+
+/// What a server answered, or that it did not.
+pub fn greeting(info: Option<&ServerInfo>) -> Greeting {
+    let Some(info) = info else {
+        return Greeting {
+            said: Said::Silent,
+            ..Greeting::default()
+        };
+    };
+    Greeting {
+        said: Said::Something,
+        name: (&info.name).into(),
+        description: (&info.description).into(),
+        about: about(&info.region, &info.tags).into(),
+        players: info.players_online.into(),
+        places: info.max_players.into(),
+        needs: match info.accounts {
+            Accounts::Required => Needs::Account,
+            Accounts::Optional => Needs::Any,
+            Accounts::Off => Needs::NoAccount,
+        },
+        version: other_version(info.protocol).into(),
+    }
 }
 
 /// What the services are asked for one page.
@@ -118,6 +155,7 @@ mod tests {
             players_online: 31,
             max_players: 64,
             protocol_version: encode_version(PROTOCOL),
+            accounts: Accounts::Required,
             last_seen: 0,
         }
     }
@@ -149,6 +187,7 @@ mod tests {
         assert_eq!(shown.about, "eu, rp, drift");
         assert_eq!((shown.players, shown.places), (31, 64));
         assert_eq!(shown.version, "");
+        assert!(shown.needs_account);
 
         let mut other = server(2, "192.0.2.2:7");
         other.protocol_version = 0x0102;

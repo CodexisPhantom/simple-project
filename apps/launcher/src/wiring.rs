@@ -21,8 +21,8 @@ use sixm_common::Role;
 use sixm_layers::credentials::SystemStore;
 use sixm_layers::process::{ProcessProbe, SystemProbe};
 use sixm_layers::report::Report;
-use sixm_layers::{AddressError, Channel, ConnectOrigin, Detection, Environment};
-use sixm_security::services::{ServicesError, Session, Surroundings, TokenStore};
+use sixm_layers::{AddressError, Channel, ConnectOrigin, ConnectTarget, Detection, Environment};
+use sixm_security::services::{ServerInfo, ServicesError, Session, Surroundings, TokenStore};
 use sixm_telemetry::SystemClock;
 use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 
@@ -67,6 +67,8 @@ struct Places {
     store: Option<Arc<dyn TokenStore>>,
     /// Where updates come from, if this launcher knows a server.
     updates: Option<Arc<Updates>>,
+    /// Asks a server what it is.
+    ask: fn(&ConnectTarget) -> Option<ServerInfo>,
 }
 
 impl Places {
@@ -81,6 +83,7 @@ impl Places {
             probe: Arc::new(SystemProbe),
             store: None,
             updates: Updates::of_this_build(),
+            ask: servers::ask,
             data,
         }
     }
@@ -110,6 +113,8 @@ struct State {
     report: Option<Report>,
     known: Known,
     servers: Catalog,
+    /// The address that a server was asked at last.
+    asked: String,
     /// Only another thread waits for it: it may talk to the services.
     session: Option<Arc<Mutex<Session>>>,
     way: browse::Way,
@@ -146,6 +151,7 @@ impl Shell {
                 report: None,
                 known: Known::default(),
                 servers: Catalog::default(),
+                asked: String::new(),
                 session: None,
                 way: browse::Way::default(),
                 goal: None,
