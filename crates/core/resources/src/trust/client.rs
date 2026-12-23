@@ -10,7 +10,7 @@ use std::fmt;
 
 use sixm_net::Fingerprint;
 use sixm_proto::OperatorStatement;
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 use sixm_security::{KeyId, PublicKey, SigningKey, verify_detached};
 
 use super::{Publisher, add_publisher, read_publisher};
@@ -93,9 +93,9 @@ impl ClientTrust {
         &self,
         advert: &Advert,
         server: Fingerprint,
-        mode: AdmissionMode,
+        mode: ResourceMode,
     ) -> std::result::Result<Tier, String> {
-        let is_developer = mode == AdmissionMode::Developer;
+        let is_developer = mode == ResourceMode::Developer;
         let owners = self.owners.get(&advert.name);
         let Some(signed) = advert.signed else {
             return match owners {

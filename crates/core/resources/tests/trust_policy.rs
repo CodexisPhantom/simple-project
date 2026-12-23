@@ -7,8 +7,8 @@ use base64::engine::general_purpose::STANDARD;
 use common::{Fixture, SCRIPT, key};
 use sixm_resources::package::digest::hex_encode;
 use sixm_resources::{ResourcePackage, TrustPolicy, Trusted, parse_server_cfg};
+use sixm_security::ResourceMode::{self, Developer, Strict};
 use sixm_security::SigningKey;
-use sixm_security::admission::AdmissionMode::{self, Developer, Licensed};
 
 fn publisher(key: &SigningKey, more: &str) -> String {
     let public = key.public_key();
@@ -31,13 +31,13 @@ fn enabled(package: &ResourcePackage, key: &SigningKey) -> String {
 fn refusal(fixture: &Fixture, policy: &str) -> String {
     let signature = fixture.sign(&key(1));
     let policy = TrustPolicy::parse(policy).unwrap();
-    let refuse = |mode: AdmissionMode| {
+    let refuse = |mode: ResourceMode| {
         policy
             .check(&fixture.load(), Some(&signature), mode)
             .unwrap_err()
             .to_string()
     };
-    let reason = refuse(Licensed);
+    let reason = refuse(Strict);
     assert_eq!(reason, refuse(Developer), "a signature is always checked");
     assert!(reason.starts_with("garage 1.2.0 may not start"), "{reason}");
     reason
@@ -50,7 +50,7 @@ fn a_package_of_a_trusted_publisher_that_is_enabled_starts() {
     let package = fixture.load();
     let text = publisher(&key(1), "") + &enabled(&package, &key(1));
     let policy = TrustPolicy::parse(&text).unwrap();
-    for mode in [Licensed, Developer] {
+    for mode in [Strict, Developer] {
         let trusted = policy.check(&package, Some(&signature), mode).unwrap();
         assert_eq!(trusted, Trusted::Signed(key(1).public_key().key_id()));
     }
@@ -74,7 +74,7 @@ fn a_revoked_key_is_refused_even_when_server_cfg_trusts_it() {
     let mut policy = TrustPolicy::parse(&text).unwrap();
     policy.trust(&trusted_key_line(&key(1))).unwrap();
     let signature = fixture.sign(&key(1));
-    let error = policy.check(&fixture.load(), Some(&signature), Licensed);
+    let error = policy.check(&fixture.load(), Some(&signature), Strict);
     assert!(error.unwrap_err().to_string().contains("is revoked"));
 }
 
@@ -132,7 +132,7 @@ fn only_developer_mode_starts_an_unsigned_package() {
     assert_eq!(trusted, Trusted::Unsigned);
     assert_eq!(trusted.to_string().lines().count(), 1);
 
-    let error = policy.check(&package, None, Licensed).unwrap_err();
+    let error = policy.check(&package, None, Strict).unwrap_err();
     assert!(error.to_string().contains("not signed"), "{error}");
 }
 
@@ -149,9 +149,9 @@ fn a_key_of_server_cfg_is_a_publisher() {
     let signature = fixture.sign(&key(1));
     let package = fixture.load();
     let mut policy = TrustPolicy::parse(&enabled(&package, &key(1))).unwrap();
-    assert!(policy.check(&package, Some(&signature), Licensed).is_err());
+    assert!(policy.check(&package, Some(&signature), Strict).is_err());
     policy.trust(&trusted_key_line(&key(1))).unwrap();
-    assert!(policy.check(&package, Some(&signature), Licensed).is_ok());
+    assert!(policy.check(&package, Some(&signature), Strict).is_ok());
 }
 
 #[test]

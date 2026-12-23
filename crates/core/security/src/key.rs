@@ -6,11 +6,10 @@
 //! derived from the key itself. [`KeySet`] is generic over the two, so a key
 //! of one kind can never be looked up by the identifier of the other.
 //!
-//! The services' key allocation is split into two purpose-separated ranges
-//! (services.md §3.3): auth keys sign session tokens and join tickets, and
-//! license keys sign license certificates. [`PublicKeySet::embedded`] carries
-//! the current public keys of both ranges, and [`RETIRED_KEY_OVERLAP_SECS`]
-//! is the one grace-period constant the rotation runbook reads.
+//! The services' keys sign session tokens and join tickets (services.md §3.3).
+//! [`PublicKeySet::embedded`] carries their current public keys, and
+//! [`RETIRED_KEY_OVERLAP_SECS`] is the one grace-period constant the rotation
+//! runbook reads.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,38 +25,12 @@ use crate::signature::{SIGNATURE_LEN, verify_with};
 /// Length of a raw Ed25519 public key in bytes.
 pub const PUBLIC_KEY_LEN: usize = 32;
 
-/// First `kid` allocated to the auth key set (services.md §3.3).
-pub const AUTH_KID_MIN: u16 = 1;
-/// First `kid` allocated to the license key set (services.md §3.3).
-pub const LICENSE_KID_MIN: u16 = 32768;
-
 /// Longest lifetime of an auth artifact: the session access token (15 min).
 pub const AUTH_ARTIFACT_LIFETIME_SECS: u64 = 15 * 60;
-/// Longest lifetime of a license artifact: the license certificate (1 year).
-pub const LICENSE_ARTIFACT_LIFETIME_SECS: u64 = 365 * 24 * 60 * 60;
 /// Grace period a retired services key keeps verifying after the longest
 /// artifact it signed has expired or been re-signed (1 day = 86,400 s,
 /// services.md §3.3).
 pub const RETIRED_KEY_OVERLAP_SECS: u64 = 86_400;
-
-/// The purpose a services key is allocated for (services.md §3.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum KeyPurpose {
-    /// Signs session tokens (15 min) and join tickets (60 s).
-    Auth,
-    /// Signs license certificates (1 year).
-    License,
-}
-
-impl KeyPurpose {
-    /// The first `kid` allocated to this purpose's set.
-    pub const fn first_kid(self) -> u16 {
-        match self {
-            Self::Auth => AUTH_KID_MIN,
-            Self::License => LICENSE_KID_MIN,
-        }
-    }
-}
 
 /// When an auth `kid` may be retired: its last issuance plus the longest
 /// auth artifact lifetime plus the shared retired-key grace period.
@@ -67,33 +40,21 @@ pub const fn auth_retired_at(last_issuance: u64) -> u64 {
         .saturating_add(RETIRED_KEY_OVERLAP_SECS)
 }
 
-/// When a license `kid` may be retired: once every certificate it signed has
-/// expired or been re-signed, plus the shared retired-key grace period.
-pub const fn license_retired_at(last_certificate_expiry_or_resign: u64) -> u64 {
-    last_certificate_expiry_or_resign.saturating_add(RETIRED_KEY_OVERLAP_SECS)
-}
-
 /// DER of an Ed25519 `SubjectPublicKeyInfo` up to the key bytes (RFC 8410 §4).
 /// Every field before the key is constant, so no ASN.1 encoder is needed.
 const SPKI_PREFIX: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
 
-/// The `kid` of a services key, as carried by tokens, tickets and
-/// certificates (services.md §3.3).
+/// The `kid` of a services key, as carried by tokens and tickets
+/// (services.md §3.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RegisteredKid(pub u16);
 
 impl RegisteredKid {
-    /// The purpose set this `kid` belongs to, or `None` for the reserved 0.
-    pub const fn purpose(self) -> Option<KeyPurpose> {
-        if self.0 < AUTH_KID_MIN {
-            None
-        } else if self.0 < LICENSE_KID_MIN {
-            Some(KeyPurpose::Auth)
-        } else {
-            Some(KeyPurpose::License)
-        }
+    /// Whether no key may have this `kid`: 0 is what a field that nobody set holds.
+    pub const fn is_reserved(self) -> bool {
+        self.0 == 0
     }
 }
 
@@ -220,7 +181,7 @@ pub struct KeySet<Id: KeyAddress> {
     keys: BTreeMap<Id, PublicKey>,
 }
 
-/// The services' registered key set: auth and license public keys by `kid`.
+/// The services' registered key set: public keys by `kid`.
 pub type PublicKeySet = KeySet<RegisteredKid>;
 
 impl<Id: KeyAddress> KeySet<Id> {
@@ -276,29 +237,7 @@ impl<Id: KeyAddress> KeySet<Id> {
 }
 
 impl KeySet<RegisteredKid> {
-    /// Verifies `signature` with `kid`, requiring it to belong to `purpose`.
-    ///
-    /// An unknown `kid` reports [`Error::UnknownKid`]; a known `kid` from the
-    /// other purpose range fails closed with [`Error::WrongKeyPurpose`].
-    pub fn verify_for(
-        &self,
-        purpose: KeyPurpose,
-        kid: RegisteredKid,
-        message: &[u8],
-        signature: &[u8; SIGNATURE_LEN],
-    ) -> Result<&PublicKey> {
-        let key = self.get(kid)?;
-        if kid.purpose() != Some(purpose) {
-            return Err(Error::WrongKeyPurpose {
-                kid,
-                expected: purpose,
-            });
-        }
-        verify_with(key, message, signature)?;
-        Ok(key)
-    }
-
-    /// The public keys embedded in this release for both services sets.
+    /// The public keys embedded in this release.
     ///
     /// The fixture is checked in under `tests/fixtures/embedded_keys.toml`;
     /// `embedded_matches_checked_in_fixture` pins the two against each other.
@@ -322,7 +261,7 @@ impl KeySet<RegisteredKid> {
     /// different key under a taken `kid` is refused, so a refreshed key list
     /// cannot silently replace a trusted key. The reserved kid 0 is refused.
     pub fn insert(&mut self, kid: RegisteredKid, key: PublicKey) -> Result<()> {
-        if kid.purpose().is_none() {
+        if kid.is_reserved() {
             return Err(Error::InvalidKid(kid));
         }
         match self.keys.get(&kid) {
@@ -421,9 +360,9 @@ impl KeyList {
         let mut keys = PublicKeySet::new();
         for entry in &self.entries {
             let kid = RegisteredKid(entry.kid);
-            if kid.purpose().is_none() {
+            if kid.is_reserved() {
                 return Err(Error::InvalidKeyList(format!(
-                    "kid {} is outside the auth and license ranges",
+                    "kid {} is reserved",
                     entry.kid
                 )));
             }
@@ -437,24 +376,14 @@ fn strictly_ascending(entries: &[KeyListEntry]) -> bool {
     entries.windows(2).all(|pair| pair[0].kid < pair[1].kid)
 }
 
-const EMBEDDED_KEYS: &[(u16, [u8; PUBLIC_KEY_LEN])] = &[
-    (
-        AUTH_KID_MIN,
-        [
-            0xd0, 0x4a, 0xb2, 0x32, 0x74, 0x2b, 0xb4, 0xab, 0x3a, 0x13, 0x68, 0xbd, 0x46, 0x15,
-            0xe4, 0xe6, 0xd0, 0x22, 0x4a, 0xb7, 0x1a, 0x01, 0x6b, 0xaf, 0x85, 0x20, 0xa3, 0x32,
-            0xc9, 0x77, 0x87, 0x37,
-        ],
-    ),
-    (
-        LICENSE_KID_MIN,
-        [
-            0xa0, 0x9a, 0xa5, 0xf4, 0x7a, 0x67, 0x59, 0x80, 0x2f, 0xf9, 0x55, 0xf8, 0xdc, 0x2d,
-            0x2a, 0x14, 0xa5, 0xc9, 0x9d, 0x23, 0xbe, 0x97, 0xf8, 0x64, 0x12, 0x7f, 0xf9, 0x38,
-            0x34, 0x55, 0xa4, 0xf0,
-        ],
-    ),
-];
+const EMBEDDED_KEYS: &[(u16, [u8; PUBLIC_KEY_LEN])] = &[(
+    1,
+    [
+        0xd0, 0x4a, 0xb2, 0x32, 0x74, 0x2b, 0xb4, 0xab, 0x3a, 0x13, 0x68, 0xbd, 0x46, 0x15, 0xe4,
+        0xe6, 0xd0, 0x22, 0x4a, 0xb7, 0x1a, 0x01, 0x6b, 0xaf, 0x85, 0x20, 0xa3, 0x32, 0xc9, 0x77,
+        0x87, 0x37,
+    ],
+)];
 
 fn write_hex(formatter: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
     bytes
@@ -466,9 +395,8 @@ fn write_hex(formatter: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
 mod keys {
     mod tests {
         use super::super::{
-            AUTH_ARTIFACT_LIFETIME_SECS, AUTH_KID_MIN, KeyId, KeyList, KeyListEntry, KeyPurpose,
-            KeySet, LICENSE_ARTIFACT_LIFETIME_SECS, LICENSE_KID_MIN, PublicKey, PublicKeySet,
-            RETIRED_KEY_OVERLAP_SECS, RegisteredKid, auth_retired_at, license_retired_at,
+            AUTH_ARTIFACT_LIFETIME_SECS, KeyId, KeyList, KeyListEntry, KeySet, PublicKey,
+            PublicKeySet, RETIRED_KEY_OVERLAP_SECS, RegisteredKid, auth_retired_at,
         };
         use crate::error::Error;
         use crate::signature::SigningKey;
@@ -619,44 +547,11 @@ mod keys {
         }
 
         #[test]
-        fn kid_ranges_split_auth_and_license_sets() {
-            assert_eq!(RegisteredKid(0).purpose(), None);
-            assert_eq!(
-                RegisteredKid(AUTH_KID_MIN).purpose(),
-                Some(KeyPurpose::Auth)
-            );
-            assert_eq!(
-                RegisteredKid(LICENSE_KID_MIN - 1).purpose(),
-                Some(KeyPurpose::Auth)
-            );
-            assert_eq!(
-                RegisteredKid(LICENSE_KID_MIN).purpose(),
-                Some(KeyPurpose::License)
-            );
-            assert_eq!(RegisteredKid(u16::MAX).purpose(), Some(KeyPurpose::License));
-            assert_eq!(KeyPurpose::Auth.first_kid(), AUTH_KID_MIN);
-            assert_eq!(KeyPurpose::License.first_kid(), LICENSE_KID_MIN);
-        }
-
-        #[test]
-        fn retired_key_deadlines_follow_the_purpose_rule() {
+        fn retired_key_deadline_is_after_the_last_artifact() {
             assert_eq!(AUTH_ARTIFACT_LIFETIME_SECS, 900);
-            assert_eq!(LICENSE_ARTIFACT_LIFETIME_SECS, 365 * 24 * 60 * 60);
             assert_eq!(RETIRED_KEY_OVERLAP_SECS, 86_400);
             assert_eq!(auth_retired_at(1_000), 1_000 + 900 + 86_400);
-            assert_eq!(license_retired_at(2_000), 2_000 + 86_400);
             assert_eq!(auth_retired_at(u64::MAX), u64::MAX);
-            assert_eq!(license_retired_at(u64::MAX), u64::MAX);
-        }
-
-        #[test]
-        fn embedded_has_both_purpose_separated_sets() {
-            let embedded = PublicKeySet::embedded();
-            assert_eq!(embedded.len(), 2);
-            assert_eq!(
-                embedded.ids().collect::<Vec<_>>(),
-                vec![RegisteredKid(AUTH_KID_MIN), RegisteredKid(LICENSE_KID_MIN)]
-            );
         }
 
         #[derive(serde::Deserialize)]
@@ -666,7 +561,6 @@ mod keys {
 
         #[derive(serde::Deserialize)]
         struct FixtureKey {
-            purpose: String,
             kid: u16,
             #[serde(default)]
             seed: Option<String>,
@@ -688,13 +582,7 @@ mod keys {
             let embedded = PublicKeySet::embedded();
             assert_eq!(fixture.key.len(), embedded.len());
             for item in fixture.key {
-                let expected_purpose = match item.purpose.as_str() {
-                    "auth" => KeyPurpose::Auth,
-                    "license" => KeyPurpose::License,
-                    other => panic!("unknown fixture purpose {other}"),
-                };
                 let kid = RegisteredKid(item.kid);
-                assert_eq!(kid.purpose(), Some(expected_purpose));
                 let public_key = from_hex::<32>(&item.public_key);
                 let fixture_key = PublicKey::from_bytes(&public_key).unwrap();
                 assert_eq!(embedded.get(kid), Ok(&fixture_key));
@@ -708,12 +596,12 @@ mod keys {
         #[test]
         fn key_list_round_trips_and_validates() {
             let list = KeyList::from_set(PublicKeySet::embedded());
-            assert_eq!(list.entries().len(), 2);
+            assert_eq!(list.entries().len(), 1);
             let encoded = list.encode();
             let decoded = KeyList::decode(&encoded).unwrap();
             assert_eq!(decoded, list);
             let set = decoded.key_set().unwrap();
-            assert_eq!(set.len(), 2);
+            assert_eq!(set.len(), 1);
 
             assert!(KeyList::decode(&[0xff, 0xff]).is_err());
 
@@ -732,7 +620,7 @@ mod keys {
             };
 
             let unsorted = KeyList {
-                entries: vec![entry(32768), entry(1)],
+                entries: vec![entry(2), entry(1)],
             };
             assert!(matches!(
                 KeyList::decode(&unsorted.encode()),
@@ -747,10 +635,10 @@ mod keys {
                 Err(Error::InvalidKeyList(_))
             ));
 
-            let sorted = KeyList::from_entries(vec![entry(32768), entry(1)]);
+            let sorted = KeyList::from_entries(vec![entry(2), entry(1)]);
             assert_eq!(
                 sorted.entries().iter().map(|e| e.kid).collect::<Vec<_>>(),
-                vec![1, 32768]
+                vec![1, 2]
             );
             let duplicates = KeyList::from_entries(vec![entry(1), entry(1)]);
             assert!(duplicates.key_set().is_err());

@@ -152,12 +152,9 @@ pub mod names {
     /// Servers that reports hide until an administrator decides.
     pub const SERVICES_SERVERS_FLAGGED: &str = "sixm_services_servers_flagged";
     /// Join tickets that were refused, for each reason in the answer.
-    pub const SERVICES_TICKETS_REFUSED_TOTAL: [&str; 6] = [
+    pub const SERVICES_TICKETS_REFUSED_TOTAL: [&str; 3] = [
         "sixm_services_tickets_refused_total{reason=\"invalid_token\"}",
         "sixm_services_tickets_refused_total{reason=\"email_not_verified\"}",
-        "sixm_services_tickets_refused_total{reason=\"server_not_licensed\"}",
-        "sixm_services_tickets_refused_total{reason=\"license_revoked\"}",
-        "sixm_services_tickets_refused_total{reason=\"license_expired\"}",
         "sixm_services_tickets_refused_total{reason=\"server_full\"}",
     ];
     /// Net events of clients that were refused.
@@ -552,24 +549,6 @@ pub const METRIC_TABLE: &[MetricSpec] = &[
     ),
     spec(
         names::SERVICES_TICKETS_REFUSED_TOTAL[2],
-        MetricKind::Counter,
-        "requests",
-        None,
-    ),
-    spec(
-        names::SERVICES_TICKETS_REFUSED_TOTAL[3],
-        MetricKind::Counter,
-        "requests",
-        None,
-    ),
-    spec(
-        names::SERVICES_TICKETS_REFUSED_TOTAL[4],
-        MetricKind::Counter,
-        "requests",
-        None,
-    ),
-    spec(
-        names::SERVICES_TICKETS_REFUSED_TOTAL[5],
         MetricKind::Counter,
         "requests",
         None,

@@ -15,17 +15,15 @@ use ureq::{Agent, Body, RequestBuilder};
 use zeroize::Zeroizing;
 
 use super::api::{
-    BrowseQuery, CertificateRequest, CertificateResponse, LoginRequest, RefreshRequest,
-    RegisterRequest, ReportResponse, ResetMailRequest, ResetRequest, TicketRequest, TicketResponse,
-    TokensResponse, VerifyRequest, escaped,
+    BrowseQuery, LoginRequest, RefreshRequest, RegisterRequest, ReportResponse, ResetMailRequest,
+    ResetRequest, TicketRequest, TicketResponse, TokensResponse, VerifyRequest, escaped,
 };
+use crate::identity::ServerIdentity;
 use crate::key::{KeyList, PUBLIC_KEY_LEN, PublicKeySet};
-use crate::license::ServerIdentity;
 use crate::listing::{
     Delist, Heartbeat, HeartbeatAck, ListingMessage, ListingPage, Registered, Registration,
     SIGNATURE_HEADER, seal,
 };
-use crate::token::license::LICENSE_CERTIFICATE_LEN;
 use crate::token::ticket::JOIN_TICKET_LEN;
 
 /// No answer of the services comes near it: a full page of the browser is about 25 KB.
@@ -40,7 +38,7 @@ type Result<T> = std::result::Result<T, ServicesError>;
 /// Why the services gave no good answer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ServicesError {
-    /// Passwords and license keys would cross the network in the open.
+    /// Passwords and tokens would cross the network in the open.
     #[error("the address of the services must start with https://")]
     Address,
     /// No answer came.
@@ -51,7 +49,7 @@ pub enum ServicesError {
     Refused {
         /// The HTTP status.
         status: u16,
-        /// The code in the answer, such as `license_inactive`. Empty if there is none.
+        /// The code in the answer, such as `invalid_token`. Empty if there is none.
         code: String,
         /// The fields that are wrong, with the code `invalid_fields`.
         fields: Vec<String>,
@@ -222,20 +220,6 @@ impl ServicesClient {
         let body = answer(self.get("/v1/signing-keys").call())?;
         let keys = KeyList::decode(&body).and_then(|list| list.key_set());
         keys.map_err(|_| ServicesError::Answer)
-    }
-
-    /// Asks for the certificate of the server with `server_key`. If the license had another server,
-    /// it moves to this one.
-    pub fn issue_certificate(
-        &self,
-        license_key: &str,
-        server_key: &[u8; PUBLIC_KEY_LEN],
-    ) -> Result<[u8; LICENSE_CERTIFICATE_LEN]> {
-        let server_key = URL_SAFE_NO_PAD.encode(server_key);
-        let request = CertificateRequest { server_key };
-        let path = "/v1/licenses/certificates";
-        let body = self.post_json(path, Some(license_key), &request)?;
-        bytes(&json::<CertificateResponse>(&body)?.certificate)
     }
 
     /// Puts a server on the master list.

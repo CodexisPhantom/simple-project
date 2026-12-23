@@ -73,7 +73,7 @@ pub struct LaunchRequest {
     pub launcher_pid: u32,
     /// Where the address came from.
     pub origin: ConnectOrigin,
-    /// For a licensed server. It is as old as [`created_at`](Self::created_at).
+    /// For a server that looks at accounts. It is as old as [`created_at`](Self::created_at).
     pub ticket: Option<Ticket>,
 }
 

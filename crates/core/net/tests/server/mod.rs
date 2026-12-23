@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sixm_common::Tick;
-use sixm_net::auth::{AdmissionMode, DevAuth, VerifiedIdentity};
+use sixm_net::auth::{DevAuth, VerifiedIdentity};
 use sixm_net::handshake::{
     Accepted, HandshakeError, JoinError, Joined, ServerSettings, accept, join,
 };
@@ -41,10 +41,6 @@ impl CertificateVerifier for AnyCertificate {
 pub struct TestPolicy;
 
 impl AdmissionPolicy for TestPolicy {
-    fn mode(&self) -> AdmissionMode {
-        AdmissionMode::Developer
-    }
-
     fn capacity(&self) -> Option<usize> {
         Some(8)
     }
@@ -78,7 +74,7 @@ pub fn hello(name: &str) -> Hello {
 pub fn registry(config: NetConfig) -> Mutex<SessionRegistry> {
     Mutex::new(SessionRegistry::new(
         config,
-        Box::new(DevAuth::default()),
+        Box::new(DevAuth),
         Box::new(TestPolicy),
         Arc::new(VirtualClock::new(0, 0)),
     ))

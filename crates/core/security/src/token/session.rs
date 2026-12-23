@@ -4,7 +4,7 @@
 //! process (security.md §7.1).
 
 use crate::error::Result;
-use crate::key::{KeyPurpose, KeySet, RegisteredKid};
+use crate::key::{KeySet, RegisteredKid};
 use crate::signature::SigningKey;
 use crate::token::{EnvelopeLayout, Validity};
 
@@ -45,7 +45,7 @@ impl SessionClaims {
         now: u64,
         skew_secs: u64,
     ) -> Result<Self> {
-        let token = LAYOUT.open(bytes, keys, KeyPurpose::Auth, now, skew_secs)?;
+        let token = LAYOUT.open(bytes, keys, now, skew_secs)?;
         Ok(Self {
             kid: token.kid(),
             validity: token.validity(),

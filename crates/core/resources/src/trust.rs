@@ -10,7 +10,7 @@ use std::fmt;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semver::Version;
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 use sixm_security::{KeyId, PublicKey};
 
 use crate::config::server_cfg::TrustedKey;
@@ -116,7 +116,7 @@ impl TrustPolicy {
         &self,
         package: &ResourcePackage,
         signature: Option<&PackageSignature>,
-        mode: AdmissionMode,
+        mode: ResourceMode,
     ) -> Result<Trusted> {
         let (name, version) = (&package.manifest.name, &package.manifest.version);
         let refused = |reason: String| Error::NotTrusted {
@@ -124,7 +124,7 @@ impl TrustPolicy {
             reason,
         };
         let Some(signature) = signature else {
-            if mode == AdmissionMode::Developer {
+            if mode == ResourceMode::Developer {
                 return Ok(Trusted::Unsigned);
             }
             return Err(refused("it is not signed".to_owned()));

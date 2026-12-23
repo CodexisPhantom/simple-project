@@ -19,7 +19,7 @@ use sixm_proto::{Hello, Incompatible, RejectCode};
 use sixm_telemetry::Clock;
 use thiserror::Error;
 
-use crate::auth::{AdmissionMode, TokenVerifier, VerifiedIdentity};
+use crate::auth::{TokenVerifier, VerifiedIdentity};
 use crate::config::NetConfig;
 
 /// Seconds a disconnected session keeps its state for a rejoin (networking.md §3).
@@ -152,12 +152,9 @@ pub enum ConnectionRefusal {
 
 /// The admission decision `sixm-server` supplies to [`SessionRegistry`].
 ///
-/// Implemented by `sixm_security::admission`, which owns the mode-specific
-/// capacity arithmetic; the handshake owns the order of the checks.
+/// Implemented by `sixm_security::admission`, which knows the bans and the
+/// places; the handshake owns the order of the checks.
 pub trait AdmissionPolicy: Send + Sync {
-    /// The active admission mode, used to choose credential handling.
-    fn mode(&self) -> AdmissionMode;
-
     /// Effective player capacity; `None` means uncapped.
     fn capacity(&self) -> Option<usize>;
 
@@ -298,8 +295,7 @@ impl SessionRegistry {
     /// The token verifier runs first, then the admission policy: its bans, then its
     /// capacity. A rejection never allocates a session or entity.
     pub fn try_admit(&mut self, hello: &Hello, peer: SocketAddr) -> Result<Admission, Rejection> {
-        let mode = self.policy.mode();
-        let identity = self.verifier.verify(hello, mode).map_err(|refusal| {
+        let identity = self.verifier.verify(hello).map_err(|refusal| {
             // The peer only hears that it was refused.
             tracing::warn!(%peer, reason = refusal.label(), "credential refused");
             Rejection::Auth

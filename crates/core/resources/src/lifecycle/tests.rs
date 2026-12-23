@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use sixm_security::ResourceId;
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 use sixm_security::capability::{Capability, CapabilitySet};
 
 use super::{Backend, Lifecycle, LifecycleError, Policy, ResourceState};
@@ -58,7 +58,7 @@ impl Backend for Scripts {
     }
 }
 
-fn policy(server_cfg: &str, mode: AdmissionMode) -> Policy {
+fn policy(server_cfg: &str, mode: ResourceMode) -> Policy {
     let config = parse_server_cfg(server_cfg).expect("a server.cfg");
     Policy {
         mode,
@@ -69,7 +69,7 @@ fn policy(server_cfg: &str, mode: AdmissionMode) -> Policy {
 }
 
 fn server(server_cfg: &str, packages: &[&str]) -> Lifecycle<Scripts> {
-    let policy = policy(server_cfg, AdmissionMode::Developer);
+    let policy = policy(server_cfg, ResourceMode::Developer);
     let mut lifecycle = Lifecycle::new(Scripts::default(), policy);
     lifecycle.install(store(packages));
     lifecycle.backend().notes.clear();
@@ -296,7 +296,7 @@ fn a_resource_gets_what_it_declares_or_does_not_start() {
 
 #[test]
 fn a_production_server_wants_a_signature_and_its_own_limits() {
-    let policy = policy("", AdmissionMode::Licensed);
+    let policy = policy("", ResourceMode::Strict);
     let mut server = Lifecycle::new(Scripts::default(), policy);
     server.install(store(&["phone 1.0.0"]));
     let error = server.ensure(&name("phone")).unwrap_err().to_string();

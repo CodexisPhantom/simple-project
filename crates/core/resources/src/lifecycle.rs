@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use semver::Version;
-use sixm_security::admission::AdmissionMode;
+use sixm_security::ResourceMode;
 use sixm_security::capability::{CapabilitySet, Grant, GrantRule, MissingGrants, Side};
 use sixm_security::{ResourceId, SigningKey};
 use thiserror::Error;
@@ -73,7 +73,7 @@ pub enum ResourceState {
 #[derive(Clone, Debug)]
 pub struct Policy {
     /// Developer mode starts unsigned packages and grants most of what a manifest declares.
-    pub mode: AdmissionMode,
+    pub mode: ResourceMode,
     /// `grant` and `revoke`, in order.
     pub grants: Vec<(ResourceName, GrantRule)>,
     /// Whose packages may run.
