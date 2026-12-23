@@ -1,11 +1,14 @@
-//! The minimum build-data loader for M1-002: read the committed 1.0.2.1 file, reject a
-//! `to measure` in a required field, and refuse an unknown build (D12, ADR-0022).
+//! Everything SixM knows about one build of the game: the files of `data/builds/`, their schema and
+//! their rules (game-adapter.md §7). A build without a file is refused (D12, ADR-0022).
 //!
-//! The full schema (limits, spawn, program, complete native table) lands with M2-002.
+//! A value nobody measured is written `to measure`. It is `None` here where the client can do
+//! without it, and refuses the file where a native call would depend on it (§7.1).
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::sync::OnceLock;
 
+use crate::config::Gta6Config;
 use crate::error::{Error, Result};
 use crate::identity::BuildId;
 use crate::scan::ScanParams;
@@ -63,7 +66,31 @@ pub struct ScanData {
     pub scan_time_ms: Option<u64>,
 }
 
-/// `[tick]` native names used by the temporary M1 dump.
+/// `[limits]`: how many remote entities the game shows before it degrades. `None` until measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LimitsData {
+    /// Characters.
+    pub max_remote_peds: Option<u64>,
+    /// Vehicles.
+    pub max_remote_vehicles: Option<u64>,
+    /// Objects.
+    pub max_remote_objects: Option<u64>,
+}
+
+/// `[invoker]`: how a native is called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvokerData {
+    /// Most cells an argument list has.
+    pub max_arg_cells: usize,
+    /// Cells of the return buffer.
+    pub ret_cells: usize,
+    /// The `retc` every call passes.
+    pub retc: u32,
+    /// What the batch of one frame may take, in microseconds.
+    pub call_budget_us: u64,
+}
+
+/// `[tick]`: the natives and the numbers of the tick.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TickData {
     /// Carrier native name.
@@ -72,13 +99,161 @@ pub struct TickData {
     pub frame_gate: String,
     /// Thread-probe native name.
     pub thread_probe: String,
+    /// Frames an election takes.
+    pub elect_frames: u64,
+    /// Frames without the elected thread until the next election.
+    pub lost_frames: u64,
+    /// Frames between two looks at the late spawns.
+    pub late_poll_frames: u64,
 }
 
-/// One `[natives.<NAME>]` entry (id only in the M1 minimum schema).
+/// `[spawn]`: the task object an async create native returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpawnData {
+    /// RVA of the helper that takes a strong handle: `(holder, object)`.
+    pub pin_rva: usize,
+    /// RVA of the helper that gives it back: `(holder)`.
+    pub unpin_rva: usize,
+    /// Frames until a task counts as late.
+    pub timeout_frames: u64,
+    /// Offset of the status byte in the task.
+    pub status_offset: usize,
+    /// Offset of the error object in the task.
+    pub error_offset: usize,
+    /// Offset of the 16-byte entity in the task.
+    pub entity_offset: usize,
+    /// How a ped is created.
+    pub ped: CreateData,
+    /// How a vehicle is created.
+    pub vehicle: CreateData,
+}
+
+/// One async create native.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateData {
+    /// Name of the native.
+    pub native: String,
+    /// Record hash of its task type, the same in every script program.
+    pub task_type: u64,
+    /// Its argument cells, as many as the native takes.
+    pub template: Vec<TemplateCell>,
+}
+
+/// One argument cell of a create native.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemplateCell {
+    /// `@model`: the 64-bit model key.
+    Model,
+    /// `@position`: x and y.
+    PositionXy,
+    /// `@position_z`: z.
+    PositionZ,
+    /// `@heading`: the heading.
+    Heading,
+    /// `@task_token`: the token of the task type in the calling program.
+    TaskToken,
+    /// Always the same bits.
+    Literal(u64),
+}
+
+/// `[program]`: how the running script program and its task types are found, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgramData {
+    /// Thread block to script context.
+    pub context_offset: usize,
+    /// Vtable of the script context to the function that returns the program.
+    pub getter_offset: usize,
+    /// Thread block to the context of the strong handles.
+    pub strong_table_offset: usize,
+    /// That context to its slots.
+    pub strong_slots_offset: usize,
+    /// That context to the size of a slot.
+    pub strong_stride_offset: usize,
+    /// Program to the number of its type ranges.
+    pub type_count_offset: usize,
+    /// Program to its type ranges.
+    pub type_table_offset: usize,
+    /// Size of a type range.
+    pub type_entry_size: usize,
+    /// Module to its type records.
+    pub type_module_records: usize,
+    /// Size of a type record.
+    pub type_record_size: usize,
+    /// Type record to its hash.
+    pub type_hash_offset: usize,
+    /// Slots of the thread block array that are tried.
+    pub tls_slot_max: usize,
+}
+
+/// Something SixM has to control in the game, whose native has to be found by measuring
+/// (game-adapter.md §14.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Slot {
+    /// No ambient peds.
+    AmbientPeds,
+    /// No ambient traffic.
+    AmbientTraffic,
+    /// No wanted level.
+    WantedLevel,
+    /// No story mission starts.
+    StoryTriggers,
+    /// No single-player save is written.
+    Autosave,
+    /// Sets the time of day.
+    SetTimeOfDay,
+    /// Sets the weather.
+    SetWeather,
+}
+
+impl Slot {
+    /// What is suppressed while connected.
+    pub const SUPPRESSION: [Self; 5] = [
+        Self::AmbientPeds,
+        Self::AmbientTraffic,
+        Self::WantedLevel,
+        Self::StoryTriggers,
+        Self::Autosave,
+    ];
+    /// What the server sets.
+    pub const ENVIRONMENT: [Self; 2] = [Self::SetTimeOfDay, Self::SetWeather];
+
+    /// Its key in the file, which is also its name in an error.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AmbientPeds => "ambient_peds",
+            Self::AmbientTraffic => "ambient_traffic",
+            Self::WantedLevel => "wanted_level",
+            Self::StoryTriggers => "story_triggers",
+            Self::Autosave => "autosave",
+            Self::SetTimeOfDay => "set_time_of_day",
+            Self::SetWeather => "set_weather",
+        }
+    }
+}
+
+/// How far a value can be trusted (game-adapter.md §7.1). `to measure` is not one of them: such a
+/// value is absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confidence {
+    /// Confirmed in game.
+    Verified,
+    /// Copied from the source it names.
+    Reference,
+}
+
+/// One `[natives.<NAME>]` entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeData {
     /// 64-bit native id.
     pub id: u64,
+    /// Argument cells: 1 for a scalar, 2 for an entity or a vector.
+    pub args_cells: usize,
+    /// Return cells, counted the same way.
+    pub returns_cells: usize,
+    /// How far this entry can be trusted.
+    pub confidence: Confidence,
+    /// Where it comes from.
+    pub source: String,
 }
 
 /// One parsed build data file.
@@ -92,11 +267,25 @@ pub struct BuildData {
     pub label: String,
     /// Identity block.
     pub identity: IdentityData,
+    /// Entity limits.
+    pub limits: LimitsData,
     /// Scan block.
     pub scan: ScanData,
-    /// Tick native names.
+    /// Calling convention.
+    pub invoker: InvokerData,
+    /// Tick natives and numbers.
     pub tick: TickData,
-    /// Native id map.
+    /// Async creation.
+    pub spawn: SpawnData,
+    /// Script program layout.
+    pub program: ProgramData,
+    /// 64-bit model keys by name, `None` until measured.
+    pub models: BTreeMap<String, Option<u64>>,
+    /// Native name of each measured slot.
+    pub slots: BTreeMap<Slot, String>,
+    /// What the weather native takes for each index of the wire, `None` until measured.
+    pub weather: BTreeMap<u16, Option<u64>>,
+    /// Every native the client may call.
     pub natives: BTreeMap<String, NativeData>,
     /// Where the driver, the front right, the rear left and the rear right seat are from the origin
     /// of a vehicle: right, forward and up in metres. `None` until they are measured.
@@ -175,43 +364,98 @@ impl BuildData {
             carrier: required_nonempty_string(tick_table, "tick.carrier")?,
             frame_gate: required_nonempty_string(tick_table, "tick.frame_gate")?,
             thread_probe: required_nonempty_string(tick_table, "tick.thread_probe")?,
+            elect_frames: required_u64(tick_table, "tick.elect_frames")?,
+            lost_frames: required_u64(tick_table, "tick.lost_frames")?,
+            late_poll_frames: required_u64(tick_table, "tick.late_poll_frames")?,
         };
 
-        let natives_table = require_table(&root, "natives")?;
-        let mut natives = BTreeMap::new();
-        for (name, value) in natives_table {
-            let Some(entry) = value.as_table() else {
-                return Err(invalid_field(format!("natives.{name}"), "expected a table"));
-            };
-            let field = format!("natives.{name}.id");
-            let id_text = required_string(entry, &field)?;
-            let native_id = parse_hex_u64(&id_text, &field)?;
-            natives.insert(name.clone(), NativeData { id: native_id });
-        }
+        let limits_table = require_table(&root, "limits")?;
+        let limit = |field| measured(required_u64(limits_table, field));
+        let data = Self {
+            schema,
+            id,
+            label,
+            identity,
+            limits: LimitsData {
+                max_remote_peds: limit("limits.max_remote_peds")?,
+                max_remote_vehicles: limit("limits.max_remote_vehicles")?,
+                max_remote_objects: limit("limits.max_remote_objects")?,
+            },
+            scan,
+            invoker: parse_invoker(require_table(&root, "invoker")?)?,
+            tick,
+            spawn: parse_spawn(require_table(&root, "spawn")?)?,
+            program: parse_program(require_table(&root, "program")?)?,
+            models: parse_models(require_table(&root, "models")?)?,
+            slots: parse_slots(&root)?,
+            weather: parse_weather(require_table(&root, "weather")?)?,
+            natives: parse_natives(require_table(&root, "natives")?)?,
+            seats: parse_seats(&root)?,
+        };
+        data.check_natives()?;
+        Ok(data)
+    }
 
-        for (field, name) in [
-            ("tick.carrier", tick.carrier.as_str()),
-            ("tick.frame_gate", tick.frame_gate.as_str()),
-            ("tick.thread_probe", tick.thread_probe.as_str()),
-        ] {
-            if !natives.contains_key(name) {
+    /// Everything that names a native names one of the file, and no native has more cells than the
+    /// buffers of a call.
+    fn check_natives(&self) -> Result<()> {
+        let slots = self.slots.iter().map(|(slot, name)| (slot.name(), name));
+        let named = [
+            ("tick.carrier", &self.tick.carrier),
+            ("tick.frame_gate", &self.tick.frame_gate),
+            ("tick.thread_probe", &self.tick.thread_probe),
+            ("spawn.ped.native", &self.spawn.ped.native),
+            ("spawn.vehicle.native", &self.spawn.vehicle.native),
+        ];
+        for (field, name) in named.into_iter().chain(slots) {
+            if !self.natives.contains_key(name) {
                 return Err(invalid_field(
                     field,
                     format!("native `{name}` is missing from [natives]"),
                 ));
             }
         }
+        for create in [&self.spawn.ped, &self.spawn.vehicle] {
+            let takes = self.natives[&create.native].args_cells;
+            if create.template.len() != takes {
+                let has = create.template.len();
+                return Err(invalid_field(
+                    "spawn.template",
+                    format!("{has} cells, but `{}` takes {takes}", create.native),
+                ));
+            }
+        }
+        for (name, native) in &self.natives {
+            if native.args_cells > self.invoker.max_arg_cells
+                || native.returns_cells > self.invoker.ret_cells
+            {
+                return Err(invalid_field(
+                    format!("natives.{name}"),
+                    "more cells than [invoker] allows",
+                ));
+            }
+        }
+        Ok(())
+    }
 
-        Ok(Self {
-            schema,
-            id,
-            label,
-            identity,
-            scan,
-            tick,
-            natives,
-            seats: parse_seats(&root)?,
-        })
+    /// The data of build `id`: the file in the folder of `config` if a developer put one there, else
+    /// the embedded one.
+    pub fn load(id: &BuildId, config: &Gta6Config) -> Result<Self> {
+        if let Some(dir) = &config.build_data_dir {
+            let path = dir.join(format!("{}.toml", id.stem()));
+            match std::fs::read_to_string(&path) {
+                Ok(raw) => {
+                    let data = Self::parse(&raw)?;
+                    return data.matches(id).then_some(data).ok_or(Error::UnknownBuild {
+                        build: id.stem(),
+                        known: path.display().to_string(),
+                    });
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(source) => return Err(Error::BuildFile { path, source }),
+            }
+        }
+        Self::load_embedded(id).cloned()
     }
 
     /// Look up the embedded build matching `id`; refuse any other build.
@@ -259,6 +503,14 @@ impl BuildData {
         }
     }
 
+    /// How many natives are only copied from a reference, for the log.
+    pub fn unverified_natives(&self) -> usize {
+        let natives = self.natives.values();
+        natives
+            .filter(|native| native.confidence == Confidence::Reference)
+            .count()
+    }
+
     /// Resolve a native name to its id.
     pub fn native_id(&self, name: &str) -> Option<u64> {
         self.natives.get(name).map(|native| native.id)
@@ -286,6 +538,145 @@ fn require_table<'a>(root: &'a toml::Table, name: &str) -> Result<&'a toml::Tabl
         Some(toml::Value::Table(table)) => Ok(table),
         Some(_) => Err(invalid_field(name, "expected a table")),
         None => Err(invalid_field(name, "missing")),
+    }
+}
+
+fn parse_invoker(table: &toml::Table) -> Result<InvokerData> {
+    Ok(InvokerData {
+        max_arg_cells: required_usize(table, "invoker.max_arg_cells")?,
+        ret_cells: required_usize(table, "invoker.ret_cells")?,
+        retc: u32_from_u64(required_u64(table, "invoker.retc")?, "invoker.retc")?,
+        call_budget_us: required_u64(table, "invoker.call_budget_us")?,
+    })
+}
+
+fn parse_spawn(table: &toml::Table) -> Result<SpawnData> {
+    Ok(SpawnData {
+        pin_rva: required_rva(table, "spawn.pin_rva")?,
+        unpin_rva: required_rva(table, "spawn.unpin_rva")?,
+        timeout_frames: required_u64(table, "spawn.timeout_frames")?,
+        status_offset: required_usize(table, "spawn.status_offset")?,
+        error_offset: required_usize(table, "spawn.error_offset")?,
+        entity_offset: required_usize(table, "spawn.entity_offset")?,
+        ped: parse_create(table, "ped")?,
+        vehicle: parse_create(table, "vehicle")?,
+    })
+}
+
+fn parse_create(spawn: &toml::Table, kind: &str) -> Result<CreateData> {
+    let table = require_table(spawn, kind)?;
+    let field = |name| format!("spawn.{kind}.{name}");
+    let task_type = field("task_type");
+    let template = field("template");
+    let Some(toml::Value::Array(cells)) = table.get("template") else {
+        return Err(invalid_field(template, "expected a list of cells"));
+    };
+    let cells = cells.iter().map(|cell| parse_cell(cell, &template));
+    Ok(CreateData {
+        native: required_nonempty_string(table, &field("native"))?,
+        task_type: parse_hex_u64(&required_string(table, &task_type)?, &task_type)?,
+        template: cells.collect::<Result<_>>()?,
+    })
+}
+
+/// A number, `0x` and hexadecimal digits for the bits a TOML integer cannot hold, or a name.
+fn parse_cell(cell: &toml::Value, field: &str) -> Result<TemplateCell> {
+    let text = match cell {
+        toml::Value::Integer(value) if *value >= 0 => {
+            return Ok(TemplateCell::Literal(*value as u64));
+        }
+        toml::Value::String(text) => text.as_str(),
+        _ => return Err(invalid_field(field, "a cell is a number or a string")),
+    };
+    Ok(match text {
+        "@model" => TemplateCell::Model,
+        "@position" => TemplateCell::PositionXy,
+        "@position_z" => TemplateCell::PositionZ,
+        "@heading" => TemplateCell::Heading,
+        "@task_token" => TemplateCell::TaskToken,
+        _ => TemplateCell::Literal(parse_hex_u64(text, field)?),
+    })
+}
+
+fn parse_program(table: &toml::Table) -> Result<ProgramData> {
+    let offset = |field| required_usize(table, field);
+    Ok(ProgramData {
+        context_offset: offset("program.context_offset")?,
+        getter_offset: offset("program.getter_offset")?,
+        strong_table_offset: offset("program.strong_table_offset")?,
+        strong_slots_offset: offset("program.strong_slots_offset")?,
+        strong_stride_offset: offset("program.strong_stride_offset")?,
+        type_count_offset: offset("program.type_count_offset")?,
+        type_table_offset: offset("program.type_table_offset")?,
+        type_entry_size: offset("program.type_entry_size")?,
+        type_module_records: offset("program.type_module_records")?,
+        type_record_size: offset("program.type_record_size")?,
+        type_hash_offset: offset("program.type_hash_offset")?,
+        tls_slot_max: offset("program.tls_slot_max")?,
+    })
+}
+
+fn parse_models(table: &toml::Table) -> Result<BTreeMap<String, Option<u64>>> {
+    let model = |name: &String| {
+        let field = format!("models.{name}");
+        let key = required_string(table, &field).and_then(|key| parse_hex_u64(&key, &field));
+        Ok((name.clone(), measured(key)?))
+    };
+    table.keys().map(model).collect()
+}
+
+fn parse_slots(root: &toml::Table) -> Result<BTreeMap<Slot, String>> {
+    let mut slots = BTreeMap::new();
+    let suppression = Slot::SUPPRESSION.map(|slot| ("suppression", slot));
+    let environment = Slot::ENVIRONMENT.map(|slot| ("environment", slot));
+    for (section, slot) in suppression.into_iter().chain(environment) {
+        let table = require_table(root, section)?;
+        let field = format!("{section}.{}", slot.name());
+        if let Some(native) = measured(required_nonempty_string(table, &field))? {
+            slots.insert(slot, native);
+        }
+    }
+    Ok(slots)
+}
+
+fn parse_weather(table: &toml::Table) -> Result<BTreeMap<u16, Option<u64>>> {
+    let weather = |index: &String| {
+        let field = format!("weather.{index}");
+        let value = required_string(table, &field).and_then(|value| parse_hex_u64(&value, &field));
+        let index = index.parse();
+        let index = index.map_err(|_| invalid_field(&field, "the key is an index of the wire"))?;
+        Ok((index, measured(value)?))
+    };
+    table.keys().map(weather).collect()
+}
+
+fn parse_natives(table: &toml::Table) -> Result<BTreeMap<String, NativeData>> {
+    let native = |name: &String| {
+        let entry = require_table(table, name)?;
+        let field = |key| format!("natives.{name}.{key}");
+        let id = field("id");
+        let confidence = field("confidence");
+        let native = NativeData {
+            id: parse_hex_u64(&required_string(entry, &id)?, &id)?,
+            args_cells: required_usize(entry, &field("args_cells"))?,
+            returns_cells: required_usize(entry, &field("returns_cells"))?,
+            confidence: match required_string(entry, &confidence)?.as_str() {
+                "verified" => Confidence::Verified,
+                "reference" => Confidence::Reference,
+                _ => return Err(invalid_field(confidence, "`verified` or `reference`")),
+            },
+            source: required_nonempty_string(entry, &field("source"))?,
+        };
+        Ok((name.clone(), native))
+    };
+    table.keys().map(native).collect()
+}
+
+/// `None` for a value that is still `to measure`, where the client can do without it.
+fn measured<T>(value: Result<T>) -> Result<Option<T>> {
+    match value {
+        Err(Error::ToMeasure { .. }) => Ok(None),
+        value => value.map(Some),
     }
 }
 
@@ -366,6 +757,11 @@ fn required_usize(table: &toml::Table, field: &str) -> Result<usize> {
     usize::try_from(value).map_err(|_| invalid_field(field, "value does not fit in usize"))
 }
 
+fn required_rva(table: &toml::Table, field: &str) -> Result<usize> {
+    let rva = parse_hex_u64(&required_string(table, field)?, field)?;
+    usize::try_from(rva).map_err(|_| invalid_field(field, "value does not fit in usize"))
+}
+
 fn u32_from_u64(value: u64, field: &str) -> Result<u32> {
     u32::try_from(value).map_err(|_| invalid_field(field, "value does not fit in u32"))
 }
@@ -408,190 +804,4 @@ fn encode_hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{BuildData, TO_MEASURE};
-    use crate::error::Error;
-    use crate::identity::BuildId;
-
-    const RAW: &str = include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
-
-    #[test]
-    fn parses_committed_1021_file() {
-        let data = BuildData::parse(RAW).expect("1.0.2.1 build data parses");
-        assert_eq!(data.identity.timestamp, 1_794_606_036);
-        assert_eq!(data.identity.codeview_age, 1);
-        assert_eq!(data.scan.min_bound_natives, 6_800);
-        assert_eq!(data.scan.pdata_entries, Some(299_257));
-        assert_eq!(data.scan.scan_time_ms, Some(15));
-        assert_eq!(
-            data.required_names(),
-            ["PLAYER_PED_ID", "GET_FRAME_COUNT", "GET_ID_OF_THIS_THREAD"]
-        );
-        assert_eq!(data.native_id("PLAYER_PED_ID"), Some(0x6471_f11f_f69d_8a77));
-    }
-
-    #[test]
-    fn seats_are_there_once_all_are_measured() {
-        let data = BuildData::parse(RAW).expect("the committed file");
-        assert_eq!(data.seats, None, "to measure");
-
-        let (rest, _) = RAW.split_once("[seats]").expect("the block is the last");
-        let with = |seats: &str| BuildData::parse(&format!("{rest}{seats}"));
-        assert_eq!(with("").expect("no block").seats, None);
-        let measured = "[seats]\ndriver = [-0.4, 0.2, 0.3]\nfront_right = [0.4, 0.2, 0.3]\n\
-                        rear_left = [-0.4, -0.8, 0.3]\nrear_right = [0.4, -0.8, 0.3]\n";
-        let seats = with(measured).expect("measured").seats.expect("four");
-        assert_eq!(seats[0], [-0.4, 0.2, 0.3]);
-        assert_eq!(seats[3], [0.4, -0.8, 0.3]);
-        for (from, to) in [("front_right", "front"), (", 0.3]", "]"), ("0.3]", "nan]")] {
-            let error = with(&measured.replacen(from, to, 1)).expect_err("broken");
-            assert!(matches!(error, Error::InvalidField { .. }), "{error}");
-        }
-    }
-
-    #[test]
-    fn rejects_to_measure_and_unknown_schema() {
-        let marker = "headers_sha256 = \"";
-        let start = RAW.find(marker).expect("header hash line") + marker.len();
-        let end = RAW[start..].find('"').expect("closing quote") + start;
-        let to_measure = format!("{}{}{}", &RAW[..start], TO_MEASURE, &RAW[end..]);
-        let error = BuildData::parse(&to_measure).expect_err("to measure must reject");
-        assert!(matches!(error, Error::ToMeasure { .. }), "{error}");
-
-        let unknown = RAW.replacen("schema = 1", "schema = 2", 1);
-        let error = BuildData::parse(&unknown).expect_err("schema 2 must reject");
-        assert!(
-            matches!(
-                error,
-                Error::UnknownSchema {
-                    found: 2,
-                    expected: 1
-                }
-            ),
-            "{error}"
-        );
-    }
-
-    fn replace_field(raw: &str, key: &str, value: &str) -> String {
-        let prefix = format!("{key} =");
-        let mut found = false;
-        let out = raw
-            .lines()
-            .map(|line| {
-                if line.trim_start().starts_with(&prefix) {
-                    found = true;
-                    format!("{key} = {value}")
-                } else {
-                    line.to_owned()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(found, "field {key} not found");
-        out
-    }
-
-    #[test]
-    fn rejects_id_that_does_not_match_the_identity_stem() {
-        let wrong = RAW.replacen(
-            "id = \"1794606036-7e4cf638cd8febe3\"",
-            "id = \"1794606037-7e4cf638cd8febe3\"",
-            1,
-        );
-        let error = BuildData::parse(&wrong).expect_err("mismatched id must reject");
-        assert!(
-            matches!(
-                &error,
-                Error::IdMismatch { id, stem }
-                    if id == "1794606037-7e4cf638cd8febe3"
-                        && stem == "1794606036-7e4cf638cd8febe3"
-            ),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn rejects_a_tick_native_missing_from_natives() {
-        let wrong = replace_field(RAW, "carrier", "\"MISSING_CARRIER\"");
-        let error = BuildData::parse(&wrong).expect_err("missing native must reject");
-        assert!(
-            matches!(
-                &error,
-                Error::InvalidField { field, reason }
-                    if field == "tick.carrier" && reason.contains("MISSING_CARRIER")
-            ),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn rejects_to_measure_in_scan_fields() {
-        for field in [
-            "min_function_len",
-            "argc_probe",
-            "argc_probe_window",
-            "branch_window",
-            "id_window",
-            "cold_block_min",
-            "min_bound_natives",
-            "expected_natives",
-            "pdata_entries",
-            "scan_time_ms",
-        ] {
-            let wrong = replace_field(RAW, field, &format!("\"{TO_MEASURE}\""));
-            let error = BuildData::parse(&wrong).expect_err("to measure must reject");
-            assert!(
-                matches!(
-                    &error,
-                    Error::ToMeasure { field: found } if found == &format!("scan.{field}")
-                ),
-                "{field}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_a_signed_hex_id() {
-        for signed in [
-            "+6471F11FF69D8A77",
-            "-6471F11FF69D8A77",
-            "0x+6471F11FF69D8A77",
-        ] {
-            let wrong = RAW.replacen(
-                "id = \"0x6471F11FF69D8A77\"",
-                &format!("id = \"{signed}\""),
-                1,
-            );
-            let error = BuildData::parse(&wrong).expect_err("signed hex id must reject");
-            assert!(
-                matches!(
-                    &error,
-                    Error::InvalidField { field, .. } if field == "natives.PLAYER_PED_ID.id"
-                ),
-                "{signed}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn embedded_lookup_refuses_an_unknown_build() {
-        let data = BuildData::parse(RAW).expect("parse");
-        let matching = BuildId {
-            timestamp: data.identity.timestamp,
-            headers_sha256: data.identity.headers_sha256,
-            guid: data.identity.codeview_guid,
-            age: data.identity.codeview_age,
-        };
-        assert_eq!(
-            BuildData::load_embedded(&matching).expect("known build").id,
-            data.id
-        );
-        let unknown = BuildId {
-            timestamp: matching.timestamp.wrapping_add(1),
-            ..matching
-        };
-        let error = BuildData::load_embedded(&unknown).expect_err("unknown build");
-        assert!(matches!(error, Error::UnknownBuild { .. }), "{error}");
-        assert!(error.to_string().contains("known builds"), "{error}");
-    }
-}
+mod tests;

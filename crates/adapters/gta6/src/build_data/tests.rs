@@ -1,0 +1,338 @@
+//! The schema and its rules, on the committed file.
+
+use super::{BuildData, Slot, TO_MEASURE, TemplateCell};
+use crate::config::Gta6Config;
+use crate::error::Error;
+use crate::identity::BuildId;
+
+const RAW: &str = include_str!("../../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
+
+#[test]
+fn parses_1021_file() {
+    let data = BuildData::parse(RAW).expect("1.0.2.1 build data parses");
+    assert_eq!(data.identity.timestamp, 1_794_606_036);
+    assert_eq!(data.identity.codeview_age, 1);
+    assert_eq!(data.scan.min_bound_natives, 6_800);
+    assert_eq!(data.scan.pdata_entries, Some(299_257));
+    assert_eq!(data.scan.scan_time_ms, Some(15));
+    assert_eq!(
+        data.required_names(),
+        ["PLAYER_PED_ID", "GET_FRAME_COUNT", "GET_ID_OF_THIS_THREAD"]
+    );
+    assert_eq!(data.native_id("PLAYER_PED_ID"), Some(0x6471_f11f_f69d_8a77));
+    assert_eq!(data.natives.len(), 25);
+    assert_eq!(
+        data.unverified_natives(),
+        25,
+        "none was run in the game yet"
+    );
+    let player = &data.natives["PLAYER_PED_ID"];
+    assert_eq!((player.args_cells, player.returns_cells), (0, 2));
+
+    let ped = &data.spawn.ped;
+    assert_eq!(ped.template[0], TemplateCell::Model);
+    assert_eq!(ped.template[9], TemplateCell::Literal(0xff0f_0403));
+    assert_eq!(ped.template[13], TemplateCell::TaskToken);
+    assert_eq!(data.spawn.pin_rva, 0x381_a110);
+    // The offsets as the source writes them.
+    assert_eq!(data.program.context_offset, 0x1478);
+    assert_eq!(data.program.strong_table_offset, 0x1470);
+    assert_eq!(data.program.strong_slots_offset, 0x1610);
+    assert_eq!(data.program.strong_stride_offset, 0x161c);
+}
+
+/// What nobody measured is absent, and only where the client can do without it.
+#[test]
+fn to_measure_is_allowed_in_limits_models_identity() {
+    let data = BuildData::parse(RAW).expect("the committed file");
+    assert_eq!(data.limits.max_remote_peds, None);
+    assert_eq!(data.models["sultan"], None);
+    assert_eq!(data.weather[&0], None);
+    assert!(data.slots.is_empty(), "no slot has a native yet");
+
+    let raw = RAW
+        .replacen(
+            "max_remote_peds = \"to measure\"",
+            "max_remote_peds = 40",
+            1,
+        )
+        .replacen(
+            "sultan = \"to measure\"",
+            "sultan = \"0x39DA2C754E5F0A12\"",
+            1,
+        )
+        .replacen("0 = \"to measure\"", "7 = \"0x1F\"", 1)
+        .replacen(
+            "autosave = \"to measure\"",
+            "autosave = \"DELETE_ENTITY\"",
+            1,
+        );
+    let data = BuildData::parse(&raw).expect("measured");
+    assert_eq!(data.limits.max_remote_peds, Some(40));
+    assert_eq!(data.models["sultan"], Some(0x39da_2c75_4e5f_0a12));
+    assert_eq!(data.weather[&7], Some(0x1f));
+    assert_eq!(data.slots[&Slot::Autosave], "DELETE_ENTITY");
+
+    // A slot that has a native needs all of it.
+    let raw = raw.replacen("id = \"0x42E65B68B32C7387\"", "id = \"to measure\"", 1);
+    let error = BuildData::parse(&raw).expect_err("a native without an id");
+    assert!(matches!(error, Error::ToMeasure { .. }), "{error}");
+}
+
+#[test]
+fn rejects_to_measure_in_a_native_field() {
+    let (head, natives) = RAW
+        .split_once("[natives.PLAYER_PED_ID]")
+        .expect("the first");
+    for key in ["id", "args_cells", "returns_cells", "confidence", "source"] {
+        let natives = replace_first(natives, key, "\"to measure\"");
+        let error = BuildData::parse(&format!("{head}[natives.PLAYER_PED_ID]{natives}"));
+        let error = error.expect_err("a call depends on it");
+        assert!(
+            matches!(&error, Error::ToMeasure { field } if field == &format!("natives.PLAYER_PED_ID.{key}")),
+            "{key}: {error}"
+        );
+    }
+}
+
+/// A native that is named somewhere is in the list, with the cells it is called with.
+#[test]
+fn rejects_natives_that_do_not_fit() {
+    for (from, to, field) in [
+        (
+            "native = \"VI_CREATE_PED_ASYNC\"",
+            "native = \"CREATE_PED\"",
+            "spawn.ped.native",
+        ),
+        ("\"0x10100\", 0,", "\"0x10100\",", "spawn.template"),
+        (
+            "autosave = \"to measure\"",
+            "autosave = \"SAVE\"",
+            "autosave",
+        ),
+        (
+            "max_arg_cells = 32",
+            "max_arg_cells = 13",
+            "natives.VI_CREATE_PED_ASYNC",
+        ),
+        ("\"@heading\"", "\"@speed\"", "spawn.ped.template"),
+        (
+            "0 = \"to measure\"",
+            "clear = \"to measure\"",
+            "weather.clear",
+        ),
+    ] {
+        assert!(RAW.contains(from), "{from}");
+        let error = BuildData::parse(&RAW.replacen(from, to, 1)).expect_err(from);
+        assert!(
+            matches!(&error, Error::InvalidField { field: found, .. } if found == field),
+            "{from}: {error}"
+        );
+    }
+}
+
+/// The file of a developer goes first, but only for the build that runs.
+#[test]
+fn a_developer_folder_goes_before_the_embedded_file() {
+    let dir = std::env::temp_dir().join(format!("sixm-build-data-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let config = Gta6Config {
+        build_data_dir: Some(dir.clone()),
+    };
+    let id = committed_id();
+    let load = || BuildData::load(&id, &config);
+    assert_eq!(load().expect("nothing in the folder").label, "1.0.2.1");
+
+    let file = dir.join(format!("{}.toml", id.stem()));
+    let mine = RAW.replacen("label = \"1.0.2.1\"", "label = \"mine\"", 1);
+    std::fs::write(&file, &mine).expect("a file");
+    assert_eq!(load().expect("the file").label, "mine");
+    let players = BuildData::load(&id, &Gta6Config::default());
+    assert_eq!(players.expect("the embedded one").label, "1.0.2.1");
+
+    let other = mine.replacen("codeview_age = 1", "codeview_age = 2", 1);
+    std::fs::write(&file, other).expect("a file");
+    let error = load().expect_err("of another build");
+    assert!(matches!(error, Error::UnknownBuild { .. }), "{error}");
+    std::fs::remove_dir_all(&dir).expect("the folder");
+}
+
+#[test]
+fn seats_are_there_once_all_are_measured() {
+    let data = BuildData::parse(RAW).expect("the committed file");
+    assert_eq!(data.seats, None, "to measure");
+
+    let (before, rest) = RAW.split_once("[seats]").expect("the block");
+    let (_, natives) = rest.split_once("\n\n").expect("the natives");
+    let with = |seats: &str| BuildData::parse(&format!("{before}{seats}\n{natives}"));
+    assert_eq!(with("").expect("no block").seats, None);
+    let measured = "[seats]\ndriver = [-0.4, 0.2, 0.3]\nfront_right = [0.4, 0.2, 0.3]\n\
+                    rear_left = [-0.4, -0.8, 0.3]\nrear_right = [0.4, -0.8, 0.3]\n";
+    let seats = with(measured).expect("measured").seats.expect("four");
+    assert_eq!(seats[0], [-0.4, 0.2, 0.3]);
+    assert_eq!(seats[3], [0.4, -0.8, 0.3]);
+    for (from, to) in [("front_right", "front"), (", 0.3]", "]"), ("0.3]", "nan]")] {
+        let error = with(&measured.replacen(from, to, 1)).expect_err("broken");
+        assert!(matches!(error, Error::InvalidField { .. }), "{error}");
+    }
+}
+
+#[test]
+fn rejects_unknown_schema() {
+    let marker = "headers_sha256 = \"";
+    let start = RAW.find(marker).expect("header hash line") + marker.len();
+    let end = RAW[start..].find('"').expect("closing quote") + start;
+    let to_measure = format!("{}{}{}", &RAW[..start], TO_MEASURE, &RAW[end..]);
+    let error = BuildData::parse(&to_measure).expect_err("to measure must reject");
+    assert!(matches!(error, Error::ToMeasure { .. }), "{error}");
+
+    let unknown = RAW.replacen("schema = 1", "schema = 2", 1);
+    let error = BuildData::parse(&unknown).expect_err("schema 2 must reject");
+    assert!(
+        matches!(
+            error,
+            Error::UnknownSchema {
+                found: 2,
+                expected: 1
+            }
+        ),
+        "{error}"
+    );
+}
+
+fn committed_id() -> BuildId {
+    let identity = BuildData::parse(RAW).expect("the committed file").identity;
+    BuildId {
+        timestamp: identity.timestamp,
+        headers_sha256: identity.headers_sha256,
+        guid: identity.codeview_guid,
+        age: identity.codeview_age,
+    }
+}
+
+/// `raw` with another value in the first line that sets `key`.
+fn replace_first(raw: &str, key: &str, value: &str) -> String {
+    let start = raw.find(&format!("\n{key} = ")).expect(key) + 1;
+    let end = raw[start..].find('\n').expect("a line") + start;
+    format!("{}{key} = {value}{}", &raw[..start], &raw[end..])
+}
+
+fn replace_field(raw: &str, key: &str, value: &str) -> String {
+    let prefix = format!("{key} =");
+    let mut found = false;
+    let out = raw
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with(&prefix) {
+                found = true;
+                format!("{key} = {value}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(found, "field {key} not found");
+    out
+}
+
+#[test]
+fn rejects_id_stem_mismatch() {
+    let wrong = RAW.replacen(
+        "id = \"1794606036-7e4cf638cd8febe3\"",
+        "id = \"1794606037-7e4cf638cd8febe3\"",
+        1,
+    );
+    let error = BuildData::parse(&wrong).expect_err("mismatched id must reject");
+    assert!(
+        matches!(
+            &error,
+            Error::IdMismatch { id, stem }
+                if id == "1794606037-7e4cf638cd8febe3"
+                    && stem == "1794606036-7e4cf638cd8febe3"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn rejects_missing_carrier() {
+    let wrong = replace_field(RAW, "carrier", "\"MISSING_CARRIER\"");
+    let error = BuildData::parse(&wrong).expect_err("missing native must reject");
+    assert!(
+        matches!(
+            &error,
+            Error::InvalidField { field, reason }
+                if field == "tick.carrier" && reason.contains("MISSING_CARRIER")
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn rejects_to_measure_in_scan_fields() {
+    for field in [
+        "min_function_len",
+        "argc_probe",
+        "argc_probe_window",
+        "branch_window",
+        "id_window",
+        "cold_block_min",
+        "min_bound_natives",
+        "expected_natives",
+        "pdata_entries",
+        "scan_time_ms",
+    ] {
+        let wrong = replace_field(RAW, field, &format!("\"{TO_MEASURE}\""));
+        let error = BuildData::parse(&wrong).expect_err("to measure must reject");
+        assert!(
+            matches!(
+                &error,
+                Error::ToMeasure { field: found } if found == &format!("scan.{field}")
+            ),
+            "{field}: {error}"
+        );
+    }
+}
+
+#[test]
+fn rejects_a_signed_hex_id() {
+    for signed in [
+        "+6471F11FF69D8A77",
+        "-6471F11FF69D8A77",
+        "0x+6471F11FF69D8A77",
+    ] {
+        let wrong = RAW.replacen(
+            "id = \"0x6471F11FF69D8A77\"",
+            &format!("id = \"{signed}\""),
+            1,
+        );
+        let error = BuildData::parse(&wrong).expect_err("signed hex id must reject");
+        assert!(
+            matches!(
+                &error,
+                Error::InvalidField { field, .. } if field == "natives.PLAYER_PED_ID.id"
+            ),
+            "{signed}: {error}"
+        );
+    }
+}
+
+#[test]
+fn rejects_mismatched_identity() {
+    let matching = committed_id();
+    let data = BuildData::load_embedded(&matching).expect("known build");
+    assert_eq!(data.id, matching.stem());
+    let later = BuildId {
+        timestamp: matching.timestamp.wrapping_add(1),
+        ..matching
+    };
+    // The same date, but another image.
+    let mut patched = matching;
+    patched.headers_sha256[31] ^= 1;
+    for unknown in [later, patched] {
+        let error = BuildData::load_embedded(&unknown).expect_err("unknown build");
+        assert!(matches!(error, Error::UnknownBuild { .. }), "{error}");
+        assert!(error.to_string().contains("known builds"), "{error}");
+    }
+}

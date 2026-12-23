@@ -4,7 +4,6 @@
 //! `SIXM_GAME_IMAGE=<path to the game image> cargo test -p sixm-gta6 --release --test real_image
 //! -- --ignored --nocapture`. The path may name the game executable or the copy a layer prepares
 //! in its `cache/images` folder.
-#![cfg(windows)]
 
 use std::time::Instant;
 
