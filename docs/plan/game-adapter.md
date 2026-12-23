@@ -456,6 +456,8 @@ GET_ID_OF_THIS_THREAD   = { id = "0x9410969FAAADA3CB", args_cells = 0,  returns_
 DOES_ENTITY_EXIST       = { id = "0xD1F0E9882BD42914", args_cells = 2,  returns_cells = 1, confidence = "reference", source = "natives.h:966" }
 DELETE_ENTITY           = { id = "0x42E65B68B32C7387", args_cells = 1,  returns_cells = 0, confidence = "reference", source = "natives.h:960" }
 IS_ENTITY_DEAD          = { id = "0x18AFB44582A4E077", args_cells = 2,  returns_cells = 1, confidence = "reference", source = "natives.h:1082" }
+GET_ENTITY_HEALTH       = { id = "0x158C3F087DC97878", args_cells = 2,  returns_cells = 1, confidence = "reference", source = "natives.h:996" }
+SET_ENTITY_HEALTH       = { id = "0x742054EA53D89812", args_cells = 7,  returns_cells = 0, confidence = "reference", source = "natives.h:1160" }
 GET_ENTITY_COORDS       = { id = "0x6C660BB25792A0F9", args_cells = 3,  returns_cells = 2, confidence = "reference", source = "natives.h:990" }
 GET_ENTITY_HEADING      = { id = "0x91D0AAF83DCF226A", args_cells = 2,  returns_cells = 1, confidence = "reference", source = "natives.h:994" }
 GET_ENTITY_SPEED        = { id = "0x5ACC207E04945AEF", args_cells = 2,  returns_cells = 1, confidence = "reference", source = "natives.h:1020" }
@@ -468,6 +470,7 @@ GET_VEHICLE_PED_IS_ENTERING = { id = "0x27C85A0306D96E51", args_cells = 3, retur
 IS_PED_IN_ANY_VEHICLE   = { id = "0xE2DA35F466854298", args_cells = 5,  returns_cells = 1, confidence = "reference", source = "natives.h:3571" }
 GET_PED_IN_VEHICLE_SEAT = { id = "0x8F49AC9944BF22DD", args_cells = 3,  returns_cells = 2, confidence = "reference", source = "natives.h:7056" }
 SET_PED_INTO_VEHICLE    = { id = "0x61E3F9C208A4F29D", args_cells = 5,  returns_cells = 0, confidence = "reference", source = "natives.h:3775" }
+GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS = { id = "0xEA19D1F9563AA0E3", args_cells = 2, returns_cells = 1, confidence = "reference", source = "natives.h:7084" }
 # movement and animation state
 GET_PED_DESIRED_MOVE_BLEND_RATIO = { id = "0x357AEC127AE82B59", args_cells = 2, returns_cells = 1, confidence = "reference", source = "natives.h:6202" }
 IS_ENTITY_PLAYING_ANIM  = { id = "0x593B6EB7211B62A3", args_cells = 5,  returns_cells = 1, confidence = "reference", source = "natives.h:1094" }
@@ -804,6 +807,16 @@ Rules:
 - **Delete.** Stop moving, wait out any in-flight create for that entity, `DELETE_ENTITY`, then
   confirm with `DOES_ENTITY_EXIST` for up to 60 frames (*initial, tune in M2*); an entity that
   survives that is logged and left alone, never deleted twice.
+- **What SixM knows** (`entity.rs`). Only the local ped and what a spawn handed out can be named. A
+  handle nobody handed out is `UnknownEntity`, so there is no create in flight a delete could meet. An
+  entity is looked for with `DOES_ENTITY_EXIST` once in every tick in which it is used, because a native
+  that gets the handle of one that is gone may crash the game.
+- **A seated ped** is left alone by `sixm-client-core`, which does not call `set_position` while the
+  server has it in a vehicle. `set_position` itself takes a ped out of its vehicle: that is how it gets
+  out.
+- **A look at it in the game.** `SIXM_TOUR=<ped model>,<vehicle model>` (64-bit keys, `0x...`) makes the
+  client create both before the player, move them, seat the ped, take it out and delete both, with two
+  seconds and a line in the log for each step (`sixm-host::tour`).
 
 A spawned entity is not usable by other systems until the machine reaches `Done` and
 `DOES_ENTITY_EXIST` agrees; handles are assumed valid for the life of the entity, which is
@@ -1314,7 +1327,7 @@ Byte sizes that matter:
 | `EntityHandle` | 16 | two cells |
 | `NativeVector3` | 16 | `f32` × 4, x and y share the first cell |
 | `PlayerState` | 64 | 16 position and heading, 16 velocity, 8 animation, 16 vehicle, 8 seat and flags |
-| build data file | ~8 KiB | 27 natives, ~40 scalars, comments; estimate, no file written yet |
+| build data file | ~8 KiB | 30 natives, ~40 scalars, comments; estimate, no file written yet |
 
 Build data schema and the filled 1.0.2.1 example: §7.2 and §7.3. Files live at
 `data/builds/<build-id>.toml`; the committed 1.0.2.1 file carries the

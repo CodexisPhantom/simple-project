@@ -1,29 +1,79 @@
 //! The game as the core crates see it (game-adapter.md §11).
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sixm_game_api::{
-    Camera, EntityHandle, Error, Player, PlayerState, Result, Seat, SpawnId, SpawnStatus, Vec3,
+    Camera, EntityHandle, EntityKind, Error, ModelKey, Ped, PedRequest, Player, PlayerState,
+    Result, Seat, SpawnId, SpawnStatus, Vec3, Vehicle, VehicleRequest, World,
 };
 
+use crate::build_data::Slot;
 use crate::camera;
+use crate::entity::{Entities, PLACES, View, check_heading, check_position};
 use crate::invoker::Invoker;
 use crate::raw::Process;
 use crate::spawn::{SpawnRequest, Spawner};
 
+/// Ticks in which a deleted entity has to be gone (initial).
+const FAREWELL: u64 = 60;
+
 /// The running game. It answers during a tick, on the script thread, and refuses at any other time.
 pub struct Gta6Game<P> {
+    shared: Arc<Shared<P>>,
+    /// One view of each place, for the traits to borrow.
+    views: Box<[View<P>]>,
+}
+
+/// What the game and the views of its entities work with.
+pub(crate) struct Shared<P> {
     /// Only the script thread takes it for longer than a refusal, so nobody waits.
-    invoker: Mutex<Invoker<P>>,
-    spawner: Mutex<Spawner>,
+    state: Mutex<State<P>>,
+}
+
+pub(crate) struct State<P> {
+    pub invoker: Invoker<P>,
+    pub entities: Entities,
+    spawner: Spawner,
+    leaving: VecDeque<Leaving>,
+    /// How many of them were not looked at in this tick yet.
+    left: usize,
+    tick: u64,
+}
+
+/// An entity that is to go.
+struct Leaving {
+    entity: EntityHandle,
+    /// The tick in which the game was told.
+    told: Option<u64>,
+}
+
+impl<P> Shared<P> {
+    pub fn state(&self) -> MutexGuard<'_, State<P>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl<P: Process> Gta6Game<P> {
     /// The game that `invoker` calls and in which `spawner` creates.
     pub fn new(invoker: Invoker<P>, spawner: Spawner) -> Self {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                invoker,
+                entities: Entities::new(),
+                spawner,
+                leaving: VecDeque::new(),
+                left: 0,
+                tick: 0,
+            }),
+        });
+        let view = |place| View {
+            place,
+            game: Arc::clone(&shared),
+        };
         Self {
-            invoker: Mutex::new(invoker),
-            spawner: Mutex::new(spawner),
+            views: (0..PLACES).map(view).collect(),
+            shared,
         }
     }
 
@@ -32,53 +82,175 @@ impl<P: Process> Gta6Game<P> {
     /// # Safety
     /// As for [`Invoker::enter`].
     pub unsafe fn enter(&self) {
+        let state = &mut *self.shared.state();
         // SAFETY: the caller is in the detour of the carrier.
-        unsafe { self.invoker().enter() };
-        self.spawner().next_tick();
+        unsafe { state.invoker.enter() };
+        state.tick += 1;
+        state.left = state.leaving.len();
+        state.entities.next_tick();
+        state.spawner.next_tick();
     }
 
     /// The tick ends.
     pub fn leave(&self) {
-        self.invoker().leave();
+        self.shared.state().invoker.leave();
     }
 
-    /// Asks for an entity. [`Self::spawn_status`] tells when it is there.
+    /// Asks for an entity. `spawn_status` tells when it is there.
     pub fn spawn(&self, request: SpawnRequest) -> Result<SpawnId> {
-        let Vec3 { x, y, z } = request.position;
-        if ![x, y, z, request.heading.0].iter().all(|it| it.is_finite()) {
-            return Err(Error::InvalidArgument("a position that is not finite"));
-        }
+        check_position(request.position)?;
+        check_heading(request.heading)?;
         // The game has 64-bit keys, and the reference types them as 32. A cut one names no model, or
         // another one.
         if request.model.0 >> 32 == 0 {
             return Err(Error::InvalidArgument("a model key without its upper half"));
         }
-        let id = self.spawner().spawn(request);
-        id.ok_or(Error::NotReady("room for another spawn"))
-    }
-
-    /// How far a spawn is.
-    pub fn spawn_status(&self, id: SpawnId) -> SpawnStatus {
-        self.spawner().status(id)
+        let state = &mut *self.shared.state();
+        // Each needs a place when it is there, and the first one is for the local ped.
+        let has_place = state.entities.len() + state.spawner.len() + 1 < PLACES;
+        let id = has_place.then(|| state.spawner.spawn(request)).flatten();
+        id.ok_or(Error::NotReady("room for another entity"))
     }
 
     /// How many spawns have a step to do in this tick.
     pub fn waiting_spawns(&self) -> usize {
-        self.spawner().waiting()
+        self.shared.state().spawner.waiting()
     }
 
     /// The next of them does it.
     pub fn step_spawn(&self) {
-        self.spawner().step_next(&mut self.invoker());
+        let state = &mut *self.shared.state();
+        if let Some((kind, entity)) = state.spawner.step_next(&mut state.invoker) {
+            state.entities.add(kind, entity);
+        }
     }
 
-    fn invoker(&self) -> MutexGuard<'_, Invoker<P>> {
-        self.invoker.lock().unwrap_or_else(PoisonError::into_inner)
+    /// How many deleted entities have to be looked at in this tick.
+    pub fn waiting_deletes(&self) -> usize {
+        self.shared.state().left
     }
 
-    /// Taken before the invoker by whoever needs both.
-    fn spawner(&self) -> MutexGuard<'_, Spawner> {
-        self.spawner.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Tells the game to take the next of them away, or looks whether it did.
+    pub fn step_delete(&self) {
+        let state = &mut *self.shared.state();
+        state.left = state.left.saturating_sub(1);
+        let Some(mut leaving) = state.leaving.pop_front() else {
+            return;
+        };
+        let entity = leaving.entity;
+        let result = match leaving.told {
+            None => {
+                leaving.told = Some(state.tick);
+                state.invoker.delete(entity).map(|()| true)
+            }
+            Some(_) => state.invoker.exists(entity),
+        };
+        match result {
+            Ok(false) => tracing::debug!(?entity, "deleted"),
+            Ok(true)
+                if leaving
+                    .told
+                    .is_some_and(|told| state.tick - told < FAREWELL) =>
+            {
+                state.leaving.push_back(leaving);
+            }
+            // The handle may be that of another entity by now, so it is not deleted again.
+            Ok(true) => tracing::warn!(?entity, "a deleted entity is still there, and stays"),
+            Err(error) => tracing::warn!(?entity, %error, "not deleted"),
+        }
+    }
+
+    fn view(&self, entity: EntityHandle, of: EntityKind) -> Result<&View<P>> {
+        let state = &mut *self.shared.state();
+        let (place, kind) = state.entities.find(&mut state.invoker, entity)?;
+        if kind != of {
+            return Err(Error::InvalidArgument("an entity of the other kind"));
+        }
+        Ok(&self.views[place])
+    }
+}
+
+impl<P: Process> World for Gta6Game<P> {
+    fn entity(&self, handle: EntityHandle) -> Option<EntityKind> {
+        let state = &mut *self.shared.state();
+        let found = state.entities.find(&mut state.invoker, handle);
+        found.ok().map(|(_, kind)| kind)
+    }
+
+    fn ped(&self, handle: EntityHandle) -> Result<&dyn Ped> {
+        Ok(self.view(handle, EntityKind::Ped)?)
+    }
+
+    fn vehicle(&self, handle: EntityHandle) -> Result<&dyn Vehicle> {
+        Ok(self.view(handle, EntityKind::Vehicle)?)
+    }
+
+    fn request_model(&self, model: ModelKey) -> Result<()> {
+        Ok(self.shared.state().invoker.request_model(model)?)
+    }
+
+    fn spawn_ped(&self, request: PedRequest) -> Result<SpawnId> {
+        let PedRequest {
+            model,
+            position,
+            heading,
+        } = request;
+        self.spawn(SpawnRequest {
+            kind: EntityKind::Ped,
+            model,
+            position,
+            heading,
+        })
+    }
+
+    fn spawn_vehicle(&self, request: VehicleRequest) -> Result<SpawnId> {
+        let VehicleRequest {
+            model,
+            position,
+            heading,
+        } = request;
+        self.spawn(SpawnRequest {
+            kind: EntityKind::Vehicle,
+            model,
+            position,
+            heading,
+        })
+    }
+
+    fn spawn_status(&self, id: SpawnId) -> SpawnStatus {
+        self.shared.state().spawner.status(id)
+    }
+
+    /// From now on nobody knows the entity. It leaves the world in this tick or a later one.
+    fn delete(&self, handle: EntityHandle) -> Result<()> {
+        let state = &mut *self.shared.state();
+        let (place, _) = state.entities.find(&mut state.invoker, handle)?;
+        state.entities.remove(place);
+        state.leaving.push_back(Leaving {
+            entity: handle,
+            told: None,
+        });
+        state.left += 1;
+        Ok(())
+    }
+
+    /// Not measured yet (game-adapter.md §14.1), like the two below.
+    fn suppress_single_player_state(&self) -> Result<()> {
+        Err(not_measured(Slot::AmbientPeds))
+    }
+
+    fn set_time_of_day(&self, _: u16) -> Result<()> {
+        Err(not_measured(Slot::SetTimeOfDay))
+    }
+
+    fn set_weather(&self, _: u16) -> Result<()> {
+        Err(not_measured(Slot::SetWeather))
+    }
+}
+
+fn not_measured(slot: Slot) -> Error {
+    Error::NotInBuild {
+        native: slot.name(),
     }
 }
 
@@ -90,117 +262,32 @@ fn local_ped<P: Process>(invoker: &mut Invoker<P>) -> Result<EntityHandle> {
 
 impl<P: Process> Player for Gta6Game<P> {
     fn ped(&self) -> Result<EntityHandle> {
-        local_ped(&mut self.invoker())
+        local_ped(&mut self.shared.state().invoker)
     }
 
     fn state(&self) -> Result<PlayerState> {
-        let mut invoker = self.invoker();
-        let ped = local_ped(&mut invoker)?;
+        let invoker = &mut self.shared.state().invoker;
+        let ped = local_ped(invoker)?;
         Ok(invoker.player_state(ped)?)
     }
 
     fn in_vehicle(&self) -> Result<Option<(EntityHandle, Seat)>> {
-        let mut invoker = self.invoker();
-        let ped = local_ped(&mut invoker)?;
+        let invoker = &mut self.shared.state().invoker;
+        let ped = local_ped(invoker)?;
         Ok(invoker.seat_of(ped)?)
     }
 }
 
 impl<P: Process> Camera for Gta6Game<P> {
     fn position(&self) -> Result<Vec3> {
-        Ok(self.invoker().camera_coords()?)
+        Ok(self.shared.state().invoker.camera_coords()?)
     }
 
     fn forward(&self) -> Result<Vec3> {
-        Ok(camera::direction(self.invoker().camera_rotation()?))
+        let rotation = self.shared.state().invoker.camera_rotation()?;
+        Ok(camera::direction(rotation))
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::build_data::BuildData;
-    use crate::cell::vector;
-    use crate::spawn::SpawnMetrics;
-    use crate::test_support::{PlainNative, RAW};
-    use sixm_game_api::{EntityKind, Heading, ModelKey};
-    use sixm_telemetry::SystemClock;
-    use sixm_telemetry::metrics::Registry;
-    use std::sync::Arc;
-
-    fn game(natives: &[(&str, PlainNative)]) -> Gta6Game<crate::test_support::FakeProcess> {
-        let data = BuildData::parse(RAW).expect("the committed file");
-        let metrics = SpawnMetrics::register(&Registry::new()).expect("new names");
-        let spawner = Spawner::new(&data, 0..1, metrics, Arc::new(SystemClock));
-        Gta6Game::new(crate::test_support::game(natives), spawner)
-    }
-
-    #[test]
-    fn truncated_model_key_is_detected() {
-        let game = game(&[]);
-        let request = |model| SpawnRequest {
-            kind: EntityKind::Vehicle,
-            model: ModelKey(model),
-            position: Vec3::default(),
-            heading: Heading(0.0),
-        };
-        let error = Error::InvalidArgument("a model key without its upper half");
-        assert_eq!(game.spawn(request(0x3f95_9856)), Err(error));
-        assert!(game.spawn(request(0x6b13_b6b4_3f95_9856)).is_ok());
-    }
-
-    #[test]
-    fn a_spawn_waits_for_its_tick() {
-        let game = game(&[("REQUEST_MODEL", |_, _| {})]);
-        let mut request = SpawnRequest {
-            kind: EntityKind::Ped,
-            model: ModelKey(0x6b13_b6b4_3f95_9856),
-            position: Vec3::default(),
-            heading: Heading(0.0),
-        };
-        let id = game.spawn(request).expect("there is room");
-        assert_eq!(game.waiting_spawns(), 0);
-        // SAFETY: the natives are the ones of the test.
-        unsafe { game.enter() };
-        assert_eq!(game.waiting_spawns(), 1);
-        game.step_spawn();
-        assert_eq!(game.waiting_spawns(), 0);
-        assert_eq!(game.spawn_status(id), SpawnStatus::Pending);
-        request.position.x = f32::NAN;
-        let error = Error::InvalidArgument("a position that is not finite");
-        assert_eq!(game.spawn(request), Err(error));
-    }
-
-    #[test]
-    fn without_a_ped_or_a_tick_the_player_is_not_ready() {
-        let game = game(&[("PLAYER_PED_ID", |_, _| {})]);
-        assert_eq!(game.state(), Err(Error::NotReady("the local ped")));
-        assert_eq!(game.in_vehicle(), Err(Error::NotReady("the local ped")));
-        game.leave();
-        let error = Error::NotReady("the script thread of the game");
-        assert_eq!(Player::ped(&game), Err(error));
-    }
-
-    #[test]
-    fn the_camera_is_the_one_the_player_looks_through() {
-        let game = game(&[
-            ("GET_FINAL_RENDERED_CAM_COORD", |args, ret| {
-                assert!(args.is_empty());
-                ret[..2].copy_from_slice(&vector(Vec3 {
-                    x: 7.0,
-                    y: 8.0,
-                    z: 9.0,
-                }));
-            }),
-            ("GET_FINAL_RENDERED_CAM_ROT", |args, ret| {
-                assert_eq!(args, [2]);
-                ret[..2].copy_from_slice(&vector(Vec3 {
-                    x: 90.0,
-                    ..Vec3::default()
-                }));
-            }),
-        ]);
-        assert_eq!(game.position().map(|it| it.z), Ok(9.0));
-        assert_eq!(game.forward().map(|it| it.z), Ok(1.0));
-    }
-}
+mod tests;
