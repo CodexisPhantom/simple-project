@@ -1373,6 +1373,22 @@ At 20 000 servers nothing breaks. The browser is what would first: a page reads 
 and most of the CPU of the database grow with the list, while a heartbeat takes as long as before. The run of
 30 minutes (`SIXM_LOADTEST_SECS=1800`) is still to be done by hand.
 
+**M8 exit run.** The half without the launcher and the game is one test, `cargo test -p sixm-central --test
+exit_run`, over HTTP against real services and a database. Each part of the criterion in
+[milestones.md](milestones.md) and where it is checked:
+
+| Criterion | Checked by |
+|---|---|
+| A player registers and logs in | `exit_run`: account, code from the outbox, login, refresh |
+| They see a licensed server in the browser | `exit_run`: one server on the page, with its key |
+| They join it with a join ticket | `exit_run`: a ticket of 163 bytes, admitted once and refused the second time |
+| A server without a license is capped at 8 | `exit_run`: the eighth player gets in, the ninth does not |
+| It is absent from the list | `exit_run`: no license, no ticket; `browser::tests::unlicensed_absent` |
+| A revoked license delists within one heartbeat | `exit_run`: off the page and no ticket at once, "revoked" in the answer to the next heartbeat, then developer mode |
+
+Not done: the run by hand with the launcher and the game, its two times with a stopwatch, and the search for
+credentials in the logs of it.
+
 ### 7. Spike dependencies
 
 - **M1 spike 6 (outbound networking from the DLL under larp, R3).** No services call is made from the game
