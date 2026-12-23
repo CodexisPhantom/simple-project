@@ -49,10 +49,14 @@ fn render_page(source: &Source<'_>, interface: &Interface) -> String {
         "{HEADER}\n\n# {}\n\n{docs}\n\nSide: {sides}.\n",
         interface.name
     );
-    let mut functions = functions(interface);
-    functions.sort_by_key(|it| source.script_name(interface, it));
-    for function in functions {
-        let name = source.script_name(interface, function);
+    let functions = functions(interface);
+    let named = functions.into_iter().flat_map(|function| {
+        let names = source.script_names(interface, function).into_iter();
+        names.map(move |name| (name, function))
+    });
+    let mut named: Vec<_> = named.collect();
+    named.sort_by_key(|(name, _)| *name);
+    for (name, function) in named {
         let (params, answer) = signature(function);
         let docs = one_line(&function.docs);
         output.push_str(&format!(

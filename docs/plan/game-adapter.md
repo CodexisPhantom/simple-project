@@ -644,7 +644,7 @@ refuse, and no method takes a native id.
 |---|---|---|
 | `Game` | The running game: entry to everything else | `world()`, `player()`, `input()`, `camera()`, `tick()`, `frame()` |
 | `World` | The world around the local player: entity lookup, model availability, entity creation, single-player suppression, environment | `entity(handle)`, `ped(handle)`, `vehicle(handle)`, `request_model`, `spawn_ped`, `spawn_vehicle`, `delete`, `suppress_single_player_state`, `set_time_of_day`, `set_weather` |
-| `Entity` | Anything with a position and a handle | `handle`, `exists`, `position`, `heading`, `set_position`, `set_heading`, `speed`, `is_dead` |
+| `Entity` | Anything with a position and a handle | `handle`, `exists`, `position`, `heading`, `set_position`, `set_heading`, `speed`, `velocity`, `health`, `set_health`, `is_dead` |
 | `Ped` | A character | `is_in_vehicle`, `vehicle`, `seat`, `movement`, `animation`, `put_in_vehicle` |
 | `Vehicle` | A drivable entity | `driver`, `occupant(seat)`, `seat_count` |
 | `Player` | The local player | `ped()`, `state()`, `in_vehicle()` |
@@ -1200,6 +1200,9 @@ pub trait Entity: Send + Sync {
     fn set_position(&self, position: Vec3) -> Result<()>;
     fn set_heading(&self, heading: Heading) -> Result<()>;
     fn speed(&self) -> Result<f32>;
+    fn velocity(&self) -> Result<Vec3>;
+    fn health(&self) -> Result<f32>;
+    fn set_health(&self, health: f32) -> Result<()>;
     fn is_dead(&self) -> Result<bool>;
 }
 

@@ -15,6 +15,8 @@ sixm-common = { path = "../common", version = "0.1.0" }
 sixm-game-api = { path = "../game-api", version = "0.1.0" }
 sixm-net = { path = "../net", version = "0.1.0" }
 sixm-proto = { path = "../proto", version = "0.1.0" }
+sixm-scripting = { path = "../scripting", version = "0.1.0" }
+sixm-security = { path = "../security", version = "0.1.0" }
 sixm-sync = { path = "../sync", version = "0.1.0" }
 sixm-telemetry = { path = "../telemetry", version = "0.1.0" }
 
@@ -23,6 +25,7 @@ criterion = { workspace = true }
 rcgen = { workspace = true }
 tokio = { workspace = true }
 sixm-game-api = { path = "../game-api", version = "0.1.0", features = ["fake"] }
+sixm-resources = { path = "../resources", version = "0.1.0" }
 sixm-world = { path = "../world", version = "0.1.0" }
 
 [lints]

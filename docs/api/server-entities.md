@@ -16,6 +16,16 @@ Creates a replicated ped or vehicle in the server world. Needs game.spawn.
 
 Capability: `game.spawn`.
 
+## CreateVehicle
+
+```luau
+CreateVehicle(request: SpawnRequest): EntityId
+```
+
+Creates a replicated ped or vehicle in the server world. Needs game.spawn.
+
+Capability: `game.spawn`.
+
 ## DeleteEntity
 
 ```luau

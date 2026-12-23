@@ -44,6 +44,10 @@ name = "state"
 harness = false
 
 [[bench]]
+name = "tick"
+harness = false
+
+[[bench]]
 name = "vm"
 harness = false
 

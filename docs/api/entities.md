@@ -9,10 +9,22 @@ Side: server and client.
 ## CreatePed
 
 ```luau
-CreatePed(request: SpawnRequest): SpawnTicket
+CreatePed(request: SpawnRequest): EntityId
 ```
 
-Asks the game to spawn something locally. Returns a ticket immediately. Local-only: the result is a game-local handle, never an entity-id, and the entity never replicates (networking.md §7.7, ADR-0031).
+Spawns something in this game only, which never replicates (networking.md §7.7, ADR-0031). The host answers with a ticket at once, and the script goes on once the game made it, so it has to be in a thread.
+
+Capability: `game.spawn`.
+
+On a server this name is the one of [server-entities](server-entities.md).
+
+## CreateVehicle
+
+```luau
+CreateVehicle(request: SpawnRequest): EntityId
+```
+
+Spawns something in this game only, which never replicates (networking.md §7.7, ADR-0031). The host answers with a ticket at once, and the script goes on once the game made it, so it has to be in a thread.
 
 Capability: `game.spawn`.
 
@@ -106,7 +118,7 @@ Capability: `game.read`.
 GetSpawnStatus(ticket: SpawnTicket): SpawnStatus
 ```
 
-Polls a spawn request.
+How far a spawn is. CreatePed and CreateVehicle ask for the script. A spawn that is over is told once.
 
 Capability: `game.spawn`.
 

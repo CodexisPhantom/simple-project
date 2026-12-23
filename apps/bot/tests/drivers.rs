@@ -342,6 +342,12 @@ fn story(out: &str, bot: usize) -> String {
     String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
 }
 
+/// Whether a bot stayed for as long as it was asked to. A slow machine ends its last tick late.
+fn stayed(bot: &Value, asked: f64) -> bool {
+    let lasted = bot["duration_s"].as_f64();
+    lasted.is_some_and(|it| (asked..asked + 1.0).contains(&it))
+}
+
 /// A flood lasts for 20 s before the server ends it.
 #[test]
 fn modified_clients_do_no_harm() {
@@ -373,7 +379,7 @@ fn modified_clients_do_no_harm() {
     // An old update is no news, and no offence either.
     assert!(replay["cheats"].as_u64() > Some(600), "{replay}");
     for (index, bot) in [(1, &honest), (3, &replay)] {
-        assert_eq!(bot["duration_s"], 25.0);
+        assert!(stayed(bot, 25.0), "{bot}");
         // On a slow machine it can be silent for too long, which is no fault of the others.
         assert_eq!(bot["take_backs"], bot["silences"], "{bot}");
         assert!(
@@ -413,7 +419,7 @@ fn net_events_have_a_rate_and_a_schema() {
         [1, 2, 3, 4].map(|bot| json(&format!("{out}/bot-{bot}/summary.json")));
 
     for bot in [&ann, &bob] {
-        assert_eq!(bot["duration_s"], 8.0);
+        assert!(stayed(bot, 8.0), "{bot}");
         let [sent, echoed] = ["events_out", "events_in"].map(|name| bot[name].as_u64());
         let (sent, echoed) = (sent.expect("a count"), echoed.expect("a count"));
         assert!((400..=512).contains(&sent), "{bot}");

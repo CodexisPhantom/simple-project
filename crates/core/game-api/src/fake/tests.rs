@@ -227,6 +227,7 @@ fn the_driver_moves_the_vehicle_and_all_in_it() {
     assert_eq!(vehicle.speed(), Ok(DRIVE_SPEED));
     for ped in [me, other] {
         assert_eq!(ped.position(), Ok(there));
+        assert_eq!(ped.velocity(), Ok(there), "a second of it");
     }
 
     // Who captured the input holds nothing down.
@@ -264,6 +265,10 @@ fn nonsense_is_refused() {
     let me = me.expect("a ped");
     assert!(me.set_position(nowhere).is_err());
     assert!(me.set_heading(Heading(f32::INFINITY)).is_err());
+    assert!(me.set_health(f32::NAN).is_err());
+    assert_eq!(me.health(), Ok(HEALTH));
+    me.set_health(20.0).expect("valid");
+    assert_eq!(me.health(), Ok(20.0));
     assert!(game.set_time_of_day(1_440).is_err());
     game.set_time_of_day(1_439).expect("valid");
     game.set_weather(3).expect("valid");

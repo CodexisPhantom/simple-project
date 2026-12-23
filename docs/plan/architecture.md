@@ -56,7 +56,7 @@ operator names explicitly in config; a resource can never name a path outside it
 | `sixm-sync` | core | ownership, interest, snapshots, deltas, interpolation | M4 |
 | `sixm-world` | core | server world state, structure of arrays | M3/M4 |
 | `sixm-game-api` | core | game traits in game terms | M2 |
-| `sixm-client-core` | core | client logic on game-api, net, sync, proto | M3/M4 |
+| `sixm-client-core` | core | client logic on game-api, net, sync, proto, scripting | M3/M4 |
 | `sixm-security` | core | tokens, event schemas, rate limits | M3 |
 | `sixm-resources` | core | resource packages, manifest, signing | M6 |
 | `sixm-scripting` | core | mlua host, generated glue, capabilities, profiler | M6 |

@@ -30,6 +30,8 @@ pub(super) struct Body {
     pub position: Vec3,
     pub heading: Heading,
     pub speed: f32,
+    pub velocity: Vec3,
+    pub health: f32,
     pub movement: MovementState,
     /// The vehicle a ped sits in.
     pub seat: Option<(EntityHandle, Seat)>,
@@ -108,7 +110,7 @@ impl State {
         let Some(body) = self.find(vehicle).ok().and_then(|it| self.body_mut(it)) else {
             return;
         };
-        body.speed = speed;
+        (body.speed, body.velocity) = (speed, velocity);
         if speed == 0.0 {
             return;
         }
@@ -192,7 +194,30 @@ impl Entity for FakeEntity {
         self.read(|_, body| body.speed)
     }
 
-    /// Nothing dies here.
+    fn velocity(&self) -> Result<Vec3> {
+        self.read(|state, body| {
+            let vehicle = body.seat.and_then(|(vehicle, _)| state.find(vehicle).ok());
+            let vehicle = vehicle.and_then(|index| state.body(index));
+            vehicle.unwrap_or(body).velocity
+        })
+    }
+
+    fn health(&self) -> Result<f32> {
+        self.read(|_, body| body.health)
+    }
+
+    fn set_health(&self, health: f32) -> Result<()> {
+        if !health.is_finite() {
+            return Err(Error::InvalidArgument("a health that is not finite"));
+        }
+        let mut state = lock(&self.state);
+        let handle = state.handle(self.index);
+        let body = state.body_mut(self.index);
+        body.ok_or(Error::UnknownEntity(handle))?.health = health;
+        Ok(())
+    }
+
+    /// Nothing dies here, whatever its health.
     fn is_dead(&self) -> Result<bool> {
         self.read(|_, _| false)
     }

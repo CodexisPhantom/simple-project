@@ -76,6 +76,14 @@ impl<'a> Source<'a> {
         entry.map_or("", |entry| entry.value.as_str())
     }
 
+    /// Every name of a function, the one of [`Self::script_name`] first. The glue of the host makes
+    /// `CreateVehicle` of the same function as `CreatePed`.
+    pub fn script_names(&self, interface: &Interface, function: &Function) -> Vec<&'a str> {
+        let name = self.script_name(interface, function);
+        let other = (name == "CreatePed").then_some("CreateVehicle");
+        std::iter::once(name).chain(other).collect()
+    }
+
     /// What a script calls a field, literal or arm.
     pub fn member_name(&self, type_name: &str, member: &str) -> String {
         type_defs::member_name(self.names, type_name, member).unwrap_or_default()

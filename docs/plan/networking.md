@@ -974,6 +974,9 @@ crates/core/client/src/
   pace.rs            which frames of the game simulate a tick
   metrics.rs         ClientMetrics: entities, snapshot sizes and the rates of the link
   queue.rs           SPSC queues between the net thread and the game thread
+  script.rs          ClientScripts: the scripts of this client, one tick per game frame
+  script/game.rs     what they reach of the game, and the ids they know its entities by
+  script/spawns.rs   the entities they make: in line, in the game's hands, there
 
 apps/bot/src/
   main.rs            wiring only
