@@ -105,14 +105,15 @@ impl IntoResponse for Refusal {
 type Answer<T> = std::result::Result<T, Refusal>;
 pub(crate) type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 
-/// What a session row keeps about who asked.
-struct Caller {
-    ip: Option<String>,
+/// What a row keeps about who asked.
+pub(crate) struct Caller {
+    /// The network it asked from.
+    pub(crate) ip: Option<String>,
     user_agent: Option<String>,
 }
 
 impl Caller {
-    fn new(extensions: &Extensions, headers: &HeaderMap) -> Self {
+    pub(crate) fn new(extensions: &Extensions, headers: &HeaderMap) -> Self {
         let peer = extensions.get::<ConnectInfo<SocketAddr>>();
         let agent = headers.get(header::USER_AGENT);
         Self {

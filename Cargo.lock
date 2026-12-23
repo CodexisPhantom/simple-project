@@ -5081,6 +5081,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.4",
  "serde",
+ "sha2",
  "sixm-common",
  "sixm-net",
  "sixm-proto",

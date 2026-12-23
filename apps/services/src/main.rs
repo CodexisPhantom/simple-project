@@ -137,6 +137,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    state.spawn_sweeper();
     let router = build_router(state).into_make_service_with_connect_info::<SocketAddr>();
     if let Err(error) = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
