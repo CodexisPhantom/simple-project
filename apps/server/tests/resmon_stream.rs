@@ -7,7 +7,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use common::{Server, write};
+use common::{Server, give_time, write};
 use sixm_resources::{ResourceName, Template, scaffold};
 use sixm_scripting::ResourceProfile;
 
@@ -58,6 +58,7 @@ fn every_template_of_the_cli_runs() {
         let _ = std::fs::remove_dir_all(&root);
         let name = ResourceName::parse("made").expect("a name");
         scaffold(&root, &name, template).expect("written");
+        give_time(&root);
         let arguments = ["--resource", root.to_str().expect("UTF-8")];
         let mut server = Server::with_arguments(tag, &arguments, |_| {});
         server.logs("made 0.1.0 started");
