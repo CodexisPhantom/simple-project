@@ -8,11 +8,12 @@ use std::mem::zeroed;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES,
     ERROR_SHARING_VIOLATION, ERROR_SUCCESS, ERROR_USER_MAPPED_FILE, GENERIC_ALL, GENERIC_WRITE,
-    HANDLE, INVALID_HANDLE_VALUE, LocalFree, PSID,
+    HANDLE, INVALID_HANDLE_VALUE, LocalFree, PSID, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
@@ -36,7 +37,7 @@ use windows_sys::Win32::System::SystemServices::{
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 
 /// Everything that lets somebody change what is in a folder, or who may.
@@ -228,6 +229,24 @@ pub(crate) fn running(exe_name: &str, root: &Path) -> io::Result<Option<u32>> {
     match io::Error::last_os_error() {
         error if error.raw_os_error() == Some(ERROR_NO_MORE_FILES.cast_signed()) => Ok(None),
         error => Err(error),
+    }
+}
+
+/// Waits until a process of this user has ended, and returns whether it has.
+pub(crate) fn wait_for_end(pid: u32, patience: Duration) -> io::Result<bool> {
+    // SAFETY: the call takes numbers and returns a handle, zero when it fails.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if process == 0 {
+        // It is gone, or somebody else has the number by now.
+        return Ok(true);
+    }
+    let process = Handle(process);
+    let patience = u32::try_from(patience.as_millis()).unwrap_or(u32::MAX - 1);
+    // SAFETY: the handle is open.
+    match unsafe { WaitForSingleObject(process.0, patience) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(io::Error::last_os_error()),
     }
 }
 
