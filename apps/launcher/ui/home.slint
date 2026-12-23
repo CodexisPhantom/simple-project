@@ -243,6 +243,8 @@ component Strip inherits Arriving {
         Version {
             name: @tr("Launcher");
             of: root.versions.launcher;
+            action: root.can-update && root.versions.launcher.verdict == Verdict.newer-available ? @tr("Update") : "";
+            acted => { root.update(); }
         }
         Version {
             name: @tr("Client");
