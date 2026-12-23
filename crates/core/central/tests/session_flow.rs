@@ -226,13 +226,14 @@ async fn ten_failures_lock_the_account_and_the_lock_ends() {
         return;
     };
     it.verify_email().await;
-    let wrong = it.login(&it.email, "wrong password").await;
+    // Not ten logins in a row: a quarter of an hour has room for five.
+    it.change("failed_attempts = 9").await;
     // A good login starts the count again.
     assert_eq!(it.login(&it.email, PASSWORD).await.status, StatusCode::OK);
-    for _ in 0..10 {
-        let reply = it.login(&it.email, "wrong password").await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-    }
+    let wrong = it.login(&it.email, "wrong password").await;
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    it.change("failed_attempts = 9").await;
+    it.login(&it.email, "wrong password").await;
     // Locked: the right password gets the answer of a wrong one, and nothing is counted.
     let locked = it.login(&it.email, PASSWORD).await;
     assert_eq!(

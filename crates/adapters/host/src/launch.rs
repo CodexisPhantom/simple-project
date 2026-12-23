@@ -2,10 +2,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sixm_layers::{ConnectTarget, Error, handoff};
-use sixm_telemetry::paths;
+use sixm_layers::handoff::TICKET_FRESHNESS;
+use sixm_layers::{Error, LaunchRequest, handoff};
+use sixm_telemetry::{Clock, SystemClock, paths};
 
 use crate::status::{ClientError, ClientStatus, ServerState};
 
@@ -23,12 +24,55 @@ pub struct Launch {
     pub host: String,
     /// Its UDP port.
     pub port: u16,
+    /// The ticket for it, if it wants one.
+    pub pass: Pass,
     /// What the player is called there.
     pub player: String,
     /// The build of the game, as the name of its build data file.
     pub build: String,
     /// Where to tell how it goes.
     pub report: Report,
+}
+
+/// The time, as the launch file has it.
+pub fn now() -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(SystemClock.unix_ms().unsigned_abs())
+}
+
+/// The ticket of a launch. When it got too old, the launcher writes the file once more, with another
+/// one (launcher.md §9.2).
+pub struct Pass {
+    launch: LaunchRequest,
+    dir: PathBuf,
+}
+
+impl Pass {
+    /// The ticket of `launch`, whose file was in `dir`.
+    pub fn new(launch: LaunchRequest, dir: PathBuf) -> Self {
+        Self { launch, dir }
+    }
+
+    /// The ticket to show at `now`: `Some(None)` for a server that wants none, and `None` as long as
+    /// there is only an old one.
+    pub fn ticket(&mut self, now: SystemTime) -> Option<Option<Vec<u8>>> {
+        let is_old = |it: &LaunchRequest| {
+            it.ticket.is_some()
+                && (now.duration_since(it.created_at)).is_ok_and(|age| age >= TICKET_FRESHNESS)
+        };
+        if is_old(&self.launch) {
+            let next = handoff::consume(&self.dir, now).unwrap_or_else(|error| {
+                tracing::debug!(%error, "the launch file with the next ticket is refused");
+                None
+            })?;
+            // Another launch is not for this game.
+            if next.nonce != self.launch.nonce || is_old(&next) {
+                return None;
+            }
+            self.launch = next;
+        }
+        let ticket = self.launch.ticket.as_ref();
+        Some(ticket.map(|it| it.0.to_vec()))
+    }
 }
 
 /// Tells the launcher how the connection is doing, through the status file.
@@ -75,13 +119,13 @@ fn folder_from(file: Option<PathBuf>) -> PathBuf {
 
 /// Takes the launch file in `dir`, which works once, and notes in `status` what it was. `None` when
 /// there is no server to join.
-pub fn take(dir: &Path, now: SystemTime, status: &mut ClientStatus) -> Option<ConnectTarget> {
+pub fn take(dir: &Path, now: SystemTime, status: &mut ClientStatus) -> Option<LaunchRequest> {
     match handoff::consume(dir, now) {
         Ok(Some(launch)) => {
             tracing::info!("launch file taken: {launch}");
             status.launch_nonce = Some(launch.nonce.to_string());
             status.server_address = Some(launch.target.to_string());
-            Some(launch.target)
+            Some(launch)
         }
         Ok(None) => {
             tracing::info!(dir = %dir.display(), "no launch file: this client joins no server");
@@ -101,10 +145,8 @@ pub fn take(dir: &Path, now: SystemTime, status: &mut ClientStatus) -> Option<Co
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use sixm_layers::status::{self as launcher, ServerState as Seen};
-    use sixm_layers::{Channel, ConnectOrigin, LaunchRequest};
+    use sixm_layers::{Channel, ConnectOrigin, Ticket};
 
     use super::*;
     use crate::status::STATUS_FILE_NAME;
@@ -135,7 +177,7 @@ mod tests {
         let now = SystemTime::now();
         let request = launch(&dir, now);
         let mut status = status();
-        let target = take(&dir, now, &mut status).expect("a server");
+        let target = take(&dir, now, &mut status).expect("a server").target;
         assert!(!dir.join(handoff::PENDING_FILE).exists());
         assert!(dir.join(handoff::USED_FILE).exists());
         assert_eq!(
@@ -181,6 +223,36 @@ mod tests {
         let mut broken = status();
         assert_eq!(take(&dir, now, &mut broken), None);
         assert_eq!(broken.last_error.expect("reason").code, "bad-launch-file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_ticket_waits_for_the_next_one_of_the_same_launch() {
+        let dir = temp_dir("pass");
+        let start = SystemTime::now();
+        let after = |secs| start + Duration::from_secs(secs);
+        let mut request = launch(&dir, start);
+        request.ticket = Some(Ticket([1; 163]));
+        let mut none = Pass::new(launch(&dir, start), dir.clone());
+        assert_eq!(none.ticket(after(900)), Some(None), "it wants none");
+
+        let mut pass = Pass::new(request.clone(), dir.clone());
+        assert_eq!(pass.ticket(after(49)), Some(Some(vec![1; 163])));
+        // Without a file, with one that cannot be read, and with the one of another launch.
+        std::fs::remove_file(dir.join(handoff::PENDING_FILE)).expect("removed");
+        assert_eq!(pass.ticket(after(50)), None);
+        std::fs::write(dir.join(handoff::PENDING_FILE), "{").expect("file");
+        assert_eq!(pass.ticket(after(50)), None);
+        launch(&dir, after(50));
+        assert_eq!(pass.ticket(after(50)), None);
+
+        request.created_at = after(50);
+        request.ticket = Some(Ticket([2; 163]));
+        handoff::write_pending(&request, &dir).expect("the next one");
+        for secs in [51, 90] {
+            assert_eq!(pass.ticket(after(secs)), Some(Some(vec![2; 163])));
+        }
+        assert_eq!(pass.ticket(after(101)), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

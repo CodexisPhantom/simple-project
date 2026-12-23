@@ -1,10 +1,12 @@
 //! Between the window and the rest: every callback of `ui/app.slint` ends here.
 
+mod account;
 mod browse;
 mod diagnostics;
 mod jobs;
 mod layer;
 mod links;
+mod servers;
 #[cfg(test)]
 mod tests;
 mod trip;
@@ -13,17 +15,21 @@ mod update;
 use std::cell::{RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use sixm_common::Role;
+use sixm_layers::credentials::SystemStore;
 use sixm_layers::process::{ProcessProbe, SystemProbe};
 use sixm_layers::report::Report;
 use sixm_layers::{AddressError, Channel, ConnectOrigin, Detection, Environment};
+use sixm_security::services::{ServicesError, Session, Surroundings, TokenStore};
+use sixm_telemetry::SystemClock;
 use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::config::{Settings, SettingsFile, Unread};
 use crate::error::Error;
 use crate::scenery;
+use crate::screens::browser::Catalog;
 use crate::screens::connect;
 use crate::screens::home::{self, Known};
 use crate::ui::{App, Ask, Place, Problem, Question, Screen, Texts, Trouble, Waits};
@@ -38,6 +44,7 @@ pub fn run(link: Option<&str>) -> Result<(), Error> {
     shell.find_layer();
     shell.look_at_status();
     shell.start_updates();
+    shell.resume_account();
     shell.listen_to_links();
     if let Some(link) = link {
         shell.follow(link);
@@ -56,6 +63,8 @@ struct Places {
     environment: Environment,
     /// Says which programs run.
     probe: Arc<dyn ProcessProbe + Send + Sync>,
+    /// Where the session of the player is, unless it is where the system keeps secrets.
+    store: Option<Arc<dyn TokenStore>>,
     /// Where updates come from, if this launcher knows a server.
     updates: Option<Arc<Updates>>,
 }
@@ -70,6 +79,7 @@ impl Places {
             exports: exports.map(|it| it.join("exports")).collect(),
             environment: layer::environment(),
             probe: Arc::new(SystemProbe),
+            store: None,
             updates: Updates::of_this_build(),
             data,
         }
@@ -80,6 +90,8 @@ impl Places {
 struct Shell {
     app: slint::Weak<App>,
     places: Places,
+    /// The services, if this launcher knows any.
+    services: Option<Result<Surroundings, ServicesError>>,
     jobs: jobs::Jobs,
     /// Runs while a game that this launcher started does.
     look: Timer,
@@ -97,6 +109,9 @@ struct State {
     /// Shown to the user, and not written yet.
     report: Option<Report>,
     known: Known,
+    servers: Catalog,
+    /// Only another thread waits for it: it may talk to the services.
+    session: Option<Arc<Mutex<Session>>>,
     way: browse::Way,
     goal: Option<Goal>,
     journey: Option<Journey>,
@@ -107,9 +122,19 @@ impl Shell {
     fn new(app: &App, places: Places) -> Rc<Self> {
         let config = places.data.join("config.toml");
         let (file, settings, unread) = SettingsFile::load(config);
+        let store = places.store.clone();
+        let services = settings.services.client().map(|client| {
+            let client = client?;
+            Ok(Surroundings {
+                store: store.unwrap_or_else(|| Arc::new(SystemStore::new(client.base_url()))),
+                clock: Arc::new(SystemClock),
+                client,
+            })
+        });
         let shell = Rc::new(Self {
             app: app.as_weak(),
             places,
+            services,
             jobs: jobs::Jobs::default(),
             look: Timer::default(),
             inbox: Timer::default(),
@@ -120,6 +145,8 @@ impl Shell {
                 has_searched: false,
                 report: None,
                 known: Known::default(),
+                servers: Catalog::default(),
+                session: None,
                 way: browse::Way::default(),
                 goal: None,
                 journey: None,
@@ -139,6 +166,8 @@ impl Shell {
         shell.listen(app);
         shell.listen_to_setup(app);
         shell.listen_to_browser(app);
+        shell.listen_to_servers(app);
+        shell.listen_to_account(app);
         shell.listen_to_diagnostics(app);
         shell.listen_to_updates(app);
         shell
@@ -173,7 +202,13 @@ impl Shell {
         let shell = Rc::clone(self);
         app.on_star(move |address| {
             if let Ok(target) = address.parse() {
-                shell.change(|it| it.star(&target));
+                let key = shell.state().servers.key_of(&target);
+                shell.change(|it| {
+                    it.star(&target);
+                    if let Some(key) = key.filter(|_| it.is_favorite(&target)) {
+                        it.learn(&target, &key);
+                    }
+                });
             }
         });
         let shell = Rc::clone(self);
@@ -206,6 +241,7 @@ impl Shell {
 
     fn visited(self: &Rc<Self>, screen: Screen) {
         match screen {
+            Screen::Browser => self.list_servers(),
             Screen::Setup if !self.state().has_searched => self.search(),
             Screen::Diagnostics => {
                 self.look_at_copies();
@@ -291,6 +327,7 @@ impl Shell {
         app.set_last(last.map_or_else(Place::default, |it| connect::place(&it, settings)));
         app.set_favorites(list(connect::places(&settings.favorites.servers, settings)));
         app.set_recent(list(connect::known(settings)));
+        self.show_favorites(settings);
         app.set_channel(match settings.channel {
             Channel::Stable => 0,
             Channel::Beta => 1,
@@ -330,6 +367,7 @@ impl Shell {
             Question::Link => self.connect(&ask.subject, ConnectOrigin::Uri),
             Question::Restart => self.restart(&ask.subject),
             Question::Trust => self.trust(),
+            Question::SendReport | Question::SendDump => self.send_report(),
             Question::Launcher => self.renew_launcher(&ask.subject),
         }
     }

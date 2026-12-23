@@ -597,7 +597,8 @@ Two mechanisms, one payload:
   (§10).
 - If the ticket expires before the DLL connects (a slow layer start), the DLL reports
   `ticket_expired` in `last_error` and waits; the launcher mints a fresh ticket and rewrites the
-  launch file, so the long-lived credentials stay in the launcher process
+  launch file, once per start and with the same nonce. The client calls a ticket too old 50 s after
+  `created_at`, which both read from the clock of this computer, so the long-lived credentials stay in the launcher process
   ([`security.md`](security.md) §7.2).
 - Whether environment variables survive the layer's Proton wrapper scripts is **unknown** (spike 12);
   the fixed-path fallback exists so a Proton build without env pass-through still connects.
@@ -693,6 +694,10 @@ Failure cases and what the user sees:
 | `dll_path` differs from the installed path | shadowing copy (§6), with both paths |
 | `dll_version` differs from the manifest | offer the update, mark the shown state as stale |
 | `phase` stops moving but the process lives | stay at that phase — a cold start maps the game image and compiles pipelines, so there is no honest timeout; the UI offers "export diagnostics" |
+| No account, or the session is over | "Sign in to go there", before anything starts |
+| The services give no ticket | their reason; the game does not start |
+| `ticket_expired` | a second ticket without a word; the second time in one start ends it and says so |
+| Another key than the list has for the server | end the game, show both keys |
 | Server refuses the protocol version | show the server's reason and the two versions; link the channel setting |
 | URI with a malformed address | refuse before spawning, keep the window open |
 
@@ -719,10 +724,11 @@ and `--no-dumps`. This document owns only the launcher's share of it.
   entry that cannot be redacted; the screen says so before writing (§10 above).
 - A minidump warning is shown on the same screen: a dump contains process memory, which is why §8
   offers `--no-dumps` and why the checkbox defaults to on only after a crash.
-- Upload (M8, [M8-021](issues/M8-021-diagnostics-report-upload.md)): a separate **Send to SixM** button on the
-  same screen, enabled only when logged in. It shows the consent text (what the zip holds, that a
+- Upload (M8, [M8-021](issues/M8-021-diagnostics-report-upload.md)): a separate **Send it to SixM** button on the
+  same screen, there once the zip is written and only when logged in. It shows the consent text (what the zip holds, that a
   minidump holds process memory, the 30-day retention, who can read it) and uploads only after the
   user confirms, through `ServicesClient::upload_diagnostics`. Nothing is ever sent automatically.
+  The answer has the number of the report, which the screen shows for a question to somebody who helps.
 
 ## 11. UI screens (Slint)
 
@@ -751,6 +757,15 @@ the bottom in front of them, the others on a dark sheet. The rules:
   trip, during the setup, and before the first one.
 - The setup has two steps, the layer and the game, and goes back to Home by itself when both are done.
 - One main action per screen, in green; on a sign it is white.
+- The way to the servers leads to the list of the services, and one press further to the own ones and the
+  address field. The list grows while it is scrolled, asks again 300 ms after the last letter of a filter,
+  and shows only servers for this protocol until the user wants all of them. When the services do not
+  answer, the window says so and the own servers work as before. A launcher that knows no services has
+  only the own ones.
+- The account is a question over the screen, not a place: signing in, a new account, the code of a mail and
+  a new password. The rail has the way to it when the launcher knows services. Nothing else needs an
+  account, so nothing else asks for one. When the services do not answer at the start, the player stays
+  signed in; only their refusal ends a session.
 - Nobody types a path. The launcher shows the folders itself (`browse.slint`), says at once whether the
   layer or the game is in the open one, and takes a pasted path too.
 - What comes up moves into its place in 200 ms, what is pressed gives way at once, and nothing moves
@@ -761,7 +776,8 @@ the bottom in front of them, the others on a dark sheet. The rules:
 - `apps/launcher/ui/theme.slint` has every colour and size, `parts.slint` every part, `texts.slint`
   every sentence that depends on a state.
 - Ctrl+1 to Ctrl+4 go to the screens, Ctrl+K to the address field, Escape closes a question. Among the
-  folders the arrows, Enter and Backspace do what the mouse does.
+  folders the arrows, Enter and Backspace do what the mouse does, and in the list of servers the arrows
+  and Enter.
 
 Slint is used under its GPL-3.0-only option, and draws with the CPU: the window changes rarely, and the
 graphics card belongs to the game.
@@ -862,7 +878,7 @@ apps/launcher/
     app.slint              window, screen router
     types.slint  theme.slint  parts.slint  texts.slint  dialog.slint  scene.slint
     home.slint  setup.slint  settings.slint  connect.slint  browse.slint
-    progress.slint  diagnostics.slint  browser.slint
+    progress.slint  diagnostics.slint  browser.slint  account.slint
     fonts/                 Overpass and its licence
   src/
     main.rs                //! crate doc; start of the window
@@ -874,12 +890,14 @@ apps/launcher/
       jobs.rs              work on another thread, its result between two frames
       layer.rs  diagnostics.rs  links.rs
       trip.rs              checks, start, and a look at the game until it is over
+      servers.rs           pages of the list of the services
+      account.rs           signing in and out, and the session of the last time
       update.rs            the HTTPS UpdateSource, and what an update does to window and settings
     update_apply.rs        the --apply-update helper command
     scenery.rs             the pictures behind the window, scaled on a thread of their own
     screens.rs             screen enum and transitions; no policy
     screens/
-      home.rs  setup.rs  settings.rs  connect.rs  progress.rs  diagnostics.rs  browser.rs
+      home.rs  setup.rs  settings.rs  connect.rs  progress.rs  diagnostics.rs  browser.rs  account.rs
 ```
 
 `crates/adapters/layers/` — package `sixm-layers`, layer layout and launcher operations. The
@@ -905,6 +923,7 @@ crates/adapters/layers/
     update.rs              UpdateSource trait, download, hash and size checks     [install]
     cef.rs                 the browser bundle: unpack, receipt, old versions     [install]
     process.rs             ProcessProbe trait, layer-running gate                [install]
+    credentials.rs         the refresh token in the credential store of Windows           [install]
     links.rs               the program of sixm:// links, the hand-over to a running launcher [install]
     start.rs               program, arguments, folder and environment of a start [install]
     handoff.rs             launch file write/read/consume, freshness
@@ -1144,6 +1163,9 @@ version = ""
 [connect]
 last = "play.example.net:30120"
 recent = ["play.example.net:30120"]    # the newest first, 12 at most
+# Public keys from the list of the services, for a ticket when the player goes there from Home. Only for
+# servers in `recent` and `favorites`.
+keys = { "play.example.net:30120" = "<32 B, base64url>" }
 
 [favorites]
 servers = ["play.example.net:30120", "192.0.2.10:30120"]
@@ -1159,6 +1181,9 @@ manifest_sha256_beta = ""
 [report]
 include_dumps = true
 include_layer_log = true
+
+[services]
+base_url = ""                   # other services than the ones of this build; the launcher only reads it
 ```
 
 Status file: `%LOCALAPPDATA%\SixM\status\sixm-client.json`, one file, replaced atomically, and deleted
@@ -1188,7 +1213,8 @@ The codes of the connection, from `sixm-client-core::visit`: `protocol-mismatch`
 `no-answer`, `unknown-host`, `connection-lost` and `ended` are about the way there;
 `new-server` has the key of a server nobody has confirmed yet in `fingerprint`, and the client waits
 until that key is in `servers.txt` ([security.md](security.md) §7.3); `changed-server` (another key
-than the one in that file) and `known-servers` (the file cannot be read) are final. A launch file that
+than the one in that file) and `known-servers` (the file cannot be read) are final. With
+`ticket_expired` the client waits for a launch file with the same nonce. A launch file that
 is refused is `stale-launch` or `bad-launch-file`, with `server_state = none`.
 
 Launch file, `%LOCALAPPDATA%\SixM\launch\pending.json`:
@@ -1202,7 +1228,7 @@ Launch file, `%LOCALAPPDATA%\SixM\launch\pending.json`:
   "channel": "stable",
   "origin": "uri",
   "target": { "address": "play.example.net:30120" },
-  "ticket": "<163 B, base64url; null in developer mode>"
+  "ticket": "<163 B, base64url; absent for a server that is not from the list>"
 }
 ```
 
@@ -1415,5 +1441,6 @@ No hot-path benchmark: the launcher has no per-frame work. Its measurable budget
 11. Default server port: resolved, `sixm_proto::DEFAULT_PORT = 30210` (initial; chosen not to clash with a FiveM server on 30120 on the same host), owned by [networking.md](networking.md).
 12. Launch file read side: resolved, `sixm-host` consumes it through `sixm-layers::handoff` at start-up (after logging, on the worker thread) and passes the `ConnectTarget` to `sixm-client-core::connect`; issue M5-019 implements it, and [game-adapter.md](game-adapter.md) §3 places it in the process (§9.2).
 13. **The address of the update server.** Nothing depends on it but the release build, which sets
-    `SIXM_UPDATE_URL` (§7.3). Choose it before the first release.
+    `SIXM_UPDATE_URL` (§7.3). Choose it before the first release. The same goes for the services and
+    `SIXM_SERVICES_URL`: `https://`, or this machine for a test. Without it there is no list of servers.
 14. One `config.toml` shared by launcher and client: resolved, kept as one file with per-section ownership.

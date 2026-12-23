@@ -217,7 +217,15 @@ pub fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
     window.dispatch_event(WindowEvent::PointerReleased { position, button });
 }
 
-fn press(window: &MinimalSoftwareWindow, text: impl Into<SharedString>) {
+pub fn scroll(window: &MinimalSoftwareWindow, x: f32, y: f32, by: f32) {
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(x, y),
+        delta_x: 0.0,
+        delta_y: by,
+    });
+}
+
+pub fn press(window: &MinimalSoftwareWindow, text: impl Into<SharedString>) {
     let text = text.into();
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
     window.dispatch_event(WindowEvent::KeyReleased { text });
@@ -381,6 +389,93 @@ fn the_folders_work_with_the_keyboard() {
     assert_eq!(steps.borrow().len(), 1, "a row is a button");
 }
 
+fn servers(count: usize) -> ServerList {
+    let names = [
+        ("Vice Beach Roleplay", "eu-west, rp, serious", 211, 256),
+        ("Port Gellhorn Drift", "us-east, drift, cars", 64, 64),
+        (
+            "Grassrivers Survival, a server with a long name that does not fit into one line of the window",
+            "eu-central",
+            58,
+            0,
+        ),
+        ("Leonida Racing", "sa-east, racing", 12, 32),
+    ];
+    let row = |at: usize| {
+        let (name, about, players, places) = names[at % names.len()];
+        ServerRow {
+            key: "".into(),
+            place: place(&format!("192.0.2.{at}"), at == 1),
+            name: name.into(),
+            about: about.into(),
+            players,
+            places,
+            version: if at == 3 { "0.2" } else { "" }.into(),
+        }
+    };
+    ServerList {
+        servers: list((0..count).map(row).collect()),
+        has_more: count > 100,
+        ..ServerList::default()
+    }
+}
+
+#[test]
+fn the_servers_work_with_the_keyboard_and_the_mouse() {
+    let (app, window) = open();
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&steps);
+    app.on_join(move |row| heard.borrow_mut().push(row.place.address.to_string()));
+    let heard = Rc::clone(&steps);
+    let seen = app.as_weak();
+    app.on_list_servers(move || {
+        let filter = seen.unwrap().get_filter();
+        heard.borrow_mut().push(format!("look {}", filter.name));
+    });
+    let heard = Rc::clone(&steps);
+    app.on_more_servers(move || heard.borrow_mut().push("more".to_owned()));
+
+    // With services the way to the servers leads to their list, and from there to the own ones.
+    app.set_can_browse(true);
+    app.set_servers(servers(150));
+    click(&window, 44.0, 170.0);
+    assert_eq!(app.get_screen(), Screen::Browser);
+    shoot(&window, "servers", BIG);
+
+    // What is typed goes out in one request.
+    "ab".chars().for_each(|it| press(&window, it));
+    assert!(steps.borrow().is_empty());
+    shoot(&window, "servers-typed", BIG);
+    assert_eq!(steps.take(), ["look ab"]);
+
+    // The list is after the three fields and the buttons.
+    (0..8).for_each(|_| press(&window, Key::Tab));
+    (0..30).for_each(|_| press(&window, Key::DownArrow));
+    press(&window, Key::UpArrow);
+    shoot(&window, "servers-far", BIG);
+    press(&window, Key::Return);
+    assert_eq!(steps.take(), ["192.0.2.29"]);
+    (0..200).for_each(|_| press(&window, Key::DownArrow));
+    shoot(&window, "servers-end", BIG);
+    assert_eq!(steps.take(), ["more"], "the end asks for the next page");
+    click(&window, 500.0, 500.0);
+    assert_eq!(steps.take().len(), 1, "a row is a button");
+
+    click(&window, 960.0, 62.0);
+    assert_eq!(app.get_screen(), Screen::Connect);
+    shoot(&window, "servers-own", BIG);
+    click(&window, 840.0, 62.0);
+    assert_eq!(app.get_screen(), Screen::Browser);
+
+    let mut shown = servers(2);
+    shown.trouble = ListTrouble::Offline;
+    shown.details = "the services cannot be reached: Connection refused".into();
+    app.set_servers(shown);
+    shoot(&window, "servers-offline", (860, 560));
+    app.set_servers(ServerList::default());
+    shoot(&window, "servers-none", BIG);
+}
+
 #[test]
 fn every_screen_can_be_drawn() {
     let (app, window) = open();
@@ -399,10 +494,13 @@ fn every_screen_can_be_drawn() {
         folder: true,
         copies: true,
         report: true,
+        sending: true,
         writing: false,
         removing: r"D:\Games\larp-amd-4.7.4\mods\sixm-client.dll".into(),
         taking_away: true,
         updates: true,
+        servers: true,
+        account: true,
     });
     app.set_is_searching(true);
     app.set_is_travelling(true);
@@ -419,6 +517,25 @@ fn every_screen_can_be_drawn() {
     }
     app.set_notice(Notice::None);
     app.set_waits(Waits::default());
+    let report = app.get_report();
+    app.set_report(list(Vec::new()));
+    app.set_report_written(r"C:\Users\ana\exports\sixm-report-2026-12-23T190500Z.zip".into());
+    app.set_account(crate::ui::Account {
+        state: crate::ui::AccountState::SignedIn,
+        ..crate::ui::Account::default()
+    });
+    app.set_screen(Screen::Diagnostics);
+    shoot(&window, "report-written", BIG);
+    app.set_report_sent("0b0e7a3e-6b7a-4a34-9c06-2f0c3f7f7d11".into());
+    shoot(&window, "report-sent", BIG);
+    app.set_ask(Ask {
+        question: Question::SendDump,
+        subject: app.get_report_written(),
+    });
+    shoot(&window, "ask-send", (860, 560));
+    app.set_ask(Ask::default());
+    app.set_account(crate::ui::Account::default());
+    app.set_report(report);
     app.set_is_searching(false);
     app.set_screen(Screen::Home);
     app.set_last(place("grassrivers-rp.example.org:30311", true));
@@ -430,6 +547,17 @@ fn every_screen_can_be_drawn() {
     });
     app.set_can_retry(true);
     shoot(&window, "trouble", BIG);
+    app.set_can_retry(false);
+    app.set_trouble(Trouble {
+        problem: Problem::NoAccount,
+        subject: "play.vicebeach.net".into(),
+        details: "".into(),
+    });
+    shoot(&window, "trouble-no-account", BIG);
+    click(&window, 752.0, 416.0);
+    assert_eq!(app.get_account_page(), AccountPage::SignIn);
+    assert_eq!(app.get_trouble().problem, Problem::None);
+    app.invoke_open_account(AccountPage::Closed);
     app.set_trouble(Trouble::default());
     app.set_ask(Ask {
         question: Question::Link,

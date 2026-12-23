@@ -20,7 +20,7 @@ use sixm_scripting::{
     Config as ScriptConfig, LuaHost, Outgoing, Received, ResourceProfile, profiler,
 };
 use sixm_security::admission::AdmissionMode;
-use sixm_security::{EventId, ResourceId, SigningKey};
+use sixm_security::{Bans, EventId, ResourceId, SigningKey};
 use sixm_telemetry::console::{Form, Session};
 use sixm_telemetry::{Clock, Console, SystemClock};
 use tokio::sync::watch;
@@ -104,6 +104,7 @@ pub fn resources(
     mut server_cfg: ServerConfig,
     mode: AdmissionMode,
     more: Option<&Path>,
+    bans: Bans,
 ) -> Result<(Resources, Operator), String> {
     let mut config = Config::for_root(folder);
     if let Some(more) = more {
@@ -156,7 +157,11 @@ pub fn resources(
         KvpLimits::default(),
         Arc::new(SystemClock),
     );
-    let api = Api::new(kvp.map_err(|error| error.to_string())?, server_cfg.aces);
+    let api = Api::new(
+        kvp.map_err(|error| error.to_string())?,
+        server_cfg.aces,
+        bans,
+    );
     let host = LuaHost::server(scripts, Arc::new(SystemClock), Arc::new(api.clone()));
     let mut lifecycle = Lifecycle::new(host, policy);
     lifecycle.install(installed(&config).0);
@@ -185,6 +190,11 @@ impl Resources {
     /// Vouches for the publishers of packages with the key of the server's certificate.
     pub fn vouch_with(&mut self, identity: SigningKey) {
         self.identity = Some(identity);
+    }
+
+    /// What the scripts reach of the server, and the console too.
+    pub fn api(&self) -> Api {
+        self.api.clone()
     }
 
     /// What clients get, now and later.

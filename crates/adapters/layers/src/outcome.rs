@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use semver::Version;
 use uuid::Uuid;
 
+use crate::handoff::TICKET_EXPIRED;
 use crate::status::{ClientError, GameBuild, LoaderState, ServerState, Status};
 
 /// What the launcher knows of the start it made.
@@ -63,6 +64,8 @@ pub enum Outcome {
         /// The key, as 64 hexadecimal digits.
         fingerprint: String,
     },
+    /// The client waits for a launch file with another ticket: the one it has got too old.
+    TicketExpired,
     /// There is no connection: the server does not let the player in, or it is not reached, or it is
     /// over.
     Refused {
@@ -77,7 +80,11 @@ impl Outcome {
     pub fn is_failure(&self) -> bool {
         !matches!(
             self,
-            Self::Waiting | Self::Runs | Self::OtherVersion { .. } | Self::NewServer { .. }
+            Self::Waiting
+                | Self::Runs
+                | Self::OtherVersion { .. }
+                | Self::NewServer { .. }
+                | Self::TicketExpired
         )
     }
 }
@@ -115,6 +122,9 @@ pub fn outcome(launch: &Launch<'_>, status: Option<&Status>) -> Outcome {
     match (status.server_state, reason) {
         // An error, and no connection that is on its way or there.
         (ServerState::Refused, reason) | (ServerState::None, reason @ Some(_)) => {
+            if reason.as_ref().is_some_and(|it| it.code == TICKET_EXPIRED) {
+                return Outcome::TicketExpired;
+            }
             let new = reason.as_ref().filter(|it| it.code == "new-server");
             return match new.and_then(|it| it.fingerprint.clone()) {
                 Some(fingerprint) => Outcome::NewServer { fingerprint },

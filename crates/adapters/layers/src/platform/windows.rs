@@ -8,14 +8,19 @@ use std::mem::zeroed;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::slice::from_raw_parts;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_NOT_FOUND,
     ERROR_SHARING_VIOLATION, ERROR_SUCCESS, ERROR_USER_MAPPED_FILE, GENERIC_ALL, GENERIC_WRITE,
     HANDLE, INVALID_HANDLE_VALUE, LocalFree, PSID, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::Credentials::{
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
+    CredWriteW,
+};
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetTokenInformation,
     IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
@@ -39,6 +44,79 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
+use zeroize::Zeroizing;
+
+/// What the store has under `name`: a user and a secret.
+pub(crate) fn read_credential(name: &str) -> io::Result<Option<(String, Zeroizing<String>)>> {
+    let name = wide(Path::new(name));
+    let mut found: *mut CREDENTIALW = null_mut();
+    // SAFETY: the name ends with a zero and lives until the call returns, and `found` is a place for
+    // the pointer that it writes.
+    if unsafe { CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &raw mut found) } == 0 {
+        return match io::Error::last_os_error() {
+            error if error.raw_os_error() == Some(ERROR_NOT_FOUND.cast_signed()) => Ok(None),
+            error => Err(error),
+        };
+    }
+    // SAFETY: the call succeeded, so `found` points to a credential until it is freed below. Its user
+    // is null or ends with a zero, and its secret has the size that it says.
+    let (user, secret) = unsafe {
+        let credential = &*found;
+        let mut length = 0;
+        while !credential.UserName.is_null() && *credential.UserName.add(length) != 0 {
+            length += 1;
+        }
+        let user = match length {
+            0 => String::new(),
+            _ => String::from_utf16_lossy(from_raw_parts(credential.UserName, length)),
+        };
+        let secret = match credential.CredentialBlobSize {
+            0 => &[],
+            size => from_raw_parts(credential.CredentialBlob, size as usize),
+        };
+        (user, String::from_utf8(secret.to_vec()))
+    };
+    // SAFETY: it came from `CredReadW`, and nothing points into it any more.
+    unsafe { CredFree(found.cast()) };
+    match secret {
+        Ok(secret) => Ok(Some((user, secret.into()))),
+        // Not what `write_credential` writes.
+        Err(_) => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+/// Puts a user and a secret into the store, for this user on this computer.
+pub(crate) fn write_credential(name: &str, user: &str, secret: &str) -> io::Result<()> {
+    let [mut name, mut user] = [name, user].map(|it| wide(Path::new(it)));
+    let mut secret = Zeroizing::new(secret.as_bytes().to_vec());
+    // SAFETY: the structure is made of numbers and pointers, for which zero is a value.
+    let mut credential: CREDENTIALW = unsafe { zeroed() };
+    credential.Type = CRED_TYPE_GENERIC;
+    credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
+    credential.TargetName = name.as_mut_ptr();
+    credential.UserName = user.as_mut_ptr();
+    credential.CredentialBlobSize = secret.len() as u32;
+    credential.CredentialBlob = secret.as_mut_ptr();
+    // SAFETY: both names end with a zero, the size is that of the secret, and all three live until
+    // the call returns.
+    if unsafe { CredWriteW(&raw const credential, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Takes them out of it.
+pub(crate) fn delete_credential(name: &str) -> io::Result<()> {
+    let name = wide(Path::new(name));
+    // SAFETY: the name ends with a zero and lives until the call returns.
+    if unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0 {
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        error if error.raw_os_error() == Some(ERROR_NOT_FOUND.cast_signed()) => Ok(()),
+        error => Err(error),
+    }
+}
 
 /// Everything that lets somebody change what is in a folder, or who may.
 const WRITE: u32 = FILE_WRITE_DATA

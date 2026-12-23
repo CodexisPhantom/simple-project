@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sixm_client_core::{ConnectError, ConnectState, connect};
 use sixm_common::Tick;
-use sixm_net::auth::{AdmissionMode, DevAuth};
+use sixm_net::auth::{AdmissionMode, DevAuth, VerifiedIdentity};
 use sixm_net::handshake::{ServerSettings, accept};
 use sixm_net::{
     AdmissionPolicy, BuildId, CertificateVerifier, Listener, NetConfig, QuinnConnection,
@@ -40,9 +40,12 @@ impl AdmissionPolicy for Doorman {
         Some(8)
     }
 
-    fn admit(&self, hello: &Hello, _: usize) -> Result<(), Rejection> {
-        match hello.dev_name.as_deref() {
-            Some("banned") => Err(Rejection::Banned),
+    fn admit(&self, identity: &VerifiedIdentity, _: usize) -> Result<(), Rejection> {
+        match identity.name.as_deref() {
+            Some("banned") => Err(Rejection::Banned {
+                reason: "griefing".to_owned(),
+                expires_at: 0,
+            }),
             Some("ninth") => Err(Rejection::Capacity { limit: 8 }),
             _ => Ok(()),
         }

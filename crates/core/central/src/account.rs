@@ -3,26 +3,35 @@
 //! `POST /v1/accounts` validates the registration shape, hashes the password
 //! with argon2id through the shared `2 x cores` semaphore, inserts the account
 //! unverified plus a `mail_job` row, and returns the same `202` for a new and
-//! an already-registered address (services.md §3, §8; ADR-0008).
+//! an already-registered address (services.md §3, §8; ADR-0008). Two secrets go to
+//! the mailbox: one confirms the address, one sets a new password.
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Version};
 use axum::Router;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::map_response;
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::post;
-use serde::{Deserialize, Serialize};
+use axum::routing::{delete, post};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
+use sixm_security::services::api::{
+    RegisterRequest, ResetMailRequest, ResetRequest, VerifyRequest,
+};
 use sqlx_core::row::Row;
-use sqlx_postgres::PgPool;
+use sqlx_core::transaction::Transaction;
+use sqlx_postgres::{PgPool, Postgres};
 use zeroize::Zeroizing;
 
 use crate::app::AppState;
-use crate::config::Config;
+use crate::config::{Config, decode_hex_key};
+use crate::mail::{self, Template};
+use crate::rate_limit::{Limit, asking};
+use crate::retention::ACCOUNT_MS;
+use crate::session::{self, Body, unix_secs};
 use crate::{Error, Result};
 
 /// Minimum accepted password length in bytes.
@@ -40,11 +49,11 @@ pub(crate) const LOCKOUT_BASE_MS: i64 = 15 * 60 * 1000;
 /// Upper bound on a lockout (24 hours).
 pub(crate) const LOCKOUT_CAP_MS: i64 = 24 * 60 * 60 * 1000;
 /// Lifetime of an email verification secret (24 hours).
-const VERIFICATION_TTL_MS: i64 = 24 * 60 * 60 * 1000;
-/// Outbox template for a new account's verification mail.
-const TEMPLATE_VERIFY_EMAIL: &str = "verify_email";
-/// Outbox template for an already-registered address notice.
-const TEMPLATE_ALREADY_REGISTERED: &str = "already_registered";
+pub(crate) const VERIFICATION_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+/// Lifetime of a password reset secret (30 minutes).
+pub(crate) const RESET_TTL_MS: i64 = 30 * 60 * 1000;
+/// Time between two verification mails that a login asks for (1 hour).
+const VERIFY_AGAIN_MS: i64 = 60 * 60 * 1000;
 
 /// Argon2id parameters derived from [`Config`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,13 +235,6 @@ pub(crate) async fn clear_failed_attempts(pool: &PgPool, account_id: &str) -> Re
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct RegisterRequest {
-    email: String,
-    password: String,
-    display_name: String,
-}
-
 #[derive(Serialize)]
 struct AcceptedResponse {
     status: &'static str,
@@ -249,14 +251,13 @@ struct ErrorResponse {
     error: &'static str,
 }
 
-enum HashError {
-    Saturated,
-    Failed(Error),
-}
-
 pub(crate) fn router(max_auth_body_bytes: usize) -> Router<AppState> {
     Router::new()
         .route("/v1/accounts", post(register))
+        .route("/v1/account", delete(delete_account))
+        .route("/v1/accounts/verify", post(verify))
+        .route("/v1/accounts/password-resets", post(ask_reset))
+        .route("/v1/accounts/password-resets/{secret}", post(reset))
         .layer(DefaultBodyLimit::max(max_auth_body_bytes))
         .layer(map_response(no_store))
 }
@@ -285,10 +286,15 @@ async fn register(
     if !fields.is_empty() {
         return invalid_fields(fields);
     }
-    let password_hash = match hash_guarded(&state, password).await {
-        Ok(hash) => hash,
-        Err(HashError::Saturated) => return busy(),
-        Err(HashError::Failed(error)) => {
+    let params = state.password_params;
+    let hashed = state
+        .hash_slots
+        .run(move || hash_password(&password, &params))
+        .await;
+    let password_hash = match hashed {
+        Some(Ok(hash)) => hash,
+        None => return busy(),
+        Some(Err(error)) => {
             tracing::error!(event = "account_error", error = %error, "password hashing failed");
             return internal_error();
         }
@@ -337,22 +343,6 @@ pub(crate) fn json_error(status: StatusCode, error: &'static str) -> Response {
     (status, Json(ErrorResponse { error })).into_response()
 }
 
-async fn hash_guarded(
-    state: &AppState,
-    password: Zeroizing<String>,
-) -> std::result::Result<String, HashError> {
-    let Ok(permit) = state.hash_semaphore.clone().try_acquire_owned() else {
-        return Err(HashError::Saturated);
-    };
-    let params = state.password_params;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        hash_password(password.as_str(), &params).map_err(HashError::Failed)
-    })
-    .await
-    .map_err(|error| HashError::Failed(Error::PasswordHash(error.to_string())))?
-}
-
 async fn store_registration(
     state: &AppState,
     email: &str,
@@ -369,57 +359,332 @@ async fn store_registration(
     .bind(display_name)
     .fetch_optional(&mut *tx)
     .await?;
+    let now_ms = state.clock.unix_ms();
     if let Some(row) = inserted {
-        let account_id: String = row.try_get("id")?;
-        let mut secret = [0u8; 32];
-        OsRng.fill_bytes(&mut secret);
-        let secret_hash = Sha256::digest(secret);
-        let created_at_ms = state.clock.unix_ms();
-        let expires_at_ms = created_at_ms.saturating_add(VERIFICATION_TTL_MS);
-        sqlx_core::query::query(
-            "INSERT INTO account.email_verification \
-                 (account_id, secret_hash, created_at, expires_at) \
-             VALUES (($1::text)::uuid, $2, \
-                 to_timestamp(($3::bigint)::double precision / 1000.0), \
-                 to_timestamp(($4::bigint)::double precision / 1000.0))",
+        let account: String = row.try_get("id")?;
+        let secret = add_secret(&mut tx, Secret::Verification, &account, now_ms).await?;
+        mail::enqueue(
+            &mut tx,
+            &account,
+            Template::VerifyEmail,
+            Some(&secret),
+            now_ms,
         )
-        .bind(&account_id)
-        .bind(secret_hash.to_vec())
-        .bind(created_at_ms)
-        .bind(expires_at_ms)
-        .execute(&mut *tx)
-        .await?;
-        let payload = serde_json::json!({ "secret": hex_encode(&secret) });
-        sqlx_core::query::query(
-            "INSERT INTO account.mail_job (to_address, template, payload) \
-             VALUES ($1, $2, $3)",
-        )
-        .bind(email)
-        .bind(TEMPLATE_VERIFY_EMAIL)
-        .bind(payload)
-        .execute(&mut *tx)
         .await?;
     } else {
-        let row = sqlx_core::query::query(
-            "SELECT email::text AS email FROM account.account WHERE email = $1",
-        )
-        .bind(email)
-        .fetch_one(&mut *tx)
+        let row = sqlx_core::query::query("SELECT id::text FROM account.account WHERE email = $1")
+            .bind(email)
+            .fetch_one(&mut *tx)
+            .await?;
+        let account: String = row.try_get("id")?;
+        mail::enqueue(&mut tx, &account, Template::AlreadyRegistered, None, now_ms).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The two secrets that go to a mailbox. Each has a table, and the two are alike.
+#[derive(Clone, Copy)]
+enum Secret {
+    Verification,
+    Reset,
+}
+
+/// Makes a secret for the account, keeps its hash and returns it as hex.
+async fn add_secret(
+    tx: &mut Transaction<'_, Postgres>,
+    kind: Secret,
+    account: &str,
+    now_ms: i64,
+) -> Result<Zeroizing<String>> {
+    let mut secret = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(secret.as_mut_slice());
+    let (sql, ttl_ms) = match kind {
+        Secret::Verification => (
+            "INSERT INTO account.email_verification (account_id, secret_hash, created_at, expires_at) \
+             VALUES ($1::text::uuid, $2, to_timestamp($3::bigint / 1000.0), \
+                 to_timestamp($4::bigint / 1000.0))",
+            VERIFICATION_TTL_MS,
+        ),
+        Secret::Reset => (
+            "INSERT INTO account.password_reset (account_id, secret_hash, created_at, expires_at) \
+             VALUES ($1::text::uuid, $2, to_timestamp($3::bigint / 1000.0), \
+                 to_timestamp($4::bigint / 1000.0))",
+            RESET_TTL_MS,
+        ),
+    };
+    sqlx_core::query::query(sql)
+        .bind(account)
+        .bind(Sha256::digest(secret.as_slice()).to_vec())
+        .bind(now_ms)
+        .bind(now_ms.saturating_add(ttl_ms))
+        .execute(&mut **tx)
         .await?;
-        let existing_email: String = row.try_get("email")?;
-        let payload = serde_json::json!({});
-        sqlx_core::query::query(
-            "INSERT INTO account.mail_job (to_address, template, payload) \
-             VALUES ($1, $2, $3)",
+    Ok(Zeroizing::new(hex_encode(secret.as_slice())))
+}
+
+/// The hash of a secret as it came back, or `None` if it cannot be one.
+fn secret_hash(text: &str) -> Option<Vec<u8>> {
+    let secret = decode_hex_key(text).ok()?;
+    Some(Sha256::digest(secret.as_slice()).to_vec())
+}
+
+/// Sends another verification mail for a login with an unverified address, once an hour.
+pub(crate) async fn verify_again(state: &AppState, account: &str) -> Result<()> {
+    let now_ms = state.clock.unix_ms();
+    let mut tx = state.pool.begin().await?;
+    // With the lock, two logins at the same time send one mail. The second looks in a statement of its
+    // own, because one that waits for a lock still sees the tables as they were before.
+    sqlx_core::query::query(
+        "SELECT FROM account.account WHERE id = $1::text::uuid FOR NO KEY UPDATE",
+    )
+    .bind(account)
+    .execute(&mut *tx)
+    .await?;
+    let recent = sqlx_core::query::query(
+        "SELECT FROM account.email_verification WHERE account_id = $1::text::uuid \
+             AND created_at > to_timestamp($2::bigint / 1000.0) LIMIT 1",
+    )
+    .bind(account)
+    .bind(now_ms.saturating_sub(VERIFY_AGAIN_MS))
+    .fetch_optional(&mut *tx)
+    .await?;
+    if recent.is_none() {
+        let secret = add_secret(&mut tx, Secret::Verification, account, now_ms).await?;
+        mail::enqueue(
+            &mut tx,
+            account,
+            Template::VerifyEmail,
+            Some(&secret),
+            now_ms,
         )
-        .bind(&existing_email)
-        .bind(TEMPLATE_ALREADY_REGISTERED)
-        .bind(payload)
-        .execute(&mut *tx)
         .await?;
     }
     tx.commit().await?;
     Ok(())
+}
+
+async fn verify(State(state): State<AppState>, request: Body<VerifyRequest>) -> Response {
+    let secret = match request {
+        Ok(Json(request)) => Zeroizing::new(request.secret),
+        Err(rejection) => return json_rejection_error(&rejection),
+    };
+    match confirm_email(&state, &secret).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => json_error(StatusCode::BAD_REQUEST, "invalid_secret"),
+        Err(error) => failed(&error, "verification failed"),
+    }
+}
+
+fn failed(error: &Error, message: &'static str) -> Response {
+    tracing::error!(event = "account_error", error = %error, "{message}");
+    internal_error()
+}
+
+/// `false` for a secret that is unknown, used or too old.
+async fn confirm_email(state: &AppState, secret: &str) -> Result<bool> {
+    let Some(hash) = secret_hash(secret) else {
+        return Ok(false);
+    };
+    let done = sqlx_core::query::query(
+        "WITH used AS (UPDATE account.email_verification \
+             SET consumed_at = to_timestamp($2::bigint / 1000.0) \
+             WHERE secret_hash = $1 AND consumed_at IS NULL \
+                 AND expires_at > to_timestamp($2::bigint / 1000.0) RETURNING account_id) \
+         UPDATE account.account a SET email_verified_at = \
+             coalesce(a.email_verified_at, to_timestamp($2::bigint / 1000.0)) \
+         FROM used WHERE a.id = used.account_id",
+    )
+    .bind(hash)
+    .bind(state.clock.unix_ms())
+    .execute(&state.pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Always `202`, and always at once: neither the answer nor its time tells whether the address has an
+/// account, or that it asked too often (services.md §8).
+async fn ask_reset(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    request: Body<ResetMailRequest>,
+) -> Response {
+    let email = match request {
+        Ok(Json(request)) => request.email.to_lowercase(),
+        Err(rejection) => return json_rejection_error(&rejection),
+    };
+    let limits = [
+        state.limiter.take(Limit::ResetAddress, asking(&extensions)),
+        state.limiter.take(Limit::ResetAccount, &email),
+    ];
+    if limits.iter().any(std::result::Result::is_err) {
+        tracing::info!(event = "reset_limited", "a password reset sent no mail");
+    } else {
+        tokio::spawn(async move {
+            if let Err(error) = mail_reset(&state, &email).await {
+                tracing::error!(event = "account_error", error = %error, "reset mail failed");
+            }
+        });
+    }
+    let accepted = AcceptedResponse { status: "accepted" };
+    (StatusCode::ACCEPTED, Json(accepted)).into_response()
+}
+
+/// Writes the mail with the secret, if the address has an account.
+async fn mail_reset(state: &AppState, email: &str) -> Result<()> {
+    if !email_is_valid(email) {
+        return Ok(());
+    }
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx_core::query::query(
+        "SELECT id::text FROM account.account \
+         WHERE email = $1::text::citext AND disabled_at IS NULL",
+    )
+    .bind(email)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else { return Ok(()) };
+    let account: String = row.try_get("id")?;
+    let now_ms = state.clock.unix_ms();
+    let secret = add_secret(&mut tx, Secret::Reset, &account, now_ms).await?;
+    mail::enqueue(
+        &mut tx,
+        &account,
+        Template::PasswordReset,
+        Some(&secret),
+        now_ms,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn reset(
+    State(state): State<AppState>,
+    Path(secret): Path<String>,
+    request: Body<ResetRequest>,
+) -> Response {
+    let password = match request {
+        Ok(Json(request)) => Zeroizing::new(request.password),
+        Err(rejection) => return json_rejection_error(&rejection),
+    };
+    if !password_is_valid(&password) {
+        return invalid_fields(vec!["password"]);
+    }
+    let invalid = || json_error(StatusCode::BAD_REQUEST, "invalid_secret");
+    let Some(secret) = secret_hash(&secret) else {
+        return invalid();
+    };
+    // Looked at before the hash, or anybody could keep the slots busy; used up after it.
+    match reset_is_open(&state, &secret).await {
+        Ok(true) => {}
+        Ok(false) => return invalid(),
+        Err(error) => return failed(&error, "reset failed"),
+    }
+    let params = state.password_params;
+    let hashed = state
+        .hash_slots
+        .run(move || hash_password(&password, &params))
+        .await;
+    let hash = match hashed {
+        Some(Ok(hash)) => hash,
+        None => return busy(),
+        Some(Err(error)) => return failed(&error, "password hashing failed"),
+    };
+    match change_password(&state, &secret, &hash).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => invalid(),
+        Err(error) => failed(&error, "reset failed"),
+    }
+}
+
+async fn reset_is_open(state: &AppState, secret_hash: &[u8]) -> Result<bool> {
+    let row = sqlx_core::query::query(
+        "SELECT FROM account.password_reset WHERE secret_hash = $1 AND consumed_at IS NULL \
+             AND expires_at > to_timestamp($2::bigint / 1000.0)",
+    )
+    .bind(secret_hash)
+    .bind(state.clock.unix_ms())
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(row.is_some())
+}
+
+/// Uses up the secret, sets the password, ends the lock and every session, and tells the owner.
+/// `false` if the secret is no longer good.
+async fn change_password(state: &AppState, secret_hash: &[u8], hash: &str) -> Result<bool> {
+    let now_ms = state.clock.unix_ms();
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx_core::query::query(
+        "WITH used AS (UPDATE account.password_reset \
+             SET consumed_at = to_timestamp($2::bigint / 1000.0) \
+             WHERE secret_hash = $1 AND consumed_at IS NULL \
+                 AND expires_at > to_timestamp($2::bigint / 1000.0) RETURNING account_id) \
+         UPDATE account.account a SET password_hash = $3, failed_attempts = 0, \
+             locked_until = NULL, password_changed_at = to_timestamp($2::bigint / 1000.0) \
+         FROM used WHERE a.id = used.account_id AND a.disabled_at IS NULL RETURNING a.id::text",
+    )
+    .bind(secret_hash)
+    .bind(now_ms)
+    .bind(hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else { return Ok(false) };
+    let account: String = row.try_get("id")?;
+    // The other codes that were asked for: whoever reads the mailbox later must not find a good one.
+    sqlx_core::query::query(
+        "UPDATE account.password_reset SET consumed_at = to_timestamp($2::bigint / 1000.0) \
+         WHERE account_id = $1::text::uuid AND consumed_at IS NULL",
+    )
+    .bind(&account)
+    .bind(now_ms)
+    .execute(&mut *tx)
+    .await?;
+    session::revoke_all(&mut tx, &account, now_ms).await?;
+    mail::enqueue(&mut tx, &account, Template::PasswordChanged, None, now_ms).await?;
+    tx.commit().await?;
+    tracing::info!(event = "password_changed", account = %account, "password reset");
+    Ok(true)
+}
+
+#[derive(Serialize)]
+struct DeletedResponse {
+    /// Until when the operators of the services can bring the account back, in Unix seconds.
+    recoverable_until: u64,
+}
+
+/// Closes the account at once. The retention pass deletes it when the time to have it back is over.
+async fn delete_account(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(claims) = session::bearer(&state, &headers) else {
+        return json_error(StatusCode::UNAUTHORIZED, "invalid_token");
+    };
+    match close_account(&state, &format!("{:032x}", claims.account)).await {
+        Ok(Some(recoverable_until)) => Json(DeletedResponse { recoverable_until }).into_response(),
+        // It is deleted for good, and the token has not expired yet.
+        Ok(None) => json_error(StatusCode::UNAUTHORIZED, "invalid_token"),
+        Err(error) => failed(&error, "deletion failed"),
+    }
+}
+
+async fn close_account(state: &AppState, account: &str) -> Result<Option<u64>> {
+    let now_ms = state.clock.unix_ms();
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx_core::query::query(
+        "UPDATE account.account \
+         SET disabled_at = coalesce(disabled_at, to_timestamp($2::bigint / 1000.0)) \
+         WHERE id = $1::text::uuid \
+         RETURNING (extract(epoch FROM disabled_at) * 1000)::bigint AS disabled_ms",
+    )
+    .bind(account)
+    .bind(now_ms)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    session::revoke_all(&mut tx, account, now_ms).await?;
+    tx.commit().await?;
+    tracing::info!(event = "account_deleted", account = %account, "deleted by its owner");
+    let disabled_ms: i64 = row.try_get("disabled_ms")?;
+    Ok(Some(unix_secs(disabled_ms.saturating_add(ACCOUNT_MS))))
 }
 
 pub(crate) fn email_is_valid(email: &str) -> bool {
@@ -480,7 +745,7 @@ fn display_name_is_valid(display_name: &str) -> bool {
         && !display_name.chars().any(char::is_control)
 }
 
-fn invalid_fields(fields: Vec<&'static str>) -> Response {
+pub(crate) fn invalid_fields(fields: Vec<&'static str>) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
         Json(InvalidFieldsResponse {
@@ -732,10 +997,7 @@ mod tests {
     #[tokio::test]
     async fn semaphore_saturation_is_503() {
         let state = test_state(dead_pool());
-        let permits: Vec<_> = (0..state.hash_semaphore.available_permits())
-            .map(|_| state.hash_semaphore.clone().try_acquire_owned().unwrap())
-            .collect();
-        assert!(!permits.is_empty());
+        let _taken = state.hash_slots.take_all();
         let app = build_router(state);
         let response = post_account(
             app,

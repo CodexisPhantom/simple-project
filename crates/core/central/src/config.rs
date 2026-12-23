@@ -14,6 +14,7 @@ use sixm_security::RegisteredKid;
 use sixm_telemetry::Role;
 use zeroize::Zeroizing;
 
+use crate::moderation::RESERVED_NAMES;
 use crate::{Error, Result};
 
 /// Default HTTP bind address: loopback port 8080 for local development.
@@ -26,6 +27,8 @@ pub const DEFAULT_POOL_SIZE: u32 = 10;
 pub const MAX_POOL_SIZE: u32 = 64;
 /// Default source of the 32-byte admin token: an environment variable, never the config file.
 pub const DEFAULT_ADMIN_TOKEN_ENV: &str = "SIXM_SERVICES_ADMIN_TOKEN";
+/// Default name of the environment variable that carries the key for the mail provider.
+pub const DEFAULT_MAIL_API_KEY_ENV: &str = "SIXM_SERVICES_MAIL_API_KEY";
 /// Admin token length in bytes (services.md §5).
 pub const ADMIN_TOKEN_BYTES: usize = 32;
 /// Default mail provider HTTPS endpoint: unset until the provider is selected (M8-011).
@@ -79,6 +82,14 @@ pub struct Config {
     pub admin_token_env: String,
     /// Mail provider HTTPS API endpoint, or `None` when mail is not configured.
     pub mail_provider_endpoint: Option<String>,
+    /// The sender of every mail, for example `SixM <no-reply@example.net>`; the provider needs one.
+    pub mail_from: Option<String>,
+    /// Environment variable holding the key for the mail provider (never its value).
+    pub mail_api_key_env: String,
+    /// Folder for diagnostics reports, or `None` when these services take none.
+    pub reports_dir: Option<PathBuf>,
+    /// Names that no server on the master list may have. Case, spaces and punctuation do not count.
+    pub reserved_names: Vec<String>,
     /// Request timeout in milliseconds (services.md §8).
     pub request_timeout_ms: u64,
     /// Cap on auth request bodies in bytes.
@@ -105,6 +116,10 @@ impl Default for Config {
             signing_keys: Vec::new(),
             admin_token_env: DEFAULT_ADMIN_TOKEN_ENV.to_owned(),
             mail_provider_endpoint: DEFAULT_MAIL_PROVIDER_ENDPOINT.map(str::to_owned),
+            mail_from: None,
+            mail_api_key_env: DEFAULT_MAIL_API_KEY_ENV.to_owned(),
+            reports_dir: None,
+            reserved_names: RESERVED_NAMES.map(str::to_owned).into(),
             request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
             max_auth_body_bytes: DEFAULT_MAX_AUTH_BODY_BYTES,
             max_heartbeat_body_bytes: DEFAULT_MAX_HEARTBEAT_BODY_BYTES,
@@ -125,6 +140,10 @@ impl fmt::Debug for Config {
             .field("signing_keys", &self.signing_keys)
             .field("admin_token_env", &self.admin_token_env)
             .field("mail_provider_endpoint", &self.mail_provider_endpoint)
+            .field("mail_from", &self.mail_from)
+            .field("mail_api_key_env", &self.mail_api_key_env)
+            .field("reports_dir", &self.reports_dir)
+            .field("reserved_names", &self.reserved_names)
             .field("request_timeout_ms", &self.request_timeout_ms)
             .field("max_auth_body_bytes", &self.max_auth_body_bytes)
             .field("max_heartbeat_body_bytes", &self.max_heartbeat_body_bytes)
@@ -152,6 +171,10 @@ struct FileServicesConfig {
     signing_keys: Option<Vec<FileSigningKey>>,
     admin_token_env: Option<String>,
     mail_provider_endpoint: Option<String>,
+    mail_from: Option<String>,
+    mail_api_key_env: Option<String>,
+    reports_dir: Option<PathBuf>,
+    reserved_names: Option<Vec<String>>,
     request_timeout_ms: Option<u64>,
     max_auth_body_bytes: Option<usize>,
     max_heartbeat_body_bytes: Option<usize>,
@@ -221,6 +244,15 @@ impl Config {
         if let Some(value) = non_empty(get("SIXM_SERVICES_MAIL_PROVIDER_ENDPOINT")) {
             self.mail_provider_endpoint = Some(value);
         }
+        if let Some(value) = non_empty(get("SIXM_SERVICES_MAIL_FROM")) {
+            self.mail_from = Some(value);
+        }
+        if let Some(value) = non_empty(get("SIXM_SERVICES_MAIL_API_KEY_ENV")) {
+            self.mail_api_key_env = value;
+        }
+        if let Some(value) = non_empty(get("SIXM_SERVICES_REPORTS_DIR")) {
+            self.reports_dir = Some(value.into());
+        }
         if let Some(value) = non_empty(get("SIXM_SERVICES_REQUEST_TIMEOUT_MS")) {
             self.request_timeout_ms = value.parse().map_err(|_| Error::InvalidConfig {
                 field: "request_timeout_ms",
@@ -263,15 +295,13 @@ impl Config {
     /// Read the admin token from the configured environment source. The token
     /// is never read from the config file and must not be logged.
     pub fn admin_token(&self) -> Result<Option<String>> {
-        match std::env::var(&self.admin_token_env) {
-            Ok(value) if value.is_empty() => Ok(None),
-            Ok(value) => Ok(Some(value)),
-            Err(std::env::VarError::NotPresent) => Ok(None),
-            Err(std::env::VarError::NotUnicode(_)) => Err(Error::InvalidConfig {
-                field: "admin_token_env",
-                reason: format!("{} is not valid Unicode", self.admin_token_env),
-            }),
-        }
+        secret_from_env("admin_token_env", &self.admin_token_env)
+    }
+
+    /// Read the key for the mail provider, under the same rules as [`admin_token`](Self::admin_token).
+    pub(crate) fn mail_api_key(&self) -> Result<Option<Zeroizing<String>>> {
+        let key = secret_from_env("mail_api_key_env", &self.mail_api_key_env)?;
+        Ok(key.map(Zeroizing::new))
     }
 
     fn from_toml_str(text: &str, path: &Path) -> Result<Self> {
@@ -309,6 +339,16 @@ impl Config {
             }
             if let Some(mail_provider_endpoint) = services.mail_provider_endpoint {
                 config.mail_provider_endpoint = Some(mail_provider_endpoint);
+            }
+            if let Some(mail_from) = services.mail_from {
+                config.mail_from = Some(mail_from);
+            }
+            if let Some(mail_api_key_env) = services.mail_api_key_env {
+                config.mail_api_key_env = mail_api_key_env;
+            }
+            config.reports_dir = services.reports_dir;
+            if let Some(reserved_names) = services.reserved_names {
+                config.reserved_names = reserved_names;
             }
             if let Some(request_timeout_ms) = services.request_timeout_ms {
                 config.request_timeout_ms = request_timeout_ms;
@@ -357,13 +397,24 @@ impl Config {
                 reason: "must name an environment variable".to_owned(),
             });
         }
-        if let Some(endpoint) = &self.mail_provider_endpoint
-            && endpoint.trim().is_empty()
-        {
-            return Err(Error::InvalidConfig {
-                field: "mail_provider_endpoint",
-                reason: "must be non-empty when set".to_owned(),
-            });
+        if let Some(endpoint) = &self.mail_provider_endpoint {
+            // The key and the codes of the mails go there.
+            if !endpoint.starts_with("https://") {
+                return Err(Error::InvalidConfig {
+                    field: "mail_provider_endpoint",
+                    reason: "must start with https://".to_owned(),
+                });
+            }
+            if !self
+                .mail_from
+                .as_ref()
+                .is_some_and(|from| from.contains('@'))
+            {
+                return Err(Error::InvalidConfig {
+                    field: "mail_from",
+                    reason: "must be an address when there is a mail provider".to_owned(),
+                });
+            }
         }
         if self.request_timeout_ms == 0 {
             return Err(Error::InvalidConfig {
@@ -447,7 +498,9 @@ fn parse_signing_key(raw: FileSigningKey) -> Result<SigningKeyEntry> {
     })
 }
 
-fn decode_hex_key(value: &str) -> std::result::Result<Zeroizing<[u8; ED25519_KEY_BYTES]>, String> {
+pub(crate) fn decode_hex_key(
+    value: &str,
+) -> std::result::Result<Zeroizing<[u8; ED25519_KEY_BYTES]>, String> {
     let bytes = value.trim().as_bytes();
     if bytes.len() != ED25519_KEY_BYTES * 2 {
         return Err(format!(
@@ -472,6 +525,18 @@ fn hex_nibble(byte: u8) -> Option<u8> {
         b'a'..=b'f' => Some(byte - b'a' + 10),
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
+    }
+}
+
+/// Reads a secret from the variable that a field names.
+fn secret_from_env(field: &'static str, variable: &str) -> Result<Option<String>> {
+    match std::env::var(variable) {
+        Ok(value) => Ok(non_empty(Some(value))),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(Error::InvalidConfig {
+            field,
+            reason: format!("{variable} is not valid Unicode"),
+        }),
     }
 }
 
@@ -571,6 +636,9 @@ mod tests {
              pool_size = 7\n\
              admin_token_env = \"MY_ADMIN_TOKEN\"\n\
              mail_provider_endpoint = \"https://mail.example.test/send\"\n\
+             mail_from = \"SixM <no-reply@example.test>\"\n\
+             mail_api_key_env = \"MY_MAIL_KEY\"\n\
+             reports_dir = \"/srv/sixm/reports\"\n\
              request_timeout_ms = 2500\n\
              max_auth_body_bytes = 2048\n\
              max_heartbeat_body_bytes = 256\n\
@@ -590,6 +658,12 @@ mod tests {
             config.mail_provider_endpoint.as_deref(),
             Some("https://mail.example.test/send")
         );
+        assert_eq!(
+            config.mail_from.as_deref(),
+            Some("SixM <no-reply@example.test>")
+        );
+        assert_eq!(config.mail_api_key_env, "MY_MAIL_KEY");
+        assert_eq!(config.reports_dir, Some("/srv/sixm/reports".into()));
         assert_eq!(config.request_timeout_ms, 2500);
         assert_eq!(config.max_auth_body_bytes, 2048);
         assert_eq!(config.max_heartbeat_body_bytes, 256);
@@ -611,6 +685,31 @@ mod tests {
         let debug = format!("{config:?}");
         assert!(!debug.contains(secret), "{debug}");
         assert!(debug.contains("<redacted>"), "{debug}");
+    }
+
+    #[test]
+    fn a_mail_provider_needs_https_and_a_sender() {
+        let parse = |text: &str| {
+            let text = format!("[services]\n{text}");
+            Config::from_toml_str(&text, Path::new("test.toml"))
+        };
+        let from = "mail_from = \"no-reply@example.test\"";
+        for (text, wrong) in [
+            (
+                format!("{from}\nmail_provider_endpoint = \"http://mail.example.test/\""),
+                "mail_provider_endpoint",
+            ),
+            (
+                "mail_provider_endpoint = \"https://mail.example.test/\"".to_owned(),
+                "mail_from",
+            ),
+        ] {
+            match parse(&text) {
+                Err(crate::Error::InvalidConfig { field, .. }) => assert_eq!(field, wrong),
+                other => panic!("{text} is {other:?}"),
+            }
+        }
+        assert!(parse(from).is_ok());
     }
 
     #[test]

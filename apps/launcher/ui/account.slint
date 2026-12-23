@@ -1,0 +1,161 @@
+// Who the player is for the services: signing in, and everything that takes before the first time.
+
+import { Theme } from "theme.slint";
+import { Words, Quiet, Title, Button, Weight, Field, Waiting, Mark, Tone } from "parts.slint";
+import { Account, AccountPage, AccountState, AccountForm, AccountTrouble } from "types.slint";
+import { Over } from "dialog.slint";
+import { Texts } from "texts.slint";
+
+export component AccountDialog inherits Over {
+    in property <Account> account;
+    in property <AccountPage> page;
+    in-out property <AccountForm> form;
+    in property <AccountTrouble> trouble;
+    in property <bool> is-busy;
+    // To another page.
+    callback turned(AccountPage);
+    callback submitted();
+    callback signed-out();
+    callback retried();
+
+    private property <bool> has-form: root.page != AccountPage.signed-in;
+    private property <bool> has-email: root.page == AccountPage.sign-in || root.page == AccountPage.register || root.page == AccountPage.forgot;
+    private property <bool> has-code: root.page == AccountPage.confirm || root.page == AccountPage.reset;
+    private property <bool> has-password: root.page == AccountPage.sign-in || root.page == AccountPage.register || root.page == AccountPage.reset;
+    private property <bool> is-complete: (!root.has-email || root.form.email != "") && (!root.has-code || root.form.code != "")
+        && (!root.has-password || root.form.password != "") && (root.page != AccountPage.register || root.form.name != "");
+    function submit() {
+        if root.is-complete && !root.is-busy {
+            root.submitted();
+        }
+    }
+
+    wide: 500px;
+    // With the last field its focus is gone, and Escape with it.
+    is-shown: !root.has-form;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: heading.text;
+
+    private property <string> note: Texts.account-note(root.page, root.account, root.form.email);
+
+    VerticalLayout {
+        spacing: 8px;
+        heading := Title {
+            text: Texts.account-title(root.page, root.account.state);
+            font-size: 20px;
+            wrap: word-wrap;
+        }
+        if root.note != "": Words {
+            text: root.note;
+            color: Theme.quiet;
+            wrap: word-wrap;
+        }
+    }
+    if root.has-form: VerticalLayout {
+        spacing: 10px;
+        if root.page == AccountPage.register: Field {
+            label: @tr("Name");
+            placeholder: @tr("Name that others see");
+            is-wrong: root.trouble == AccountTrouble.bad-name;
+            text <=> root.form.name;
+            accepted => { root.submit(); }
+            init => { self.focus(); }
+        }
+        if root.has-email: Field {
+            label: @tr("Email");
+            placeholder: @tr("Email");
+            is-wrong: root.trouble == AccountTrouble.bad-email;
+            text <=> root.form.email;
+            accepted => { root.submit(); }
+            init => {
+                if root.page != AccountPage.register {
+                    self.focus();
+                }
+            }
+        }
+        if root.has-code: Field {
+            label: @tr("Code");
+            placeholder: @tr("Code from the mail");
+            is-wrong: root.trouble == AccountTrouble.bad-code;
+            text <=> root.form.code;
+            accepted => { root.submit(); }
+            init => { self.focus(); }
+        }
+        if root.has-password: Field {
+            label: root.page == AccountPage.reset ? @tr("New password") : @tr("Password");
+            placeholder: root.page == AccountPage.sign-in ? @tr("Password") : @tr("Password, 8 characters or more");
+            is-secret: true;
+            is-wrong: root.trouble == AccountTrouble.weak-password;
+            text <=> root.form.password;
+            accepted => { root.submit(); }
+            init => {
+                if root.page == AccountPage.sign-in && root.form.email != "" {
+                    self.focus();
+                }
+            }
+        }
+        if root.trouble != AccountTrouble.none: HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Mark { tone: Tone.bad; }
+            }
+            Words {
+                horizontal-stretch: 1;
+                text: Texts.account-trouble(root.trouble);
+                color: Theme.stop;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+            }
+        }
+    }
+    if root.page == AccountPage.sign-in: HorizontalLayout {
+        alignment: start;
+        spacing: 4px;
+        Button {
+            text: @tr("Create an account");
+            weight: Weight.bare;
+            clicked => { root.turned(AccountPage.register); }
+        }
+        Button {
+            text: @tr("Forgot the password");
+            weight: Weight.bare;
+            clicked => { root.turned(AccountPage.forgot); }
+        }
+    }
+    if root.page == AccountPage.signed-in && root.account.state == AccountState.checking: Waiting {
+        text: @tr("Asking the services");
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        if root.has-form && root.page != AccountPage.sign-in: Button {
+            text: @tr("Back to sign in");
+            weight: Weight.bare;
+            clicked => { root.turned(AccountPage.sign-in); }
+        }
+        if !root.has-form && root.account.state != AccountState.checking: Button {
+            text: @tr("Sign out");
+            weight: Weight.bare;
+            clicked => { root.signed-out(); }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: root.has-form ? @tr("Cancel") : @tr("Close");
+            clicked => { root.dismissed(); }
+        }
+        if root.has-form: Button {
+            text: Texts.account-action(root.page);
+            weight: Weight.main;
+            is-busy: root.is-busy;
+            enabled: root.is-complete && !root.is-busy;
+            clicked => { root.submit(); }
+        }
+        if root.page == AccountPage.signed-in && root.account.state == AccountState.offline: Button {
+            text: @tr("Try again");
+            weight: Weight.main;
+            clicked => { root.retried(); }
+        }
+    }
+}

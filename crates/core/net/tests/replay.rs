@@ -14,7 +14,7 @@ use sixm_net::record::{
 use sixm_net::{
     AdmissionMode, AdmissionPolicy, CertificateVerifier, Closed, ConnectionLike, DevAuth,
     NetConfig, NetError, QuinnConnection, QuinnTransport, Rejection, ServerIdentity,
-    SessionRegistry, Stream, Transport,
+    SessionRegistry, Stream, Transport, VerifiedIdentity,
 };
 use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL, alpn};
 use sixm_telemetry::{Clock, VirtualClock};
@@ -59,7 +59,7 @@ impl AdmissionPolicy for OpenPolicy {
         None
     }
 
-    fn admit(&self, _: &Hello, _: usize) -> Result<(), Rejection> {
+    fn admit(&self, _: &VerifiedIdentity, _: usize) -> Result<(), Rejection> {
         Ok(())
     }
 }

@@ -1,7 +1,7 @@
 // Every sentence of the launcher that depends on a state. A translation starts here and with the
 // `@tr` of the screens.
 
-import { Problem, Question, Leg, Verdict, LayerState, Notice } from "types.slint";
+import { Problem, Question, Leg, Verdict, LayerState, Notice, ListTrouble, Account, AccountPage, AccountState, AccountTrouble } from "types.slint";
 import { Tone } from "parts.slint";
 
 export global Texts {
@@ -27,8 +27,12 @@ export global Texts {
         if problem == Problem.refused { return @tr("{} refused the connection", subject); }
         if problem == Problem.no-connection { return @tr("No connection to {}", subject); }
         if problem == Problem.changed-server { return @tr("{} is not the server you know", subject); }
+        if problem == Problem.other-server { return @tr("{} is not the server on the list", subject); }
+        if problem == Problem.no-account { return @tr("Sign in to go to {}", subject); }
+        if problem == Problem.no-ticket { return @tr("You cannot go to {} right now", subject); }
         if problem == Problem.settings-refused { return @tr("Your settings cannot be saved"); }
         if problem == Problem.report-failed { return @tr("The report could not be written"); }
+        if problem == Problem.report-not-sent { return @tr("The report was not sent"); }
         if problem == Problem.blind { return @tr("The launcher cannot see whether the game runs"); }
         if problem == Problem.offline { return @tr("The update server does not answer"); }
         if problem == Problem.update-refused { return @tr("The update was not installed"); }
@@ -60,8 +64,12 @@ export global Texts {
         if problem == Problem.refused { return @tr("The server gave this reason:"); }
         if problem == Problem.no-connection { return @tr("This is what SixM met on the way:"); }
         if problem == Problem.changed-server { return @tr("It has another key than before. It was set up again, or somebody poses as it."); }
+        if problem == Problem.other-server { return @tr("Another server answers at this address, with another key than the list has."); }
+        if problem == Problem.no-account { return @tr("This server only lets in players with a SixM account."); }
+        if problem == Problem.no-ticket { return @tr("This server needs a ticket from the services of SixM, and there is none:"); }
         if problem == Problem.settings-refused { return @tr("Windows does not let the launcher write its settings file."); }
         if problem == Problem.report-failed { return @tr("Windows does not let the launcher write the file."); }
+        if problem == Problem.report-not-sent { return @tr("The services of SixM did not take it. It is still on your disk."); }
         if problem == Problem.blind { return @tr("The system did not give the list of programs, and files of a running game are never touched."); }
         if problem == Problem.offline { return @tr("SixM comes from there, and this computer did not get it."); }
         if problem == Problem.update-refused { return @tr("What the update server sent is not what SixM signed, so nothing was changed."); }
@@ -89,8 +97,12 @@ export global Texts {
         if problem == Problem.refused { return @tr("Try again, or ask the people who run the server."); }
         if problem == Problem.no-connection { return @tr("Close the game, check the address and your connection, then try again."); }
         if problem == Problem.changed-server { return @tr("Ask the people who run the server for its new key. Only if it is the one below, remove the line of this server from servers.txt in the data folder of SixM."); }
+        if problem == Problem.other-server { return @tr("Choose another server, or tell the people who run this one."); }
+        if problem == Problem.no-account { return @tr("Sign in, or make an account, then go there again."); }
+        if problem == Problem.no-ticket { return @tr("Check your connection and try again. If the reason stays, choose another server."); }
         if problem == Problem.blind { return @tr("Close the game and try again. If it stays, restart the computer."); }
         if problem == Problem.report-failed { return @tr("Free some space on the disk, then try again."); }
+        if problem == Problem.report-not-sent { return @tr("Try again later, or send the file yourself to whoever helps you."); }
         if problem == Problem.offline { return @tr("Check your connection, then try again. You can also go on without it and install SixM later."); }
         if problem == Problem.update-refused { return @tr("Try again later. If it stays, copy this message and send it to us."); }
         if problem == Problem.launcher-too-old { return @tr("Download the new launcher from where you got this one."); }
@@ -168,6 +180,58 @@ export global Texts {
         Tone.warn
     }
 
+    public pure function list-trouble(trouble: ListTrouble) -> string {
+        if trouble == ListTrouble.offline { return @tr("The list of servers does not answer"); }
+        if trouble == ListTrouble.busy { return @tr("Too many requests. Try again in a minute"); }
+        if trouble == ListTrouble.refused { return @tr("The list of servers cannot be shown"); }
+        ""
+    }
+
+    public pure function account-title(page: AccountPage, state: AccountState) -> string {
+        if page == AccountPage.register { return @tr("Create an account"); }
+        if page == AccountPage.confirm { return @tr("Confirm your email"); }
+        if page == AccountPage.forgot { return @tr("Get a new password"); }
+        if page == AccountPage.reset { return @tr("Set a new password"); }
+        if page == AccountPage.signed-in { return @tr("Your account"); }
+        if state == AccountState.over { return @tr("Sign in again"); }
+        @tr("Sign in")
+    }
+
+    public pure function account-note(page: AccountPage, account: Account, email: string) -> string {
+        if page == AccountPage.confirm { return @tr("A mail with a code is on its way to {}. It can take a few minutes.", email); }
+        if page == AccountPage.forgot { return @tr("A mail brings you a code. Until you use it, your password stays."); }
+        if page == AccountPage.reset { return @tr("If {} has an account, a mail with a code is on its way there. The code works for 30 minutes.", email); }
+        if page == AccountPage.signed-in {
+            if account.state == AccountState.checking { return account.email; }
+            if account.state == AccountState.offline { return @tr("{} was signed in last time. The services do not answer right now.", account.email); }
+            if !account.is-kept { return @tr("{} is signed in until you close the launcher.", account.email); }
+            return @tr("{0} is signed in until {1}, and longer each time you use it.", account.email, account.until);
+        }
+        if page == AccountPage.sign-in && account.state == AccountState.over { return @tr("Your last session is over."); }
+        if page == AccountPage.sign-in { return @tr("Servers with a license want to know who comes. Others do not need an account."); }
+        ""
+    }
+
+    public pure function account-action(page: AccountPage) -> string {
+        if page == AccountPage.register { return @tr("Create the account"); }
+        if page == AccountPage.confirm { return @tr("Confirm"); }
+        if page == AccountPage.forgot { return @tr("Send the code"); }
+        if page == AccountPage.reset { return @tr("Set the password"); }
+        @tr("Sign in")
+    }
+
+    public pure function account-trouble(trouble: AccountTrouble) -> string {
+        if trouble == AccountTrouble.wrong { return @tr("The email or the password is wrong."); }
+        if trouble == AccountTrouble.bad-code { return @tr("This code is wrong, too old or used up."); }
+        if trouble == AccountTrouble.bad-email { return @tr("That is not an email address."); }
+        if trouble == AccountTrouble.weak-password { return @tr("The password needs 8 to 128 characters."); }
+        if trouble == AccountTrouble.bad-name { return @tr("The name can have up to 32 characters."); }
+        if trouble == AccountTrouble.busy { return @tr("That was too often. Try again later."); }
+        if trouble == AccountTrouble.offline { return @tr("The services do not answer. Try again in a minute."); }
+        if trouble == AccountTrouble.refused { return @tr("The services gave an answer that this launcher does not know."); }
+        ""
+    }
+
     public pure function question(question: Question, subject: string) -> string {
         if question == Question.channel { return @tr("Switch to {}?", subject); }
         if question == Question.remove-copy { return @tr("Remove this copy of SixM?"); }
@@ -175,6 +239,7 @@ export global Texts {
         if question == Question.link { return @tr("A link wants to connect you"); }
         if question == Question.restart { return @tr("Close the game and go there?"); }
         if question == Question.trust { return @tr("Do you trust this server?"); }
+        if question == Question.send-report || question == Question.send-dump { return @tr("Send this report to SixM?"); }
         if question == Question.launcher { return @tr("Update the launcher?"); }
         ""
     }
@@ -184,6 +249,8 @@ export global Texts {
         if question == Question.remove-copy { return @tr("It is in a folder of the layer. The launcher deletes this one file and nothing else."); }
         if question == Question.take-away { return @tr("This deletes the SixM files from the mods folders and the page viewer, and the sixm:// links stop working. The layer, the game and your settings stay."); }
         if question == Question.link { return @tr("Connect only if you know this server. It sends programs that run in your game."); }
+        if question == Question.send-report { return @tr("It holds the logs, the settings and the last status of SixM, and facts about this computer. It is stored with your account, only the people who run SixM can read it, and it is deleted after 30 days."); }
+        if question == Question.send-dump { return @tr("It holds a crash dump: a picture of the memory of the game, with whatever was in it. It also holds the logs, the settings and the last status of SixM, and facts about this computer. It is stored with your account, only the people who run SixM can read it, and it is deleted after 30 days."); }
         if question == Question.launcher { return @tr("The newest SixM needs a newer launcher. It is downloaded, and the launcher starts again."); }
         if question == Question.restart { return @tr("The game is running. The launcher closes it and starts it again."); }
         if question == Question.trust { return @tr("You go there for the first time. Compare its key with the one the people who run it gave you. The server sends programs that run in your game."); }
@@ -197,6 +264,7 @@ export global Texts {
         if question == Question.restart { return @tr("Close and start again"); }
         if question == Question.trust { return @tr("Trust it and connect"); }
         if question == Question.launcher { return @tr("Update"); }
+        if question == Question.send-report || question == Question.send-dump { return @tr("Send it"); }
         @tr("Connect")
     }
 }

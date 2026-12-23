@@ -3,8 +3,8 @@
 //!
 //! `sixm-net` cannot depend on `sixm-security`, so the admission mode and the
 //! verifier trait live here and are supplied by the server. The developer
-//! verifier accepts a `dev_name` only in developer or offline mode; the
-//! central ticket verifier arrives in M8 (the ticket wire format is M3-019).
+//! verifier accepts a `dev_name` only in developer or offline mode; tickets
+//! are verified by `sixm_security::admission`.
 
 use sixm_proto::Hello;
 
@@ -49,8 +49,16 @@ pub enum AuthRefusal {
     DeveloperNameNotAllowed,
     /// Developer auth is disabled by configuration.
     DevAuthDisabled,
-    /// A join ticket was presented to a verifier that cannot verify tickets yet.
+    /// A join ticket was presented to a server without a license, which cannot verify it.
     UnverifiedTicket,
+    /// The join ticket is malformed, or no key of the services signed it.
+    BadTicket,
+    /// The join ticket is too old, or the two clocks are far apart.
+    ExpiredTicket,
+    /// The join ticket is for the key of another server.
+    TicketForAnotherServer,
+    /// The join ticket was used before: somebody may have copied it.
+    ReplayedTicket,
 }
 
 impl AuthRefusal {
@@ -61,7 +69,11 @@ impl AuthRefusal {
             Self::EmptyDevName => "empty developer name",
             Self::DeveloperNameNotAllowed => "developer name not allowed in this mode",
             Self::DevAuthDisabled => "developer auth is disabled",
-            Self::UnverifiedTicket => "ticket verifier unavailable",
+            Self::UnverifiedTicket => "a ticket, and the server has no license",
+            Self::BadTicket => "bad ticket",
+            Self::ExpiredTicket => "expired ticket",
+            Self::TicketForAnotherServer => "ticket for another server",
+            Self::ReplayedTicket => "ticket used twice",
         }
     }
 }
@@ -124,8 +136,7 @@ impl TokenVerifier for DevAuth {
             });
         }
         if hello.ticket.is_some() {
-            // The central ticket verifier lands in M8; until then a ticket is
-            // never treated as verified here.
+            // Tickets are for licensed servers, whose verifier is in `sixm-security`.
             return Err(AuthRefusal::UnverifiedTicket);
         }
         Err(AuthRefusal::MissingCredentials)

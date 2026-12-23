@@ -108,8 +108,13 @@ pub enum Rejection {
     },
     /// Join ticket or developer-mode auth was rejected.
     Auth,
-    /// Client is banned (produced by the M8 ban list).
-    Banned,
+    /// The player is on the ban list of this server (services.md §4.1).
+    Banned {
+        /// What the operator wrote.
+        reason: String,
+        /// Unix seconds, 0 for a ban without an end.
+        expires_at: u64,
+    },
 }
 
 impl Rejection {
@@ -120,7 +125,7 @@ impl Rejection {
             Self::Capacity { .. } => RejectCode::Capacity,
             Self::Build { .. } => RejectCode::Build,
             Self::Auth => RejectCode::Auth,
-            Self::Banned => RejectCode::Banned,
+            Self::Banned { .. } => RejectCode::Banned,
         }
     }
 
@@ -156,8 +161,8 @@ pub trait AdmissionPolicy: Send + Sync {
     /// Effective player capacity; `None` means uncapped.
     fn capacity(&self) -> Option<usize>;
 
-    /// Checks whether one more player may be admitted with `players` active.
-    fn admit(&self, hello: &Hello, players: usize) -> Result<(), Rejection>;
+    /// Checks whether `identity` may be admitted with `players` active.
+    fn admit(&self, identity: &VerifiedIdentity, players: usize) -> Result<(), Rejection>;
 }
 
 /// An active player session (networking.md §3).
@@ -290,20 +295,17 @@ impl SessionRegistry {
 
     /// Admits a peer from its `Hello`.
     ///
-    /// The token verifier runs first, then the admission policy's capacity
-    /// check. A rejection never allocates a session or entity.
-    pub fn try_admit(&mut self, hello: &Hello, _peer: SocketAddr) -> Result<Admission, Rejection> {
-        self.admit_inner(hello)
-    }
-
-    fn admit_inner(&mut self, hello: &Hello) -> Result<Admission, Rejection> {
+    /// The token verifier runs first, then the admission policy: its bans, then its
+    /// capacity. A rejection never allocates a session or entity.
+    pub fn try_admit(&mut self, hello: &Hello, peer: SocketAddr) -> Result<Admission, Rejection> {
         let mode = self.policy.mode();
-        let identity = self
-            .verifier
-            .verify(hello, mode)
-            .map_err(|_| Rejection::Auth)?;
+        let identity = self.verifier.verify(hello, mode).map_err(|refusal| {
+            // The peer only hears that it was refused.
+            tracing::warn!(%peer, reason = refusal.label(), "credential refused");
+            Rejection::Auth
+        })?;
         let players = self.active.len();
-        self.policy.admit(hello, players)?;
+        self.policy.admit(&identity, players)?;
 
         let session_id = SessionId(self.next_session);
         self.next_session = self.next_session.wrapping_add(1).max(1);

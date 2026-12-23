@@ -3,12 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::PoisonError;
 use std::time::SystemTime;
 use std::{env, fs, io};
 
 use sixm_layers::process::require_closed;
 use sixm_layers::report::{self, ReportRequest};
 use sixm_layers::{InstallPlan, ModsFolders, Shadowing, cef, install, shadow, status};
+use sixm_security::services::ServicesError;
+use zeroize::Zeroizing;
 
 use super::{Shell, list};
 use crate::config;
@@ -44,6 +47,19 @@ impl Shell {
         app.on_write_report(move || shell.write_report());
         let shell = Rc::clone(self);
         app.on_drop_report(move || shell.drop_report());
+        let shell = Rc::clone(self);
+        app.on_send_report(move || {
+            let app = shell.app();
+            let question = if app.get_has_dumps() {
+                Question::SendDump
+            } else {
+                Question::SendReport
+            };
+            app.set_ask(Ask {
+                question,
+                subject: app.get_report_written(),
+            });
+        });
     }
 
     /// Which copies of the client are in the mods folders, and what that means for the versions.
@@ -159,6 +175,7 @@ impl Shell {
             shell.look_at_copies();
         });
         self.forget_links();
+        self.sign_out();
     }
 
     /// What the client and the logs say right now.
@@ -189,6 +206,7 @@ impl Shell {
     fn prepare_report(self: &Rc<Self>) {
         let request = self.report_request();
         self.app().set_report_written("".into());
+        self.app().set_report_sent("".into());
         let job = move || report::collect(&request, SystemTime::now(), report::CAPS);
         self.wait(|it| it.report = true);
         self.work(job, |shell, report| {
@@ -273,6 +291,43 @@ impl Shell {
                 }
             },
         );
+    }
+
+    /// Sends the zip that was written last, after the user has said yes.
+    pub(super) fn send_report(self: &Rc<Self>) {
+        let session = self.state().session.clone();
+        let (Some(Ok(services)), Some(session)) = (self.services.clone(), session) else {
+            return;
+        };
+        let path = PathBuf::from(self.app().get_report_written().as_str());
+        let job = move || -> Result<String, (String, bool)> {
+            let refused = |error: ServicesError| (error.to_string(), error.is_session_over());
+            let file = fs::File::open(path).map_err(|error| (error.to_string(), false))?;
+            // Not for the whole upload: the way to a server needs the session too.
+            let token = {
+                let mut session = session.lock().unwrap_or_else(PoisonError::into_inner);
+                Zeroizing::new(session.access_token().map_err(refused)?.to_owned())
+            };
+            let sent = services.client.upload_diagnostics(&token, &file);
+            sent.map_err(refused)
+        };
+        self.wait(|it| it.sending = true);
+        self.work(job, |shell, sent| {
+            shell.wait(|it| it.sending = false);
+            match sent {
+                Ok(number) => {
+                    tracing::info!(number, "report sent");
+                    shell.app().set_report_sent(number.into());
+                }
+                Err((why, is_over)) => {
+                    tracing::warn!(why, "report not sent");
+                    if is_over {
+                        shell.session_is_over();
+                    }
+                    shell.trouble(Problem::ReportNotSent, "", why);
+                }
+            }
+        });
     }
 
     fn drop_report(&self) {

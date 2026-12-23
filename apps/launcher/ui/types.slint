@@ -1,7 +1,7 @@
 // What the program tells the window. It says which state something is in; the words are in
 // `texts.slint`.
 
-export enum Screen { home, connect, setup, settings, progress, diagnostics }
+export enum Screen { home, browser, connect, setup, settings, progress, diagnostics }
 
 export enum LayerState {
     none,
@@ -37,6 +37,70 @@ export struct Place {
     favorite: bool,
 }
 
+// A server on the list of the services. The words are the ones of whoever runs it.
+export struct ServerRow {
+    place: Place,
+    // Its public key: two servers may say that they are at the same address.
+    key: string,
+    name: string,
+    // The region and the tags.
+    about: string,
+    players: int,
+    // 0 is no limit.
+    places: int,
+    // The protocol, when it is not the one of this launcher.
+    version: string,
+}
+
+// Why there is no list, or no new one.
+export enum ListTrouble { none, offline, busy, refused }
+
+export struct ServerList {
+    servers: [ServerRow],
+    has-more: bool,
+    trouble: ListTrouble,
+    details: string,
+}
+
+export struct Filter {
+    name: string,
+    region: string,
+    tag: string,
+    every-version: bool,
+    by-name: bool,
+}
+
+export enum AccountState {
+    out,
+    // Asks whether the session of the last time still holds.
+    checking,
+    signed-in,
+    // It does not.
+    over,
+    // Nobody answers.
+    offline,
+}
+
+export struct Account {
+    state: AccountState,
+    email: string,
+    // A day.
+    until: string,
+    // The next start of the launcher still knows.
+    is-kept: bool,
+}
+
+export enum AccountPage { closed, sign-in, register, confirm, forgot, reset, signed-in }
+
+export struct AccountForm {
+    name: string,
+    email: string,
+    password: string,
+    code: string,
+}
+
+export enum AccountTrouble { none, wrong, bad-code, bad-email, weak-password, bad-name, busy, offline, refused }
+
 // What the user looks for among the folders.
 export enum Wanted { none, layer, game }
 
@@ -67,11 +131,16 @@ export struct Waits {
     copies: bool,
     report: bool,
     writing: bool,
+    sending: bool,
     // The path of the copy that goes.
     removing: string,
     taking-away: bool,
     // Asks the update server what is new.
     updates: bool,
+    // Asks the services for a page of servers.
+    servers: bool,
+    // Asks them something about the account.
+    account: bool,
 }
 
 // What has just happened, where nothing else shows it.
@@ -144,8 +213,15 @@ export enum Problem {
     no-connection,
     // It has another key than the one the user trusts.
     changed-server,
+    // It has another key than the list of the services says.
+    other-server,
+    // Only players with an account can go there.
+    no-account,
+    // The services give no ticket for the server.
+    no-ticket,
     settings-refused,
     report-failed,
+    report-not-sent,
     blind,
     // The update server does not answer.
     offline,
@@ -165,7 +241,9 @@ export struct Trouble {
     details: string,
 }
 
-export enum Question { none, channel, remove-copy, take-away, link, restart, launcher, trust }
+export enum Question { none, channel, remove-copy, take-away, link, restart, launcher, trust, send-report,
+    // The same with a crash dump in it.
+    send-dump }
 
 export struct Ask {
     question: Question,
