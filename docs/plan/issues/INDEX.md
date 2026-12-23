@@ -181,7 +181,7 @@ Sizes: S = 1 day or less, M = 2-3 days (counted as 3 for critical paths). Owners
 | [M8-015](M8-015-signing-key-rotation-and-overlap.md) | Signing-key rotation and the overlap window | M8 | S | dev-b | M3-013, M8-001 |
 | [M8-016](M8-016-retention-jobs.md) | Retention jobs: IP truncation, purge, expired secrets | M8 | S | dev-b | M8-002, M8-003, M8-004 |
 | [M8-017](M8-017-launch-from-browser-row-with-ticket.md) | Launch from a browser row with a join ticket | M8 | M | dev-a | M5-006, M8-005, M8-007, M8-014 |
-| [M8-018](M8-018-release-key-chain-verification.md) | Release-key chain verification of the update manifest | M8 | S | dev-a | M5-005 |
+| [M8-018](M8-018-release-key-chain-verification.md) | Release-key revocation and expiry of the update manifest | M8 | S | dev-a | M5-005 |
 | [M8-019](M8-019-m8-exit-test.md) | M8 exit test: register, browse, join, revoke | M8 | M | dev-b | M8-007, M8-008, M8-013, M8-014, M8-017 |
 | [M8-020](M8-020-per-server-ban-list.md) | Per-server ban list | M8 | M | dev-b | M3-004, M3-005, M8-012 |
 | [M8-021](M8-021-diagnostics-report-upload.md) | Diagnostics report upload endpoint | M8 | M | dev-b | M8-003, M8-009, M8-016 |
