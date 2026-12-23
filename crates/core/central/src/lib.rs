@@ -29,6 +29,7 @@ mod error;
 mod license;
 mod listing;
 mod mail;
+mod moderation;
 mod rate_limit;
 mod report;
 mod retention;

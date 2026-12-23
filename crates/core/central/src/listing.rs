@@ -28,6 +28,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::account::{internal_error, invalid_fields, json_error};
 use crate::app::AppState;
+use crate::moderation::{folded, is_implausible};
 use crate::rate_limit::{Limit, Limited};
 use crate::session::{Caller, unix_secs, uuid_number};
 use crate::{Error, Result};
@@ -71,6 +72,8 @@ enum Refusal {
     NotFound,
     /// The sequence is not above the last one.
     Stale,
+    /// The name or a tag is one that would pass for ours.
+    ReservedName,
     Fields(Vec<&'static str>),
     Limited(Limited),
     Failed(Error),
@@ -103,6 +106,7 @@ impl IntoResponse for Refusal {
             Self::Inactive => json_error(StatusCode::FORBIDDEN, "license_inactive"),
             Self::NotFound => json_error(StatusCode::NOT_FOUND, "not_found"),
             Self::Stale => json_error(StatusCode::CONFLICT, "stale_sequence"),
+            Self::ReservedName => json_error(StatusCode::UNPROCESSABLE_ENTITY, "reserved_name"),
             Self::Fields(fields) => invalid_fields(fields),
             Self::Limited(limited) => limited.into_response(),
             Self::Failed(error) => {
@@ -170,6 +174,15 @@ fn bad_status(status: &ServerStatus, cap: u32) -> Vec<&'static str> {
     .into_iter()
     .filter_map(|(field, is_bad)| is_bad.then_some(field))
     .collect()
+}
+
+/// Refuses a text that a player would take for a server of the project.
+fn check_reserved<'a>(state: &AppState, texts: impl IntoIterator<Item = &'a String>) -> Answer<()> {
+    let is_reserved = |text: &String| state.reserved_names.contains(&folded(text));
+    if texts.into_iter().any(is_reserved) {
+        return Err(Refusal::ReservedName);
+    }
+    Ok(())
 }
 
 /// The license of a row, as it is at a moment.
@@ -281,6 +294,7 @@ async fn add_server(
         }
         return Err(Refusal::Fields(fields));
     };
+    check_reserved(state, status.tags.iter().chain([&message.name]))?;
 
     let done = query(
         "INSERT INTO listing.server AS s (id, public_key, name, address, region, tags, \
@@ -339,7 +353,7 @@ async fn from_server<M: ListingMessage>(
         return Err(Refusal::Malformed);
     }
     let row = query(concat!(
-        "SELECT s.public_key, s.last_sequence, ",
+        "SELECT s.public_key, s.last_sequence, s.players_online, ",
         license_columns!("s.public_key"),
         " FROM listing.server s JOIN license.license l ON l.id = s.id \
          WHERE s.id = $1::text::uuid"
@@ -391,6 +405,14 @@ async fn beat(
     let fields = bad_status(status, license.max_players);
     if !fields.is_empty() {
         return Err(Refusal::Fields(fields));
+    }
+    check_reserved(state, &status.tags)?;
+    let most = match license.max_players {
+        0 => status.max_players.into(),
+        cap => cap,
+    };
+    if is_implausible(row.try_get("players_online")?, status.players_online, most) {
+        state.implausible_counts.add(1);
     }
     // It does not come back on the list this way: only a registration puts it there.
     let row = query(
@@ -497,4 +519,4 @@ pub(crate) async fn sweep_forever(state: AppState) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -27,7 +27,9 @@ use crate::config::{ADMIN_TOKEN_BYTES, Config, DEFAULT_MAX_AUTH_BODY_BYTES};
 use crate::mail::{self, Mailer};
 use crate::rate_limit::{self, HashSlots, Limiter};
 use crate::signing::SigningKeys;
-use crate::{account, browser, db, license, listing, report, retention, session, ticket};
+use crate::{
+    account, browser, db, license, listing, moderation, report, retention, session, ticket,
+};
 
 /// Whether the migrations applied on boot are in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +64,10 @@ pub struct AppState {
     pub(crate) admin_token: Option<[u8; 32]>,
     /// Servers the sweeper took off the list.
     pub(crate) listings_expired: Counter,
+    /// Heartbeats with a rise in players that is hard to believe.
+    pub(crate) implausible_counts: Counter,
+    /// Names no server may have, as `moderation::folded` writes them.
+    pub(crate) reserved_names: Arc<[String]>,
     /// Whoever delivers the mail; without one, it waits in the outbox.
     mailer: Option<Arc<dyn Mailer>>,
     /// Where diagnostics reports go; without it, none are taken.
@@ -108,7 +114,9 @@ impl AppState {
             max_auth_body_bytes: config.max_auth_body_bytes,
             hash_slots: HashSlots::new(),
             admin_token: None,
-            listings_expired: listings_expired(),
+            listings_expired: counter(names::SERVICES_LISTINGS_EXPIRED_TOTAL),
+            implausible_counts: counter(names::SERVICES_IMPLAUSIBLE_COUNTS_TOTAL),
+            reserved_names: reserved(&config.reserved_names),
             mailer,
             reports_dir: config.reports_dir.as_deref().map(Arc::from),
             migrations_applied: Arc::new(AtomicBool::new(migrations_applied)),
@@ -143,7 +151,9 @@ impl AppState {
             max_auth_body_bytes: DEFAULT_MAX_AUTH_BODY_BYTES,
             hash_slots: HashSlots::new(),
             admin_token: None,
-            listings_expired: listings_expired(),
+            listings_expired: counter(names::SERVICES_LISTINGS_EXPIRED_TOTAL),
+            implausible_counts: counter(names::SERVICES_IMPLAUSIBLE_COUNTS_TOTAL),
+            reserved_names: reserved(&Config::default().reserved_names),
             mailer: None,
             reports_dir: None,
             migrations_applied: Arc::new(AtomicBool::new(true)),
@@ -192,11 +202,15 @@ impl AppState {
     }
 }
 
-/// The counter in a registry of its own; M8-022 exports it.
-fn listings_expired() -> Counter {
+/// A counter in a registry of its own; M8-022 exports it.
+fn counter(name: &'static str) -> Counter {
     Registry::new()
-        .counter(names::SERVICES_LISTINGS_EXPIRED_TOTAL)
+        .counter(name)
         .expect("the metric table has it as a counter")
+}
+
+fn reserved(names: &[String]) -> Arc<[String]> {
+    names.iter().map(|name| moderation::folded(name)).collect()
 }
 
 #[derive(Serialize)]
@@ -269,6 +283,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(ticket::router(max_auth_body_bytes))
         .merge(listing::router())
         .merge(browser::router())
+        .merge(moderation::router(&state))
         .merge(report::router(&state))
         .layer(from_fn_with_state(state.clone(), rate_limit::by_address))
         .with_state(state)

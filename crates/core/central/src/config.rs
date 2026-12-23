@@ -14,6 +14,7 @@ use sixm_security::RegisteredKid;
 use sixm_telemetry::Role;
 use zeroize::Zeroizing;
 
+use crate::moderation::RESERVED_NAMES;
 use crate::{Error, Result};
 
 /// Default HTTP bind address: loopback port 8080 for local development.
@@ -87,6 +88,8 @@ pub struct Config {
     pub mail_api_key_env: String,
     /// Folder for diagnostics reports, or `None` when these services take none.
     pub reports_dir: Option<PathBuf>,
+    /// Names that no server on the master list may have. Case, spaces and punctuation do not count.
+    pub reserved_names: Vec<String>,
     /// Request timeout in milliseconds (services.md §8).
     pub request_timeout_ms: u64,
     /// Cap on auth request bodies in bytes.
@@ -116,6 +119,7 @@ impl Default for Config {
             mail_from: None,
             mail_api_key_env: DEFAULT_MAIL_API_KEY_ENV.to_owned(),
             reports_dir: None,
+            reserved_names: RESERVED_NAMES.map(str::to_owned).into(),
             request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
             max_auth_body_bytes: DEFAULT_MAX_AUTH_BODY_BYTES,
             max_heartbeat_body_bytes: DEFAULT_MAX_HEARTBEAT_BODY_BYTES,
@@ -139,6 +143,7 @@ impl fmt::Debug for Config {
             .field("mail_from", &self.mail_from)
             .field("mail_api_key_env", &self.mail_api_key_env)
             .field("reports_dir", &self.reports_dir)
+            .field("reserved_names", &self.reserved_names)
             .field("request_timeout_ms", &self.request_timeout_ms)
             .field("max_auth_body_bytes", &self.max_auth_body_bytes)
             .field("max_heartbeat_body_bytes", &self.max_heartbeat_body_bytes)
@@ -169,6 +174,7 @@ struct FileServicesConfig {
     mail_from: Option<String>,
     mail_api_key_env: Option<String>,
     reports_dir: Option<PathBuf>,
+    reserved_names: Option<Vec<String>>,
     request_timeout_ms: Option<u64>,
     max_auth_body_bytes: Option<usize>,
     max_heartbeat_body_bytes: Option<usize>,
@@ -341,6 +347,9 @@ impl Config {
                 config.mail_api_key_env = mail_api_key_env;
             }
             config.reports_dir = services.reports_dir;
+            if let Some(reserved_names) = services.reserved_names {
+                config.reserved_names = reserved_names;
+            }
             if let Some(request_timeout_ms) = services.request_timeout_ms {
                 config.request_timeout_ms = request_timeout_ms;
             }

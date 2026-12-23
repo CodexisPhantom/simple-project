@@ -39,7 +39,7 @@ pub(crate) fn router() -> Router<AppState> {
 macro_rules! visible {
     () => {
         " FROM listing.server s JOIN license.license l ON l.id = s.id \
-         WHERE s.listed AND s.last_heartbeat_at > to_timestamp($2::bigint / 1000.0) \
+         WHERE s.listed AND s.moderation = 0 AND s.last_heartbeat_at > to_timestamp($2::bigint / 1000.0) \
              AND l.status = 0 AND l.expires_at > to_timestamp($1::bigint / 1000.0) \
              AND (l.server_key = s.public_key OR (l.previous_key = s.public_key \
                  AND l.previous_until > to_timestamp($1::bigint / 1000.0)))"
