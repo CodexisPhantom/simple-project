@@ -1,6 +1,7 @@
-//! What a game server says to the master list, and how it signs it (services.md §6).
+//! What a game server says to the master list and how it signs it (services.md §6), and what the list
+//! says to a launcher ([`ListingPage`], [`ServerDetail`]; services.md §7).
 //!
-//! Every message is `bitcode`, signed by the identity key of the server over
+//! Every message of a server is `bitcode`, signed by the identity key of the server over
 //! `domain || sha256(message)`. The domain names the kind of the message, so that one cannot be
 //! passed off as another. Each has a `sequence` that only goes up: a captured message is worth
 //! nothing. A server that starts takes the Unix time in milliseconds as its first one, which is
@@ -128,6 +129,51 @@ pub enum LicenseState {
     Revoked,
 }
 
+/// Servers on one page of the browser.
+pub const LISTINGS_PER_PAGE: usize = 50;
+
+/// One server in the browser. Its public key is its name for the services and its identity on the
+/// network; the services tell nobody the license behind it.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct Listing {
+    /// The identity key of the server.
+    pub server_key: [u8; PUBLIC_KEY_LEN],
+    /// The name the operator gave it.
+    pub name: String,
+    /// Where players connect: `host:port`, with an IPv6 address in brackets.
+    pub address: String,
+    /// Free text of the operator.
+    pub region: String,
+    /// Free texts of the operator.
+    pub tags: Vec<String>,
+    /// Players on the server, as the server counts them.
+    pub players_online: u16,
+    /// Places on the server.
+    pub max_players: u16,
+    /// The protocol a client needs.
+    pub protocol_version: u16,
+    /// The time of the last heartbeat, in Unix seconds.
+    pub last_seen: u64,
+}
+
+/// A page of the browser.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct ListingPage {
+    /// At most [`LISTINGS_PER_PAGE`], in the order that was asked for.
+    pub servers: Vec<Listing>,
+    /// Whether another page follows.
+    pub has_more: bool,
+}
+
+/// What a server publishes of itself next to its [`Listing`].
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct ServerDetail {
+    /// Changes with `info`. Whoever sends it back gets the detail only if it is another one.
+    pub digest: [u8; 16],
+    /// A JSON object the operator wrote. Nobody checked what it says.
+    pub info: String,
+}
+
 /// Encodes `message` and lets `sign` sign it with the identity key of the server.
 pub fn seal<M: ListingMessage>(
     message: &M,
@@ -175,6 +221,30 @@ impl Registered {
     }
 
     /// Reads an answer of the services.
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        bitcode::decode(bytes).map_err(|_| Error::MalformedMessage)
+    }
+}
+
+impl ListingPage {
+    /// Writes the page.
+    pub fn encode(&self) -> Vec<u8> {
+        bitcode::encode(self)
+    }
+
+    /// Reads a page of the services.
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        bitcode::decode(bytes).map_err(|_| Error::MalformedMessage)
+    }
+}
+
+impl ServerDetail {
+    /// Writes the detail.
+    pub fn encode(&self) -> Vec<u8> {
+        bitcode::encode(self)
+    }
+
+    /// Reads a detail of the services.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         bitcode::decode(bytes).map_err(|_| Error::MalformedMessage)
     }
