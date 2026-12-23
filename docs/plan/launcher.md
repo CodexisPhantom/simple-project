@@ -720,23 +720,31 @@ and `--no-dumps`. This document owns only the launcher's share of it.
 | Error dialog | one failure, one cause, one next step, paths and OS error codes | retry, copy, export | M5 |
 | Server browser | master list rows, filters, player counts | join | M8 |
 
-**The look: a highway at dusk.** A server is a destination, so it stands on a green guide sign over the
-road, and a port that is not the usual one on a tab above it, like the number of an exit. A start is a
-route with stops. The road fills the window behind every screen; Home and Progress stand in it, the
-others are a dark sheet in front of it. The rules:
+**The look: signs in front of a place.** A server is a destination, so it stands on a green guide sign,
+and a port that is not the usual one on a tab above it, like the number of an exit. A start is a
+route with stops. Three pictures (`ui/art/`) take turns behind every screen; Home and Progress stand at
+the bottom in front of them, the others on a dark sheet. The rules:
 
 - Colour has one meaning each: green is a place or a yes, amber warns, red stops. No screen uses one of
   them as decoration, and each state also has a shape and a word (§14).
 - The window has no bar of the system. Its three buttons stand in the corner of the screen itself, the
   strip beside them moves it, and its edges resize it.
-- The road moves only during a trip, and stops when the game starts, which needs the processor more.
+- The picture changes every 25 seconds, and never during a trip: the game needs the processor more.
+- A narrow rail on the left leads to every screen. It is not there where there is one way on: during a
+  trip, during the setup, and before the first one.
+- The setup has two steps, the layer and the game, and goes back to Home by itself when both are done.
 - One main action per screen, in green; on a sign it is white.
+- Nobody types a path. The launcher shows the folders itself (`browse.slint`), says at once whether the
+  layer or the game is in the open one, and takes a pasted path too.
+- What comes up moves into its place in 200 ms, what is pressed gives way at once, and nothing moves
+  without a reason: a still window costs no processor time.
 - What the player did last is the first thing on Home, one press away from the game. There is no news,
   no advertising, and no server in a better place than another.
 - The type is Overpass (SIL OFL 1.1), drawn after the letters of road signs, and part of the program.
 - `apps/launcher/ui/theme.slint` has every colour and size, `parts.slint` every part, `texts.slint`
   every sentence that depends on a state.
-- Ctrl+1 to Ctrl+4 go to the screens, Ctrl+K to the address field, Escape closes a question.
+- Ctrl+1 to Ctrl+4 go to the screens, Ctrl+K to the address field, Escape closes a question. Among the
+  folders the arrows, Enter and Backspace do what the mouse does.
 
 Slint is used under its GPL-3.0-only option, and draws with the CPU: the window changes rarely, and the
 graphics card belongs to the game.
@@ -836,7 +844,7 @@ apps/launcher/
   ui/
     app.slint              window, screen router
     types.slint  theme.slint  parts.slint  texts.slint  dialog.slint  scene.slint
-    home.slint  setup.slint  settings.slint  connect.slint
+    home.slint  setup.slint  settings.slint  connect.slint  browse.slint
     progress.slint  diagnostics.slint  browser.slint
     fonts/                 Overpass and its licence
   src/
@@ -850,6 +858,7 @@ apps/launcher/
       layer.rs  diagnostics.rs  links.rs
       trip.rs              checks, start, and a look at the game until it is over
     update_apply.rs        the --apply-update helper command
+    scenery.rs             the pictures behind the window, scaled on a thread of their own
     screens.rs             screen enum and transitions; no policy
     screens/
       home.rs  setup.rs  settings.rs  connect.rs  progress.rs  diagnostics.rs  browser.rs

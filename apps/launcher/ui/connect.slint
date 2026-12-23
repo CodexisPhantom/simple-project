@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Page, Group, Words, Quiet, Button, Weight, Field } from "parts.slint";
+import { Page, Group, Words, Quiet, Head, Button, Weight, Field } from "parts.slint";
 import { Place } from "types.slint";
 import { PlaceRow } from "home.slint";
 
@@ -50,11 +50,26 @@ export component Connect inherits Page {
     }
 
     Group {
-        title: @tr("Your servers");
+        HorizontalLayout {
+            Head {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                text: @tr("Your servers");
+            }
+            if root.recent.length > 0: Button {
+                height: 32px;
+                text: @tr("Clear the list");
+                weight: Weight.bare;
+                clicked => {
+                    root.forget-recent();
+                }
+            }
+        }
         if root.recent.length == 0: Quiet {
             text: @tr("Servers you have been on, and the ones with a star, appear here.");
         }
         VerticalLayout {
+            spacing: 4px;
             for place in root.recent: PlaceRow {
                 place: place;
                 clicked => {
@@ -62,16 +77,6 @@ export component Connect inherits Page {
                 }
                 starred => {
                     root.star(place.address);
-                }
-            }
-        }
-        if root.recent.length > 0: HorizontalLayout {
-            alignment: start;
-            Button {
-                text: @tr("Clear the list");
-                weight: Weight.bare;
-                clicked => {
-                    root.forget-recent();
                 }
             }
         }
