@@ -20,6 +20,8 @@ const BUILD: usize = 12;
 pub struct Known {
     /// The client in its place in the mods folder. An empty one does not say its version.
     pub client: Option<String>,
+    /// The mods folder was looked at. Until then a missing client means nothing.
+    pub has_looked: bool,
     /// The version of the client in the newest manifest that was accepted.
     pub offered: Option<String>,
     /// The layer in use.
@@ -52,7 +54,16 @@ pub fn installed(found: &[Shadowing], folders: &ModsFolders) -> Option<String> {
 
 fn client(known: &Known) -> VersionRow {
     let Some(installed) = &known.client else {
-        return row("", Verdict::Missing, "");
+        let is_open = known.layer.is_some() && !known.has_looked;
+        return row(
+            "",
+            if is_open {
+                Verdict::Looking
+            } else {
+                Verdict::Missing
+            },
+            "",
+        );
     };
     let running = known.status.as_ref().map(|it| it.dll_version.as_str());
     match (&known.offered, running) {
@@ -143,7 +154,12 @@ mod tests {
         is(&rows.layer, "larp", Verdict::Unknown, "");
         is(&rows.protocol, "1", Verdict::Unknown, "");
 
-        // Nothing in the mods folder.
+        // Not looked yet, and nothing in the mods folder.
+        let mut early = known("");
+        early.client = None;
+        is(&versions(&early).client, "", Verdict::Looking, "");
+        early.has_looked = true;
+        is(&versions(&early).client, "", Verdict::Missing, "");
         let nothing = Known::default();
         is(&versions(&nothing).client, "", Verdict::Missing, "");
 
@@ -231,7 +247,7 @@ mod tests {
         let went = Rc::new(RefCell::new(String::new()));
         let heard = Rc::clone(&went);
         app.on_connect(move |address| *heard.borrow_mut() = address.to_string());
-        click(&window, 340.0, 202.0);
+        click(&window, 217.0, 434.0);
         assert_eq!(*went.borrow(), "play.vicebeach.net");
     }
 
