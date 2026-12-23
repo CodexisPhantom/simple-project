@@ -1,13 +1,13 @@
 //! The window without a display: where its buttons lead, and how every screen looks.
 //! `SIXM_SHOTS=<folder>` keeps the pictures.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 use std::{env, fs};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
     ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel,
     SharedPixelBuffer, SharedString, VecModel,
@@ -16,6 +16,7 @@ use slint::{
 use crate::ui::*;
 
 thread_local! {
+    pub static CLIPBOARD: RefCell<String> = const { RefCell::new(String::new()) };
     /// Moved by hand, so that no picture is taken halfway through an animation.
     static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
@@ -25,6 +26,10 @@ struct NoDisplay(Rc<MinimalSoftwareWindow>);
 impl Platform for NoDisplay {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
+    }
+
+    fn set_clipboard_text(&self, text: &str, _: Clipboard) {
+        CLIPBOARD.replace(text.to_owned());
     }
 
     fn duration_since_start(&self) -> Duration {
@@ -99,6 +104,7 @@ fn fill(app: &App) {
         },
     ]));
     app.set_check_on_start(true);
+    app.set_has_game(true);
     app.set_include_layer_log(true);
     app.set_game(r"D:\Games\GTA VI\game_scarlett_master.exe".into());
     app.set_mods_folders(list(vec![
@@ -112,28 +118,27 @@ fn fill(app: &App) {
             version: "0.0.9".into(),
             wins: true,
             installed: false,
+            ours: true,
         },
         ModFile {
             path: r"C:\Users\ana\AppData\Local\larp\mods\sixm-client.dll".into(),
             version: "0.1.0".into(),
             wins: false,
             installed: true,
+            ours: true,
         },
     ]));
-    app.set_status(list(vec![
-        StatusFact {
-            name: "Phase".into(),
-            value: "in_game".into(),
-        },
-        StatusFact {
-            name: "Server".into(),
-            value: "play.vicebeach.net, connected".into(),
-        },
-        StatusFact {
-            name: "Process".into(),
-            value: "19044".into(),
-        },
-    ]));
+    app.set_status(ClientStatus {
+        is_there: true,
+        phase: "in_game".into(),
+        loader: "initialised".into(),
+        version: "0.1.0".into(),
+        path: r"C:\Users\ana\AppData\Local\larp\mods\sixm-client.dll".into(),
+        build: "9f2c4b1e77aa".into(),
+        server: "play.vicebeach.net:30210, connected".into(),
+        error: "".into(),
+        pid: "19044".into(),
+    });
     app.set_log("10:42:07.113  INFO  layer found  id=larp-amd root=D:\\Games\\larp-amd-4.7.4\n10:42:09.480  INFO  started  pid=19044 nonce=9f2c4b1e\n10:42:31.002  WARN  the status file is 12 s old".into());
     app.set_trip(Trip {
         place: place("grassrivers-rp.example.org:30311", true),
@@ -195,7 +200,7 @@ fn press(window: &MinimalSoftwareWindow, text: impl Into<SharedString>) {
 }
 
 #[test]
-fn router_reaches_every_screen() {
+fn every_screen_has_a_reachable_route() {
     let (app, window) = open();
     app.set_is_travelling(true);
     let at = |y: f32| (100.0, y);
@@ -220,6 +225,22 @@ fn router_reaches_every_screen() {
 }
 
 #[test]
+fn progress_cancel_returns_to_home() {
+    let (app, window) = open();
+    let mut trip = app.get_trip();
+    trip.can_cancel = true;
+    app.set_trip(trip);
+    app.set_screen(Screen::Progress);
+    shoot(&window, "progress-cancel", BIG);
+    let is_cancelled = Rc::new(Cell::new(false));
+    let heard = Rc::clone(&is_cancelled);
+    app.on_cancel_trip(move || heard.set(true));
+    click(&window, 975.0, 654.0);
+    assert!(is_cancelled.get());
+    assert_eq!(app.get_screen(), Screen::Home);
+}
+
+#[test]
 fn every_screen_is_a_key_away() {
     let (app, window) = open();
     for (key, screen) in [
@@ -237,7 +258,7 @@ fn every_screen_is_a_key_away() {
         assert_eq!(app.get_screen(), screen, "{key}");
     }
     // The field has the focus, and Return sends what is in it.
-    let sent = Rc::new(std::cell::RefCell::new(String::new()));
+    let sent = Rc::new(RefCell::new(String::new()));
     let heard = Rc::clone(&sent);
     app.on_connect(move |address| *heard.borrow_mut() = address.to_string());
     "play.example.net".chars().for_each(|it| press(&window, it));

@@ -1,53 +1,97 @@
 //! Between the window and the rest: every callback of `ui/app.slint` ends here.
 
+mod diagnostics;
+mod jobs;
+mod layer;
+#[cfg(test)]
+mod tests;
+
 use std::cell::{RefCell, RefMut};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use sixm_common::Role;
-use sixm_layers::{AddressError, Channel, ConnectTarget};
+use sixm_layers::report::Report;
+use sixm_layers::{AddressError, Channel, ConnectTarget, Detection, Environment};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::config::{Settings, SettingsFile, Unread};
 use crate::error::Error;
 use crate::screens::{connect, home};
-use crate::ui::{App, Ask, Place, Problem, Question, Trouble};
-
-#[cfg(test)]
-mod tests;
+use crate::ui::{App, Ask, LayerState, Place, Problem, Question, Screen, Texts, Trouble};
 
 /// Opens the window and stays until it is closed.
 pub fn run(link: Option<Result<ConnectTarget, AddressError>>) -> Result<(), Error> {
     let app = App::new()?;
-    let folder = sixm_telemetry::paths::data_dir(Role::Launcher);
-    let shell = Shell::new(&app, folder);
+    let shell = Shell::new(&app, Places::of_this_user());
+    shell.find_layer();
     match link {
         Some(Ok(target)) => shell.ask_about(&target),
-        Some(Err(error)) => app.set_trouble(bad_address(error)),
+        Some(Err(error)) => shell.trouble(Problem::BadAddress, "", error_text(error)),
         None => {}
     }
     app.run()?;
     Ok(())
 }
 
+/// Where everything is.
+struct Places {
+    /// `%LOCALAPPDATA%\SixM`: the settings, and what the client writes.
+    data: PathBuf,
+    /// Folders for a report, the best one first (launcher.md §10).
+    exports: Vec<PathBuf>,
+    /// Where layers are.
+    environment: Environment,
+}
+
+impl Places {
+    fn of_this_user() -> Self {
+        let data = sixm_telemetry::paths::data_dir(Role::Launcher);
+        let program = std::env::current_exe().ok();
+        let beside = program.as_deref().and_then(Path::parent);
+        let exports = beside.into_iter().chain([&*data]);
+        Self {
+            exports: exports.map(|it| it.join("exports")).collect(),
+            environment: layer::environment(),
+            data,
+        }
+    }
+}
+
 /// The window with what is behind it.
 struct Shell {
     app: slint::Weak<App>,
+    places: Places,
+    jobs: jobs::Jobs,
     state: RefCell<State>,
 }
 
 struct State {
     file: SettingsFile,
     settings: Settings,
+    /// What the last search found.
+    found: Vec<Detection>,
+    has_searched: bool,
+    /// Shown to the user, and not written yet.
+    report: Option<Report>,
 }
 
 impl Shell {
-    /// Reads the settings in `folder`, fills the window, and answers its callbacks from now on.
-    fn new(app: &App, folder: PathBuf) -> Rc<Self> {
-        let (file, settings, unread) = SettingsFile::load(folder.join("config.toml"));
+    /// Reads the settings, fills the window, and answers its callbacks from now on.
+    fn new(app: &App, places: Places) -> Rc<Self> {
+        let config = places.data.join("config.toml");
+        let (file, settings, unread) = SettingsFile::load(config);
         let shell = Rc::new(Self {
             app: app.as_weak(),
-            state: RefCell::new(State { file, settings }),
+            places,
+            jobs: jobs::Jobs::default(),
+            state: RefCell::new(State {
+                file,
+                settings,
+                found: Vec::new(),
+                has_searched: false,
+                report: None,
+            }),
         });
         app.set_usual_port(sixm_proto::DEFAULT_PORT.to_string().into());
         app.set_versions(home::versions());
@@ -61,6 +105,8 @@ impl Shell {
             shell.settings_are_lost(why);
         }
         shell.listen(app);
+        shell.listen_to_setup(app);
+        shell.listen_to_diagnostics(app);
         shell
     }
 
@@ -74,6 +120,10 @@ impl Shell {
     }
 
     fn listen(self: &Rc<Self>, app: &App) {
+        let shell = Rc::clone(self);
+        app.on_visited(move |screen| shell.visited(screen));
+        let shell = Rc::clone(self);
+        app.on_connect(move |address| shell.connect(&address));
         let shell = Rc::clone(self);
         app.on_star(move |address| {
             if let Ok(target) = address.parse() {
@@ -99,6 +149,69 @@ impl Shell {
         app.on_set_channel(move |index| shell.ask_for_channel(channel_at(index)));
         let shell = Rc::clone(self);
         app.on_agreed(move |ask| shell.agreed(&ask));
+        let shell = Rc::clone(self);
+        app.on_copy_trouble(move || shell.copy_trouble());
+    }
+
+    fn visited(self: &Rc<Self>, screen: Screen) {
+        match screen {
+            Screen::Setup if !self.state().has_searched => self.search(),
+            Screen::Diagnostics => {
+                self.look_at_copies();
+                self.look_at_status();
+            }
+            _ => {}
+        }
+    }
+
+    /// Everything that has to be right before the game starts.
+    fn connect(&self, address: &str) {
+        let app = self.app();
+        let target: ConnectTarget = match address.trim().parse() {
+            Ok(target) => target,
+            Err(error) => {
+                app.set_is_address_wrong(true);
+                return self.trouble(Problem::BadAddress, "", error_text(error));
+            }
+        };
+        app.set_is_address_wrong(false);
+        let layer = app.get_layer();
+        match layer.state {
+            LayerState::Ready => {}
+            LayerState::Unsupported => {
+                return self.trouble(Problem::UnsupportedLayer, &layer.name, String::new());
+            }
+            _ => return self.trouble(Problem::NoLayer, "", layer.root.to_string()),
+        }
+        if !app.get_has_game() {
+            return self.trouble(Problem::NoGame, "", String::new());
+        }
+        self.change(|it| it.visit(&target));
+    }
+
+    fn trouble(&self, problem: Problem, subject: &str, details: String) {
+        self.app().set_trouble(Trouble {
+            problem,
+            subject: subject.into(),
+            details: details.into(),
+        });
+    }
+
+    /// What a user pastes into a question to somebody else.
+    fn copy_trouble(&self) {
+        let app = self.app();
+        let texts = app.global::<Texts>();
+        let trouble = app.get_trouble();
+        let lines = [
+            texts.invoke_problem(trouble.problem, trouble.subject.clone()),
+            texts.invoke_cause(trouble.problem, trouble.subject),
+            trouble.details,
+        ];
+        let lines = lines
+            .iter()
+            .map(|it| it.as_str())
+            .filter(|it| !it.is_empty());
+        app.invoke_copy(lines.collect::<Vec<_>>().join("\n").into());
     }
 
     /// Changes the settings, and shows and saves them.
@@ -121,13 +234,8 @@ impl Shell {
     }
 
     fn settings_are_lost(&self, details: String) {
-        let app = self.app();
-        app.set_is_read_only(true);
-        app.set_trouble(Trouble {
-            problem: Problem::SettingsRefused,
-            subject: "".into(),
-            details: details.into(),
-        });
+        self.app().set_is_read_only(true);
+        self.trouble(Problem::SettingsRefused, "", details);
     }
 
     fn show_settings(&self) {
@@ -145,6 +253,7 @@ impl Shell {
         app.set_include_dumps(settings.report.include_dumps);
         app.set_include_layer_log(settings.report.include_layer_log);
         app.set_cef_version(settings.cef.version.as_str().into());
+        app.set_has_game(!settings.game.exe.as_os_str().is_empty());
         app.set_game(settings.game.exe.to_string_lossy().as_ref().into());
     }
 
@@ -169,11 +278,17 @@ impl Shell {
         });
     }
 
-    fn agreed(&self, ask: &Ask) {
-        if ask.question == Question::Channel {
-            let channel = channel_at(i32::from(ask.subject == "Beta"));
-            tracing::info!(?channel, "the user switches");
-            self.change(|it| it.channel = channel);
+    fn agreed(self: &Rc<Self>, ask: &Ask) {
+        match ask.question {
+            Question::None => {}
+            Question::Channel => {
+                let channel = channel_at(i32::from(ask.subject == "Beta"));
+                tracing::info!(?channel, "the user switches");
+                self.change(|it| it.channel = channel);
+            }
+            Question::RemoveCopy => self.remove_copy(PathBuf::from(ask.subject.as_str())),
+            Question::TakeAway => self.take_away(),
+            Question::Link => self.connect(&ask.subject),
         }
     }
 
@@ -199,10 +314,11 @@ fn list<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
 }
 
-fn bad_address(error: AddressError) -> Trouble {
-    Trouble {
-        problem: Problem::BadAddress,
-        subject: slint::SharedString::new(),
-        details: error.to_string().into(),
-    }
+fn error_text(error: AddressError) -> String {
+    let text = error.to_string();
+    let mut letters = text.chars();
+    // A sentence of its own in the window.
+    letters
+        .next()
+        .map_or_else(String::new, |it| it.to_uppercase().chain(letters).collect())
 }
