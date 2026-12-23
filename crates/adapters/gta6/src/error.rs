@@ -92,6 +92,17 @@ pub enum Error {
         /// Name of the native or of the slot, never an id.
         native: &'static str,
     },
+    /// Memory of the game that cannot be read.
+    #[error("{len} bytes at {at:#x} cannot be read")]
+    BadRead {
+        /// The address.
+        at: usize,
+        /// How many bytes were wanted.
+        len: usize,
+    },
+    /// No script program of the game runs on this thread.
+    #[error("no script program runs on this thread")]
+    NoProgram,
 }
 
 /// The result type used by `sixm-gta6`.

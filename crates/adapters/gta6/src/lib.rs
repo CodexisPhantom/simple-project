@@ -10,10 +10,11 @@
 //! Guess an unknown game build; it refuses to start and logs the reason (D12).
 //!
 //! # Depends on
-//! `sha2`, `thiserror` and `toml`. It reads the mapped image (`image`, `memory`), knows its
-//! identity (`identity`) and the data of its build (`build_data`), and finds its natives (`scan`,
-//! `natives`).
-//! Nothing in it needs Windows to compile, so its tests run everywhere.
+//! `sha2`, `thiserror`, `toml`, `tracing` and `windows-sys`. It reads the mapped image (`image`),
+//! knows its identity (`identity`) and the data of its build (`build_data`), and finds its natives
+//! (`scan`, `natives`).
+//! `memory` is the only reader of game memory, and `program` finds the running script with it. Only
+//! `raw::Running` needs Windows, so the tests run everywhere.
 //!
 //! # Entry points
 //! `image::Image`, `identity::BuildId`, `build_data::BuildData::load` and
@@ -26,6 +27,8 @@ pub mod identity;
 pub mod image;
 pub mod memory;
 pub mod natives;
+pub mod program;
+pub mod raw;
 pub mod scan;
 
 #[cfg(test)]
@@ -36,5 +39,7 @@ pub use config::Gta6Config;
 pub use error::{Error, Result};
 pub use identity::BuildId;
 pub use image::Image;
+pub use memory::Memory;
 pub use natives::{Handler, Native, Natives};
+pub use program::Program;
 pub use scan::{Bindings, ScanParams, scan};
