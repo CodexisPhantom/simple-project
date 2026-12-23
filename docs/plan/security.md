@@ -11,6 +11,10 @@ The one sentence to keep in mind: **SixM is a system where a player's machine an
 operator's machine run each other's code, and neither is trusted by the other.** The controls are
 built around that symmetry.
 
+> **Since [ADR-0041](decisions/0041-open-servers.md) there are no server licenses.** Where the text below still speaks
+> of a license, a certificate, a licensed server or the limit of 8 players, that is history. "Developer mode" is only
+> about resources now: `sv_dev_mode` in `server.cfg`.
+
 ## 1. Scope
 
 In scope: the four attackers named in [B §1](../bootstrap/B-architecture.md) — malicious client,
@@ -40,7 +44,6 @@ Out of scope for v1, and documented as accepted risk instead (§13):
 | Refresh token | launcher's OS credential store | mint session tokens until revoked |
 | Publisher signing key | the publisher's machine, offline | ship a malicious package under a trusted name |
 | Update signing key | SixM release process, offline | ship a malicious client DLL to every player |
-| License key | the server operator's config | list a server on the master list |
 | Resource package bytes | server store, client cache | run code the publisher did not sign |
 | The player's game process | the player's machine | read that player's memory and everything in that process |
 | Server world state | the server | griefing one session; never other sessions |
@@ -391,16 +394,16 @@ This paragraph is the answer to [networking.md](networking.md) open question 8 (
 TLS identity established"): self-signed, pinned, no CA and no certificate from the services. Self-hosted
 servers cannot get a public CA certificate, a CA does not solve the problem anyway (any operator can buy
 a certificate for a name nobody verified), and a certificate issued by the services would make the
-services the trust root for every connection — the one role [ADR-0009](decisions/0009-server-licensing.md)
-keeps out of the binary. The keypair is generated on the server machine and its private half never
-leaves it ([services.md](services.md) §3.3). The model is **key pinning**:
+services the trust root for every connection, and no server needs them
+([ADR-0041](decisions/0041-open-servers.md)). The keypair is generated on the server machine and its
+private half never leaves it ([services.md](services.md) §3.3). The model is **key pinning**:
 
 - The server's QUIC certificate is self-signed with the **server identity key itself** — the same
-  keypair the license certificate binds ([services.md](services.md) §5, §6.1). One keypair, decided
+  keypair that signs its messages to the master list ([services.md](services.md) §5, §6.1). One keypair, decided
   here to close the open question in M8-013: the listing needs no second key field, and a fingerprint
   mismatch can never be "the other key". Its identity is the SHA-256
-  fingerprint of the SubjectPublicKeyInfo, 32 bytes, shown in the server console at licensed-mode
-  start and after `--issue-license`: `server fingerprint: sha256:<hex>`. It is not in `server.toml`:
+  fingerprint of the SubjectPublicKeyInfo, 32 bytes, shown in the server console at every start:
+  `server fingerprint: sha256:<hex>`. The key is in `server-identity.toml` and not in `server.toml`:
   that file is the operator's, and the server never writes it.
 - The master list entry for a listed server carries that fingerprint; the client checks the
   presented certificate against it through a `quinn` `ServerCertVerifier`.
@@ -530,7 +533,7 @@ The account edge is where a compromised-service or internet attacker actually sh
   Residual, stated: access tokens already minted in that chain remain valid until their 15-minute
   expiry — reuse detection bounds theft to that window, it does not retroactively shorten it.
 - **Secrets in logs.** `Authorization` and token fields redacted by name with an asserting test
-  (services §9); license key shown once, hashed at rest; mail payloads cleared on send (services §9).
+  (services §9); mail payloads cleared on send (services §9).
   A log line is a disclosure decision: account ids and reason codes, never credentials, emails, or
   ticket bytes.
 
@@ -631,7 +634,6 @@ Owned by [ui.md](ui.md) §2; the security requirements it must satisfy are:
 | Server identity | certificate fingerprint pin, hard stop on change | `sixm-net` (`identity`) | M3 | integration: self-signed server, wrong fingerprint rejected |
 | Secrets reaching the client | absent client-side API, redacted types, no `Serialize` on credentials | `sixm-scripting`, `sixm-security` | M6 | unit: `Debug` output of every credential type contains `<redacted>`; integration: client snapshot has no secret field |
 | Compromised master list | fingerprint is the only trusted datum; forged entry stops at the fingerprint mismatch | `sixm-launcher`, `sixm-net` | M8 | integration: forged list entry, warning shown |
-| Fork removes the developer-mode cap (D9) | services refuse to list an unlicensed server and refuse to mint its tickets; `sixm-security::admission` is the in-binary cap | `sixm-services`, `sixm-security` (`admission`) | M3, M8 | integration: unlicensed server absent from the list, tickets refused; unit: the ninth player is rejected in developer mode |
 | Log flooding as a denial of service | per-source rate-limited logging for security events | `sixm-security` (`audit`) | M3 | unit: 10 000 denials produce a bounded number of lines |
 | Banned player rejoins | per-server ban list checked in admission after identity, before cap (`Rejection::Banned`, `0x14`) | `sixm-security` (`admission`, ban store), `sixm-server` | M8 | unit: banned account/local id refused with reason+expiry; expired entry admits; console and script (`players.ban`) paths both covered (M8-020) |
 | Account takeover via reset or stuffing | 30-min single-use reset secret, all sessions revoked, change mail; uniform login/reset responses; lockout + argon semaphore (§9.1) | `sixm-central` (`account`, `session`) | M8 | integration: reset kills old sessions; unknown vs known account responses byte-identical (M8-002, M8-003, M8-011) |
@@ -644,7 +646,6 @@ Owned by [ui.md](ui.md) §2; the security requirements it must satisfy are:
 
 | Risk | Why it stays | Compensating statement |
 |---|---|---|
-| A fork removes the 8-player cap (D9) | The code is public, and any binary check is removable ([ADR-0009](decisions/0009-server-licensing.md)) | Real enforcement is service-side: unlisted and unvalidated. We document it and do not pretend otherwise |
 | No anti-cheat ([ADR-0014](decisions/0014-later-scope.md)) | A layer-level cheat tool is indistinguishable from our injection; effort buys little | Server validation bounds what a modified client can *affect* (position, speed, state changes) even when it cannot be caught |
 | A server can run code in the player's game process | It is the FiveM model (D5); removing it removes the platform | Containment (§8), no reusable credential in that process (§7.2), a visible server profile |
 | The Chromium sandbox may be off (§11 item 7) | Depends on the layer and on Wine; open question 1 | Per-resource origin, blocked navigation, CSP, no filesystem scheme |
@@ -675,8 +676,8 @@ crates/core/security/
     token.rs        the signed envelope the three formats share
     token/session.rs   session token: `SessionClaims`
     token/ticket.rs    join ticket: `TicketClaims`
-    token/license.rs   license certificate: `LicenseClaims`
-    admission.rs    `AdmissionPolicy`: licensed / developer / offline, the 8-player cap (D9)
+    admission.rs    `Gate`: accounts, places, tickets and bans (ADR-0041)
+    identity.rs     `ServerIdentity`: the key a server makes for itself
     redemption.rs   `RedemptionCache`: seen ticket nonces, sweep, cap
     event.rs        `EventSchema`, `DeclaredEvents`, `validate`
     event/schema.rs field types, decoding, per-field bounds
@@ -688,7 +689,7 @@ crates/core/security/
   tests/
     token_vectors.rs      known-answer vectors for both formats
     ticket_replay.rs      second presentation of one ticket nonce
-    admission.rs          licensed, developer and offline admission, the 8-player cap
+    admission.rs          accounts required, optional and off, the places of the server
     event_validation.rs   schema table, size bounds, nested-table depth
     rate_buckets.rs       arithmetic at the boundaries
   fuzz/
@@ -793,11 +794,12 @@ impl RedemptionCache {
 }
 
 // sixm-security::admission  (services.md §3.2)
-pub enum AdmissionMode { Licensed, Developer, Offline }
+pub enum ResourceMode { Developer, Strict }          // about resources only
+pub enum Accounts { Required, Optional, Off }        // about players
 pub enum Admission<'a> { Admitted { account: u128, name: &'a str },
                          Rejected(Rejection) }
 pub trait AdmissionPolicy {
-    fn admit(&self, mode: AdmissionMode, ticket: Option<&TicketClaims>, dev_name: Option<&str>,
+    fn admit(&self, accounts: Accounts, ticket: Option<&TicketClaims>, dev_name: Option<&str>,
              players: usize) -> Admission<'_>;
 }
 
@@ -830,7 +832,7 @@ pub struct GrantRule { pub grant: Grant, pub allow: bool }   // one `grant` or `
 pub struct CapabilitySet { /* capability bits plus per-command grants */ }
 impl CapabilitySet {
     /// The defaults, then the developer-mode grant, then the `server.cfg` lines in order.
-    pub fn granted(declared: &Self, side: Side, mode: AdmissionMode, rules: &[GrantRule]) -> Self;
+    pub fn granted(declared: &Self, side: Side, mode: ResourceMode, rules: &[GrantRule]) -> Self;
     /// `Err` holds every missing name and prints the `grant` lines to paste.
     pub fn effective(declared: &Self, granted: &Self) -> Result<Self, MissingGrants>;
     pub fn grant(&mut self, capability: Capability);

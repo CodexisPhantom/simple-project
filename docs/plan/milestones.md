@@ -264,12 +264,11 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
 
 ## M8 — Central services
 
-- **Goal:** accounts, licensing and the server browser.
-- **Exit:** a player registers, logs in from the launcher, sees a licensed server in the browser
-  and joins it with a join ticket; an unlicensed server is capped at 8 and absent from the list; a
-  revoked license stops new join tickets and removes the listing from the browser immediately, and
-  the server itself delists and drops to developer mode for new joins at its next heartbeat
-  (services.md §5 effects a–c; already-connected players stay).
+- **Goal:** accounts and the server browser. There are no server licenses any more
+  ([ADR-0041](decisions/0041-open-servers.md)), so the issues below that speak of them are history.
+- **Exit:** a player registers, logs in from the launcher, sees a server in the browser and joins it with a join
+  ticket; a server that nobody registered takes as many players as its operator says and is absent from the list; a
+  server that is taken off the list disappears from the browser at once and goes on for who knows its address.
 - **Depends on:** M3, M5.
 - **Issues:** (detail in [services.md](services.md))
   Provisional (`status/provisional`) until M1-013 re-plans them from the spike results.
