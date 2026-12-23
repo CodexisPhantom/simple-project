@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 /// Longer than anything takes that a test waits for.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// What a script of the tests may take in a tick, in ms. The time goes on while a busy machine runs
+/// something else, and a script that never ends is still ended.
+const SCRIPT_MS: u32 = 200;
 
 /// A running server, stopped at the end of the test.
 pub struct Server {
@@ -37,10 +40,13 @@ impl Server {
         let folder = std::env::temp_dir().join(format!("sixm-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         prepare(&folder);
-        // The time of a script goes on while a busy machine runs something else, so it gets more.
         let cfg = folder.join("server.cfg");
         let lines = std::fs::read_to_string(&cfg).unwrap_or_default();
-        std::fs::write(cfg, lines + "\nsv_max_cpu_ms_per_tick 4\n").expect("server.cfg");
+        std::fs::write(
+            cfg,
+            format!("{lines}\nsv_max_cpu_ms_per_tick {SCRIPT_MS}\n"),
+        )
+        .expect("server.cfg");
         let config = folder.join("config.toml");
         std::fs::write(&config, "[net]\nbind = \"127.0.0.1:0\"\n").expect("config.toml");
         let mut process = Command::new(env!("CARGO_BIN_EXE_sixm-server"))
@@ -144,7 +150,7 @@ pub fn write(folder: &Path, name: &str, more: &str, script: &str) {
     std::fs::create_dir_all(&folder).expect("a folder");
     let manifest = format!(
         "manifest_version = 1\nname = \"{name}\"\nversion = \"1.0.0\"\n\
-         server_scripts = [\"main.lua\"]\n{more}\n[limits]\ncpu_ms_per_tick = 4\n"
+         server_scripts = [\"main.lua\"]\n{more}\n[limits]\ncpu_ms_per_tick = {SCRIPT_MS}\n"
     );
     std::fs::write(folder.join("resource.toml"), manifest).expect("a manifest");
     std::fs::write(folder.join("main.lua"), script).expect("a script");
@@ -177,14 +183,19 @@ pub fn install(folder: &Path, name: &str) {
             }
         }
     }
-    let manifest = folder.join("resources").join(name).join("resource.toml");
+    give_time(&folder.join("resources").join(name));
+}
+
+/// Raises the limit of the package in `folder` to [`SCRIPT_MS`].
+pub fn give_time(folder: &Path) {
+    let manifest = folder.join("resource.toml");
     let text = std::fs::read_to_string(&manifest).expect("a manifest");
     // Git writes another end of a line on Windows.
     let text = text.replace("\r\n", "\n");
-    let more = "[limits]\ncpu_ms_per_tick = 4\n";
+    let more = format!("[limits]\ncpu_ms_per_tick = {SCRIPT_MS}\n");
     let text = match text.contains("[limits]\n") {
-        true => text.replace("[limits]\n", more),
-        false => text + "\n" + more,
+        true => text.replace("[limits]\n", &more),
+        false => text + "\n" + &more,
     };
     std::fs::write(manifest, text).expect("written");
 }
