@@ -2,7 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use sixm_security::Field;
+
 use crate::error::Result;
+use crate::manifest::event::{fields, pairs};
+use crate::manifest::export::RETURNED;
 use crate::manifest::schema::SchemaType;
 use crate::manifest::table::{
     invalid_key, optional_array_tables, optional_fields, optional_schema_type, reject_unknown_keys,
@@ -50,6 +54,26 @@ pub struct UiMessage {
     pub fields: BTreeMap<String, SchemaType>,
     /// Declared return type for a page-to-script callback.
     pub returns: Option<SchemaType>,
+}
+
+impl UiMessage {
+    /// What it carries, as `sixm-security` checks it.
+    pub fn param_fields(&self) -> Result<Vec<Field>> {
+        fields(&self.fields, || self.what(), "ui_callbacks")
+    }
+
+    /// What a script answers, as `sixm-security` checks it: [`RETURNED`], or nothing.
+    pub fn return_fields(&self) -> Result<Vec<Field>> {
+        let returns = self.returns.iter();
+        let returns: Vec<_> = returns
+            .map(|ty| (RETURNED.to_owned(), ty.clone()))
+            .collect();
+        fields(pairs(&returns), || self.what(), "ui_callbacks")
+    }
+
+    fn what(&self) -> String {
+        format!("ui callback `{}`", self.name)
+    }
 }
 
 pub(super) fn parse_ui_callbacks(table: &toml::Table) -> Result<Vec<UiMessage>> {

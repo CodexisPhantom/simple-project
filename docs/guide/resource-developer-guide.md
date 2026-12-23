@@ -7,7 +7,7 @@ CI checks and runs them. The reference of the script API is not: [`docs/api/`](.
 something is as it is, each section links to the design in [scripting.md](../plan/scripting.md).
 
 What does not work yet: there is no public build of the game client, so today you see the server side of a
-resource run, with its console, and the client side is only checked. `sixm test` does not exist yet either.
+resource run, with its console. The client side runs in [tests](#8-tests), over a game that is not there.
 
 ## 1. Getting started
 
@@ -372,3 +372,35 @@ form.addEventListener("submit", (event) => {
 
 `sixm new panel --template ui` makes a page that works. How pages run, what they may load and how focus works
 is in [ui.md](../plan/ui.md).
+
+## 8. Tests
+
+`sixm test phone` runs the files in `tests/`, without the game, without a browser and without a second player.
+A file named `server…_spec.lua` is one more script on a server with one player on it, and one named
+`client…_spec.lua` is one more on a client. No manifest lists them, so nobody else gets them.
+
+```lua
+Test("a message is counted", function()
+    local before = exports.phone:sent()
+    Expect(MockEvent("phone:send", { to = 1, text = "hello" })):toBe(true)
+    Expect(exports.phone:sent()):toBe(before + 1)
+end)
+```
+
+`MockEvent` is the other side: the client in a server test, and the server or the page in a client test. What
+it says goes through the same checks as from a real one. It returns `true` for an event, the answer of the
+script for a page, and `nil` with the reason when it was refused. Two more functions,
+`After(milliseconds, run)` and `ExpectType(value, "number")`, do what their names say.
+
+- `Wait(60000)` in a test is over at once.
+- A test may do what its resource may do, and all it asks for is granted.
+- A test fails when anything in the resource raises an error while it runs.
+- Each file starts with a new server or client. The tests in one file share it.
+- What `dependencies` names has to be in a folder beside the resource.
+
+The report has a line per test in the [Test Anything Protocol](https://testanything.org), and the exit code
+is 1 when one failed:
+
+```text
+ok 1 - tests/client_spec.lua: the page sends a message
+```

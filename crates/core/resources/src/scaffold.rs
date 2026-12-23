@@ -47,18 +47,19 @@ impl Template {
         }
         match self {
             Self::Basic => files!("basic":
-                "resource.toml", "client/main.lua", "server/main.lua", "tests/server_spec.lua"),
+                "resource.toml", "client/main.lua", "server/main.lua", "tests/client_spec.lua",
+                "tests/server_spec.lua"),
             Self::Server => files!("server":
                 "resource.toml", "server/main.lua", "server/status.lua", "tests/server_spec.lua"),
             Self::Ui => files!("ui":
                 "resource.toml", "client/main.lua", "server/main.lua", "ui/index.html",
-                "ui/app.js", "tests/server_spec.lua"),
+                "ui/app.js", "tests/client_spec.lua", "tests/server_spec.lua"),
         }
     }
 }
 
-/// The definitions of the API, which `cargo xtask codegen` writes.
-const DEFINITIONS: [(&str, &str); 2] = [
+/// The definitions of the API, which `cargo xtask codegen` writes, and those of a test.
+const DEFINITIONS: [(&str, &str); 3] = [
     (
         "sixm-server",
         include_str!("../../../../types/luau/sixm-server.d.luau"),
@@ -66,6 +67,10 @@ const DEFINITIONS: [(&str, &str); 2] = [
     (
         "sixm-client",
         include_str!("../../../../types/luau/sixm-client.d.luau"),
+    ),
+    (
+        "sixm-test",
+        include_str!("../../../../types/luau/sixm-test.d.luau"),
     ),
 ];
 const LUAURC: &str = "{\n  \"languageMode\": \"strict\"\n}\n";

@@ -1,7 +1,6 @@
---!nocheck
---!nolint UnknownGlobal
--- Tests for `sixm test`, which this version of sixm does not have yet. The file is not in
--- resource.toml, so no server runs it and no player gets it.
-Test("the resource starts", function()
-    Expect(GetCurrentResourceName()):toBe("$NAME")
+-- `sixm test` runs this file. It is not in resource.toml, so no server runs it and no player gets it.
+Test("say goes to everybody", function()
+    ExecuteCommand(nil, "say hello")
+    -- The command runs in the next tick, and its error would fail this test.
+    Wait(0)
 end)

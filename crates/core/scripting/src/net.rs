@@ -119,6 +119,15 @@ fn find<'a>(state: &'a State, of: &Caller, event: &str) -> HostResult<(EventId, 
     })
 }
 
+fn write(event: &str, schema: &EventSchema, payload: &Payload) -> HostResult<Vec<u8>> {
+    let encoded = typed::encode(schema.fields(), &payload.fields, |it| schema.encode(it));
+    let encoded = encoded.map_err(|why| {
+        let why = format!("{event}: {why}");
+        HostError::new(ErrorKind::SchemaMismatch, why)
+    })?;
+    Ok(encoded.as_bytes().to_vec())
+}
+
 fn one_way(event: &str, direction: Direction) -> HostError {
     let sender = match direction {
         Direction::ClientToServer => "client_to_server: only a client sends it",
@@ -278,12 +287,22 @@ impl NetEvents {
         if schema.direction() != self.outbound() {
             return Err(one_way(event, schema.direction()));
         }
-        let encoded = typed::encode(schema.fields(), &payload.fields, |it| schema.encode(it));
-        let encoded = encoded.map_err(|why| {
-            let why = format!("{event}: {why}");
-            HostError::new(ErrorKind::SchemaMismatch, why)
-        })?;
-        Ok(encoded.as_bytes().to_vec())
+        write(event, schema, payload)
+    }
+
+    /// What the other side would send for an event a resource declares, so that a test can say it.
+    pub(crate) fn encode_inbound(
+        &self,
+        caller: &Caller,
+        event: &str,
+        payload: &Payload,
+    ) -> HostResult<(EventId, Vec<u8>)> {
+        let state = self.state();
+        let (id, schema) = find(&state, caller, event)?;
+        if schema.direction() != self.inbound() {
+            return Err(one_way(event, schema.direction()));
+        }
+        Ok((id, write(event, schema, payload)?))
     }
 
     /// Queues an event of a client for the server.

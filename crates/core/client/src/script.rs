@@ -2,6 +2,7 @@
 //! frame").
 
 mod game;
+mod pages;
 mod spawns;
 
 use std::sync::Arc;
@@ -10,10 +11,12 @@ use sixm_common::EntityId;
 use sixm_game_api::{EntityHandle, Game, ModelKey};
 use sixm_scripting::{Config, LuaHost, TickReport};
 use sixm_telemetry::Clock;
+use sixm_ui::{CallbackError, CssRect, PageId, UiBackend, UiConfig};
 
 use crate::frame::ClientFrame;
 use crate::metrics::ClientMetrics;
 use game::GameApi;
+use pages::Pages;
 
 /// The scripts of the resources this client runs, and the game they reach.
 ///
@@ -21,6 +24,7 @@ use game::GameApi;
 /// messages, goes to the [`host`](Self::host).
 pub struct ClientScripts {
     host: LuaHost,
+    clock: Arc<dyn Clock>,
     api: Arc<GameApi>,
     game: Arc<dyn Game>,
     /// The frame of the last tick.
@@ -33,7 +37,8 @@ impl ClientScripts {
     pub fn new(config: Config, clock: Arc<dyn Clock>, game: Arc<dyn Game>) -> Self {
         let api = Arc::new(GameApi::new(Arc::clone(&game)));
         Self {
-            host: LuaHost::client(config, clock, Arc::clone(&api) as _),
+            host: LuaHost::client(config, Arc::clone(&clock), Arc::clone(&api) as _),
+            clock,
             api,
             game,
             last: None,
@@ -44,6 +49,33 @@ impl ClientScripts {
     /// Never asks the game for a model that is not one of `models`: those of the build data.
     pub fn allow_only(&mut self, models: impl IntoIterator<Item = ModelKey>) {
         self.api.allow_only(models);
+    }
+
+    /// Shows the pages of resources with `backend`, each in all of `area`. Without one a script is
+    /// told that there are none.
+    pub fn show_pages_with(
+        &mut self,
+        backend: Box<dyn UiBackend>,
+        config: &UiConfig,
+        area: CssRect,
+    ) {
+        let clock = Arc::clone(&self.clock);
+        *self.api.pages() = Some(Pages::new(backend, config, area, clock));
+    }
+
+    /// Takes what a page posted to `https://<host>/__callback/<name>`. Its script runs in the next
+    /// frame, and the backend gets the reply for the page and the number given here.
+    pub fn page_request(
+        &mut self,
+        host: &str,
+        name: &str,
+        body: &[u8],
+    ) -> Result<(PageId, u32), CallbackError> {
+        let mut pages = self.api.pages();
+        let pages = pages.as_mut().ok_or(CallbackError::ResourceStopped)?;
+        let (event, page, seq) = pages.request(host, name, body)?;
+        pages.take(&mut self.host, event);
+        Ok((page, seq))
     }
 
     /// Measures what scripts cost into `metrics`, from now on.
@@ -67,7 +99,14 @@ impl ClientScripts {
         self.api.follow(session.into_iter().flat_map(known));
         let host = &self.host;
         self.api.advance(|resource| host.vm(resource).is_some());
+        // Not held while scripts run: they reach the pages too.
+        if let Some(pages) = self.api.pages().as_mut() {
+            pages.begin(&mut self.host);
+        }
         let report = self.host.tick();
+        if let Some(pages) = self.api.pages().as_mut() {
+            pages.end(&mut self.host);
+        }
         if let Some(metrics) = &self.metrics {
             metrics.script_cpu(report.cpu);
         }
