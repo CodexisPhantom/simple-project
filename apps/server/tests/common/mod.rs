@@ -110,6 +110,15 @@ impl Server {
         words.next().expect("a word").to_owned()
     }
 
+    /// All of the log so far.
+    fn log(&self) -> String {
+        let files = std::fs::read_dir(self.folder.join("logs"));
+        let files = files.into_iter().flatten().flatten();
+        files
+            .filter_map(|it| std::fs::read_to_string(it.path()).ok())
+            .collect()
+    }
+
     /// Waits until the log has `text`, and returns all of it.
     pub fn logs(&self, text: &str) -> String {
         self.logs_times(text, 1)
@@ -119,13 +128,7 @@ impl Server {
     pub fn logs_times(&self, text: &str, times: usize) -> String {
         let started = Instant::now();
         loop {
-            let files = std::fs::read_dir(self.folder.join("logs"))
-                .into_iter()
-                .flatten();
-            let texts = files
-                .flatten()
-                .filter_map(|it| std::fs::read_to_string(it.path()).ok());
-            let log: String = texts.collect();
+            let log = self.log();
             if log.matches(text).count() >= times {
                 return log;
             }
@@ -151,6 +154,9 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
+        if std::thread::panicking() {
+            eprintln!("the log of the server:\n{}", self.log());
+        }
         let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
