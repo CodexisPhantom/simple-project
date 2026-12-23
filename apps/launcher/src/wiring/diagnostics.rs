@@ -285,12 +285,14 @@ impl Shell {
         use sixm_layers::Error;
         use sixm_layers::manifest::ManifestError;
         tracing::warn!(%error, "failed");
+        if let Error::Manifest(ManifestError::LauncherTooOld(_)) = error {
+            return self.ask_for_launcher("");
+        }
         let (problem, subject) = match error {
             Error::LayerRuns { exe, .. } => (Problem::LayerRuns, exe.as_str()),
             Error::Processes(_) => (Problem::Blind, ""),
             Error::Report(_) => (Problem::ReportFailed, ""),
             Error::Source { .. } => (Problem::Offline, ""),
-            Error::Manifest(ManifestError::LauncherTooOld(_)) => (Problem::LauncherTooOld, ""),
             Error::Length { .. }
             | Error::DigestMismatch { .. }
             | Error::Manifest(_)
