@@ -356,25 +356,25 @@ entity_offset = 40                    # task +0x28, 16-byte entity reference
 [spawn.ped]
 native = "VI_CREATE_PED_ASYNC"
 task_type = "0x50C400F33D4A0D55"      # record hash, same in every program
-arg_cells = 14
 template = ["@model", "@position", "@position_z", "@heading", 1, 0, 1, 0, 0, "0xFF0F0403", 1, 0, 0, "@task_token"]
 
 [spawn.vehicle]
 native = "VI_CREATE_VEHICLE_ASYNC"
 task_type = "0xB160382E3F59FF92"
-arg_cells = 14
 template = ["@model", 0, 0, "0xFFFFFFFF00000000", "@position", "@position_z", "@heading", "0x10100", 0, 0, "0xBF80000000000000", 0, 0, "@task_token"]
 
 [program]                             # script program discovery, spawn tokens
 context_offset = 5240                 # thread block +0x1478, script context
-strong_table_offset = 5264            # block +0x1470
+getter_offset = 32                    # vtable of the context +0x20, returns the program
+strong_table_offset = 5232            # block +0x1470
 strong_slots_offset = 5648            # script context +0x1610
 strong_stride_offset = 5660           # script context +0x161C
 type_count_offset = 324               # program +0x144
 type_table_offset = 328               # program +0x148
 type_entry_size = 24                  # {module, ?, first token, end}
 type_module_records = 48              # module +0x30
-type_record_size = 136                # record, hash at +0x10
+type_record_size = 136                # one record
+type_hash_offset = 16                 # record +0x10
 tls_slot_max = 128                    # slots probed 0..127
 
 [models]                              # 64-bit model keys, never truncated (gotcha 12)
@@ -399,8 +399,8 @@ autosave = "to measure"
 set_time_of_day = "to measure"        # native name slot, id/args to measure (M2-023)
 set_weather = "to measure"            # native name slot, id/args to measure (M2-023)
 
-[weather]                             # index on the wire (networking.md §4.1) -> native value; M2-023
-clear = "to measure"
+[weather]                             # index on the wire (networking.md §4.1) = native value; M2-023
+0 = "to measure"
 
 [natives.PLAYER_PED_ID]
 id = "0x6471F11FF69D8A77"
@@ -427,7 +427,7 @@ operator in server config ([networking.md §8](networking.md#8-interest-manageme
 ### 7.3 Filled example for 1.0.2.1
 
 The `[identity]` values are measured in game (§6). Every other value is `reference`: they are copied from cited third-party
-sources. The full file and remaining schema land with M2-002. The `[natives]` block is shown as
+sources. The `[natives]` block is shown as
 inline tables for brevity; the file itself uses one table per native.
 
 ```toml
@@ -985,7 +985,7 @@ benches/
   tick_fast_path.rs
 ```
 
-`crates/adapters/gta6` (`sixm-gta6`, `#![cfg(windows)]`):
+`crates/adapters/gta6` (`sixm-gta6`; only `raw` needs Windows, so its tests run everywhere):
 
 ```
 src/
