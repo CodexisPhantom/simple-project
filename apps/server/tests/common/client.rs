@@ -6,10 +6,12 @@ use std::time::Duration;
 use sixm_net::handshake::join;
 use sixm_net::{
     CertificateVerifier, Closed, ConnectionLike, NetConfig, QuinnConnection, QuinnTransport,
-    Stream, Transport,
+    Stream, StreamReader, StreamWriter, Transport,
 };
 use sixm_proto::limits::MAX_CONTROL_FRAME;
-use sixm_proto::{ControlMessage, Hello, PINNED_BITCODE_WIRE, PROTOCOL, alpn, read_control};
+use sixm_proto::{
+    ControlMessage, Hello, PINNED_BITCODE_WIRE, PROTOCOL, Welcome, alpn, read_control,
+};
 
 /// Longer than anything takes that a test waits for.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -24,6 +26,7 @@ impl CertificateVerifier for AnyCertificate {
 
 pub struct Client {
     pub session: u32,
+    pub welcome: Welcome,
     conn: QuinnConnection,
     stream: Stream,
 }
@@ -46,6 +49,7 @@ impl Client {
         let joined = join(&conn, &hello, PATIENCE).await.expect("joined");
         Self {
             session: joined.welcome.session,
+            welcome: joined.welcome,
             conn,
             stream: joined.stream,
         }
@@ -54,6 +58,12 @@ impl Client {
     /// The connection, for what goes besides the control stream.
     pub fn connection(&self) -> QuinnConnection {
         self.conn.clone()
+    }
+
+    /// The connection and both directions of the control stream, each for a task of its own.
+    pub fn split(self) -> (QuinnConnection, StreamReader, StreamWriter) {
+        let (reader, writer) = self.stream.split();
+        (self.conn, reader, writer)
     }
 
     pub async fn hear(&mut self) -> ControlMessage {

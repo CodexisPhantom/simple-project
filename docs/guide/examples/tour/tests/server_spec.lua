@@ -1,0 +1,18 @@
+Test("a walk is counted, stored and marked", function()
+    local before = exports.tour:walked()
+    Expect(MockEvent("tour:walked", { ped = 1, steps = 3 })):toBe(true)
+    Expect(exports.tour:walked()):toBe(before + 3)
+    Expect(GetResourceKvp("walked")):toBe(tostring(before + 3))
+    Expect(Entity(1).state.walked):toBe(3)
+end)
+
+Test("every ten seconds all players hear of the number", function()
+    Wait(10000)
+    Expect(GlobalState.walked):toBe(exports.tour:walked())
+end)
+
+Test("nobody walks further than a tour goes", function()
+    local value, why = MockEvent("tour:walked", { ped = 1, steps = 21 })
+    Expect(value):toBe(nil)
+    ExpectType(why, "string")
+end)
