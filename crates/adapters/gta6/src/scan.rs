@@ -259,151 +259,165 @@ mod tests {
     use super::{Bindings, ScanParams, scan};
     use crate::test_support::{TestPe, exception_dir_rva, write_runtime_function};
 
-    const TEXT_START: u32 = 0x1000;
     const TEXT_END: u32 = 0x5000;
+    const ID: u64 = 0x1111_2222_3333_4444;
+    /// Where the function under test starts.
+    const BEGIN: u32 = 0x1100;
+    const COLD: u32 = 0x1150;
+    const REL8: &[u8] = &[0x78];
+    const REL32: &[u8] = &[0x0f, 0x88];
+    const RAX: [u8; 2] = [0x48, 0xb8];
+    const R15: [u8; 2] = [0x49, 0xbf];
 
-    fn write_probe(pe: &mut TestPe, begin: u32) {
-        let offset = begin as usize;
-        pe.bytes[offset..offset + 4].copy_from_slice(&[0x83, 0x79, 0x10, 0x00]);
+    /// A synthetic image, one function after the other.
+    struct Handlers {
+        pe: TestPe,
+        count: usize,
     }
 
-    fn write_cold(pe: &mut TestPe, target: u32, rex: u8, mov: u8, id: u64) {
-        let offset = target as usize;
-        pe.bytes[offset] = rex;
-        pe.bytes[offset + 1] = mov;
-        pe.bytes[offset + 2..offset + 10].copy_from_slice(&id.to_le_bytes());
-    }
-
-    #[test]
-    fn synthetic_image_binds_and_unbinds() {
-        let mut pe = TestPe::new(0x8000);
-        pe.set_code_view([0x5a; 16], 1, "X:/build/game_scarlett_master.pdb");
-
-        // Function 1: probe, js rel8 to cold block, 48 B8 mov r64, imm64.
-        let begin1 = 0x1100u32;
-        write_probe(&mut pe, begin1);
-        pe.bytes[(begin1 + 4) as usize] = 0x78;
-        let target1 = 0x1800u32;
-        let rel8 = (target1 as i64 - (begin1 as i64 + 6)) as i8;
-        pe.bytes[(begin1 + 5) as usize] = rel8 as u8;
-        write_cold(&mut pe, target1, 0x48, 0xb8, 0x1111_2222_3333_4444);
-
-        // Function 2: probe, js rel32 to cold block, 49 BF mov r64, imm64.
-        let begin2 = 0x1300u32;
-        write_probe(&mut pe, begin2);
-        pe.bytes[(begin2 + 4) as usize] = 0x0f;
-        pe.bytes[(begin2 + 5) as usize] = 0x88;
-        let target2 = 0x1900u32;
-        let rel32 = (target2 as i64 - (begin2 as i64 + 10)) as i32;
-        pe.bytes[(begin2 + 6) as usize..(begin2 + 10) as usize]
-            .copy_from_slice(&rel32.to_le_bytes());
-        write_cold(&mut pe, target2, 0x49, 0xbf, 0x5555_6666_7777_8888);
-
-        // Function 3 duplicates id 1 and must unbind it permanently.
-        let begin3 = 0x1500u32;
-        write_probe(&mut pe, begin3);
-        pe.bytes[(begin3 + 4) as usize] = 0x78;
-        let target3 = 0x1a00u32;
-        let rel8_3 = (target3 as i64 - (begin3 as i64 + 6)) as i8;
-        pe.bytes[(begin3 + 5) as usize] = rel8_3 as u8;
-        write_cold(&mut pe, target3, 0x48, 0xb8, 0x1111_2222_3333_4444);
-
-        // Function 4 branches outside .text to a cold block that must be ignored.
-        let begin4 = 0x1700u32;
-        write_probe(&mut pe, begin4);
-        pe.bytes[(begin4 + 4) as usize] = 0x0f;
-        pe.bytes[(begin4 + 5) as usize] = 0x88;
-        let target4 = 0x5800u32;
-        let rel32_4 = (target4 as i64 - (begin4 as i64 + 10)) as i32;
-        pe.bytes[(begin4 + 6) as usize..(begin4 + 10) as usize]
-            .copy_from_slice(&rel32_4.to_le_bytes());
-        write_cold(&mut pe, target4, 0x48, 0xb8, 0x9999_aaaa_bbbb_cccc);
-
-        // Function 5 targets a cold block too close to the end of .text.
-        let begin5 = 0x1b00u32;
-        write_probe(&mut pe, begin5);
-        pe.bytes[(begin5 + 4) as usize] = 0x0f;
-        pe.bytes[(begin5 + 5) as usize] = 0x88;
-        let target5 = TEXT_END - 16;
-        let rel32_5 = (target5 as i64 - (begin5 as i64 + 10)) as i32;
-        pe.bytes[(begin5 + 6) as usize..(begin5 + 10) as usize]
-            .copy_from_slice(&rel32_5.to_le_bytes());
-        write_cold(&mut pe, target5, 0x48, 0xb8, 0xdddd_eeee_ffff_0000);
-
-        let entries = [
-            (begin1, begin1 + 0x60),
-            (begin2, begin2 + 0x60),
-            (begin3, begin3 + 0x60),
-            (begin4, begin4 + 0x60),
-            (begin5, begin5 + 0x60),
-        ];
-        for (index, &(begin, end)) in entries.iter().enumerate() {
-            write_runtime_function(&mut pe, index, begin, end);
+    impl Handlers {
+        fn new() -> Self {
+            let pe = TestPe::new(0x8000);
+            Self { pe, count: 0 }
         }
-        pe.set_exception_directory(exception_dir_rva(), (entries.len() * 12) as u32);
 
-        let image = pe.image();
-        let bindings = scan(&image, &ScanParams::DEFAULT).expect("scan");
-        let base = image.base() as usize;
+        /// A handler at `begin` that branches with `js` to `cold`, where `mov` loads `id`.
+        fn native(&mut self, begin: u32, js: &[u8], cold: u32, mov: [u8; 2], id: u64) {
+            let at = begin as usize;
+            self.pe.bytes[at..at + 4].copy_from_slice(&ScanParams::DEFAULT.argc_probe);
+            self.pe.bytes[at + 4..at + 4 + js.len()].copy_from_slice(js);
+            let displacement = at + 4 + js.len();
+            let len = if js == REL8 { 1 } else { 4 };
+            let relative = i64::from(cold) - (displacement + len) as i64;
+            self.pe.bytes[displacement..displacement + len]
+                .copy_from_slice(&relative.to_le_bytes()[..len]);
+            let cold = cold as usize;
+            self.pe.bytes[cold..cold + 2].copy_from_slice(&mov);
+            self.pe.bytes[cold + 2..cold + 10].copy_from_slice(&id.to_le_bytes());
+            self.function(begin, begin + 0x40);
+        }
 
-        assert_eq!(bindings.len(), 1);
-        assert_eq!(bindings.get(0x1111_2222_3333_4444), None);
-        assert_eq!(
-            bindings.get(0x5555_6666_7777_8888),
-            Some((base + begin2 as usize) as *const ())
-        );
-        assert_eq!(bindings.get(0x9999_aaaa_bbbb_cccc), None);
-        assert_eq!(bindings.get(0xdddd_eeee_ffff_0000), None);
-        assert!(TEXT_START < begin1 && begin1 < TEXT_END);
+        /// An entry of the exception directory.
+        fn function(&mut self, begin: u32, end: u32) {
+            write_runtime_function(&mut self.pe, self.count, begin, end);
+            self.count += 1;
+        }
+
+        fn scan(&mut self) -> Bindings {
+            self.scan_with(&ScanParams::DEFAULT)
+        }
+
+        fn scan_with(&mut self, params: &ScanParams) -> Bindings {
+            let size = (self.count * 12) as u32;
+            self.pe.set_exception_directory(exception_dir_rva(), size);
+            scan(&self.pe.image(), params).expect("scan")
+        }
+
+        fn at(&self, begin: u32) -> *const () {
+            (self.pe.bytes.as_ptr() as usize + begin as usize) as *const ()
+        }
     }
 
     #[test]
-    fn binding_is_permanent_after_a_duplicate() {
-        let mut bindings = Bindings::new();
-        let first = 0x10usize as *const ();
-        let second = 0x20usize as *const ();
-        assert!(bindings.bind(7, first));
-        assert_eq!(bindings.get(7), Some(first));
-        assert!(!bindings.bind(7, second));
-        assert_eq!(bindings.get(7), None);
-        assert!(!bindings.bind(7, first));
-        assert_eq!(bindings.get(7), None);
-        assert_eq!(bindings.len(), 0);
+    fn binds_a_valid_entry() {
+        let mut handlers = Handlers::new();
+        handlers.native(BEGIN, REL8, COLD, RAX, ID);
+        let bindings = handlers.scan();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings.get(ID), Some(handlers.at(BEGIN)));
+        assert_eq!(bindings.get(ID + 1), None);
+    }
+
+    #[test]
+    fn skips_short_function() {
+        for (len, bound) in [(15, 0), (16, 1)] {
+            let mut handlers = Handlers::new();
+            handlers.native(BEGIN, REL8, COLD, RAX, ID);
+            write_runtime_function(&mut handlers.pe, 0, BEGIN, BEGIN + len);
+            assert_eq!(handlers.scan().len(), bound, "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn skips_entry_outside_text() {
+        let mut handlers = Handlers::new();
+        handlers.native(BEGIN, REL8, COLD, RAX, ID);
+        handlers.function(0x0800, 0x0900);
+        handlers.function(TEXT_END - 0x20, TEXT_END + 0x20);
+        handlers.function(TEXT_END + 0x100, TEXT_END + 0x200);
+        handlers.function(BEGIN + 0x40, BEGIN);
+        assert_eq!(handlers.scan().len(), 1, "only the good one");
+    }
+
+    #[test]
+    fn follows_js_rel8() {
+        // Back and forth.
+        for cold in [BEGIN - 0x40, BEGIN + 0x70] {
+            let mut handlers = Handlers::new();
+            handlers.native(BEGIN, REL8, cold, RAX, ID);
+            assert!(handlers.scan().get(ID).is_some(), "{cold:#x}");
+        }
+    }
+
+    #[test]
+    fn follows_js_rel32() {
+        for cold in [BEGIN - 0x40, 0x4000] {
+            let mut handlers = Handlers::new();
+            handlers.native(BEGIN, REL32, cold, RAX, ID);
+            assert!(handlers.scan().get(ID).is_some(), "{cold:#x}");
+        }
+    }
+
+    #[test]
+    fn reads_mov_r64_imm64_48_b8() {
+        let mut handlers = Handlers::new();
+        handlers.native(BEGIN, REL8, COLD, RAX, u64::MAX - 1);
+        assert!(handlers.scan().get(u64::MAX - 1).is_some());
+    }
+
+    #[test]
+    fn reads_mov_r64_imm64_49_bf() {
+        let mut handlers = Handlers::new();
+        handlers.native(BEGIN, REL8, COLD, R15, ID);
+        assert!(handlers.scan().get(ID).is_some());
+
+        // Neither a 32-bit move nor another opcode is one.
+        for mov in [[0x41, 0xb8], [0x48, 0xc0]] {
+            let mut handlers = Handlers::new();
+            handlers.native(BEGIN, REL8, COLD, mov, ID);
+            assert!(handlers.scan().is_empty(), "{mov:x?}");
+        }
+    }
+
+    #[test]
+    fn duplicate_id_ends_up_unbound() {
+        let mut handlers = Handlers::new();
+        for (begin, id) in [(BEGIN, ID), (0x1300, ID), (0x1500, 7), (0x1700, ID)] {
+            handlers.native(begin, REL8, begin + 0x50, RAX, id);
+        }
+        let bindings = handlers.scan();
+        assert_eq!(bindings.get(ID), None, "also after the third");
+        assert_eq!(bindings.len(), 1);
+    }
+
+    #[test]
+    fn cold_block_too_close_to_text_end_is_skipped() {
+        let min = ScanParams::DEFAULT.cold_block_min as u32;
+        for (cold, bound) in [(TEXT_END - min, 1), (TEXT_END - min + 1, 0), (0x5800, 0)] {
+            let mut handlers = Handlers::new();
+            handlers.native(BEGIN, REL32, cold, RAX, ID);
+            assert_eq!(handlers.scan().len(), bound, "{cold:#x}");
+        }
     }
 
     #[test]
     fn huge_cold_block_min_is_ignored_without_overflow() {
-        let mut pe = TestPe::new(0x8000);
-        pe.set_code_view([0x5a; 16], 1, "X:/build/game_scarlett_master.pdb");
-        let begin = 0x1100u32;
-        write_probe(&mut pe, begin);
-        pe.bytes[(begin + 4) as usize] = 0x78;
-        let target = 0x1800u32;
-        let rel8 = (target as i64 - (begin as i64 + 6)) as i8;
-        pe.bytes[(begin + 5) as usize] = rel8 as u8;
-        write_cold(&mut pe, target, 0x48, 0xb8, 0x1111_2222_3333_4444);
-        write_runtime_function(&mut pe, 0, begin, begin + 0x60);
-        pe.set_exception_directory(exception_dir_rva(), 12);
-
+        let mut handlers = Handlers::new();
+        handlers.native(BEGIN, REL8, COLD, RAX, ID);
         let params = ScanParams {
-            cold_block_min: usize::try_from(i64::MAX).expect("64-bit usize"),
+            cold_block_min: usize::MAX,
             ..ScanParams::DEFAULT
         };
-        let bindings = scan(&pe.image(), &params).expect("huge cold_block_min must not panic");
-        assert!(bindings.is_empty());
-    }
-
-    #[test]
-    fn skipped_functions_do_not_bind() {
-        let mut pe = TestPe::new(0x8000);
-        pe.set_code_view([0x5a; 16], 1, "X:/build/game_scarlett_master.pdb");
-        let short = 0x1100u32;
-        write_probe(&mut pe, short);
-        pe.bytes[(short + 4) as usize] = 0x78;
-        pe.bytes[(short + 5) as usize] = 0x70;
-        write_runtime_function(&mut pe, 0, short, short + 0x0f);
-        pe.set_exception_directory(exception_dir_rva(), 12);
-        let bindings = scan(&pe.image(), &ScanParams::DEFAULT).expect("scan");
-        assert!(bindings.is_empty());
+        assert!(handlers.scan_with(&params).is_empty());
     }
 }

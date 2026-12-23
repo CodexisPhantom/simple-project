@@ -343,13 +343,6 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         .0
         .saturating_sub(scan_started.0)
         .max(0);
-    let required_names = build_data.required_names();
-    let present = required_names.map(|name| {
-        build_data
-            .native_id(name)
-            .and_then(|id| bindings.get(id))
-            .is_some()
-    });
     tracing::info!(
         pdata_entries = parsed_image.pdata_entries(),
         bound = bindings.len(),
@@ -357,40 +350,22 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         scan_ms = scan_elapsed_us as f64 / 1000.0,
         "native scan complete"
     );
-    tracing::info!(
-        bound = bindings.len(),
-        carrier = %required_names[0],
-        carrier_present = present[0],
-        frame_gate = %required_names[1],
-        frame_gate_present = present[1],
-        thread_probe = %required_names[2],
-        thread_probe_present = present[2],
-        "native scan required-name dump"
-    );
+    match sixm_gta6::Natives::resolve(&build_data, &bindings) {
+        Ok(natives) => {
+            let missing: Vec<_> = natives.missing().collect();
+            if !missing.is_empty() {
+                tracing::warn!(?missing, "natives this build does not have");
+            }
+        }
+        Err(error) => {
+            tracing::error!(%error, "refusing to start");
+            status.set_loader_state(LoaderState::UnsupportedBuild);
+            status.write()?;
+            guard.flush();
+            return Ok(());
+        }
+    }
     guard.flush();
-
-    if let Some(missing) = required_names
-        .iter()
-        .zip(present)
-        .find_map(|(name, bound)| (!bound).then_some(*name))
-    {
-        tracing::error!(native = %missing, "required native missing from scan; refusing to start");
-        status.set_loader_state(LoaderState::UnsupportedBuild);
-        status.write()?;
-        guard.flush();
-        return Ok(());
-    }
-    if bindings.len() < build_data.scan.min_bound_natives {
-        tracing::error!(
-            bound = bindings.len(),
-            minimum = build_data.scan.min_bound_natives,
-            "native scan below min_bound_natives; refusing to start"
-        );
-        status.set_loader_state(LoaderState::UnsupportedBuild);
-        status.write()?;
-        guard.flush();
-        return Ok(());
-    }
 
     // Every refusal above returns with no detour installed (game-adapter.md §6). The layers create
     // their D3D12 device 0.58 s or more after they load this DLL, so the swap-chain creation detour

@@ -11,7 +11,8 @@
 //!
 //! # Depends on
 //! `sha2`, `thiserror` and `toml`. It reads the mapped image (`image`, `memory`), knows its
-//! identity (`identity`) and the data of its build (`build_data`), and finds its natives (`scan`).
+//! identity (`identity`) and the data of its build (`build_data`), and finds its natives (`scan`,
+//! `natives`).
 //! Nothing in it needs Windows to compile, so its tests run everywhere.
 //!
 //! # Entry points
@@ -24,6 +25,7 @@ pub mod error;
 pub mod identity;
 pub mod image;
 pub mod memory;
+pub mod natives;
 pub mod scan;
 
 #[cfg(test)]
@@ -34,4 +36,5 @@ pub use config::Gta6Config;
 pub use error::{Error, Result};
 pub use identity::BuildId;
 pub use image::Image;
+pub use natives::{Handler, Native, Natives};
 pub use scan::{Bindings, ScanParams, scan};
