@@ -12,10 +12,10 @@ use argon2::{Algorithm, Argon2, Version};
 use axum::Router;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{Extensions, HeaderValue, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::map_response;
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::post;
+use axum::routing::{delete, post};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx_core::row::Row;
@@ -27,7 +27,8 @@ use crate::app::AppState;
 use crate::config::{Config, decode_hex_key};
 use crate::mail::{self, Template};
 use crate::rate_limit::{Limit, asking};
-use crate::session::{self, Body};
+use crate::retention::ACCOUNT_MS;
+use crate::session::{self, Body, unix_secs};
 use crate::{Error, Result};
 
 /// Minimum accepted password length in bytes.
@@ -257,6 +258,7 @@ struct ErrorResponse {
 pub(crate) fn router(max_auth_body_bytes: usize) -> Router<AppState> {
     Router::new()
         .route("/v1/accounts", post(register))
+        .route("/v1/account", delete(delete_account))
         .route("/v1/accounts/verify", post(verify))
         .route("/v1/accounts/password-resets", post(ask_reset))
         .route("/v1/accounts/password-resets/{secret}", post(reset))
@@ -663,6 +665,46 @@ async fn change_password(state: &AppState, secret_hash: &[u8], hash: &str) -> Re
     tx.commit().await?;
     tracing::info!(event = "password_changed", account = %account, "password reset");
     Ok(true)
+}
+
+#[derive(Serialize)]
+struct DeletedResponse {
+    /// Until when the operators of the services can bring the account back, in Unix seconds.
+    recoverable_until: u64,
+}
+
+/// Closes the account at once. The retention pass deletes it when the time to have it back is over.
+async fn delete_account(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(claims) = session::bearer(&state, &headers) else {
+        return json_error(StatusCode::UNAUTHORIZED, "invalid_token");
+    };
+    match close_account(&state, &format!("{:032x}", claims.account)).await {
+        Ok(Some(recoverable_until)) => Json(DeletedResponse { recoverable_until }).into_response(),
+        // It is deleted for good, and the token has not expired yet.
+        Ok(None) => json_error(StatusCode::UNAUTHORIZED, "invalid_token"),
+        Err(error) => failed(&error, "deletion failed"),
+    }
+}
+
+async fn close_account(state: &AppState, account: &str) -> Result<Option<u64>> {
+    let now_ms = state.clock.unix_ms();
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx_core::query::query(
+        "UPDATE account.account \
+         SET disabled_at = coalesce(disabled_at, to_timestamp($2::bigint / 1000.0)) \
+         WHERE id = $1::text::uuid \
+         RETURNING (extract(epoch FROM disabled_at) * 1000)::bigint AS disabled_ms",
+    )
+    .bind(account)
+    .bind(now_ms)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    session::revoke_all(&mut tx, account, now_ms).await?;
+    tx.commit().await?;
+    tracing::info!(event = "account_deleted", account = %account, "deleted by its owner");
+    let disabled_ms: i64 = row.try_get("disabled_ms")?;
+    Ok(Some(unix_secs(disabled_ms.saturating_add(ACCOUNT_MS))))
 }
 
 pub(crate) fn email_is_valid(email: &str) -> bool {

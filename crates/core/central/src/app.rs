@@ -26,7 +26,7 @@ use crate::config::{ADMIN_TOKEN_BYTES, Config, DEFAULT_MAX_AUTH_BODY_BYTES};
 use crate::mail::{self, Mailer};
 use crate::rate_limit::{self, HashSlots, Limiter};
 use crate::signing::SigningKeys;
-use crate::{account, browser, db, license, listing, session, ticket};
+use crate::{account, browser, db, license, listing, retention, session, ticket};
 
 /// Whether the migrations applied on boot are in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,8 +152,8 @@ impl AppState {
         self
     }
 
-    /// From now on, take silent servers off the master list, forget the limits of who went away, and
-    /// send the mail. Call it once, in the runtime that serves the router.
+    /// From now on, take silent servers off the master list, forget the limits of who went away and
+    /// data that is too old, and send the mail. Call it once, in the runtime that serves the router.
     pub fn spawn_workers(&self) {
         match &self.mailer {
             Some(mailer) => {
@@ -165,6 +165,7 @@ impl AppState {
             ),
         }
         tokio::spawn(listing::sweep_forever(self.clone()));
+        tokio::spawn(retention::run_forever(self.clone()));
         tokio::spawn(self.limiter.clone().sweep_forever());
     }
 
