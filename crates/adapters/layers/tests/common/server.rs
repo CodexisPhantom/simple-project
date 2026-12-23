@@ -24,6 +24,8 @@ pub struct Server {
     pub requests: AtomicU32,
     /// What it says about the length of every file, instead of the truth.
     pub length: Mutex<Option<Option<u64>>>,
+    /// Lines for the table `launcher` of the next manifest.
+    pub launcher: Mutex<Option<String>>,
 }
 
 impl Server {
@@ -35,10 +37,12 @@ impl Server {
     }
 
     pub fn offer(&self, sequence: u64, client: (&str, &[u8]), cef: Option<(&str, &[u8])>) {
+        let launcher = self.launcher.lock().expect("no panic").clone();
+        let launcher = launcher.unwrap_or("min_version = \"0.1.0\"\n".to_owned());
         let mut manifest = format!(
             "schema = 1\nchannel = \"stable\"\nsequence = {sequence}\n\
              published = \"2026-01-01T00:00:00Z\"\nexpires_at = \"2999-01-01T00:00:00Z\"\n\
-             [launcher]\nmin_version = \"0.1.0\"\n"
+             [launcher]\n{launcher}"
         );
         for (table, item) in [("client", Some(client)), ("cef", cef)] {
             if let Some((version, bytes)) = item {
