@@ -2,7 +2,7 @@
 
 A source-available multiplayer platform for GTA VI, in the spirit of FiveM: a client that runs inside
 the game process, a dedicated server, and a scripting API a FiveM developer recognizes. Written in
-Rust, under the PolyForm Noncommercial License 1.0.0.
+Rust, and free for everything that is not commercial ([license](#license)).
 
 GTA VI ships on consoles only, so the client targets the Xbox Series build 1.0.2.1 running through
 a community compatibility layer. SixM reimplements what it needs in pure Rust; the layers under
@@ -36,3 +36,12 @@ cargo xtask layering
 The toolchain is pinned in `rust-toolchain.toml`; rustup installs it on the first command. Crates
 that only make sense inside the game process start with `#![cfg(windows)]`, so the workspace still
 builds and lints on Linux. Do not check out `third_party/` for a build: nothing compiles against it.
+
+## License
+
+SixM is under the [PolyForm Noncommercial License 1.0.0](LICENSE): use, change and share it for any purpose that is
+not commercial.
+
+**For commercial use, ask the owners for a license**: [CodexisPhantom on GitHub](https://github.com/CodexisPhantom).
+They also give out the license keys that a server needs for more than 8 players and for the server list. Such a key
+alone does not permit commercial use.
