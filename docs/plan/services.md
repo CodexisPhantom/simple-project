@@ -634,21 +634,24 @@ input; resource signing keys are the server's, unrelated to these keys ([scripti
 ## 10. Data retention and privacy
 
 Initial, tune in M8 step 17. The services hold no game data and no publisher data ([R5](../bootstrap/00-context.md)).
+A pass in `retention.rs` enforces the table, once at the start of the services and then every hour, so data goes
+up to an hour after its time.
 
 | Data | Retention | Note |
 |---|---|---|
 | Email, password hash, display name | while the account exists | needed for login and reset |
-| Verification and reset secrets | deleted on use, else 24 h / 30 min | hashed at rest |
-| Refresh token hash | until rotation or the 30-day expiry | the chain is revoked on reuse |
+| Verification and reset secrets | one hour after use, else 24 h / 30 min | hashed at rest; good for one use |
+| Session row with the refresh token hash | 30 days after it was made, also when it was rotated or revoked | a used hash that comes back is how a copied token is found, and the chain is revoked |
 | Access token | never stored | self-contained |
-| Client IP on a session | truncated to /24 (IPv4) or /64 (IPv6) at write, nulled after 30 days | abuse attribution without a full address trail |
-| Heartbeat source IP | truncated; only ever the *last* observed value, overwritten each heartbeat; cleared 7 days after the server delists | there is no history to retain — a live row's observed IP is current operational data, and "nulled after 7 days" on a live row would be overwritten 30 s later (M8-016 wording corrected to this) |
+| Client IP on a session | truncated to /24 (IPv4) or /64 (IPv6) at write, gone with the row after 30 days | abuse attribution without a full address trail |
+| Heartbeat source IP | truncated; only ever the *last* observed value, overwritten each heartbeat; cleared 7 days after the last heartbeat of a server that left the list | there is no history to retain — a live row's observed IP is current operational data, and "nulled after 7 days" on a live row would be overwritten 30 s later (M8-016 wording corrected to this) |
 | Operator email on a license | while the license exists; the license row itself is kept after revocation for audit, email nulled 30 days after revocation | the column needs a rule or it has none (M8-004/M8-016 asked); audit keeps ids and dates, not addresses |
 | Diagnostics reports (§8.1) | 30 days, then deleted with metadata | user-submitted logs; the shortest life that still allows a support conversation |
 | Server reports (§6.4 item 8) | 90 days | enough for a moderation backlog; reporter account ids are personal data on the same clock |
 | Ban entries (§4.1) | on the operator's server, not the services | expiry is the operator's field; the services hold nothing to retain |
 | Heartbeat history | not stored | one row per server, overwritten |
-| Account deletion | `DELETE /v1/account`: soft-delete for 30 days, then hard delete with cascade | so a mistaken deletion is recoverable |
+| Account deletion | `DELETE /v1/account`: sets `disabled_at` and ends every session; 30 days later the account goes for good, with its sessions, codes and mail | so a mistaken deletion is recoverable, by clearing `disabled_at` by hand in v1. An account that an operator disables by hand goes after 30 days as well |
+| Mail that was sent or given up | 30 days | the row has the address; the code in it is cleared at once |
 | Server metrics and logs | 30 days | operational, not personal |
 | Email sent through the provider | the provider's retention, set to its minimum | the address and message body leave our servers; the provider is a data processor, named on the privacy page |
 
@@ -779,6 +782,7 @@ crates/core/central/
     session.rs               access token mint, refresh rotation and reuse detection, revoke
     license.rs               license key issuance, certificate signing, rotation, revocation
     ticket.rs                join ticket issuance; the license gate lives here
+    retention.rs             the hourly pass that deletes what §10 says
     listing.rs               server registration, heartbeat verification, delisting, sweeper task
     browser.rs               browse and detail queries, pagination, filters
     mail.rs                  texts of the mails, outbox worker, and the provider's HTTPS API behind the `Mailer` trait
@@ -790,6 +794,7 @@ crates/core/central/
       0004_listing.sql       listing.* schema
       0005_ticket.sql        index for the license lookup of a join ticket
       0006_mail.sql          when a mail is tried again, when a password changed
+      0007_retention.sql     an operator address can go, index for old sessions
   tests/
     account_flow.rs          register, verify, login, reset through the router
     signing_flow.rs          two signing keys in the set, retired kid refused, signing-keys endpoint
@@ -1006,7 +1011,7 @@ CREATE TABLE license.license (
   server_key     bytea NULL UNIQUE,              -- 32 B, Ed25519 public key; null until the first certificate
   previous_key   bytea NULL,                     -- 32 B, kept only during a rotation window
   previous_until timestamptz NULL,
-  operator_email citext NOT NULL,
+  operator_email citext NULL,                   -- null 30 days after revocation
   status         smallint NOT NULL DEFAULT 0,    -- 0 active, 1 revoked
   max_players    integer NOT NULL DEFAULT 0,     -- 0 = uncapped
   issued_at      timestamptz NOT NULL DEFAULT now(),
@@ -1068,7 +1073,7 @@ anything carrying a credential:
 | POST | `/sessions` | email + password | log in, return access + refresh |
 | POST | `/sessions/refresh` | refresh token | rotate, return a new access token |
 | POST | `/sessions/revoke` | access token | revoke this session |
-| DELETE | `/account` | access token | soft-delete, then hard delete after 30 days |
+| DELETE | `/account` | access token | soft-delete, then hard delete after 30 days; answers `recoverable_until` (JSON) |
 | POST | `/licenses` | admin token | issue a license key (v1: manual) |
 | POST | `/licenses/certificates` | license key | sign a certificate for a public key; rotate |
 | POST | `/licenses/{id}/revoke` | admin token | revoke with a reason |
