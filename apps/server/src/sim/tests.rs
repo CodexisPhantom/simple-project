@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicI64;
 use std::sync::{Mutex, PoisonError};
 
 use sixm_net::Datagram;
+use sixm_proto::limits::MAX_CONTROL_BACKLOG;
 use sixm_proto::update::InputFrame;
 use sixm_proto::{BagValue, LeaveReason, MAX_DATAGRAM_PAYLOAD};
 use sixm_resources::ServerConfig;
@@ -543,15 +544,55 @@ fn a_client_that_does_not_read_is_told_to_go() {
     let (mut simulation, joins) = simulation(&registry);
     let mut bot = Bot::join(&joins, 1, simulation.metrics.dropped);
     on_sim_thread(move || {
-        let mut tick = 0;
-        while bot.net.ending.is_empty() {
-            assert!(tick < 30 * 600, "it was never told");
-            simulation.step(Tick(tick));
-            tick += 1;
+        simulation.step(Tick(0));
+        assert!(bot.net.ending.is_empty());
+        // As much as a join may bring can wait. What comes on top of that has no room.
+        for _ in 0..MAX_CONTROL_BACKLOG {
+            simulation.clients[0].1.tell(ControlMessage::TimeSync {
+                server_tick: 0,
+                client_tick: 0,
+            });
         }
+        assert_eq!(bot.net.control.len(), 512, "the queue is as small as ever");
         assert_eq!(bot.net.ending.try_recv(), Ok(Ending::TooSlow));
-        simulation.step(Tick(tick));
+        simulation.step(Tick(1));
         assert_eq!(simulation.metrics.players.get(), 0);
+    });
+}
+
+/// A join says at once the name of every player there is, and a spawn of those around.
+#[test]
+fn a_join_that_says_more_than_the_queue_holds_gets_in() {
+    // Twice what the queue holds. A full world of 2047 others passes too, in five times as long.
+    const OTHERS: u32 = 1100;
+    let registry = Registry::new();
+    let (mut simulation, joins) = simulation(&registry);
+    // The others need no client: what counts is what they mean for the one who joins.
+    let world = simulation.world.world_mut();
+    for session in 2..2 + OTHERS {
+        let players = &mut simulation.players;
+        let joined = players.join(world, SessionId(session), None, "other", Tick(0));
+        joined.expect("room");
+        players.notices().for_each(drop);
+    }
+    let mut bot = Bot::join(&joins, 1, simulation.metrics.dropped);
+    on_sim_thread(move || {
+        let (mut names, mut spawns) = (0, 0);
+        // The queue holds a part of it, and the rest follows as the client reads.
+        for tick in 0..5 {
+            simulation.step(Tick(tick));
+            for message in bot.net.control.drain() {
+                match message {
+                    ControlMessage::PlayerJoined { .. } => names += 1,
+                    ControlMessage::EntitySpawned { .. } => spawns += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert!(bot.net.ending.is_empty(), "it was told to go");
+        assert_eq!(names, OTHERS);
+        assert_eq!(spawns, 64, "its ped and those around it");
+        assert_eq!(simulation.metrics.players.get(), 1);
     });
 }
 

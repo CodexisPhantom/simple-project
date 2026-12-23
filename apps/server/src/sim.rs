@@ -196,6 +196,10 @@ impl Simulation {
         steps.end(Step::Ownership);
         self.players.select_interest(world, tick);
         steps.end(Step::Interest);
+        // What a join had no room for goes first.
+        for (_, link) in &mut self.clients {
+            link.flush();
+        }
         for notice in self.players.notices() {
             if let Some(link) = find(&mut self.clients, notice.client) {
                 self.resources.told_client(link.session, &notice.message);

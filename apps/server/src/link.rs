@@ -8,6 +8,7 @@
 //! simulation says what there is to have, and never sees who asks for it.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,7 +20,7 @@ use sixm_net::handshake::{CLOSE_KICKED, CLOSE_TOO_SLOW, CLOSE_VALIDATION};
 use sixm_net::inbox::{Inbox, InboxWriter, inbox};
 use sixm_net::queue::{Consumer, Producer, PushError, queue};
 use sixm_net::{Closed, ConnectionLike, NetError, Stream, StreamReader, StreamWriter};
-use sixm_proto::limits::MAX_CONTROL_FRAME;
+use sixm_proto::limits::{MAX_CONTROL_BACKLOG, MAX_CONTROL_FRAME};
 use sixm_proto::{ControlMessage, LeaveReason, read_control};
 use sixm_resources::config::TRANSFER_STALL;
 use sixm_resources::{Offer, Uploads};
@@ -31,8 +32,7 @@ use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::watch;
 
-/// Control messages one client may have waiting to be written. A join takes one per entity around
-/// it and one per player.
+/// Control messages one client may have waiting to be written, without what a join keeps back.
 const CONTROL_QUEUE: usize = 512;
 /// Datagrams that may wait to be sent: a few ticks of them.
 const DATAGRAM_QUEUE: usize = 32;
@@ -113,6 +113,8 @@ pub struct ClientLink {
     /// Bytes of datagrams the simulation gave it since it last wrote down the bandwidth.
     pub sent: u64,
     control: Producer<ControlMessage>,
+    /// What `control` had no room for, oldest first. It takes memory only while something waits.
+    backlog: VecDeque<ControlMessage>,
     datagrams: Producer<Datagram>,
     ending: Option<oneshot::Sender<Ending>>,
     left: oneshot::Receiver<LeaveReason>,
@@ -120,11 +122,34 @@ pub struct ClientLink {
 }
 
 impl ClientLink {
-    /// Queues a message for the control stream. A client without room for it has lost its session.
+    /// Queues a message for the control stream. A join says more at once than the queue holds, so
+    /// the rest waits here. A client with too much of it has lost its session.
     pub fn tell(&mut self, message: ControlMessage) {
-        if let Err(PushError::Full(_)) = self.control.try_push(message) {
+        let message = match self.backlog.is_empty() {
+            true => match self.control.try_push(message) {
+                Err(PushError::Full(message)) => message,
+                _ => return,
+            },
+            // Behind those that wait: the order is what gives entities their handles.
+            false => message,
+        };
+        if self.backlog.len() < MAX_CONTROL_BACKLOG - CONTROL_QUEUE {
+            self.backlog.push_back(message);
+        } else {
             self.end(Ending::TooSlow);
         }
+    }
+
+    /// Queues what waits, as far as there is room. To be called every tick.
+    pub fn flush(&mut self) {
+        while let Some(message) = self.backlog.pop_front() {
+            if let Err(PushError::Full(message)) = self.control.try_push(message) {
+                self.backlog.push_front(message);
+                return;
+            }
+        }
+        // The room a join took is given back.
+        self.backlog = VecDeque::new();
     }
 
     /// Queues a datagram, or drops it when too many wait.
@@ -201,6 +226,7 @@ pub fn link(
         ping: Arc::clone(&ping),
         sent: 0,
         control,
+        backlog: VecDeque::new(),
         datagrams,
         ending: Some(ending),
         left: left_out,

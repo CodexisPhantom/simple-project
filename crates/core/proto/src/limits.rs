@@ -44,6 +44,11 @@ pub const MAX_EVENT_DEPTH: usize = 4;
 /// [`BagValue::size`](crate::BagValue::size) counts it (scripting.md §10.4).
 pub const MAX_BAG_VALUE: usize = 1024;
 
+/// Control messages that may wait for one client, on either end. A join says that many at once: a
+/// name and a spawn for each of the 2048 entities a world holds, and three times as much again for
+/// what scripts keep about them.
+pub const MAX_CONTROL_BACKLOG: usize = 16_384;
+
 #[cfg(test)]
 mod tests {
     use super::{
