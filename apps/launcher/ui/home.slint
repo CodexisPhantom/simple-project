@@ -1,8 +1,7 @@
 import { Theme } from "theme.slint";
-import { Arriving, Words, Quiet, Button, Weight, Press, Mark, Arrow } from "parts.slint";
+import { Arriving, Words, Quiet, Button, Weight, Press, Mark, Arrow, Spinner, Sign } from "parts.slint";
 import { Layer, LayerState, Place, Versions, VersionRow, Verdict } from "types.slint";
 import { Texts } from "texts.slint";
-import { Gantry } from "scene.slint";
 
 export component Star inherits Press {
     in property <bool> on;
@@ -30,23 +29,13 @@ export component PlaceRow inherits Press {
     in property <Place> place;
     callback starred();
     label: @tr("Connect to {}", root.place.address);
-    height: 44px;
+    height: 48px;
     border-radius: Theme.radius;
-    background: root.is-hovered ? Theme.raised : transparent;
+    background: root.is-hovered ? Theme.hover : Theme.raised;
     HorizontalLayout {
-        padding-left: 0px;
-        padding-right: 14px;
-        spacing: 6px;
-        VerticalLayout {
-            horizontal-stretch: 0;
-            alignment: center;
-            Star {
-                on: root.place.favorite;
-                clicked => {
-                    root.starred();
-                }
-            }
-        }
+        padding-left: 16px;
+        padding-right: 8px;
+        spacing: 12px;
         Words {
             horizontal-stretch: 1;
             text: root.place.address;
@@ -59,10 +48,20 @@ export component PlaceRow inherits Press {
             color: Theme.go;
             font-weight: 600;
         }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Star {
+                on: root.place.favorite;
+                clicked => {
+                    root.starred();
+                }
+            }
+        }
     }
 }
 
-// A favourite: a smaller sign beside the road.
+// A favourite: a smaller sign.
 component SmallSign inherits Press {
     in property <Place> place;
     callback starred();
@@ -71,7 +70,6 @@ component SmallSign inherits Press {
     round: 10px;
     border-radius: 10px;
     background: root.is-hovered ? Theme.sign : Theme.small-sign;
-    animate background { duration: Theme.quick; }
     Rectangle {
         x: 3px;
         y: 3px;
@@ -119,7 +117,6 @@ component Elsewhere inherits Press {
     background: root.is-hovered ? Theme.hover : Theme.glass;
     border-width: 1px;
     border-color: root.is-hovered ? Theme.quiet : #56626a;
-    animate background { duration: Theme.quick; }
     VerticalLayout {
         x: 18px;
         width: parent.width - 36px;
@@ -137,14 +134,15 @@ component Elsewhere inherits Press {
     }
 }
 
-component Kept inherits Rectangle {
+component Kept inherits Arriving {
+    after: 60ms;
     in property <[Place]> favorites;
     callback connect(string);
     callback star(string);
     callback other-server();
 
-    private property <length> gap: 14px;
-    private property <int> slots: max(2, floor((root.width + root.gap) / 194px));
+    private property <length> gap: 16px;
+    private property <int> slots: max(2, floor((root.width + root.gap) / 196px));
     private property <int> shown: min(root.favorites.length, root.slots - 1);
     private property <length> each: (root.width + root.gap) / root.slots - root.gap;
 
@@ -182,7 +180,7 @@ component Version inherits Rectangle {
     VerticalLayout {
         padding: 12px;
         padding-left: 16px;
-        padding-right: 2px;
+        padding-right: 8px;
         alignment: start;
         spacing: 3px;
         Quiet {
@@ -200,7 +198,11 @@ component Version inherits Rectangle {
                 horizontal-stretch: 0;
                 padding-top: 2px;
                 alignment: start;
-                Mark {
+                if root.of.verdict == Verdict.looking: Spinner {
+                    width: 12px;
+                    height: 12px;
+                }
+                if root.of.verdict != Verdict.looking: Mark {
                     tone: Texts.verdict-tone(root.of.verdict);
                 }
             }
@@ -227,7 +229,8 @@ component Version inherits Rectangle {
 }
 
 // The five versions that have to fit together, side by side.
-component Strip inherits Rectangle {
+component Strip inherits Arriving {
+    after: 120ms;
     in property <Versions> versions;
     callback channel-settings();
     callback diagnostics();
@@ -267,7 +270,6 @@ export component Home inherits Arriving {
     in property <Place> last;
     in property <[Place]> favorites;
     in property <Versions> versions;
-    in property <length> ground;
     callback connect(string);
     callback star(string);
     callback setup();
@@ -276,98 +278,96 @@ export component Home inherits Arriving {
     callback diagnostics();
 
     in property <bool> has-game;
-    private property <bool> is-ready: (root.layer.state == LayerState.ready || root.layer.state == LayerState.updated) && root.has-game;
+    in property <bool> is-ready;
     private property <length> wide: min(root.width - 2 * Theme.page, 1040px);
 
-    gantry := Gantry {
-        x: (parent.width - self.width) / 2;
-        y: 12px;
-        width: root.wide;
-        board: root.height >= 620px ? 212px : 188px;
-        port: root.is-ready ? root.last.port : "";
-        ground: root.ground - self.y;
-        HorizontalLayout {
-            padding: 30px;
-            padding-left: 36px;
-            padding-right: 44px;
-            spacing: 24px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: space-between;
-                Words {
-                    text: !root.is-ready ? (root.layer.state == LayerState.none ? @tr("Before the first trip") : @tr("Before you go"))
-                        : root.last.address == "" ? @tr("Welcome") : @tr("Last server");
-                    color: Theme.white;
-                    font-weight: 600;
-                }
-                Words {
-                    text: root.layer.state == LayerState.searching ? @tr("Looking for your layer")
-                        : root.layer.state == LayerState.changed ? @tr("Your layer has changed")
-                        : root.layer.state == LayerState.chosen-missing ? @tr("Your layer is gone")
-                        : root.layer.state != LayerState.ready && root.layer.state != LayerState.updated ? @tr("Choose your layer")
-                        : !root.has-game ? @tr("Where is the game?")
-                        : root.last.address == "" ? @tr("Where to?") : root.last.host;
-                    color: Theme.white;
-                    font-size: Theme.sign-size;
-                    font-weight: 700;
-                    overflow: elide;
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 6px;
-                    Button {
-                        tall: true;
-                        on-sign: true;
-                        weight: Weight.main;
-                        text: !root.is-ready ? (root.layer.state == LayerState.changed ? @tr("Check it") : @tr("Set up"))
-                            : root.last.address == "" ? @tr("Choose a server") : @tr("Connect");
-                        clicked => {
-                            if !root.is-ready {
-                                root.setup();
-                            } else if root.last.address == "" {
-                                root.other-server();
-                            } else {
-                                root.connect(root.last.address);
-                            }
-                        }
-                    }
-                    if root.last.address != "" && root.is-ready: Star {
-                        width: 48px;
-                        height: 48px;
-                        on: root.last.favorite;
-                        ink: Theme.white;
-                        background: self.is-hovered ? Theme.sign-hover : transparent;
-                        clicked => {
-                            root.star(root.last.address);
-                        }
-                    }
-                }
-            }
-            if root.wide >= 700px: VerticalLayout {
-                horizontal-stretch: 0;
-                alignment: center;
-                Arrow {
-                    width: 52px;
-                    height: 52px;
-                }
-            }
-        }
-    }
     VerticalLayout {
         x: (parent.width - self.width) / 2;
         width: root.wide;
-        y: 0px;
+        y: root.lift;
         height: parent.height;
         padding-bottom: 24px;
         alignment: end;
-        spacing: 14px;
-        Kept {
+        spacing: 16px;
+        // The rest of the window is for the picture.
+        Sign {
+            board: 172px;
+            port: root.is-ready ? root.last.port : "";
+            HorizontalLayout {
+                padding: 24px;
+                padding-left: 36px;
+                padding-right: 44px;
+                spacing: 24px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: space-between;
+                    Words {
+                        text: !root.is-ready ? (root.layer.state == LayerState.none ? @tr("Before the first trip") : @tr("Before you go"))
+                            : root.last.address == "" ? @tr("Welcome") : @tr("Last server");
+                        color: Theme.white;
+                        font-weight: 600;
+                    }
+                    Words {
+                        text: root.layer.state == LayerState.searching ? @tr("Looking for your layer")
+                            : root.layer.state == LayerState.changed ? @tr("Your layer has changed")
+                            : root.layer.state == LayerState.chosen-missing ? @tr("Your layer is gone")
+                            : root.layer.state != LayerState.ready && root.layer.state != LayerState.updated ? @tr("Choose your layer")
+                            : !root.has-game ? @tr("Where is the game?")
+                            : root.last.address == "" ? @tr("Where to?") : root.last.host;
+                        color: Theme.white;
+                        font-size: Theme.sign-size;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        Button {
+                            tall: true;
+                            on-sign: true;
+                            weight: Weight.main;
+                            text: !root.is-ready ? (root.layer.state == LayerState.changed ? @tr("Check it") : @tr("Set up"))
+                                : root.last.address == "" ? @tr("Choose a server") : @tr("Connect");
+                            is-busy: root.layer.state == LayerState.searching;
+                            clicked => {
+                                if !root.is-ready {
+                                    root.setup();
+                                } else if root.last.address == "" {
+                                    root.other-server();
+                                } else {
+                                    root.connect(root.last.address);
+                                }
+                            }
+                        }
+                        if root.last.address != "" && root.is-ready: Star {
+                            width: 48px;
+                            height: 48px;
+                            on: root.last.favorite;
+                            ink: Theme.white;
+                            background: self.is-hovered ? Theme.sign-hover : transparent;
+                            clicked => {
+                                root.star(root.last.address);
+                            }
+                        }
+                    }
+                }
+                if root.wide >= 700px: VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    Arrow {
+                        width: 52px;
+                        height: 52px;
+                    }
+                }
+            }
+        }
+        if root.layer.state != LayerState.none: Kept {
             favorites: root.favorites;
             connect(address) => { root.connect(address); }
             star(address) => { root.star(address); }
             other-server => { root.other-server(); }
         }
-        Strip {
+        if root.layer.state != LayerState.none: Strip {
             versions: root.versions;
             channel-settings => { root.channel-settings(); }
             diagnostics => { root.diagnostics(); }
