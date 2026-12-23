@@ -23,3 +23,8 @@ pub(crate) fn others_can_write(folder: &Path) -> io::Result<bool> {
     const OTHERS_WRITE: u32 = 0o002;
     Ok(fs::metadata(folder)?.mode() & OTHERS_WRITE != 0)
 }
+
+/// Which process runs a layer. Proton starts it, and how to tell is for M10 to find out.
+pub(crate) fn running(_exe_name: &str, _root: &Path) -> io::Result<Option<u32>> {
+    Err(io::ErrorKind::Unsupported.into())
+}

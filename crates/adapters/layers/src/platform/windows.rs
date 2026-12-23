@@ -1,16 +1,18 @@
 //! The Windows calls that the standard library has no function for.
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::io;
 use std::iter::once;
-use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::mem::zeroed;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
-    ERROR_USER_MAPPED_FILE, GENERIC_ALL, GENERIC_WRITE, LocalFree, PSID,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
+    ERROR_USER_MAPPED_FILE, GENERIC_ALL, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    PSID,
 };
 use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
@@ -23,10 +25,16 @@ use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_WRITE_DATA, MOVEFILE_REPLACE_EXISTING,
     MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW, WRITE_DAC, WRITE_OWNER,
 };
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
 
 /// Everything that lets somebody change what is in a folder, or who may.
 const WRITE: u32 = FILE_WRITE_DATA
@@ -109,6 +117,72 @@ pub(crate) fn others_can_write(folder: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// The id of a process whose executable is called `exe_name` and is below `root`, or does not tell.
+pub(crate) fn running(exe_name: &str, root: &Path) -> io::Result<Option<u32>> {
+    let root = comparable(root);
+    // SAFETY: the call takes two numbers and returns a handle.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let snapshot = Handle(snapshot);
+    // SAFETY: the structure is made of numbers, for which zero is a value.
+    let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: the handle is open, and the entry has the size that it says.
+    let mut has_entry = unsafe { Process32FirstW(snapshot.0, &raw mut entry) } != 0;
+    while has_entry {
+        let name = entry.szExeFile.split(|unit| *unit == 0).next();
+        let name = String::from_utf16_lossy(name.unwrap_or_default());
+        let pid = entry.th32ProcessID;
+        if name.eq_ignore_ascii_case(exe_name)
+            && image_of(pid).is_none_or(|image| comparable(&image).starts_with(&root))
+        {
+            return Ok(Some(pid));
+        }
+        // SAFETY: as above.
+        has_entry = unsafe { Process32NextW(snapshot.0, &raw mut entry) } != 0;
+    }
+    match io::Error::last_os_error() {
+        error if error.raw_os_error() == Some(ERROR_NO_MORE_FILES.cast_signed()) => Ok(None),
+        error => Err(error),
+    }
+}
+
+/// The executable of a process, if this user may know.
+fn image_of(pid: u32) -> Option<PathBuf> {
+    // SAFETY: the call takes numbers and returns a handle, zero when it fails.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process == 0 {
+        return None;
+    }
+    let process = Handle(process);
+    // The longest path there is.
+    let mut path = vec![0; 32 * 1024];
+    let mut length = path.len() as u32;
+    // SAFETY: the handle is open, and the buffer has the length that it says.
+    let done =
+        unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &raw mut length) };
+    let path = path.get(..length as usize).filter(|_| done != 0)?;
+    Some(OsString::from_wide(path).into())
+}
+
+/// A path that can be compared with another one: without links, and in lower case.
+fn comparable(path: &Path) -> PathBuf {
+    let whole = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    whole.to_string_lossy().to_lowercase().into()
+}
+
+/// An open handle.
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: whoever makes one gives it a handle that is open and used nowhere else.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
 /// The owner of a file and who may do what with it.
 struct Security {
     descriptor: PSECURITY_DESCRIPTOR,
@@ -167,6 +241,7 @@ impl CurrentUser {
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut handle) } == 0 {
             return Err(io::Error::last_os_error());
         }
+        let handle = Handle(handle);
         // The longest account has 68 bytes.
         let mut token = vec![0_u64; 32];
         let size = (token.len() * size_of::<u64>()) as u32;
@@ -174,18 +249,15 @@ impl CurrentUser {
         // SAFETY: the buffer has `size` bytes and is aligned for a `TOKEN_USER`.
         let done = unsafe {
             GetTokenInformation(
-                handle,
+                handle.0,
                 TokenUser,
                 token.as_mut_ptr().cast(),
                 size,
                 &raw mut used,
             )
         };
-        let error = io::Error::last_os_error();
-        // SAFETY: the handle was opened above and is not used again.
-        unsafe { CloseHandle(handle) };
         if done == 0 {
-            return Err(error);
+            return Err(io::Error::last_os_error());
         }
         Ok(Self { token })
     }
