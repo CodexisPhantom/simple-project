@@ -3,15 +3,19 @@
 //! The client and the user have settings in the same file, comments included. So a save changes the
 //! keys of the launcher, and of those only the ones with another value (launcher.md, "Data").
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fs, io};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
 use sixm_layers::manifest::Accepted;
 use sixm_layers::{Channel, ConnectTarget, LayerId, LayerRecord};
+use sixm_security::key::PUBLIC_KEY_LEN;
 use sixm_security::services::{ServicesClient, ServicesError};
-use toml_edit::{Array, DocumentMut, Item, Table, Value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
 /// Servers in the list of the ones the user has been on.
 const RECENT: usize = 12;
@@ -75,6 +79,9 @@ pub struct Connect {
     pub last: String,
     /// The newest first.
     pub recent: Vec<String>,
+    /// The public keys of the servers that came from the list of the services, in base64url: without
+    /// them there is no ticket for a visit from Home.
+    pub keys: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -181,6 +188,21 @@ impl Settings {
         self.connect.recent.insert(0, address.clone());
         self.connect.recent.truncate(RECENT);
         self.connect.last = address;
+        let (recent, favorites) = (&self.connect.recent, &self.favorites.servers);
+        let is_known = |it: &String| recent.contains(it) || favorites.contains(it);
+        self.connect.keys.retain(|address, _| is_known(address));
+    }
+
+    /// Remembers which key the list has for a server.
+    pub fn learn(&mut self, target: &ConnectTarget, key: &[u8; PUBLIC_KEY_LEN]) {
+        let key = URL_SAFE_NO_PAD.encode(key);
+        self.connect.keys.insert(target.to_string(), key);
+    }
+
+    /// The key of a server that came from the list.
+    pub fn key_of(&self, target: &ConnectTarget) -> Option<[u8; PUBLIC_KEY_LEN]> {
+        let key = self.connect.keys.get(&target.to_string())?;
+        URL_SAFE_NO_PAD.decode(key).ok()?.try_into().ok()
     }
 
     /// Marks a server as a favourite, or takes the mark away. The user may have written it into the
@@ -252,6 +274,8 @@ impl Settings {
         put(document, &["cef", "version"], &*self.cef.version);
         put(document, &["connect", "last"], &*self.connect.last);
         put(document, &["connect", "recent"], list(&self.connect.recent));
+        let keys: InlineTable = self.connect.keys.iter().collect();
+        put(document, &["connect", "keys"], keys);
         put(
             document,
             &["favorites", "servers"],
@@ -516,6 +540,28 @@ last = "play.example.net:30311"
             assert!(shut.save(&settings).is_err());
             assert_eq!(fs::read_to_string(path).expect("a file"), content);
         }
+    }
+
+    #[test]
+    fn a_key_of_the_list_stays_as_long_as_its_server() {
+        let path = file("keys", SHARED);
+        let (mut shared, mut settings, _) = SettingsFile::load(path.clone());
+        let target = |it: &str| it.parse::<ConnectTarget>().expect("an address");
+        settings.learn(&target("192.0.2.1"), &[1; 32]);
+        settings.learn(&target("[2001:db8::1]:7"), &[2; 32]);
+        settings.visit(&target("192.0.2.1"));
+        settings.learn(&target("[2001:db8::1]:7"), &[2; 32]);
+        settings.star(&target("[2001:db8::1]:7"));
+        shared.save(&settings).expect("saved");
+        let (_, mut read, _) = SettingsFile::load(path);
+        assert_eq!(read, settings);
+        assert_eq!(read.key_of(&target("192.0.2.1:30210")), Some([1; 32]));
+        assert_eq!(read.key_of(&target("192.0.2.1:7")), None);
+        for number in 0..RECENT {
+            read.visit(&target(&format!("host-{number}")));
+        }
+        assert_eq!(read.key_of(&target("192.0.2.1")), None);
+        assert_eq!(read.key_of(&target("[2001:db8::1]:7")), Some([2; 32]));
     }
 
     #[test]
