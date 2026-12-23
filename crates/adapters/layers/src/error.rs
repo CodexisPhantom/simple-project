@@ -7,6 +7,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::digest::FileDigest;
+use crate::manifest::ManifestError;
 use crate::target::AddressError;
 
 /// Errors returned by profile parsing, folder resolution, fingerprint scoring, and
@@ -94,6 +95,48 @@ pub enum Error {
         expected: FileDigest,
         /// What it is.
         found: FileDigest,
+    },
+    /// The update server does not answer, or stops in the middle.
+    #[error("cannot get `{file}`: {source}")]
+    Source {
+        /// The file.
+        file: String,
+        /// Why.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The update server has a file of another length.
+    #[error("the server sends {found} bytes of `{file}`, the manifest says {expected}")]
+    Length {
+        /// The file.
+        file: String,
+        /// What it should be.
+        expected: u64,
+        /// What it is.
+        found: u64,
+    },
+    /// The user does not want the download any more.
+    #[error("the download was cancelled")]
+    Cancelled,
+    /// An update manifest is not trusted, or not for this launcher.
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
+    /// An archive cannot be read.
+    #[error("`{path}` is not a whole archive: {source}")]
+    Archive {
+        /// The archive.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: std::io::Error,
+    },
+    /// An archive holds something that has no business in it, so nothing of it is used.
+    #[error("the archive holds `{entry}`, {why}")]
+    ArchiveEntry {
+        /// The name in the archive.
+        entry: String,
+        /// What is wrong with it.
+        why: &'static str,
     },
     /// The report could not be written into any folder.
     #[error("cannot write the report: {0}")]

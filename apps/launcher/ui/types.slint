@@ -70,10 +70,12 @@ export struct Waits {
     // The path of the copy that goes.
     removing: string,
     taking-away: bool,
+    // Asks the update server what is new.
+    updates: bool,
 }
 
 // What has just happened, where nothing else shows it.
-export enum Notice { none, copied, game-saved, copy-removed, taken-away }
+export enum Notice { none, copied, game-saved, copy-removed, taken-away, up-to-date, update-there, updated }
 
 // How a version stands next to the one it should be.
 export enum Verdict {
@@ -87,6 +89,8 @@ export enum Verdict {
     unsupported,
     not-started,
     looking,
+    // The new one is on its way.
+    arriving,
 }
 
 export struct VersionRow {
@@ -139,6 +143,12 @@ export enum Problem {
     settings-refused,
     report-failed,
     blind,
+    // The update server does not answer.
+    offline,
+    update-refused,
+    launcher-too-old,
+    // The bundle for the pages of servers is broken, and there is no new one.
+    no-pages,
 }
 
 export struct Trouble {
