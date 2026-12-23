@@ -30,6 +30,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::{HRESULT, IUnknown, Interface};
 
+use crate::detour;
 use crate::error::{Error, Result};
 use crate::metrics;
 
@@ -243,20 +244,9 @@ fn install_one(
     original: &AtomicUsize,
     name: &'static str,
 ) -> Result<()> {
-    // SAFETY: `target` is a real function address with the same signature as
-    // `hook`; RawDetour validates the prologue and allocates its trampoline
-    // before patching. The trampoline is published before the hook is enabled.
-    let detour = unsafe { retour::RawDetour::new(target, hook) }?;
-    original.store(detour.trampoline() as *const () as usize, Ordering::Release);
-    // SAFETY: the detour was constructed for this target and is enabled once.
-    if let Err(error) = unsafe { detour.enable() } {
-        original.store(0, Ordering::Release);
-        tracing::warn!(error = %error, detour = name, "present detour enable failed");
-        return Err(error.into());
-    }
-    // Keep the detour and its trampoline for the process lifetime, matching
-    // ADR-0023's OnceLock ownership rule.
-    Box::leak(Box::new(detour));
+    // SAFETY: every caller passes a real function and a hook with its signature.
+    unsafe { detour::install(target, hook, original) }
+        .inspect_err(|error| tracing::warn!(%error, detour = name, "present detour failed"))?;
     Ok(())
 }
 
