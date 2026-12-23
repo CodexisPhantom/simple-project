@@ -720,14 +720,17 @@ and `--no-dumps`. This document owns only the launcher's share of it.
 
 **The look: signs in front of a place.** A server is a destination, so it stands on a green guide sign,
 and a port that is not the usual one on a tab above it, like the number of an exit. A start is a
-route with stops. Three pictures (`ui/art/`) take turns behind every screen; Home and Progress stand in
-front of them, the others on a dark sheet. The rules:
+route with stops. Three pictures (`ui/art/`) take turns behind every screen; Home and Progress stand at
+the bottom in front of them, the others on a dark sheet. The rules:
 
 - Colour has one meaning each: green is a place or a yes, amber warns, red stops. No screen uses one of
   them as decoration, and each state also has a shape and a word (§14).
 - The window has no bar of the system. Its three buttons stand in the corner of the screen itself, the
   strip beside them moves it, and its edges resize it.
 - The picture changes every 25 seconds, and never during a trip: the game needs the processor more.
+- A narrow rail on the left leads to every screen. It is not there where there is one way on: during a
+  trip, during the setup, and before the first one.
+- The setup has two steps, the layer and the game, and goes back to Home by itself when both are done.
 - One main action per screen, in green; on a sign it is white.
 - What the player did last is the first thing on Home, one press away from the game. There is no news,
   no advertising, and no server in a better place than another.

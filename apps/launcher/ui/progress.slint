@@ -1,16 +1,15 @@
 import { Theme } from "theme.slint";
-import { Arriving, Arrow, Words, Quiet, Button, Spinner } from "parts.slint";
+import { Arriving, Arrow, Words, Quiet, Button, Spinner, Sign } from "parts.slint";
 import { Trip, Leg } from "types.slint";
 import { Texts } from "texts.slint";
-import { Gantry } from "scene.slint";
 
-// A stop on the way, and the piece of road that leads on from it.
+// A stop on the way, and the line that leads on from it.
 component Stop inherits Rectangle {
     in property <string> text;
     in property <bool> is-past;
     in property <bool> is-here;
     in property <bool> is-last;
-    // Of the road to the next stop.
+    // Of the way to the next stop.
     in property <float> done;
 
     horizontal-stretch: 1;
@@ -76,58 +75,54 @@ export component Progress inherits Arriving {
     callback back();
 
     private property <[Leg]> legs: [Leg.files, Leg.layer, Leg.client, Leg.game, Leg.server];
-    private property <length> wide: min(root.width - 2 * Theme.page, 1040px);
     pure function index(leg: Leg) -> int {
         leg == Leg.files ? 0 : leg == Leg.layer ? 1 : leg == Leg.client ? 2 : leg == Leg.game ? 3
             : leg == Leg.server ? 4 : 5
     }
 
-    Gantry {
-        x: (parent.width - root.wide) / 2;
-        y: 12px;
-        width: min(root.wide, max(610px, root.wide * 0.7));
-        board: 188px;
-        port: root.trip.place.port;
-        HorizontalLayout {
-            padding: 28px;
-            padding-left: 36px;
-            padding-right: 44px;
-            spacing: 24px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 10px;
-                Words {
-                    text: root.trip.leg == Leg.arrived ? @tr("Connected to") : @tr("On the way to");
-                    color: Theme.white;
-                    font-weight: 600;
-                }
-                Words {
-                    text: root.trip.place.host == "" ? @tr("The game, without a server") : root.trip.place.host;
-                    color: Theme.white;
-                    font-size: Theme.sign-size;
-                    font-weight: 700;
-                    overflow: elide;
-                }
-            }
-            VerticalLayout {
-                horizontal-stretch: 0;
-                alignment: center;
-                Arrow {
-                    width: 52px;
-                    height: 52px;
-                }
-            }
-        }
-    }
-
     VerticalLayout {
         x: (parent.width - self.width) / 2;
         y: 0px;
-        width: root.wide;
+        width: min(root.width - 2 * Theme.page, Theme.page-width);
         height: parent.height;
-        padding-bottom: 24px;
+        padding-bottom: Theme.page;
         alignment: end;
+        spacing: 16px;
+        Sign {
+            board: 140px;
+            port: root.trip.place.port;
+            HorizontalLayout {
+                padding: 28px;
+                padding-left: 36px;
+                padding-right: 44px;
+                spacing: 24px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 10px;
+                    Words {
+                        text: root.trip.leg == Leg.arrived ? @tr("Connected to") : @tr("On the way to");
+                        color: Theme.white;
+                        font-weight: 600;
+                    }
+                    Words {
+                        text: root.trip.place.host == "" ? @tr("The game, without a server") : root.trip.place.host;
+                        color: Theme.white;
+                        font-size: Theme.sign-size;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    Arrow {
+                        width: 52px;
+                        height: 52px;
+                    }
+                }
+            }
+        }
         Rectangle {
             background: Theme.glass;
             border-radius: 10px;

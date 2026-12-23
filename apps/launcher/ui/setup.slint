@@ -5,8 +5,10 @@ import { Texts } from "texts.slint";
 
 component CandidateRow inherits Press {
     in property <Candidate> candidate;
+    // It is the one that SixM starts now.
+    in property <bool> is-used;
     label: @tr("Use {0} in {1}", root.candidate.name, root.candidate.root);
-    enabled: root.candidate.supported;
+    enabled: root.candidate.supported && !root.is-used;
     height: 60px;
     border-radius: Theme.radius;
     background: root.is-hovered ? Theme.hover : Theme.raised;
@@ -30,8 +32,8 @@ component CandidateRow inherits Press {
         }
         Quiet {
             vertical-alignment: center;
-            text: root.candidate.supported ? @tr("Use this one") : @tr("Cannot load SixM");
-            color: root.candidate.supported ? Theme.go : Theme.quiet;
+            text: root.is-used ? @tr("In use") : root.candidate.supported ? @tr("Use this one") : @tr("Cannot load SixM");
+            color: root.candidate.supported && !root.is-used ? Theme.go : Theme.quiet;
             font-weight: 600;
         }
     }
@@ -54,8 +56,20 @@ export component Setup inherits Page {
     callback search();
     callback forget();
     callback set-game(string);
+    // The user goes away, or there is nothing left to do.
+    callback left();
 
-    title: @tr("Your layer");
+    // Both are chosen. Until then this is a way with two steps, and not a page to look things up.
+    in property <bool> is-ready;
+    private property <bool> has-layer: root.layer.state == LayerState.ready || root.layer.state == LayerState.updated;
+    changed is-ready => {
+        if self.is-ready {
+            root.left();
+        }
+    }
+
+    title: root.is-ready ? @tr("Your layer") : root.has-layer ? @tr("Where is the game?") : @tr("Choose your layer");
+    step: root.is-ready ? "" : root.has-layer ? @tr("Step 2 of 2") : @tr("Step 1 of 2");
 
     if root.layer.state != LayerState.none && root.layer.state != LayerState.searching: Group {
         VerticalLayout {
@@ -64,7 +78,7 @@ export component Setup inherits Page {
                 value: root.layer.name;
                 note: Texts.layer(root.layer.state);
                 tone: Texts.layer-tone(root.layer.state);
-                action: @tr("Forget");
+                action: root.is-ready || !root.has-layer ? @tr("Forget") : @tr("Choose another");
                 acted => {
                     root.forget();
                 }
@@ -87,8 +101,8 @@ export component Setup inherits Page {
         wrap: word-wrap;
     }
 
-    if (root.layer.state == LayerState.ready || root.layer.state == LayerState.updated) && !root.has-game: Group {
-        title: @tr("One more thing: where is the game?");
+    if root.has-layer && !root.has-game: Group {
+        title: @tr("Path of the game");
         HorizontalLayout {
             spacing: 10px;
             Field {
@@ -102,7 +116,7 @@ export component Setup inherits Page {
             }
             Button {
                 height: 44px;
-                text: @tr("Save");
+                text: @tr("Save and finish");
                 weight: Weight.main;
                 enabled: root.game != "";
                 clicked => {
@@ -117,7 +131,8 @@ export component Setup inherits Page {
             wrap: word-wrap;
         }
     }
-    Group {
+    // The second step is about the game only.
+    if root.is-ready || !root.has-layer: Group {
         title: root.is-ambiguous ? @tr("Which layer is this?") : @tr("Found on this computer");
         if root.is-ambiguous: Words {
             text: @tr("The files in this folder fit more than one. Choose the one you installed.");
@@ -133,6 +148,7 @@ export component Setup inherits Page {
             spacing: 8px;
             for candidate in root.found: CandidateRow {
                 candidate: candidate;
+                is-used: root.has-layer && candidate.root == root.layer.root && candidate.name == root.layer.name;
                 clicked => {
                     root.choose(candidate);
                 }
@@ -151,7 +167,7 @@ export component Setup inherits Page {
         }
     }
 
-    Group {
+    if root.is-ready || !root.has-layer: Group {
         title: @tr("Somewhere else");
         HorizontalLayout {
             spacing: 10px;
@@ -171,6 +187,16 @@ export component Setup inherits Page {
                 clicked => {
                     root.look-into(root.folder);
                 }
+            }
+        }
+    }
+
+    if !root.is-ready: HorizontalLayout {
+        alignment: start;
+        Button {
+            text: @tr("Not now");
+            clicked => {
+                root.left();
             }
         }
     }
