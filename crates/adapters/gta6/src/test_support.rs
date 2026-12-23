@@ -1,6 +1,11 @@
-//! Synthetic PE builder shared by the unit tests; never compiled into the crate.
+//! A synthetic PE image and a process that is no game, shared by the unit tests; never compiled into
+//! the crate.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
 
 use crate::image::Image;
+use crate::raw::{Process, Region};
 
 const E_LFANEW: usize = 0x80;
 const OPTIONAL_HEADER_LEN: usize = 0xf0;
@@ -127,4 +132,205 @@ pub(crate) fn write_runtime_function(pe: &mut TestPe, index: usize, begin: u32, 
 /// RVA of the synthetic exception directory.
 pub(crate) const fn exception_dir_rva() -> usize {
     EXCEPTION_DIRECTORY_RVA
+}
+
+/// A process with the memory a test gives it.
+#[derive(Debug, Default)]
+pub(crate) struct FakeProcess {
+    regions: BTreeMap<usize, (Vec<u8>, bool)>,
+    /// Address of the thread local storage slots.
+    pub slots: usize,
+    /// What [`Process::call`] returns for each function.
+    pub functions: BTreeMap<usize, usize>,
+    queries: Cell<u32>,
+    calls: Cell<u32>,
+}
+
+impl FakeProcess {
+    /// Memory with `bytes` at `at`.
+    pub fn map(&mut self, at: usize, bytes: Vec<u8>) {
+        self.regions.insert(at, (bytes, true));
+    }
+
+    /// The region that starts at `at` cannot be read any more.
+    pub fn protect(&mut self, at: usize) {
+        self.regions.get_mut(&at).expect("a region").1 = false;
+    }
+
+    /// How often a region was asked for.
+    pub fn queries(&self) -> u32 {
+        self.queries.get()
+    }
+
+    /// How often a function of the game was called.
+    pub fn calls(&self) -> u32 {
+        self.calls.get()
+    }
+
+    /// Writes `bytes` into a region.
+    pub fn write(&mut self, at: usize, bytes: &[u8]) {
+        let (start, (region, _)) = self.regions.range_mut(..=at).next_back().expect("mapped");
+        region[at - start..][..bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// Writes a pointer or another 64-bit number.
+    pub fn write_u64(&mut self, at: usize, value: usize) {
+        self.write(at, &(value as u64).to_le_bytes());
+    }
+
+    /// Writes a 32-bit number.
+    pub fn write_u32(&mut self, at: usize, value: u32) {
+        self.write(at, &value.to_le_bytes());
+    }
+}
+
+impl Process for FakeProcess {
+    fn region(&self, at: usize) -> Option<Region> {
+        self.queries.set(self.queries.get() + 1);
+        let (start, (bytes, is_readable)) = self.regions.range(..=at).next_back()?;
+        let region = Region {
+            start: *start,
+            end: start + bytes.len(),
+            is_readable: *is_readable,
+        };
+        (at < region.end).then_some(region)
+    }
+
+    unsafe fn copy(&self, at: usize, into: &mut [u8]) {
+        for (offset, byte) in into.iter_mut().enumerate() {
+            let at = at + offset;
+            let (start, (bytes, _)) = self.regions.range(..=at).next_back().expect("mapped");
+            *byte = bytes[at - start];
+        }
+    }
+
+    fn thread_slots(&self) -> usize {
+        self.slots
+    }
+
+    unsafe fn call(&self, function: usize, _: usize, _: usize) -> usize {
+        self.calls.set(self.calls.get() + 1);
+        self.functions[&function]
+    }
+}
+
+/// A script program as the committed build data describes it.
+pub(crate) mod script {
+    use super::FakeProcess;
+    use crate::build_data::{BuildData, ProgramData};
+    use crate::error::Result;
+    use crate::memory::Memory;
+    use crate::program::Program;
+
+    const RAW: &str = include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
+    pub const IMAGE: usize = 0x1_4000_0000;
+    pub const HEAP: usize = 0x2_0000_0000;
+    const BLOCK: usize = HEAP + 0x1000;
+    pub const CONTEXT: usize = HEAP + 0x3000;
+    const PROGRAM: usize = HEAP + 0x4000;
+    const STRONG: usize = HEAP + 0x5000;
+    const STRONG_SLOTS: usize = HEAP + 0x7000;
+    const STRIDE: u32 = 24;
+    /// The type ranges.
+    pub const TYPES: usize = HEAP + 0x8000;
+    const MODULES: usize = HEAP + 0x9000;
+    const RECORDS: usize = 0x3_0000_0000;
+    const TYPES_PER_RANGE: usize = 100;
+    const GETTER: usize = IMAGE + 0x800;
+    pub const FIRST_TOKENS: [u32; 2] = [0x100, 0x400];
+
+    /// Hash of a type of a range.
+    pub fn hash(range: usize, index: usize) -> u64 {
+        0x50c4_0000_0000_0000 + (range * 1000 + index) as u64
+    }
+
+    pub fn layout() -> ProgramData {
+        BuildData::parse(RAW).expect("the committed file").program
+    }
+
+    /// The memory of the game around one script.
+    pub struct Script {
+        pub process: FakeProcess,
+        pub memory: Memory,
+        pub layout: ProgramData,
+        /// The slot that answered last.
+        pub slot: Option<usize>,
+        pins: u32,
+    }
+
+    impl Script {
+        /// A game whose thread local storage is in `slot`.
+        pub fn new(slot: usize) -> Self {
+            let layout = layout();
+            let mut process = FakeProcess::default();
+            process.map(IMAGE, vec![0; 0x1000]);
+            process.map(HEAP, vec![0; 0x1_0000]);
+            process.slots = HEAP;
+            process.write_u64(HEAP + slot * 8, BLOCK);
+            process.write_u64(BLOCK + layout.context_offset, CONTEXT);
+            process.write_u64(CONTEXT, IMAGE + 0x100);
+            process.write_u64(IMAGE + 0x100 + layout.getter_offset, GETTER);
+            process.functions.insert(GETTER, PROGRAM);
+            process.write_u32(PROGRAM + layout.type_count_offset, 2);
+            process.write_u64(PROGRAM + layout.type_table_offset, TYPES);
+            process.write_u64(BLOCK + layout.strong_table_offset, STRONG);
+            process.write_u64(STRONG + layout.strong_slots_offset, STRONG_SLOTS);
+            process.write_u32(STRONG + layout.strong_stride_offset, STRIDE);
+            for (range, first) in FIRST_TOKENS.into_iter().enumerate() {
+                let (entry, module) = (
+                    TYPES + range * layout.type_entry_size,
+                    MODULES + range * 256,
+                );
+                let records = RECORDS + range * 0x10_0000;
+                process.map(records, vec![0; TYPES_PER_RANGE * layout.type_record_size]);
+                process.write_u64(entry, module);
+                process.write_u32(entry + 16, first);
+                process.write_u32(entry + 20, first + TYPES_PER_RANGE as u32);
+                process.write_u64(module + layout.type_module_records, records);
+                for index in 0..TYPES_PER_RANGE {
+                    let record = records + index * layout.type_record_size;
+                    let hash = hash(range, index) as usize;
+                    process.write_u64(record + layout.type_hash_offset, hash);
+                }
+            }
+            Self {
+                process,
+                memory: Memory::new(IMAGE..IMAGE + 0x1000),
+                layout,
+                slot: None,
+                pins: 0,
+            }
+        }
+
+        pub fn program(&mut self) -> Result<Program> {
+            Program::current(
+                &self.process,
+                &mut self.memory,
+                &self.layout,
+                &mut self.slot,
+            )
+        }
+
+        pub fn token(&mut self, program: Program, hash: u64) -> Result<Option<u32>> {
+            program.task_token(&self.process, &mut self.memory, &self.layout, hash)
+        }
+
+        pub fn resolve(&mut self, program: Program, handle: u32) -> Option<usize> {
+            program.resolve_strong(&self.process, &mut self.memory, &self.layout, handle)
+        }
+
+        /// A strong handle to `object`.
+        pub fn pin(&mut self, object: usize) -> u32 {
+            self.pins += 1;
+            let handle = 0x8000_0000 | self.pins << 4;
+            self.move_object(handle, object);
+            handle
+        }
+
+        pub fn move_object(&mut self, handle: u32, object: usize) {
+            let slot = (handle >> 4 & 0xff_ffff) as usize * STRIDE as usize;
+            self.process
+                .write_u64(STRONG_SLOTS + slot, object | 1 << 56);
+        }
+    }
 }

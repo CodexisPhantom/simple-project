@@ -708,9 +708,9 @@ right without streaming clip names every frame. Clip names and hashes to use are
 and offers `read_u64`, `read_array`, `read_bytes`, `region_readable`. Every read:
 
 1. checks the address range lies inside the game image, or inside a region that `VirtualQuery`
-   reports `MEM_COMMIT` and readable, with the answer cached per 64 KiB region;
+   reports `MEM_COMMIT` and readable, with the answer cached per 64 KiB region until the next tick;
 2. rejects guard, `PAGE_NOACCESS` and write-only regions;
-3. returns `Err(Error::BadRead { at, len })`, which is logged once per site.
+3. returns `Err(Error::BadRead { at, len })`, which is logged once per place in the code.
 
 A native call is guarded by argument cell counts from build data and by `DOES_ENTITY_EXIST` before
 any entity-native call. A vectored exception handler in `sixm-host` writes a minidump plus one
