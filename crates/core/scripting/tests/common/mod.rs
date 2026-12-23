@@ -113,7 +113,7 @@ impl Subscriber for Lines {
 ///
 /// `tracing` remembers a line as unwanted when nobody listens at its first use, and the tests of a
 /// file share a process: one without [`Lines`] could otherwise silence a line for the others.
-fn listen() {
+pub fn listen() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let _ = tracing::subscriber::set_global_default(Lines::default());
