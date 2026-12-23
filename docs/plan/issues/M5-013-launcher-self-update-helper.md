@@ -71,5 +71,4 @@ packaging question is M10.
 - [launcher.md §7](../launcher.md#7-versions-update-manifest-channels-self-update) also lists
   `[launcher].min_version`: if the launcher is older than the manifest demands, this helper is the only
   path forward, which is why it must work before any client install is offered.
-- No plan document says whether the helper deletes `last-error.txt` on a later success; keep it and let
-  the next successful update overwrite it (open question, low cost).
+- Resolved: the launcher removes `last-error.txt` when it shows it. The log keeps the reason.
