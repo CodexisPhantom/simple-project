@@ -110,6 +110,8 @@ pub struct ClientLink {
     pub inbox: Inbox,
     pub messages: Consumer<ControlMessage>,
     pub ping: Arc<Ping>,
+    /// Bytes of datagrams the simulation gave it since it last wrote down the bandwidth.
+    pub sent: u64,
     control: Producer<ControlMessage>,
     datagrams: Producer<Datagram>,
     ending: Option<oneshot::Sender<Ending>>,
@@ -197,6 +199,7 @@ pub fn link(
         inbox,
         messages,
         ping: Arc::clone(&ping),
+        sent: 0,
         control,
         datagrams,
         ending: Some(ending),

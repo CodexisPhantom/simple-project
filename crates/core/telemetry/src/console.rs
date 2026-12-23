@@ -204,10 +204,20 @@ pub enum Form {
 
 const SHOW_HELP: &str = "[json | watch [seconds]]: ";
 
-/// Adds the `metrics` command: a table, the same table every few seconds, or one line of JSON.
+/// Adds the `metrics` command: a table, the same table every few seconds, or one line of JSON. And
+/// `buckets`, the line of JSON a program reads to tell what happened between two of them.
 #[must_use]
 pub fn metrics(console: Console, metrics: MetricsReader) -> Console {
-    let mut samples = Vec::new();
+    let (mut samples, reader) = (Vec::new(), metrics.clone());
+    let console = console.command(
+        "buckets",
+        "every number on one line of JSON, with the buckets of the histograms",
+        move |_, session| {
+            let mut samples = Vec::new();
+            reader.snapshot(&mut samples);
+            session.print(&export::json_line_with_buckets(&samples))
+        },
+    );
     let help = "what this process measures; Enter ends watch";
     console.numbers("metrics", help, move |form| {
         metrics.snapshot(&mut samples);

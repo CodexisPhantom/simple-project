@@ -90,6 +90,16 @@ pub fn table(samples: &[Sample]) -> String {
 /// histogram keys hold an object with `count`, `sum`, `max`, `p50`, `p95` and
 /// `p99`.
 pub fn json_line(samples: &[Sample]) -> String {
+    render_json(samples, false)
+}
+
+/// The same with `buckets` in each histogram, the count of each and then of what is above the last
+/// bound. Who has two such lines can tell what was recorded in between.
+pub fn json_line_with_buckets(samples: &[Sample]) -> String {
+    render_json(samples, true)
+}
+
+fn render_json(samples: &[Sample], with_buckets: bool) -> String {
     let mut out = String::from("{");
     for (index, sample) in samples.iter().enumerate() {
         if index > 0 {
@@ -108,7 +118,7 @@ pub fn json_line(samples: &[Sample]) -> String {
             Sample::Histogram { histogram, .. } => {
                 let _ = write!(
                     out,
-                    "{{\"count\":{},\"sum\":{},\"max\":{},\"p50\":{},\"p95\":{},\"p99\":{}}}",
+                    "{{\"count\":{},\"sum\":{},\"max\":{},\"p50\":{},\"p95\":{},\"p99\":{}",
                     histogram.count(),
                     histogram.sum(),
                     histogram.max(),
@@ -116,6 +126,12 @@ pub fn json_line(samples: &[Sample]) -> String {
                     histogram.percentile(0.95),
                     histogram.percentile(0.99),
                 );
+                if with_buckets {
+                    let buckets = histogram.bucket_counts().iter();
+                    let buckets: Vec<_> = buckets.map(u64::to_string).collect();
+                    let _ = write!(out, ",\"buckets\":[{}]", buckets.join(","));
+                }
+                out.push('}');
             }
         }
     }
@@ -168,7 +184,7 @@ fn unit_for(name: &str) -> &'static str {
         .map_or("-", |spec| spec.unit)
 }
 
-fn escape_json(input: &str, out: &mut String) {
+pub(crate) fn escape_json(input: &str, out: &mut String) {
     for character in input.chars() {
         match character {
             '"' => out.push_str("\\\""),
@@ -186,7 +202,7 @@ fn escape_json(input: &str, out: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{json_line, log_line, prometheus, table};
+    use super::{json_line, json_line_with_buckets, log_line, prometheus, table};
     use crate::metrics::registry::{Registry, names};
     use crate::metrics::{PER_FRAME_BOUNDS_US, Sample};
 
@@ -280,6 +296,10 @@ mod tests {
              \"sixm_client_ram_private_mb\":-5}"
         );
         assert!(!line.contains('\n'));
+        let with = json_line_with_buckets(&samples);
+        let buckets = "\"p99\":500,\"buckets\":[0,1,0,1,0,0,0,0,0,0]}";
+        assert!(with.contains(buckets), "{with}");
+        assert_eq!(with.replace(",\"buckets\":[0,1,0,1,0,0,0,0,0,0]", ""), line);
     }
 
     #[test]
