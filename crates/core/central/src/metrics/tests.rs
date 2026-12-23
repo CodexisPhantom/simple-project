@@ -110,6 +110,7 @@ fn every_alert_has_a_metric_and_a_page_in_the_runbook() {
     for (alert, page) in alerts.iter().zip(pages) {
         let anchor = page.strip_prefix("docs/plan/services-runbook.md#");
         assert_eq!(anchor, Some(&*alert.to_lowercase()), "{alert}");
-        assert!(RUNBOOK.contains(&format!("### {alert}\n")), "{alert}");
+        let title = format!("### {alert}");
+        assert!(RUNBOOK.lines().any(|it| it == title), "{alert}");
     }
 }
