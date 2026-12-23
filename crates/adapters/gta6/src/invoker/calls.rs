@@ -155,6 +155,19 @@ impl<P: Process> Invoker<P> {
         ret.map(|[ret]| as_float(ret))
     }
 
+    /// Where the camera is that the player looks through.
+    pub fn camera_coords(&mut self) -> Result<Vec3> {
+        // SAFETY: it takes nothing.
+        unsafe { self.cells(Native::GetFinalRenderedCamCoord, &[]) }.map(as_vector)
+    }
+
+    /// How that camera is turned about each axis, in degrees.
+    pub fn camera_rotation(&mut self) -> Result<Vec3> {
+        // SAFETY: the order of the turns. 2 is the one of the earlier games, in which `z` is the
+        // heading and `x` the pitch.
+        unsafe { self.cells(Native::GetFinalRenderedCamRot, &[int(2)]) }.map(as_vector)
+    }
+
     /// Asks the game to load `model`.
     pub fn request_model(&mut self, model: ModelKey) -> Result<()> {
         // SAFETY: a model and a switch.

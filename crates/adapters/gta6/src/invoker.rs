@@ -132,9 +132,9 @@ impl<P: Process> Invoker<P> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
     use std::mem::{offset_of, size_of};
-    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
     use crate::test_support::{game, native_address};
@@ -187,15 +187,15 @@ mod tests {
 
     #[test]
     fn return_buffer_is_zeroed_per_call() {
-        let calls = Rc::new(RefCell::new(0));
+        let calls = Arc::new(AtomicU32::new(0));
         let mut invoker = game(&[("GET_ENTITY_COORDS", |_, _| {})]);
-        let seen = Rc::clone(&calls);
+        let seen = Arc::clone(&calls);
         let coords = native_address("GET_ENTITY_COORDS");
         invoker.process.natives.insert(
             coords,
             Box::new(move |context, _, ret| {
                 assert_eq!((context.retc, &ret[..]), (4, &[0; MAX_CELLS][..]));
-                *seen.borrow_mut() += 1;
+                seen.fetch_add(1, Ordering::Relaxed);
                 ret.fill(u64::MAX);
             }),
         );
@@ -204,7 +204,7 @@ mod tests {
             let ret = unsafe { invoker.call(Native::GetEntityCoords, &[1, 2, 0]) };
             assert_eq!(ret.expect("it runs"), [u64::MAX; 2]);
         }
-        assert_eq!(*calls.borrow(), 2);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
     #[test]

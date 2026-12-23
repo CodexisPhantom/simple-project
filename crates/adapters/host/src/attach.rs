@@ -13,7 +13,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use sixm_common::{Config, Role, logging, paths};
+use sixm_game_api::Player;
 use sixm_gta6::raw::Running;
+use sixm_gta6::{Gta6Game, Invoker};
 use sixm_telemetry::{Clock, SystemClock};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows_sys::Win32::System::Environment::GetEnvironmentVariableW;
@@ -27,7 +29,7 @@ use crate::present;
 use crate::profile;
 use crate::sampler;
 use crate::status::{ClientStatus, GameBuild, LoaderState, Phase};
-use crate::tick::{self, ElectionConfig, TickReader, TickSink, TickStats, Ticker, Watch};
+use crate::tick::{self, Batch, ElectionConfig, Queue, TickReader, TickStats, Ticker, Watch, Work};
 
 /// The single-instance mutex name (answers-A Q15, Kerosene's lesson).
 pub const INSTANCE_MUTEX: &str = "Local\\SixM.client";
@@ -389,7 +391,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         tracing::warn!(%error, "input hooks failed to install");
     }
 
-    let ticks = start_tick(&natives, &build_data.tick)
+    let ticks = start_tick(natives, &build_data)
         .inspect_err(|error| tracing::error!(%error, "no tick"))
         .ok();
 
@@ -426,19 +428,25 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
 }
 
 /// Detours the carrier. From now on there is a turn on the script thread of the game in every frame.
-fn start_tick(
-    natives: &sixm_gta6::Natives,
-    data: &sixm_gta6::build_data::TickData,
-) -> Result<TickReader> {
+fn start_tick(mut natives: sixm_gta6::Natives, build: &sixm_gta6::BuildData) -> Result<TickReader> {
+    let data = &build.tick;
+    let carrier = Carrier(sixm_gta6::Carrier::new(Running, &natives));
     // SAFETY: the scan found the code of this native in the image of the game.
-    unsafe { tick::install(natives.carrier.address) }?;
+    let trampoline = unsafe { tick::install(natives.carrier.address) }?;
+    natives.skip_detour(trampoline);
+    let work = GameWork {
+        game: Gta6Game::new(Invoker::new(Running, natives, &build.invoker)),
+        read_us: i64::MIN,
+        is_read_due: false,
+    };
+    let budget = Duration::from_micros(build.invoker.call_budget_us);
     let ticker = Ticker::new(
-        Box::new(Carrier(sixm_gta6::Carrier::new(Running, natives))),
+        Box::new(carrier),
         ElectionConfig {
             elect_frames: data.elect_frames,
             lost_frames: data.lost_frames,
         },
-        Box::new(Nothing),
+        Box::new(Batch::new(work, budget, Arc::new(SystemClock))),
         Arc::new(SystemClock),
     );
     let ticks = ticker.reader();
@@ -467,11 +475,41 @@ impl tick::Carrier for Carrier {
     }
 }
 
-/// Until the game is played through the tick (M2-010), its rate in the log is all there is to it.
-struct Nothing;
+/// What the client does in a tick. Until it plays (M4), that is the state of the player in the log, as
+/// often as the server will want it.
+struct GameWork {
+    game: Gta6Game<Running>,
+    /// When the state was read last.
+    read_us: i64,
+    is_read_due: bool,
+}
 
-impl TickSink for Nothing {
-    unsafe fn on_tick(&mut self, _: TickStats) {}
+impl Work for GameWork {
+    unsafe fn begin(&mut self, _: TickStats) {
+        /// 30 Hz.
+        const READ_EVERY_US: i64 = 33_333;
+        // SAFETY: the caller is in the detour of the carrier, on the elected thread.
+        unsafe { self.game.enter() };
+        let now = SystemClock.monotonic_us().0;
+        self.is_read_due |= now.saturating_sub(self.read_us) >= READ_EVERY_US;
+    }
+
+    fn waiting(&self, queue: Queue) -> usize {
+        usize::from(queue == Queue::StateReads && self.is_read_due)
+    }
+
+    fn run_next(&mut self, _: Queue) {
+        self.is_read_due = false;
+        self.read_us = SystemClock.monotonic_us().0;
+        match Player::state(&self.game) {
+            Ok(state) => tracing::debug!(?state, "local player"),
+            Err(error) => tracing::debug!(%error, "no local player"),
+        }
+    }
+
+    fn end(&mut self) {
+        self.game.leave();
+    }
 }
 
 /// Tells in the log when the ticks stop, and for the first minute how many there are. Never returns.

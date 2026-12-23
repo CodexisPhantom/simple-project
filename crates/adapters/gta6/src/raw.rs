@@ -41,7 +41,7 @@ impl Region {
 }
 
 /// The process of the game, seen from the thread that asks.
-pub trait Process {
+pub trait Process: Send {
     /// The region `at` is in. `None` for an address no process has.
     fn region(&self, at: usize) -> Option<Region>;
 

@@ -144,7 +144,7 @@ pub(crate) const fn exception_dir_rva() -> usize {
 }
 
 /// What a native of a test does with its context, its arguments and its return cells.
-pub(crate) type FakeNative = Box<dyn Fn(&NativeContext, &mut [Cell], &mut [Cell])>;
+pub(crate) type FakeNative = Box<dyn Fn(&NativeContext, &mut [Cell], &mut [Cell]) + Send>;
 
 /// A process with the memory a test gives it.
 #[derive(Default)]
@@ -160,6 +160,7 @@ pub(crate) struct FakeProcess {
     pub thread: u32,
     queries: Counter<u32>,
     calls: Counter<u32>,
+    native_calls: Counter<u32>,
 }
 
 impl FakeProcess {
@@ -181,6 +182,11 @@ impl FakeProcess {
     /// How often a function of the game was called.
     pub fn calls(&self) -> u32 {
         self.calls.get()
+    }
+
+    /// How often a native was called.
+    pub fn native_calls(&self) -> u32 {
+        self.native_calls.get()
     }
 
     /// Writes `bytes` into a region.
@@ -241,6 +247,7 @@ impl Process for FakeProcess {
                 std::slice::from_raw_parts_mut(context.ret, MAX_CELLS),
             )
         };
+        self.native_calls.set(self.native_calls.get() + 1);
         self.natives[&handler](context, args, ret);
     }
 }
