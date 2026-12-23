@@ -5070,6 +5070,7 @@ dependencies = [
  "criterion",
  "ed25519-dalek",
  "serde",
+ "sha2",
  "sixm-common",
  "sixm-net",
  "sixm-proto",

@@ -397,14 +397,14 @@ player count up to one interval stale (30 s), delisting needs three intervals to
 lost packet (90 s), and the sweep runs every 15 s so an unlisted server disappears from the browser within
 90 + 15 s = 105 s worst case.
 
-Message, `bitcode`-encoded body, signed as `"sixm-heartbeat-v1" || sha256(body)` with the identity key, key id
-and signature in headers:
+Message, `bitcode`-encoded body, signed as `"sixm-heartbeat-v1" || sha256(body)` with the identity key, the
+signature in the header `x-sixm-signature`. The row knows which key has to have signed it, so no key id travels.
+A registration and a delist are signed the same way with their own domains:
 
 ```rust
 pub struct Heartbeat {
     pub server_id: ServerId,      // 16 B
-    pub sequence: u64,            // 8 B, monotonic per process; a repeat is dropped
-    pub sent_unix: i64,           // 8 B
+    pub sequence: u64,            // 8 B, only goes up; a server starts at its Unix time in ms
     pub players_online: u16,      // 2 B
     pub max_players: u16,         // 2 B
     pub tick_rate: u8,            // 1 B
@@ -412,12 +412,12 @@ pub struct Heartbeat {
     pub address: String,          // 1 + up to 64 B, e.g. "203.0.113.7:30120" or "[2001:db8::1]:30120"
     pub region: String,           // 1 + up to 16 B, an operator-chosen free string, shown in the browser
     pub tags: Vec<String>,        // 1 + up to 8 x (1 + 16) B
-    pub info_digest: [u8; 16],    // hash of the info document, so the browser can cache the detail call
 }
 ```
 
-Fixed fields 39 B; with a typical 20-byte address, an 8-byte region, no tags and only the digest: **≈ 85 B of
-payload**, about 320 B with eight tags. Budget 512 B as the cap and reject longer (`413`).
+Fixed fields 32 B; with a typical 20-byte address, an 8-byte region and no tags: **≈ 65 B of payload**, about
+260 B with everything at its longest. The digest of the info document is not in it: only a registration changes
+that document, and the services hash it then. Budget 512 B as the cap and reject longer (`413`).
 
 Arithmetic at 2 000 listed servers, the initial target:
 
@@ -438,6 +438,8 @@ signing_keys: Option<KeyList> }`, so revocation and interval changes reach the s
 
 ### 6.3 Delisting
 
+- A heartbeat never puts a server back on the list. `listed: false` with an active license tells it to register
+  again.
 - Automatic: no heartbeat for 90 s (three intervals) → `listed = false` by the sweeper. The browser filters
   on `last_heartbeat_at > now - 90 s` anyway, so the sweeper only tidies the table and the metric.
 - Operator: `POST /v1/servers/{id}/delist`, signed, clears `listed` until the next registration.
@@ -999,17 +1001,16 @@ CREATE TABLE license.license (
 
 -- listing.*
 CREATE TABLE listing.server (
-  id               uuid PRIMARY KEY,             -- = license id, one listing per license
-  license_id       uuid NOT NULL UNIQUE REFERENCES license.license(id),
-  public_key       bytea NOT NULL,               -- 32 B, must equal license.server_key
+  id               uuid PRIMARY KEY REFERENCES license.license(id), -- one listing per license, with its id
+  public_key       bytea NOT NULL,               -- 32 B, the key that registered: it signs the heartbeats
   name             varchar(64) NOT NULL,
   address          varchar(64) NOT NULL,         -- signed; host:port, IPv6 in brackets
   region           varchar(16) NOT NULL,
   tags             text[] NOT NULL DEFAULT '{}',
-  players_online   smallint NOT NULL DEFAULT 0,
-  max_players      smallint NOT NULL DEFAULT 0,
+  players_online   integer NOT NULL DEFAULT 0,
+  max_players      integer NOT NULL DEFAULT 0,
   tick_rate        smallint NOT NULL DEFAULT 30,
-  protocol_version smallint NOT NULL,
+  protocol_version integer NOT NULL,
   info             jsonb NOT NULL DEFAULT '{}',  -- capped at 1 KiB by the handler
   info_digest      bytea NOT NULL,               -- 16 B
   last_sequence    bigint NOT NULL DEFAULT 0,    -- monotonic guard against replay
@@ -1036,7 +1037,7 @@ SessionToken (115 B)                 JoinTicket (163 B)                LicenseCe
                                       99  signature      64 B
 ```
 
-Heartbeat message: §6.2 (39 B fixed + strings, ≈ 320 B typical, 512 B cap). `HeartbeatAck`:
+Heartbeat message: §6.2 (32 B fixed + strings, ≈ 260 B at most, 512 B cap). `HeartbeatAck`:
 `listed u8, license_state u8, next_interval_s u16, signing_keys u8 + n × (u16 + 32)`.
 
 API endpoints, `/v1`, `bitcode` bodies unless marked JSON, all over HTTPS with `Cache-Control: no-store` on

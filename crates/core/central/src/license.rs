@@ -312,24 +312,31 @@ async fn revoke(
     }
 }
 
-/// Revokes the license; one that is revoked already keeps its date and its reason.
+/// Revokes the license and takes its server off the list. One that is revoked already keeps its date
+/// and its reason.
 async fn end_license(state: &AppState, id: &str, reason: &str) -> Answer<()> {
     let id = uuid_number(id).map_err(|_| Refusal::NotFound)?;
-    // `listing.server.listed` is cleared here as well once M8-006 adds that table.
+    let id = format!("{id:032x}");
+    let mut tx = state.pool.begin().await?;
     let done = query(
         "UPDATE license.license SET status = 1, \
              revoked_at = coalesce(revoked_at, to_timestamp($2::bigint / 1000.0)), \
              revoke_reason = coalesce(revoke_reason, $3) WHERE id = $1::text::uuid",
     )
-    .bind(format!("{id:032x}"))
+    .bind(&id)
     .bind(state.clock.unix_ms())
     .bind(reason)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
     if done.rows_affected() == 0 {
         return Err(Refusal::NotFound);
     }
-    tracing::info!(event = "license_revoked", license = %format!("{id:032x}"), "license revoked");
+    query("UPDATE listing.server SET listed = false WHERE id = $1::text::uuid")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    tracing::info!(event = "license_revoked", license = %id, "license revoked");
     Ok(())
 }
 
