@@ -1,7 +1,7 @@
 # ADR-0004: GPL-3.0-or-later
 
 ## Status
-Accepted
+Replaced by [ADR-0040](0040-noncommercial-license.md).
 
 ## Context
 larp and its forks are GPL-3.0; ViceHook and Kerosene are MIT

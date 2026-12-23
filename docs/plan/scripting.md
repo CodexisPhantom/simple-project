@@ -196,7 +196,7 @@ refuses the rest.
 `cargo xtask codegen`, and `cargo xtask codegen --check` in CI (rule 8 of `00-context.md` §5.3):
 
 1. Parse `wit/api/` into an in-memory model. **Candidate crate:** `wit-parser` from wasm-tools
-   (Apache-2.0 WITH LLVM-exception, GPL-compatible per [ADR-0004](decisions/0004-license.md)). It is
+   (Apache-2.0 WITH LLVM-exception, allowed by `deny.toml`). It is
    a WIT parser and resolver with no wasm runtime pulled in; unverified in this repo, so it is a
    candidate, and the generator wraps it behind `xtask/src/codegen/wit_model.rs` so its internals
    never leak. Alternative if it drags in too much: `wit-bindgen-core` (internal, unstable API).

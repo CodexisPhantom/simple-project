@@ -1,6 +1,7 @@
 # SixM plan
 
-SixM is an open-source (GPL-3.0-or-later) multiplayer platform for GTA VI, in the spirit of FiveM.
+SixM is a source-available multiplayer platform, free for what is not commercial
+([ADR-0040](decisions/0040-noncommercial-license.md)), for GTA VI, in the spirit of FiveM.
 It runs on the Xbox Series build 1.0.2.1 through community compatibility layers on PC, and is
 written in Rust only.
 
@@ -46,7 +47,7 @@ loading ViceHook or Kerosene at runtime ([ADR-0003](decisions/0003-rust-only.md)
 | [observability.md](observability.md) | logs, dumps, metrics, record/replay |
 | [risks.md](risks.md) | R1-R9 |
 | [milestones.md](milestones.md) | M0-M10 and Later |
-| [decisions/](decisions/) | ADR-0001 to ADR-0039 (ADR-0001 to ADR-0018 are D1-D18; later numbers are added as decisions are made) |
+| [decisions/](decisions/) | ADR-0001 to ADR-0040 (ADR-0001 to ADR-0018 are D1-D18; later numbers are added as decisions are made) |
 | [research/third-party.md](research/third-party.md) | digest of the submodules |
 | [../bootstrap/answers-A.md](../bootstrap/answers-A.md) | owner's answers to the digest's open questions |
 
