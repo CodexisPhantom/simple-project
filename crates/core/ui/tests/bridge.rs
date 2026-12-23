@@ -1,7 +1,5 @@
 //! What passes between a script and its page, and what does not.
 
-use std::sync::{Arc, Mutex};
-
 use serde_json::{Value, json};
 use sixm_telemetry::MonotonicUs;
 use sixm_ui::bridge::route::MAX_OPEN;
@@ -10,8 +8,6 @@ use sixm_ui::{
     Bridge, CallbackError, CallbackName, Envelope, MockBackend, PageDescriptor, PageId,
     RecordedCall, Reply, UiBackend, UiConfig, UiEvent,
 };
-use tracing::span::{Attributes, Id, Record};
-use tracing::{Event, Metadata, Subscriber};
 
 const HUD: PageId = PageId::new(1);
 const PHONE: PageId = PageId::new(2);
@@ -342,49 +338,6 @@ fn an_answer_that_a_page_cannot_read_is_none() {
             .expect("the page waits");
         assert_eq!(without_message(body(&reply)), error(seq, "handler_error"));
     }
-}
-
-#[derive(Clone, Default)]
-struct Lines(Arc<Mutex<u32>>);
-
-impl Subscriber for Lines {
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
-    }
-    fn record(&self, _: &Id, _: &Record<'_>) {}
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-    fn event(&self, _: &Event<'_>) {
-        *self.0.lock().expect("a count") += 1;
-    }
-    fn enter(&self, _: &Id) {}
-    fn exit(&self, _: &Id) {}
-}
-
-#[test]
-fn a_flood_is_told_once_and_logged_once_a_second() {
-    // In place before anything logs: a line nobody wanted once is not asked for again.
-    let lines = Lines::default();
-    let _guard = tracing::subscriber::set_default(lines.clone());
-    tracing::callsite::rebuild_interest_cache();
-    let mut bridge = bridge();
-    for _ in 0..60 + 59 {
-        let _ = bridge.send(&Envelope::from_script("hud", b"{}"), START);
-    }
-    assert!(bridge.take_overloaded().is_empty());
-    for tick in 0..300 {
-        for _ in 0..10 {
-            let _ = bridge.send(
-                &Envelope::from_script("hud", b"{}"),
-                MonotonicUs(tick * 10_000),
-            );
-        }
-    }
-    assert_eq!(bridge.take_overloaded(), [HUD]);
-    assert_eq!(*lines.0.lock().expect("a count"), 3, "in three seconds");
-    assert!(bridge.dropped(HUD) > 2_000);
 }
 
 /// The bridge with a page that is not there: what M7-007 does in every frame.

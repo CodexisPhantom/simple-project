@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+image = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 slint = { workspace = true }
