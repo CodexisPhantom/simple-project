@@ -10,9 +10,10 @@ use std::time::Duration;
 use slint::{Timer, TimerMode};
 
 use super::Shell;
+use crate::ui::Waits;
 
 /// How often to look for a result. A person does not notice it, and it is only while there is work.
-const LOOK: Duration = Duration::from_millis(30);
+const LOOK: Duration = Duration::from_millis(8);
 
 /// Says whether the work is over.
 type Job = Box<dyn FnMut(&Rc<Shell>) -> bool>;
@@ -45,8 +46,11 @@ impl Shell {
                     true
                 }
                 Err(TryRecvError::Empty) => false,
-                // The panic hook has written down what happened.
-                Err(TryRecvError::Disconnected) => true,
+                // The panic hook has written down what happened. No button may wait for it for ever.
+                Err(TryRecvError::Disconnected) => {
+                    shell.app().set_waits(Waits::default());
+                    true
+                }
             }
         }));
         let shell = Rc::downgrade(self);
