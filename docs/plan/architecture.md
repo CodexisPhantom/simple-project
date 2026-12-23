@@ -113,6 +113,7 @@ flowchart BT
   client --> uicef
   client --> clientcore
   launcher[app: sixm-launcher] --> layers
+  launcher --> net
   launcher --> proto
   launcher --> common
   launcher --> security

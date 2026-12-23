@@ -25,6 +25,8 @@ export global Texts {
         if problem == Problem.unknown-build { return @tr("This version of the game is not supported"); }
         if problem == Problem.no-image { return @tr("The game did not come up"); }
         if problem == Problem.refused { return @tr("{} refused the connection", subject); }
+        if problem == Problem.no-connection { return @tr("No connection to {}", subject); }
+        if problem == Problem.changed-server { return @tr("{} is not the server you know", subject); }
         if problem == Problem.settings-refused { return @tr("Your settings cannot be saved"); }
         if problem == Problem.report-failed { return @tr("The report could not be written"); }
         if problem == Problem.blind { return @tr("The launcher cannot see whether the game runs"); }
@@ -55,6 +57,8 @@ export global Texts {
         if problem == Problem.unknown-build { return @tr("SixM only starts on builds it was measured on, so that it never guesses."); }
         if problem == Problem.no-image { return @tr("SixM was loaded and waited, but the layer never opened the game."); }
         if problem == Problem.refused { return @tr("The server gave this reason:"); }
+        if problem == Problem.no-connection { return @tr("This is what SixM met on the way:"); }
+        if problem == Problem.changed-server { return @tr("It has another key than before. It was set up again, or somebody poses as it."); }
         if problem == Problem.settings-refused { return @tr("Windows does not let the launcher write its settings file."); }
         if problem == Problem.report-failed { return @tr("Windows does not let the launcher write the file."); }
         if problem == Problem.blind { return @tr("The system did not give the list of programs, and files of a running game are never touched."); }
@@ -81,6 +85,8 @@ export global Texts {
         if problem == Problem.other-version { return @tr("Close the game and start it from here."); }
         if problem == Problem.unknown-build { return @tr("Wait for an update of SixM, or go back to a supported build."); }
         if problem == Problem.refused { return @tr("Try again, or ask the people who run the server."); }
+        if problem == Problem.no-connection { return @tr("Close the game, check the address and your connection, then try again."); }
+        if problem == Problem.changed-server { return @tr("Ask the people who run the server for its new key. Only if it is the one below, remove the line of this server from servers.txt in the data folder of SixM."); }
         if problem == Problem.blind { return @tr("Close the game and try again. If it stays, restart the computer."); }
         if problem == Problem.report-failed { return @tr("Free some space on the disk, then try again."); }
         if problem == Problem.offline { return @tr("Check your connection, then try again. You can also go on without it and install SixM later."); }
@@ -165,6 +171,7 @@ export global Texts {
         if question == Question.take-away { return @tr("Remove SixM from this computer?"); }
         if question == Question.link { return @tr("A link wants to connect you"); }
         if question == Question.restart { return @tr("Close the game and go there?"); }
+        if question == Question.trust { return @tr("Do you trust this server?"); }
         ""
     }
 
@@ -174,6 +181,7 @@ export global Texts {
         if question == Question.take-away { return @tr("This deletes the SixM files from the mods folders and the page viewer, and the sixm:// links stop working. The layer, the game and your settings stay."); }
         if question == Question.link { return @tr("Connect only if you know this server. It sends programs that run in your game."); }
         if question == Question.restart { return @tr("The game is running. The launcher closes it and starts it again."); }
+        if question == Question.trust { return @tr("You go there for the first time. Compare its key with the one the people who run it gave you. The server sends programs that run in your game."); }
         ""
     }
 
@@ -182,6 +190,7 @@ export global Texts {
         if question == Question.remove-copy { return @tr("Remove the copy"); }
         if question == Question.take-away { return @tr("Remove SixM"); }
         if question == Question.restart { return @tr("Close and start again"); }
+        if question == Question.trust { return @tr("Trust it and connect"); }
         @tr("Connect")
     }
 }

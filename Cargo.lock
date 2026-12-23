@@ -4965,6 +4965,7 @@ dependencies = [
  "serde_json",
  "sixm-common",
  "sixm-layers",
+ "sixm-net",
  "sixm-proto",
  "sixm-security",
  "sixm-telemetry",

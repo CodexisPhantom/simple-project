@@ -7,6 +7,19 @@ use sixm_layers::{ConnectTarget, Outcome};
 
 use crate::ui::{Leg, Problem};
 
+/// The codes of the client for which the server is not to blame (launcher.md §9.2).
+const NO_CONNECTION: [&str; 9] = [
+    "no-answer",
+    "unknown-host",
+    "connection-lost",
+    "ended",
+    "known-servers",
+    "bad-certificate",
+    "not-connected",
+    "stale-launch",
+    "bad-launch-file",
+];
+
 /// Where a start is that has not failed. Without a report the layer is still loading its mods.
 pub fn leg(status: Option<&Status>) -> Leg {
     let Some(status) = status else {
@@ -27,7 +40,10 @@ pub fn failure(outcome: &Outcome, target: &ConnectTarget) -> Option<(Problem, St
     let nothing = String::new;
     let path = |path: &Path| path.display().to_string();
     Some(match outcome {
-        Outcome::Waiting | Outcome::Runs | Outcome::OtherVersion { .. } => return None,
+        Outcome::Waiting
+        | Outcome::Runs
+        | Outcome::OtherVersion { .. }
+        | Outcome::NewServer { .. } => return None,
         Outcome::Shadowed { loaded, installed } => {
             let details = format!("{}\n{}", path(loaded), path(installed));
             (Problem::OtherCopy, nothing(), details)
@@ -44,8 +60,13 @@ pub fn failure(outcome: &Outcome, target: &ConnectTarget) -> Option<(Problem, St
         }
         Outcome::ImageNotFound => (Problem::NoImage, nothing(), nothing()),
         Outcome::Refused { reason } => {
+            let problem = match reason.as_ref().map(|it| it.code.as_str()) {
+                Some("changed-server") => Problem::ChangedServer,
+                Some(code) if NO_CONNECTION.contains(&code) => Problem::NoConnection,
+                _ => Problem::Refused,
+            };
             let reason = reason.as_ref().map(|it| it.message.clone());
-            (Problem::Refused, target.host(), reason.unwrap_or_default())
+            (problem, target.host(), reason.unwrap_or_default())
         }
     })
 }
@@ -105,11 +126,34 @@ pub mod tests {
             code: "protocol-version".to_owned(),
             message: "the server speaks 8".to_owned(),
             resource: None,
+            fingerprint: None,
+        };
+        let because = |code: &str| {
+            let code = code.to_owned();
+            let reason = ClientError {
+                code,
+                ..reason.clone()
+            };
+            Outcome::Refused {
+                reason: Some(reason),
+            }
         };
         let failures = [
             (Outcome::DidNotLoad, Problem::DidNotLoad, "", ""),
             (Outcome::SecondInstance, Problem::SecondCopy, "", ""),
             (Outcome::ImageNotFound, Problem::NoImage, "", ""),
+            (
+                because("no-answer"),
+                Problem::NoConnection,
+                "play.example.net",
+                "the server speaks 8",
+            ),
+            (
+                because("changed-server"),
+                Problem::ChangedServer,
+                "play.example.net",
+                "the server speaks 8",
+            ),
             (
                 Outcome::UnsupportedBuild { build: Some(build) },
                 Problem::UnknownBuild,
@@ -118,7 +162,7 @@ pub mod tests {
             ),
             (
                 Outcome::Refused {
-                    reason: Some(reason),
+                    reason: Some(reason.clone()),
                 },
                 Problem::Refused,
                 "play.example.net",

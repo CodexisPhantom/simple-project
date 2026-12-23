@@ -228,6 +228,7 @@ export component App inherits Window {
     callback retry();
     callback copy-trouble();
     callback agreed(Ask);
+    callback declined(Ask);
 
     public function go(to: Screen) {
         root.screen = to;
@@ -489,7 +490,10 @@ export component App inherits Window {
     }
     if root.ask.question != Question.none: AskDialog {
         ask: root.ask;
-        dismissed => { root.ask = { question: Question.none, subject: "" }; }
+        dismissed => {
+            root.declined(root.ask);
+            root.ask = { question: Question.none, subject: "" };
+        }
         agreed => {
             root.agreed(root.ask);
             root.ask = { question: Question.none, subject: "" };
