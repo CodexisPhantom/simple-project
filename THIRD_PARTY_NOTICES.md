@@ -6,8 +6,12 @@ this table with the submodule commit it came from.
 | Source | Path | License | Commit |
 |---|---|---|---|
 | Native names, ids and argument types of `data/builds/`: [GTA VI NativeDB](https://github.com/modpapi/scripthook-vi) | `third_party/vicehook/sdk/inc/natives.h` | CC BY 4.0 (`third_party/vicehook/data/LICENSE-nativedb`), a selection in another format | `10d4c35` |
+| `sixm-host::image` and `sixm-gta6::identity`: how the image of the game is found among the modules, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/core.cpp:105-151` | MIT | `10d4c35` |
 | `sixm-gta6::scan`: the native scan of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/core.cpp:167-192` | MIT | `10d4c35` |
-| `sixm-gta6::program`: the script program, its task types and its strong handles, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/spawn.cpp:48-170` | MIT | `10d4c35` |
+| `sixm-gta6::program` and `sixm-gta6::spawn`: the script program with its task types and strong handles, creating an entity in a task, and holding it until it is over, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/spawn.cpp:48-244`, `docs/SPAWNING.md` | MIT | `10d4c35` |
+| `sixm-gta6::invoker` and `sixm-gta6::cell`: the calling convention of the natives, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/core.h:19-25`, `src/core.cpp:708-738`, `sdk/inc/nativeCaller.h` | MIT | `10d4c35` |
+| `sixm-host::tick` and `sixm-gta6::carrier`: the detour of the carrier, the frame gate and the election of the script thread, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/core.cpp:328-442` | MIT | `10d4c35` |
+| `sixm-host::input`: the detours that keep keys and pads from the game, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/input.cpp:22-34`, `:109-115` | MIT | `10d4c35` |
 
 Files of other projects that are part of a program we ship:
 

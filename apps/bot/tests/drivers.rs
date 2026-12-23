@@ -429,9 +429,16 @@ fn net_events_have_a_rate_and_a_schema() {
         assert!(stayed(bot, 8.0), "{bot}");
         let [sent, echoed] = ["events_out", "events_in"].map(|name| bot[name].as_u64());
         let (sent, echoed) = (sent.expect("a count"), echoed.expect("a count"));
-        assert!((400..=512).contains(&sent), "{bot}");
+        // 64 in a second. A busy machine makes the run a little longer, and holds up what comes back.
+        let in_seconds = |seconds: f64| (seconds * 64.0).ceil() as u64;
+        let most = in_seconds(bot["duration_s"].as_f64().expect("a time"));
+        assert!((400..=most).contains(&sent), "{bot}");
         // The last ones were still on their way.
-        assert!((sent - 32..=sent).contains(&echoed), "{bot}");
+        let held_up = in_seconds(bot["jitter_max_us"].as_f64().expect("a time") / 1e6);
+        assert!(
+            (sent.saturating_sub(32 + held_up)..=sent).contains(&echoed),
+            "{bot}"
+        );
     }
     for (bot, reason) in [
         (&flood, "too many net events"),

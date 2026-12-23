@@ -71,10 +71,8 @@ are what a test and `sixm-bot` reason about without a game or a database. The ap
 - This is [services.md](../services.md) work order row 5, which the plan sequences before row 11
   (certificate signing) because the services sign and the operator verifies; the two meet at the
   certificate layout M3-013 already fixed.
-- Open question: the Windows ACL implementation needs `windows-sys` or `windows` in a core crate, which
-  forbids `unsafe` by rule 4. Either the ACL call moves to `crates/adapters/layers/src/platform/windows.rs`
-  with a trait here, or the core crate takes a safe wrapper dependency. `0600` on Unix is trivial; the
-  Windows half is the one that needs a decision.
+- Settled: the access list on Windows is set by its own `icacls`, which leaves one entry, all rights for
+  the owner (`S-1-3-4`). A core crate has no `unsafe` (rule 4), and this needs no new dependency.
 - Related: [ADR-0009](../decisions/0009-server-licensing.md),
   [services.md §11](../services.md#11-offline-and-lan-mode) (developer mode with no services at all),
   [security.md §9](../security.md#9-compromised-central-service) (what a services compromise still cannot

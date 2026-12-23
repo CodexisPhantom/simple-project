@@ -109,6 +109,16 @@ impl ServerAddress {
         let allowed = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '%');
         (!host.is_empty() && host.chars().all(allowed)).then_some(Self { host, port })
     }
+
+    /// The name or the IP address, without brackets.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// The UDP port.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
 }
 
 impl fmt::Display for ServerAddress {
