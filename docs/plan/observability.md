@@ -850,13 +850,16 @@ This document supplies the sources and the rules the launcher cannot know:
 | crash records | `dumps\` | the 5 newest `.txt` |
 | minidumps | `dumps\` | the 2 newest `.dmp`, `--no-dumps` to exclude |
 | client status | `status\sixm-client.json` | §4 |
-| recordings | `sessions\<id>\*.sixmrec` | the newest recording of the last session |
+| recordings | `sessions\<id>\*.sixmrec` | the newest recording of the last session, only when the user adds it (§2.6) |
 | exit test | `sessions\<id>\exit-test.json` | if one exists |
 
 - What fits the 100 MB cap: 2 dumps (60 MB) + 2 days of client logs (14 MB) + one client recording
   (12 MB) + status and records ≈ 87 MB. Over cap, drop in this order: recordings, then the older
   dump, then yesterday's logs; `manifest.txt` lists every drop and every truncation.
-- **Privacy pass** (D7), applied by the launcher to every text entry before the zip is closed: any
+- Still over it: whatever is largest. Of a text over 16 MB only the end goes in, from the start of a
+  line. Links are not followed. The zip is `sixm_layers::report`; the launcher shows its entries and
+  their size before it writes.
+- **Privacy pass** (D7, `sixm_layers::privacy`), applied by the launcher to every text entry before the zip is closed: any
   line whose key matches `token`, `session_token`, `authorization`, `password`, `secret`,
   `license_key`, `apikey`, `api_key`, `private_key`, `cookie` or `email` (case-insensitive) has
   its value replaced by `<redacted>`, with a per-file count in `manifest.txt`. Value patterns are
@@ -865,6 +868,11 @@ This document supplies the sources and the rules the launcher cannot know:
   join ticket the client holds never appears in a log in the first place (§2.5), and it expires
   in 60 s; the pass exists for third-party text (a layer's own log) and for a field added by
   mistake.
+- A key matches when it ends with one of these names, so `refresh_token` does too. A value in quotes
+  ends with them, any other one with its line. The settings and the JSON files are read as documents
+  first, and a secret field goes whatever its form; the settings become `config.json`, without their
+  comments, and are left out when they are no valid TOML. The join ticket of the launch file is looked
+  for in every text.
 - Binary entries cannot be scrubbed: a minidump contains process memory, including the join ticket
   the client holds, and a recording contains other players' session data (§2.6, §7). The UI states
   that before the zip is created, `--no-dumps` is offered for dumps, and a recording is included

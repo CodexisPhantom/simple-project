@@ -6,10 +6,11 @@ use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::digest::FileDigest;
 use crate::target::AddressError;
 
 /// Errors returned by profile parsing, folder resolution, fingerprint scoring, and
-/// by the launch and status files.
+/// by the settings, launch and status files.
 #[derive(Debug, Error)]
 pub enum Error {
     /// A profile file is not valid TOML or does not match the strict schema.
@@ -61,12 +62,51 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    /// A file of an install cannot be read, written or moved.
+    #[error("`{path}`: {source}")]
+    File {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The layer runs, and a DLL it has loaded cannot be replaced.
+    #[error("close {exe} first (process {pid})")]
+    LayerRuns {
+        /// The name of its executable.
+        exe: String,
+        /// The process.
+        pid: u32,
+    },
+    /// Whether the layer runs is not known.
+    #[error("cannot tell whether the layer runs: {0}")]
+    Processes(#[source] std::io::Error),
+    /// Other users of this machine can write to the folder, so they could replace the client.
+    #[error("other users can write to `{0}`, so nothing is installed there")]
+    SharedFolder(PathBuf),
+    /// A file is not the one that the manifest names.
+    #[error("`{path}` has the SHA-256 {found}, not {expected}")]
+    DigestMismatch {
+        /// The file.
+        path: PathBuf,
+        /// What it should be.
+        expected: FileDigest,
+        /// What it is.
+        found: FileDigest,
+    },
+    /// The report could not be written into any folder.
+    #[error("cannot write the report: {0}")]
+    Report(#[source] std::io::Error),
     /// The launch file is not the JSON its schema describes.
     #[error("invalid launch file: {0}")]
     LaunchFile(#[source] serde_json::Error),
     /// The status file is not the JSON its schema describes.
     #[error("invalid status file: {0}")]
     StatusFile(#[source] serde_json::Error),
+    /// The settings file is not valid TOML, or its version is not a number.
+    #[error("invalid settings file: {0}")]
+    ConfigFile(#[source] toml::de::Error),
     /// A file has the schema of another version of SixM.
     #[error("{file} has schema {found}, this version reads {expected}")]
     SchemaVersion {
