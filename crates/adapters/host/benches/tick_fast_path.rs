@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use sixm_host::tick::{Carrier, ElectionConfig, TickSink, TickSlot, TickStats, Ticker};
+use sixm_host::tick::{Carrier, ElectionConfig, FrameCost, TickSink, TickSlot, TickStats, Ticker};
 use sixm_telemetry::SystemClock;
+use sixm_telemetry::metrics::Registry;
 
 /// Where the made-up game is: the frame and the script thread.
 static FRAME: AtomicI64 = AtomicI64::new(0);
@@ -62,6 +63,17 @@ fn tick_fast_path(criterion: &mut Criterion) {
     FRAME.store(1, Ordering::Relaxed);
     THREAD.store(9, Ordering::Relaxed);
     group.bench_function("other_thread", |bencher| {
+        // SAFETY: as above.
+        bencher.iter(|| unsafe { slot.visit(black_box(context)) });
+    });
+    let clock = Arc::new(SystemClock);
+    let cost = FrameCost::register(&Registry::new(), clock.clone()).expect("new");
+    let slot = TickSlot::new();
+    let ticker = Ticker::new(Box::new(Native), config, Box::new(Nothing), clock);
+    slot.start(ticker.measured(Arc::new(cost))).expect("free");
+    // SAFETY: as above.
+    unsafe { slot.visit(context) };
+    group.bench_function("measured", |bencher| {
         // SAFETY: as above.
         bencher.iter(|| unsafe { slot.visit(black_box(context)) });
     });

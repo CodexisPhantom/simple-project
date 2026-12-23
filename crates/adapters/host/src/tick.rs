@@ -5,6 +5,7 @@
 //! per frame is used.
 
 mod batch;
+mod cost;
 mod election;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -15,6 +16,7 @@ use sixm_telemetry::{Clock, MonotonicUs};
 
 use crate::error::{Error, Result};
 pub use batch::{Batch, Queue, Work};
+pub use cost::FrameCost;
 use election::Election;
 pub use election::ElectionConfig;
 
@@ -104,6 +106,7 @@ pub struct Ticker {
     /// The frame of the last tick.
     last: Option<i64>,
     published: Arc<Published>,
+    cost: Option<Arc<FrameCost>>,
 }
 
 impl Ticker {
@@ -121,7 +124,15 @@ impl Ticker {
             election: Election::new(config),
             last: None,
             published: Arc::default(),
+            cost: None,
         }
+    }
+
+    /// Has every visit measured into `cost`. Without it the clock is read for the ticks only.
+    #[must_use]
+    pub fn measured(mut self, cost: Arc<FrameCost>) -> Self {
+        self.cost = Some(cost);
+        self
     }
 
     /// The numbers of this ticker for other threads.
@@ -129,16 +140,22 @@ impl Ticker {
         TickReader(Arc::clone(&self.published))
     }
 
+    /// How many ns the tick took, if this visit is one.
+    ///
     /// # Safety
     /// Only from inside of a call of the carrier.
-    unsafe fn visit(&mut self) {
+    unsafe fn visit(&mut self) -> Option<u64> {
         // SAFETY: the caller is in a call of the carrier.
         let frame = unsafe { self.carrier.frame() };
         if self.last == Some(frame) {
-            return;
+            return None;
         }
         let published = &self.published;
-        published.seen.store(frame, Ordering::Relaxed);
+        if published.seen.swap(frame, Ordering::Relaxed) != frame
+            && let Some(cost) = &self.cost
+        {
+            cost.end_frame();
+        }
         // SAFETY: the caller is in a call of the carrier.
         let thread = unsafe { self.carrier.thread() };
         let is_elected = self.election.is_elected(frame, thread);
@@ -148,24 +165,32 @@ impl Ticker {
             .thread
             .store(chosen.unwrap_or(0), Ordering::Relaxed);
         if !is_elected {
-            return;
+            return None;
         }
         self.last = Some(frame);
         published.frame.store(frame, Ordering::Relaxed);
         published.ticks.fetch_add(1, Ordering::Relaxed);
-        let began = self.clock.monotonic_us();
+        let began = self.clock.monotonic_ns();
         let stats = self.reader().stats();
         // SAFETY: this is the elected script thread, in a call of the carrier.
         unsafe { self.sink.on_tick(stats) };
-        let spent = self.clock.monotonic_us().0.saturating_sub(began.0);
+        let spent = self.clock.monotonic_ns().saturating_sub(began);
         let spent = u64::try_from(spent).unwrap_or(0);
-        self.published.spent_us.store(spent, Ordering::Relaxed);
+        let spent_us = spent / 1_000;
+        self.published.spent_us.store(spent_us, Ordering::Relaxed);
+        Some(spent)
     }
 }
 
 /// The place of the ticker, which the detour finds without being given anything.
 #[derive(Default)]
-pub struct TickSlot(OnceLock<Mutex<Ticker>>);
+pub struct TickSlot(OnceLock<Started>);
+
+struct Started {
+    ticker: Mutex<Ticker>,
+    /// That of the ticker, for the time before it is locked.
+    cost: Option<Arc<FrameCost>>,
+}
 
 impl TickSlot {
     /// A slot without a ticker: visits do nothing.
@@ -175,7 +200,10 @@ impl TickSlot {
 
     /// Visits lead to `ticker` from now on. A slot takes only one.
     pub fn start(&self, ticker: Ticker) -> Result<()> {
-        let taken = self.0.set(Mutex::new(ticker));
+        let taken = self.0.set(Started {
+            cost: ticker.cost.clone(),
+            ticker: Mutex::new(ticker),
+        });
         taken.map_err(|_| Error::Unavailable("the tick runs already"))
     }
 
@@ -187,7 +215,12 @@ impl TickSlot {
     /// # Safety
     /// Only from the detour of the carrier, with the context it was called with.
     pub unsafe fn visit(&self, context: *mut ()) {
-        let Some(mut ticker) = self.0.get().and_then(|ticker| ticker.try_lock().ok()) else {
+        let Some(started) = self.0.get() else {
+            return;
+        };
+        let bracket = started.cost.as_deref().map(FrameCost::begin);
+        // One inside of a tick is in the time of that tick already.
+        let Ok(mut ticker) = started.ticker.try_lock() else {
             return;
         };
         // SAFETY: the caller has the context from the game.
@@ -195,7 +228,11 @@ impl TickSlot {
             return;
         }
         // SAFETY: the caller is the detour of the carrier.
-        unsafe { ticker.visit() };
+        let tick_ns = unsafe { ticker.visit() };
+        drop(ticker);
+        if let Some(bracket) = bracket {
+            bracket.end_visit(tick_ns);
+        }
     }
 }
 
