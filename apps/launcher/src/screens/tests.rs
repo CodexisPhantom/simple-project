@@ -169,7 +169,7 @@ fn shoot(window: &MinimalSoftwareWindow, name: &str, size: (u32, u32)) {
 const BIG: (u32, u32) = (1080, 720);
 
 /// A window nobody sees, with something in every place.
-fn open() -> (App, Rc<MinimalSoftwareWindow>) {
+pub fn open() -> (App, Rc<MinimalSoftwareWindow>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let platform = Box::new(NoDisplay(window.clone()));
     slint::platform::set_platform(platform).expect("one per thread");
