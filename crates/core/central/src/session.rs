@@ -32,6 +32,7 @@ use crate::account::{
     no_store,
 };
 use crate::app::AppState;
+use crate::mail::{self, Template};
 use crate::rate_limit::{Limit, Limited};
 use crate::{Error, Result};
 
@@ -177,6 +178,7 @@ struct Account {
     verified: bool,
     disabled: bool,
     locked_until_ms: Option<i64>,
+    password_changed_ms: Option<i64>,
 }
 
 async fn find_account(state: &AppState, email: &str) -> Result<Option<Account>> {
@@ -187,7 +189,8 @@ async fn find_account(state: &AppState, email: &str) -> Result<Option<Account>> 
     let row = query(
         "SELECT id::text, password_hash, email_verified_at IS NOT NULL AS verified, \
              disabled_at IS NOT NULL AS disabled, \
-             (extract(epoch FROM locked_until) * 1000)::bigint AS locked_until_ms \
+             (extract(epoch FROM locked_until) * 1000)::bigint AS locked_until_ms, \
+             (extract(epoch FROM password_changed_at) * 1000)::bigint AS password_changed_ms \
          FROM account.account WHERE email = $1::text::citext",
     )
     .bind(email)
@@ -200,6 +203,7 @@ async fn find_account(state: &AppState, email: &str) -> Result<Option<Account>> 
         verified: row.try_get("verified")?,
         disabled: row.try_get("disabled")?,
         locked_until_ms: row.try_get("locked_until_ms")?,
+        password_changed_ms: row.try_get("password_changed_ms")?,
     }))
 }
 
@@ -236,18 +240,28 @@ async fn log_in(
         return Err(Refusal::Credentials);
     }
     if !account.verified {
+        account::verify_again(state, &account.id).await?;
         return Err(Refusal::EmailNotVerified);
     }
     if let PasswordCheck::Rehash(hash) = check {
-        query("UPDATE account.account SET password_hash = $2 WHERE id = $1::text::uuid")
-            .bind(&account.id)
-            .bind(hash)
-            .execute(&state.pool)
-            .await?;
+        // Only over the hash that was checked: a reset may have set another password meanwhile.
+        query(
+            "UPDATE account.account SET password_hash = $2 \
+             WHERE id = $1::text::uuid AND password_hash = $3",
+        )
+        .bind(&account.id)
+        .bind(hash)
+        .bind(&account.password_hash)
+        .execute(&state.pool)
+        .await?;
     }
     account::clear_failed_attempts(&state.pool, &account.id).await?;
 
     let mut tx = state.pool.begin().await?;
+    // The password was reset while this one was checked: the one that was given is the old one.
+    if lock_account(&mut tx, &account.id).await? != account.password_changed_ms {
+        return Err(Refusal::Credentials);
+    }
     let tokens = add_session(state, &mut tx, &account.id, None, caller).await?;
     tx.commit().await?;
     Ok(tokens)
@@ -361,12 +375,15 @@ async fn rotate(state: &AppState, token: &str, caller: &Caller) -> Answer<Tokens
     };
     let hash = Sha256::digest(secret.as_slice()).to_vec();
     let mut tx = state.pool.begin().await?;
-    let row = query("SELECT chain_id::text FROM session.session WHERE refresh_hash = $1")
-        .bind(&hash)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Refusal::Token)?;
+    let row = query(
+        "SELECT chain_id::text, account_id::text FROM session.session WHERE refresh_hash = $1",
+    )
+    .bind(&hash)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Refusal::Token)?;
     let chain: String = row.try_get("chain_id")?;
+    lock_account(&mut tx, &row.try_get::<String, _>("account_id")?).await?;
     lock_chain(&mut tx, &chain).await?;
     let now_ms = state.clock.unix_ms();
     // Read after the lock: whoever had it may have used this token up.
@@ -385,8 +402,10 @@ async fn rotate(state: &AppState, token: &str, caller: &Caller) -> Answer<Tokens
     let (used, expired): (bool, bool) = (row.try_get("used")?, row.try_get("expired")?);
     let account: String = row.try_get("account_id")?;
     if used {
-        // Mail to the owner of the account comes with the mail worker of M8-011.
         let ended = revoke_chain(&mut tx, &chain, now_ms).await?;
+        if ended > 0 {
+            mail::enqueue(&mut tx, &account, Template::SessionReused, None, now_ms).await?;
+        }
         tx.commit().await?;
         if ended > 0 {
             tracing::warn!(
@@ -418,6 +437,39 @@ async fn rotate(state: &AppState, token: &str, caller: &Caller) -> Answer<Tokens
     let tokens = add_session(state, &mut tx, &account, Some(&old), caller).await?;
     tx.commit().await?;
     Ok(tokens)
+}
+
+/// Holds off a password reset until this transaction ends, and returns when the last one was, in ms.
+///
+/// A reset ends every session of the account, and it does not see one that is added next to it. It is
+/// taken before [`lock_chain`], in the order the reset takes the two.
+async fn lock_account(tx: &mut Transaction<'_, Postgres>, account: &str) -> Result<Option<i64>> {
+    let row = query(
+        "SELECT (extract(epoch FROM password_changed_at) * 1000)::bigint AS changed_ms \
+         FROM account.account WHERE id = $1::text::uuid FOR SHARE",
+    )
+    .bind(account)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(row.try_get("changed_ms")?)
+}
+
+/// Ends every session of an account. The caller has changed its row in this transaction, which waits
+/// for whoever holds [`lock_account`].
+pub(crate) async fn revoke_all(
+    tx: &mut Transaction<'_, Postgres>,
+    account: &str,
+    now_ms: i64,
+) -> Result<()> {
+    query(
+        "UPDATE session.session SET revoked_at = to_timestamp($2::bigint / 1000.0) \
+         WHERE account_id = $1::text::uuid AND revoked_at IS NULL",
+    )
+    .bind(account)
+    .bind(now_ms)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Makes this the only transaction on the chain until it ends.

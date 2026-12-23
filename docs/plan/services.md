@@ -122,7 +122,8 @@ two-person team. Rejected alternatives are one line each above.
 Chosen: PostgreSQL 16 + `sqlx` 0.8 (versions pinned in `[workspace.dependencies]`, rule 7), TLS by
 `rustls`. Refresh-token rotation uses `SELECT ... FOR UPDATE`; that is the deciding capability.
 
-Other proposed dependencies, each behind one module: `reqwest` (rustls; the `services.rs` client and the email provider's HTTPS API in `mail.rs`),
+Other proposed dependencies, each behind one module: `reqwest` (rustls; the `services.rs` client), `ureq` (rustls; the email
+provider's HTTPS API in `mail.rs`, as the launcher uses it for updates),
 `argon2` (credentials), `ed25519-dalek` (signatures), `bitcode` (the wire
 structs, pinned like D16), `uuid`, `time` or `chrono`. All marked proposals for the same reason.
 
@@ -564,11 +565,10 @@ Keying details that the table above glosses over:
   limit does not tell which addresses exist.
 - **Password-reset requests never reveal existence and never drop visibly.** `POST /password-resets`
   always returns `202`; over-limit requests (per IP 10/h; per presented-email hash 3/h) return the
-  same `202` and simply send no mail (counted in a metric). A visible `429` on this route would be an
+  same `202` and simply send no mail (logged as `reset_limited`). A visible `429` on this route would be an
   enumeration oracle — "limited" implies "exists" — so this is the one silent drop in the table,
   and it drops mail, never the response. The same uniform-`202` rule covers registration duplicates
-  (F1) and the reset-confirmation timing path: responses are padded to the same work shape (one
-  hash lookup, one outbox decision) whether or not a row exists.
+  (F1). The answer does not wait for the lookup and the mail, so its time tells nothing either.
 
 The lockout trade-off is stated plainly: an attacker who knows a victim's email can lock the victim
 out by failing 10 logins repeatedly. That is accepted in v1 (the alternative — no lockout — invites
@@ -627,7 +627,7 @@ Rules that follow: no endpoint returns another account's data; the license key i
 stored as a hash; tokens and emails never appear in logs (the `tracing` layer redacts the `Authorization`
 header and the `token` field by name, and a test asserts it); mail outbox payloads hold a live secret
 only until send, at which point the worker clears `payload` in the same transaction that stamps
-`sent_at` (M8-011/M8-016 — a sent verification secret sitting in `mail_job` for an hour is a credential
+`sent_at`, or gives the mail up (M8-011/M8-016 — a sent verification secret sitting in `mail_job` for an hour is a credential
 at rest with no owner); error bodies are static strings with no echoed
 input; resource signing keys are the server's, unrelated to these keys ([scripting.md](scripting.md)).
 
@@ -781,7 +781,7 @@ crates/core/central/
     ticket.rs                join ticket issuance; the license gate lives here
     listing.rs               server registration, heartbeat verification, delisting, sweeper task
     browser.rs               browse and detail queries, pagination, filters
-    mail.rs                  outbox table + delivery worker calling the external email provider's HTTPS API behind a `Mailer` trait; a fake for tests
+    mail.rs                  texts of the mails, outbox worker, and the provider's HTTPS API behind the `Mailer` trait
     rate_limit.rs            route limits, per-IP and per-account keying, the slots for password hashing
     migrations/
       0001_account.sql       account.* schema
@@ -789,6 +789,7 @@ crates/core/central/
       0003_license.sql       license.* schema
       0004_listing.sql       listing.* schema
       0005_ticket.sql        index for the license lookup of a join ticket
+      0006_mail.sql          when a mail is tried again, when a password changed
   tests/
     account_flow.rs          register, verify, login, reset through the router
     signing_flow.rs          two signing keys in the set, retired kid refused, signing-keys endpoint
@@ -949,7 +950,8 @@ CREATE TABLE account.account (
   created_at        timestamptz NOT NULL DEFAULT now(),
   disabled_at       timestamptz NULL,
   failed_attempts   smallint NOT NULL DEFAULT 0,
-  locked_until      timestamptz NULL
+  locked_until      timestamptz NULL,
+  password_changed_at timestamptz NULL           -- a login that began before it is refused
 );
 
 CREATE TABLE account.email_verification (
@@ -973,11 +975,13 @@ CREATE TABLE account.password_reset (            -- same shape, 30 min expiry
 CREATE TABLE account.mail_job (                  -- outbox so a provider outage cannot lose a verify mail
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   to_address citext NOT NULL,
-  template   text NOT NULL,                      -- 'verify_email' | 'password_reset'
-  payload    jsonb NOT NULL,
+  template   text NOT NULL,                      -- verify_email, already_registered, password_reset,
+                                                 -- password_changed, session_reused
+  payload    jsonb NOT NULL,                     -- the code, until the mail is sent or given up
   attempts   smallint NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now(),
-  sent_at    timestamptz NULL
+  sent_at    timestamptz NULL,
+  next_attempt_at timestamptz NULL               -- null once it is sent or given up
 );
 
 -- session.*
@@ -1058,9 +1062,9 @@ anything carrying a credential:
 | Method | Path | Credential | Purpose |
 |---|---|---|---|
 | POST | `/accounts` | none | register; sends the verification mail |
-| POST | `/accounts/verify` | 32-byte secret | mark the email verified |
-| POST | `/accounts/password-resets` | none | send a reset mail |
-| POST | `/accounts/password-resets/{secret}` | 32-byte secret | set the new password, revoke all sessions |
+| POST | `/accounts/verify` | 32-byte secret | mark the email verified (JSON) |
+| POST | `/accounts/password-resets` | none | send a reset mail (JSON) |
+| POST | `/accounts/password-resets/{secret}` | 32-byte secret | set the new password, revoke all sessions (JSON) |
 | POST | `/sessions` | email + password | log in, return access + refresh |
 | POST | `/sessions/refresh` | refresh token | rotate, return a new access token |
 | POST | `/sessions/revoke` | access token | revoke this session |
@@ -1103,8 +1107,9 @@ join_secret = ""                  # non-empty: developer-mode joins require it
    per-IP limit, check the email is unused, hash with argon2id under the semaphore, insert the account
    unverified and a `mail_job`, and return `202` with no distinction between "created" and "already exists"
    beyond the email the user typed.
-2. The mail worker sends the link with the 32-byte secret; the job is retried 5 times with backoff
-   (delivery channel: open question 2).
+2. The mail worker sends the 32-byte secret as a code of 64 hex digits, to paste into the launcher: there is no
+   web page a link could open. A mail gets five attempts, 1, 5, 30 and 120 minutes apart, or later if
+   the provider says so with `Retry-After`; every attempt has the same `Idempotency-Key`.
 3. `POST /accounts/verify` sets `email_verified_at`. The secret is consumed.
 4. `POST /sessions` with email and password: verify the hash, reset `failed_attempts`, mint a 15-minute access
    token and a 30-day refresh token, store only the refresh hash, return both plus `expires_at`.
@@ -1116,6 +1121,11 @@ login → `403 EmailNotVerified` and a fresh verification mail at most once per 
 after the same dummy-hash delay, `failed_attempts += 1`; ten consecutive failures → locked 15 min, doubling
 to 24 h; mail delivery down → the account still exists and verification is retryable, the job stays queued;
 argon2 semaphore saturated → `503` with `Retry-After: 1`.
+
+**F1b — Reset a password.** `POST /accounts/password-resets` with the address answers `202` at once. If the
+address has an account, a mail brings a code that is good for 30 minutes and works once.
+`POST /accounts/password-resets/{code}` with the new password sets it, ends the lock, uses up every other
+reset code, revokes every session, and tells the owner by mail. An unknown, used or old code is `400`.
 
 **F2 — A player joins a licensed server.**
 
@@ -1293,8 +1303,10 @@ links a fake game it would not use here, so that request is withdrawn (M8-010 no
 1. Hosting and TLS: resolved. TLS terminates in-process with `rustls` and ACME certificates; no reverse proxy, so
    `X-Forwarded-For` is never trusted. One binary, fewer moving parts for a two-person team.
 2. Email delivery: resolved. An external transactional email provider through its HTTPS API; SixM runs no
-   mail server. The provider sits behind the `Mailer` trait, so a fork can plug in its own. Which provider is
-   picked in M8 step 8 (needs a sending domain with SPF/DKIM).
+   mail server. The provider sits behind the `Mailer` trait, so a fork can plug in its own. The one
+   that is built in posts JSON the way Resend takes it: `mail_provider_endpoint` (`https://` only),
+   `mail_from`, and the key in the variable that `mail_api_key_env` names. Without an endpoint, mail waits
+   in the outbox. Still open: the choice of the provider, and a sending domain with SPF and DKIM.
 3. **Where the services code lives.** Resolved by [ADR-0024](decisions/0024-central-services-crate.md).
 4. Who may obtain a license: resolved. v1 keys are issued manually by the maintainers over the admin API;
    self-service is Later and needs its own abuse design.
