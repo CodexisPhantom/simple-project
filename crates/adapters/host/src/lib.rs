@@ -44,6 +44,8 @@ mod ffi;
 pub mod image;
 #[cfg(all(windows, feature = "spike"))]
 pub mod input;
+#[cfg(feature = "spike")]
+pub mod launch;
 #[cfg(all(windows, feature = "spike"))]
 pub mod metrics;
 #[cfg(all(windows, feature = "spike"))]

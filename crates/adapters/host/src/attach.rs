@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use sixm_common::{Config, Role, logging, paths};
 use sixm_game_api::Player;
@@ -23,12 +23,13 @@ use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastE
 use windows_sys::Win32::System::Environment::GetEnvironmentVariableW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 
-use crate::config::HostConfig;
+use crate::config::{self, HostConfig};
 use crate::crash;
 use crate::error::{Result, last_error};
 use crate::ffi;
 use crate::image;
 use crate::input::HookedInput;
+use crate::launch::{self, Launch, Report};
 use crate::present;
 use crate::profile;
 use crate::sampler;
@@ -239,6 +240,9 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     );
     status.set_loader_state(LoaderState::Initialising);
     status.set_phase(Phase::Loading);
+    let now = UNIX_EPOCH + Duration::from_millis(SystemClock.unix_ms().unsigned_abs());
+    // Right away: the file is only good for a short time, and the image may take a while.
+    let server = launch::take(&launch::folder(), now, &mut status);
     status.write()?;
 
     // M2-015: arm the vectored handler before any detour is installed, so a fault
@@ -433,6 +437,15 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         phase = crate::status::current_phase_str(),
         "client reached in_game phase"
     );
+    if let Some((server, connect)) = server.zip(launch::connector()) {
+        connect(Launch {
+            host: server.host(),
+            port: server.port(),
+            player: config::player_name(&Config::default_path(Role::Client)),
+            build: build_id_stem,
+            report: Report::new(status, paths::status_dir()),
+        });
+    }
     guard.flush();
 
     if fault_mode() == FaultMode::Game {

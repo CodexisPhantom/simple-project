@@ -1167,7 +1167,7 @@ the file. The four fields this document needs from it, which §4 already leaves 
 | `launch_nonce` | string, uuid | echoes the launch file's nonce; delete-before-start is the primary correlation, this is the second check |
 | `server_address` | string or null | the address the client was told to reach, taken from the launch file |
 | `server_state` | `none`, `connecting`, `connected`, `refused` | the connection state the launcher shows |
-| `last_error` | `{ code, message }` or null | the failure the launcher renders, including a protocol rejection reason or `ticket_expired` (§9.2) |
+| `last_error` | `{ code, message, fingerprint? }` or null | the failure the launcher renders, including a protocol rejection reason or `ticket_expired` (§9.2) |
 
 A rejected protocol version is not a `loader_state`: it arrives as `server_state = refused` with the
 server's reason in `last_error`. This document introduces no second state vocabulary, so the
@@ -1176,6 +1176,14 @@ launcher's UI is a mapping from `(phase, loader_state, server_state)` to one scr
 The DLL rewrites the file on a `phase` or `loader_state` change and at most every 250 ms, never per
 frame (D15). `last_error` carries `{ code, message, resource: Option<String> }`, so D12's refusal is
 `loader_state = unsupported_build` with `last_error.code = "unknown-build"` and the identity it found.
+
+The codes of the connection, from `sixm-client-core::visit`: `protocol-mismatch`, `server-full`,
+`build-mismatch`, `not-authenticated`, `banned` and `refused` have the message of the server;
+`no-answer`, `unknown-host`, `connection-lost` and `ended` are about the way there;
+`new-server` has the key of a server nobody has confirmed yet in `fingerprint`, and the client waits
+until that key is in `servers.txt` ([security.md](security.md) §7.3); `changed-server` (another key
+than the one in that file) and `known-servers` (the file cannot be read) are final. A launch file that
+is refused is `stale-launch` or `bad-launch-file`, with `server_state = none`.
 
 Launch file, `%LOCALAPPDATA%\SixM\launch\pending.json`:
 
