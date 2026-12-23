@@ -5064,9 +5064,11 @@ dependencies = [
 name = "sixm-security"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bitcode",
  "criterion",
  "ed25519-dalek",
+ "getrandom 0.4.4",
  "serde",
  "sixm-common",
  "sixm-net",
@@ -5074,6 +5076,7 @@ dependencies = [
  "sixm-telemetry",
  "thiserror 2.0.21",
  "toml",
+ "zeroize",
 ]
 
 [[package]]
