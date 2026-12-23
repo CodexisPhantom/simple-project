@@ -1152,7 +1152,12 @@ join_secret = ""                  # not built: `Hello` has no field for it
 3. `POST /accounts/verify` sets `email_verified_at`. The secret is consumed.
 4. `POST /sessions` with email and password: verify the hash, reset `failed_attempts`, mint a 15-minute access
    token and a 30-day refresh token, store only the refresh hash, return both plus `expires_at`.
-5. The launcher keeps the refresh token in the OS credential store and the access token in memory.
+5. The launcher keeps the refresh token in the OS credential store and the access token in memory
+   (`sixm_security::services::Session`). On Windows that is a generic credential called `SixM <address of the
+   services>`, for this user on this computer. Without a store (Linux until M10-009) the session ends with the
+   launcher. The answer says how long the access token lasts (`access_expires_in`), so a wrong clock of the
+   player does no harm: 5 minutes before the end the next request gets a new pair first. `401` for the refresh
+   token means a new login; no answer means nothing, and the launcher asks again later.
 
 Failure cases: weak password or bad email → `422` with a field list; duplicate email → same `202` as success
 plus a "this address is already registered" mail to the existing account (no enumeration oracle); unverified

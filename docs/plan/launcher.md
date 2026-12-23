@@ -756,6 +756,10 @@ the bottom in front of them, the others on a dark sheet. The rules:
   and shows only servers for this protocol until the user wants all of them. When the services do not
   answer, the window says so and the own servers work as before. A launcher that knows no services has
   only the own ones.
+- The account is a question over the screen, not a place: signing in, a new account, the code of a mail and
+  a new password. The rail has the way to it when the launcher knows services. Nothing else needs an
+  account, so nothing else asks for one. When the services do not answer at the start, the player stays
+  signed in; only their refusal ends a session.
 - Nobody types a path. The launcher shows the folders itself (`browse.slint`), says at once whether the
   layer or the game is in the open one, and takes a pasted path too.
 - What comes up moves into its place in 200 ms, what is pressed gives way at once, and nothing moves
@@ -868,7 +872,7 @@ apps/launcher/
     app.slint              window, screen router
     types.slint  theme.slint  parts.slint  texts.slint  dialog.slint  scene.slint
     home.slint  setup.slint  settings.slint  connect.slint  browse.slint
-    progress.slint  diagnostics.slint  browser.slint
+    progress.slint  diagnostics.slint  browser.slint  account.slint
     fonts/                 Overpass and its licence
   src/
     main.rs                //! crate doc; start of the window
@@ -881,12 +885,13 @@ apps/launcher/
       layer.rs  diagnostics.rs  links.rs
       trip.rs              checks, start, and a look at the game until it is over
       servers.rs           pages of the list of the services
+      account.rs           signing in and out, and the session of the last time
       update.rs            the HTTPS UpdateSource, and what an update does to window and settings
     update_apply.rs        the --apply-update helper command
     scenery.rs             the pictures behind the window, scaled on a thread of their own
     screens.rs             screen enum and transitions; no policy
     screens/
-      home.rs  setup.rs  settings.rs  connect.rs  progress.rs  diagnostics.rs  browser.rs
+      home.rs  setup.rs  settings.rs  connect.rs  progress.rs  diagnostics.rs  browser.rs  account.rs
 ```
 
 `crates/adapters/layers/` — package `sixm-layers`, layer layout and launcher operations. The
@@ -912,6 +917,7 @@ crates/adapters/layers/
     update.rs              UpdateSource trait, download, hash and size checks     [install]
     cef.rs                 the browser bundle: unpack, receipt, old versions     [install]
     process.rs             ProcessProbe trait, layer-running gate                [install]
+    credentials.rs         the refresh token in the credential store of Windows           [install]
     links.rs               the program of sixm:// links, the hand-over to a running launcher [install]
     start.rs               program, arguments, folder and environment of a start [install]
     handoff.rs             launch file write/read/consume, freshness
