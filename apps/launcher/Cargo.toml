@@ -17,6 +17,9 @@ sixm-layers = { path = "../../crates/adapters/layers", version = "0.1.0", featur
 sixm-proto = { path = "../../crates/core/proto", version = "0.1.0" }
 sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { workspace = true }
+
 [build-dependencies]
 slint-build = { workspace = true }
 
