@@ -85,6 +85,8 @@ pub struct Config {
     pub mail_from: Option<String>,
     /// Environment variable holding the key for the mail provider (never its value).
     pub mail_api_key_env: String,
+    /// Folder for diagnostics reports, or `None` when these services take none.
+    pub reports_dir: Option<PathBuf>,
     /// Request timeout in milliseconds (services.md §8).
     pub request_timeout_ms: u64,
     /// Cap on auth request bodies in bytes.
@@ -113,6 +115,7 @@ impl Default for Config {
             mail_provider_endpoint: DEFAULT_MAIL_PROVIDER_ENDPOINT.map(str::to_owned),
             mail_from: None,
             mail_api_key_env: DEFAULT_MAIL_API_KEY_ENV.to_owned(),
+            reports_dir: None,
             request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
             max_auth_body_bytes: DEFAULT_MAX_AUTH_BODY_BYTES,
             max_heartbeat_body_bytes: DEFAULT_MAX_HEARTBEAT_BODY_BYTES,
@@ -135,6 +138,7 @@ impl fmt::Debug for Config {
             .field("mail_provider_endpoint", &self.mail_provider_endpoint)
             .field("mail_from", &self.mail_from)
             .field("mail_api_key_env", &self.mail_api_key_env)
+            .field("reports_dir", &self.reports_dir)
             .field("request_timeout_ms", &self.request_timeout_ms)
             .field("max_auth_body_bytes", &self.max_auth_body_bytes)
             .field("max_heartbeat_body_bytes", &self.max_heartbeat_body_bytes)
@@ -164,6 +168,7 @@ struct FileServicesConfig {
     mail_provider_endpoint: Option<String>,
     mail_from: Option<String>,
     mail_api_key_env: Option<String>,
+    reports_dir: Option<PathBuf>,
     request_timeout_ms: Option<u64>,
     max_auth_body_bytes: Option<usize>,
     max_heartbeat_body_bytes: Option<usize>,
@@ -238,6 +243,9 @@ impl Config {
         }
         if let Some(value) = non_empty(get("SIXM_SERVICES_MAIL_API_KEY_ENV")) {
             self.mail_api_key_env = value;
+        }
+        if let Some(value) = non_empty(get("SIXM_SERVICES_REPORTS_DIR")) {
+            self.reports_dir = Some(value.into());
         }
         if let Some(value) = non_empty(get("SIXM_SERVICES_REQUEST_TIMEOUT_MS")) {
             self.request_timeout_ms = value.parse().map_err(|_| Error::InvalidConfig {
@@ -332,6 +340,7 @@ impl Config {
             if let Some(mail_api_key_env) = services.mail_api_key_env {
                 config.mail_api_key_env = mail_api_key_env;
             }
+            config.reports_dir = services.reports_dir;
             if let Some(request_timeout_ms) = services.request_timeout_ms {
                 config.request_timeout_ms = request_timeout_ms;
             }
@@ -620,6 +629,7 @@ mod tests {
              mail_provider_endpoint = \"https://mail.example.test/send\"\n\
              mail_from = \"SixM <no-reply@example.test>\"\n\
              mail_api_key_env = \"MY_MAIL_KEY\"\n\
+             reports_dir = \"/srv/sixm/reports\"\n\
              request_timeout_ms = 2500\n\
              max_auth_body_bytes = 2048\n\
              max_heartbeat_body_bytes = 256\n\
@@ -644,6 +654,7 @@ mod tests {
             Some("SixM <no-reply@example.test>")
         );
         assert_eq!(config.mail_api_key_env, "MY_MAIL_KEY");
+        assert_eq!(config.reports_dir, Some("/srv/sixm/reports".into()));
         assert_eq!(config.request_timeout_ms, 2500);
         assert_eq!(config.max_auth_body_bytes, 2048);
         assert_eq!(config.max_heartbeat_body_bytes, 256);
