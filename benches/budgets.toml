@@ -16,6 +16,7 @@ budget_ns = 100
 budget_ns = 150
 ["record/decode_record"]
 budget_ns = 60
+runner_ns = 90 # Runs on the Linux runner range from 39 to 53 ns.
 [send_datagram_1k]
 budget_ns = 400
 
@@ -40,7 +41,7 @@ budget_ns = 50_000
 budget_ns = 200
 [snapshot_build_128]
 budget_ns = 1_500_000
-runner_ns = 3_000_000 # Measured on the Linux runner: 1.94 ms.
+runner_ns = 3_000_000 # Runs on the Linux runner range from 1.39 to 1.94 ms.
 
 # The client frame, B1 (networking.md §6, steps 17 and 19).
 [client_frame_80_entities]
