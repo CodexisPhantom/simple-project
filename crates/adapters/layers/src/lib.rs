@@ -7,7 +7,7 @@
 //! scoring with the one-unique-match rule (ADR-0026, M1-011 spike 11). Which copy of the client the
 //! loader of a layer picks ([`shadow`]). The two files the launcher and the client exchange through a
 //! layer: the launch file ([`handoff`], both sides) and the launcher's view of the status file
-//! ([`status`]), and the server address they carry ([`target`]).
+//! ([`status`]) with what it means for a start ([`mod@outcome`]), and the server address they carry ([`target`]).
 //!
 //! # Must not
 //! Start processes, load DLLs, or write any file but the launch file. With the `install` feature, which
@@ -35,6 +35,7 @@ pub mod handoff;
 pub mod install;
 pub mod layer;
 pub mod locate;
+pub mod outcome;
 pub mod pe;
 #[cfg(feature = "install")]
 mod platform;
@@ -59,6 +60,7 @@ pub use layer::{
     SupportState, TO_MEASURE,
 };
 pub use locate::{Environment, ModsFolders, exe_candidates, find_executable, resolve_folders};
+pub use outcome::{Launch, Outcome};
 pub use profile::{all_profiles, load_profile, load_profiles, override_dir, parse_profile};
 pub use scan::{Scan, ScanLimits};
 pub use shadow::Shadowing;

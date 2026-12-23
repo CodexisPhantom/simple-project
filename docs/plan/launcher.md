@@ -640,6 +640,11 @@ sequenceDiagram
     L->>U: Show server, last_error text, export button
 ```
 
+`sixm_layers::outcome` turns the status file and what the launcher knows of its start into one of these
+rows. A file of another process, neither with the id of the started one nor with the nonce of its launch
+file, counts as none. Another copy of the DLL comes before everything else it reports: an old copy may
+not know this build or this server.
+
 Failure cases and what the user sees:
 
 | Failure | Launcher behaviour |
@@ -826,6 +831,7 @@ crates/adapters/layers/
     process.rs             ProcessProbe trait, layer-running gate                [install]
     handoff.rs             launch file write/read/consume, freshness
     status.rs              the launcher's view of observability.md §4 status file, read and watch
+    outcome.rs             what a start came to: the rows of §9.4
     report.rs              diagnostics zip: launcher entries, §8 caps, privacy pass [install]
     platform/windows.rs    ReplaceFileW/MoveFileExW, Toolhelp process probe, ACL
     platform/unix.rs       the same functions for Linux; prefix path mapping and XDG handler later
@@ -947,6 +953,9 @@ pub struct Status { pub schema: u32, pub phase: Phase, pub loader_state: LoaderS
                     pub server_state: ServerState, pub last_error: Option<ClientError> }
 pub fn read(path: &Path) -> Result<Option<Status>, ReadError>;
 pub fn watch(path: &Path, sink: impl Fn(Status)) -> WatchHandle;
+
+// sixm-layers::outcome
+pub fn outcome(launch: &Launch<'_>, status: Option<&Status>) -> Outcome;
 
 // sixm-layers::report            (feature = "install")
 pub struct ReportRequest { pub launch: Option<PathBuf>, pub include_dumps: bool,
