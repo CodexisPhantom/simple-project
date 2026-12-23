@@ -114,6 +114,51 @@ pub fn detect(root: &Path, _env: &Environment) -> Detection {
     }
 }
 
+/// The layer the launcher works with, as its settings have it (launcher.md §4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerRecord {
+    /// Which one it is.
+    pub id: LayerId,
+    /// Whether the user said so, because more than one profile matched.
+    pub chosen: bool,
+    /// Where it is.
+    pub root: PathBuf,
+    /// Its executable.
+    pub exe: PathBuf,
+    /// The [`digest`] of the root when the layer was picked, as text. It is only ever compared, so
+    /// one that somebody broke with an editor is one that does not match.
+    pub fingerprint: String,
+    /// Where the client was installed for it.
+    pub mods_folder: Option<PathBuf>,
+}
+
+/// What became of a layer since it was picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Revalidation {
+    /// Nothing. The record holds, and with it the choice of the user.
+    Unchanged,
+    /// It was updated, switched or removed. The old record is still what is installed, until the
+    /// user confirms the new one.
+    Changed {
+        /// What the settings say.
+        before: LayerRecord,
+        /// What is there now.
+        now: Detection,
+    },
+}
+
+/// Looks whether the layer of `record` is still the one that was picked. To be called on every
+/// start.
+pub fn revalidate(record: &LayerRecord, env: &Environment) -> Revalidation {
+    if digest(&record.root).to_string() == record.fingerprint {
+        return Revalidation::Unchanged;
+    }
+    Revalidation::Changed {
+        before: record.clone(),
+        now: detect(&record.root, env),
+    }
+}
+
 /// Where a first-run scan starts: the usual install folders, then the roots of earlier runs.
 /// Folders that do not exist are included; [`crate::scan::scan`] drops them.
 pub fn candidate_roots(env: &Environment, remembered: &[PathBuf]) -> Vec<PathBuf> {
@@ -234,10 +279,84 @@ pub fn digest(root: &Path) -> FingerprintDigest {
 
 #[cfg(test)]
 mod tests {
-    use super::{Detection, detect};
+    use std::fs;
+    use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+
+    use super::{Detection, LayerRecord, Revalidation, UnknownReason, detect, digest, revalidate};
     use crate::layer::LayerId;
     use crate::locate::Environment;
-    use std::path::Path;
+
+    /// Makes an install folder of larp, and gives the record of it.
+    fn picked(test: &str, others: &[&str]) -> LayerRecord {
+        let name = format!("sixm-layers-{test}-{}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        fs::create_dir_all(root.join("bin")).expect("folder");
+        for file in ["bin/larp.exe", "controls.example.ini"]
+            .iter()
+            .chain(others)
+        {
+            fs::write(root.join(file), "fixture").expect("file");
+        }
+        LayerRecord {
+            id: LayerId::Larp,
+            chosen: !others.is_empty(),
+            exe: PathBuf::from("bin/larp.exe"),
+            fingerprint: digest(&root).to_string(),
+            mods_folder: Some(root.join("mods")),
+            root,
+        }
+    }
+
+    #[test]
+    fn changed_fingerprint_triggers_redetect() {
+        let env = Environment::new("", MAIN_SEPARATOR);
+        let record = picked("changed", &[]);
+        assert_eq!(revalidate(&record, &env), Revalidation::Unchanged);
+
+        // An update of the same layer.
+        fs::write(record.root.join("bin/larp.exe"), "a longer fixture").expect("file");
+        let Revalidation::Changed { before, now } = revalidate(&record, &env) else {
+            panic!("it changed");
+        };
+        assert_eq!(before, record);
+        let fingerprint = digest(&record.root);
+        let (id, root) = (LayerId::Larp, record.root.clone());
+        let updated = Detection::Identified {
+            id,
+            root: root.clone(),
+            fingerprint,
+        };
+        assert_eq!(now, updated);
+
+        fs::remove_dir_all(&root).expect("removed");
+        let gone = Detection::Unknown {
+            root,
+            reason: UnknownReason::NoExecutable,
+        };
+        let (before, now) = (record.clone(), gone);
+        let expected = Revalidation::Changed { before, now };
+        assert_eq!(revalidate(&record, &env), expected);
+    }
+
+    #[test]
+    fn chosen_layer_is_reused_while_the_fingerprint_matches() {
+        let env = Environment::new("", MAIN_SEPARATOR);
+        let mut record = picked("chosen", &["victory.exe"]);
+        let ambiguous = detect(&record.root, &env);
+        assert!(
+            matches!(ambiguous, Detection::Ambiguous { .. }),
+            "{ambiguous:?}"
+        );
+        assert_eq!(revalidate(&record, &env), Revalidation::Unchanged);
+
+        // Now nobody knows what the user chose from.
+        record.fingerprint = "sha256:".to_owned();
+        let Revalidation::Changed { now, .. } = revalidate(&record, &env) else {
+            panic!("the fingerprint does not match");
+        };
+        assert_eq!(now, ambiguous);
+        fs::remove_dir_all(&record.root).expect("removed");
+    }
 
     #[test]
     #[ignore = "spike 11 evidence: reads real release folders named by SIXM_SPIKE11_*_ROOT"]
