@@ -537,14 +537,16 @@ larp-amd 15.4, 15.3 and 34.9 ms, ReVictory 14.1 ms, vodka-rdna 19.9 and 33.0 ms;
 66.5 ms run missed the `< 50 ms` target. It was the first start of that layer in the session; the
 cause was not measured.
 The scan runs once, on the worker thread, before the first detour, so it is not in a frame budget.
+`cargo bench -p sixm-gta6 --bench scan_cold` runs it on a made-up 40 MB image with the same number of
+functions and natives: 10.3 ms on an Apple M3, budget 50 ms (`benches/budgets.toml`).
 
 `min_bound_natives` stays at 6,800. The bound count did not vary between runs or layers, so any
 shortfall means the scan constants no longer fit; the 20 spare ids (0.3 %) only leave room for a
 native that a layer patches.
 
 Verified offline: the scan is pure over a byte slice plus section ranges, so the whole algorithm
-is unit-tested on synthetic images (`scan::tests::synthetic_image_binds_and_unbinds` and the
-overflow/skip regressions): it never needs the game to run.
+is unit-tested on synthetic images (`scan::tests`, one test
+per rule): it never needs the game to run.
 
 ## 9. Invoker
 
