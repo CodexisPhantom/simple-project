@@ -10,7 +10,7 @@ sixm/
   apps/                 binaries only: parse args and config, wire crates, run
     client/             sixm-client      cdylib loaded into the game (Windows only)
     server/             sixm-server      dedicated server
-    bot/                sixm-bot         headless client: tests, load tests, resource tests
+    bot/                sixm-bot         headless client: tests, load tests
     launcher/           sixm-launcher    Slint desktop app                       (M5)
     cli/                sixm-cli         `sixm` resource developer CLI           (M6)
     ui-helper/          sixm-ui-helper   CEF subprocess executable               (M7)
@@ -18,7 +18,8 @@ sixm/
   crates/
     core/               game-agnostic; never depends on adapters or apps
       common/ proto/ net/ sync/ world/ game-api/ client/
-      security/ (M3)  resources/ (M6)  scripting/ (M6)  ui/ (M7)  central/ (M8)  telemetry/ (M0)
+      security/ (M3)  resources/ (M6)  scripting/ (M6)  ui/ (M7)  spec/ (M7)  central/ (M8)
+      telemetry/ (M0)
     adapters/           the only code that knows a third-party tool or the game
       host/ gta6/ layers/  ui-cef/ (M7)
   wit/                  scripting API, defined once (M6)
@@ -61,6 +62,7 @@ operator names explicitly in config; a resource can never name a path outside it
 | `sixm-resources` | core | resource packages, manifest, signing | M6 |
 | `sixm-scripting` | core | mlua host, generated glue, capabilities, profiler | M6 |
 | `sixm-ui` | core | UI trait, script-UI bridge | M7 |
+| `sixm-spec` | core | the tests of a resource without the game: `sixm test` | M7 |
 | `sixm-central` | core | central services logic: accounts, sessions, licenses, listing ([ADR-0024](decisions/0024-central-services-crate.md)) | M8 |
 | `sixm-host` | adapter | DllMain, discovery, detours, tick, present and input hooks, crash handler | M1/M2 |
 | `sixm-gta6` | adapter | game-api on GTA VI natives: scan, invoker, spawning, build data | M2 |
@@ -96,6 +98,8 @@ flowchart BT
   clientcore --> scripting
   clientcore --> ui
   clientcore --> proto
+  spec[sixm-spec] --> clientcore
+  spec --> scripting
   central[sixm-central] --> security
   layers[sixm-layers] --> security
   host[sixm-host] --> common
@@ -119,7 +123,7 @@ flowchart BT
   server --> world
   cli[app: sixm-cli] --> resources
   cli --> scripting
-  cli --> bot
+  cli --> spec
   uihelper[app: sixm-ui-helper] --> uicef
   services[app: sixm-services] --> central
   bot[app: sixm-bot] --> clientcore
