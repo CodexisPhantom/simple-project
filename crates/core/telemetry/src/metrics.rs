@@ -405,6 +405,18 @@ mod tests {
             "sixm_server_entities_spawned_total"
         );
         assert_eq!(
+            names::SERVER_CLIENT_BUDGET_BYTES_PER_S,
+            "sixm_server_client_budget_bytes_per_s"
+        );
+        assert_eq!(
+            names::SERVER_SNAPSHOT_RECORDS_DROPPED_TOTAL,
+            "sixm_server_snapshot_records_dropped_total"
+        );
+        assert_eq!(
+            names::SERVER_SNAPSHOTS_SKIPPED_TOTAL,
+            "sixm_server_snapshots_skipped_total"
+        );
+        assert_eq!(
             names::SERVER_DATAGRAMS_DROPPED_TOTAL,
             "sixm_server_datagrams_dropped_total"
         );
