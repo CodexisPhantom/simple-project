@@ -1,7 +1,7 @@
-# GTA VI build 1.0.2.1 build data (partial: M1-002 spike 2).
-# The full schema and native table land with M2-002.
+# GTA VI build 1.0.2.1. The schema is in docs/plan/game-adapter.md §7.
 # The identity and scan values were measured in game on larp, larp-amd and ReVictory on
-# 2026-12-22 (game-adapter.md §5, §6, §8).
+# 2026-12-22 (game-adapter.md §5, §6, §8). Everything else is copied from ViceHook and was not run
+# in the game yet: core.cpp, spawn.cpp and natives.h are files of third_party/vicehook.
 schema = 1
 id = "1794606036-7e4cf638cd8febe3"
 label = "1.0.2.1"
@@ -13,6 +13,11 @@ codeview_guid = "ba12692a4feb7f424c4c44205044422e" # measured in game
 codeview_age = 1                        # measured in game
 pdb_name = "game_scarlett_master.pdb"
 image_size_min = 67108864
+
+[limits]                                # what the game shows before it degrades
+max_remote_peds = "to measure"
+max_remote_vehicles = "to measure"
+max_remote_objects = "to measure"
 
 [scan]
 min_function_len = 16
@@ -26,22 +31,248 @@ expected_natives = 6820           # measured in game; equals the ViceHook refere
 pdata_entries = 299257            # measured in game
 scan_time_ms = 15                 # median of nine in-game runs, 11.7 to 66.5 ms
 
-[tick]
+[invoker]                               # core.cpp, nativePush64 and nativeCall
+max_arg_cells = 32
+ret_cells = 32
+retc = 4
+call_budget_us = 500                    # of the 1 ms a frame may cost (D15)
+
+[tick]                                  # core.cpp, kElectFrames and kLostFrames
 carrier = "PLAYER_PED_ID"
 frame_gate = "GET_FRAME_COUNT"
 thread_probe = "GET_ID_OF_THIS_THREAD"
+elect_frames = 60
+lost_frames = 90
+late_poll_frames = 30
 
-[natives.PLAYER_PED_ID]
-id = "0x6471F11FF69D8A77"
+[spawn]                                 # spawn.cpp, kPinRva and finish()
+pin_rva = "0x381A110"                   # (holder, object)
+unpin_rva = "0x205D410"                 # (holder)
+timeout_frames = 300
+status_offset = 18                      # +0x12, 5 is done
+error_offset = 32                       # +0x20, 0 is none
+entity_offset = 40                      # +0x28
 
-[natives.GET_FRAME_COUNT]
-id = "0x030EFF3E882056A7"
+[spawn.ped]                             # spawn.cpp, spawnPed()
+native = "VI_CREATE_PED_ASYNC"
+task_type = "0x50C400F33D4A0D55"
+template = ["@model", "@position", "@position_z", "@heading", 1, 0, 1, 0, 0, "0xFF0F0403", 1, 0, 0, "@task_token"]
 
-[natives.GET_ID_OF_THIS_THREAD]
-id = "0x9410969FAAADA3CB"
+[spawn.vehicle]                         # spawn.cpp, spawnVehicle()
+native = "VI_CREATE_VEHICLE_ASYNC"
+task_type = "0xB160382E3F59FF92"
+template = ["@model", 0, 0, "0xFFFFFFFF00000000", "@position", "@position_z", "@heading", "0x10100", 0, 0, "0xBF80000000000000", 0, 0, "@task_token"]
+
+[program]                               # spawn.cpp, programVia(), tokenFor() and resolveStrong()
+context_offset = 5240                   # thread block +0x1478
+getter_offset = 32                      # vtable +0x20: (context) returns the program
+strong_table_offset = 5232              # thread block +0x1470
+strong_slots_offset = 5648              # +0x1610
+strong_stride_offset = 5660             # +0x161C
+type_count_offset = 324                 # program +0x144
+type_table_offset = 328                 # program +0x148
+type_entry_size = 24                    # {module, ?, first token, end}
+type_module_records = 48                # module +0x30
+type_record_size = 136
+type_hash_offset = 16                   # record +0x10
+tls_slot_max = 128
+
+[models]                                # 64-bit keys
+sultan = "to measure"
+police = "to measure"
+player_ped = "to measure"
+
+[suppression]                           # the name of a native, once it is known
+ambient_peds = "to measure"
+ambient_traffic = "to measure"
+wanted_level = "to measure"
+story_triggers = "to measure"
+autosave = "to measure"
+
+[environment]                           # the name of a native, once it is known
+set_time_of_day = "to measure"
+set_weather = "to measure"
+
+[weather]                               # index on the wire = what the native takes, as "0x..."
+0 = "to measure"
 
 [seats]                               # metres right, forward, up from the vehicle origin, e.g. [-0.4, 0.2, 0.3]
 driver = "to measure"
 front_right = "to measure"
 rear_left = "to measure"
 rear_right = "to measure"
+
+[natives.PLAYER_PED_ID]
+id = "0x6471F11FF69D8A77"
+args_cells = 0
+returns_cells = 2
+confidence = "reference"
+source = "natives.h:4902"
+
+[natives.GET_FRAME_COUNT]
+id = "0x030EFF3E882056A7"
+args_cells = 0
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:2468"
+
+[natives.GET_ID_OF_THIS_THREAD]
+id = "0x9410969FAAADA3CB"
+args_cells = 0
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:5859"
+
+[natives.DOES_ENTITY_EXIST]
+id = "0xD1F0E9882BD42914"
+args_cells = 2
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:966"
+
+[natives.DELETE_ENTITY]
+id = "0x42E65B68B32C7387"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "natives.h:960"
+
+[natives.IS_ENTITY_DEAD]
+id = "0x18AFB44582A4E077"
+args_cells = 2
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:1082"
+
+[natives.GET_ENTITY_COORDS]
+id = "0x6C660BB25792A0F9"
+args_cells = 3
+returns_cells = 2
+confidence = "reference"
+source = "natives.h:990"
+
+[natives.GET_ENTITY_HEADING]
+id = "0x91D0AAF83DCF226A"
+args_cells = 2
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:994"
+
+[natives.GET_ENTITY_SPEED]
+id = "0x5ACC207E04945AEF"
+args_cells = 2
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:1020"
+
+[natives.GET_ENTITY_FORWARD_VECTOR]
+id = "0xA44F6468DBED263F"
+args_cells = 2
+returns_cells = 2
+confidence = "reference"
+source = "natives.h:992"
+
+[natives.SET_ENTITY_COORDS_NO_OFFSET]
+id = "0x53E25C7ADC65CCAE"
+args_cells = 8
+returns_cells = 0
+confidence = "reference"
+source = "natives.h:1152"
+
+[natives.SET_ENTITY_HEADING]
+id = "0xBA3B9AE430D463F9"
+args_cells = 3
+returns_cells = 0
+confidence = "reference"
+source = "natives.h:1158"
+
+[natives.GET_VEHICLE_PED_IS_USING]
+id = "0xE5D157829F6B52FE"
+args_cells = 3
+returns_cells = 2
+confidence = "reference"
+source = "natives.h:3505"
+
+[natives.GET_VEHICLE_PED_IS_ENTERING]
+id = "0x27C85A0306D96E51"
+args_cells = 3
+returns_cells = 2
+confidence = "reference"
+source = "natives.h:3503"
+
+[natives.IS_PED_IN_ANY_VEHICLE]
+id = "0xE2DA35F466854298"
+args_cells = 5
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:3571"
+
+[natives.GET_PED_IN_VEHICLE_SEAT]
+id = "0x8F49AC9944BF22DD"
+args_cells = 3
+returns_cells = 2
+confidence = "reference"
+source = "natives.h:7056"
+
+[natives.SET_PED_INTO_VEHICLE]
+id = "0x61E3F9C208A4F29D"
+args_cells = 5
+returns_cells = 0
+confidence = "reference"
+source = "natives.h:3775"
+
+[natives.GET_PED_DESIRED_MOVE_BLEND_RATIO]
+id = "0x357AEC127AE82B59"
+args_cells = 2
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:6202"
+
+[natives.IS_ENTITY_PLAYING_ANIM]
+id = "0x593B6EB7211B62A3"
+args_cells = 5
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:1094"
+
+[natives.GET_ENTITY_ANIM_CURRENT_TIME]
+id = "0x61D7758C9D8ADFC7"
+args_cells = 4
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:980"
+
+[natives.REQUEST_MODEL]
+id = "0x9DB903CF05D701C5"
+args_cells = 2
+returns_cells = 0
+confidence = "reference"
+source = "natives.h:6058"
+
+[natives.HAS_MODEL_LOADED]
+id = "0x622A2E49ED7C4747"
+args_cells = 1
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:6008"
+
+[natives.SET_MODEL_AS_NO_LONGER_NEEDED]
+id = "0xD742B065B5269106"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "natives.h:6068"
+
+[natives.VI_CREATE_PED_ASYNC]
+id = "0x84FAC91ED5FE7B56"
+args_cells = 14
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:3863"
+
+[natives.VI_CREATE_VEHICLE_ASYNC]
+id = "0xE964952958DEF7B3"
+args_cells = 14
+returns_cells = 1
+confidence = "reference"
+source = "natives.h:7406"

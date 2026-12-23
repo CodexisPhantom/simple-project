@@ -4,7 +4,6 @@ One file per game build, `data/builds/<build-id>.toml` (D12), holds that build's
 hashes, offsets, signatures and task tokens; the client selects the file at runtime from the PE
 timestamp plus a hash of the image, and refuses to start on an unknown build.
 
-The full schema and complete native table are defined in milestone M2. M1 spike 2 committed the
-first build file, `1794606036-7e4cf638cd8febe3.toml` for Xbox build 1.0.2.1, with
-`[identity]` and `[scan]` blocks measured in game and the three required tick native ids. M2-002 completes the
-schema and the native table.
+The schema is [game-adapter.md §7](../../docs/plan/game-adapter.md#7-build-data) and
+`crates/adapters/gta6/src/build_data.rs` reads it. `1794606036-7e4cf638cd8febe3.toml` is Xbox build
+1.0.2.1. A value nobody measured is written `"to measure"`.
