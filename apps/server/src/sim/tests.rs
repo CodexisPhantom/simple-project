@@ -19,6 +19,9 @@ use sixm_telemetry::metrics::Sample;
 
 use super::*;
 
+#[path = "tests/steady.rs"]
+mod steady;
+
 thread_local! {
     static COUNTING: Cell<bool> = const { Cell::new(false) };
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
@@ -32,6 +35,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if COUNTING.with(Cell::get) {
             ALLOCATIONS.with(|count| count.set(count.get() + 1));
+            steady::remember_the_first();
         }
         // SAFETY: forwarded unchanged from this allocator method.
         unsafe { System.alloc(layout) }
@@ -335,6 +339,10 @@ impl Bot {
                     let entity = sixm_common::EntityId::from_bits(entity);
                     self.replica.spawned(entity, kind, model).expect("room");
                 }
+                ControlMessage::EntityExit { entity } => {
+                    let entity = sixm_common::EntityId::from_bits(entity);
+                    self.replica.exited(entity).expect("a known entity");
+                }
                 other => self.heard.push(other),
             }
         }
@@ -379,44 +387,6 @@ impl Bot {
             } => Some((*server_tick, *client_tick)),
             _ => None,
         })
-    }
-}
-
-#[test]
-fn a_steady_tick_allocates_nothing() {
-    let registry = Registry::new();
-    let (mut simulation, joins) = simulation(&registry);
-    let mut bots = [1, 2].map(|session| Bot::join(&joins, session, simulation.metrics.dropped));
-
-    let (allocations, bots) = on_sim_thread(move || {
-        for tick in 0..=1_100 {
-            // The first ticks grow what is kept.
-            COUNTING.set(tick >= 100);
-            simulation.step(Tick(tick));
-            COUNTING.set(false);
-            for bot in &mut bots {
-                bot.listen();
-                bot.walk(Tick(tick));
-            }
-        }
-        (ALLOCATIONS.get(), bots)
-    });
-    assert_eq!(allocations, 0);
-    for (bot, session) in bots.iter().zip([1, 2]) {
-        let (server, own) = bot.time().expect("a TimeSync");
-        assert_eq!(server, 1_110 - 30 - session);
-        assert_eq!(own, server - 1, "the newest input the server has");
-        let heartbeats = bot
-            .heard
-            .iter()
-            .filter(|message| matches!(message, ControlMessage::TimeSync { .. }));
-        assert_eq!(heartbeats.count(), 36, "one per 30 ticks");
-        assert_eq!(bot.replica.own().count(), 1);
-        let other = bot.replica.remote().next().expect("the other one");
-        let Some((_, EntityState::Ped(ped))) = other.state else {
-            panic!("{other:?}");
-        };
-        assert!(ped.position[1] > 54.0, "{:?}", ped.position);
     }
 }
 

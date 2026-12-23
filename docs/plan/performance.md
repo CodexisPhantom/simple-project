@@ -47,7 +47,7 @@ are still requirements and a regression fails review. Measured in
 | B5 | criterion benches: validation, interest, delta encode, script tick with N entities | per-tick duration histogram, overrun counter, server console `perf` command | `sixm-bot` step-up test (below) |
 | B6 | criterion benches for encoded size per entity | bytes sent/received per session per second | `sixm-bot` step-up test |
 | B7 | criterion bench of the fast-path logic | carrier calls per frame counter (spike 3) | - |
-| B8 | counting allocator in a test build of the server tick | - | - |
+| B8 | `cargo test -p sixm-server steady_tick`: a counting allocator around the server tick, for 10 000 ticks and with 128 players; a failure prints where the first allocation was made | - | - |
 
 Benchmarks run on CI with a stored baseline (`benches/baseline/<target-triple>.json`, compared by
 `cargo xtask bench`). A reported regression must clear both the 10% threshold (initial, tune in M3)
@@ -56,6 +56,12 @@ nanosecond on sub-nanosecond benchmarks, so a percentage-only gate turns that no
 benchmark that clears both limits is a candidate; only the failing benchmarks are re-run once and
 the job fails only when the regression reproduces. A confirmed regression needs an explicit review
 note.
+
+Next to that relative limit each bench on a hot path has an absolute one in
+[benches/budgets.toml](../../benches/budgets.toml), the only place where these numbers are written. A
+bench fails when its mean is over its budget, twice, or when it has a budget and was not run. The
+hosted runners are slower than the machine the budgets are for: where that matters the file gives them
+a limit of their own (`runner_ns`), and the report still says that the budget is exceeded.
 
 ## M9 method: max players per process
 

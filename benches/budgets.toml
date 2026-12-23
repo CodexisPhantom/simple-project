@@ -1,0 +1,67 @@
+# What each benchmark may cost, in nanoseconds of its criterion mean. `cargo xtask bench` reads this
+# file and fails when a benchmark is over its budget, or has one and was not run. The documents of
+# the plan link here instead of repeating a number.
+#
+# `runner_ns` is the limit on the hosted CI runners, for the few benchmarks that are slower there than
+# on the machine the budget is for. The gate still prints that the budget itself is exceeded.
+
+# Wire format (networking.md §6, steps 2, 3, 6 and 7).
+[bitbuf_roundtrip]
+budget_ns = 10
+[quantize_roundtrip]
+budget_ns = 10
+["record/encode_ped_record"]
+budget_ns = 100
+["record/encode_vehicle_record"]
+budget_ns = 150
+["record/decode_record"]
+budget_ns = 60
+runner_ns = 90 # Runs on the Linux runner range from 39 to 53 ns.
+[send_datagram_1k]
+budget_ns = 400
+
+# The server tick, B5 (networking.md §6, steps 10 and 13 to 16).
+[world_tick_empty]
+budget_ns = 50_000
+["apply/apply_update"]
+budget_ns = 200
+[grid_nearest_64]
+budget_ns = 50_000
+[grid_nearest_64_crowded]
+budget_ns = 50_000
+[grid_nearest_64_of_4096]
+budget_ns = 50_000
+[grid_nearest_64_of_4096_crowded]
+budget_ns = 50_000
+[interest_select_2048]
+budget_ns = 50_000
+[interest_select_2048_crowded]
+budget_ns = 50_000
+[validate_update]
+budget_ns = 200
+[snapshot_build_128]
+budget_ns = 1_500_000
+runner_ns = 3_000_000 # Runs on the Linux runner range from 1.39 to 1.94 ms.
+
+# The client frame, B1 (networking.md §6, steps 17 and 19).
+[client_frame_80_entities]
+budget_ns = 1_000_000
+[interp_sample]
+budget_ns = 100
+
+# Telemetry (observability.md §2.4 and P6).
+["log_hot_path/disabled_callsite"]
+budget_ns = 5
+["log_hot_path/enabled_info"]
+budget_ns = 150
+runner_ns = 400 # Runners have measured 193 ns on Linux and 357 ns on Windows.
+["metrics_record/counter/add"]
+budget_ns = 20
+["metrics_record/histogram/record"]
+budget_ns = 40
+["position_log_write/sample_encode"]
+budget_ns = 100
+["position_log_write/sample_encode_x10"]
+budget_ns = 1_000
+["record_write/ring_push_640"]
+budget_ns = 200

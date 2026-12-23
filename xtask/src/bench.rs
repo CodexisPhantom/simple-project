@@ -4,10 +4,11 @@
 //! This module reads the mean point estimate (nanoseconds) from each benchmark,
 //! compares it with `benches/baseline/<target-triple>.json`, and flags a regression
 //! only when it exceeds both the configured percentage limit and the absolute
-//! noise floor. Candidate regressions are re-run once and must reproduce before
-//! the gate fails.
+//! noise floor. Next to that relative limit each benchmark of `benches/budgets.toml`
+//! has an absolute one ([`budget`]). Candidates for either failure are re-run once
+//! and must reproduce before the gate fails.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,13 @@ use std::process::Command;
 
 use anyhow::{Context, bail, ensure};
 use serde_json::Value;
+
+use budget::BudgetCheck;
+
+mod budget;
+
+/// Set to 1 by the CI bench job: this is a hosted runner, not the machine the budgets are for.
+const RUNNER_VARIABLE: &str = "SIXM_BENCH_ALLOW_BUDGET_EXCESS";
 
 /// Default maximum allowed regression, in percent.
 pub const DEFAULT_MAX_REGRESSION_PERCENT: f64 = 10.0;
@@ -28,11 +36,13 @@ pub const DEFAULT_MAX_REGRESSION_PERCENT: f64 = 10.0;
 pub const DEFAULT_MIN_REGRESSION_NS: f64 = 2.0;
 
 const HELP: &str = "usage: cargo xtask bench [options]\n\n\
-Compare criterion benchmark results against the stored baseline.\n\
+Compare criterion benchmark results against the stored baseline and the budgets.\n\
 The baseline is benches/baseline/<target-triple>.json; criterion writes\n\
 its latest estimates under target/criterion. A benchmark is a regression\n\
 only when it exceeds both the percentage limit and the absolute noise\n\
-floor; candidate regressions are re-run once and must reproduce.\n\n\
+floor. A benchmark also fails when its mean is over its budget in\n\
+benches/budgets.toml, or has a budget and was not run. Candidates are\n\
+re-run once and must reproduce.\n\n\
 options:\n\
   --max-regression <PERCENT>  fail when a benchmark's mean point estimate grows by more\n\
                               than PERCENT over the baseline (default: 10 percent)\n\
@@ -79,10 +89,6 @@ pub struct Report {
 impl Report {
     pub fn regressions(&self) -> impl Iterator<Item = &BenchmarkComparison> {
         self.compared.iter().filter(|benchmark| benchmark.regressed)
-    }
-
-    pub fn has_regressions(&self) -> bool {
-        self.regressions().next().is_some()
     }
 }
 
@@ -138,13 +144,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         options.min_regression_ns,
     );
 
-    if report.has_regressions() {
-        let candidates = report
-            .regressions()
-            .map(|benchmark| benchmark.benchmark.clone())
-            .collect::<Vec<_>>();
+    let budgets = budget::read(&root.join("benches").join("budgets.toml"))?;
+    let is_runner = std::env::var(RUNNER_VARIABLE).is_ok_and(|value| value == "1");
+    let mut checks = budget::check(&estimates, &budgets, is_runner);
+
+    let candidates = candidates(&report, &checks);
+    if !candidates.is_empty() {
         println!(
-            "re-running {} candidate regression(s) once: {}",
+            "re-running {} candidate(s) once: {}",
             candidates.len(),
             candidates.join(", ")
         );
@@ -156,32 +163,47 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             options.min_regression_ns,
         );
         confirm_regressions(&mut report, &rerun_report);
+        budget::confirm(&mut checks, &rerun_estimates);
     }
 
     print_report(&report);
-
-    if report.has_regressions() {
-        let regressions = report
-            .regressions()
-            .map(|benchmark| {
-                format!(
-                    "{} ({:+.2}%, limit {})",
-                    benchmark.benchmark,
-                    benchmark.change_percent,
-                    format_percent(report.max_regression_percent)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        bail!(
-            "{} benchmark(s) regressed by more than {} and at least {:.2} ns: {regressions}",
-            report.regressions().count(),
-            format_percent(report.max_regression_percent),
-            report.min_regression_ns
-        );
+    for check in &checks {
+        println!("{check}");
     }
 
+    let failures = failures(&report, &checks);
+    ensure!(
+        failures.is_empty(),
+        "{} finding(s):\n  {}",
+        failures.len(),
+        failures.join("\n  ")
+    );
     Ok(())
+}
+
+/// The benchmarks to run again: regressed or over their budget, each once.
+fn candidates(report: &Report, checks: &[BudgetCheck]) -> Vec<String> {
+    let regressed = report.regressions().map(|found| &found.benchmark);
+    let over = checks.iter().filter(|check| check.is_over());
+    let all: BTreeSet<&String> = regressed
+        .chain(over.map(|check| &check.benchmark))
+        .collect();
+    all.into_iter().cloned().collect()
+}
+
+/// What fails the gate, one line each that says which of the two limits it broke.
+fn failures(report: &Report, checks: &[BudgetCheck]) -> Vec<String> {
+    let regressed = report.regressions().map(|benchmark| {
+        format!(
+            "{}: REGRESSED {:+.2}% over its baseline of {:.2} ns (limit {})",
+            benchmark.benchmark,
+            benchmark.change_percent,
+            benchmark.baseline_ns,
+            format_percent(report.max_regression_percent)
+        )
+    });
+    let failed = checks.iter().filter(|check| check.has_failed());
+    regressed.chain(failed.map(ToString::to_string)).collect()
 }
 
 fn parse_args(args: &[String]) -> anyhow::Result<Options> {
@@ -647,14 +669,21 @@ fn display_relative(root: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_MAX_REGRESSION_PERCENT, DEFAULT_MIN_REGRESSION_NS, HELP, Options, benchmark_id,
-        candidate_filter, compare, confirm_regressions, parse_args, parse_host_triple,
-        read_baseline, read_estimate, read_estimates, write_baseline,
+        DEFAULT_MAX_REGRESSION_PERCENT, DEFAULT_MIN_REGRESSION_NS, HELP, Options, Report,
+        benchmark_id, budget, candidate_filter, candidates, compare, confirm_regressions, failures,
+        parse_args, parse_host_triple, read_baseline, read_estimate, read_estimates,
+        write_baseline,
     };
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    impl Report {
+        fn has_regressions(&self) -> bool {
+            self.regressions().next().is_some()
+        }
+    }
 
     struct TempDir {
         path: PathBuf,
@@ -950,6 +979,35 @@ mod tests {
         );
         confirm_regressions(&mut report, &rerun);
         assert!(report.has_regressions());
+    }
+
+    /// A benchmark far under its budget still fails when it regresses, and the other way round.
+    #[test]
+    fn a_failure_says_which_limit_it_broke() {
+        let entry = |name: &str, ns| (name.to_owned(), ns);
+        let baseline = BTreeMap::from([entry("a", 100.0), entry("b", 100.0), entry("c", 100.0)]);
+        let current = BTreeMap::from([entry("a", 115.0), entry("b", 105.0), entry("c", 200.0)]);
+        let budget = |budget_ns| budget::Budget {
+            budget_ns,
+            runner_ns: None,
+        };
+        let budgets = BTreeMap::from([
+            ("a".to_owned(), budget(1_000.0)),
+            ("b".to_owned(), budget(102.0)),
+            ("c".to_owned(), budget(150.0)),
+        ]);
+        let report = compare(&current, &baseline, 10.0, DEFAULT_MIN_REGRESSION_NS);
+        let checks = budget::check(&current, &budgets, false);
+        assert_eq!(candidates(&report, &checks), ["a", "b", "c"]);
+        assert_eq!(
+            failures(&report, &checks),
+            [
+                "a: REGRESSED +15.00% over its baseline of 100.00 ns (limit 10%)",
+                "c: REGRESSED +100.00% over its baseline of 100.00 ns (limit 10%)",
+                "b: 105.00 ns of a budget of 102 ns, OVER BUDGET (limit 102 ns)",
+                "c: 200.00 ns of a budget of 150 ns, OVER BUDGET (limit 150 ns)",
+            ]
+        );
     }
 
     #[test]
