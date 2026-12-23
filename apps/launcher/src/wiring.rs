@@ -23,7 +23,7 @@ use crate::config::{Settings, SettingsFile, Unread};
 use crate::error::Error;
 use crate::screens::connect;
 use crate::screens::home::{self, Known};
-use crate::ui::{App, Ask, Place, Problem, Question, Screen, Texts, Trouble};
+use crate::ui::{App, Ask, Notice, Place, Problem, Question, Screen, Texts, Trouble, Waits};
 use crate::wiring::trip::{Goal, Journey};
 
 /// Opens the window and stays until it is closed.
@@ -197,6 +197,14 @@ impl Shell {
         }
     }
 
+    /// Says what goes on, or that it is over.
+    fn wait(&self, change: impl FnOnce(&mut Waits)) {
+        let app = self.app();
+        let mut waits = app.get_waits();
+        change(&mut waits);
+        app.set_waits(waits);
+    }
+
     /// Learns something about the versions, and shows them.
     fn show_versions(&self, learn: impl FnOnce(&mut Known)) {
         let versions = {
@@ -283,6 +291,10 @@ impl Shell {
         self.app().set_is_game_wrong(!is_file);
         if is_file {
             self.change(|it| it.game.exe = path);
+            // The settings screen says it when nothing can be saved.
+            if !self.app().get_is_read_only() {
+                self.app().set_notice(Notice::GameSaved);
+            }
         }
     }
 

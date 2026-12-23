@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Page, Group, Fact, Words, Quiet, Head, Button, Weight, Field, Press, Tone, Mark, Line } from "parts.slint";
+import { Page, Group, Fact, Words, Quiet, Head, Button, Weight, Field, Press, Tone, Mark, Line, Waiting } from "parts.slint";
 import { Layer, LayerState, Candidate } from "types.slint";
 import { Texts } from "texts.slint";
 
@@ -41,6 +41,8 @@ export component Setup inherits Page {
     in property <Layer> layer;
     in property <[Candidate]> found;
     in property <bool> is-searching;
+    // Looks into the folder below.
+    in property <bool> is-looking;
     // The folder holds what more than one layer has.
     in property <bool> is-ambiguous;
     in-out property <string> folder;
@@ -121,7 +123,7 @@ export component Setup inherits Page {
             text: @tr("The files in this folder fit more than one. Choose the one you installed.");
             wrap: word-wrap;
         }
-        if root.is-searching: Quiet {
+        if root.is-searching: Waiting {
             text: @tr("Looking in your programs, on the desktop and in your downloads.");
         }
         if !root.is-searching && root.found.length == 0: Quiet {
@@ -163,8 +165,9 @@ export component Setup inherits Page {
             }
             Button {
                 height: 44px;
-                text: @tr("Look there");
-                enabled: root.folder != "";
+                text: root.is-looking ? @tr("Looking") : @tr("Look there");
+                is-busy: root.is-looking;
+                enabled: root.folder != "" && !root.is-looking;
                 clicked => {
                     root.look-into(root.folder);
                 }
