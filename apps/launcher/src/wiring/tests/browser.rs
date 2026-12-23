@@ -1,13 +1,11 @@
 //! The list of servers, from services that listen on this machine.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
 use std::sync::mpsc::{Receiver, channel};
-use std::thread;
 
 use sixm_proto::{PROTOCOL, encode_version};
 use sixm_security::listing::{LISTINGS_PER_PAGE, Listing, ListingPage};
 
+use super::http::{Asked, Services};
 use super::*;
 use crate::ui::{Filter, ListTrouble};
 
@@ -29,41 +27,28 @@ fn server(number: usize) -> Listing {
     }
 }
 
-/// Answers `requests` requests and is gone. Sends the head of every one.
-fn services(requests: usize) -> (String, Receiver<String>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-    let address = format!("http://{}", listener.local_addr().expect("an address"));
+/// Lists [`SERVERS`] servers, and sends what it was asked.
+fn services() -> (Services, Receiver<Asked>) {
     let (send, asked) = channel();
-    thread::spawn(move || {
-        for _ in 0..requests {
-            let (stream, _) = listener.accept().expect("a launcher");
-            let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
-            let head: Vec<_> = lines.by_ref().take_while(|it| !it.is_empty()).collect();
-            let page = head[0].split_once("page=").expect("a page").1;
-            let page: usize = page.split([' ', '&']).next().unwrap().parse().unwrap();
-            let first = page * LISTINGS_PER_PAGE;
-            let body = ListingPage {
-                servers: (first..SERVERS.min(first + LISTINGS_PER_PAGE))
-                    .map(server)
-                    .collect(),
-                has_more: first + LISTINGS_PER_PAGE < SERVERS,
-            };
-            let body = body.encode();
-            let head_of_answer = format!(
-                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                body.len()
-            );
-            (&stream)
-                .write_all(&[head_of_answer.as_bytes(), &body].concat())
-                .expect("sent");
-            send.send(head.join("\n").to_lowercase())
-                .expect("the test runs");
-        }
+    let services = Services::new(move |it| {
+        let page = it.path.split_once("page=").expect("a page").1;
+        let page: usize = page.split('&').next().unwrap().parse().unwrap();
+        let first = page * LISTINGS_PER_PAGE;
+        let answer = ListingPage {
+            servers: (first..SERVERS.min(first + LISTINGS_PER_PAGE))
+                .map(server)
+                .collect(),
+            has_more: first + LISTINGS_PER_PAGE < SERVERS,
+        };
+        let (path, head) = (it.path.clone(), it.head.clone());
+        let body = String::new();
+        let _ = send.send(Asked { path, head, body });
+        (200, answer.encode())
     });
-    (address, asked)
+    (services, asked)
 }
 
-fn with_services(app: &App, folder: &Path, address: &str) -> Rc<Shell> {
+pub fn with_services(app: &App, folder: &Path, address: &str) -> Rc<Shell> {
     let settings = format!("schema = 1\n\n[services]\nbase_url = \"{address}\"\n");
     fs::write(folder.join("config.toml"), settings).expect("a file");
     Shell::new(app, places(folder))
@@ -85,9 +70,9 @@ fn a_launcher_without_services_has_no_list() {
 #[test]
 fn the_list_grows_page_by_page_and_needs_no_account() {
     let folder = folder("servers");
-    let (address, asked) = services(4);
+    let (services, asked) = services();
     let (app, window) = open();
-    let shell = with_services(&app, &folder, &address);
+    let shell = with_services(&app, &folder, &services.address);
     assert!(app.get_can_browse());
 
     app.invoke_go(Screen::Browser);
@@ -97,13 +82,13 @@ fn the_list_grows_page_by_page_and_needs_no_account() {
     assert_eq!(shown.servers.row_count(), 50);
     assert!(shown.has_more);
     assert!(!app.get_waits().servers);
-    let head = asked.recv().expect("a request");
+    let first = asked.recv().expect("a request");
     let protocol = encode_version(PROTOCOL);
-    assert!(
-        head.starts_with(&format!("get /v1/servers?page=0&protocol={protocol} ")),
-        "{head}"
+    assert_eq!(
+        first.path,
+        format!("/v1/servers?page=0&protocol={protocol}")
     );
-    assert!(!head.contains("authorization"), "{head}");
+    assert!(!first.head.contains("authorization"), "{}", first.head);
 
     // The end of the list gets the next page, and the last one is the end.
     for rows in [100, SERVERS] {
@@ -130,10 +115,11 @@ fn the_list_grows_page_by_page_and_needs_no_account() {
     app.invoke_list_servers();
     shell.finish_jobs();
     assert_eq!(app.get_servers().servers.row_count(), 50);
-    let last = asked.iter().take(3).last().expect("a request");
-    assert!(last.starts_with("get /v1/servers?page=0&name=a%26b "));
+    let last = asked.try_iter().last().expect("a request");
+    assert_eq!(last.path, "/v1/servers?page=0&name=a%26b");
 
     // The services are gone now. The pages that are there stay, and no row of an old filter does.
+    services.stop();
     app.invoke_more_servers();
     shell.finish_jobs();
     let shown = app.get_servers();

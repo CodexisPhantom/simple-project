@@ -68,6 +68,37 @@ export struct Filter {
     by-name: bool,
 }
 
+export enum AccountState {
+    out,
+    // Asks whether the session of the last time still holds.
+    checking,
+    signed-in,
+    // It does not.
+    over,
+    // Nobody answers.
+    offline,
+}
+
+export struct Account {
+    state: AccountState,
+    email: string,
+    // A day.
+    until: string,
+    // The next start of the launcher still knows.
+    is-kept: bool,
+}
+
+export enum AccountPage { closed, sign-in, register, confirm, forgot, reset, signed-in }
+
+export struct AccountForm {
+    name: string,
+    email: string,
+    password: string,
+    code: string,
+}
+
+export enum AccountTrouble { none, wrong, bad-code, bad-email, weak-password, bad-name, busy, offline, refused }
+
 // What the user looks for among the folders.
 export enum Wanted { none, layer, game }
 
@@ -105,6 +136,8 @@ export struct Waits {
     updates: bool,
     // Asks the services for a page of servers.
     servers: bool,
+    // Asks them something about the account.
+    account: bool,
 }
 
 // What has just happened, where nothing else shows it.
