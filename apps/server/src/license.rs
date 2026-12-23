@@ -2,10 +2,10 @@
 
 use std::io::{BufRead, Write};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use sixm_security::services::ServicesClient;
 use sixm_security::{DeveloperReason, LicenseClaims, LicenseFile, PublicKeySet, ServerIdentity};
+use sixm_telemetry::{Clock, SystemClock};
 use zeroize::Zeroizing;
 
 /// A certificate that was checked, and the keys it was checked with.
@@ -19,8 +19,7 @@ pub struct Checked {
 
 /// The Unix time in seconds.
 pub fn unix_now() -> u64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    now.unwrap_or_default().as_secs()
+    u64::try_from(SystemClock.unix_ms() / 1000).unwrap_or_default()
 }
 
 /// Checks the certificate with the keys of this build. If another one signed it, the services may
