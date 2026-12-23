@@ -1073,9 +1073,10 @@ pub fn discover(poll: Duration, attempts: u32) -> Result<GameImage>;
 
 // detour.rs
 pub struct Detour { /* trampoline */ }
-impl Detour { pub fn original(&self) -> *const (); }
-pub fn install(target: *const (), hook: *const ()) -> Result<&'static Detour>;
-pub fn remove(detour: &'static Detour) -> Result<()>;
+impl Detour { pub fn original(&self) -> usize; }
+/// `original` is written before the hook gets its first call. One detour per target.
+pub unsafe fn install(target: *const (), hook: *const (), original: &AtomicUsize) -> Result<&'static Detour>;
+pub unsafe fn remove(detour: &'static Detour) -> Result<()>;
 
 // tick.rs
 pub struct Carrier {
