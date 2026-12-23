@@ -1,0 +1,79 @@
+import { Theme } from "theme.slint";
+import { Page, Group, Words, Quiet, Button, Weight, Field } from "parts.slint";
+import { Place } from "types.slint";
+import { PlaceRow } from "home.slint";
+
+export component Connect inherits Page {
+    in property <string> usual-port;
+    in property <[Place]> recent;
+    in-out property <string> address;
+    in property <bool> is-wrong;
+    callback connect(string);
+    callback star(string);
+    callback forget-recent();
+
+    title: @tr("Servers");
+
+    public function start-typing() {
+        field.focus();
+    }
+
+    Group {
+        title: @tr("Go to an address");
+        HorizontalLayout {
+            spacing: 10px;
+            field := Field {
+                label: @tr("Server address");
+                placeholder: "play.example.net";
+                text <=> root.address;
+                is-wrong: root.is-wrong;
+                accepted => {
+                    root.connect(root.address);
+                }
+            }
+            Button {
+                height: 44px;
+                text: @tr("Connect");
+                weight: Weight.main;
+                enabled: root.address != "";
+                clicked => {
+                    root.connect(root.address);
+                }
+            }
+        }
+        Quiet {
+            text: root.is-wrong ? @tr("Write a name or an IP address, like play.example.net or 192.0.2.10:30210.")
+                : @tr("Without a port the launcher uses {}.", root.usual-port);
+            color: root.is-wrong ? Theme.stop : Theme.quiet;
+            wrap: word-wrap;
+        }
+    }
+
+    Group {
+        title: @tr("Your servers");
+        if root.recent.length == 0: Quiet {
+            text: @tr("Servers you have been on, and the ones with a star, appear here.");
+        }
+        VerticalLayout {
+            for place in root.recent: PlaceRow {
+                place: place;
+                clicked => {
+                    root.connect(place.address);
+                }
+                starred => {
+                    root.star(place.address);
+                }
+            }
+        }
+        if root.recent.length > 0: HorizontalLayout {
+            alignment: start;
+            Button {
+                text: @tr("Clear the list");
+                weight: Weight.bare;
+                clicked => {
+                    root.forget-recent();
+                }
+            }
+        }
+    }
+}

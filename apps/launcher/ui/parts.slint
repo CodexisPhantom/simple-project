@@ -1,0 +1,477 @@
+// What the screens are made of. All of it works with the keyboard: Tab reaches it, Enter or Space
+// uses it, and a white line shows where the focus is.
+
+import { Theme } from "theme.slint";
+
+export enum Tone { calm, good, warn, bad }
+
+export enum Weight { main, plain, bare, danger }
+
+// The shape a state has beside its colour, so that nobody has to tell green from red.
+export component Mark inherits Rectangle {
+    in property <Tone> tone;
+    width: 12px;
+    height: 12px;
+    if root.tone == Tone.good: Path {
+        stroke: Theme.go;
+        stroke-width: 2.5px;
+        fill: transparent;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 1 6.5 L 4.5 10 L 11 2.5";
+    }
+    if root.tone == Tone.warn: Path {
+        fill: Theme.amber;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 6 0 L 12 6 L 6 12 L 0 6 Z";
+    }
+    if root.tone == Tone.bad: Path {
+        fill: Theme.stop;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 3.5 0 L 8.5 0 L 12 3.5 L 12 8.5 L 8.5 12 L 3.5 12 L 0 8.5 L 0 3.5 Z";
+    }
+    if root.tone == Tone.calm: Rectangle {
+        y: 5px;
+        height: 2px;
+        background: Theme.faint;
+    }
+}
+
+export component Words inherits Text {
+    font-family: Theme.font;
+    font-size: Theme.body-size;
+    color: Theme.text;
+}
+
+export component Quiet inherits Words {
+    font-size: Theme.small-size;
+    color: Theme.quiet;
+}
+
+export component Title inherits Words {
+    font-size: Theme.title-size;
+    font-weight: 700;
+    accessible-role: AccessibleRole.text;
+}
+
+export component Head inherits Words {
+    font-size: Theme.head-size;
+    font-weight: 700;
+}
+
+component Focus inherits Rectangle {
+    in property <bool> shown;
+    border-radius: Theme.radius + 3px;
+    border-width: root.shown ? 2px : 0px;
+    border-color: Theme.white;
+}
+
+// Something to press: the behaviour, without a look.
+export component Press inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <string> label;
+    in property <length> round: Theme.radius;
+    out property <bool> is-hovered: touch.has-hover && root.enabled;
+    out property <bool> is-pressed: touch.pressed && root.enabled;
+    out property <bool> is-focused: scope.has-focus;
+    callback clicked();
+
+    forward-focus: scope;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+
+    @children
+
+    Focus {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        shown: root.is-focused;
+        border-radius: root.round + 3px;
+    }
+}
+
+export component Button inherits Press {
+    in property <string> text;
+    in property <Weight> weight: Weight.plain;
+    // On a green sign.
+    in property <bool> on-sign;
+    in property <bool> tall;
+
+    label: root.text;
+    height: root.tall ? 48px : 36px;
+    min-width: words.preferred-width + (root.tall ? 56px : 32px);
+    horizontal-stretch: 0;
+    border-radius: Theme.radius;
+    opacity: root.enabled ? 1 : 0.45;
+    background: root.weight == Weight.main && root.on-sign ? (root.is-hovered ? #dcebe5 : Theme.white)
+        : root.weight == Weight.main ? (root.is-hovered ? Theme.sign-hover : Theme.sign)
+        : root.weight == Weight.danger ? (root.is-hovered ? #b83c36 : Theme.stop-fill)
+        : root.weight == Weight.plain ? (root.is-hovered ? Theme.line : Theme.hover)
+        : root.is-hovered ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+
+    words := Words {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 + 1px;
+        width: min(self.preferred-width, parent.width - 16px);
+        text: root.text;
+        overflow: elide;
+        font-size: root.tall ? 17px : Theme.body-size;
+        font-weight: root.weight == Weight.bare ? 600 : 700;
+        color: root.weight == Weight.main && root.on-sign ? Theme.sign
+            : root.weight == Weight.main || root.weight == Weight.danger ? Theme.white
+            : Theme.text;
+    }
+}
+
+export component Field inherits Rectangle {
+    in property <string> placeholder;
+    in property <string> label;
+    in-out property <string> text <=> input.text;
+    in property <bool> is-wrong;
+    callback accepted();
+
+    height: 44px;
+    border-radius: Theme.radius;
+    background: Theme.shoulder;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: root.is-wrong ? Theme.stop : input.has-focus ? Theme.white : #56626a;
+    forward-focus: input;
+
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            input.focus();
+        }
+    }
+
+    input := TextInput {
+        x: 14px;
+        width: parent.width - 28px;
+        height: parent.height;
+        vertical-alignment: center;
+        font-family: Theme.font;
+        font-size: 17px;
+        color: Theme.text;
+        single-line: true;
+        selection-background-color: Theme.sign;
+        selection-foreground-color: Theme.white;
+        accessible-role: AccessibleRole.text-input;
+        accessible-label: root.label;
+        accessible-placeholder-text: root.placeholder;
+        accepted => {
+            root.accepted();
+        }
+    }
+
+    if input.text == "": Words {
+        x: 14px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.placeholder;
+        font-size: 17px;
+        color: Theme.faint;
+    }
+}
+
+export component Switch inherits Press {
+    in property <string> text;
+    in property <string> note;
+    in property <bool> checked;
+
+    label: root.text;
+    min-height: max(44px, layout.min-height + 16px);
+    accessible-role: AccessibleRole.switch;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+
+    layout := HorizontalLayout {
+        y: 8px;
+        height: parent.height - 16px;
+        spacing: 24px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Words {
+                text: root.text;
+            }
+            if root.note != "": Quiet {
+                text: root.note;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Rectangle {
+                width: 44px;
+                height: 24px;
+                border-radius: 12px;
+                border-width: root.checked ? 0px : 2px;
+                border-color: Theme.faint;
+                background: root.checked ? Theme.sign-hover : transparent;
+                Rectangle {
+                    x: root.checked ? 23px : 5px;
+                    y: root.checked ? 3px : 5px;
+                    width: root.checked ? 18px : 14px;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: root.checked ? Theme.white : Theme.quiet;
+                    animate x { duration: Theme.quick; easing: ease-out; }
+                }
+            }
+        }
+    }
+}
+
+// One of a few, all of them in sight.
+export component Choice inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    callback chosen(int);
+
+    height: 36px;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius;
+    background: Theme.shoulder;
+    HorizontalLayout {
+        for option[index] in root.options: Press {
+            label: option;
+            accessible-role: AccessibleRole.radio-button;
+            accessible-checkable: true;
+            accessible-checked: index == root.current;
+            border-radius: Theme.radius;
+            min-width: words.preferred-width + 36px;
+            background: index == root.current ? Theme.line : transparent;
+            words := Words {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2 + 1px;
+                text: option;
+                font-weight: index == root.current ? 700 : 400;
+                color: index == root.current ? Theme.text : Theme.quiet;
+            }
+            clicked => {
+                if index != root.current {
+                    root.chosen(index);
+                }
+            }
+        }
+    }
+}
+
+// A screen comes up out of the dark instead of jumping in.
+export component Arriving inherits Rectangle {
+    private property <bool> is-in;
+    opacity: root.is-in ? 1 : 0;
+    animate opacity { duration: 180ms; easing: ease-out; }
+    init => {
+        root.is-in = true;
+    }
+}
+
+// A page that scrolls when the window is small.
+export component Page inherits Arriving {
+    in property <string> title;
+    flick := Flickable {
+        width: root.width;
+        height: root.height;
+        content-height: max(root.height, body.preferred-height);
+        body := VerticalLayout {
+            width: flick.width;
+            padding: Theme.page;
+            padding-top: 12px;
+            spacing: 24px;
+            alignment: start;
+            if root.title != "": Title {
+                text: root.title;
+            }
+            @children
+        }
+    }
+    if flick.content-height > flick.height + 1px: Rectangle {
+        x: parent.width - 8px;
+        y: -flick.content-y * (flick.height / flick.content-height) + 2px;
+        width: 4px;
+        height: flick.height * (flick.height / flick.content-height) - 4px;
+        border-radius: 2px;
+        background: Theme.line;
+    }
+}
+
+export component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: 10px;
+    if root.title != "": Head {
+        text: root.title;
+    }
+    @children
+}
+
+export component Line inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+// A name, and what it is right now.
+export component Fact inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> value;
+    in property <string> note;
+    in property <Tone> tone: Tone.calm;
+    in property <string> action;
+    callback acted();
+
+    min-height: 36px;
+    spacing: 12px;
+    Quiet {
+        width: 132px;
+        text: root.name;
+        font-size: Theme.body-size;
+        vertical-alignment: center;
+    }
+    Words {
+        horizontal-stretch: 1;
+        text: root.value;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.note != "": HorizontalLayout {
+        horizontal-stretch: 0;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Mark {
+                tone: root.tone;
+            }
+        }
+        Quiet {
+            horizontal-stretch: 0;
+            text: root.note;
+            vertical-alignment: center;
+            color: root.tone == Tone.bad ? Theme.stop : root.tone == Tone.warn ? Theme.amber : Theme.quiet;
+        }
+    }
+    if root.action != "": VerticalLayout {
+        alignment: center;
+        Button {
+            height: 30px;
+            text: root.action;
+            clicked => {
+                root.acted();
+            }
+        }
+    }
+}
+
+component Plate inherits Rectangle {
+    background: Theme.sign;
+    border-radius: 14px;
+    Rectangle {
+        x: 5px;
+        y: 5px;
+        width: parent.width - 10px;
+        height: parent.height - 10px;
+        border-radius: 10px;
+        border-width: 2px;
+        border-color: Theme.white;
+    }
+    @children
+}
+
+// The guide sign over the road. A port that is not the usual one stands on a tab above it, like the
+// number of an exit.
+export component Sign inherits Rectangle {
+    in property <string> port;
+    in property <length> board: 128px;
+    height: root.board + (root.port != "" ? 36px : 0px);
+
+    if root.port != "": Plate {
+        x: parent.width - self.width - 28px;
+        y: 0px;
+        width: exit.preferred-width + 48px;
+        height: 42px;
+        exit := Words {
+            x: 24px;
+            y: 1px;
+            height: parent.height;
+            vertical-alignment: center;
+            text: @tr("Port {}", root.port);
+            color: Theme.white;
+            font-weight: 700;
+        }
+    }
+    Plate {
+        x: 0px;
+        y: parent.height - self.height;
+        width: parent.width;
+        height: root.board;
+        @children
+    }
+}
+
+// The route marker with our number.
+export component Shield inherits Rectangle {
+    in property <length> size: 40px;
+    width: root.size;
+    height: root.size;
+    Path {
+        fill: Theme.white;
+        viewbox-width: 40;
+        viewbox-height: 40;
+        commands: "M 8 2 Q 14 5 20 2 Q 26 5 32 2 L 37 8 Q 33 14 36 21 Q 38 32 20 39 Q 2 32 4 21 Q 7 14 3 8 Z";
+    }
+    Path {
+        fill: Theme.sign;
+        viewbox-width: 40;
+        viewbox-height: 40;
+        commands: "M 9 5 Q 14.5 7.5 20 5 Q 25.5 7.5 31 5 L 34 8.5 Q 30.5 14.5 33.3 21.5 Q 35 30 20 36 Q 5 30 6.7 21.5 Q 9.5 14.5 6 8.5 Z";
+    }
+    Words {
+        width: parent.width;
+        height: parent.height;
+        y: root.size * 0.02;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        text: "6";
+        font-size: root.size * 0.58;
+        font-weight: 700;
+        color: Theme.white;
+    }
+}
+
+export component Arrow inherits Path {
+    width: 22px;
+    height: 22px;
+    viewbox-width: 22;
+    viewbox-height: 22;
+    fill: Theme.white;
+    commands: "M 2 9 L 13 9 L 8.5 4.5 L 11.5 1.5 L 21 11 L 11.5 20.5 L 8.5 17.5 L 13 13 L 2 13 Z";
+}

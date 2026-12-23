@@ -1,0 +1,465 @@
+// The window: the road behind everything, the menu on the left, the screen beside it, and a question
+// over them when there is one.
+
+import { Theme } from "theme.slint";
+import { Words, Quiet, Head, Press, Mark, Shield, Tone } from "parts.slint";
+import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile } from "types.slint";
+import { Texts } from "texts.slint";
+import { Home } from "home.slint";
+import { Scene } from "scene.slint";
+import { Connect } from "connect.slint";
+import { Setup } from "setup.slint";
+import { Settings } from "settings.slint";
+import { Progress } from "progress.slint";
+import { Diagnostics, StatusFact } from "diagnostics.slint";
+import { TroubleDialog, AskDialog } from "dialog.slint";
+
+export { Theme, Texts, Screen, LayerState, Problem, Question }
+
+component Exit inherits Press {
+    in property <string> text;
+    in property <bool> is-here;
+    label: root.text;
+    height: 40px;
+    border-radius: Theme.radius;
+    background: root.is-here ? Theme.hover : root.is-hovered ? Theme.raised : transparent;
+    accessible-role: AccessibleRole.tab;
+    accessible-item-selected: root.is-here;
+    if root.is-here: Rectangle {
+        x: 0px;
+        y: 10px;
+        width: 4px;
+        height: 20px;
+        border-radius: 2px;
+        background: Theme.go;
+    }
+    Words {
+        x: 18px;
+        height: parent.height;
+        y: 1px;
+        vertical-alignment: center;
+        text: root.text;
+        font-weight: root.is-here ? 700 : 400;
+        color: root.is-here ? Theme.text : Theme.quiet;
+    }
+}
+
+// One of the three buttons of the window, drawn with thin lines like the ones of the system.
+component WindowButton inherits Press {
+    in property <string> lines;
+    in property <bool> closes;
+    width: 44px;
+    height: 32px;
+    round: 0px;
+    background: !root.is-hovered ? transparent : root.closes ? #c42b1c : Theme.hover;
+    Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        stroke: root.is-hovered ? Theme.white : Theme.quiet;
+        stroke-width: 1px;
+        fill: transparent;
+        commands: root.lines;
+    }
+}
+
+// The bar of the window. It has no colour and no title, so the road begins at the edge; everything
+// beside the buttons moves the window.
+component Bar inherits Rectangle {
+    in property <bool> is-maximized;
+    callback minimize();
+    callback maximize();
+    callback close();
+    height: 32px;
+    HorizontalLayout {
+        WindowMoveArea {
+            horizontal-stretch: 1;
+            TouchArea {
+                double-clicked => {
+                    root.maximize();
+                }
+            }
+        }
+        WindowButton {
+            label: @tr("Minimise");
+            lines: "M 0 5 L 10 5";
+            clicked => {
+                root.minimize();
+            }
+        }
+        WindowButton {
+            label: root.is-maximized ? @tr("Restore") : @tr("Maximise");
+            lines: root.is-maximized ? "M 0 2.5 L 7.5 2.5 L 7.5 10 L 0 10 Z M 2.5 2.5 L 2.5 0 L 10 0 L 10 7.5 L 7.5 7.5"
+                : "M 0.5 0.5 L 9.5 0.5 L 9.5 9.5 L 0.5 9.5 Z";
+            clicked => {
+                root.maximize();
+            }
+        }
+        WindowButton {
+            label: @tr("Close");
+            closes: true;
+            lines: "M 0 0 L 10 10 M 10 0 L 0 10";
+            clicked => {
+                root.close();
+            }
+        }
+    }
+}
+
+export component App inherits Window {
+    title: @tr("SixM Launcher");
+    preferred-width: 1080px;
+    preferred-height: 720px;
+    min-width: 860px;
+    min-height: 560px;
+    background: Theme.asphalt;
+    no-frame: true;
+    resize-border-width: 6px;
+    default-font-family: Theme.font;
+    default-font-size: Theme.body-size;
+
+    in-out property <Screen> screen: Screen.home;
+    in property <Layer> layer;
+    in property <Place> last;
+    in property <[Place]> favorites;
+    in property <[Place]> recent;
+    in property <Versions> versions;
+    in property <string> usual-port;
+    in-out property <string> address;
+    in property <bool> is-address-wrong;
+
+    in property <[Candidate]> candidates;
+    in property <bool> is-searching;
+    in property <bool> is-ambiguous;
+    in-out property <string> layer-folder;
+
+    in property <Trip> trip;
+    in property <bool> is-travelling;
+
+    in property <int> channel;
+    in property <bool> check-on-start;
+    in property <string> cef-version;
+    in property <bool> include-dumps;
+    in property <bool> include-layer-log;
+    in-out property <string> game;
+    in property <bool> is-game-wrong;
+    in property <bool> is-read-only;
+
+    in property <[string]> mods-folders;
+    in property <[ModFile]> copies;
+    in property <[StatusFact]> status;
+    in property <string> log;
+    in property <[ReportFile]> report;
+    in property <string> report-size;
+    in property <bool> has-dumps;
+    in property <string> report-written;
+
+    in-out property <Trouble> trouble;
+    in property <bool> can-retry;
+    in-out property <Ask> ask;
+
+    // Went to a screen, by whatever way.
+    callback visited(Screen);
+    callback connect(string);
+    callback star(string);
+    callback clear-recent();
+    callback cancel-trip();
+    callback choose-layer(Candidate);
+    callback look-into(string);
+    callback search-layers();
+    callback forget-layer();
+    callback set-game(string);
+    callback set-channel(int);
+    callback set-check-on-start(bool);
+    callback set-include-dumps(bool);
+    callback set-include-layer-log(bool);
+    callback take-away();
+    callback remove-copy(ModFile);
+    callback copy-paths();
+    callback look-at-copies();
+    callback prepare-report();
+    callback write-report();
+    callback drop-report();
+    callback retry();
+    callback copy-trouble();
+    callback agreed(Ask);
+
+    public function go(to: Screen) {
+        root.screen = to;
+        // What had the focus may be gone with its screen, and the shortcuts with it.
+        keys.focus();
+        root.visited(to);
+    }
+
+    private property <bool> is-outside: root.screen == Screen.home || root.screen == Screen.progress;
+    private property <length> horizon: root.height * 0.62;
+    private property <bool> is-asked: root.trouble.problem != Problem.none || root.ask.question != Question.none;
+
+    forward-focus: keys;
+    keys := FocusScope {
+        // Ctrl+1 to 4 for the screens, Ctrl+K for an address.
+        key-pressed(event) => {
+            if root.is-asked || !event.modifiers.control {
+                return reject;
+            }
+            if event.text == "1" { root.go(Screen.home); return accept; }
+            if event.text == "2" || event.text == "k" { root.go(Screen.connect); return accept; }
+            if event.text == "3" { root.go(Screen.diagnostics); return accept; }
+            if event.text == "4" { root.go(Screen.settings); return accept; }
+            reject
+        }
+
+        Scene {
+            horizon: root.horizon;
+            away: 216px + (root.width - 216px) / 2;
+            // It stands still while the game starts, which needs the processor more.
+            is-moving: root.screen == Screen.progress && root.is-travelling
+                && (root.trip.leg == Leg.files || root.trip.leg == Leg.layer || root.trip.leg == Leg.client);
+        }
+        HorizontalLayout {
+            Rectangle {
+                width: 216px;
+                background: Theme.glass;
+                VerticalLayout {
+                    padding: 14px;
+                    padding-top: 22px;
+                    spacing: 24px;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        spacing: 12px;
+                        Shield {
+                            size: 40px;
+                        }
+                        Words {
+                            text: "SixM";
+                            font-size: 22px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    VerticalLayout {
+                        accessible-role: AccessibleRole.tab-list;
+                        spacing: 4px;
+                        Exit {
+                            text: @tr("Home");
+                            is-here: root.screen == Screen.home;
+                            clicked => { root.go(Screen.home); }
+                        }
+                        Exit {
+                            text: @tr("Servers");
+                            is-here: root.screen == Screen.connect;
+                            clicked => { root.go(Screen.connect); }
+                        }
+                        Exit {
+                            text: @tr("Diagnostics");
+                            is-here: root.screen == Screen.diagnostics;
+                            clicked => { root.go(Screen.diagnostics); }
+                        }
+                        Exit {
+                            text: @tr("Settings");
+                            is-here: root.screen == Screen.settings;
+                            clicked => { root.go(Screen.settings); }
+                        }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                    }
+                    if root.is-travelling: Press {
+                        label: @tr("Back to the trip to {}", root.trip.place.address);
+                        height: 56px;
+                        border-radius: Theme.radius;
+                        background: self.is-hovered ? Theme.sign-hover : Theme.sign;
+                        clicked => { root.go(Screen.progress); }
+                        VerticalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            alignment: center;
+                            Words {
+                                text: root.trip.place.host;
+                                font-weight: 700;
+                                color: Theme.white;
+                                overflow: elide;
+                            }
+                            Quiet {
+                                text: Texts.leg(root.trip.leg, root.layer.name);
+                                color: Theme.white;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    Press {
+                        label: @tr("Layer: {0}. {1}", root.layer.name, Texts.layer(root.layer.state));
+                        height: 56px;
+                        border-radius: Theme.radius;
+                        background: root.screen == Screen.setup ? Theme.hover : self.is-hovered ? Theme.raised : transparent;
+                        clicked => { root.go(Screen.setup); }
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                Mark {
+                                    tone: Texts.layer-tone(root.layer.state);
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Words {
+                                    text: root.layer.name == "" ? @tr("Layer") : root.layer.name;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Quiet {
+                                    text: Texts.layer(root.layer.state);
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                // The other screens are a sheet in front of the same road.
+                background: root.is-outside ? transparent : Theme.sheet;
+                animate background { duration: 180ms; }
+                // Below the bar.
+                VerticalLayout {
+                    padding-top: 32px;
+                    if root.screen == Screen.home: Home {
+                        layer: root.layer;
+                        last: root.last;
+                        favorites: root.favorites;
+                        versions: root.versions;
+                        ground: root.horizon + 34px;
+                        connect(address) => { root.connect(address); }
+                        star(address) => { root.star(address); }
+                        setup => { root.go(Screen.setup); }
+                        other-server => { root.go(Screen.connect); }
+                        channel-settings => { root.go(Screen.settings); }
+                    }
+                    if root.screen == Screen.connect: Connect {
+                        usual-port: root.usual-port;
+                        recent: root.recent;
+                        address <=> root.address;
+                        is-wrong: root.is-address-wrong;
+                        connect(address) => { root.connect(address); }
+                        star(address) => { root.star(address); }
+                        forget-recent => { root.clear-recent(); }
+                        init => { self.start-typing(); }
+                    }
+                    if root.screen == Screen.setup: Setup {
+                        layer: root.layer;
+                        found: root.candidates;
+                        is-searching: root.is-searching;
+                        is-ambiguous: root.is-ambiguous;
+                        folder <=> root.layer-folder;
+                        choose(candidate) => { root.choose-layer(candidate); }
+                        look-into(folder) => { root.look-into(folder); }
+                        search => { root.search-layers(); }
+                        forget => { root.forget-layer(); }
+                    }
+                    if root.screen == Screen.settings: Settings {
+                        layer: root.layer;
+                        channel: root.channel;
+                        check-on-start: root.check-on-start;
+                        client-version: root.versions.client.value;
+                        cef-version: root.cef-version;
+                        include-dumps: root.include-dumps;
+                        include-layer-log: root.include-layer-log;
+                        game <=> root.game;
+                        is-game-wrong: root.is-game-wrong;
+                        is-read-only: root.is-read-only;
+                        set-channel(index) => { root.set-channel(index); }
+                        set-check-on-start(on) => { root.set-check-on-start(on); }
+                        set-include-dumps(on) => { root.set-include-dumps(on); }
+                        set-include-layer-log(on) => { root.set-include-layer-log(on); }
+                        set-game(path) => { root.set-game(path); }
+                        setup => { root.go(Screen.setup); }
+                        take-away => { root.take-away(); }
+                    }
+                    if root.screen == Screen.progress: Progress {
+                        trip: root.trip;
+                        layer: root.layer.name;
+                        ground: root.horizon + 34px;
+                        cancel => { root.cancel-trip(); }
+                        back => { root.go(Screen.home); }
+                    }
+                    if root.screen == Screen.diagnostics: Diagnostics {
+                        folders: root.mods-folders;
+                        copies: root.copies;
+                        status: root.status;
+                        log: root.log;
+                        report: root.report;
+                        report-size: root.report-size;
+                        has-dumps: root.has-dumps;
+                        written: root.report-written;
+                        remove-copy(file) => { root.remove-copy(file); }
+                        copy-paths => { root.copy-paths(); }
+                        look => { root.look-at-copies(); }
+                        prepare => { root.prepare-report(); }
+                        write => { root.write-report(); }
+                        drop-report => { root.drop-report(); }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.ask.question != Question.none: AskDialog {
+        ask: root.ask;
+        dismissed => { root.ask = { question: Question.none, subject: "" }; }
+        agreed => {
+            root.agreed(root.ask);
+            root.ask = { question: Question.none, subject: "" };
+        }
+    }
+    if root.trouble.problem != Problem.none: TroubleDialog {
+        trouble: root.trouble;
+        can-retry: root.can-retry;
+        fix: root.trouble.problem == Problem.no-game ? @tr("Open Settings")
+            : root.trouble.problem == Problem.shadowed || root.trouble.problem == Problem.other-copy || root.trouble.problem == Problem.second-copy ? @tr("Show the copies")
+            : root.trouble.problem == Problem.no-layer || root.trouble.problem == Problem.unsupported-layer ? @tr("Choose a layer")
+            : "";
+        dismissed => { root.trouble = { problem: Problem.none, subject: "", details: "" }; }
+        copy => { root.copy-trouble(); }
+        retry => {
+            root.trouble = { problem: Problem.none, subject: "", details: "" };
+            root.retry();
+        }
+        fixed => {
+            root.go(root.trouble.problem == Problem.no-game ? Screen.settings
+                : root.trouble.problem == Problem.no-layer || root.trouble.problem == Problem.unsupported-layer ? Screen.setup
+                : Screen.diagnostics);
+            root.trouble = { problem: Problem.none, subject: "", details: "" };
+        }
+        export => {
+            root.trouble = { problem: Problem.none, subject: "", details: "" };
+            root.go(Screen.diagnostics);
+            root.prepare-report();
+        }
+    }
+
+    // Without a frame of the system, a line keeps the window apart from a dark one behind it.
+    if !root.maximized: Rectangle {
+        border-width: 1px;
+        border-color: Theme.line;
+    }
+    // Over everything: a question must not keep anybody from closing the window.
+    Bar {
+        y: 0px;
+        is-maximized: root.maximized;
+        minimize => {
+            root.minimized = true;
+        }
+        maximize => {
+            root.maximized = !root.maximized;
+        }
+        close => {
+            root.close();
+        }
+    }
+}

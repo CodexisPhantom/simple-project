@@ -1,0 +1,200 @@
+import { Theme } from "theme.slint";
+import { Page, Group, Fact, Words, Quiet, Head, Button, Weight, Line, Tone, Mark } from "parts.slint";
+import { ModFile, ReportFile } from "types.slint";
+
+export struct StatusFact {
+    name: string,
+    value: string,
+}
+
+component ModRow inherits HorizontalLayout {
+    in property <ModFile> file;
+    callback remove();
+    min-height: 44px;
+    spacing: 12px;
+    VerticalLayout {
+        alignment: center;
+        Mark {
+            tone: root.file.installed && root.file.wins ? Tone.good : root.file.wins ? Tone.bad : Tone.warn;
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Words {
+            text: root.file.path;
+            overflow: elide;
+        }
+        Quiet {
+            text: root.file.wins ? @tr("{}, the game loads this one", root.file.version) : @tr("{}, not used", root.file.version);
+        }
+    }
+    if !root.file.installed: VerticalLayout {
+        alignment: center;
+        Button {
+            height: 30px;
+            text: @tr("Remove");
+            clicked => {
+                root.remove();
+            }
+        }
+    }
+}
+
+export component Diagnostics inherits Page {
+    in property <[string]> folders;
+    in property <[ModFile]> copies;
+    in property <[StatusFact]> status;
+    in property <string> log;
+    in property <[ReportFile]> report;
+    in property <string> report-size;
+    in property <bool> has-dumps;
+    in property <string> written;
+    callback remove-copy(ModFile);
+    callback copy-paths();
+    callback look();
+    callback prepare();
+    callback write();
+    callback drop-report();
+
+    title: @tr("Diagnostics");
+
+    Group {
+        title: root.report.length > 0 ? @tr("This goes into the report") : @tr("Report");
+        if root.report.length == 0: Words {
+            text: @tr("A report is one zip file with the logs, what SixM last said about itself, and facts about this computer. Names, addresses and tickets are taken out of the texts. It stays on your disk until you send it to someone.");
+            wrap: word-wrap;
+        }
+        if root.written != "": Quiet {
+            text: @tr("Written to {}", root.written);
+            color: Theme.go;
+            wrap: word-wrap;
+        }
+        if root.report.length > 0: Rectangle {
+            background: Theme.shoulder;
+            border-radius: Theme.radius;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 6px;
+                for file in root.report: HorizontalLayout {
+                    Quiet {
+                        horizontal-stretch: 1;
+                        text: file.name;
+                        overflow: elide;
+                        color: Theme.text;
+                    }
+                    Quiet {
+                        text: file.size;
+                    }
+                }
+            }
+        }
+        if root.report.length > 0 && root.has-dumps: HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Mark {
+                    tone: Tone.warn;
+                }
+            }
+            Words {
+                text: @tr("It holds a crash dump: a picture of the memory of the game, which nothing can be taken out of.");
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 10px;
+            if root.report.length == 0: Button {
+                text: @tr("Prepare a report");
+                weight: Weight.main;
+                clicked => {
+                    root.prepare();
+                }
+            }
+            if root.report.length > 0: Button {
+                text: @tr("Write the zip, {}", root.report-size);
+                weight: Weight.main;
+                clicked => {
+                    root.write();
+                }
+            }
+            if root.report.length > 0: Button {
+                text: @tr("Cancel");
+                clicked => {
+                    root.drop-report();
+                }
+            }
+        }
+    }
+
+    Group {
+        title: @tr("Copies of SixM");
+        Quiet {
+            text: @tr("The layer looks through its mods folders in this order and loads the first copy it finds.");
+            wrap: word-wrap;
+        }
+        for folder[index] in root.folders: Quiet {
+            text: (index + 1) + ".  " + folder;
+            overflow: elide;
+            color: Theme.text;
+        }
+        if root.copies.length == 0: Quiet {
+            text: @tr("There is no copy in any of them.");
+        }
+        VerticalLayout {
+            for file in root.copies: ModRow {
+                file: file;
+                remove => {
+                    root.remove-copy(file);
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 10px;
+            Button {
+                text: @tr("Look again");
+                clicked => {
+                    root.look();
+                }
+            }
+            Button {
+                text: @tr("Copy the paths");
+                weight: Weight.bare;
+                clicked => {
+                    root.copy-paths();
+                }
+            }
+        }
+    }
+
+    Group {
+        title: @tr("What SixM last said");
+        if root.status.length == 0: Quiet {
+            text: @tr("Nothing yet. SixM writes this when the game loads it.");
+        }
+        VerticalLayout {
+            for fact in root.status: Fact {
+                name: fact.name;
+                value: fact.value;
+            }
+        }
+    }
+
+    Group {
+        title: @tr("Last lines of the log");
+        Rectangle {
+            background: Theme.shoulder;
+            border-radius: Theme.radius;
+            VerticalLayout {
+                padding: 14px;
+                Quiet {
+                    text: root.log == "" ? @tr("The log is empty.") : root.log;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

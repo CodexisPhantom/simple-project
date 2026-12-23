@@ -1,0 +1,366 @@
+import { Theme } from "theme.slint";
+import { Arriving, Words, Quiet, Button, Weight, Press, Mark, Arrow } from "parts.slint";
+import { Layer, LayerState, Place, Versions, VersionRow, Verdict } from "types.slint";
+import { Texts } from "texts.slint";
+import { Gantry } from "scene.slint";
+
+export component Star inherits Press {
+    in property <bool> on;
+    label: root.on ? @tr("Remove from favourites") : @tr("Add to favourites");
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    width: 36px;
+    height: 36px;
+    border-radius: Theme.radius;
+    background: root.is-hovered ? Theme.hover : transparent;
+    in property <color> ink: Theme.quiet;
+    Path {
+        width: root.width / 2;
+        height: self.width;
+        viewbox-width: 20;
+        viewbox-height: 20;
+        fill: root.on ? root.ink : transparent;
+        stroke: root.ink;
+        stroke-width: 1.5px;
+        commands: "M 10 1.5 L 12.6 7.2 L 18.8 7.9 L 14.2 12.1 L 15.5 18.2 L 10 15.1 L 4.5 18.2 L 5.8 12.1 L 1.2 7.9 L 7.4 7.2 Z";
+    }
+}
+
+export component PlaceRow inherits Press {
+    in property <Place> place;
+    callback starred();
+    label: @tr("Connect to {}", root.place.address);
+    height: 44px;
+    border-radius: Theme.radius;
+    background: root.is-hovered ? Theme.raised : transparent;
+    HorizontalLayout {
+        padding-left: 0px;
+        padding-right: 14px;
+        spacing: 6px;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Star {
+                on: root.place.favorite;
+                clicked => {
+                    root.starred();
+                }
+            }
+        }
+        Words {
+            horizontal-stretch: 1;
+            text: root.place.address;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.is-hovered || root.is-focused: Quiet {
+            text: @tr("Connect");
+            vertical-alignment: center;
+            color: Theme.go;
+            font-weight: 600;
+        }
+    }
+}
+
+// A favourite: a smaller sign beside the road.
+component SmallSign inherits Press {
+    in property <Place> place;
+    callback starred();
+    label: @tr("Connect to {}", root.place.address);
+    height: 76px;
+    round: 10px;
+    border-radius: 10px;
+    background: root.is-hovered ? Theme.sign : Theme.small-sign;
+    animate background { duration: Theme.quick; }
+    Rectangle {
+        x: 3px;
+        y: 3px;
+        width: parent.width - 6px;
+        height: parent.height - 6px;
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: root.is-hovered ? Theme.white : #ffffff80;
+    }
+    VerticalLayout {
+        x: 18px;
+        width: parent.width - 62px;
+        alignment: center;
+        spacing: 2px;
+        Words {
+            text: root.place.host;
+            font-weight: 700;
+            color: Theme.white;
+            overflow: elide;
+        }
+        Quiet {
+            text: root.is-hovered || root.is-focused ? @tr("Connect")
+                : root.place.port == "" ? @tr("Usual port") : @tr("Port {}", root.place.port);
+            color: #cfe3da;
+        }
+    }
+    Star {
+        x: parent.width - self.width - 8px;
+        on: root.place.favorite;
+        ink: Theme.white;
+        background: self.is-hovered ? Theme.sign-hover : transparent;
+        clicked => {
+            root.starred();
+        }
+    }
+}
+
+component Elsewhere inherits Press {
+    in property <string> text;
+    in property <string> note;
+    label: root.text;
+    height: 76px;
+    round: 10px;
+    border-radius: 10px;
+    background: root.is-hovered ? Theme.hover : Theme.glass;
+    border-width: 1px;
+    border-color: root.is-hovered ? Theme.quiet : #56626a;
+    animate background { duration: Theme.quick; }
+    VerticalLayout {
+        x: 18px;
+        width: parent.width - 36px;
+        alignment: center;
+        spacing: 2px;
+        Words {
+            text: root.text;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Quiet {
+            text: root.note;
+            overflow: elide;
+        }
+    }
+}
+
+component Kept inherits Rectangle {
+    in property <[Place]> favorites;
+    callback connect(string);
+    callback star(string);
+    callback other-server();
+
+    private property <length> gap: 14px;
+    private property <int> slots: max(2, floor((root.width + root.gap) / 194px));
+    private property <int> shown: min(root.favorites.length, root.slots - 1);
+    private property <length> each: (root.width + root.gap) / root.slots - root.gap;
+
+    height: 76px;
+    for place[at] in root.favorites: SmallSign {
+        visible: at < root.shown;
+        x: at * (root.each + root.gap);
+        width: root.each;
+        place: place;
+        clicked => { root.connect(place.address); }
+        starred => { root.star(place.address); }
+    }
+    Elsewhere {
+        x: root.shown * (root.each + root.gap);
+        width: root.favorites.length == 0 ? 2 * root.each + root.gap : root.each;
+        text: root.favorites.length > root.shown ? @tr("All servers") : @tr("Another server");
+        note: root.favorites.length > root.shown ? @tr("{n} more favourite" | "{n} more favourites" % root.favorites.length - root.shown) : root.favorites.length == 0 ? @tr("Servers you mark with a star are kept here")
+            : @tr("Type its address");
+        clicked => { root.other-server(); }
+    }
+}
+
+component Version inherits Rectangle {
+    in property <string> name;
+    in property <VersionRow> of;
+    in property <string> action;
+    callback acted();
+
+    // All five as wide as each other.
+    preferred-width: 0px;
+    min-width: 0px;
+    horizontal-stretch: 1;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.name + ": " + root.of.value + ". " + Texts.verdict(root.of.verdict, root.of.other);
+    VerticalLayout {
+        padding: 12px;
+        padding-left: 16px;
+        padding-right: 2px;
+        alignment: start;
+        spacing: 3px;
+        Quiet {
+            text: root.name;
+            overflow: elide;
+        }
+        Words {
+            text: root.of.value == "" ? "–" : root.of.value;
+            font-weight: 600;
+            overflow: elide;
+        }
+        if root.of.verdict != Verdict.unknown: HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                horizontal-stretch: 0;
+                padding-top: 2px;
+                alignment: start;
+                Mark {
+                    tone: Texts.verdict-tone(root.of.verdict);
+                }
+            }
+            Quiet {
+                horizontal-stretch: 1;
+                text: Texts.verdict(root.of.verdict, root.of.other);
+                wrap: word-wrap;
+            }
+        }
+        if root.action != "": Press {
+            label: root.action;
+            height: 20px;
+            Quiet {
+                x: 18px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: root.action;
+                font-weight: 600;
+                color: parent.is-hovered ? Theme.white : Theme.go;
+            }
+            clicked => { root.acted(); }
+        }
+    }
+}
+
+// The five versions that have to fit together, side by side.
+component Strip inherits Rectangle {
+    in property <Versions> versions;
+    callback channel-settings();
+
+    background: Theme.glass;
+    border-radius: 10px;
+    HorizontalLayout {
+        Version {
+            name: @tr("Launcher");
+            of: root.versions.launcher;
+        }
+        Version {
+            name: @tr("Client");
+            of: root.versions.client;
+        }
+        Version {
+            name: @tr("Layer");
+            of: root.versions.layer;
+        }
+        Version {
+            name: @tr("Game build");
+            of: root.versions.game;
+        }
+        Version {
+            name: @tr("Protocol");
+            of: root.versions.protocol;
+            action: root.versions.protocol.verdict == Verdict.refused ? @tr("Channel") : "";
+            acted => { root.channel-settings(); }
+        }
+    }
+}
+
+export component Home inherits Arriving {
+    in property <Layer> layer;
+    in property <Place> last;
+    in property <[Place]> favorites;
+    in property <Versions> versions;
+    in property <length> ground;
+    callback connect(string);
+    callback star(string);
+    callback setup();
+    callback other-server();
+    callback channel-settings();
+
+    private property <bool> is-ready: root.layer.state == LayerState.ready;
+    private property <length> wide: min(root.width - 2 * Theme.page, 1040px);
+
+    gantry := Gantry {
+        x: (parent.width - self.width) / 2;
+        y: 12px;
+        width: root.wide;
+        board: root.height >= 620px ? 212px : 188px;
+        port: root.is-ready ? root.last.port : "";
+        ground: root.ground - self.y;
+        HorizontalLayout {
+            padding: 30px;
+            padding-left: 36px;
+            padding-right: 44px;
+            spacing: 24px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: space-between;
+                Words {
+                    text: !root.is-ready ? @tr("Before the first trip")
+                        : root.last.address == "" ? @tr("Welcome") : @tr("Last server");
+                    color: Theme.white;
+                    font-weight: 600;
+                }
+                Words {
+                    text: !root.is-ready ? @tr("Choose your layer")
+                        : root.last.address == "" ? @tr("Where to?") : root.last.host;
+                    color: Theme.white;
+                    font-size: Theme.sign-size;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    Button {
+                        tall: true;
+                        on-sign: true;
+                        weight: Weight.main;
+                        text: !root.is-ready ? @tr("Set up")
+                            : root.last.address == "" ? @tr("Choose a server") : @tr("Connect");
+                        clicked => {
+                            if !root.is-ready {
+                                root.setup();
+                            } else if root.last.address == "" {
+                                root.other-server();
+                            } else {
+                                root.connect(root.last.address);
+                            }
+                        }
+                    }
+                    if root.last.address != "" && root.is-ready: Star {
+                        width: 48px;
+                        height: 48px;
+                        on: root.last.favorite;
+                        ink: Theme.white;
+                        background: self.is-hovered ? Theme.sign-hover : transparent;
+                        clicked => {
+                            root.star(root.last.address);
+                        }
+                    }
+                }
+            }
+            if root.wide >= 700px: VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Arrow {
+                    width: 52px;
+                    height: 52px;
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        x: (parent.width - self.width) / 2;
+        width: root.wide;
+        y: 0px;
+        height: parent.height;
+        padding-bottom: 24px;
+        alignment: end;
+        spacing: 14px;
+        Kept {
+            favorites: root.favorites;
+            connect(address) => { root.connect(address); }
+            star(address) => { root.star(address); }
+            other-server => { root.other-server(); }
+        }
+        Strip {
+            versions: root.versions;
+            channel-settings => { root.channel-settings(); }
+        }
+    }
+}

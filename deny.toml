@@ -6,6 +6,10 @@
 # a row in the tables below with a reason and a link to the decision that
 # allowed it; a `deny.toml` change is reviewed like code (CONTRIBUTING.md).
 
+[graph]
+# The systems SixM ships for (ADR-0013). What a crate would pull in elsewhere is never built.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+
 [advisories]
 db-urls = ["https://github.com/rustsec/advisory-db"]
 # Exceptions (ADR-0029). Each ignored advisory is a recorded reason, mirrored in
@@ -33,6 +37,7 @@ allow = [
   "Apache-2.0 WITH LLVM-exception",
   "BSD-2-Clause",
   "BSD-3-Clause",
+  "BSL-1.0",
   "ISC",
   "Zlib",
   "Unicode-3.0",
@@ -47,6 +52,7 @@ allow = [
 # | License | Reason | Decision |
 # |---|---|---|
 # | `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib` | Permissive licenses compatible with GPL-3.0-or-later. | [ADR-0004](docs/plan/decisions/0004-license.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
+# | `BSL-1.0` | Permissive and compatible with GPL-3.0; `clipboard-win` and `error-code`, through the window toolkit of the launcher. | [ADR-0011](docs/plan/decisions/0011-delivery-launcher.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 # | `Unicode-3.0`, `Unicode-DFS-2016` | Unicode data licenses compatible with GPL-3.0-or-later; `Unicode-DFS-2016` is the older spelling still used by some crates. | [ADR-0004](docs/plan/decisions/0004-license.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 # | `Apache-2.0 WITH LLVM-exception` | Apache-2.0 is GPLv3-compatible; the LLVM exception is the standard expression used by LLVM/rustc crates. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 # | `MPL-2.0` | File-level copyleft exception: modified MPL files stay MPL and the rest may be GPL-3.0-or-later; compatible with GPL-3.0-or-later. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md), [ADR-0004](docs/plan/decisions/0004-license.md) |
@@ -64,7 +70,6 @@ wildcards = "deny"
 # |---|---|---|
 # | `bitflags@1.3.2` | `region 3.0.2` (Windows host adapter, M1 spike 1) needs bitflags 1.x while `sqlx-postgres` and `libredox` need bitflags 2.x; no `region` release aligns them. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 # | `hashbrown@0.15.5` | `sqlx-core 0.8.6` pins `hashbrown 0.15` directly and through `hashlink 0.10`, while `indexmap 2.x` uses `hashbrown 0.17`; no sqlx 0.8 release aligns them. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
-# | `redox_syscall@0.5.18` | Redox-only target dependency: `parking_lot_core 0.9` (via sqlx-core/futures-intrusive) needs 0.5 while `libredox`/`whoami` (sqlx-postgres) needs 0.9; neither is compiled on Linux or Windows targets. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 # | `syn@2.0.119` | `bitcode_derive 0.6.9` (the exact protocol pin, networking.md §11, ADR-0016) and `curve25519-dalek-derive 0.1.1` (via `ed25519-dalek 2.2.0`) require syn 2 while the rest of the workspace uses syn 3; neither derive crate has a syn 3 release. | [ADR-0016](docs/plan/decisions/0016-base-stack.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 # | `windows-sys@0.48.0` (tree) | `sqlx-postgres 0.8.6`'s Windows-only `etcetera 0.8` needs windows-sys 0.48; its whole tree (`windows-targets` and `windows_*` 0.48) is skipped so only the windows-sys version choice is tracked. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 # | `windows-sys@0.52.0` | `sixm-client`/`sixm-host` (M1 spike 1) use windows-sys 0.52 while tokio/mio/socket2/errno use 0.61; no compatible update yet. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
@@ -72,10 +77,10 @@ wildcards = "deny"
 # | `getrandom@0.4.4` | `quinn-proto 0.11.19` and `rand 0.10` need getrandom 0.4 while ring/rand 0.8 need 0.2; no version aligns both. | [ADR-0016](docs/plan/decisions/0016-base-stack.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 # | `rand@0.10.5` | `quinn-proto 0.11.19` requires rand 0.10 while `sqlx-postgres` needs 0.8; no compatible update yet. | [ADR-0016](docs/plan/decisions/0016-base-stack.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 # | `rand_core@0.10.1` | `rand 0.10` uses rand_core 0.10 while argon2/sqlx/rand 0.8 use 0.6; no version aligns both. | [ADR-0016](docs/plan/decisions/0016-base-stack.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
+# | `slint@1.19.1`, `slint-build@1.19.1` (trees) | The window toolkit of the launcher (ADR-0011). Its own dependencies need different versions of `hashbrown`, `rustix`, `skrifa`, `thiserror` and others; no other program of ours links it. | [ADR-0011](docs/plan/decisions/0011-delivery-launcher.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 skip = [
   { crate = "bitflags@1.3.2", reason = "region 3.0.2 (Windows host adapter) needs bitflags 1.x while sqlx-postgres/libredox use bitflags 2.x; no region release aligns them" },
   { crate = "hashbrown@0.15.5", reason = "sqlx-core 0.8 pins hashbrown 0.15 (directly and via hashlink 0.10) while indexmap 2.x uses 0.17" },
-  { crate = "redox_syscall@0.5.18", reason = "Redox-only target dep: parking_lot_core 0.9 needs 0.5 while libredox/whoami uses 0.9; neither is built on Linux or Windows" },
   { crate = "syn@2.0.119", reason = "bitcode_derive =0.6.9 (networking.md §11, ADR-0016) and curve25519-dalek-derive 0.1.1 require syn 2 while workspace proc-macros use syn 3" },
   { crate = "windows-sys@0.52.0", reason = "sixm-client/sixm-host use windows-sys 0.52 while tokio/mio/socket2/errno use 0.61; no compatible update yet" },
   { crate = "cpufeatures@0.3.2", reason = "quinn-proto 0.11.19 pulls rand 0.10 -> chacha20 -> cpufeatures 0.3 while argon2/curve25519-dalek/sha2 use 0.2" },
@@ -85,6 +90,8 @@ skip = [
 ]
 skip-tree = [
   { crate = "windows-sys@0.48.0", reason = "sqlx-postgres 0.8's Windows-only etcetera 0.8 needs windows-sys 0.48; skip its windows-targets/windows_* 0.48 tree as well" },
+  { crate = "slint@1.19.1", reason = "the window toolkit of the launcher, which nothing else links, has two versions of a dozen crates inside its own tree (winit, resvg, parley)" },
+  { crate = "slint-build@1.19.1", reason = "the same tree, for the compiler of the window files" },
 ]
 
 [sources]
