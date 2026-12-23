@@ -14,7 +14,8 @@ use sixm_telemetry::metrics::Counter;
 use sixm_world::{EntityKind, PlayerRecord, World};
 
 use crate::baseline::BaselineRing;
-use crate::config::{Limits, PlayersConfig};
+use crate::budget::BandwidthBudget;
+use crate::config::{Limits, MIN_DATAGRAM_PAYLOAD, PlayersConfig};
 use crate::create::{Creation, Creator, kind_from_wire};
 use crate::intake::{Intake, Screened};
 use crate::interest::InterestSet;
@@ -38,8 +39,20 @@ struct Player {
     handles: HandleTable,
     ring: BaselineRing,
     builder: SnapshotBuilder,
+    budget: BandwidthBudget,
     /// The newest input tick that did not come too late, for the echo.
     input: Tick,
+}
+
+/// What one [`send`](Players::send) came to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Outflow {
+    /// Bytes in the last second of the client that got most.
+    pub most_bytes_per_s: u32,
+    /// Records that the budget of their client had no room for.
+    pub records_dropped: usize,
+    /// Snapshots it had no room for at all.
+    pub snapshots_skipped: usize,
 }
 
 /// Every player of the server. It allocates when created and when a player joins.
@@ -134,6 +147,7 @@ impl Players {
             handles: HandleTable::new(),
             ring: BaselineRing::new(snapshot),
             builder: SnapshotBuilder::new(snapshot),
+            budget: BandwidthBudget::new(self.config.budget_bytes_per_s, now),
             input: Tick(0),
         });
         Some(client)
@@ -320,14 +334,32 @@ impl Players {
     }
 
     /// Passes the datagrams of this tick to `send`: to every player an echo of what it simulates,
-    /// and a snapshot of the rest at the snapshot rate (networking.md §4).
-    pub fn send(&mut self, world: &World, now: Tick, mut send: impl FnMut(ClientId, &[u8])) {
+    /// and a snapshot of the rest at the snapshot rate (networking.md §4), as long as its budget
+    /// allows. To be called once per tick.
+    pub fn send(
+        &mut self,
+        world: &World,
+        now: Tick,
+        mut send: impl FnMut(ClientId, &[u8]),
+    ) -> Outflow {
+        let mut outflow = Outflow::default();
         for player in &mut self.players {
             let client = player.record.client;
+            player.budget.advance(now);
+            let mut echo = 0;
             write_echo(world, &self.occupants, player, now, |datagram| {
+                echo = datagram.len();
                 send(client, datagram);
             });
+            player.budget.sent(echo);
+            let spent = player.budget.last_second();
+            outflow.most_bytes_per_s = outflow.most_bytes_per_s.max(spent);
             if !is_snapshot_tick(client, now, self.config.snapshot_hz) {
+                continue;
+            }
+            let room = player.budget.left();
+            if room < MIN_DATAGRAM_PAYLOAD {
+                outflow.snapshots_skipped += 1;
                 continue;
             }
             // What the player simulates itself comes back in the echo.
@@ -346,12 +378,19 @@ impl Players {
             let written = player.builder.write_datagrams(
                 &header,
                 &view,
+                room,
                 |handle| baseline?.state(handle),
                 |datagram| send(client, datagram),
             );
             debug_assert!(written.is_ok(), "{written:?}");
+            let stats = written.unwrap_or_default();
+            player.budget.sent(stats.bytes);
+            outflow.records_dropped += stats.over_budget;
+            let spent = player.budget.last_second();
+            outflow.most_bytes_per_s = outflow.most_bytes_per_s.max(spent);
             player.ring.push(header.seq, player.builder.sent());
         }
+        outflow
     }
 
     fn index(&self, client: ClientId) -> Option<usize> {

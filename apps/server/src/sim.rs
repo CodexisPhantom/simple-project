@@ -60,6 +60,9 @@ pub struct SimMetrics {
     state_rejects: Counter,
     commands_denied: Counter,
     bucket_moves: Counter,
+    client_bytes: Gauge,
+    records_dropped: Counter,
+    snapshots_skipped: Counter,
 }
 
 impl SimMetrics {
@@ -79,6 +82,9 @@ impl SimMetrics {
             state_rejects: registry.counter(names::SERVER_STATE_REJECTS_TOTAL)?,
             commands_denied: registry.counter(names::SERVER_COMMANDS_DENIED_TOTAL)?,
             bucket_moves: registry.counter(names::SERVER_BUCKET_MOVES_TOTAL)?,
+            client_bytes: registry.gauge(names::SERVER_CLIENT_BUDGET_BYTES_PER_S)?,
+            records_dropped: registry.counter(names::SERVER_SNAPSHOT_RECORDS_DROPPED_TOTAL)?,
+            snapshots_skipped: registry.counter(names::SERVER_SNAPSHOTS_SKIPPED_TOTAL)?,
         })
     }
 
@@ -184,13 +190,21 @@ impl Simulation {
                 link.end(ending);
             }
         }
-        self.players.send(world, tick, |client, datagram| {
+        let outflow = self.players.send(world, tick, |client, datagram| {
             if let Some(link) = find(&mut self.clients, client) {
                 link.send(datagram);
             }
         });
         self.announce(tick);
 
+        let metrics = &self.metrics;
+        metrics
+            .client_bytes
+            .set(i64::from(outflow.most_bytes_per_s));
+        metrics.records_dropped.add(outflow.records_dropped as u64);
+        metrics
+            .snapshots_skipped
+            .add(outflow.snapshots_skipped as u64);
         self.metrics.players.set(self.clients.len() as i64);
         self.metrics
             .entities
