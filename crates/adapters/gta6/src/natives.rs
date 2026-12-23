@@ -34,6 +34,8 @@ natives! {
     DoesEntityExist = "DOES_ENTITY_EXIST",
     DeleteEntity = "DELETE_ENTITY",
     IsEntityDead = "IS_ENTITY_DEAD",
+    GetEntityHealth = "GET_ENTITY_HEALTH",
+    SetEntityHealth = "SET_ENTITY_HEALTH",
     GetEntityCoords = "GET_ENTITY_COORDS",
     GetEntityHeading = "GET_ENTITY_HEADING",
     GetEntitySpeed = "GET_ENTITY_SPEED",
@@ -45,6 +47,7 @@ natives! {
     IsPedInAnyVehicle = "IS_PED_IN_ANY_VEHICLE",
     GetPedInVehicleSeat = "GET_PED_IN_VEHICLE_SEAT",
     SetPedIntoVehicle = "SET_PED_INTO_VEHICLE",
+    GetVehicleMaxNumberOfPassengers = "GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS",
     GetPedDesiredMoveBlendRatio = "GET_PED_DESIRED_MOVE_BLEND_RATIO",
     IsEntityPlayingAnim = "IS_ENTITY_PLAYING_ANIM",
     GetEntityAnimCurrentTime = "GET_ENTITY_ANIM_CURRENT_TIME",
@@ -207,11 +210,11 @@ mod tests {
     #[test]
     fn a_scan_that_found_too_little_is_refused() {
         let mut data = data();
-        data.scan.min_bound_natives = 28;
+        data.scan.min_bound_natives = 31;
         let error = Natives::resolve(&data, &bindings(&data, "")).expect_err("one short");
         assert_eq!(
             error.to_string(),
-            "the scan bound 27 natives, fewer than the 28 this build needs"
+            "the scan bound 30 natives, fewer than the 31 this build needs"
         );
     }
 
