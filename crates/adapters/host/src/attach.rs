@@ -31,7 +31,9 @@ use crate::present;
 use crate::profile;
 use crate::sampler;
 use crate::status::{ClientStatus, GameBuild, LoaderState, Phase};
-use crate::tick::{self, Batch, ElectionConfig, Queue, TickReader, TickStats, Ticker, Watch, Work};
+use crate::tick::{
+    self, Batch, ElectionConfig, FrameCost, Queue, TickReader, TickStats, Ticker, Watch, Work,
+};
 use crate::tour::{self, Tour};
 
 /// The single-instance mutex name (answers-A Q15, Kerosene's lesson).
@@ -458,7 +460,7 @@ fn start_tick(
         is_read_due: false,
     };
     let budget = Duration::from_micros(build.invoker.call_budget_us);
-    let ticker = Ticker::new(
+    let mut ticker = Ticker::new(
         Box::new(carrier),
         ElectionConfig {
             elect_frames: data.elect_frames,
@@ -467,6 +469,10 @@ fn start_tick(
         Box::new(Batch::new(work, budget, Arc::new(SystemClock))),
         Arc::new(SystemClock),
     );
+    match FrameCost::register(registry, Arc::new(SystemClock)) {
+        Ok(cost) => ticker = ticker.measured(Arc::new(cost)),
+        Err(error) => tracing::warn!(%error, "the cost of a frame is not measured"),
+    }
     let ticks = ticker.reader();
     tick::start(ticker)?;
     tracing::info!(carrier = data.carrier, "tick carrier detoured");
