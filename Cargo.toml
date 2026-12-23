@@ -97,6 +97,10 @@ uuid = { version = "1.29.3", default-features = false, features = ["std", "v4", 
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 zeroize = "1.9.2"
+# Blocking, so the launcher needs no runtime for a few downloads. Certificates are checked by the
+# system: `webpki-roots` would bring a list of its own, under a licence that deny.toml does not allow.
+rustls = { version = "0.23.48", default-features = false, features = ["ring"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 wit-parser = { version = "0.205.0", default-features = false }
 
