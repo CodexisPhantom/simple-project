@@ -132,9 +132,9 @@ pub fn is_whole(root: &Path, version: &Version) -> bool {
     is_named && is_finished && lines.all(is_there)
 }
 
-/// Removes the bundles of other versions, except one that a game still has open.
-pub fn remove_others(root: &Path, keep: &Version) {
-    let keep = keep.to_string();
+/// Removes the bundles except `keep`, and except one that a game still has open.
+pub fn remove_others(root: &Path, keep: Option<&Version>) {
+    let keep = keep.map(Version::to_string).unwrap_or_default();
     let folders = fs::read_dir(root).into_iter().flatten().flatten();
     for folder in folders.filter(|it| *it.file_name() != *keep) {
         let path = folder.path();

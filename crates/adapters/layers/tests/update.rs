@@ -282,8 +282,10 @@ fn cef_bundle_installs_from_the_manifest() {
         assert!(cef::is_whole(&root, &version), "{file}");
         assert_eq!(names(&root), ["132.0.0", "133.0.0-sixm.1"]);
     }
-    cef::remove_others(&root, &version);
+    cef::remove_others(&root, Some(&version));
     assert_eq!(names(&root), ["133.0.0-sixm.1"]);
+    cef::remove_others(&root, None);
+    assert_eq!(names(&root), [""; 0]);
 }
 
 #[test]
