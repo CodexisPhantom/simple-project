@@ -202,7 +202,13 @@ impl Shell {
         let shell = Rc::clone(self);
         app.on_star(move |address| {
             if let Ok(target) = address.parse() {
-                shell.change(|it| it.star(&target));
+                let key = shell.state().servers.key_of(&target);
+                shell.change(|it| {
+                    it.star(&target);
+                    if let Some(key) = key.filter(|_| it.is_favorite(&target)) {
+                        it.learn(&target, &key);
+                    }
+                });
             }
         });
         let shell = Rc::clone(self);

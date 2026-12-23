@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
 
@@ -17,9 +18,11 @@ use sixm_layers::shadow::{self, CLIENT_DLL};
 use sixm_layers::start::{Start, mods_off};
 use sixm_layers::status::{self, ServerState, Status, WatchHandle};
 use sixm_layers::{
-    ConnectOrigin, ConnectTarget, Error, Launch, LaunchRequest, Outcome, handoff, outcome,
+    ConnectOrigin, ConnectTarget, Error, Launch, LaunchRequest, Outcome, Ticket, handoff, outcome,
 };
-use sixm_net::identity::{PinStore, ServerAddress};
+use sixm_net::identity::{Fingerprint, PinStore, ServerAddress};
+use sixm_security::key::PUBLIC_KEY_LEN;
+use sixm_security::services::{ServicesError, Session};
 use slint::TimerMode;
 
 use super::diagnostics::status_file;
@@ -38,6 +41,8 @@ const LINES: usize = 8;
 pub(super) struct Goal {
     pub target: ConnectTarget,
     pub origin: ConnectOrigin,
+    /// The key of a server that lets nobody in without a ticket.
+    key: Option<[u8; PUBLIC_KEY_LEN]>,
     /// What the user knows of and wants to start with anyway.
     pub warned: Vec<Problem>,
     /// When the button was pressed.
@@ -49,7 +54,7 @@ struct Ready {
     command: Command,
     dll_path: PathBuf,
     dll_version: Option<semver::Version>,
-    nonce: uuid::Uuid,
+    request: LaunchRequest,
 }
 
 /// The game, after its start.
@@ -58,12 +63,14 @@ pub(super) struct Journey {
     goal: Goal,
     dll_path: PathBuf,
     dll_version: Option<semver::Version>,
-    nonce: uuid::Uuid,
+    request: LaunchRequest,
     reports: Receiver<Status>,
     last: Option<Status>,
     is_measured: bool,
     /// Whether the user has confirmed the key of the server.
     is_trusted: bool,
+    /// The report that the ticket is too old, which the launcher answers once.
+    expired: Option<u64>,
     _watch: WatchHandle,
 }
 
@@ -71,6 +78,9 @@ pub(super) struct Journey {
 enum Stop {
     Said(Problem, String, String),
     Failed(sixm_layers::Error),
+    /// The user is not signed in.
+    NoAccount,
+    NoTicket(ServicesError),
 }
 
 impl From<sixm_layers::Error> for Stop {
@@ -91,7 +101,10 @@ impl Shell {
             }
         };
         app.set_is_address_wrong(false);
+        let key = self.state().settings.key_of(&target);
         self.go(Goal {
+            // Without services there is nobody to ask for a ticket.
+            key: key.filter(|_| self.services.is_some()),
             target,
             origin,
             warned: Vec::new(),
@@ -122,6 +135,9 @@ impl Shell {
         }
         if !app.get_has_game() {
             return self.trouble(Problem::NoGame, "", String::new());
+        }
+        if goal.key.is_some() && self.state().session.is_none() {
+            return self.trouble(Problem::NoAccount, &goal.target.host(), String::new());
         }
         if self.state().journey.is_some() {
             // Never a second game next to the first.
@@ -217,6 +233,7 @@ impl Shell {
         let probe = self.places.probe.clone();
         let environment = self.places.environment.clone();
         let data = self.places.data.clone();
+        let session = self.state().session.clone();
         let wanted = goal.clone();
         let job = move || -> Result<Ready, Stop> {
             if !goal.warned.contains(&Problem::ModsOff)
@@ -253,13 +270,16 @@ impl Shell {
                 .parse()
                 .expect("the version of a package");
             let now = SystemTime::now();
-            let request = LaunchRequest::new(goal.target, goal.origin, channel, launcher, now);
+            let mut request = LaunchRequest::new(goal.target, goal.origin, channel, launcher, now);
+            if let Some(key) = goal.key {
+                request.ticket = Some(ticket(session, &key)?);
+            }
             let launch = handoff::write_pending(&request, &data.join("launch"))?;
             Ok(Ready {
                 command: start.prepare(&status_file(&data), &launch)?,
                 dll_path,
                 dll_version: copy.version,
-                nonce: request.nonce,
+                request,
             })
         };
         self.work(job, |shell, ready| {
@@ -299,18 +319,19 @@ impl Shell {
                 return self.stop(Stop::Said(Problem::NotStarted, name, details));
             }
         };
-        tracing::info!(pid = child.id(), nonce = %ready.nonce, target = %goal.target, "started");
+        tracing::info!(pid = child.id(), nonce = %ready.request.nonce, target = %goal.target, "started");
         self.change(|it| it.visit(&goal.target));
         self.state().journey = Some(Journey {
             child,
             goal,
             dll_path: ready.dll_path,
             dll_version: ready.dll_version,
-            nonce: ready.nonce,
+            request: ready.request,
             reports,
             last: None,
             is_measured: false,
             is_trusted: false,
+            expired: None,
             _watch: watch,
         });
         self.show_leg(Leg::Client, true);
@@ -357,8 +378,15 @@ impl Shell {
             return self.stop(Stop::Said(problem, subject, details));
         }
         if is_running {
-            if let Outcome::NewServer { fingerprint } = seen {
-                self.ask_for_trust(&target, &fingerprint);
+            match seen {
+                Outcome::NewServer { fingerprint } => self.meet(&target, &fingerprint),
+                Outcome::TicketExpired => {
+                    self.renew_ticket(status.map_or(0, |it| it.written_unix_ms));
+                }
+                _ => {}
+            }
+            if self.state().journey.is_none() {
+                return;
             }
             return self.show_leg(leg, leg == Leg::Client);
         }
@@ -373,11 +401,76 @@ impl Shell {
         self.stop(Stop::Said(Problem::Ended, String::new(), String::new()));
     }
 
+    /// The client is at a server for the first time. The list of the services says which key a server
+    /// of the list has; for any other the user does.
+    fn meet(self: &Rc<Self>, target: &ConnectTarget, fingerprint: &str) {
+        let (listed, is_trusted) = {
+            let state = self.state();
+            let journey = state.journey.as_ref();
+            let key = journey.and_then(|it| it.goal.key);
+            let listed = key.map(|it| Fingerprint::of_ed25519(&it).to_string());
+            (listed, journey.is_some_and(|it| it.is_trusted))
+        };
+        match listed {
+            _ if is_trusted => {}
+            None => self.ask_for_trust(target, fingerprint),
+            Some(listed) if listed == fingerprint => self.trust(),
+            Some(listed) => {
+                self.end_journey();
+                let keys = format!("{fingerprint}\n{listed}");
+                self.stop(Stop::Said(Problem::OtherServer, target.host(), keys));
+            }
+        }
+    }
+
+    /// The client says, in its report of the time `written`, that the ticket got too old on the way. It
+    /// waits for the launch file with another one, and gets that once.
+    fn renew_ticket(self: &Rc<Self>, written: u64) {
+        let (key, mut request) = {
+            let state = &mut *self.state();
+            let Some(journey) = &mut state.journey else {
+                return;
+            };
+            if journey.expired == Some(written) {
+                return;
+            }
+            // Only a launch with a key has a ticket.
+            let key = journey.goal.key.filter(|_| journey.expired.is_none());
+            journey.expired = Some(written);
+            (key, journey.request.clone())
+        };
+        let Some(key) = key else {
+            self.end_journey();
+            let why = "The game took too long to reach the server, twice.".to_owned();
+            let host = request.target.host();
+            return self.stop(Stop::Said(Problem::NoConnection, host, why));
+        };
+        tracing::info!(nonce = %request.nonce, "the ticket got too old");
+        let session = self.state().session.clone();
+        let folder = self.places.data.join("launch");
+        let nonce = request.nonce;
+        let job = move || -> Result<(), Stop> {
+            request.created_at = SystemTime::now();
+            request.ticket = Some(ticket(session, &key)?);
+            handoff::write_pending(&request, &folder)?;
+            Ok(())
+        };
+        self.work(job, move |shell, renewed| {
+            let is_same =
+                (shell.state().journey.as_ref()).is_some_and(|it| it.request.nonce == nonce);
+            if let Err(stop) = renewed
+                && is_same
+            {
+                shell.end_journey();
+                shell.stop(stop);
+            }
+        });
+    }
+
     /// Nobody has confirmed the key of this server yet, and the client waits for that.
     fn ask_for_trust(&self, target: &ConnectTarget, fingerprint: &str) {
         let app = self.app();
-        let is_trusted = (self.state().journey.as_ref()).is_some_and(|it| it.is_trusted);
-        if is_trusted || app.get_ask().question != Question::None {
+        if app.get_ask().question != Question::None {
             return;
         }
         tracing::info!(%target, fingerprint, "a new server");
@@ -448,6 +541,12 @@ impl Shell {
     fn stop(&self, stop: Stop) {
         let (problem, subject, details) = match stop {
             Stop::Said(problem, subject, details) => (problem, subject, details),
+            Stop::NoAccount => (Problem::NoAccount, self.goal_host(), String::new()),
+            Stop::NoTicket(ServicesError::Refused { status: 401, .. }) => {
+                self.session_is_over();
+                (Problem::NoAccount, self.goal_host(), String::new())
+            }
+            Stop::NoTicket(error) => (Problem::NoTicket, self.goal_host(), error.to_string()),
             Stop::Failed(error) => {
                 self.arrive_home();
                 if let Error::Manifest(ManifestError::LauncherTooOld(_)) = error {
@@ -467,6 +566,14 @@ impl Shell {
         }
         self.trouble(problem, &subject, details);
         self.app().set_can_retry(true);
+    }
+
+    fn goal_host(&self) -> String {
+        let state = self.state();
+        state
+            .goal
+            .as_ref()
+            .map_or_else(String::new, |it| it.target.host())
     }
 
     fn arrive_home(&self) {
@@ -505,6 +612,18 @@ impl Shell {
     }
 }
 
+/// Asks the services for a ticket to the server with `key`.
+fn ticket(
+    session: Option<Arc<Mutex<Session>>>,
+    key: &[u8; PUBLIC_KEY_LEN],
+) -> Result<Ticket, Stop> {
+    // Signed out in the meantime.
+    let session = session.ok_or(Stop::NoAccount)?;
+    let mut session = session.lock().unwrap_or_else(PoisonError::into_inner);
+    let ticket = session.join_ticket(key).map_err(Stop::NoTicket)?;
+    Ok(Ticket(ticket))
+}
+
 /// Writes the key of `target` into the file with the known servers (security.md §7.3).
 fn pin(file: &Path, target: &ConnectTarget, key: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut store: PinStore = match fs::read_to_string(file) {
@@ -528,6 +647,11 @@ impl Journey {
         self.child.id()
     }
 
+    #[cfg(all(test, unix))]
+    pub(super) fn last(&self) -> Option<&Status> {
+        self.last.as_ref()
+    }
+
     fn outcome(&self, is_running: bool) -> Outcome {
         let reported = || {
             self.last
@@ -540,7 +664,7 @@ impl Journey {
             dll_path: &self.dll_path,
             dll_version: &version.unwrap_or(semver::Version::new(0, 0, 0)),
             pid: self.child.id(),
-            nonce: self.nonce,
+            nonce: self.request.nonce,
             is_running,
         };
         outcome::outcome(&launch, self.last.as_ref())
