@@ -2,7 +2,7 @@
 //!
 //! # Owns
 //! A client process with no game, used by the MVP exit test, the load tests and the headless
-//! resource tests (D1, D18).
+//! resource tests (D1, D18). `--load-test` also starts the server, and runs all of its bots here.
 //!
 //! # Must not
 //! Contain game-specific code beyond the fake game.
@@ -19,7 +19,7 @@
 //! `main`. The summary is one line per bot on stdout, and the exit code says how it went:
 //!
 //! - 0: every bot stayed for the whole duration, or a replay did what was recorded.
-//! - 1: one did not, or a file could not be used.
+//! - 1: one did not, a file could not be used, or a load test ended before its last step.
 //! - 2: the command line is wrong.
 //! - 3: the recording to replay has another file format.
 //! - 4: it speaks another protocol.
@@ -28,6 +28,7 @@ mod args;
 mod bot;
 mod capture;
 mod live;
+mod loadtest;
 mod play;
 mod ram;
 mod replay;
@@ -112,11 +113,13 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
-        Mode::Play(options) => with_logs(|| played(&options)),
+        Mode::Play(options) => with_logs(None, || played(&options)),
+        // What one bot has to say is said by hundreds.
+        Mode::LoadTest(test) => with_logs(Some("error"), || loadtest::run(&test)),
         Mode::Replay {
             path,
             allows_inexact,
-        } => with_logs(|| replayed(&path, allows_inexact)),
+        } => with_logs(None, || replayed(&path, allows_inexact)),
         #[cfg(feature = "spike")]
         Mode::SpikeListen(addr) => match sixm_net::probe::run_echo_server_blocking(addr) {
             Ok(()) => ExitCode::SUCCESS,
@@ -130,12 +133,15 @@ fn main() -> ExitCode {
     }
 }
 
-fn with_logs(run: impl FnOnce() -> ExitCode) -> ExitCode {
+fn with_logs(filter: Option<&str>, run: impl FnOnce() -> ExitCode) -> ExitCode {
     // The console only: a load test starts hundreds of bots (observability.md §2.1).
-    let settings = LogSettings {
+    let mut settings = LogSettings {
         file: false,
         ..LogSettings::default()
     };
+    if let Some(filter) = filter {
+        settings.filter = Some(filter.to_owned());
+    }
     match logging::init(Role::Bot, &settings) {
         Ok(_guard) => run(),
         Err(error) => {

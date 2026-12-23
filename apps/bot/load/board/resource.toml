@@ -1,0 +1,6 @@
+# One of the five resources of a load test: state that every player gets.
+manifest_version = 1
+name = "board"
+version = "1.0.0"
+server_scripts = ["main.lua"]
+capabilities = ["statebag.write"]

@@ -1,0 +1,12 @@
+# One of the five resources of a load test: a timer that tells every player something.
+manifest_version = 1
+name = "clock"
+version = "1.0.0"
+server_scripts = ["main.lua"]
+capabilities = ["net.trigger"]
+
+[[events]]
+name = "clock:beat"
+direction = "server_to_client"
+rate = 4
+fields = { beats = "u32" }

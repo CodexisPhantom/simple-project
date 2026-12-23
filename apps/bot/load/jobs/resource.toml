@@ -1,0 +1,6 @@
+# One of the five resources of a load test: many threads and timers that wait.
+manifest_version = 1
+name = "jobs"
+version = "1.0.0"
+server_scripts = ["main.lua"]
+

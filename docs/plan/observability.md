@@ -444,7 +444,10 @@ returns a `Copy` handle; recording is one relaxed atomic add plus a linear scan 
 Bucket bounds in µs — per-frame cost `[50, 100, 250, 500, 750, 1000, 1500,
 2000, 5000, +Inf]` (the D15 1000 µs threshold sits inside the set, so the tail is readable);
 per-tick cost `[1000, 2000, 5000, 10000, 15000, 16600, 25000, 33333, +Inf]` (B5's 16 600 µs budget
-sits inside the set too, and the 30 Hz period is 33 333 µs).
+sits inside the set too, and the 30 Hz period is 33 333 µs). The tick and the scripts of the server
+have finer bounds, for the step-up test: `[100, 250, 500, 1000, 2000, 3000, 4000, 5000, 7500, 10000,
+12500, 15000, 16600, 25000, 33333, +Inf]`. Bytes per second of one client: `[1000, 2000, 4000, 6000,
+8000, 10000, 12000, 14000, 16000, 18000, 20000, 20480, 24000, 32000, 65536, +Inf]`.
 
 Alternative rejected: the `metrics` crate family. It brings a macro layer and an exporter tree for
 what is 16 atomics here, and it does not give fixed buckets shared by the overlay, the log line and
@@ -514,6 +517,7 @@ call it before M7-005. RAM and bandwidth are sampled off the game thread because
 | `sixm_server_bucket_moves_total` | counter | moves | `sixm-server` | each one is a full resync of a client ([scripting.md](scripting.md) §10.5) |
 | `sixm_server_entity_create_denied_total{reason}` | counter | denied creations | `sixm-sync` creation policy (M4-016) | `reason` = `Disabled` \| `CapReached` \| `ModelNotAllowed` \| `OutOfBounds` \| `RateLimited` ([networking.md §7.6](networking.md#76-entity-creation-server-authoritative-spawn)); a sustained rise is a misconfigured allowlist or cap, not noise |
 | `sixm_server_entities_spawned_total` | counter | spawned entities | `sixm-world` creation dispatch (M4-016) | compare against the 2 048 world hard cap and per-bucket caps; sources 1–3 of networking.md §7.6 all count here |
+| `sixm_server_client_tx_bytes_per_s` | histogram | B/s | `sixm-server` simulation thread, once per second | a value per client: the mean and p99 of B6 in the step-up test |
 | `sixm_server_client_budget_bytes_per_s` | gauge | B/s | `sixm-sync::budget` | datagram bytes in the last second of the client that got most; stays at or below `budget_bytes_per_s` ([networking.md](networking.md) §10.4), except in the second after a pause |
 | `sixm_server_snapshot_records_dropped_total` | counter | records | `sixm-sync::budget` | the most distant records of clients at their ceiling |
 | `sixm_server_snapshots_skipped_total` | counter | snapshots | `sixm-sync::budget` | > 0 means the ceiling is too low for even one record |
@@ -544,8 +548,9 @@ One snapshot type, five writers:
    present, measured as `sixm_client_overlay_cost_us`. It exists only from the point the composite
    pass exists (M1 spike 7); before that, the metrics line is the overlay.
 3. **Server console.** `metrics` prints the snapshot as a table, `metrics watch [seconds]` repeats
-   it until Enter, `metrics json` prints one line for a script. The console command surface is shared with
-   scripting.md's server console (D17); this document uses three verbs of it.
+   it until Enter, `metrics json` prints one line for a script, and `buckets` the same line with the
+   bucket counts of each histogram, from which the load test takes the percentiles of one step. The
+   console command surface is shared with scripting.md's server console (D17).
 4. **`sixm-bot`.** `metrics.jsonl`, one object per interval, in the run directory, plus a final
    `summary.json` (counts, p50/p99 per histogram, peak RAM), whose schema is
    `sixm-telemetry::loadtest`'s (P1). Load tests parse it; no server needed. `--out <dir>` names the
@@ -553,6 +558,13 @@ One snapshot type, five writers:
    recording. `summary.json` has for each session how long it took until another bot of the run
    heard of the join (from the first packet) and of the leave (from the goodbye), in ms. The memory
    is that of the process, with all its bots, and only Linux tells it.
+
+   `sixm-bot --load-test <sixm-server>` is the step-up of [performance.md](performance.md) ("M9
+   method"): it starts that server, adds bots in steps until a budget stays broken, and writes one
+   `summary.json` for the run, with a row per step and who measured what, and a `metrics.jsonl` it
+   is computed from. The server numbers come from `buckets` on its console; memory and CPU time of
+   both processes come from the operating system. The movement is scripted: there are no recordings
+   yet. `sixm-bot --help` says how to run it.
 5. **`sixm-services`.** `GET /metrics` in the text format of Prometheus, on an address of its own.
 
 ## 6. The D1 position log
@@ -982,7 +994,7 @@ src/run.rs                    session bring-up, what a session does with each ev
 src/play.rs                   one bot or several against a server, and the files of each
 src/live.rs                   what comes next in real time: the network, the next tick
 src/bot.rs                    one player without a socket
-src/scenario.rs               named scenarios: idle, walk, vehicle_roundtrip, join_leave, d1, cheats, load_step
+src/scenario.rs               named scenarios: idle, walk, vehicle_roundtrip, join_leave, d1, cheats, load_step, load_spot
 src/scenario/ride.rs          two bots that share a car
 src/replay.rs                 --replay driver: VirtualClock, ReplayTransport, digest, exit codes
 src/capture.rs                --record wiring
