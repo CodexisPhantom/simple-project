@@ -11,7 +11,7 @@ Two properties drive every choice below:
 
 1. **Gameplay does not depend on the services** once a player is admitted (CAP: a partition must not stop
    a running session). Services are on the join path, never in the tick.
-2. **Licensing is enforced where the secrets are**, in the services, not in the binary. The binary-level
+2. **Licensing is enforced where the secrets are**, in the services, not in the public binary. The binary-level
    cap is a speed bump; the enforceable part is "who gets a signed admission and who appears on the list".
 
 ## 1. Scope and boundaries
@@ -725,8 +725,9 @@ heartbeat and gets listed within one interval. Nothing is migrated; nothing was 
 
 ## 12. What a fork can and cannot bypass
 
-The code is public ([ADR-0004](decisions/0004-license.md), [ADR-0009](decisions/0009-server-licensing.md)), so
-this is a description, not a defence.
+The code is public ([ADR-0040](decisions/0040-noncommercial-license.md), [ADR-0009](decisions/0009-server-licensing.md)), so
+this is a description, not a defence. The license forbids commercial use without an agreement, for a fork
+as well; that is for a court, and nothing here depends on it.
 
 **A fork can:**
 
@@ -734,7 +735,7 @@ this is a description, not a defence.
 - Run without the services entirely, and implement its own accounts, its own master list and its own browser;
   the crate boundary (`sixm-security::services`) is where its code would go.
 - Run unlisted with any number of players, and patch its client to ignore its own lack of a ticket.
-- Reuse SixM resources, the scripting API and the netcode, since all of it is free software.
+- Reuse SixM resources, the scripting API and the netcode for what is not commercial.
 
 **A fork cannot:**
 
@@ -752,7 +753,7 @@ this is a description, not a defence.
   server's own delist-and-fallback lands at its next heartbeat (§5).
 
 **A licensed operator can** run a patched binary: a certificate names a public key, not a binary hash, and
-checking the binary would not survive a fork either. The remedy is revocation, not verification. This
+a check of the binary can be patched out as well. The remedy is revocation, not verification. This
 is the accepted residual risk of [ADR-0009](decisions/0009-server-licensing.md) and it is written here so it
 is not rediscovered as a surprise.
 

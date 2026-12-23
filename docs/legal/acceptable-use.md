@@ -3,8 +3,8 @@
 **A draft. It must not go online before the maintainers have filled in what is in brackets, and somebody who knows
 the law has read it.**
 
-These are the rules for accounts and for servers on the server list of SixM. They are not about the code: that is under
-the [license](../../LICENSE).
+These are the rules for accounts and for servers on the server list of SixM. They are not about the code, which has a
+[license](../../LICENSE) of its own: commercial use needs an agreement with the owners.
 
 ## Accounts
 

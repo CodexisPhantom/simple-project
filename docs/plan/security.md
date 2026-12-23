@@ -644,7 +644,7 @@ Owned by [ui.md](ui.md) §2; the security requirements it must satisfy are:
 
 | Risk | Why it stays | Compensating statement |
 |---|---|---|
-| A fork removes the 8-player cap (D9) | Any binary check is removable ([ADR-0009](decisions/0009-server-licensing.md)) | Real enforcement is service-side: unlisted and unvalidated. We document it and do not pretend otherwise |
+| A fork removes the 8-player cap (D9) | The code is public, and any binary check is removable ([ADR-0009](decisions/0009-server-licensing.md)) | Real enforcement is service-side: unlisted and unvalidated. We document it and do not pretend otherwise |
 | No anti-cheat ([ADR-0014](decisions/0014-later-scope.md)) | A layer-level cheat tool is indistinguishable from our injection; effort buys little | Server validation bounds what a modified client can *affect* (position, speed, state changes) even when it cannot be caught |
 | A server can run code in the player's game process | It is the FiveM model (D5); removing it removes the platform | Containment (§8), no reusable credential in that process (§7.2), a visible server profile |
 | The Chromium sandbox may be off (§11 item 7) | Depends on the layer and on Wine; open question 1 | Per-resource origin, blocked navigation, CSP, no filesystem scheme |

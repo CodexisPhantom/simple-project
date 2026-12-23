@@ -4,15 +4,15 @@
 Accepted
 
 ## Context
-SixM is under the PolyForm Noncommercial License 1.0.0 ([ADR-0004](0004-license.md)), and every dependency's build scripts and
+SixM is not under the GPL ([ADR-0040](0040-noncommercial-license.md)), and every dependency's build scripts and
 proc macros run with maintainer and CI privileges, then ship code into players' game processes.
 A license-incompatible crate breaks the license; a crate with a known advisory (RUSTSEC) breaks
 players. CI currently checks none of this ([M0-006](../issues/M0-006-windows-clippy-job.md) puts
 `cargo deny` explicitly out of scope).
 
 ## Decision
-- `cargo deny` runs in CI on every pull request: licenses (allow-list compatible with
-  the license of SixM, see M0-011 for the list), advisories (RUSTSEC database), bans (no wildcard
+- `cargo deny` runs in CI on every pull request: licenses (allow-list in
+  `deny.toml`, without the GPL), advisories (RUSTSEC database), bans (no wildcard
   versions, no duplicate versions of a crate without a recorded reason) and sources (crates.io
   only, plus git sources named in `deny.toml` at a pinned revision).
 - `cargo audit` runs in CI on a weekly schedule, so an advisory published after a merge is caught

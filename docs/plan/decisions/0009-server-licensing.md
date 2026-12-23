@@ -4,7 +4,7 @@
 Accepted
 
 ## Context
-The code of SixM is public ([ADR-0004](0004-license.md)); any cap in the binary can be removed by a fork.
+The code of SixM is public ([ADR-0040](0040-noncommercial-license.md)); any cap in the binary can be removed by a fork.
 Source: `docs/bootstrap/00-context.md` D9.
 
 ## Decision
@@ -19,4 +19,4 @@ servers appear on the master list and can validate central-account session token
   separate, per-server mechanism ([ADR-0034](0034-per-server-bans.md)), not license state.
 
 ## Alternatives rejected
-- Obfuscated or signed-binary enforcement: defeated by forks.
+- Obfuscated or signed-binary enforcement: defeated by whoever builds the public code.

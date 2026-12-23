@@ -43,5 +43,3 @@ SixM is under the [PolyForm Noncommercial License 1.0.0](LICENSE): use, change a
 not commercial.
 
 **For commercial use, ask the owners for a license**: [CodexisPhantom on GitHub](https://github.com/CodexisPhantom).
-They also give out the license keys that a server needs for more than 8 players and for the server list. Such a key
-alone does not permit commercial use.

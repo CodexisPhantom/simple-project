@@ -782,7 +782,7 @@ the bottom in front of them, the others on a dark sheet. The rules:
   folders the arrows, Enter and Backspace do what the mouse does, and in the list of servers the arrows
   and Enter.
 
-Slint is used under its GPL-3.0-only option, and draws with the CPU: the window changes rarely, and the
+Slint is used under its royalty-free license, which asks for the mark at the end of the settings, and draws with the CPU: the window changes rarely, and the
 graphics card belongs to the game.
 
 Screen state lives in `apps/launcher/src/screens/` as thin bindings; every decision worth a test
