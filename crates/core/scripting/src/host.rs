@@ -141,7 +141,7 @@ impl LuaHost {
     }
 
     /// Makes a state for the resource of `manifest` and runs `scripts` in it, in order. Each has the
-    /// time a resource gets in one tick. When one fails, nothing of the resource is left.
+    /// time all resources share in one tick. When one fails, nothing of the resource is left.
     pub fn start(
         &mut self,
         manifest: &Manifest,
@@ -179,7 +179,7 @@ impl LuaHost {
         for script in scripts {
             // A start is not a tick, so there is always room.
             let mut whole = TickBudget::new(self.running.tick(), self.config.slice(self.side));
-            let ran = vm.run(&mut whole, script.file, script.source);
+            let ran = vm.start(&mut whole, script.file, script.source);
             self.take_faults();
             if let Err(error) = ran {
                 self.forget(id);

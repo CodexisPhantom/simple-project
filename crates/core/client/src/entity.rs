@@ -407,6 +407,15 @@ impl RemoteEntities {
         }
     }
 
+    /// Those that are in the game, and what they are there.
+    pub fn there(&self) -> impl Iterator<Item = (EntityId, EntityHandle)> {
+        let there = |remote: &'_ Remote| match remote.body {
+            Body::There(handle) => Some((remote.entity, handle)),
+            _ => None,
+        };
+        self.entities.iter().filter_map(there)
+    }
+
     /// The entity that is `handle` in the game.
     pub fn named(&self, handle: EntityHandle) -> Option<EntityId> {
         let mut entities = self.entities.iter();

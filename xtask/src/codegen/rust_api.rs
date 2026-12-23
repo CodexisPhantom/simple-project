@@ -164,7 +164,8 @@ fn render_capability(source: &Source<'_>) -> String {
     for interface in source.interfaces() {
         for function in functions(interface) {
             if let Some(capability) = source.capability(interface, function) {
-                needed.insert((source.script_name(interface, function), capability));
+                let names = source.script_names(interface, function).into_iter();
+                needed.extend(names.map(|name| (name, capability)));
             }
         }
     }

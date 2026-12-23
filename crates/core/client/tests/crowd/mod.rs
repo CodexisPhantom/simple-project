@@ -20,9 +20,9 @@ const VEHICLES: u32 = 16;
 const TICK_US: i64 = 33_333;
 
 pub struct Crowd {
-    clock: Arc<VirtualClock>,
-    game: FakeGame,
-    frame: ClientFrame,
+    pub clock: Arc<VirtualClock>,
+    pub game: Arc<FakeGame>,
+    pub frame: ClientFrame,
     net: NetEnd,
     queues: GameEnd,
     handles: HandleTable,
@@ -30,7 +30,8 @@ pub struct Crowd {
     seq: u16,
 }
 
-fn id(index: u32) -> EntityId {
+/// The own ped is 0, the other peds come next, then the vehicles.
+pub fn id(index: u32) -> EntityId {
     EntityId::new(index, 1).expect("an id")
 }
 
@@ -68,7 +69,7 @@ impl Crowd {
         let dropped = Registry::new().counter("dropped").expect("new registry");
         let (net, queues) = queues(dropped);
         let mut crowd = Self {
-            game: FakeGame::new(Arc::clone(&clock) as _, ModelKey(7), at),
+            game: Arc::new(FakeGame::new(Arc::clone(&clock) as _, ModelKey(7), at)),
             frame: ClientFrame::new(&welcome, Arc::clone(&clock) as _, stopwatch),
             clock,
             net,
@@ -162,7 +163,7 @@ impl Crowd {
 
     /// Runs one frame, and takes the update as the network thread does.
     pub fn frame(&mut self) -> FrameStats {
-        let game: &dyn Game = &self.game;
+        let game: &dyn Game = &*self.game;
         let held = Held::default();
         let stats = self.frame.advance(Some(game), &held, &mut self.queues);
         let mut buffer = [0; MAX_DATAGRAM_PAYLOAD];

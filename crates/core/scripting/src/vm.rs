@@ -76,7 +76,29 @@ impl Vm {
         file: &str,
         source: &str,
     ) -> std::result::Result<Outcome, Box<ScriptError>> {
-        self.within(tick, &Origin::CHUNK, |begin| {
+        self.run_for(self.config.cpu_deadline(self.side), tick, file, source)
+    }
+
+    /// The same, with the time all scripts of a tick have: a start does more than any tick after it.
+    pub(crate) fn start(
+        &self,
+        tick: &mut TickBudget,
+        file: &str,
+        source: &str,
+    ) -> std::result::Result<Outcome, Box<ScriptError>> {
+        let most = self.config.slice(self.side);
+        let most = most.max(self.config.cpu_deadline(self.side));
+        self.run_for(most, tick, file, source)
+    }
+
+    fn run_for(
+        &self,
+        most: Duration,
+        tick: &mut TickBudget,
+        file: &str,
+        source: &str,
+    ) -> std::result::Result<Outcome, Box<ScriptError>> {
+        self.within(most, tick, &Origin::CHUNK, |begin| {
             let main = self.load(file, source);
             // The tick pays for the compiler, but a long file still gets its time to run.
             begin();
@@ -98,7 +120,8 @@ impl Vm {
         source: &str,
     ) -> std::result::Result<(), Box<ScriptError>> {
         let read = self.load(file, source);
-        let explain = |error| self.explain(error, Ended::default(), &Origin::CHUNK);
+        let most = self.config.cpu_deadline(self.side);
+        let explain = |error| self.explain(error, Ended::default(), &Origin::CHUNK, most);
         read.map(|_| ()).map_err(|error| Box::new(explain(error)))
     }
 
@@ -117,7 +140,7 @@ impl Vm {
         arguments: MultiValue,
         origin: &Origin,
     ) -> std::result::Result<Outcome, Box<ScriptError>> {
-        self.within(tick, origin, |begin| {
+        self.within(self.config.cpu_deadline(self.side), tick, origin, |begin| {
             begin();
             Ok(go_on(thread, arguments)?.0)
         })
@@ -156,7 +179,7 @@ impl Vm {
         }
         ran.map_err(|error| {
             let is_excused = ended.is_excused;
-            let error = self.explain(error, ended, &Origin::EXPORT);
+            let error = self.explain(error, ended, &Origin::EXPORT, most);
             match error.kind {
                 // The other one began earlier, so its time is always over first. Who used most of
                 // it is to blame, and only that one.
@@ -180,9 +203,10 @@ impl Vm {
         &self.meter
     }
 
-    /// Calls `work` with the time of one script, which starts when `work` says so.
+    /// Calls `work` with `most` of time, which starts when `work` says so.
     fn within(
         &self,
+        most: Duration,
         tick: &mut TickBudget,
         origin: &Origin,
         work: impl FnOnce(&dyn Fn()) -> mlua::Result<Outcome>,
@@ -190,7 +214,6 @@ impl Vm {
         if !tick.asks_room() {
             return Ok(Outcome::Deferred);
         }
-        let most = self.config.cpu_deadline(self.side);
         let started = self.meter.now();
         let outer = self.meter.counts().began();
         let ran = work(&|| self.meter.begin(most));
@@ -200,7 +223,7 @@ impl Vm {
         tick.charge(took, ran.is_ok());
         ran.map_err(|error| {
             let is_excused = ended.is_excused;
-            let error = self.explain(error, ended, origin);
+            let error = self.explain(error, ended, origin, most);
             match error.kind {
                 ErrorKind::Budget if is_excused => {}
                 ErrorKind::Budget => self.meter.overran(tick.number()),
@@ -259,10 +282,20 @@ impl Vm {
         }
     }
 
-    fn explain(&self, error: mlua::Error, ended: Ended, origin: &Origin) -> ScriptError {
+    fn explain(
+        &self,
+        error: mlua::Error,
+        ended: Ended,
+        origin: &Origin,
+        most: Duration,
+    ) -> ScriptError {
         if let Some(place) = ended.spent {
-            let time = self.config.cpu_deadline(self.side);
-            let message = format!("CPU budget exceeded ({time:?} per tick)");
+            let per = if most > self.config.cpu_deadline(self.side) {
+                "to start"
+            } else {
+                "per tick"
+            };
+            let message = format!("CPU budget exceeded ({most:?} {per})");
             return self.error(ErrorKind::Budget, message).at(&place, origin);
         }
         if is_out_of_memory(&error) {

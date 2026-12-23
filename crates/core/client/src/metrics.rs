@@ -1,8 +1,10 @@
 //! What a client counts of its session (observability.md §5.2): the entities of the others, and
 //! what the link carries. A relaxed store or add each, so the game thread may do it.
 
+use std::time::Duration;
+
 use sixm_common::Tick;
-use sixm_telemetry::metrics::{Counter, Gauge, Histogram, Registry, names};
+use sixm_telemetry::metrics::{Counter, Gauge, Histogram, PER_FRAME_BOUNDS_US, Registry, names};
 use sixm_telemetry::{MonotonicUs, Result};
 
 /// Bounds of the snapshot sizes, in bytes. The D1 snapshot has 133, and the largest there is 938
@@ -23,6 +25,7 @@ pub struct ClientMetrics {
     sent_per_s: Gauge,
     snapshot_bytes: Histogram,
     log_errors: Counter,
+    script_cpu: Histogram,
 }
 
 impl ClientMetrics {
@@ -35,7 +38,14 @@ impl ClientMetrics {
             sent_per_s: registry.gauge(names::CLIENT_NET_TX_BYTES_PER_S)?,
             snapshot_bytes: registry.histogram(names::CLIENT_SNAPSHOT_BYTES, SNAPSHOT_BOUNDS_B)?,
             log_errors: registry.counter(names::CLIENT_POSITION_LOG_ERRORS_TOTAL)?,
+            script_cpu: registry.histogram(names::CLIENT_SCRIPT_CPU_US, PER_FRAME_BOUNDS_US)?,
         })
+    }
+
+    /// Counts what all scripts used in a frame.
+    pub(crate) fn script_cpu(&self, took: Duration) {
+        let took = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
+        self.script_cpu.record(took);
     }
 }
 

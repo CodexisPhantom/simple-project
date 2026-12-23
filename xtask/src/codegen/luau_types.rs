@@ -44,6 +44,9 @@ fn shape(source: &Source<'_>, definition: &TypeDef) -> String {
         Shape::Record(fields) => {
             let fields = fields.iter().map(|it| {
                 let ty = it.ty.as_ref().map(luau_type).unwrap_or_default();
+                // `CreatePed` and `CreateVehicle` say it themselves.
+                let is_known = (of, it.name.as_str()) == ("spawn-request", "kind");
+                let ty = if is_known { format!("{ty}?") } else { ty };
                 format!("{}: {ty}", named(&it.name))
             });
             format!("{{ {} }}", fields.collect::<Vec<_>>().join(", "))
@@ -107,5 +110,11 @@ pub fn signature(function: &Function) -> (String, String) {
     let params: Vec<String> = function.params.iter().map(param).collect();
     let answer = answer(&function.result);
     let answer = answer.map_or_else(|| "()".to_string(), luau_type);
+    // The glue of the host waits for the spawn, and gives what comes of it.
+    let answer = if answer == "SpawnTicket" {
+        "EntityId".to_string()
+    } else {
+        answer
+    };
     (format!("({})", params.join(", ")), answer)
 }

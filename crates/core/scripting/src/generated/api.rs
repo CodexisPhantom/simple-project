@@ -53,7 +53,8 @@ pub trait Entities: Send + Sync {
     fn delete(&self, caller: &Caller, entity: EntityId) -> HostResult<()> {
         missing("entities.delete")
     }
-    /// Polls a spawn request.
+    /// How far a spawn is. CreatePed and CreateVehicle ask for the script. A
+    /// spawn that is over is told once.
     fn get_spawn_status(&self, caller: &Caller, ticket: SpawnTicket) -> HostResult<SpawnStatus> {
         missing("entities.get-spawn-status")
     }
@@ -96,9 +97,9 @@ pub trait Entities: Send + Sync {
     fn set_health(&self, caller: &Caller, entity: EntityId, health: f32) -> HostResult<()> {
         missing("entities.set-health")
     }
-    /// Asks the game to spawn something locally. Returns a ticket immediately.
-    /// Local-only: the result is a game-local handle, never an entity-id, and
-    /// the entity never replicates (networking.md §7.7, ADR-0031).
+    /// Spawns something in this game only, which never replicates (networking.md
+    /// §7.7, ADR-0031). The host answers with a ticket at once, and the script
+    /// goes on once the game made it, so it has to be in a thread.
     fn spawn(&self, caller: &Caller, request: SpawnRequest) -> HostResult<SpawnTicket> {
         missing("entities.spawn")
     }

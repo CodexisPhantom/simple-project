@@ -25,11 +25,12 @@ interface entities {
     /// Puts a ped into a vehicle seat. Needs game.write.
     put-in-vehicle: func(entity: entity-id, vehicle: entity-id, seat: u8)
         -> result<_, host-error>;
-    /// Asks the game to spawn something locally. Returns a ticket immediately.
-    /// Local-only: the result is a game-local handle, never an entity-id, and
-    /// the entity never replicates (networking.md §7.7, ADR-0031).
+    /// Spawns something in this game only, which never replicates (networking.md
+    /// §7.7, ADR-0031). The host answers with a ticket at once, and the script
+    /// goes on once the game made it, so it has to be in a thread.
     spawn: func(request: spawn-request) -> result<spawn-ticket, host-error>;
-    /// Polls a spawn request.
+    /// How far a spawn is. CreatePed and CreateVehicle ask for the script. A
+    /// spawn that is over is told once.
     get-spawn-status: func(ticket: spawn-ticket) -> spawn-status;
     /// Deletes a local entity. Deleting a replicated entity is a server action.
     delete: func(entity: entity-id) -> result<_, host-error>;
@@ -45,7 +46,8 @@ interface entities {
     /// A handle to a spawn in flight.
     type spawn-ticket = u32;
     /// The state of a spawn in flight. `ready` carries a game-local handle
-    /// (u32), not an entity-id: a client spawn is local-only (§4.5).
+    /// (u32), not an entity-id: a client spawn is local-only (§4.5). It fits
+    /// where an entity-id does, and is never one of the server.
     variant spawn-status {
         pending,
         ready(u32),
