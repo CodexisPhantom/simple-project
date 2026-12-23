@@ -1,0 +1,8 @@
+# SixM server for Linux
+
+`sixm-server` for x86-64 with systemd. It needs glibc 2.38 or newer and `libstdc++`; it is tested on Ubuntu 24.04.
+
+How to install, configure, upgrade and uninstall it: `server-owner-guide.md` in this folder, section
+*On Linux*. Uninstalling leaves `/var/lib/sixm`, with your key, config, bans and data.
+
+SixM is source-available and free for non-commercial use: see `LICENSE`.

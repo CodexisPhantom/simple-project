@@ -1,0 +1,18 @@
+# The config of sixm-server, with the default of each setting. server-owner-guide.md explains them.
+# The server keeps what is its own in the folder of this file.
+
+[server]
+name = "SixM server"
+description = ""
+region = "other"
+tags = []
+max_players = 32
+accounts = "optional"
+public_info = true
+# address = "play.example.net:30210"  # only for the server list
+
+[net]
+bind = "0.0.0.0:30210"
+
+# [services]
+# base_url = "https://services.example"  # the server list and accounts
