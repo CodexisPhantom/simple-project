@@ -58,9 +58,11 @@ jobs:
         run: cargo build --workspace --profile ci --locked
       - name: Test
         run: cargo test --workspace --profile ci --locked
-      # As an author runs it. A red test of the example turns the job red.
-      - name: Tests of the example resource
+      # As an author runs it. A red test of an example turns the job red.
+      - name: Tests of the example resource phone
         run: cargo run --package sixm-cli --profile ci --locked -- test docs/guide/examples/phone
+      - name: Tests of the example resource tour
+        run: cargo run --package sixm-cli --profile ci --locked -- test docs/guide/examples/tour
       # `sixm test` and the bot stand in for the game on machines without a display.
       - name: No CEF without the game
         shell: bash

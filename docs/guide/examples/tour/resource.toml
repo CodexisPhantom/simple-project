@@ -1,0 +1,42 @@
+manifest_version = 1
+name = "tour"
+version = "1.0.0"
+author = "Example"
+description = "A guide walks ahead, and the steps of everybody are counted"
+license = "MIT"
+
+shared_scripts = ["shared/config.lua"]
+client_scripts = ["client/main.lua"]
+server_scripts = ["server/main.lua"]
+
+capabilities = [
+    "game.read", "game.spawn", "game.write", "kvp.read", "kvp.write", "net.trigger", "players.read",
+    "statebag.read", "statebag.write",
+]
+
+[limits]
+memory_mb = 4
+threads = 16
+
+[[events]]
+name = "tour:start"
+direction = "server_to_client"
+fields = { steps = "u8:1..20" }
+
+[[events]]
+name = "tour:walked"
+direction = "client_to_server"
+fields = { ped = "entity", steps = "u8:1..20" }
+
+[[exports]]
+name = "walked"
+side = "server"
+returns = "u32"
+
+[[commands]]
+name = "tour"
+args = { steps = "u8:1..20" }
+
+[[commands]]
+name = "tour_reset"
+restricted = true
