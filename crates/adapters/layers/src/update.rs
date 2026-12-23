@@ -8,6 +8,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use semver::Version;
 
 use crate::channel::Channel;
@@ -15,9 +17,11 @@ use crate::digest::FileDigest;
 use crate::error::{Error, Result};
 use crate::install::{expect, failed, prepare};
 use crate::manifest::{Accepted, Artifact, Manifest, PlatformFile, Request, TrustAnchor, verify};
+use crate::revocation::Revocations;
 
 const MANIFEST: &str = "manifest.toml";
 const SIGNATURE: &str = "manifest.toml.sig";
+const REVOKED: &str = "revoked.sig";
 /// Far more than a manifest needs. What is longer is cut, and then its signature does not fit.
 const LONGEST_MANIFEST: u64 = 64 * 1024;
 const CHUNK: usize = 64 * 1024;
@@ -33,6 +37,7 @@ pub struct Body {
 /// Where the files of a channel are.
 pub trait UpdateSource {
     /// Asks for the file `name` of `channel`. It gives up after a while, here and in every read.
+    /// Only a server that says it has no such file is [`io::ErrorKind::NotFound`].
     fn open(&self, channel: Channel, name: &str) -> io::Result<Body>;
 }
 
@@ -90,9 +95,13 @@ pub struct Present {
 }
 
 /// Gets the manifest of a channel, and refuses one that is not trusted.
+///
+/// The file `revoked` remembers the release keys that were ever taken back, whatever becomes of the
+/// manifest: a server that has the leaked key can also leave the list out.
 pub fn fetch_manifest(
     source: &dyn UpdateSource,
     anchors: &[TrustAnchor],
+    revoked: &Path,
     request: &Request<'_>,
 ) -> Result<(Manifest, Accepted)> {
     let read = |file: &str| {
@@ -105,15 +114,59 @@ pub fn fetch_manifest(
             Ok(bytes)
         })
     };
+    let mut keys = remembered(revoked).map_err(|source| failed(revoked, source))?;
+    match read(REVOKED) {
+        Ok(list) => {
+            let mut new = Revocations::verify(&list, anchors, request.own)?.keys;
+            new.retain(|key| !keys.contains(key));
+            remember(revoked, &new).map_err(|source| failed(revoked, source))?;
+            keys.append(&mut new);
+        }
+        // No key was ever taken back.
+        Err(Error::Source { source, .. }) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     let bytes = read(MANIFEST)?;
     let signature = read(SIGNATURE)?;
-    let manifest = verify(&bytes, &signature, anchors, request)?;
+    let manifest = verify(&bytes, &signature, anchors, &keys, request)?;
     let accepted = Accepted {
         sequence: manifest.sequence,
         sha256: FileDigest::of(&bytes),
     };
     tracing::info!(sequence = accepted.sequence, sha256 = %accepted.sha256, "manifest accepted");
     Ok((manifest, accepted))
+}
+
+/// The keys in the file at `path`, one in each line.
+fn remembered(path: &Path) -> io::Result<Vec<[u8; 32]>> {
+    let text = match fs::read(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        text => text?,
+    };
+    let lines = text.split(|&it| it == b'\n').filter(|it| !it.is_empty());
+    let key = |line| STANDARD.decode(line).ok()?.try_into().ok();
+    // A line that broke off comes again with the next list.
+    Ok(lines.filter_map(key).collect())
+}
+
+/// Only adds to the file, so that two updates at the same time lose nothing.
+fn remember(path: &Path, keys: &[[u8; 32]]) -> io::Result<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    // The first line end is for a line that broke off.
+    let lines = keys
+        .iter()
+        .map(|key| format!("\n{}\n", STANDARD.encode(key)));
+    let lines: String = lines.collect();
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut file = OpenOptions::new().append(true).create(true).open(path)?;
+    file.write_all(lines.as_bytes())?;
+    file.sync_all()?;
+    tracing::warn!(keys = keys.len(), "release keys were revoked");
+    Ok(())
 }
 
 /// What to renew, in this order. `own` is the version of the launcher.
@@ -219,10 +272,16 @@ fn expect_length(remote: Remote<'_>, found: u64) -> Result<()> {
     })
 }
 
-/// Tries again once when the way was the problem. A file that is wrong stays wrong.
+/// Tries again once when the way was the problem. A file that is wrong stays wrong, and one that is
+/// not there does not come.
 fn twice<T>(mut act: impl FnMut() -> Result<T>) -> Result<T> {
+    let may_help = |error: &Error| match error {
+        Error::Source { source, .. } => source.kind() != io::ErrorKind::NotFound,
+        Error::Length { .. } => true,
+        _ => false,
+    };
     match act() {
-        Err(error @ (Error::Source { .. } | Error::Length { .. })) => {
+        Err(error) if may_help(&error) => {
             tracing::warn!(%error, "trying again");
             act()
         }

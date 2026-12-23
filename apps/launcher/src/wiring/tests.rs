@@ -430,6 +430,34 @@ fn client(shell: &Shell) -> PathBuf {
 const STARTED: Problem = Problem::NotStarted;
 
 #[test]
+fn a_revoked_release_key_leaves_the_client_as_it_is() {
+    let folder = folder("revoked");
+    fs::create_dir_all(folder.join("AppData").join("larp")).expect("folders");
+    let (app, _window) = open();
+    let old = common::dll("SixM", "0.1.0");
+    let (shell, server) = with_server(&app, &folder, Server::offering(1, ("0.1.0", &old), None));
+    app.invoke_update();
+    shell.finish_jobs();
+    assert_eq!(app.get_notice(), Notice::Updated);
+
+    let new = common::dll("SixM", "0.2.0");
+    server.offer(2, ("0.2.0", &new), None);
+    server.revoke(&server::root());
+    app.invoke_look_for_updates();
+    shell.finish_jobs();
+    let details = app.get_trouble().details;
+    assert!(details.contains("was revoked"), "{details}");
+    // Whoever has the key leaves the list out.
+    server.remove("revoked.sig");
+    app.invoke_update();
+    shell.finish_jobs();
+    assert_eq!(fs::read(client(&shell)).expect("installed"), old);
+    let settings = saved(&folder);
+    assert_eq!(settings.install.client_version, "0.1.0");
+    assert_eq!(settings.updates.last_sequence_stable, 1);
+}
+
+#[test]
 fn the_launcher_installs_and_renews_the_client() {
     let folder = folder("update");
     fs::create_dir_all(folder.join("AppData").join("larp")).expect("folders");
