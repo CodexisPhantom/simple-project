@@ -18,7 +18,8 @@
 //! `sixm-ui` for the bridge to their pages.
 //!
 //! # Entry points
-//! [`connect`](connect::connect) (module `connect`), up to the `Welcome`; [`ClientFrame`] (module
+//! [`connect`](connect::connect) (module `connect`), up to the `Welcome`; [`visit`](visit::visit) (module
+//! `visit`), from the address of a server to the end of the connection; [`ClientFrame`] (module
 //! `frame`), what a client does in each frame of the game; [`queues`](queue::queues) (module `queue`),
 //! between the network thread and the game thread; [`Session`] (module
 //! `session`), one session from its `Welcome` on; [`RemoteEntities`] (module
@@ -43,6 +44,7 @@ pub mod queue;
 pub mod script;
 mod sent;
 pub mod session;
+pub mod visit;
 
 pub use connect::{ConnectError, ConnectState, connect};
 pub use entity::{Change, FrameMoves, RemoteEntities};
@@ -56,3 +58,4 @@ pub use queue::{GameEnd, NetEnd, Outgoing, queues};
 pub use script::{ClientScripts, FetchEnd, PackageFeed, package_feed};
 pub use sent::{Sent, SentUpdates};
 pub use session::{Echoed, Session};
+pub use visit::{News, Trouble, visit};

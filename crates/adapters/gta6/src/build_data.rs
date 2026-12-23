@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::sync::OnceLock;
 
+use crate::cell::MAX_CELLS;
 use crate::config::Gta6Config;
 use crate::error::{Error, Result};
 use crate::identity::BuildId;
@@ -87,7 +88,7 @@ pub struct InvokerData {
     /// Cells of the return buffer.
     pub ret_cells: usize,
     /// The `retc` every call passes.
-    pub retc: u32,
+    pub retc: i32,
     /// What the batch of one frame may take, in microseconds.
     pub call_budget_us: u64,
 }
@@ -544,10 +545,15 @@ fn require_table<'a>(root: &'a toml::Table, name: &str) -> Result<&'a toml::Tabl
 }
 
 fn parse_invoker(table: &toml::Table) -> Result<InvokerData> {
+    let cells = |field| match required_usize(table, field)? {
+        cells if cells > MAX_CELLS => Err(invalid_field(field, format!("more than {MAX_CELLS}"))),
+        cells => Ok(cells),
+    };
+    let retc = required_u64(table, "invoker.retc")?;
     Ok(InvokerData {
-        max_arg_cells: required_usize(table, "invoker.max_arg_cells")?,
-        ret_cells: required_usize(table, "invoker.ret_cells")?,
-        retc: u32_from_u64(required_u64(table, "invoker.retc")?, "invoker.retc")?,
+        max_arg_cells: cells("invoker.max_arg_cells")?,
+        ret_cells: cells("invoker.ret_cells")?,
+        retc: i32::try_from(retc).map_err(|_| invalid_field("invoker.retc", "too large"))?,
         call_budget_us: required_u64(table, "invoker.call_budget_us")?,
     })
 }
