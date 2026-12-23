@@ -242,6 +242,20 @@ returns_cells = 1
 confidence = "reference"
 source = "natives.h:980"
 
+[natives.GET_FINAL_RENDERED_CAM_COORD]
+id = "0x13D4BE90ACAD1FDA"
+args_cells = 0
+returns_cells = 2
+confidence = "reference"
+source = "natives.h:538"
+
+[natives.GET_FINAL_RENDERED_CAM_ROT]
+id = "0x7A22D9359FD97A42"
+args_cells = 1
+returns_cells = 2
+confidence = "reference"
+source = "natives.h:542"
+
 [natives.REQUEST_MODEL]
 id = "0x9DB903CF05D701C5"
 args_cells = 2
