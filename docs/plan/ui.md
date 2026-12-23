@@ -462,8 +462,8 @@ Install layout, outside every mods folder (R7):
   because the layer loads every `.dll` it finds there
   (`third_party/larp/apps/larp/src/mods.rs:391`).
 - `version.txt` is the install receipt, written last by whoever installed the bundle and checked
-  first by the client: one line `cef-version`, one `sha256:<hex>` line per file, one
-  `sixm-build` line. A bundle whose `version.txt` is missing, whose version differs from the
+  first by the client: one line `cef-version <version>`, one line `sha256:<hex> <path>` per file with
+  `/` between folders, and at the end one line `sixm-build <version>`. A bundle whose `version.txt` is missing, whose version differs from the
   client's pinned CEF version, or whose any file hash differs is not loaded. `version.txt` is
   *evidence*, not a trust anchor: the anchor is the signed update manifest's CEF entry (digest and
   per-file sizes), verified by the launcher before install (M5-005/M5-012, launcher side).

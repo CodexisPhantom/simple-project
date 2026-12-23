@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::mpsc::{self, TryRecvError};
+use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
@@ -31,13 +31,30 @@ impl Shell {
         job: impl FnOnce() -> T + Send + 'static,
         then: impl FnOnce(&Rc<Shell>, T) + 'static,
     ) {
+        self.work_reporting(move |_: &Sender<()>| job(), |_, ()| true, then);
+    }
+
+    /// The same for a job that says how far it is. `heard` gets the newest of it, and returns whether
+    /// anybody still wants to know: after a `false` the job cannot send any more.
+    pub(super) fn work_reporting<T: Send + 'static, P: Send + 'static>(
+        self: &Rc<Self>,
+        job: impl FnOnce(&Sender<P>) -> T + Send + 'static,
+        mut heard: impl FnMut(&Rc<Shell>, P) -> bool + 'static,
+        then: impl FnOnce(&Rc<Shell>, T) + 'static,
+    ) {
         let (send, receive) = mpsc::channel();
+        let (report, reports) = mpsc::channel();
         thread::spawn(move || {
             // Nobody waits for it any more when the window is gone.
-            let _ = send.send(job());
+            let _ = send.send(job(&report));
         });
         let mut then = Some(then);
+        let mut reports = Some(reports);
         self.jobs.running.borrow_mut().push(Box::new(move |shell| {
+            let newest = reports.as_ref().and_then(|it| it.try_iter().last());
+            if newest.is_some_and(|it| !heard(shell, it)) {
+                reports = None;
+            }
             match receive.try_recv() {
                 Ok(result) => {
                     if let Some(then) = then.take() {

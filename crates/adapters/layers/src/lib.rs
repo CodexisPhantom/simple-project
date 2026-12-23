@@ -12,7 +12,8 @@
 //! ([`target`]). Which update manifests are trusted, and what is in them ([`mod@manifest`]).
 //!
 //! With the feature `install`, which only the launcher turns on: putting the client DLL into a mods
-//! folder (`install`) while the layer does not run (`process`), how the layer is started (`start`),
+//! folder (`install`) while the layer does not run (`process`), getting updates (`update`) and the
+//! browser bundle (`cef`), how the layer is started (`start`),
 //! `sixm://` links (`links`), and the diagnostics report (`report`) without secrets (`privacy`).
 //!
 //! # Must not
@@ -34,6 +35,8 @@
 // Only the Windows calls of the launcher side need it.
 #![deny(unsafe_code)]
 
+#[cfg(feature = "install")]
+pub mod cef;
 pub mod channel;
 pub mod config;
 pub mod detect;
@@ -64,6 +67,8 @@ pub mod shadow;
 pub mod start;
 pub mod status;
 pub mod target;
+#[cfg(feature = "install")]
+pub mod update;
 
 pub use channel::Channel;
 pub use detect::{Detection, FingerprintDigest, LayerRecord, Revalidation, UnknownReason};
