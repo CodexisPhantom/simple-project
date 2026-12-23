@@ -614,6 +614,10 @@ because the carrier runs *on* the game's script thread: our time is its time. It
 wait one frame. Order inside a frame is fixed: state reads, then spawn/delete polls, then deletes
 (critical), so a busy spawn never starves snapshot reads.
 
+`sixm-host::tick::Batch` keeps to this: it looks at the clock before each item, never stops one that has
+begun, and warns once when a queue was not finished for 60 ticks in a row. The items stay with
+`sixm-gta6`, so what did not fit is simply still there.
+
 ### 10.1 Election
 
 Why: many ped and entity flags are keyed by the script thread id, so a flag set from one script
@@ -1085,6 +1089,14 @@ pub trait TickSink: Send {
     /// Called at most once per game frame, on the game's script thread.
     unsafe fn on_tick(&mut self, tick: TickStats);
 }
+pub enum Queue { StateReads, Polls, Deletes }   // the order of a tick
+pub trait Work: Send {                          // whoever has the items keeps them
+    unsafe fn begin(&mut self, tick: TickStats);
+    fn waiting(&self, queue: Queue) -> usize;
+    fn run_next(&mut self, queue: Queue);
+    fn end(&mut self);
+}
+impl<W: Work> Batch<W> { pub fn new(work: W, budget: Duration, clock: Arc<dyn Clock>) -> Self; } // a TickSink
 impl Ticker { pub fn new(Box<dyn Carrier>, ElectionConfig, Box<dyn TickSink>, Arc<dyn Clock>) -> Self; }
 /// Detours the carrier and returns where it can be called without a visit. No ticks before `start`,
 /// because what runs in them needs that address.

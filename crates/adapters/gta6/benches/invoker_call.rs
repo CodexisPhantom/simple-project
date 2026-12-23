@@ -83,6 +83,14 @@ fn single_call(criterion: &mut Criterion) {
     criterion.bench_function("single_call", |bencher| {
         bencher.iter(|| invoker.coords(black_box(PED)).expect("it runs"));
     });
+    // The most calls a frame has time for if the game takes 15 µs for each.
+    criterion.bench_function("batch_32_calls", |bencher| {
+        bencher.iter(|| {
+            for _ in 0..32 {
+                black_box(invoker.coords(black_box(PED)).expect("it runs"));
+            }
+        });
+    });
 }
 
 /// Memory of the made-up game, in which every object has a place.
