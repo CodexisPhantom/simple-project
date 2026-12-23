@@ -36,3 +36,10 @@ cargo xtask layering
 The toolchain is pinned in `rust-toolchain.toml`; rustup installs it on the first command. Crates
 that only make sense inside the game process start with `#![cfg(windows)]`, so the workspace still
 builds and lints on Linux. Do not check out `third_party/` for a build: nothing compiles against it.
+
+## License
+
+SixM is licensed under the [GNU General Public License, version 3 or later](LICENSE).
+
+**For commercial use, contact the owners**: [CodexisPhantom on GitHub](https://github.com/CodexisPhantom). They
+also give out the license keys that a server needs for more than 8 players and for the server list.
