@@ -2,7 +2,7 @@
 //!
 //! Every message is signed by the identity key of the server and has a sequence that only goes up,
 //! so nobody else can move an address, and a captured message is worth nothing (services.md §6.4).
-//! The browse queries land in M8-013.
+//! What players read of the list is in `browser`.
 
 use std::time::Duration;
 
@@ -35,7 +35,7 @@ use crate::{Error, Result};
 /// Seconds between two heartbeats of a server.
 const HEARTBEAT_INTERVAL_S: u16 = 30;
 /// A server that is silent for this long, three intervals, leaves the list.
-const SILENCE_MS: i64 = 90_000;
+pub(crate) const SILENCE_MS: i64 = 90_000;
 /// Time between two passes of the sweeper.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 const MAX_NAME_CHARS: usize = 64;
@@ -43,7 +43,7 @@ const MAX_ADDRESS_CHARS: usize = 64;
 const MAX_REGION_CHARS: usize = 16;
 const MAX_TAGS: usize = 8;
 const MAX_TAG_CHARS: usize = 16;
-const MAX_INFO_BYTES: usize = 1024;
+pub(crate) const MAX_INFO_BYTES: usize = 1024;
 
 pub(crate) fn router() -> Router<AppState> {
     let small = || DefaultBodyLimit::max(MAX_HEARTBEAT_BYTES);
@@ -270,8 +270,11 @@ async fn add_server(
     }
     let info = Some(message.info.as_str()).filter(|info| info.len() <= MAX_INFO_BYTES);
     let info: Option<Map<String, Value>> = info.and_then(|info| serde_json::from_str(info).ok());
-    // PostgreSQL has no zero character in JSON.
-    let info = info.filter(|_| !message.info.contains("\\u0000"));
+    // PostgreSQL has no zero character in JSON. And the browser sends what the services write: `1e15`
+    // is longer there.
+    let info = info.map(Value::Object).filter(|info| {
+        !message.info.contains("\\u0000") && info.to_string().len() <= MAX_INFO_BYTES
+    });
     let (Some(info), true) = (info, fields.is_empty()) else {
         if fields.is_empty() {
             fields.push("info");
@@ -305,7 +308,7 @@ async fn add_server(
     .bind(i32::from(status.max_players))
     .bind(i16::from(status.tick_rate))
     .bind(i32::from(status.protocol_version))
-    .bind(Value::Object(info))
+    .bind(info)
     .bind(Sha256::digest(&message.info)[..16].to_vec())
     .bind(sequence)
     .bind(now_ms)

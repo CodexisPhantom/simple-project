@@ -22,6 +22,7 @@
 
 mod account;
 mod app;
+mod browser;
 mod config;
 mod db;
 mod error;

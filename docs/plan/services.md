@@ -501,16 +501,20 @@ The launcher reads the browser ([launcher.md](launcher.md)); the in-game browser
 launcher already fetched, because no services call leaves the game process ([security.md](security.md) §7.2).
 Full endpoint list in the implementation plan, part 3. Semantics:
 
-- `GET /v1/servers` returns a page of listings, 50 per page (initial): filter by region, tag, protocol
-  version, and a substring match on name; sort by players online or by name. **Only servers whose heartbeat
-  is younger than 90 s and whose license is active.**
-- `GET /v1/servers/{id}` returns the detail document (the `info` JSON the server publishes, capped at 1 KiB)
-  only when the `info_digest` in the last heartbeat matches the `?digest=` the client sends, so a client that
-  already caches the detail transfers nothing.
-- Size: one listing encodes in ≤ 230 B (id 16 + name 64 + address 64 + region 8 + two counts 4 + protocol
-  2 + tags 32 + last seen 8 + public key 32). 2 000 listings are 460 KB, so a 50-entry page is ≈ 11.5 KB of
-  `bitcode`, 12 KB with framing (≈ 20 KB as JSON if the launcher wants JSON for debugging). 500 launchers
-  polling every 30 s is 16.7 requests/s × 12 KB = 200 KB/s ≈ 17 GB/day ≈ 530 GB/month (initial).
+- `GET /v1/servers` returns a page of listings, 50 per page: `page` from 0, filters `region`, `tag`,
+  `protocol` and `name` (a part of the name, in upper or lower case), and `sort` by `players` (the default) or
+  by `name`. **Only servers whose heartbeat is younger than 90 s and whose license is active and bound to the
+  key that registered.** The answer says whether another page follows, not how many there are.
+- `GET /v1/servers/{server key}` returns the detail document: the `info` JSON the server publishes (at most
+  1 KiB) and its digest. A client that sends the digest back as `?digest=` gets `204` and no body while the
+  detail is the same. The server is named by its public key, because its id is the id of the license, which
+  nobody else is told.
+- Both answer in `bitcode`; `?format=json` is there to read an answer by eye.
+- Size: one listing encodes in ≤ 230 B (name 64 + address 64 + region 8 + two counts 4 + protocol 2 + tags 32
+  + last seen 8 + public key 32, and their lengths; 225 B measured). A page of 50 is ≤ 11.5 KB (10.2 KB
+  measured), 12 KB with framing. 500 launchers polling every 30 s is 16.7 requests/s × 12 KB = 200 KB/s ≈
+  17 GB/day ≈ 530 GB/month (initial). A region of 16 characters and eight tags of 16 are allowed and make a
+  listing longer than that.
 - Field visibility is a privacy decision: a listing exposes name, address, region, tags, counts, protocol
   version and the server's **public** key. It never exposes the operator's email, the license id, the source
   IP, or the retry/abuse counters.
@@ -1068,8 +1072,8 @@ anything carrying a credential:
 | POST | `/servers` | license certificate + identity signature | register or update a listing |
 | POST | `/servers/{id}/heartbeat` | identity signature | heartbeat (§6.2) |
 | POST | `/servers/{id}/delist` | identity signature | leave the list until re-registration |
-| GET | `/servers` | optional access token | browse: page, filters, sort |
-| GET | `/servers/{id}` | optional access token | detail, 304-style when `digest` matches |
+| GET | `/servers` | none | browse: page, filters, sort |
+| GET | `/servers/{server key}` | none | detail, `204` when `digest` matches |
 | POST | `/server-reports` | access token | report a listing (§6.4 item 8) |
 | POST | `/reports/diagnostics` | access token | upload a diagnostics zip (§8.1) |
 | GET | `/signing-keys` | none | current `kid` → public key, both sets (§3.3), for rotation recovery |
