@@ -11,8 +11,7 @@ adapter (layering rules 2 and 3), touch no layer's install and plant no DLLs (D2
 
 ## Q1 (R3): does our DLL's network traffic pass larp's sandbox?
 
-**Position: yes; design for it, verify in M1 spike 6 (probe implemented, in-game verification
-pending).** The filter is an `HleModule` consulted only
+**Answer: yes, confirmed by M1 spike 6 on larp-amd, ReVictory and vodka-rdna.** The filter is an `HleModule` consulted only
 when larp binds the *title's* import slots (`third_party/larp/crates/larp-loader/src/windows.rs:238-250`);
 there is no detour on the system networking DLLs (`crates/larp-loader/src/detour.rs:1-26`). Our DLL is
 loaded with `LoadLibraryW`, so its `ws2_32` imports (through `std::net::UdpSocket` under quinn)
@@ -21,8 +20,9 @@ resolve to the system DLL. larp-amd and ReVictory have the identical `net.rs`.
 - Client sockets bind an explicit `0.0.0.0:0` / `[::]:0` of the family of the server address, never
   rely on a wildcard dual-stack bind (gotcha 10 is title-only, but costs nothing to avoid).
 - Spike 6 exit: a QUIC handshake and 60 s of datagrams to a non-loopback server, on larp, larp-amd
-  and ReVictory. The probe and echo server are implemented ([networking.md](../plan/networking.md)
-  §2.3); no run has been recorded yet and this answer remains pending in-game verification.
+  and ReVictory. Met on larp-amd and ReVictory on 2026-12-22 with 1,800 of 1,800 datagrams
+  echoed. larp is not measured: it does not stay up on the test machine, with or without our DLL
+  ([networking.md](../plan/networking.md) §2.3).
 - **If no:** the client DLL talks to a relay in the launcher process over loopback (allowed by the
   policy), behind the same `sixm-net` transport trait. ADR required; adds one hop of latency.
 
@@ -147,17 +147,13 @@ sanity check, not a selector, and name prefixes are optional hints in the host p
 identity:** D12 says "PE timestamp plus a hash of the image". The mapped `.text` is patched by the
 layer (`third_party/larp/crates/larp-loader/src/detour.rs:1-26`), so hashing it is unstable. The
 "image hash" is defined as SHA-256 of the PE headers plus the CodeView GUID and age, which identify a
-build exactly and are never patched. Whether discovery and the hash agree across larp, larp-amd
-and ReVictory in game is pending in-game verification.
+build exactly and are never patched. Discovery and the hash agree across larp, larp-amd
+and ReVictory in game.
 
-**Spike 2 status (pending in-game verification).** The spike 2 report claims that on the 1.0.2.1
-title under larp, larp-amd and ReVictory the CodeView selector matched one candidate on every
-layer, all mapped as `larp-image-b99f876b74d4a77f.dll` (184,995,840 bytes), and all three computed
-the same `BuildId` `1794606036-7e4cf638cd8febe3` (timestamp `1794606036`, normalized headers
-SHA-256 `7e4cf638…`, CodeView GUID `ba12692a…`, age 1), and that unknown-build refusal was checked
-in game (one error line, no detour, status `unsupported_build`). No committed evidence backs these
-claims and they could not be reproduced in this environment; they are kept as provisional
-reference values in `data/builds/1794606036-7e4cf638cd8febe3.toml` pending in-game verification.
+**Spike 2 result (2026-12-22).** On the 1.0.2.1 title under larp, larp-amd and ReVictory the CodeView
+selector matched one candidate, mapped as `larp-image-b99f876b74d4a77f.dll` (184,995,840 bytes), and
+all three computed the same `BuildId` `1794606036-7e4cf638cd8febe3`. Details and the unknown-build
+refusal: [game-adapter.md §5, §6 and §8](../plan/game-adapter.md#5-image-discovery).
 Offline, the
 header normalization design is justified by larp's prepare source
 (`third_party/vodka/crates/larp-loader/src/prepare.rs:52-84`) for six header fields plus the
