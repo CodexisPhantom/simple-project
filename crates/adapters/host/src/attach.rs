@@ -27,6 +27,7 @@ use crate::config::HostConfig;
 use crate::crash;
 use crate::error::{Result, last_error};
 use crate::ffi;
+use crate::image;
 use crate::input::HookedInput;
 use crate::present;
 use crate::profile;
@@ -266,7 +267,14 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     }
     status.set_loader_state(LoaderState::Initialised);
 
-    let discovered = match crate::image::discover_default() {
+    // SAFETY: these are the modules of this process, looked at right after they were listed.
+    let discovered = match unsafe {
+        image::discover(
+            image::POLL_INTERVAL,
+            image::MAX_ATTEMPTS,
+            ffi::enumerate_modules,
+        )
+    } {
         Ok(discovered) => discovered,
         Err(error) => {
             tracing::error!(%error, "game image discovery failed");
