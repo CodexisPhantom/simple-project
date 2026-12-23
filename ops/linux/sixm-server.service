@@ -1,0 +1,45 @@
+[Unit]
+Description=SixM game server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=sixm
+Group=sixm
+ExecStart=/usr/local/bin/sixm-server --config /var/lib/sixm/config.toml
+WorkingDirectory=/var/lib/sixm
+# Logs go to /var/lib/sixm/logs, crash records to /var/lib/sixm/dumps.
+Environment=XDG_STATE_HOME=/var/lib
+StateDirectory=sixm
+StateDirectoryMode=0750
+UMask=0027
+# The server saves and stops on an interrupt. SIGTERM would end it at once.
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=5
+
+# It writes to its state directory and nowhere else.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

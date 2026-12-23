@@ -462,6 +462,13 @@ mod tests {
     }
 
     #[test]
+    fn the_example_of_the_linux_package_says_the_defaults() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ops/linux/config.toml");
+        let sections = ServerSections::load(path).expect("the example");
+        assert_eq!(sections, ServerSections::default());
+    }
+
+    #[test]
     fn missing_sections_yield_defaults() {
         let path = temp_file("empty", "schema = 1\n");
         let sections = ServerSections::load(&path).expect("load sections");

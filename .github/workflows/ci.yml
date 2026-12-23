@@ -136,6 +136,37 @@ jobs:
         env:
           SIXM_TEST_DATABASE_URL: postgres://sixm:sixm@127.0.0.1:5432/sixm_test
 
+  # The package server owners install (ops/linux), tried on a clean Ubuntu with systemd.
+  linux-server-package:
+    name: linux server package
+    if: github.event_name != 'schedule'
+    runs-on: avrea-ubuntu-latest-2-vcpu
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - name: Package
+        run: ops/linux/package.sh
+      # The players of the test, no part of the package. Static, because the runner has a newer glibc than the
+      # Ubuntu 24.04 that the test installs the package on.
+      - name: Build the bot
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked --package sixm-bot --target x86_64-unknown-linux-gnu
+      - name: Install, play, upgrade, stop and uninstall under systemd
+        run: ops/linux/test.sh target/linux-package/*.tar.gz target/x86_64-unknown-linux-gnu/release/sixm-bot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sixm-server-linux-x64
+          path: target/linux-package/*.tar.gz
+          if-no-files-found: error
+
   bench:
     name: bench (${{ matrix.os }})
     if: github.event_name != 'schedule'
