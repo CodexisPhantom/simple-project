@@ -177,7 +177,7 @@ async fn the_license_decides() {
 
     let server = it.server("expired", 0).await;
     it.change(
-        "UPDATE license.license SET expires_at = now() WHERE id = $1::text::uuid",
+        "UPDATE license.license SET expires_at = now() - interval '1 second' WHERE id = $1::text::uuid",
         &server.license,
     )
     .await;
@@ -243,7 +243,7 @@ async fn the_old_key_works_until_the_rotation_is_over() {
     it.assert_admitted(&token, &new).await;
     it.assert_admitted(&token, &server.key).await;
     it.change(
-        "UPDATE license.license SET previous_until = now() WHERE id = $1::text::uuid",
+        "UPDATE license.license SET previous_until = now() - interval '1 second' WHERE id = $1::text::uuid",
         &server.license,
     )
     .await;
