@@ -12,8 +12,8 @@
 //! ([`target`]).
 //!
 //! With the feature `install`, which only the launcher turns on: putting the client DLL into a mods
-//! folder (`install`) while the layer does not run (`process`), how the layer is started (`start`), and
-//! the diagnostics report (`report`) without secrets (`privacy`).
+//! folder (`install`) while the layer does not run (`process`), how the layer is started (`start`),
+//! `sixm://` links (`links`), and the diagnostics report (`report`) without secrets (`privacy`).
 //!
 //! # Must not
 //! Start processes, load DLLs, or without `install` write any file but the launch file. Know how a
@@ -42,6 +42,8 @@ pub mod handoff;
 #[cfg(feature = "install")]
 pub mod install;
 pub mod layer;
+#[cfg(feature = "install")]
+pub mod links;
 pub mod locate;
 pub mod outcome;
 pub mod pe;

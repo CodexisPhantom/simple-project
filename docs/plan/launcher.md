@@ -270,7 +270,7 @@ the write fails with `ERROR_SHARING_VIOLATION` (32), `ERROR_ACCESS_DENIED` (5) o
 **Single instance.** The launcher holds a lock on `%LOCALAPPDATA%\SixM\launcher.lock` for its
 lifetime, which the system frees however the process ends. It is a file and not a named mutex: a
 mutex holds for one session of Windows, and two sessions of a user share the folders that must not be
-written twice. A second instance receives the `sixm://` URL over a named pipe, or shows the existing
+written twice. A second instance hands its `sixm://` link to the first through a file, or shows the existing
 window. Rationale: two launchers installing at once produce the `.part`/`.old` dance twice (Kerosene's
 duplicated-plugin lesson, `third_party/Kerosene/src/instance.cpp:10-14`, digest gotcha 17).
 
@@ -612,9 +612,15 @@ rules before a ticket is requested or a process is spawned:
   external-protocol prompt does not count as this confirmation, and no join ticket is requested
   until the user presses Connect. A malicious page can therefore pre-fill an attacker server, but
   the user sees exactly where Play would go before anything starts.
-- The forwarded copy is re-validated: a URL handed to a running launcher over the named pipe
-  (§5, pipe ACL owner-only, message length-capped) goes through the same parser and the same
+- The forwarded copy is re-validated: a URL handed to a running launcher goes through the same parser and the same
   confirmation as a fresh argument. The sending process is never trusted to have parsed it.
+
+The hand-over is the file `%LOCALAPPDATA%\SixM\link.txt`, written under another name and renamed, 300
+bytes at most, taken and deleted by the running launcher within half a second. The folder is of the
+user alone, which is all that the ACL of a named pipe would add, and a file needs no Windows call and
+works the same on Linux. While a question is open the link waits, so that a page cannot put its own
+question under the pointer. The registry key is `HKCU\Software\Classes\sixm`; removing SixM deletes it
+when it still leads to this launcher.
 
 Rejected: a Steam-style join token in place of the direct connection, and a launcher-owned relay
 between client and server. The client DLL speaks QUIC to the server directly (M1 spike 6) and
@@ -833,7 +839,7 @@ apps/launcher/
     wiring.rs              builds the real UpdateSource, ProcessProbe, and the Slint callbacks
     wiring/
       jobs.rs              work on another thread, its result between two frames
-      layer.rs  diagnostics.rs
+      layer.rs  diagnostics.rs  links.rs
       trip.rs              checks, start, and a look at the game until it is over
     update_apply.rs        the --apply-update helper command
     screens.rs             screen enum and transitions; no policy
@@ -863,6 +869,7 @@ crates/adapters/layers/
     manifest.rs            manifest schema, TRUST_ANCHORS, verify + channel rules
     update.rs              UpdateSource trait, download, hash and size checks     [install]
     process.rs             ProcessProbe trait, layer-running gate                [install]
+    links.rs               the program of sixm:// links, the hand-over to a running launcher [install]
     start.rs               program, arguments, folder and environment of a start [install]
     handoff.rs             launch file write/read/consume, freshness
     status.rs              the launcher's view of observability.md §4 status file, read and watch
