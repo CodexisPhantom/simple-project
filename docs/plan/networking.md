@@ -922,8 +922,9 @@ Server CPU share for this, initial: 128 clients × 80 records × 20 Hz = 205 k r
 per-client copy at ≤ 100 ns each = 20.5 ms per second, ≈ 2 % of a core, plus the 30 Hz tick (bench
 budget in Tests).
 
-The sizes above send everybody in every snapshot. Entities farther away come half as often (§8),
-which in a crowd of 896 takes 37 to 46 % of the records away (measured with a test program).
+The sizes above send everybody in every snapshot. Entities farther away come half as often (§8). In
+the load test with 512 to 1 024 players a snapshot holds 43 records instead of 68 on average, and a
+client is sent 25 to 39 % fewer bytes.
 
 Levers if M9 says the budget is wrong, in order: lower `n_ped` (linear), drop remote snapshots to
 15 Hz (0.75×), send velocity and health only on change (already the mask's job), cut the ped offset to
