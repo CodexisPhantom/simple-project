@@ -149,18 +149,19 @@ impl BaselineRing {
     pub(crate) fn is_ready(
         &self,
         handle: EntityHandle,
+        state: &Codes,
         next: SnapshotSeq,
-        baseline: Option<SnapshotSeq>,
+        baseline: Option<&Snapshot>,
         every: u16,
     ) -> bool {
-        let Some(baseline) = baseline.and_then(|seq| self.baseline(seq)) else {
+        let Some(baseline) = baseline else {
             return true;
         };
         let on_the_way = self.newest_first().take_while(|snapshot| !snapshot.acked);
-        baseline.holds(handle)
+        baseline.holds(handle, state)
             || !on_the_way
                 .filter(|snapshot| snapshot.seq.is_some_and(|seq| is_alike(seq, next, every)))
-                .any(|snapshot| snapshot.holds(handle))
+                .any(|snapshot| snapshot.holds(handle, state))
     }
 
     /// The snapshot `seq`, `None` when it is not in the ring.
@@ -244,9 +245,12 @@ impl Snapshot {
         Some(codes.state())
     }
 
-    fn holds(&self, handle: EntityHandle) -> bool {
-        self.peds.iter().any(|ped| ped.handle == handle)
-            || self.vehicles.iter().any(|vehicle| vehicle.handle == handle)
+    /// Whether it has a record of `handle`, of the kind `state` is.
+    fn holds(&self, handle: EntityHandle, state: &Codes) -> bool {
+        match state {
+            Codes::Ped(_) => self.ped(handle).is_some(),
+            Codes::Vehicle(_) => self.vehicle(handle).is_some(),
+        }
     }
 
     pub(crate) fn ped(&self, handle: EntityHandle) -> Option<PedCodes> {

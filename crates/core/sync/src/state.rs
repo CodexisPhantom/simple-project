@@ -86,7 +86,7 @@ impl Codes {
 pub(crate) struct Row {
     entity: EntityId,
     /// The client that simulates it, which hears of it in the echo.
-    simulator: Option<ClientId>,
+    pub simulator: Option<ClientId>,
     /// A vehicle has nobody in it here: who sits in it has a name of its own for every client.
     pub state: Codes,
     /// Whether the wire can carry its position.
@@ -130,11 +130,6 @@ impl States {
     pub(crate) fn get(&self, entity: EntityId) -> Option<&Row> {
         let row = self.rows.get(entity.index() as usize)?.as_ref()?;
         (row.entity == entity).then_some(row)
-    }
-
-    /// The client that simulates `entity`.
-    pub(crate) fn simulator(&self, entity: EntityId) -> Option<ClientId> {
-        self.get(entity)?.simulator
     }
 }
 
