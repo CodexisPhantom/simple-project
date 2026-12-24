@@ -860,7 +860,8 @@ fn those_near_are_sent_at_the_full_rate_before_the_first_ack() {
     let (mut server, mut clients, _) = with_peds([-5.0, 5.0]);
     clients[0].latency = 30;
     let mut sizes = Vec::new();
-    for _ in 0..30 {
+    // Not longer: the player is silent that long too, and loses its own ped, which comes on top.
+    for _ in 0..14 {
         server.tick(&mut clients, |_, bytes| {
             if snapshot(bytes).is_some() {
                 sizes.push(bytes.len());
@@ -869,6 +870,6 @@ fn those_near_are_sent_at_the_full_rate_before_the_first_ack() {
         });
     }
     // 11 bytes of header and 16 for each in full.
-    assert!(sizes.len() >= 19, "{sizes:?}");
+    assert!(sizes.len() >= 8, "{sizes:?}");
     assert!(sizes.iter().all(|&size| size == 43), "{sizes:?}");
 }
