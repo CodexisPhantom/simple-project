@@ -10,7 +10,7 @@ use crate::budget::TickBudget;
 use crate::call::{Caller, HostResult};
 use crate::diagnostics::Origin;
 use crate::error::ScriptError;
-use crate::host::LuaHost;
+use crate::host::{LuaHost, Stopped};
 use crate::scheduler::Entry;
 use crate::vm::Outcome;
 
@@ -64,7 +64,8 @@ impl LuaHost {
         arguments: MultiValue,
     ) -> HostResult<Ticket> {
         let timers = &self.served.timers;
-        let numbers = timers.add_handlers(caller.id(), origin, vec![(function, arguments)])?;
+        let runs = vec![(function, arguments)];
+        let numbers = timers.add_handlers(caller.id(), origin, runs, caller.max_pending())?;
         let ticket = Ticket(numbers.start);
         self.calls.calls.insert(ticket, (caller.id(), None));
         Ok(ticket)
@@ -75,7 +76,13 @@ impl LuaHost {
         let ended = match self.go_on(budget, entry) {
             Ok((Outcome::Finished, returned)) => Ok(returned),
             Ok(_) => return self.take_faults(),
-            Err(error) => Err(*error),
+            Err(Stopped::Failed(error)) => Err(*error),
+            // Counted and told once for all of them. Whoever waits for this one hears it now.
+            Err(Stopped::NoRoom(error)) => {
+                self.drop_runs(entry.resource, 1);
+                self.calls.end(entry, Err(*error));
+                return;
+            }
         };
         // Of the exports it called, which failed first.
         self.take_faults();

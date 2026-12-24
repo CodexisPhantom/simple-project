@@ -39,9 +39,13 @@ struct Server {
 
 impl Server {
     fn new() -> Self {
+        Self::with(roomy())
+    }
+
+    fn with(config: Config) -> Self {
         let clock = Arc::new(VirtualClock::new(0, 0));
         let said = Arc::new(Said::default());
-        let host = LuaHost::server(roomy(), clock.clone(), said.clone());
+        let host = LuaHost::server(config, clock.clone(), said.clone());
         Self { host, clock, said }
     }
 
@@ -241,8 +245,8 @@ fn a_resource_that_stops_leaves_nothing_in_the_queue() {
 }
 
 #[test]
-fn a_resource_has_64_threads_and_1024_timeouts() {
-    let mut server = Server::new();
+fn a_resource_has_the_threads_of_the_operator_and_1024_timeouts() {
+    let mut server = Server::with(limit(64));
     // The file itself is one while it runs.
     server.start(
         "races",
@@ -257,6 +261,87 @@ fn a_resource_has_64_threads_and_1024_timeouts() {
     assert_eq!(server.ticked(1).0.threads_resumed, 63);
     assert_eq!(server.ticked(1100).0.threads_resumed, 63 + 1024);
     assert_eq!(server.host.take_errors(), []);
+}
+
+fn limit(threads: u32) -> Config {
+    Config {
+        max_threads_server: threads,
+        ..roomy()
+    }
+}
+
+/// The messages of the errors since the last call.
+fn errors(server: &mut Server) -> Vec<String> {
+    let errors = server.host.take_errors();
+    errors.into_iter().map(|error| error.message).collect()
+}
+
+#[test]
+fn what_finds_no_coroutine_is_told_once_with_its_number_and_the_script_goes_on() {
+    let mut server = Server::with(limit(8));
+    server.start(
+        "races",
+        "AddEventHandler('go', function(it) DeleteResourceKvp(it.n) Wait(1000) end)
+        local function all(n)
+            for _ = 1, 100 do TriggerEvent('go', { n = n }) end
+        end
+        all('first')
+        SetTimeout(100, function() all('second') end)
+        SetTimeout(2000, function() all('third') end)
+        SetTimeout(20000, function() all('fourth') end)",
+    );
+    // Eight handlers wait in eight coroutines, and each of the others is one of the number.
+    assert_eq!(server.tick(1), ["first"; 8]);
+    let told = errors(&mut server);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("92 runs of handlers"), "{told:?}");
+    assert!(told[0].contains("sv_max_threads"), "{told:?}");
+
+    // Nothing has ended: the timeout that would fire more finds no room itself.
+    assert_eq!(server.tick(200), NOTHING);
+    assert_eq!(errors(&mut server), NOTHING, "not before ten seconds");
+
+    // What waited is over, and the script goes on.
+    assert_eq!(server.tick(1000), NOTHING);
+    assert_eq!(server.tick(1000), NOTHING, "the third fires");
+    assert_eq!(server.tick(1), ["third"; 8]);
+    assert_eq!(errors(&mut server), NOTHING);
+
+    server.tick(20_000);
+    let told = errors(&mut server);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("93 runs"), "{told:?}");
+}
+
+/// A queue for a turn is as long as the coroutines the operator allows, and 1024 at least.
+#[test]
+fn more_coroutines_let_more_handlers_wait_for_their_turn() {
+    let mut server = Server::with(limit(2000));
+    server.start(
+        "races",
+        "local ran = 0
+        AddEventHandler('go', function() ran += 1 if ran == 1500 then DeleteResourceKvp('all') end end)
+        for _ = 1, 1500 do TriggerEvent('go') end",
+    );
+    assert_eq!(server.tick(1), ["all"]);
+}
+
+/// The limit on coroutines takes nothing from the rules that stop a resource.
+#[test]
+fn a_resource_at_its_limit_is_still_stopped_when_it_overruns() {
+    let said = Arc::new(Said::default());
+    let mut host = LuaHost::server(limit(8), common::Looks::new(10, 10), said);
+    let source = "AddEventHandler('go', function() Wait(60000) end)
+        for _ = 1, 5 do CreateThread(function() Wait(0) while true do end end) end
+        for _ = 1, 20 do TriggerEvent('go') end";
+    let file = "server/main.lua";
+    let scripts = [Script { file, source }];
+    let id = host.start(&manifest("races"), may_say(), &scripts);
+    let id = id.expect("resource");
+    for _ in 0..30 {
+        host.tick();
+    }
+    assert!(host.vm(id).is_none(), "it is still there");
 }
 
 #[test]

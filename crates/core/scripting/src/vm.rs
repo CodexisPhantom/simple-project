@@ -14,7 +14,8 @@ use crate::config::Config;
 use crate::diagnostics::{self, Origin};
 use crate::error::{Error, ErrorKind, Result, ScriptError};
 use crate::generated::types::HostError;
-use crate::sandbox;
+use crate::sandbox::{self, Threads};
+use crate::scheduler::LEAST_PENDING;
 
 /// Whether a script ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +37,7 @@ pub struct Vm {
     side: Side,
     config: Config,
     meter: Arc<Meter>,
+    threads: Arc<Threads>,
 }
 
 impl Vm {
@@ -50,13 +52,13 @@ impl Vm {
         let meter = Arc::new(Meter::new(clock, config.check_stride, most));
         let make = || {
             let lua = Lua::new_with(StdLib::ALL_SAFE, LuaOptions::new())?;
-            sandbox::install(&lua, resource, config.max_threads_per_resource, &meter)?;
+            let threads = sandbox::install(&lua, resource, config.max_threads(side), &meter)?;
             let of = Arc::clone(&meter);
             lua.set_interrupt(move |lua| of.step(lua).map(|()| VmState::Continue));
             lua.set_memory_limit(most)?;
-            Ok(lua)
+            Ok((lua, threads))
         };
-        let lua = make().map_err(|source| Error::State {
+        let (lua, threads) = make().map_err(|source| Error::State {
             resource: resource.clone(),
             source,
         })?;
@@ -66,6 +68,7 @@ impl Vm {
             side,
             config: config.clone(),
             meter,
+            threads,
         })
     }
 
@@ -103,7 +106,7 @@ impl Vm {
             // The tick pays for the compiler, but a long file still gets its time to run.
             begin();
             let thread = main.and_then(|main| self.lua.create_thread(main))?;
-            match go_on(&thread, MultiValue::new())?.0 {
+            match self.go_on(&thread, MultiValue::new())?.0 {
                 Outcome::Yielded => {
                     let why = "attempt to yield from outside a coroutine";
                     Err(mlua::Error::runtime(why))
@@ -144,7 +147,7 @@ impl Vm {
         let most = self.config.cpu_deadline(self.side);
         let outcome = self.within(most, tick, origin, |begin| {
             begin();
-            let (outcome, values) = go_on(thread, arguments)?;
+            let (outcome, values) = self.go_on(thread, arguments)?;
             gave = values;
             Ok(outcome)
         })?;
@@ -161,6 +164,7 @@ impl Vm {
         arguments: MultiValue,
         other: Option<&Meter>,
     ) -> std::result::Result<(Outcome, MultiValue), Box<ScriptError>> {
+        self.threads.at_tick(tick);
         // A state that waits for an export may be called itself. Its clock runs already.
         let is_inside = self.meter.is_running();
         let outer = self.meter.counts().began();
@@ -171,7 +175,7 @@ impl Vm {
             let end = other.map_or(own, |other| own.min(other.deadline()));
             self.meter.begin_until(end);
         }
-        let ran = go_on(thread, arguments);
+        let ran = self.go_on(thread, arguments);
         let ended = if is_inside {
             Ended::default()
         } else {
@@ -219,6 +223,7 @@ impl Vm {
         if !tick.asks_room() {
             return Ok(Outcome::Deferred);
         }
+        self.threads.at_tick(tick.number());
         let started = self.meter.now();
         let outer = self.meter.counts().began();
         let ran = work(&|| self.meter.begin(most));
@@ -237,6 +242,38 @@ impl Vm {
             }
             Box::new(error)
         })
+    }
+
+    /// Lets a coroutine run once. What it yields or returns comes with it.
+    fn go_on(
+        &self,
+        thread: &Thread,
+        arguments: MultiValue,
+    ) -> mlua::Result<(Outcome, MultiValue)> {
+        let resumed = thread.resume::<MultiValue>(arguments);
+        let outcome = if thread.is_resumable() {
+            Outcome::Yielded
+        } else {
+            self.threads.ended(thread);
+            Outcome::Finished
+        };
+        Ok((outcome, resumed?))
+    }
+
+    /// The coroutines of the state.
+    pub(crate) fn threads(&self) -> &Threads {
+        &self.threads
+    }
+
+    /// Coroutines the resource may have alive.
+    pub(crate) fn max_threads(&self) -> u32 {
+        self.config.max_threads(self.side)
+    }
+
+    /// Handlers of the resource that may wait for their turn. Each becomes a coroutine, and an
+    /// operator who allows more of those allows more of these.
+    pub(crate) fn max_pending(&self) -> usize {
+        usize::try_from(self.max_threads()).map_or(usize::MAX, |it| it.max(LEAST_PENDING))
     }
 
     /// Whether the resource ran out of time or memory so often that it is to be stopped.
@@ -323,17 +360,6 @@ impl Vm {
             }
         }
     }
-}
-
-/// Lets a coroutine run once. What it yields or returns comes with it.
-fn go_on(thread: &Thread, arguments: MultiValue) -> mlua::Result<(Outcome, MultiValue)> {
-    let values = thread.resume(arguments)?;
-    let outcome = if thread.is_resumable() {
-        Outcome::Yielded
-    } else {
-        Outcome::Finished
-    };
-    Ok((outcome, values))
 }
 
 fn micros(took: Duration) -> u64 {

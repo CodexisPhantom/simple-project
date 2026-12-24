@@ -59,6 +59,11 @@ impl Counts {
             .fetch_add(took.saturating_sub(lent), Ordering::Relaxed);
     }
 
+    /// Adds `took` microseconds that were spent for it outside a run.
+    pub(crate) fn spent(&self, took: u64) {
+        self.cpu_us.fetch_add(took, Ordering::Relaxed);
+    }
+
     /// An export of another resource used `took` microseconds of the current run.
     pub(crate) fn lent(&self, took: u64) {
         self.lent_us.fetch_add(took, Ordering::Relaxed);

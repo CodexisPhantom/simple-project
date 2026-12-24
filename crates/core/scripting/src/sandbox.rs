@@ -1,7 +1,7 @@
 //! What a script finds in its state, and nothing else (scripting.md §4.2).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use mlua::chunk::ChunkMode;
@@ -72,7 +72,7 @@ pub(crate) fn install(
     resource: &ResourceName,
     max_threads: u32,
     meter: &Arc<Meter>,
-) -> Result<()> {
+) -> Result<Arc<Threads>> {
     let refuse = refuse(resource, meter);
     let host = lua.create_table()?;
     host.set("max_chunk", MAX_CHUNK)?;
@@ -96,7 +96,7 @@ pub(crate) fn install(
     keep(&globals, |name| {
         BASE.contains(&name) || LIBRARIES.contains(&name)
     })?;
-    count_threads(lua, max_threads, refuse)
+    count_threads(lua, max_threads, meter, refuse)
 }
 
 /// Removes the rest of `table`: what a later Luau adds is not there until it is on a list.
@@ -123,53 +123,131 @@ fn refuse(resource: &ResourceName, meter: &Arc<Meter>) -> impl Fn(&Lua, String) 
     }
 }
 
+/// The coroutines of one state, which may have `most` of them alive.
+pub(crate) struct Threads {
+    most: u32,
+    /// Those that may still be alive, held weakly.
+    live: Table,
+    /// How many `live` holds. Too high by those a script ran to their end itself since the last
+    /// look, or let go: nothing tells.
+    known: AtomicU32,
+    /// The tick that runs.
+    tick: AtomicU64,
+    /// The last tick in which a look made next to no room. There is no other one in it.
+    full_in: AtomicU64,
+    /// Microseconds of looks outside any run, which nobody has paid for yet.
+    unpaid_us: AtomicU64,
+}
+
+impl Threads {
+    /// Notes the tick that runs from now on.
+    pub fn at_tick(&self, tick: u64) {
+        self.tick.store(tick, Ordering::Relaxed);
+    }
+
+    /// Whether no other one can be made.
+    pub fn is_full(&self) -> bool {
+        self.known.load(Ordering::Relaxed) >= self.most
+    }
+
+    /// Makes room for a coroutine that the host saw end, without a look at the others.
+    pub fn ended(&self, thread: &Thread) {
+        // It cannot fail: taking something out of a table needs no memory.
+        if self.live.raw_set(thread, Value::Nil).is_ok() {
+            let less = |known: u32| known.checked_sub(1);
+            let _ = self
+                .known
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, less);
+        }
+    }
+
+    /// Microseconds that nobody has paid for, once.
+    pub fn take_unpaid_us(&self) -> u64 {
+        self.unpaid_us.swap(0, Ordering::Relaxed)
+    }
+
+    /// Whether there is room for another one. At the limit this goes through all of them, and may
+    /// collect the whole state: milliseconds, so it is done once in a tick, unless it freed enough
+    /// to pay for the next time.
+    fn has_room(&self, lua: &Lua, meter: &Meter) -> Result<bool> {
+        if !self.is_full() {
+            return Ok(true);
+        }
+        let tick = self.tick.load(Ordering::Relaxed);
+        if self.full_in.load(Ordering::Relaxed) == tick {
+            return Ok(false);
+        }
+        let started = meter.now();
+        let enough = self.most - (self.most / 8).max(1);
+        let mut count = self.recount()?;
+        if count > enough {
+            // Some may be out of reach.
+            lua.gc_collect()?;
+            count = self.recount()?;
+        }
+        if count > enough {
+            self.full_in.store(tick, Ordering::Relaxed);
+        }
+        self.known.store(count, Ordering::Relaxed);
+        if !meter.is_running() {
+            let took = u64::try_from(meter.since(started).as_micros()).unwrap_or(u64::MAX);
+            self.unpaid_us.fetch_add(took, Ordering::Relaxed);
+        }
+        Ok(count < self.most)
+    }
+
+    /// Forgets the coroutines that have ended and counts the others.
+    fn recount(&self) -> Result<u32> {
+        let mut count = 0;
+        let threads = self.live.pairs::<Thread, bool>().map(|pair| Ok(pair?.0));
+        for thread in threads.collect::<Result<Vec<_>>>()? {
+            match thread.status() {
+                ThreadStatus::Finished | ThreadStatus::Error => {
+                    self.live.raw_set(thread, Value::Nil)?;
+                }
+                _ => count += 1,
+            }
+        }
+        Ok(count)
+    }
+}
+
 /// Keeps the coroutines of a state within `most`, however they are made.
 fn count_threads(
     lua: &Lua,
     most: u32,
+    meter: &Arc<Meter>,
     refuse: impl Fn(&Lua, String) + Send + 'static,
-) -> Result<()> {
+) -> Result<Arc<Threads>> {
     let live = lua.create_table()?;
     let weak = lua.create_table()?;
     weak.set("__mode", "k")?;
     live.set_metatable(Some(weak))?;
-    // Too high between two counts, since nothing tells when a coroutine ends.
-    let known = AtomicU32::new(0);
+    let threads = Arc::new(Threads {
+        most,
+        live,
+        known: AtomicU32::new(0),
+        tick: AtomicU64::new(0),
+        full_in: AtomicU64::new(u64::MAX),
+        unpaid_us: AtomicU64::new(0),
+    });
+    let (counted, meter) = (Arc::clone(&threads), Arc::clone(meter));
     lua.set_thread_event_callback(ThreadTriggers::ON_CREATE, move |lua, event| {
         let ThreadEvent::Create(thread) = event else {
             return Ok(());
         };
-        let mut count = known.load(Ordering::Relaxed);
-        if count >= most {
-            count = recount(&live)?;
-        }
-        if count >= most {
-            // Some may be out of reach.
-            lua.gc_collect()?;
-            count = recount(&live)?;
-        }
-        if count >= most {
+        if !counted.has_room(lua, &meter)? {
             let message = format!("too many coroutines: {most} are alive");
-            refuse(lua, message.clone());
+            // Of those the host makes outside a run it says itself what it did not run.
+            if meter.is_running() {
+                refuse(lua, message.clone());
+            }
             return Err(mlua::Error::runtime(message));
         }
-        known.store(count + 1, Ordering::Relaxed);
-        live.raw_set(thread, true)
+        counted.known.fetch_add(1, Ordering::Relaxed);
+        counted.live.raw_set(thread, true)
     });
-    Ok(())
-}
-
-/// Forgets the coroutines that have ended and counts the others.
-fn recount(live: &Table) -> Result<u32> {
-    let mut count = 0;
-    let threads = live.pairs::<Thread, bool>().map(|pair| Ok(pair?.0));
-    for thread in threads.collect::<Result<Vec<_>>>()? {
-        match thread.status() {
-            ThreadStatus::Finished | ThreadStatus::Error => live.raw_set(thread, Value::Nil)?,
-            _ => count += 1,
-        }
-    }
-    Ok(count)
+    Ok(threads)
 }
 
 /// A function, or nothing and why.

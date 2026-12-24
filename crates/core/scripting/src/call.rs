@@ -72,6 +72,8 @@ pub struct Caller {
     declared: Declared,
     meter: Arc<Meter>,
     handlers: Handlers,
+    /// Handlers of it that may wait for their turn.
+    max_pending: usize,
     /// How many of its exports run now, one inside the other.
     answering: AtomicU8,
 }
@@ -119,8 +121,14 @@ impl Caller {
             declared,
             meter: Arc::clone(vm.meter()),
             handlers: Handlers::new(vm.lua())?,
+            max_pending: vm.max_pending(),
             answering: AtomicU8::new(0),
         })
+    }
+
+    /// Handlers of it that may wait for their turn.
+    pub(crate) fn max_pending(&self) -> usize {
+        self.max_pending
     }
 
     /// Gives it the files of a package.
