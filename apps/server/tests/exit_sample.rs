@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::client::Client;
 use common::{Server, install, write};
 use sixm_client_core::{
-    ClientFrame, ClientScripts, FetchEnd, GameEnd, Held, NetEnd, Outgoing, package_feed, queues,
+    ClientFrame, ClientScripts, GameEnd, Held, NetEnd, Outgoing, package_feed, queues,
 };
 use sixm_common::EntityId;
 use sixm_game_api::fake::FakeGame;
@@ -18,7 +18,7 @@ use sixm_net::{ConnectionLike, QuinnConnection, StreamWriter};
 use sixm_proto::limits::MAX_CONTROL_FRAME;
 use sixm_proto::{ControlMessage, MAX_DATAGRAM_PAYLOAD, read_control};
 use sixm_resources::store::cache::Cache;
-use sixm_resources::{ClientTrust, Config, Session, fetch};
+use sixm_resources::{ClientTrust, Config, Session};
 use sixm_scripting::{Config as ScriptConfig, ResourceProfile};
 use sixm_security::ResourceMode;
 use sixm_security::{
@@ -158,11 +158,11 @@ impl Player {
             ..ScriptConfig::default()
         };
         let mut scripts = ClientScripts::new(config, clock, Arc::clone(&game) as _);
-        let (feed, FetchEnd { adverts, fetched }) = package_feed();
+        let (feed, transfers) = package_feed();
         scripts.run_packages_of(feed);
         let session = self.session.take().expect("one game");
         let cache = Arc::clone(&self.cache);
-        tokio::spawn(fetch(self.conn.clone(), session, cache, adverts, fetched));
+        tokio::spawn(transfers.fetch(self.conn.clone(), session, cache));
         for message in self.early.drain(..) {
             scripts.hear(&message);
         }

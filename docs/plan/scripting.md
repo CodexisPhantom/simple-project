@@ -465,8 +465,11 @@ server-side `server-entities.create` (§2.3): a distinct generated server functi
 - A build whose game has no health or velocity yet answers with `unknown-native`. `InvokeNative` is not
   served yet.
 - Whatever calls the script tick more than once in a frame of the game gets nothing the second time.
-- With `run_packages_of` it runs what the server runs: `package_feed` has one end for `fetch` (§4.6) on the
-  network runtime and one for the script tick, which starts a resource once its package is complete.
+- With `run_packages_of` it runs what the server runs. `package_feed` has one end for the network runtime,
+  which runs `fetch` (§4.6) and then reads and compiles the scripts of each complete package, and one for the
+  script tick, which starts them in order: for 500 µs per frame and at least one, the rest in later frames.
+  What the server sends for scripts waits while a resource is still to start, so that nothing misses it.
+  Only bytecode this client compiled itself is loaded: none comes from the server, and a script cannot load any.
 
 ### 4.6 Sending client packages to the client at join
 

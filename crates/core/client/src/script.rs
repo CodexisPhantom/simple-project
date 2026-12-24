@@ -103,6 +103,9 @@ impl ClientScripts {
     pub fn hear(&mut self, message: &ControlMessage) {
         if let Some(packages) = &mut self.packages {
             packages.hear(&mut self.host, message);
+            if packages.holds(message) {
+                return;
+            }
         }
         self.host.hear(message);
     }
@@ -136,7 +139,7 @@ impl ClientScripts {
         }
         self.api.follow(session.into_iter().flat_map(known));
         if let Some(packages) = &mut self.packages {
-            packages.take_ready(&mut self.host);
+            packages.take_ready(&mut self.host, &*self.clock);
         }
         let host = &self.host;
         self.api.advance(|resource| host.vm(resource).is_some());
