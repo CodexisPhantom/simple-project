@@ -5038,6 +5038,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "quinn",
+ "quinn-proto",
  "rcgen",
  "sha2",
  "sixm-common",
