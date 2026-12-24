@@ -72,6 +72,8 @@ pub struct NetSettings {
     pub connections_per_minute_per_ip: NonZeroU32,
     /// Connections of one address that may be in their handshake at the same time.
     pub max_half_open_per_ip: NonZeroUsize,
+    /// Threads that carry the connections. The game itself runs on one of its own.
+    pub threads: NonZeroUsize,
     /// Refuse clients whose game build differs from the server's (networking.md §11).
     pub require_same_build: bool,
     /// The server's game build, as the name of its build data file without `.toml`.
@@ -110,6 +112,7 @@ impl Default for NetSettings {
             bind: SocketAddr::from((Ipv4Addr::UNSPECIFIED, DEFAULT_PORT)),
             connections_per_minute_per_ip: limits.connections_per_minute_per_ip,
             max_half_open_per_ip: NonZeroUsize::MIN.saturating_add(limits.max_half_open_per_ip - 1),
+            threads: NonZeroUsize::MIN.saturating_add(1),
             game_build: None,
             snapshot_hz: told.snapshot_hz,
             interp_delay_ms: told.interp_delay_ms,
@@ -332,14 +335,20 @@ mod tests {
 
     #[test]
     fn the_limits_of_one_address_are_settings() {
-        let text = "[net]\nconnections_per_minute_per_ip = 500\nmax_half_open_per_ip = 64\n";
+        let text =
+            "[net]\nconnections_per_minute_per_ip = 500\nmax_half_open_per_ip = 64\nthreads = 4\n";
         let path = temp_file("limits", text);
         let net = ServerSections::load(&path).expect("load sections").net;
         let config = NetConfig::from(&net);
         assert_eq!(config.connections_per_minute_per_ip.get(), 500);
         assert_eq!(config.max_half_open_per_ip, 64);
+        assert_eq!(net.threads.get(), 4);
 
-        for key in ["connections_per_minute_per_ip", "max_half_open_per_ip"] {
+        for key in [
+            "connections_per_minute_per_ip",
+            "max_half_open_per_ip",
+            "threads",
+        ] {
             std::fs::write(&path, format!("[net]\n{key} = 0\n")).expect("written");
             let refused = ServerSections::load(&path).expect_err("0 lets nobody in");
             let said = refused.to_string();
