@@ -10,13 +10,16 @@
 budget_ns = 10
 [quantize_roundtrip]
 budget_ns = 10
+runner_ns = 20 # The Linux runners have measured 4 to 12 ns: not all have the same processor.
 ["record/encode_ped_record"]
 budget_ns = 100
+runner_ns = 150 # The slowest Linux runner has measured 98 ns.
 ["record/encode_vehicle_record"]
 budget_ns = 150
+runner_ns = 225 # The slowest Linux runner has measured 142 ns.
 ["record/decode_record"]
 budget_ns = 60
-runner_ns = 90 # Runs on the Linux runner range from 39 to 53 ns.
+runner_ns = 130 # The slowest Linux runner has measured 86 ns.
 [send_datagram_1k]
 budget_ns = 400
 
