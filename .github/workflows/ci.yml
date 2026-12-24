@@ -115,7 +115,6 @@ jobs:
         run: cargo run --package xtask --profile ci --locked -- licenses --check
       - name: Tests of the public server list
         run: python3 -m unittest discover server-list
-||||||| b4c5dfc5
 
   database:
     name: services with a database
