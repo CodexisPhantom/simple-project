@@ -85,7 +85,10 @@ impl PayloadSchema {
         let ceiling = limits.max_event_payload_bytes.min(MAX_EVENT_PAYLOAD);
         let max_payload = max_payload.unwrap_or(ceiling);
         check_shape(&mut fields, max_payload, ceiling, limits)?;
-        let names = fields.iter().map(|field| field.name.as_str().into()).collect();
+        let names = fields
+            .iter()
+            .map(|field| field.name.as_str().into())
+            .collect();
         Ok(Self {
             fields,
             names,
@@ -278,7 +281,9 @@ impl DeclaredEvents {
         for declaration in declarations {
             let schema = EventSchema::declare(declaration, limits)?;
             if events.iter().any(|event| event.name == schema.name) {
-                return Err(Error::DuplicateEvent { event: schema.name });
+                return Err(Error::DuplicateEvent {
+                    event: schema.name.to_string(),
+                });
             }
             events.push(schema);
         }
@@ -299,7 +304,7 @@ impl DeclaredEvents {
     pub fn id(&self, name: &str) -> Result<EventId> {
         self.events
             .iter()
-            .position(|event| event.name == name)
+            .position(|event| event.name() == name)
             .and_then(|index| u32::try_from(index).ok())
             .map(EventId)
             .ok_or_else(|| Error::UndeclaredEvent {

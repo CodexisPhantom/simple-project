@@ -13,7 +13,6 @@ use sixm_security::capability::{CapabilitySet, Side};
 use sixm_security::{AuditEmitter, EventId, ResourceId};
 use sixm_telemetry::Clock;
 
-use crate::scheduler::Arguments;
 use crate::budget::{TickBudget, TickReport};
 use crate::call::{Caller, Declared, Functions, HostResult};
 use crate::calls::Calls;
@@ -30,6 +29,7 @@ use crate::net::{NetEvents, Outgoing, Passed, Received};
 use crate::profiler::{Profiler, ResourceProfile};
 use crate::resources::{LocalResources, Order};
 use crate::running::{Resource, Running};
+use crate::scheduler::Arguments;
 use crate::scheduler::{Entry, Scheduler, Work};
 use crate::state_bag::{LocalBags, Refusal};
 use crate::vm::{Code, Outcome, Vm};

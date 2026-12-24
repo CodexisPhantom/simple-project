@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 use mlua::{Function, MultiValue};
 use sixm_security::ResourceId;
 
-use crate::scheduler::Arguments;
 use crate::budget::TickBudget;
 use crate::call::{Caller, HostResult};
 use crate::diagnostics::Origin;
 use crate::error::ScriptError;
 use crate::host::{LuaHost, Stopped};
+use crate::scheduler::Arguments;
 use crate::scheduler::Entry;
 use crate::vm::Outcome;
 

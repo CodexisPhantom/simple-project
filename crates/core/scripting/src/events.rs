@@ -92,7 +92,10 @@ impl LocalEvents {
     ) -> HostResult<()> {
         let ids = {
             let handlers = self.handlers();
-            handlers.get(&caller.id()).and_then(|it| it.get(event)).cloned()
+            handlers
+                .get(&caller.id())
+                .and_then(|it| it.get(event))
+                .cloned()
         };
         let Some(ids) = ids else {
             return Ok(());
@@ -111,9 +114,9 @@ impl LocalEvents {
             let source = source.into_script(&lua).map_err(too_much)?;
             runs.push((function, Arguments::Two([payload, source])));
         }
-        let added = self
-            .scheduler
-            .add_handlers(caller.id(), &Origin::EVENT, runs, caller.max_pending());
+        let added =
+            self.scheduler
+                .add_handlers(caller.id(), &Origin::EVENT, runs, caller.max_pending());
         added.map(|_| ())
     }
 }

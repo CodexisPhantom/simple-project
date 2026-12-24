@@ -24,7 +24,10 @@ pub(crate) struct Signature {
 impl Signature {
     pub(crate) fn declare(fields: Vec<Field>) -> Result<Self, DeclarationError> {
         let schema = PayloadSchema::declare(fields.clone(), None, &Limits::default())?;
-        let names = fields.iter().map(|field| field.name.as_str().into()).collect();
+        let names = fields
+            .iter()
+            .map(|field| field.name.as_str().into())
+            .collect();
         Ok(Self {
             fields,
             names,
@@ -44,7 +47,10 @@ impl Signature {
     /// Checks values in any order, and returns one per field in the declared order: `None` for an
     /// optional one that is missing. A number becomes what the field says it is. The error says
     /// which value does not fit, and why.
-    pub(crate) fn check(&self, given: &[(Arc<str>, Scalar)]) -> Result<Vec<Option<Scalar>>, String> {
+    pub(crate) fn check(
+        &self,
+        given: &[(Arc<str>, Scalar)],
+    ) -> Result<Vec<Option<Scalar>>, String> {
         let payload = encode(&self.fields, given, |values| self.schema.encode(values))?;
         // It was read once to check it. The values come from there, so that nothing differs.
         let checked = self.schema.validate(payload.as_bytes());
@@ -74,9 +80,9 @@ pub(crate) fn encode(
         })
     });
     let values: [(&str, Value<'_>); MAX_EVENT_FIELDS + 1] = std::array::from_fn(|index| {
-        let value = given.get(index).map(|(name, value)| {
-            (&**name, to_check(value, type_of(name), &lists[index]))
-        });
+        let value = given
+            .get(index)
+            .map(|(name, value)| (&**name, to_check(value, type_of(name), &lists[index])));
         value.unwrap_or(("", Value::Bool(false)))
     });
     let values = &values[..given.len().min(values.len())];

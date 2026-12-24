@@ -12,7 +12,6 @@ use sixm_resources::ResourceName;
 use sixm_resources::manifest::CommandDecl;
 use sixm_security::{ElementType, Field, FieldType, ResourceId};
 
-use crate::scheduler::Arguments;
 use crate::call::{Caller, HostResult, too_much};
 use crate::convert::IntoScript;
 use crate::diagnostics::Origin;
@@ -23,6 +22,7 @@ use crate::generated::types::{
     CommandId, ErrorKind, HandlerId, HostError, Payload, PlayerId, Scalar, Vector3,
 };
 use crate::running::Running;
+use crate::scheduler::Arguments;
 use crate::scheduler::Scheduler;
 use crate::typed::Signature;
 

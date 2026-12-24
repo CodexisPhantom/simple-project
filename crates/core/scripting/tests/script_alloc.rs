@@ -157,7 +157,9 @@ fn export_call() -> usize {
     let mut server = Server::new();
     let source = "exports('count', function(player) return player end)";
     server.start("contacts", DECLARED, source);
-    let phone = server.host.start(&manifest("phone"), CapabilitySet::default(), &[]);
+    let phone = server
+        .host
+        .start(&manifest("phone"), CapabilitySet::default(), &[]);
     let vm = server.host.vm(phone.expect("phone")).expect("it runs");
     let call = "assert(exports.contacts:count(7) == 7)";
     let call = vm.lua().load(call).into_function().expect("chunk");
@@ -174,6 +176,9 @@ fn events_and_exports_allocate_little() {
     ];
     for (what, count, most) in counted {
         println!("{what}: {count} allocations");
-        assert!(count <= most || most == 0, "{what}: {count} allocations, not {most}");
+        assert!(
+            count <= most || most == 0,
+            "{what}: {count} allocations, not {most}"
+        );
     }
 }

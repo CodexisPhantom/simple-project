@@ -3,20 +3,20 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mlua::{FromLuaMulti, IntoLuaMulti};
 use mlua::chunk::ChunkMode;
+use mlua::{FromLuaMulti, IntoLuaMulti};
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Thread, Value, VmState};
 use sixm_resources::ResourceName;
 use sixm_security::capability::Side;
 use sixm_telemetry::Clock;
 
-use crate::scheduler::Arguments;
 use crate::budget::{Ended, Meter, TickBudget};
 use crate::config::Config;
 use crate::diagnostics::{self, Origin};
 use crate::error::{Error, ErrorKind, Result, ScriptError};
 use crate::generated::types::HostError;
 use crate::sandbox::{self, Threads};
+use crate::scheduler::Arguments;
 use crate::scheduler::LEAST_PENDING;
 
 /// The code of one file, as the state takes it.

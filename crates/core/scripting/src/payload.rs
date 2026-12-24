@@ -133,9 +133,9 @@ impl IntoScript for &Scalar {
             Scalar::Position(value) => (*value).into_script(lua),
             Scalar::Entity(value) => (*value).into_script(lua),
             Scalar::Player(value) => (*value).into_script(lua),
-            Scalar::Texts(values) => sequence(lua, values, |it| {
-                lua.create_string(it).map(Value::String)
-            }),
+            Scalar::Texts(values) => {
+                sequence(lua, values, |it| lua.create_string(it).map(Value::String))
+            }
             Scalar::Ints(values) => sequence(lua, values, |it| (*it).into_script(lua)),
             Scalar::Entities(values) => sequence(lua, values, |it| (*it).into_script(lua)),
         }

@@ -175,7 +175,10 @@ fn named(fields: &[Field], args: Payload) -> HostResult<Payload> {
     let named = args.fields.into_iter().map(|(name, value)| {
         let position = name.parse::<usize>().ok().and_then(|it| it.checked_sub(1));
         let field = position.and_then(|it| fields.get(it));
-        (field.map_or(name, |field| field.name.as_str().into()), value)
+        (
+            field.map_or(name, |field| field.name.as_str().into()),
+            value,
+        )
     });
     let payload = Payload {
         fields: named.collect(),
@@ -335,10 +338,9 @@ impl ScriptBackend for RecordBackend {
             return refuse(ErrorKind::NotFound, name);
         };
         let words = words.zip(1..);
-        let words =
-            words.map(|(word, place): (_, u32)| {
-                (place.to_string().into(), Scalar::Text(word.to_owned()))
-            });
+        let words = words.map(|(word, place): (_, u32)| {
+            (place.to_string().into(), Scalar::Text(word.to_owned()))
+        });
         let fields_given = words.collect();
         let args = named(
             &fields,
