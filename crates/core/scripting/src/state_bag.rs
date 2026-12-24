@@ -16,7 +16,7 @@ use sixm_security::capability::Side;
 use crate::call::{Caller, HostResult};
 use crate::generated::api::StateBags;
 use crate::generated::types::{BagKey, ErrorKind, HostError, Scalar};
-use crate::net::Outgoing;
+use crate::net::{Audience, Outgoing};
 
 mod values;
 mod viewers;
@@ -229,10 +229,11 @@ impl State {
                         break;
                     }
                     let message = message(*bag, key, value.cloned());
-                    self.outbox.push(Outgoing { to: None, message });
+                    let to = Audience::Server;
+                    self.outbox.push(Outgoing { to, message });
                 }
-                for client in self.viewers.of(*bag) {
-                    let (to, message) = (Some(client), message(*bag, key, value.cloned()));
+                if let Some(to) = Audience::of(self.viewers.of(*bag).collect()) {
+                    let message = message(*bag, key, value.cloned());
                     self.outbox.push(Outgoing { to, message });
                 }
             }
@@ -257,7 +258,7 @@ impl State {
             return;
         };
         let messages = bag.shared().map(|(key, value)| Outgoing {
-            to: Some(to),
+            to: Audience::One(to),
             message: message(scope, key, is_shown.then(|| value.clone())),
         });
         self.outbox.extend(messages);
@@ -310,7 +311,7 @@ impl LocalBags {
         let mut state = self.state();
         state.viewers.leave(session);
         state.bags.remove(&BagScope::Player(session.0));
-        state.outbox.retain(|sent| sent.to != Some(session));
+        state.outbox.retain_mut(|sent| sent.to.forget(session));
     }
 
     /// A client is in another routing bucket: it does not see the players it left, nor they it.
@@ -386,7 +387,7 @@ impl LocalBags {
             let entry = held.and_then(|it| it.entries.get(key));
             let value = entry.filter(|it| it.is_replicated);
             let message = message(bag, key, value.and_then(|it| it.value.clone()));
-            let to = Some(session);
+            let to = Audience::One(session);
             state.outbox.push(Outgoing { to, message });
         }
         Err(Refusal::Declined)

@@ -84,9 +84,11 @@ fn replicated() -> LuaHost {
     host
 }
 
+/// How many clients are told of how many changes.
 fn diff(host: &mut LuaHost) -> usize {
     host.sweep_state(|_| true);
-    host.take_outgoing().len()
+    let sent = host.take_outgoing();
+    sent.iter().map(|it| it.to.clients().len()).sum()
 }
 
 fn report(name: &str, mut times: Vec<Duration>, count: u32, budget: Duration) {

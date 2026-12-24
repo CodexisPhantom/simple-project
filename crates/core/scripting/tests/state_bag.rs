@@ -8,7 +8,7 @@ use common::{Lines, manifest, roomy};
 use sixm_common::{EntityId, SessionId};
 use sixm_proto::{BagScope, BagValue, ControlMessage};
 use sixm_scripting::api::*;
-use sixm_scripting::{LuaHost, Received, Script, Violation};
+use sixm_scripting::{Audience, LuaHost, Received, Script, Violation};
 use sixm_security::{Capability, CapabilitySet, Grant, ResourceId};
 use sixm_telemetry::VirtualClock;
 
@@ -185,7 +185,10 @@ fn a_client_writes_only_for_what_it_simulates() {
         key: "fuel".to_owned(),
         value: fuel(5),
     };
-    assert_eq!((answer.to, &answer.message), (Some(ANN), &expected));
+    assert_eq!(
+        (&answer.to, &answer.message),
+        (&Audience::One(ANN), &expected)
+    );
     runs(&mut host, "assert(Entity(4).state.fuel == 5)");
 
     let own = host.receive_state(ANN, bag, "fuel", fuel(4), true);

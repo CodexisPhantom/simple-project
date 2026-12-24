@@ -67,7 +67,10 @@ fn bags_nobody_writes_allocate_nothing() {
     let grants = CapabilitySet::from_iter([Grant::Capability(Capability::StateBagWrite)]);
     host.start(&manifest("bank"), grants, &[script])
         .expect("it starts");
-    assert_eq!(host.take_outgoing().len(), 8 * 64 * 8);
+    // One message for each key, to all who see the entity.
+    let sent = host.take_outgoing();
+    assert_eq!(sent.len(), 64 * 8);
+    assert!(sent.iter().all(|it| it.to.clients().len() == 8));
     // The first tick makes room for the next ones.
     host.tick();
 

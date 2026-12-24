@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use common::{declaring, roomy};
 use sixm_common::SessionId;
+use sixm_proto::ControlMessage;
 use sixm_scripting::api::*;
-use sixm_scripting::{LuaHost, Received, Script, Violation};
-use sixm_security::{CapabilitySet, EventId};
+use sixm_scripting::{LuaHost, Outgoing, Received, Script, Violation};
+use sixm_security::{Capability, CapabilitySet, EventId, Grant};
 use sixm_telemetry::VirtualClock;
 
 thread_local! {
@@ -91,4 +92,46 @@ fn a_refused_event_allocates_nothing() {
         assert_eq!(refused, [Received::Refused(violation); 6]);
         assert_eq!(ALLOCATIONS.get(), 0, "{violation:?}");
     }
+}
+
+const RING: &str = r#"
+    [[events]]
+    name = "phone:ring"
+    direction = "server_to_client"
+    rate = 4
+    fields = { from = "string:1..8" }
+"#;
+
+/// Starts a script that rings all `clients`, and counts what that takes.
+fn ring(clients: u32) -> (usize, Vec<Outgoing>) {
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let mut host = LuaHost::server(roomy(), clock, Arc::new(Nobody));
+    (1..=clients).for_each(|client| host.join(SessionId(client)));
+    let grants = CapabilitySet::from_iter([Grant::Capability(Capability::NetTrigger)]);
+    let script = Script {
+        file: "main.lua",
+        source: "TriggerClientEvent('phone:ring', nil, { from = 'ann' })",
+    };
+    ALLOCATIONS.set(0);
+    COUNTING.set(true);
+    let started = host.start(&declaring("phone", RING), grants, &[script]);
+    COUNTING.set(false);
+    started.expect("it starts");
+    (ALLOCATIONS.get(), host.take_outgoing())
+}
+
+#[test]
+fn an_event_for_all_is_one_message_and_costs_no_allocation_for_each() {
+    let (few, _) = ring(64);
+    let (many, sent) = ring(512);
+    let ring: Vec<_> = sent
+        .iter()
+        .filter(|it| matches!(it.message, ControlMessage::NetEvent { .. }))
+        .collect();
+    assert_eq!(ring.len(), 1);
+    // And one that says that the resource runs.
+    assert_eq!(sent.len(), 2);
+    assert_eq!(ring[0].to.clients().len(), 512);
+    // Eight times the clients: a list and a map that grow a few times more.
+    assert!(many < few + 100, "{few} allocations for 64, {many} for 512");
 }

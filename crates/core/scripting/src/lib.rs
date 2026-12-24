@@ -69,7 +69,7 @@ pub use command::CommandInfo;
 pub use config::Config;
 pub use error::{Error, ErrorKind, Result, ScriptError};
 pub use host::{LuaHost, Script};
-pub use net::{Outgoing, Received, Violation};
+pub use net::{Audience, Outgoing, Received, Violation};
 pub use page::Page;
 pub use profiler::ResourceProfile;
 pub use resources::{Compiled, Order, syntax};

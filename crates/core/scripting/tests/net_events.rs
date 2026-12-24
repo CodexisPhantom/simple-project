@@ -8,7 +8,7 @@ use common::{Lines, declaring, roomy};
 use sixm_common::SessionId;
 use sixm_proto::{ControlMessage, frame_control, read_control};
 use sixm_scripting::api::*;
-use sixm_scripting::{Error, LuaHost, Received, Script, Violation};
+use sixm_scripting::{Error, LuaHost, Outgoing, Received, Script, Violation};
 use sixm_security::{Capability, CapabilitySet, EventId, Grant, ResourceId};
 use sixm_telemetry::VirtualClock;
 
@@ -122,7 +122,7 @@ impl Pair {
     fn exchange(&mut self) -> Vec<Received> {
         self.clock.advance(33_333);
         for sent in self.server.host.take_outgoing() {
-            if sent.to == Some(ANN) {
+            if sent.to.clients().contains(&ANN) {
                 self.client.host.hear(&travelled(&sent.message));
             }
         }
@@ -414,11 +414,29 @@ fn an_error_of_a_handler_stays_on_its_side() {
 }
 
 #[test]
+fn a_client_that_leaves_takes_only_itself_off_a_broadcast() {
+    let mut pair = Pair::new();
+    pair.server.host.join(BOB);
+    pair.server
+        .start("TriggerClientEvent('phone:ring', nil, { from = 'ann' })");
+    pair.server.host.leave(BOB);
+    let sent = pair.server.host.take_outgoing();
+    assert!(sent.iter().all(|it| it.to.clients() == [ANN]), "{sent:?}");
+    let event = |it: &Outgoing| matches!(it.message, ControlMessage::NetEvent { .. });
+    assert!(sent.iter().any(event), "{sent:?}");
+}
+
+#[test]
 fn clients_know_the_resources_that_have_net_events() {
     let mut pair = Pair::new();
     let told = |pair: &mut Pair| {
         let sent = pair.server.host.take_outgoing().into_iter();
-        let sent = sent.map(|sent| (sent.to.expect("a client").0, sent.message));
+        let sent = sent.flat_map(|sent| {
+            let clients = sent.to.clients().to_vec();
+            clients
+                .into_iter()
+                .map(move |to| (to.0, sent.message.clone()))
+        });
         sent.collect::<Vec<_>>()
     };
     let started = |resource: ResourceId, name: &str| ControlMessage::ResourceStarted {

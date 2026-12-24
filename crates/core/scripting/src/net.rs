@@ -33,10 +33,52 @@ const SERVER: SessionId = SessionId(0);
 /// A message for the other side. The program around the host sends it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outgoing {
-    /// The client it is for. `None` on a client, whose messages are for the server.
-    pub to: Option<SessionId>,
+    /// Who it is for.
+    pub to: Audience,
     /// What to send, on the reliable stream and in this order.
     pub message: ControlMessage,
+}
+
+/// Who a message is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Audience {
+    /// On a client: the server.
+    Server,
+    One(SessionId),
+    /// All of these get the same message, so that it is packed once.
+    Many(Vec<SessionId>),
+}
+
+impl Audience {
+    /// `None` when nobody is meant.
+    pub(crate) fn of(clients: Vec<SessionId>) -> Option<Self> {
+        match clients[..] {
+            [] => None,
+            [client] => Some(Self::One(client)),
+            _ => Some(Self::Many(clients)),
+        }
+    }
+
+    /// The clients of a server it is for.
+    pub fn clients(&self) -> &[SessionId] {
+        match self {
+            Self::Server => &[],
+            Self::One(client) => std::slice::from_ref(client),
+            Self::Many(clients) => clients,
+        }
+    }
+
+    /// Takes a client that left off the list; `false` when it was for that client alone.
+    pub(crate) fn forget(&mut self, client: SessionId) -> bool {
+        match self {
+            Self::Server => true,
+            Self::One(one) => *one != client,
+            Self::Many(clients) => {
+                clients.retain(|it| *it != client);
+                !clients.is_empty()
+            }
+        }
+    }
 }
 
 /// The rule a client broke with a net event.
@@ -138,12 +180,11 @@ fn one_way(event: &str, direction: Direction) -> HostError {
 }
 
 impl State {
-    fn started(&mut self, to: SessionId, resource: ResourceId, name: &ResourceName) {
+    fn started(&mut self, to: Audience, resource: ResourceId, name: &ResourceName) {
         let message = ControlMessage::ResourceStarted {
             resource: resource.0,
             name: name.to_string(),
         };
-        let to = Some(to);
         self.outbox.push(Outgoing { to, message });
     }
 
@@ -226,9 +267,9 @@ impl NetEvents {
             source: Box::new(source),
         })?;
         let name = manifest.name.clone();
-        for index in 0..state.clients.len() {
-            let session = state.clients[index].session;
-            state.started(session, id, &name);
+        if let Some(to) = Audience::of(state.clients.iter().map(|client| client.session).collect())
+        {
+            state.started(to, id, &name);
         }
         let registered = vec![false; events.events().len()];
         let declared = Declared {
@@ -249,10 +290,10 @@ impl NetEvents {
         let State {
             clients, outbox, ..
         } = &mut *state;
-        outbox.extend(clients.iter().map(|client| Outgoing {
-            to: Some(client.session),
-            message: ControlMessage::ResourceStopped { resource: id.0 },
-        }));
+        if let Some(to) = Audience::of(clients.iter().map(|client| client.session).collect()) {
+            let message = ControlMessage::ResourceStopped { resource: id.0 };
+            outbox.push(Outgoing { to, message });
+        }
     }
 
     /// Marks the calling resource as a receiver of `event`.
@@ -332,7 +373,8 @@ impl NetEvents {
             event: id.0,
             payload,
         };
-        state.outbox.push(Outgoing { to: None, message });
+        let to = Audience::Server;
+        state.outbox.push(Outgoing { to, message });
         Ok(())
     }
 
@@ -346,12 +388,13 @@ impl NetEvents {
     ) -> HostResult<Receipt> {
         let mut state = self.state();
         let (id, schema) = find(&state, caller, event)?;
-        let mut payload = self.encode(event, schema, payload)?;
+        let payload = self.encode(event, schema, payload)?;
         let rate = *schema.rate();
         let mut receipt = Receipt {
             accepted: 0,
             refused: 0,
         };
+        let mut accepted = Vec::new();
         for index in 0..state.clients.len() {
             let client = state.clients[index].session;
             if target.is_some_and(|target| target.0 != client.0) {
@@ -361,18 +404,16 @@ impl NetEvents {
                 receipt.refused += 1;
                 continue;
             }
+            accepted.push(client);
+            receipt.accepted += 1;
+        }
+        if let Some(to) = Audience::of(accepted) {
             let message = ControlMessage::NetEvent {
                 resource: caller.id().0,
                 event: id.0,
-                // Only one client is the target, which gets the bytes themselves.
-                payload: match target {
-                    Some(_) => std::mem::take(&mut payload),
-                    None => payload.clone(),
-                },
+                payload,
             };
-            let to = Some(client);
             state.outbox.push(Outgoing { to, message });
-            receipt.accepted += 1;
         }
         // It may have left a moment ago, which no script can know.
         if target.is_some() && receipt.accepted == 0 {
@@ -392,14 +433,14 @@ impl NetEvents {
         let running = state.resources.iter();
         let running: Vec<_> = running.map(|(id, it)| (*id, it.name.clone())).collect();
         for (id, name) in running {
-            state.started(session, id, &name);
+            state.started(Audience::One(session), id, &name);
         }
     }
 
     pub(crate) fn leave(&self, session: SessionId) {
         let mut state = self.state();
         state.clients.retain(|client| client.session != session);
-        state.outbox.retain(|sent| sent.to != Some(session));
+        state.outbox.retain_mut(|sent| sent.to.forget(session));
     }
 
     /// Counts a message of a client that is no event against the limit on all of them together.

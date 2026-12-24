@@ -326,10 +326,9 @@ impl Game {
         self.players.tick(self.world.world_mut(), now);
         self.scripts.tick();
         for outgoing in self.scripts.take_outgoing() {
-            let mut clients = self.clients.iter();
-            let client = clients.find(|client| Some(client.session) == outgoing.to);
-            if let Some(client) = client {
-                let _ = client.control.send(outgoing.message);
+            let to = outgoing.to.clients();
+            for client in self.clients.iter().filter(|it| to.contains(&it.session)) {
+                let _ = client.control.send(outgoing.message.clone());
             }
         }
         let clients = &self.clients;
