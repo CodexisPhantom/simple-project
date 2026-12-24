@@ -6,12 +6,13 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mlua::{Function, Lua, MultiValue, Value};
+use mlua::{Function, Lua, Value};
 use sixm_common::SessionId;
 use sixm_proto::ControlMessage;
 use sixm_security::ResourceId;
 use sixm_security::capability::Side;
 
+use crate::scheduler::Arguments;
 use crate::budget::TickBudget;
 use crate::call::{Caller, HostResult};
 use crate::calls::Ticket;
@@ -178,7 +179,7 @@ impl LuaHost {
         let caller = self.resource(spec.resource)?.caller;
         let missing = || HostError::new(ErrorKind::NotFound, format!("there is no test {index}"));
         let (_, run) = spec.tests.get(index).ok_or_else(missing)?;
-        self.call_later(&caller, &Origin::TEST, run.clone(), MultiValue::new())
+        self.call_later(&caller, &Origin::TEST, run.clone(), Arguments::Nothing)
     }
 
     /// Says an event of the other side, checked as if it had come from there: from the client `from`

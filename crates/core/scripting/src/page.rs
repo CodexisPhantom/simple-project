@@ -246,7 +246,7 @@ impl Payload {
     /// What a page would write for the same fields.
     pub fn to_json(&self) -> Value {
         let fields = self.fields.iter();
-        let fields = fields.map(|(name, value)| (name.clone(), json(value.clone())));
+        let fields = fields.map(|(name, value)| (name.to_string(), json(value.clone())));
         Value::Object(fields.collect())
     }
 }
