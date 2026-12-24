@@ -37,7 +37,9 @@ them to.
 The server does not start with a setting that cannot work, such as `max_players = 0`, and says why.
 
 The world has room for 2048 players, cars and other peds together. Nobody can join once it is full, whatever
-`max_players` says. How many players a machine carries well has not been measured yet.
+`max_players` says. In a test with bots an Apple M3 carried 768 players, on 1.1 of its cores and with 290 MiB of memory;
+the bots ran on the same machine. The game runs on one thread, so a faster core helps more than more cores. Linux and
+Windows servers have not been measured yet.
 
 Resources, rights and limits of scripts are in `server.cfg`: see the
 [guide for resources](resource-developer-guide.md). A server is in developer mode, which starts unsigned resources,
