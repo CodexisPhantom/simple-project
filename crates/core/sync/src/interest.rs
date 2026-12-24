@@ -24,6 +24,17 @@ pub struct InterestDiff {
 /// Entities one client cannot show, before the list of them grows.
 const EXCLUDED: usize = 16;
 
+/// How many places before its own an entity is looked for first.
+const SWAPS: usize = 8;
+
+/// Whether `list` holds `entity`, which is `at` in another selection of the same client. Two of
+/// those are in nearly the same order, so from around `at` it is found at once; from the start
+/// every time, comparing them costs the square of their entities.
+fn holds(list: &[EntityId], at: usize, entity: EntityId) -> bool {
+    let (before, from) = list.split_at(at.saturating_sub(SWAPS).min(list.len()));
+    from.contains(&entity) || before.contains(&entity)
+}
+
 fn is_excluded(excluded: &[(EntityId, Tick)], entity: EntityId) -> bool {
     excluded.iter().any(|(other, _)| *other == entity)
 }
@@ -122,10 +133,16 @@ impl InterestSet {
         self.diff.entered.clear();
         self.diff.left.clear();
         let (now, before) = (&self.members, &self.other);
-        let entered = now.iter().filter(|entity| !before.contains(entity));
-        self.diff.entered.extend(entered);
-        let left = before.iter().filter(|entity| !now.contains(entity));
-        self.diff.left.extend(left);
+        for (at, &entity) in now.iter().enumerate() {
+            if !holds(before, at, entity) {
+                self.diff.entered.push(entity);
+            }
+        }
+        for (at, &entity) in before.iter().enumerate() {
+            if !holds(now, at, entity) {
+                self.diff.left.push(entity);
+            }
+        }
         &self.diff
     }
 
@@ -251,8 +268,27 @@ impl InterestSet {
             |entity| world.bucket(entity) == Some(viewer.bucket) && !is_excluded(excluded, entity);
         let grid = world.grid();
         grid.nearest_where(focus, kind, limit, is_candidate, &mut self.neighbors);
-        let members = &self.members;
-        self.neighbors
-            .retain(|near| !members.contains(&near.entity));
+        let (members, mut at) = (&self.members, 0);
+        self.neighbors.retain(|near| {
+            at += 1;
+            !holds(members, at - 1, near.entity)
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where the entity was in the other selection only says where to look first.
+    #[test]
+    fn an_entity_is_held_wherever_it_is() {
+        let id = |index| EntityId::new(index, 0).expect("in range");
+        let list: Vec<_> = (0..40).map(id).collect();
+        for at in [0, 5, 20, 39, 40, 200] {
+            assert!(list.iter().all(|&entity| holds(&list, at, entity)), "{at}");
+            assert!(!holds(&list, at, id(40)), "{at}");
+        }
+        assert!(!holds(&[], 3, id(0)));
     }
 }
