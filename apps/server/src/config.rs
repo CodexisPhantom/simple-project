@@ -319,6 +319,31 @@ mod tests {
         path
     }
 
+    /// The page of the settings has every one of them, and its defaults are the ones used.
+    #[test]
+    fn the_settings_page_has_every_setting_with_its_default() {
+        let page = include_str!("../../../docs/guide/server/settings.md");
+        let (_, block) = page.split_once("```toml\n").expect("the block of defaults");
+        let (block, _) = block.split_once("```").expect("its end");
+        let file = temp_file("page", block);
+        let read = ServerSections::load(&file).expect("the block loads");
+        let common = sixm_common::Config::load(&file).expect("the block loads");
+        std::fs::remove_file(&file).ok();
+        assert_eq!(read, ServerSections::default());
+        assert_eq!(common, sixm_common::Config::default().with_env_overrides());
+
+        let spawn: crate::spawns::SpawnEntry =
+            toml::from_str("kind = 'ped'\nmodel = 'a'\nposition = [0, 0, 0]").expect("an entry");
+        let every = (&read.server, &read.net, &read.services, &read.environment);
+        let every = format!("{every:#?}\n{:#?}\n{spawn:#?}", common.log);
+        for line in every.lines() {
+            if let Some((name, _)) = line.trim().split_once(": ") {
+                let row = format!("| `{name}` |");
+                assert!(page.contains(&row), "{name} is not on the page");
+            }
+        }
+    }
+
     #[test]
     fn defaults_match_plan_numbers() {
         let net = NetSettings::default();
