@@ -4,7 +4,8 @@
 //! The layering check (`cargo xtask layering`), the no-wall-clock check (`cargo xtask lints`), the
 //! exit run of M3 (`cargo xtask soak`), the verdict of D1 (`cargo xtask exit-test`), what a new build
 //! of the game changes (`cargo xtask build-diff`), the signed manifest of a release (`cargo xtask
-//! release`) and codegen (`cargo xtask codegen`).
+//! release`), the license texts of the dependencies (`cargo xtask licenses`) and codegen (`cargo xtask
+//! codegen`).
 //!
 //! # Must not
 //! Be a dependency of any crate, or end up in a product binary.
@@ -21,6 +22,7 @@ mod build_diff;
 mod codegen;
 mod exit_test;
 mod layering;
+mod licenses;
 mod lints;
 mod release;
 mod soak;
@@ -44,17 +46,22 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Some("codegen") => {
+        Some(command @ ("codegen" | "licenses")) => {
             let remaining: Vec<String> = args.collect();
             let check = match remaining.as_slice() {
                 [] => false,
                 [arg] if arg == "--check" => true,
                 _ => {
-                    eprintln!("error: usage: cargo xtask codegen [--check]");
+                    eprintln!("error: usage: cargo xtask {command} [--check]");
                     return ExitCode::FAILURE;
                 }
             };
-            match codegen::run(&codegen::repo_root(), check) {
+            let run = if command == "codegen" {
+                codegen::run
+            } else {
+                licenses::run
+            };
+            match run(&codegen::repo_root(), check) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("error: {error:#}");
@@ -139,5 +146,6 @@ fn usage() {
     eprintln!("  bench       compare criterion benchmarks against the stored baseline");
     eprintln!("  build-id    print the identity of a game executable, as build data");
     eprintln!("  build-diff  compare the build data of two builds of the game");
+    eprintln!("  licenses    write the license texts of the dependencies (--check compares)");
     eprintln!("  codegen     generate the scripting API outputs from wit/ (--check compares)");
 }
