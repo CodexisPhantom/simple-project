@@ -219,8 +219,11 @@ impl Simulation {
             }
         }
         steps.end(Step::Messages);
+        // The players are sent to in the order of their links: from the start of those for every
+        // datagram, a tick would cost the square of the players.
+        let mut at = 0;
         let outflow = self.players.send(world, tick, |client, datagram| {
-            if let Some(link) = find(&mut self.clients, client) {
+            if let Some(link) = find_from(&mut self.clients, &mut at, client) {
                 link.sent += datagram.len() as u64;
                 link.send(datagram);
             }
@@ -471,6 +474,17 @@ fn of_session(
 fn find(clients: &mut [(ClientId, ClientLink)], client: ClientId) -> Option<&mut ClientLink> {
     let mut links = clients.iter_mut();
     links.find_map(|(id, link)| (*id == client).then_some(link))
+}
+
+/// [`find`], from `at` on and then before it. `at` is left on the link that was found.
+fn find_from<'a, T>(
+    clients: &'a mut [(ClientId, T)],
+    at: &mut usize,
+    client: ClientId,
+) -> Option<&'a mut T> {
+    let mut order = (*at..clients.len()).chain(0..*at);
+    *at = order.find(|&index| clients[index].0 == client)?;
+    Some(&mut clients[*at].1)
 }
 
 /// What the network tasks hold of the simulation.
