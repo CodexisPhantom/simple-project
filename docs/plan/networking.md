@@ -248,6 +248,7 @@ snapshot ≤ 50 ms. The 1.5 s share is the risky one: open question 3.
 | Owner upload | 30 Hz | One update per tick is the finest the server can consume |
 | Echo | 30 Hz, minimum 12 B even when nothing changed | The upload path needs an ack and a tick reference every tick to stay in lockstep |
 | Snapshot (remote entities) | 20 Hz, on ticks where `(tick + client) % 3 != 0` | 30 / 1.5 = 20; staggering by client spreads snapshot building across the three ticks, two thirds of them per client |
+| Far entities in a snapshot | 10 Hz, in every second one (§8) | Far away, the chord error of 100 ms is too small to see |
 | Control | event driven, `TimeSync` at 1 Hz | One round trip per second keeps the interpolation clock inside ±5 ms |
 | Environment (`Environment` control message) | on change, at join, heartbeat every 30 s | §4.1: the in-game clock and weather are server state, changed rarely |
 
@@ -454,8 +455,10 @@ Snapshot-delta history, Quake 3 and Source shaped, per client:
 2. The client acks a sequence once it has applied **every datagram** of that snapshot (`part`, `last`),
    newest first, in the one-byte `ack_bits` window of its `StateUpdate` (the last 8 sequences as a
    bitmap). Parts that contradict each other, such as two marked `last`, never complete one.
-3. A new snapshot names `baseline_seq`, the newest acked sequence still inside the ring. Every record
-   is encoded against **that** baseline, so no snapshot depends on another in-flight snapshot.
+3. A new snapshot names `baseline_seq`, the newest acked sequence still inside the ring that is an
+   even number of snapshots back, or the newest acked one when there is none. Every record is encoded
+   against **that** baseline, so no snapshot depends on another in-flight snapshot. The even number is
+   for the entities that are in every second snapshot only (§8): such a baseline holds them.
 4. A record is written in full (absolute position, all fields) when the entity is new to the client,
    absent from the baseline, or when its delta does not fit the remaining datagram space.
 5. If no baseline is inside the ring (1.6 s without an ack), the server sends a full snapshot. That is
@@ -763,6 +766,28 @@ Selection rules, in order:
    only inside `r`. With more entities than places, `r` is the distance of the last one that fits;
    otherwise it is `cell_size_m`, the distance a 3×3 query covers in every direction.
 
+How often an entity of the set is sent depends on how far it is (`InterestConfig`, decided at each
+selection):
+
+| Setting | Initial value | Meaning |
+|---|---|---|
+| `full_rate_m` | 15 | no farther than this: every snapshot |
+| `far_m` | 30 | farther than this: every `far_every`th |
+| `full_rate_count` | 16 | so is one that is not among this many nearest |
+| `far_every` | 2 | 10 Hz at 20 Hz; 1 sends everybody in every snapshot |
+
+- What the client is involved with (rules 1 and 2) always has the full rate.
+- An entity with the full rate keeps it up to `hysteresis` times farther out.
+- The ones sent less often have their turn by their slot, `(seq + slot) % far_every == 0`, so every
+  snapshot has about its share.
+- One that changes to the full rate is not in the baseline of the other turns yet. It is written in
+  full there once, then left out of those turns until that snapshot is acked or one acked after it
+  shows it was lost.
+
+Nobody is left out altogether. Not built: a third rate beyond 60 m, which needs a client that smooths
+over a longer time for these, and a lower rate behind the player, which needs the direction of the
+camera from the client.
+
 Removal: an entity leaving the set gets a reliable `EntityExit` so the client deletes the remote ped
 deterministically; a client also drops an entity it has not seen in 60 snapshots (3 s) as a safety net
 for a lost `EntityExit`. Entry is the mirror image: an entity entering the set first gets a reliable
@@ -803,6 +828,9 @@ interp_delay = clamp(2 × snapshot_interval + jitter_p95, 2 × interval, 5 × in
   snapshot still leaves a bracket to interpolate across.
 - `jitter_p95` is measured on the arrival spread of `tick` stamps and clamped, so a bad link widens the
   buffer to at most 250 ms instead of stalling.
+- An entity sent in every second snapshot (§8) has samples 100 ms apart, which is what the delay
+  covers: it is interpolated like the others, and a single lost snapshot costs it what two cost a near
+  one.
 - The server sends `interp_delay_ms` in `Welcome`; a client may only widen it, never go below it, so
   both ends agree on what "inside the budget" means.
 - Between samples: linear interpolation of position and velocity, shortest-arc interpolation of
@@ -893,6 +921,10 @@ next to `fivem-baseline.md`.
 Server CPU share for this, initial: 128 clients × 80 records × 20 Hz = 205 k records/s of encoding and
 per-client copy at ≤ 100 ns each = 20.5 ms per second, ≈ 2 % of a core, plus the 30 Hz tick (bench
 budget in Tests).
+
+The sizes above send everybody in every snapshot. Entities farther away come half as often (§8),
+which in a crowd of 896 takes 37 to 46 % of the records away (a test program; the load test has the
+numbers of the server, `docs/plan/optimization.md`).
 
 Levers if M9 says the budget is wrong, in order: lower `n_ped` (linear), drop remote snapshots to
 15 Hz (0.75×), send velocity and health only on change (already the mask's job), cut the ped offset to
