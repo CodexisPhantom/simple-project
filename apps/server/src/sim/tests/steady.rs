@@ -42,7 +42,7 @@ fn tick(simulation: &mut Simulation, bots: &mut [Bot], tick: u32) -> usize {
     ALLOCATIONS.get() - before
 }
 
-fn join(joins: &Producer<ClientLink>, session: u32, simulation: &Simulation) -> Bot {
+fn join(joins: &mpsc::Sender<ClientLink>, session: u32, simulation: &Simulation) -> Bot {
     Bot::join(joins, session, simulation.metrics.dropped)
 }
 
