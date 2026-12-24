@@ -94,29 +94,23 @@ struct Slot {
     occupied: bool,
 }
 
-const EMPTY_ENTITY: EntityId = match EntityId::new(0, 0) {
-    Some(entity) => entity,
-    None => panic!("zero is a valid EntityId"),
-};
-
-const EMPTY_SLOT: Slot = Slot {
-    entity: EMPTY_ENTITY,
-    next: NONE,
-    generation: 0,
-    occupied: false,
-};
-
 /// Per-client wire handles: allocate on first sight, free on exit, bump the generation on reuse.
 ///
-/// All 4 096 slots are owned up front, so a lookup, allocation or free allocates nothing. A freed
-/// slot stays reserved and its 4-bit generation increments, so the released handle is stale and
-/// the next allocation of that slot carries a different generation. The 4-bit generation wraps
+/// The table takes memory for as many slots as were ever live at once, of the 4 096 there are, so
+/// that only a new high mark allocates. The handles are those of a table with all its slots free
+/// from the start: the freed ones are taken again, the last first, and then the next new one.
+///
+/// A freed slot stays reserved and its 4-bit generation increments, so the released handle is stale
+/// and the next allocation of that slot carries a different generation. The 4-bit generation wraps
 /// after 16 reuses; [`HandleTable::wraps`] counts how often, which open question 9 of
 /// networking.md needs to decide whether 4 bits are enough.
 #[derive(Debug)]
 pub struct HandleTable {
-    slots: Box<[Slot]>,
-    buckets: Box<[u16]>,
+    /// The slots used so far.
+    slots: Vec<Slot>,
+    /// The first slot of each chain, by bucket, as far as buckets were used.
+    buckets: Vec<u16>,
+    /// The freed slots, last first. Those never used are not on the list.
     free_head: u16,
     live: usize,
     limit: usize,
@@ -127,7 +121,7 @@ impl HandleTable {
     /// Number of handles one client can track at once (4 096).
     pub const CAPACITY: usize = MAX_HANDLES;
 
-    /// Creates an empty table with all 4 096 slots on the free list.
+    /// Creates an empty table for up to 4 096 handles.
     pub fn new() -> Self {
         Self::with_limit(MAX_HANDLES)
     }
@@ -135,18 +129,10 @@ impl HandleTable {
     /// Creates an empty table that never holds more than `limit` handles at once: the number of
     /// entities the client's game build can take. It changes nothing on the wire.
     pub fn with_limit(limit: usize) -> Self {
-        let mut slots = vec![EMPTY_SLOT; MAX_HANDLES];
-        for (index, slot) in slots.iter_mut().enumerate() {
-            slot.next = if index + 1 < MAX_HANDLES {
-                (index + 1) as u16
-            } else {
-                NONE
-            };
-        }
         Self {
-            slots: slots.into_boxed_slice(),
-            buckets: vec![NONE; BUCKET_COUNT].into_boxed_slice(),
-            free_head: 0,
+            slots: Vec::new(),
+            buckets: Vec::new(),
+            free_head: NONE,
             live: 0,
             limit: limit.min(MAX_HANDLES),
             wraps: 0,
@@ -162,16 +148,33 @@ impl HandleTable {
             let slot = self.slots[index];
             return Ok(EntityHandle::from_bits(handle_bits(index, slot.generation)));
         }
-        if self.live >= self.limit || self.free_head == NONE {
+        if self.live >= self.limit {
             return Err(HandleTableError::Full);
         }
 
-        let index = usize::from(self.free_head);
-        let next_free = self.slots[index].next;
+        let index = match self.free_head {
+            // Every slot there is, is taken. The limit leaves room for one more.
+            NONE => {
+                self.slots.push(Slot {
+                    entity,
+                    next: NONE,
+                    generation: 0,
+                    occupied: false,
+                });
+                self.slots.len() - 1
+            }
+            head => {
+                let index = usize::from(head);
+                self.free_head = self.slots[index].next;
+                index
+            }
+        };
         let generation = self.slots[index].generation;
-        self.free_head = next_free;
 
         let bucket = bucket_of(entity);
+        if bucket >= self.buckets.len() {
+            self.buckets.resize((bucket + 1).next_power_of_two(), NONE);
+        }
         let slot = &mut self.slots[index];
         slot.entity = entity;
         slot.occupied = true;
@@ -207,7 +210,7 @@ impl HandleTable {
     pub fn free(&mut self, entity: EntityId) -> Option<EntityHandle> {
         let bucket = bucket_of(entity);
         let mut previous = NONE;
-        let mut cursor = self.buckets[bucket];
+        let mut cursor = self.first_of(bucket);
 
         while cursor != NONE {
             let index = usize::from(cursor);
@@ -251,8 +254,13 @@ impl HandleTable {
         self.live == 0
     }
 
+    /// The first slot of the chain of `bucket`.
+    fn first_of(&self, bucket: usize) -> u16 {
+        self.buckets.get(bucket).copied().unwrap_or(NONE)
+    }
+
     fn find_slot(&self, entity: EntityId) -> Option<usize> {
-        let mut cursor = self.buckets[bucket_of(entity)];
+        let mut cursor = self.first_of(bucket_of(entity));
         while cursor != NONE {
             let index = usize::from(cursor);
             let slot = self.slots[index];

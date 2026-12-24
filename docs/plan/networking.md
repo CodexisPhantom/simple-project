@@ -91,9 +91,10 @@ All values are *initial, tune in M3/M9* unless derived here.
   excess feeds the same validation disconnect counter (§7.3).
 - **Per-connection memory after admission** is bounded by construction, not by trust:
   baseline ring ≈ 61 KB plus 2.3 KB of encoder scratch (§3 Data), the bounded queues above (the
-  datagram inbox gives back what a burst took), the handle table (4 096 slots, §5.3), and what QUIC
+  datagram inbox gives back what a burst took), the handle table (§5.3), and what QUIC
   keeps. Nothing a client sends can grow any of these: there is no client-sent length that allocates.
-  A decode that would exceed its fixed buffer is dropped whole.
+  The handle table grows with what the server shows the client, up to 4 096 slots of 8 bytes. A
+  decode that would exceed its fixed buffer is dropped whole.
 - **What QUIC keeps for one connection of a server**: 32 KiB of datagrams not sent yet (a new one
   pushes the oldest out, so a client that stops answering holds no more), 16 KiB of datagrams and
   64 KiB of stream data not read yet, and 4 MiB of stream data on the way to the client. The last is

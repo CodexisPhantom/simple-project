@@ -57,7 +57,8 @@ pub struct Outflow {
     pub snapshots_skipped: usize,
 }
 
-/// Every player of the server. It allocates when created and when a player joins.
+/// Every player of the server. It allocates when created, when a player joins, and when one is told
+/// of more entities than it ever was at once.
 #[derive(Debug)]
 pub struct Players {
     config: PlayersConfig,
