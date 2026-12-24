@@ -74,10 +74,16 @@ pub struct Replica {
 impl Replica {
     /// Knows nothing yet. `config` has the numbers of entities `Welcome` states.
     pub fn new(config: &SnapshotConfig) -> Self {
+        // One more than the server keeps: the first datagram of a snapshot takes the place of the
+        // oldest one here, which its other datagrams may still be encoded against.
+        let ring = SnapshotConfig {
+            baselines: config.baselines.saturating_add(1),
+            ..*config
+        };
         Self {
             handles: HandleTable::new(),
             known: Vec::new(),
-            ring: BaselineRing::new(config),
+            ring: BaselineRing::new(&ring),
             acks: AckWindow::default(),
             echo: None,
             records: Vec::with_capacity(config.records()),
@@ -144,8 +150,13 @@ impl Replica {
         let state = |handle, kind| baseline?.state(handle, kind_from_wire(kind));
         let (handles, known) = (&self.handles, &self.known);
         read(decoder, handles, known, state, &mut self.records)?;
-        self.ring.add(header.seq, &self.records);
-        self.acks.record(header.seq);
+        // What arrived is shown at once. The ack waits for the rest of the snapshot.
+        if self
+            .ring
+            .add(header.seq, &self.records, header.part, header.is_last)
+        {
+            self.acks.record(header.seq);
+        }
         self.apply(header.tick);
         Ok(header.tick)
     }

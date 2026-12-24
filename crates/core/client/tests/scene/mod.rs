@@ -108,6 +108,8 @@ impl Scene {
             tick: Tick(tick),
             seq: SnapshotSeq(tick as u16),
             baseline: None,
+            part: 0,
+            is_last: true,
         };
         let mut buffer = [0; MAX_DATAGRAM_PAYLOAD];
         let mut out = SnapshotEncoder::new(&mut buffer, &header).expect("room");

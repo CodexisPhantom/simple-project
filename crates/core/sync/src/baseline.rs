@@ -9,7 +9,7 @@ use std::cell::Cell;
 use sixm_proto::control::Seat;
 use sixm_proto::{
     AckWindow, AngleCodec, EntityHandle, MovementState, Occupancy, PedFlags, PedState, SEAT_COUNT,
-    SnapshotSeq, SpeedCodec, VehicleFlags, VehicleState, VelocityCodec,
+    SnapshotParts, SnapshotSeq, SpeedCodec, VehicleFlags, VehicleState, VelocityCodec,
 };
 
 use sixm_world::EntityKind;
@@ -21,12 +21,15 @@ use crate::state::EntityState;
 /// The last snapshots sent to one client. It allocates when created, not after.
 ///
 /// An ack must mean that the client applied every datagram of a snapshot: the ring cannot tell
-/// which records were in one that got lost.
+/// which records were in one that got lost. [`add`](Self::add) says when that is so.
 #[derive(Debug)]
 pub struct BaselineRing {
     snapshots: Box<[Snapshot]>,
     /// Where the next snapshot goes, which is where the oldest one is.
     next: usize,
+    /// The datagrams a client has of each snapshot, by its place in the ring. Empty on a server,
+    /// which [`push`](Self::push)es whole ones.
+    parts: Vec<SnapshotParts>,
 }
 
 impl BaselineRing {
@@ -45,6 +48,7 @@ impl BaselineRing {
                 .take(config.ring_depth())
                 .collect(),
             next: 0,
+            parts: Vec::new(),
         }
     }
 
@@ -54,6 +58,9 @@ impl BaselineRing {
     /// those entities are written in full again.
     pub fn push(&mut self, seq: SnapshotSeq, sent: &[Sent]) {
         let depth = self.snapshots.len();
+        if let Some(parts) = self.parts.get_mut(self.next) {
+            *parts = SnapshotParts::default();
+        }
         let snapshot = &mut self.snapshots[self.next];
         self.next = (self.next + 1) % depth;
         snapshot.seq = Some(seq);
@@ -63,17 +70,28 @@ impl BaselineRing {
         snapshot.add(sent);
     }
 
-    /// Adds records to the snapshot `seq`, which a client receives in several datagrams, or keeps
-    /// a new one as [`push`](Self::push) does.
-    pub fn add(&mut self, seq: SnapshotSeq, sent: &[Sent]) {
-        match self
-            .snapshots
-            .iter_mut()
-            .find(|snapshot| snapshot.seq == Some(seq))
-        {
-            Some(snapshot) => snapshot.add(sent),
-            None => self.push(seq, sent),
+    /// Keeps the records of one datagram of the snapshot `seq`, which a client receives in several,
+    /// starting it as [`push`](Self::push) does. `true` once all of them are in: only then may the
+    /// client ack it.
+    pub fn add(&mut self, seq: SnapshotSeq, sent: &[Sent], part: u8, is_last: bool) -> bool {
+        // Once, with the first datagram a client gets.
+        self.parts
+            .resize(self.snapshots.len(), SnapshotParts::default());
+        let held = |snapshot: &Snapshot| snapshot.seq == Some(seq);
+        let index = match self.snapshots.iter().position(held) {
+            Some(index) => index,
+            None => {
+                let index = self.next;
+                self.push(seq, &[]);
+                index
+            }
+        };
+        let parts = &mut self.parts[index];
+        // A datagram that comes twice would fill the room of the ones still on their way.
+        if !parts.has(part) {
+            self.snapshots[index].add(sent);
         }
+        parts.add(part, is_last)
     }
 
     /// Marks the snapshots of `window` as held by the client. Those that already left the ring,
@@ -118,7 +136,9 @@ impl BaselineRing {
             snapshot.peds.capacity() * size_of::<Ped>()
                 + snapshot.vehicles.capacity() * size_of::<Vehicle>()
         };
-        size_of_val(&*self.snapshots) + self.snapshots.iter().map(entries).sum::<usize>()
+        size_of_val(&*self.snapshots)
+            + self.parts.capacity() * size_of::<SnapshotParts>()
+            + self.snapshots.iter().map(entries).sum::<usize>()
     }
 }
 

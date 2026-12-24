@@ -88,14 +88,17 @@ impl SnapshotBuilder {
             tick,
             seq,
             baseline,
+            part: 0,
+            is_last: false,
         }
     }
 
     /// Writes the snapshot `header` starts and passes each datagram to `send`.
     ///
     /// `baseline` gives the state of an entity of a kind in the snapshot the header names, `None`
-    /// when it was not in there. Every datagram carries the header, so losing one loses only its own
-    /// records. An unchanged entity still has a record, of 24 bits; a client that sees nobody
+    /// when it was not in there. Every datagram carries the header, so losing one loses only its
+    /// own records; each says which part it is and whether it is the last. An unchanged entity still
+    /// has a record, of 24 bits; a client that sees nobody
     /// still gets the header.
     ///
     /// All of them together have at most `room` bytes, or 64 if that is less: any record fits in
@@ -128,11 +131,12 @@ impl SnapshotBuilder {
             .peekable();
 
         let (mut datagrams, mut bytes, mut full, mut record_bits) = (0, 0, 0, 0);
-        loop {
+        for part in 0..=SnapshotHeader::MAX_PART {
             // Shorter only where the budget ends: a record fits, or is not begun.
             let payload = self.payload.min(room.saturating_sub(bytes));
             let payload = payload.max(MIN_DATAGRAM_PAYLOAD);
-            let mut out = SnapshotEncoder::new(&mut self.scratch[..payload], header)?;
+            let header = SnapshotHeader { part, ..*header };
+            let mut out = SnapshotEncoder::new(&mut self.scratch[..payload], &header)?;
             let free = out.free_bits();
             while let Some((entity, handle, now)) = waiting.peek() {
                 let (entity, handle) = (*entity, *handle);
@@ -153,11 +157,18 @@ impl SnapshotBuilder {
                 waiting.next();
             }
             record_bits += free - out.free_bits();
+            let length = payload - out.free_bits() as usize / 8;
+            let is_last = part == SnapshotHeader::MAX_PART
+                || waiting.peek().is_none()
+                || room.saturating_sub(bytes + length) < MIN_DATAGRAM_PAYLOAD;
+            if is_last {
+                out.set_last();
+            }
             let datagram = out.finish()?;
             datagrams += 1;
             bytes += datagram.len();
             send(datagram);
-            if waiting.peek().is_none() || room.saturating_sub(bytes) < MIN_DATAGRAM_PAYLOAD {
+            if is_last {
                 break;
             }
         }

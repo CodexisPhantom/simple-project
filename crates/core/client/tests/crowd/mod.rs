@@ -131,6 +131,8 @@ impl Crowd {
                 tick: Tick(self.tick),
                 seq: SnapshotSeq(self.seq),
                 baseline: None,
+                part: 0,
+                is_last: true,
             };
             let mut buffer = [0; MAX_DATAGRAM_PAYLOAD];
             let mut out = SnapshotEncoder::new(&mut buffer, &header).expect("room");

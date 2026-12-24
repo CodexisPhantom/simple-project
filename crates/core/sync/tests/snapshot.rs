@@ -21,26 +21,26 @@ fn apply(scene: &mut Scene, entity: EntityId, claim: StateClaim) {
         .expect("a live entity");
 }
 
-/// The header is 80 bits. 7 x 83 + 3 x 132 more make 1 057 bits: 132.1 bytes, so 133 are sent.
+/// The header is 88 bits. 7 x 83 + 3 x 132 more make 1 065 bits: 133.1 bytes, so 134 are sent.
 #[test]
 fn snapshot_size_d1() {
     let mut scene = Scene::acked(7, 3);
     scene.move_all(1);
     let mut sizes = Vec::new();
     let stats = scene.snapshot(|datagram| sizes.push(datagram.len()));
-    assert_eq!(80 + stats.record_bits, 1_057);
-    assert_eq!(sizes, [133]);
-    assert_eq!((stats.records, stats.bytes), (10, 133));
+    assert_eq!(88 + stats.record_bits, 1_065);
+    assert_eq!(sizes, [134]);
+    assert_eq!((stats.records, stats.bytes), (10, 134));
 }
 
-/// 938 bytes are a header and 80 records; the second datagram repeats the header.
+/// 939 bytes are a header and 80 records; the second datagram repeats the header, as its part 1.
 #[test]
 fn snapshot_size_saturated() {
     let mut scene = Scene::acked(64, 16);
     scene.move_all(1);
     let mut datagrams = Vec::new();
     let stats = scene.snapshot(|datagram| datagrams.push(datagram.to_vec()));
-    assert_eq!((80 + stats.record_bits).div_ceil(8), 938);
+    assert_eq!((88 + stats.record_bits).div_ceil(8), 939);
     assert_eq!((stats.records, stats.datagrams), (80, 2));
 
     let headers: Vec<_> = datagrams
@@ -51,8 +51,15 @@ fn snapshot_size_saturated() {
         tick: Tick(1),
         seq: SnapshotSeq(1),
         baseline: Some(SnapshotSeq(0)),
+        part: 0,
+        is_last: false,
     };
-    assert_eq!(headers, [expected; 2]);
+    let second = SnapshotHeader {
+        part: 1,
+        is_last: true,
+        ..expected
+    };
+    assert_eq!(headers, [expected, second]);
     let sizes: Vec<_> = datagrams.iter().map(Vec::len).collect();
     assert!(sizes.iter().all(|&size| size <= TARGET_DATAGRAM_PAYLOAD));
     assert_eq!(stats.bytes, sizes.iter().sum::<usize>());
@@ -261,11 +268,13 @@ fn golden(buf: &mut [u8]) -> &[u8] {
     let signed = |value: i32| value as u32 & ((1 << 23) - 1);
     let speed = |value: i32| value as u32 & ((1 << 10) - 1);
     for (value, width) in [
-        // Kind, tick, sequence, no baseline, record count, padding.
+        // Kind, tick, sequence, no baseline, part 0, the last one, record count, padding.
         (1, 3),
         (1, 32),
         (0, 16),
         (0, 16),
+        (0, 7),
+        (1, 1),
         (2, 12),
         (0, 1),
         // Ped: handle 0, all fields, centimetres, a quarter turn, in vehicle, 3 m/s in eighths,
@@ -375,7 +384,7 @@ fn a_client_that_sees_nobody_gets_the_header() {
     let mut scene = Scene::new(0, 0);
     let expected = SnapshotStats {
         datagrams: 1,
-        bytes: 10,
+        bytes: 11,
         ..SnapshotStats::default()
     };
     assert_eq!(scene.snapshot(|_| {}), expected);

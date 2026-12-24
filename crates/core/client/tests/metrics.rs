@@ -211,7 +211,7 @@ fn entities_bounded() {
 /// client gets, whose own ped takes a place.
 #[test]
 fn snapshot_bytes_histogram() {
-    for (peds, vehicles, bytes) in [(7, 3, 133..=133), (64, 16, 938..=939)] {
+    for (peds, vehicles, bytes) in [(7, 3, 134..=134), (64, 16, 940..=941)] {
         let mut crowd = Crowd::new(peds, vehicles, N_PED + 1);
         crowd.ticks(90);
         let sizes = crowd.snapshot_bytes();

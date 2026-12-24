@@ -1,7 +1,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use sixm_proto::{AngleCodec, BitReader, BitWriter, CoordCodec, MovementState, VelocityCodec};
+use sixm_proto::{
+    AngleCodec, BitReader, BitWriter, CoordCodec, MovementState, SnapshotDecoder, SnapshotParts,
+    VelocityCodec,
+};
 
 // Fuzz target for the bit reader and the quantization decoders (M3-002, security.md §1).
 //
@@ -118,6 +121,17 @@ fuzz_target!(|data: &[u8]| {
     }
     for &byte in data {
         let _ = MovementState::from_wire(byte & 0x1F);
+    }
+    // Which part of a snapshot a datagram says it is, and whether the last, into what a client
+    // keeps track of them with: from a header, and every pair of bytes as one.
+    let mut parts = SnapshotParts::default();
+    if let Ok(decoder) = SnapshotDecoder::new(data) {
+        let header = decoder.header();
+        parts.add(header.part, header.is_last);
+    }
+    for pair in data.chunks_exact(2) {
+        let complete = parts.add(pair[0], pair[1] & 1 != 0);
+        assert!(pair[0] >= 128 || parts.has(pair[0]), "{complete}");
     }
     // Empty input still reaches the bit reader without a read.
     assert_eq!(BitReader::new(&[]).bits_left(), 0);

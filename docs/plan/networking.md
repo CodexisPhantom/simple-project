@@ -24,7 +24,7 @@ Terms follow `docs/bootstrap/00-context.md` §6: *owner*, *snapshot*, *delta*, *
 
 ## 2. Transport
 
-One QUIC connection per client, `quinn`, ALPN `sixm/0.1` (D16,
+One QUIC connection per client, `quinn`, ALPN `sixm/0.2` (D16,
 [ADR-0016](decisions/0016-base-stack.md)). Everything sits behind `sixm-net`'s `Transport` trait so a
 different transport can replace it if the M9 measurement says so.
 
@@ -170,7 +170,7 @@ second host, run `--spike-probe <lan-ip>:<port>` as the control, then start a la
 sequenceDiagram
     participant C as Client
     participant S as Server
-    C->>S: QUIC connect, ALPN sixm/0.1
+    C->>S: QUIC connect, ALPN sixm/0.2
     Note over C,S: TLS 1.3 from quinn, server identity owned by security.md
     C->>S: stream 0 Hello, fixed-layout header, no bitcode
     alt protocol, bitcode and build match, capacity free
@@ -357,7 +357,7 @@ a preallocated per-client scratch buffer.
 
 | Message | Header | Bits |
 |---|---|---|
-| `Snapshot` | kind 3, `tick` 32, `seq` 16, `baseline_seq` 16, `record_count` 12 | 79 → 80, 10 B |
+| `Snapshot` | kind 3, `tick` 32, `seq` 16, `baseline_seq` 16, `part` 7, `last` 1, `record_count` 12 | 87 → 88, 11 B |
 | `StateUpdate` | kind 3, `tick` 32, `ack_snapshot_seq` 16, `ack_bits` 8, `input` 92, `record_count` 8 | 159 → 160, 20 B |
 | `Echo` | kind 3, `tick` 32, `ack_snapshot_seq` 16, `ack_input_seq` 16, `record_count` 8 | 75 → 80, 10 B |
 | kind values | 0 `StateUpdate`, 1 `Snapshot`, 2 `Echo`, 3 reserved | 3 |
@@ -368,6 +368,10 @@ by assumption. `input` is 2×10 bits movement axis at 1/512, 2×12 bits camera a
 buttons, 32 bits client input tick: 92 bits. A full snapshot, which has no baseline, sends
 `baseline_seq = seq`. `ack_bits` bit *i* acks `ack_snapshot_seq - i`, so zero acks nothing. Padding
 bits are zero and a decoder refuses anything else.
+
+A snapshot that needs several datagrams repeats `tick`, `seq` and `baseline_seq` in each, numbers them
+from 0 in `part`, and sets `last` on the final one. A snapshot has at most 128 datagrams; records that
+would need more are left out, as those over the budget are.
 
 The records of an echo and of a state update have no baseline: every field is written. The entities a
 client simulates are in its echo and never in its snapshots, which is how it learns what is its own.
@@ -446,8 +450,9 @@ Snapshot-delta history, Quake 3 and Source shaped, per client:
 
 1. The server keeps a ring of the last **32** snapshots it sent to a client (`BaselineRing`), each
    holding the full state of the entities in it. 32 at 20 Hz is 1.6 s of history.
-2. The client acks the sequences it actually applied, newest first, in the one-byte `ack_bits` window
-   of its `StateUpdate` (the last 8 sequences as a bitmap).
+2. The client acks a sequence once it has applied **every datagram** of that snapshot (`part`, `last`),
+   newest first, in the one-byte `ack_bits` window of its `StateUpdate` (the last 8 sequences as a
+   bitmap). Parts that contradict each other, such as two marked `last`, never complete one.
 3. A new snapshot names `baseline_seq`, the newest acked sequence still inside the ring. Every record
    is encoded against **that** baseline, so no snapshot depends on another in-flight snapshot.
 4. A record is written in full (absolute position, all fields) when the entity is new to the client,
@@ -462,9 +467,28 @@ Snapshot-delta history, Quake 3 and Source shaped, per client:
    the connection (a modified client re-sending captured bytes in a fresh QUIC packet) therefore
    changes nothing; the server-side twin of this check is the monotonic-tick row of §7.3.
 
-A partially received snapshot is not applied on the affected datagrams: the client keeps interpolating
-the previous states and the next snapshot refers to the same still-acked baseline. No repair packet and
-no retransmission timer for state.
+A datagram that arrives is shown at once, whether the rest of its snapshot arrives or not; only the
+ack waits. No repair packet and no retransmission timer for state.
+
+The ack is for the whole snapshot because the server cannot know which records a lost datagram had. An
+ack of a part names a baseline the client does not have: it cannot read such a record, so it does not
+ack that datagram either, and the server goes on encoding against the same baseline. Measured with the
+real encoder, ring and decoder, 64 peds and 16 vehicles at 20 Hz, 40 000 snapshots per case:
+
+| | Ack of any part (protocol 0.1) | Ack of the whole snapshot | Every datagram acked alone, its records naming their baseline in 6 bits |
+|---|---|---|---|
+| 420 B payload, 1 % loss: entities out of date | 82 %, most datagrams unreadable | 1 % | 1 % |
+| 640 B payload, 10 % loss: entities out of date | 17 %, one for 94 s | 10 % | 10 % |
+| Bytes per snapshot, 1152 B payload | 588 | 589 | 648 |
+| Memory per player, server / client | 61 / 61 KB | 61 / 64 KB | 267 / 123 KB |
+
+The client keeps one snapshot more than the server, 33: the first datagram of a new one takes the place
+of the oldest, which the server may still encode the others against.
+
+The third way was rejected: it costs 10 % more bytes and four times the memory on the server, and
+under the loss measured it shows nothing sooner. What the chosen way costs is that a snapshot of many
+datagrams completes less often the more it has (0.9ⁿ at 10 % loss). When none completes for 1.6 s,
+the ring holds no acked one and the server sends full records, which need no baseline.
 
 ## 7. Ownership model
 
@@ -803,7 +827,7 @@ Sizes come from §5.2–§5.4. "Moving" means the record carries every field it 
 
 | Message | Bytes | Bits |
 |---|---|---|
-| Snapshot header | 10 | 80 |
+| Snapshot header | 11 | 88 |
 | Echo header | 10 | 80 |
 | StateUpdate header plus input | 20 | 160 |
 | Ped record, moving | 10.4 | 83 |
@@ -817,18 +841,18 @@ Each client sees the other 7 peds and 3 vehicles in range (D1 exercises two play
 third parked nearby).
 
 ```
-Snapshot      80 + 7 × 83 + 3 × 132 = 80 + 581 + 396 = 1 057 bits = 132 B (133 B with padding)
-              132 B × 20 Hz                            = 2 640 B/s
+Snapshot      88 + 7 × 83 + 3 × 132 = 88 + 581 + 396 = 1 065 bits = 133 B (134 B with padding)
+              133 B × 20 Hz                            = 2 660 B/s
 Echo          80 + 83 + 132 = 295 bits = 37 B
                37 B × 30 Hz                            = 1 110 B/s
 Control, TimeSync, 8 players                          ≤   200 B/s
-Downstream per client                                 = 3 950 B/s ≈ 31.6 kbit/s (3 970 B/s with padding)
+Downstream per client                                 = 3 970 B/s ≈ 31.8 kbit/s (3 990 B/s with padding)
 
 StateUpdate   160 + 83 + 132 = 375 bits = 47 B
                47 B × 30 Hz                            = 1 410 B/s
 Upstream per client                                   ≈ 1 434 B/s ≈ 11.5 kbit/s
 
-Server at 8 players: egress 31.6 KB/s, ingress 11.5 KB/s,
+Server at 8 players: egress 31.8 KB/s, ingress 11.5 KB/s,
 8 clients × 10 records × 20 Hz = 1.6 k records/s encoded
 ```
 
@@ -846,19 +870,19 @@ Per-client cost is O(N), not O(players): once the world holds more players than 
 saturates and the snapshot size stops growing.
 
 ```
-Snapshot, saturated: 80 + 64 × 83 + 16 × 132 = 80 + 5 312 + 2 112 = 7 504 bits = 938 B
-  938 B against TARGET_DATAGRAM_PAYLOAD 640 → two datagrams, same header, same baseline
-  938 B × 20 Hz                                       = 18 760 B/s
+Snapshot, saturated: 88 + 64 × 83 + 16 × 132 = 88 + 5 312 + 2 112 = 7 512 bits = 939 B
+  939 B against TARGET_DATAGRAM_PAYLOAD 640 → two datagrams, same tick, seq and baseline
+  939 B × 20 Hz                                       = 18 780 B/s
 Echo                                                   =  1 110 B/s
 Control, joins, leaves, seats                          ≤    200 B/s
-Downstream per client                                  ≈ 20 070 B/s ≈ 160 kbit/s
+Downstream per client                                  ≈ 20 090 B/s ≈ 160 kbit/s
 ```
 
 | Players | Downstream per client | Upstream per client | Server egress | Server ingress |
 |---|---|---|---|---|
-| 8 (D1) | 3 950 B/s | 1 434 B/s | 32 KB/s | 11 KB/s |
-| 64 | 20 070 B/s | 1 434 B/s | 1.28 MB/s ≈ 10.3 Mbit/s | 92 KB/s ≈ 0.7 Mbit/s |
-| 128 | 20 070 B/s | 1 434 B/s | 2.57 MB/s ≈ 20.5 Mbit/s | 180 KB/s ≈ 1.4 Mbit/s |
+| 8 (D1) | 3 970 B/s | 1 434 B/s | 32 KB/s | 11 KB/s |
+| 64 | 20 090 B/s | 1 434 B/s | 1.29 MB/s ≈ 10.3 Mbit/s | 92 KB/s ≈ 0.7 Mbit/s |
+| 128 | 20 090 B/s | 1 434 B/s | 2.57 MB/s ≈ 20.5 Mbit/s | 180 KB/s ≈ 1.4 Mbit/s |
 
 The 64 and 128 rows are **initial, tune in M9**: they assume every ped and vehicle in range moves on
 every snapshot, no scripting traffic (M6 adds state bags and events), and 100 % of clients at full
@@ -895,8 +919,8 @@ its 16 vehicles carries passengers as well: that is 136 B more per snapshot.
 
 | Constant | Value | Lives in |
 |---|---|---|
-| `PROTOCOL` | `0.1` (M3) | `sixm-proto/src/version.rs` |
-| ALPN | `sixm/0.1` | same |
+| `PROTOCOL` | `0.2` (#418) | `sixm-proto/src/version.rs` |
+| ALPN | `sixm/0.2` | same |
 | `DEFAULT_PORT` | `30210` UDP (initial; avoids a FiveM server on 30120 on the same host) | `sixm-proto/src/version.rs` |
 | `PINNED_BITCODE` | major.minor of the pinned `=` dependency | workspace `Cargo.toml`, mirrored as a const |
 | `BUILD_DATA_SCHEMA` | `1` | `sixm-gta6` build data loader |
@@ -1149,7 +1173,8 @@ impl<'a, H: DatagramHeader> DatagramDecoder<'a, H> {
 }
 
 // sixm-proto::snapshot, update, echo   (SnapshotEncoder<'a> = DatagramEncoder<'a, SnapshotHeader>, ...)
-pub struct SnapshotHeader { pub tick: Tick, pub seq: SnapshotSeq, pub baseline: Option<SnapshotSeq> }
+pub struct SnapshotHeader { pub tick: Tick, pub seq: SnapshotSeq, pub baseline: Option<SnapshotSeq>,
+                            pub part: u8, pub is_last: bool }
 pub struct InputFrame { pub move_axis: [f32; 2], pub camera: [f32; 2], pub buttons: u16, pub tick: Tick }
 pub struct AckWindow { pub newest: SnapshotSeq, pub bits: u8 }
 pub struct StateUpdateHeader { pub tick: Tick, pub ack: AckWindow, pub input: InputFrame }
@@ -1417,7 +1442,7 @@ why the ring is 32 and not 128 (initial, tune in M9).
 
 ```
 49 58 4D 36                   magic "SixM"
-01 00                         protocol 0.1
+02 00                         protocol 0.2
 06 00                         bitcode 0.6
 01 00 00 00                   client version 0.1
 DC 7A F7 6A                   game build timestamp 1794606036
@@ -1453,7 +1478,7 @@ allowed_models = ["sultan", "police"]            # §7.6: operator list; unset =
 
 1. `sixm-client-core::connect` builds `Hello` from build data
    ([ADR-0022](decisions/0022-build-identity.md)) plus the join ticket of an account or the name of a guest.
-2. `sixm-net` opens the QUIC connection with ALPN `sixm/0.1`, opens stream 0, writes `Hello`.
+2. `sixm-net` opens the QUIC connection with ALPN `sixm/0.2`, opens stream 0, writes `Hello`.
 3. `SessionRegistry::try_admit` checks in order: protocol and bitcode (`check_compatible`), build id
    when `require_same_build`, join ticket or dev name, capacity.
 4. On `Admission` the server writes `Welcome`, allocates the session, asks `WorldTick` to spawn the
@@ -1472,7 +1497,7 @@ sequenceDiagram
     participant R as sixm-net server
     participant W as WorldTick
     C->>N: connect with address and Hello
-    N->>R: QUIC connect ALPN sixm/0.1, stream 0 Hello
+    N->>R: QUIC connect ALPN sixm/0.2, stream 0 Hello
     R->>R: check_compatible, build, token, capacity
     alt admitted
         R->>W: spawn the player ped
