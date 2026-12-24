@@ -12,8 +12,19 @@ fn read(path: &Path) -> String {
     text.replace("\r\n", "\n")
 }
 
+/// The overview and the pages of the guide, each with its folder.
+fn pages() -> Vec<(PathBuf, String)> {
+    let guide = docs().join("guide");
+    let mut paths = files(&guide.join("resources"));
+    paths.sort();
+    paths.insert(0, guide.join("resource-developer-guide.md"));
+    let folder = |path: &Path| path.parent().expect("a folder").to_path_buf();
+    paths.iter().map(|path| (folder(path), read(path))).collect()
+}
+
+/// All of it as one text.
 fn guide() -> String {
-    read(&docs().join("guide/resource-developer-guide.md"))
+    pages().into_iter().map(|(_, text)| text).collect()
 }
 
 /// Every file below `folder`.
@@ -119,21 +130,21 @@ fn anchors(text: &str) -> Vec<String> {
 
 #[test]
 fn each_link_leads_somewhere() {
-    let guide = guide();
-    let folder = docs().join("guide");
-    let targets = guide.split("](").skip(1);
-    let targets = targets.filter_map(|it| it.split(')').next());
-    for target in targets.filter(|it| !it.starts_with("https://")) {
-        let (path, anchor) = target.split_once('#').unwrap_or((target, ""));
-        let file = folder.join(path);
-        assert!(file.exists(), "{target}");
-        if !anchor.is_empty() {
-            let text = if path.is_empty() {
-                guide.clone()
-            } else {
-                read(&file)
-            };
-            assert!(anchors(&text).iter().any(|it| it == anchor), "{target}");
+    for (folder, page) in pages() {
+        let targets = page.split("](").skip(1);
+        let targets = targets.filter_map(|it| it.split(')').next());
+        for target in targets.filter(|it| !it.starts_with("https://")) {
+            let (path, anchor) = target.split_once('#').unwrap_or((target, ""));
+            let file = folder.join(path);
+            assert!(file.exists(), "{target}");
+            if !anchor.is_empty() {
+                let text = if path.is_empty() {
+                    page.clone()
+                } else {
+                    read(&file)
+                };
+                assert!(anchors(&text).iter().any(|it| it == anchor), "{target}");
+            }
         }
     }
 }
