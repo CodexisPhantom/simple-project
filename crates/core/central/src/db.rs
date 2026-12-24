@@ -91,6 +91,9 @@ fn migrator() -> Migrator {
                 include_str!("../migrations/0010_open_servers.sql"),
             ),
         ]),
+        // A rollback is the previous binary on a database that a newer one has migrated. Migrations
+        // only add, so it works on it.
+        ignore_missing: true,
         ..Migrator::DEFAULT
     }
 }
@@ -105,6 +108,33 @@ pub(crate) async fn ping(pool: &PgPool) -> Result<()> {
 mod tests {
     use super::{connect, migrate, migrator};
     use crate::config::Config;
+
+    #[tokio::test]
+    async fn a_binary_of_before_starts_on_a_database_that_a_newer_one_migrated() {
+        let Ok(database_url) = std::env::var("SIXM_TEST_DATABASE_URL") else {
+            eprintln!("SIXM_TEST_DATABASE_URL is not set; skipping the rollback test");
+            return;
+        };
+        let config = Config {
+            database_url,
+            pool_size: 2,
+            ..Config::default()
+        };
+        let pool = connect(&config).await.expect("connect test pool");
+        migrate(&pool).await.expect("migrations");
+        let newer = "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+                     VALUES (9999, 'of a newer release', true, ''::bytea, 0) ON CONFLICT DO NOTHING";
+        sqlx_core::raw_sql::raw_sql(newer)
+            .execute(&pool)
+            .await
+            .expect("inserted");
+        let result = migrate(&pool).await;
+        sqlx_core::raw_sql::raw_sql("DELETE FROM _sqlx_migrations WHERE version = 9999")
+            .execute(&pool)
+            .await
+            .expect("deleted");
+        result.expect("the migration that this build does not know is left alone");
+    }
 
     #[tokio::test]
     async fn migrations_are_idempotent() {
