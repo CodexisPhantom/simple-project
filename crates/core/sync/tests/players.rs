@@ -14,7 +14,7 @@ use sixm_sync::{
     simulator,
 };
 use sixm_telemetry::metrics::{Counter, Registry};
-use sixm_world::{EntityKind, Owner, Ownership, Seat, WorldTick};
+use sixm_world::{EntityKind, Owner, Ownership, Seat, StateClaim, WorldTick};
 
 struct Server {
     world: WorldTick,
@@ -690,4 +690,62 @@ fn a_driver_who_changes_bucket_leaves_the_car() {
     server.ticks(2, &mut clients);
     let shows = |client: &Client| client.replica.remote().any(|it| it.entity == car);
     assert_eq!([0, 1].map(|index| shows(&clients[index])), [false, true]);
+}
+
+/// Every datagram of a crowd among vehicles that others sit in, over a lossy link, with a budget
+/// that cuts snapshots, as one number. The value is that of the encoder that read, looked up and
+/// packed every state again for every client that saw it (#434): the bytes are still those.
+#[test]
+fn a_crowd_with_vehicles_is_sent_the_bytes_it_was() {
+    let mut config = PlayersConfig {
+        budget_bytes_per_s: 9_000,
+        ..PlayersConfig::default()
+    };
+    config.snapshot.datagram_payload = 420;
+    let mut server = Server::with(config);
+    let mut clients: Vec<_> = (1..=40).map(|session| server.join(session, 2)).collect();
+    for (index, client) in clients.iter_mut().enumerate() {
+        client.step = [0.0, 0.05, -0.03][index % 3];
+    }
+
+    let world = server.world.world_mut();
+    let spawn = |world: &mut sixm_world::World, kind, x| {
+        world.spawn(kind, 1, [x, 4.0, 0.0], 0.0, 0).expect("room")
+    };
+    let vehicles: Vec<_> = (0..12)
+        .map(|index| spawn(world, EntityKind::Vehicle, index as f32 * 3.0))
+        .collect();
+    for (index, &vehicle) in vehicles.iter().enumerate().take(8) {
+        let driver = spawn(world, EntityKind::Ped, index as f32 * 3.0);
+        world.attach(driver, vehicle, Seat::Driver).expect("seat");
+    }
+
+    let mut random = dice(0x1234_5678);
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut snapshots = 0;
+    for tick in 0..600_u32 {
+        for (index, &vehicle) in vehicles.iter().enumerate() {
+            let phase = ((tick + index as u32 * 7) % 40) as f32;
+            // Every third one stands still.
+            if index % 3 != 0 {
+                let claim = StateClaim {
+                    position: Some([index as f32 * 3.0 + phase * 0.2, 4.0, 0.0]),
+                    rotation: Some([phase * 0.05, 0.0, 0.01]),
+                    velocity: Some([phase * 0.25, 0.0, 0.0]),
+                    ..StateClaim::default()
+                };
+                let world = server.world.world_mut();
+                world.apply(vehicle, &claim, server.now).expect("live");
+            }
+        }
+        server.tick(&mut clients, |id, bytes| {
+            for byte in id.0.to_le_bytes().into_iter().chain(bytes.iter().copied()) {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+            }
+            snapshots += u32::from(snapshot(bytes).is_some());
+            random(10) == 0
+        });
+    }
+    println!("{snapshots} snapshot datagrams, hash {hash:#018x}");
+    assert_eq!((snapshots, hash), (28_271, 0x47b2_7b79_4e54_5e08));
 }
