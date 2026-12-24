@@ -26,6 +26,8 @@ use crate::validate::{RejectReason, Update, Validator, Verdict};
 
 /// Notices one tick has room for without allocating.
 const NOTICES: usize = 1_024;
+/// How many players there can be: one for each client id.
+const MOST_PLAYERS: usize = 1 << u16::BITS;
 
 /// One player and everything the server keeps for it.
 #[derive(Debug)]
@@ -64,6 +66,8 @@ pub struct Players {
     creator: Creator,
     occupants: Occupants,
     players: Vec<Player>,
+    /// Where each player is in `players`, by client id.
+    places: Vec<Option<usize>>,
     notices: Vec<Notice>,
     /// The updates of the datagram being read, and the entities of the one being written.
     updates: Vec<Update>,
@@ -79,6 +83,7 @@ impl Players {
             creator,
             occupants: Occupants::default(),
             players: Vec::new(),
+            places: Vec::new(),
             notices: Vec::with_capacity(NOTICES),
             updates: Vec::with_capacity(usize::from(u8::MAX)),
             entities: Vec::with_capacity(config.snapshot.records()),
@@ -114,9 +119,12 @@ impl Players {
         now: Tick,
     ) -> Option<ClientId> {
         // The lowest free id, so that ids stay small and dense.
-        let client = (0..=u16::MAX)
-            .map(ClientId)
-            .find(|&id| self.players.iter().all(|other| other.record.client != id))?;
+        let free = self.places.iter().position(Option::is_none);
+        let id = free.unwrap_or(self.places.len());
+        if id >= MOST_PLAYERS {
+            return None;
+        }
+        let client = ClientId(id as u16);
         let table = &mut self.table;
         let mut record = previous
             .and_then(|previous| table.rejoin(previous, client, session, now))
@@ -137,6 +145,10 @@ impl Players {
                 message: joined(session, name),
             });
         }
+        if id == self.places.len() {
+            self.places.push(None);
+        }
+        self.places[id] = Some(self.players.len());
         let snapshot = &self.config.snapshot;
         self.players.push(Player {
             record,
@@ -186,21 +198,41 @@ impl Players {
 
     /// Takes a player out of the world, and tells the others.
     pub fn leave(&mut self, world: &mut World, client: ClientId, reason: LeaveReason, now: Tick) {
-        let Some(index) = self.index(client) else {
-            return;
-        };
-        let player = self.players.remove(index);
-        self.table.disconnect(world, player.record, now);
-        // Its id goes to the next player, who must not pay for this one.
-        self.validator.forget(client);
-        self.creator.forget(client);
-        self.notices.retain(|notice| notice.client != client);
-        let session = player.record.session.0;
-        for other in &self.players {
-            self.notices.push(Notice {
-                client: other.record.client,
-                message: ControlMessage::PlayerLeft { session, reason },
-            });
+        self.leave_all(world, &[(client, reason)], now);
+    }
+
+    /// [`leave`](Self::leave) for all who go in one tick, which cleans up after them once.
+    pub fn leave_all(&mut self, world: &mut World, leaving: &[(ClientId, LeaveReason)], now: Tick) {
+        let mut gone = Vec::with_capacity(leaving.len());
+        for &(client, reason) in leaving {
+            let Some(index) = self.index(client) else {
+                continue;
+            };
+            let player = self.players.remove(index);
+            self.places[usize::from(client.0)] = None;
+            // Those behind it moved up.
+            for (at, other) in self.players.iter().enumerate().skip(index) {
+                self.places[usize::from(other.record.client.0)] = Some(at);
+            }
+            gone.push((player.record.session.0, reason));
+            self.table.disconnect(world, player.record, now);
+            // Its id goes to the next player, who must not pay for this one.
+            self.validator.forget(client);
+            self.creator.forget(client);
+        }
+        // What waits for one of them is for nobody, and must not reach who takes the id.
+        let places = &self.places;
+        self.notices.retain(|notice| {
+            let at = places.get(usize::from(notice.client.0));
+            at.is_some_and(Option::is_some)
+        });
+        for (session, reason) in gone {
+            for other in &self.players {
+                self.notices.push(Notice {
+                    client: other.record.client,
+                    message: ControlMessage::PlayerLeft { session, reason },
+                });
+            }
         }
     }
 
@@ -340,6 +372,11 @@ impl Players {
     /// Takes the messages for the control streams, oldest first. They go out before what
     /// [`send`](Self::send) gives, which may name an entity they announce.
     pub fn notices(&mut self) -> impl Iterator<Item = Notice> + '_ {
+        // Many joining or leaving at once make a long list. Its memory is given back.
+        let waiting = self.notices.len();
+        if waiting < self.notices.capacity() / 4 {
+            self.notices.shrink_to(waiting.max(NOTICES));
+        }
         self.notices.drain(..)
     }
 
@@ -404,9 +441,7 @@ impl Players {
     }
 
     fn index(&self, client: ClientId) -> Option<usize> {
-        self.players
-            .iter()
-            .position(|player| player.record.client == client)
+        self.places.get(usize::from(client.0)).copied().flatten()
     }
 
     fn refuse(&mut self, client: ClientId, now: Tick, reason: RejectReason) -> bool {
@@ -520,7 +555,11 @@ fn is_snapshot_tick(client: ClientId, now: Tick, hz: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use sixm_telemetry::metrics::{Registry, names};
+
     use super::*;
+    use crate::config::CreateConfig;
+    use crate::create::ModelList;
 
     #[test]
     fn snapshots_are_spread_over_the_ticks() {
@@ -536,5 +575,29 @@ mod tests {
                 .count();
             assert_eq!(count, usize::from(hz.min(30)) * 10, "{hz} Hz");
         }
+    }
+
+    #[test]
+    fn the_memory_of_a_burst_of_notices_is_given_back() {
+        let registry = Registry::new();
+        let counter = |name| registry.counter(name).expect("new registry");
+        let creator = Creator::new(
+            CreateConfig::default(),
+            ModelList::default(),
+            counter(names::SERVER_ENTITY_CREATE_DENIED_TOTAL),
+            counter(names::SERVER_ENTITIES_SPAWNED_TOTAL),
+        );
+        let rejects = counter(names::SERVER_VALIDATION_REJECTS_TOTAL);
+        let mut players = Players::new(PlayersConfig::default(), creator, rejects);
+        let mut world = World::new();
+        for session in 1..=100 {
+            let joined = players.join(&mut world, SessionId(session), None, "one", Tick(0));
+            joined.expect("room");
+        }
+        assert!(players.notices.capacity() > 4 * NOTICES, "no burst");
+        // Those of the burst go out, and the list shrinks the next time there is little in it.
+        players.notices().for_each(drop);
+        players.notices().for_each(drop);
+        assert!(players.notices.capacity() <= 2 * NOTICES);
     }
 }
