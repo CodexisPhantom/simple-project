@@ -124,7 +124,11 @@ fn a_baseline_finds_its_records_in_any_order() {
     let sent = scene.client.builder.sent().to_vec();
     let ask = |ring: &BaselineRing, index: usize| {
         let snapshot = ring.baseline(seq).expect("in the ring");
-        assert_eq!(snapshot.state(sent[index].handle), Some(sent[index].state), "{index}");
+        assert_eq!(
+            snapshot.state(sent[index].handle),
+            Some(sent[index].state),
+            "{index}"
+        );
     };
     // Backwards, the same twice, then peds and vehicles in turns.
     for index in [8, 7, 6, 5, 4, 3, 2, 1, 0, 4, 4, 0, 6, 1, 7, 5, 8] {
@@ -136,7 +140,12 @@ fn a_baseline_finds_its_records_in_any_order() {
         scene.client.ring.remove(sent[gone].handle);
     }
     let ring = &scene.client.ring;
-    assert_eq!(ring.baseline(seq).expect("in the ring").state(sent[5].handle), None);
+    assert_eq!(
+        ring.baseline(seq)
+            .expect("in the ring")
+            .state(sent[5].handle),
+        None
+    );
     for index in [3, 0, 8] {
         ask(ring, index);
     }

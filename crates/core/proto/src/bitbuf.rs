@@ -359,7 +359,10 @@ mod tests {
                 let used = usize::from(offset + bits).div_ceil(8);
                 let below = (1u64 << offset) - 1;
                 let field = u64::from(0xA5C3_96F1 & mask(bits)) << offset;
-                assert_eq!(writer.finish().unwrap(), &(below | field).to_le_bytes()[..used]);
+                assert_eq!(
+                    writer.finish().unwrap(),
+                    &(below | field).to_le_bytes()[..used]
+                );
                 assert!(
                     buf[used..].iter().all(|&byte| byte == 0xFF),
                     "{offset} + {bits}"
