@@ -26,7 +26,24 @@ Terms follow `docs/bootstrap/00-context.md` §6: *owner*, *snapshot*, *delta*, *
 
 One QUIC connection per client, `quinn`, ALPN `sixm/0.2` (D16,
 [ADR-0016](decisions/0016-base-stack.md)). Everything sits behind `sixm-net`'s `Transport` trait so a
-different transport can replace it if the M9 measurement says so.
+different transport can replace it. The M9 measurement says it need not:
+
+**Decision, 2026-12-24: `quinn` stays.** Measured at 1 024 players on an Apple M3 ([scaling.md](scaling.md)), against
+the limits that M9-010 proposed before there were numbers:
+
+| Question | Limit for a replacement | Measured |
+|---|---|---|
+| Share of the simulation tick (B5) | more than 10 % | none: the tick puts datagrams into a queue, and a thread of the network calls `quinn` |
+| Its cost for a client | more than 25 % of decoding | not measured that way. Handing over a datagram takes 87 ns, and a bot, with its game side and all system calls, takes 2.4 ms of CPU a second |
+| A fault that only a replacement cures | any | none; spike 6 reached the server directly (§2.3) |
+
+- The threads of the network take 0.8 of a core at 1 024 players. System calls for UDP are 49 % of that, `quinn` 24 %,
+  waking and scheduling 13 %, our own code 11 %, encryption 4 %. Any transport over UDP pays for the system calls, and
+  one with encryption for that too, so a replacement can win at most a quarter of a core.
+- QUIC adds 32 bytes to a datagram. 20 to 24 of them any encrypted transport needs as well, for its tag, a counter and
+  the connection.
+- The split is one CPU profile of 8 s. Allocations of the network threads were not counted, nor was anything measured on
+  Linux or Windows, where sending many datagrams with one call would make the largest part smaller.
 
 ### 2.1 What goes where
 
@@ -1752,7 +1769,7 @@ in M9" and a regression fails review.
 | M2, speeds, door radius, seat offsets | different values | `SyncConfig` and build data only, never the wire layout |
 | M2, remote entity set-position behaviour | the game jitters or ragdolls when a remote entity moves at 20 Hz | §9 gains native-side smoothing with a decaying offset; the buffer's contract is unchanged |
 | M4, position-error measurement | error above the D1 threshold | first 30 Hz remote snapshots (§4), then one extra bit per ped axis (§5.5) |
-| M9, transport measurement | `quinn` overhead dominates a budget | step 25 replaces the transport behind `sixm-net`; the wire format is transport-independent by design |
+| M9, transport measurement: measured, `quinn` is kept (§2) | `quinn` overhead dominates a budget | step 25 replaces the transport behind `sixm-net`; the wire format is transport-independent by design |
 | M9, bandwidth at 128 | over budget | lower `n_ped`, then 15 Hz remote snapshots, then 11-bit ped offsets (§10.3) |
 | M1-014 (discovery), then M2-022/M2-023, suppression and environment natives | a native set or frequency differs | build-data slots are filled with the measured names/ids; the wire (`Environment`, §7.6) does not change |
 | M4, D1 run with server-seeded vehicles | a seeded vehicle is not visible within the join budget | the spawn path shares the §3 budget; a failure is a spawn-machine item (M2-012), not a wire change |
@@ -1774,7 +1791,7 @@ in M9" and a regression fails review.
 | 11 | How large is the GTA VI map, i.e. is ±41.9 km at 1 cm enough for absolute positions? | M2, world bounds from game data | one more bit per axis (24) for 83.9 km, or a two-level absolute encoding |
 | 12 | Must developer-mode names be unique per server? (Join ticket format and lifetime: [services.md](services.md).) | M3 dev auth, M8 central services | dev mode gains a name reservation; nothing on the wire changes |
 | 13 | Is `bitcode`'s output byte-stable across patch releases, or must the pin be exact down to the patch? | M3 step 4 test, re-checked on every `bitcode` upgrade | if unstable, control messages move to the hand-written encoder too |
-| 14 | Is one simulation thread plus one tokio thread enough at 128 players, or does snapshot building need its own thread? | M9 measurement | add a second snapshot thread sharded by client id; `WorldTick` already groups work per client |
+| 14 | Is one simulation thread plus one tokio thread enough at 128 players, or does snapshot building need its own thread? | M9 measurement: enough, a tick takes 2.3 of its 33 ms at 128 players and 5 at 1 024 ([scaling.md](scaling.md)) | add a second snapshot thread sharded by client id; `WorldTick` already groups work per client |
 | 15 | Resolved: one validation policy — the per-tick checks of §7.3 (ped sprint 8 m/s, vehicle 60 m/s initial), matching [security.md](security.md) §5.2; no 1 s-window check (12/90 m/s) exists in either document | tuning only: M2 speed measurement, then M4-004 on the D1 trace (see question 4) | `SyncConfig` limit values change; the mechanism does not |
 | 16 | How does a server script move a server-created ped after spawn (a server update path), given v1 freezes server peds at their spawn transform? | M6 scripting design | a server-side `set_transform` host call feeding `World::apply` as owner `Server`; nothing on the client wire changes |
 | 17 | What are the weather ids and clock natives on 1.0.2.1, and can weather be set by index? | M2-023 measurement | build-data `[weather]` and `[environment]` slots are filled; `Environment` wire fields do not change |
