@@ -263,6 +263,32 @@ fn a_resource_has_the_threads_of_the_operator_and_1024_timeouts() {
     assert_eq!(server.host.take_errors(), []);
 }
 
+/// What fired or was cleared makes room for another timeout.
+#[test]
+fn a_timeout_that_is_over_is_not_open() {
+    let mut server = Server::new();
+    server.start(
+        "races",
+        "local function fill(ms)
+            local made = {}
+            while true do
+                local is_done, id = pcall(SetTimeout, ms, function() end)
+                if not is_done then return made end
+                table.insert(made, id)
+            end
+        end
+        local made = fill(100)
+        assert(#made == 1024)
+        for index = 1, 10 do ClearTimeout(made[index]) ClearTimeout(made[index]) end
+        assert(#fill(100) == 10)
+        CreateThread(function() Wait(1000) DeleteResourceKvp(tostring(#fill(100))) end)",
+    );
+    assert_eq!(server.ticked(1).0.threads_resumed, 1);
+    assert_eq!(server.ticked(200).0.threads_resumed, 1024);
+    assert_eq!(server.tick(1000), ["1024"]);
+    assert_eq!(errors(&mut server), NOTHING);
+}
+
 fn limit(threads: u32) -> Config {
     Config {
         max_threads_server: threads,

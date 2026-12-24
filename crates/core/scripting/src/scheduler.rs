@@ -56,6 +56,8 @@ struct Queue {
     due: BTreeMap<Place, Entry>,
     /// Where the timeouts are, by the number their script knows.
     timeouts: BTreeMap<(ResourceId, TimerId), Place>,
+    /// How many of them each resource has open.
+    open_timeouts: BTreeMap<ResourceId, usize>,
     /// How many handlers wait for their turn.
     handlers: BTreeMap<ResourceId, usize>,
     made: u64,
@@ -89,6 +91,18 @@ impl Queue {
     fn next_number(&mut self) -> u64 {
         self.made += 1;
         self.made
+    }
+
+    fn open_timeout(&mut self, timer: (ResourceId, TimerId), place: Place) {
+        if self.timeouts.insert(timer, place).is_none() {
+            *self.open_timeouts.entry(timer.0).or_default() += 1;
+        }
+    }
+
+    fn close_timeout(&mut self, timer: (ResourceId, TimerId)) {
+        if self.timeouts.remove(&timer).is_some() {
+            *self.open_timeouts.entry(timer.0).or_default() -= 1;
+        }
     }
 
     fn add(&mut self, place: Place, resource: ResourceId, work: Work, origin: Origin) {
@@ -153,9 +167,7 @@ impl Scheduler {
         let (_, entry) = queue.due.pop_first()?;
         match entry.work {
             Work::Thread(_) => {}
-            Work::Timeout(_) => {
-                queue.timeouts.remove(&entry.timer());
-            }
+            Work::Timeout(_) => queue.close_timeout(entry.timer()),
             Work::Handler(..) => *queue.handlers.entry(entry.resource).or_default() -= 1,
         }
         Some(entry)
@@ -166,9 +178,7 @@ impl Scheduler {
         let mut queue = self.queue();
         match entry.work {
             Work::Thread(_) => {}
-            Work::Timeout(_) => {
-                queue.timeouts.insert(entry.timer(), entry.place);
-            }
+            Work::Timeout(_) => queue.open_timeout(entry.timer(), entry.place),
             Work::Handler(..) => *queue.handlers.entry(entry.resource).or_default() += 1,
         }
         queue.due.insert(entry.place, entry);
@@ -220,6 +230,7 @@ impl Scheduler {
         let mut queue = self.queue();
         queue.due.retain(|_, entry| entry.resource != resource);
         queue.timeouts.retain(|(of, _), _| *of != resource);
+        queue.open_timeouts.remove(&resource);
         queue.handlers.remove(&resource);
     }
 
@@ -311,22 +322,23 @@ impl Timers for Scheduler {
         let of = caller.id();
         let origin = self.origin(caller, "function 'SetTimeout body'");
         let mut queue = self.queue();
-        let all = (of, TimerId(0))..=(of, TimerId(u32::MAX));
-        if queue.timeouts.range(all).count() >= MAX_TIMEOUTS {
+        if queue.open_timeouts.get(&of).copied().unwrap_or(0) >= MAX_TIMEOUTS {
             let why = format!("{MAX_TIMEOUTS} timeouts are open");
             return Err(HostError::new(ErrorKind::BudgetExceeded, why));
         }
         let place = (queue.after(&*self.clock, milliseconds), queue.next_number());
         let timer = TimerId(short(place.1));
         queue.add(place, of, Work::Timeout(handler), origin);
-        queue.timeouts.insert((of, timer), place);
+        queue.open_timeout((of, timer), place);
         Ok(timer)
     }
 
     /// One that is over, or was never there, is no error: a script cannot know which came first.
     fn clear_timeout(&self, caller: &Caller, timer: TimerId) -> HostResult<()> {
         let mut queue = self.queue();
-        let entry = queue.timeouts.remove(&(caller.id(), timer));
+        let key = (caller.id(), timer);
+        let entry = queue.timeouts.get(&key).copied();
+        queue.close_timeout(key);
         if let Some(Entry {
             work: Work::Timeout(handler),
             ..

@@ -94,6 +94,8 @@ pub struct LuaHost {
     /// Handlers and timeouts that were not run for want of room, since the last line about them.
     dropped: BTreeMap<ResourceId, usize>,
     told_drops_us: Option<i64>,
+    /// Whether the states held more than planned when last looked at.
+    is_over_memory: bool,
     last: u32,
 }
 
@@ -152,6 +154,7 @@ impl LuaHost {
             ended: Vec::new(),
             dropped: BTreeMap::new(),
             told_drops_us: None,
+            is_over_memory: false,
             last: 0,
         }
     }
@@ -222,12 +225,16 @@ impl LuaHost {
             let resource = resource.clone();
             return Err(Error::Unregistered { resource, event });
         }
+        // A fifth of what an idle state holds is what its start left behind, and it makes no garbage
+        // that would let the collector find that. It cannot fail: Luau has no finalizers.
+        let _ = vm.lua().gc_collect();
         // What a start took is not what a tick costs.
         vm.meter().counts().take_cpu();
         self.last = id.0;
         self.announce(STARTED, resource);
         let vm = Arc::new(vm);
         self.running.add(Resource { vm, caller });
+        self.tell_memory();
         Ok(id)
     }
 
@@ -441,6 +448,7 @@ impl LuaHost {
         }
         if number.is_multiple_of(SWEEP_EVERY) {
             self.served.events.net().sweep();
+            self.tell_memory();
         }
         self.profiler.sample(&self.running, now);
         budget.finish()
@@ -492,6 +500,26 @@ impl LuaHost {
         let yielded = matches!(ran, Ok((Outcome::Yielded, _)));
         scheduler.leave(entry, yielded);
         ran.map_err(Stopped::Failed)
+    }
+
+    /// Warns, once each time, when the states of all resources hold more together than planned.
+    /// Nothing is refused: what runs is for the operator to decide.
+    fn tell_memory(&mut self) {
+        let resources = self.running.all();
+        let used: usize = resources.iter().map(|it| it.vm.used_memory()).sum();
+        let used = u64::try_from(used).unwrap_or(u64::MAX);
+        let planned = self.config.planned_memory(self.side);
+        let is_over = used > planned;
+        if is_over && !self.is_over_memory {
+            tracing::warn!(
+                "the scripts of {} resources hold {} MiB together, more than the {} MiB that \
+                 are planned for",
+                resources.len(),
+                used >> 20,
+                planned >> 20
+            );
+        }
+        self.is_over_memory = is_over;
     }
 
     /// Counts `runs` of handlers or timeouts of a resource that had no room.

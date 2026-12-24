@@ -1,10 +1,10 @@
 //! What a script finds in its state, and nothing else (scripting.md §4.2).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use mlua::chunk::ChunkMode;
+use mlua::chunk::{ChunkMode, Compiler};
 use mlua::thread::{ThreadEvent, ThreadStatus, ThreadTriggers};
 use mlua::{Function, Lua, LuaString, MultiValue, Result, Table, Thread, Value, Variadic};
 use sixm_common::logging::Throttle;
@@ -15,6 +15,8 @@ use crate::diagnostics::chunk_name;
 
 /// The guards, which are Luau themselves so that what they raise is text with a line.
 const GUARDS: &str = include_str!("sandbox.lua");
+/// Them, compiled once for all states: the compiler is a quarter of the time a new one takes.
+static COMPILED: LazyLock<Result<Vec<u8>>> = LazyLock::new(|| Compiler::new().compile(GUARDS));
 
 /// Bytes `load` compiles.
 const MAX_CHUNK: u32 = 64 << 10;
@@ -89,7 +91,9 @@ pub(crate) fn install(
     host.set("getinfo", lua.create_function(getinfo)?)?;
     let used = |lua: &Lua, ()| Ok(lua.used_memory());
     host.set("used_memory", lua.create_function(used)?)?;
-    lua.load(GUARDS).set_name("=[sixm]").call::<()>(host)?;
+    let guards = COMPILED.as_ref().map_err(Clone::clone)?;
+    let guards = lua.load(guards.as_slice()).set_mode(ChunkMode::Binary);
+    guards.set_name("=[sixm]").call::<()>(host)?;
 
     let globals = lua.globals();
     globals.set("print", lua.create_function(print(resource))?)?;

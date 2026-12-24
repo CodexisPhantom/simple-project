@@ -12,6 +12,11 @@ pub struct Config {
     pub max_memory_server: u64,
     /// The same on a client.
     pub max_memory_client: u64,
+    /// Bytes the states of all resources of a server may hold together before its operator is
+    /// warned. No limit.
+    pub planned_memory_server: u64,
+    /// The same on a client.
+    pub planned_memory_client: u64,
     /// CPU time one resource may use in a tick of a server.
     pub cpu_deadline_server: Duration,
     /// The same in a frame of a client.
@@ -38,6 +43,8 @@ impl Default for Config {
         Self {
             max_memory_server: 16 << 20,
             max_memory_client: 4 << 20,
+            planned_memory_server: 256 << 20,
+            planned_memory_client: 32 << 20,
             cpu_deadline_server: Duration::from_micros(500),
             cpu_deadline_client: Duration::from_micros(50),
             slice_server: Duration::from_millis(4),
@@ -85,6 +92,14 @@ impl Config {
         match side {
             Side::Server => self.max_memory_server,
             Side::Client => self.max_memory_client,
+        }
+    }
+
+    /// Bytes all states of `side` are planned to hold together.
+    pub fn planned_memory(&self, side: Side) -> u64 {
+        match side {
+            Side::Server => self.planned_memory_server,
+            Side::Client => self.planned_memory_client,
         }
     }
 
