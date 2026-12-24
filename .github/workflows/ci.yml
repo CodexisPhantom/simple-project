@@ -116,6 +116,25 @@ jobs:
       - name: Tests of the public server list
         run: python3 -m unittest discover server-list
 
+  # The documentation (website/) as it is published: a broken link or anchor fails here.
+  website:
+    name: documentation website
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - name: Build the site
+        working-directory: website
+        run: npm ci --no-audit --no-fund && npm test && npm run build
+
   database:
     name: services with a database
     if: github.event_name != 'schedule'
