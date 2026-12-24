@@ -45,6 +45,8 @@ socket2 = "0.6.7"
 # QUIC transport behind sixm-net's Transport seam (ADR-0016). Default features off
 # (00-context.md §5.3 rule 7); ring provides the rustls crypto provider.
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+# The quinn crate does not pass on its generator of random connection ids.
+quinn-proto = { version = "0.11.19", default-features = false }
 # Self-signed certificates: the tests', and the server's per-process one until M8-012 stores its
 # identity. No PEM parsing is needed.
 rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }

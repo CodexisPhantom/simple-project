@@ -125,12 +125,8 @@ impl Transport for QuinnTransport {
             let runtime = quinn::default_runtime().ok_or_else(|| {
                 NetError::Config("no tokio runtime available for quinn".to_owned())
             })?;
-            let endpoint = quinn::Endpoint::new(
-                quinn::EndpointConfig::default(),
-                Some(server_config),
-                socket,
-                runtime,
-            )?;
+            let endpoint =
+                quinn::Endpoint::new(endpoint_config(), Some(server_config), socket, runtime)?;
             let gate = Arc::new(Mutex::new(HalfOpenGate::new(
                 config.max_half_open(),
                 config.max_half_open_per_ip,
@@ -175,8 +171,7 @@ impl Transport for QuinnTransport {
             let runtime = quinn::default_runtime().ok_or_else(|| {
                 NetError::Config("no tokio runtime available for quinn".to_owned())
             })?;
-            let endpoint =
-                quinn::Endpoint::new(quinn::EndpointConfig::default(), None, socket, runtime)?;
+            let endpoint = quinn::Endpoint::new(endpoint_config(), None, socket, runtime)?;
             let connecting = endpoint
                 .connect_with(client_config, addr, "sixm")
                 .map_err(|error| transport_error("connect", error))?;
@@ -695,6 +690,16 @@ pub(crate) fn bind_udp_socket(addr: SocketAddr) -> Result<UdpSocket> {
     Ok(socket.into())
 }
 
+/// quinn's own connection ids have 3 random bytes, and a Retry takes one without looking whether
+/// it is in use. When it is, the next packet of the new player goes to the connection that has it,
+/// and the join times out: one in a few thousand with some thousand ids in use (#422). With 8
+/// random bytes that does not happen. The length on the wire is the same.
+fn endpoint_config() -> quinn::EndpointConfig {
+    let mut endpoint = quinn::EndpointConfig::default();
+    endpoint.cid_generator(|| Box::new(quinn_proto::RandomConnectionIdGenerator::new(8)));
+    endpoint
+}
+
 /// Received datagrams of full size a connection keeps until they are read: what a server sends in
 /// a second, with two datagrams per snapshot (networking.md §4). With room for two, a pause of
 /// 100 ms lost some of them.
@@ -849,11 +854,12 @@ mod tests {
     use quinn::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
     use super::{
-        CertificateVerifier, HalfOpenGate, QuinnConnection, bind_udp_socket, build_client_config,
-        client_bind_address, crypto_provider, transport_error,
+        CertificateVerifier, HalfOpenGate, QuinnConnection, QuinnTransport, ServerIdentity,
+        bind_udp_socket, build_client_config, client_bind_address, crypto_provider,
+        transport_error,
     };
     use crate::NetError;
-    use crate::transport::ConnectionLike;
+    use crate::transport::{ConnectionLike, Transport};
     use sixm_proto::limits::MAX_DATAGRAM_PAYLOAD;
 
     struct AcceptTestCertificate;
@@ -977,8 +983,8 @@ mod tests {
             .expect("second expired stub cancelled");
     }
 
-    #[tokio::test]
-    async fn negotiated_max_datagram_size_clamps_the_payload_cap() {
+    /// A server and a client config that trust each other.
+    fn test_configs() -> (quinn::ServerConfig, quinn::ClientConfig) {
         let certificate = rcgen::generate_simple_self_signed(vec!["sixm".to_owned()])
             .expect("generate certificate");
         let cert_der = CertificateDer::from(certificate.cert.der().to_vec());
@@ -992,9 +998,126 @@ mod tests {
             .with_single_cert(vec![cert_der], key)
             .expect("self-signed certificate");
         server_tls.alpn_protocols = vec![sixm_proto::alpn().to_vec()];
-        let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(
+        let server_config = quinn::ServerConfig::with_crypto(Arc::new(
             QuicServerConfig::try_from(server_tls).expect("QUIC server crypto"),
         ));
+        let client_config = build_client_config(
+            &crate::NetConfig::default(),
+            sixm_proto::alpn(),
+            Arc::new(AcceptTestCertificate),
+        )
+        .expect("client config");
+        (server_config, client_config)
+    }
+
+    /// Connection ids from a space a test can walk through twice.
+    struct Counting(Arc<std::sync::atomic::AtomicU64>);
+
+    impl quinn::ConnectionIdGenerator for Counting {
+        fn generate_cid(&mut self) -> quinn::ConnectionId {
+            let next = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            quinn::ConnectionId::new(&next.to_be_bytes())
+        }
+
+        fn cid_len(&self) -> usize {
+            8
+        }
+
+        fn cid_lifetime(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    /// Why `endpoint_config` sets a generator: when the id of a Retry is one in use, the client
+    /// that gets it never connects.
+    #[tokio::test]
+    async fn a_retry_with_an_id_in_use_strands_the_client() {
+        let next = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let ids = Arc::clone(&next);
+        let mut config = quinn::EndpointConfig::default();
+        config.cid_generator(move || Box::new(Counting(Arc::clone(&ids))));
+        let (server_config, client_config) = test_configs();
+        let socket = UdpSocket::bind("127.0.0.1:0").expect("server socket");
+        let runtime = quinn::default_runtime().expect("tokio runtime");
+        let server = quinn::Endpoint::new(config, Some(server_config), socket, runtime)
+            .expect("server endpoint");
+        let addr = server.local_addr().expect("server address");
+        let listener = server.clone();
+        tokio::spawn(async move {
+            let mut live = Vec::new();
+            while let Some(incoming) = listener.accept().await {
+                if incoming.remote_address_validated() {
+                    live.push(incoming.await);
+                } else {
+                    incoming.retry().expect("retry");
+                }
+            }
+        });
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().expect("loopback"))
+            .expect("client endpoint");
+        client.set_default_client_config(client_config);
+
+        let _first = client
+            .connect(addr, "sixm")
+            .expect("connect")
+            .await
+            .expect("first client");
+        // Id 0 was that of the Retry, id 1 is the one the first client now sends to.
+        next.store(1, std::sync::atomic::Ordering::SeqCst);
+        let second = client.connect(addr, "sixm").expect("connect");
+        tokio::time::timeout(Duration::from_millis(500), second)
+            .await
+            .expect_err("the second client reaches the connection of the first");
+    }
+
+    /// quinn's own ids carry a hash, so it drops a packet for an id it never gave. It cannot tell
+    /// that of random ids, and answers with a stateless reset.
+    #[tokio::test]
+    async fn every_endpoint_gives_random_connection_ids() {
+        let certificate = rcgen::generate_simple_self_signed(vec!["sixm".to_owned()])
+            .expect("generate certificate");
+        let identity = ServerIdentity::new(
+            vec![certificate.cert.der().to_vec()],
+            certificate.signing_key.serialize_der(),
+        );
+        let server = QuinnTransport::server(crate::NetConfig::default(), identity)
+            .expect("server transport");
+        let mut listener = server
+            .listen("127.0.0.1:0".parse().expect("loopback"))
+            .await
+            .expect("listen");
+        let addr = listener.local_addr().expect("server address");
+        let client =
+            QuinnTransport::client(crate::NetConfig::default(), Arc::new(AcceptTestCertificate))
+                .expect("client transport");
+        let (conn, _accepted) = tokio::join!(client.connect(addr, sixm_proto::alpn()), async {
+            listener.accept().await
+        });
+        let conn = conn.expect("connect");
+        let client_port = conn.endpoint.local_addr().expect("client address").port();
+
+        // A short header packet for an id nobody has.
+        let mut packet = [0x5a_u8; 64];
+        packet[0] = 0x40;
+        let probe = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("probe socket");
+        for port in [addr.port(), client_port] {
+            probe
+                .send_to(&packet, ("127.0.0.1", port))
+                .await
+                .expect("send");
+            let mut answer = [0; 128];
+            tokio::time::timeout(Duration::from_secs(2), probe.recv_from(&mut answer))
+                .await
+                .expect("a stateless reset")
+                .expect("receive");
+        }
+    }
+
+    #[tokio::test]
+    async fn negotiated_max_datagram_size_clamps_the_payload_cap() {
+        let (mut server_config, client_config) = test_configs();
         let mut server_transport = quinn::TransportConfig::default();
         server_transport.datagram_receive_buffer_size(Some(900));
         server_config.transport_config(Arc::new(server_transport));
@@ -1003,12 +1126,6 @@ mod tests {
                 .expect("server endpoint");
         let addr = server_endpoint.local_addr().expect("server address");
 
-        let client_config = build_client_config(
-            &crate::NetConfig::default(),
-            sixm_proto::alpn(),
-            Arc::new(AcceptTestCertificate),
-        )
-        .expect("client config");
         let socket = UdpSocket::bind("127.0.0.1:0").expect("client socket");
         let runtime = quinn::default_runtime().expect("tokio runtime");
         let client_endpoint =
