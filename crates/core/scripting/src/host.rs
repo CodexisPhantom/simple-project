@@ -1,6 +1,7 @@
 //! The resources of one side, each in a state of its own, and their ticks (scripting.md §4.1 and
 //! §4.5).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,7 +24,7 @@ use crate::events::LocalEvents;
 use crate::export::LocalExports;
 use crate::generated::api::{ClientApi, Log, Players, ServerApi};
 use crate::generated::globals;
-use crate::generated::types::{LogLevel, Payload, PlayerId, Scalar};
+use crate::generated::types::{ErrorKind, HostError, LogLevel, Payload, PlayerId, Scalar};
 use crate::net::{NetEvents, Outgoing, Passed, Received};
 use crate::profiler::{Profiler, ResourceProfile};
 use crate::resources::{LocalResources, Order};
@@ -34,6 +35,17 @@ use crate::vm::{Outcome, Vm};
 
 /// Ticks between two looks for buckets of clients that sent nothing for a while.
 const SWEEP_EVERY: u64 = 1024;
+
+/// The least time between two lines about what a resource had no room for.
+const TELL_DROPS_EVERY_US: i64 = 10_000_000;
+
+/// Why [`LuaHost::go_on`] ran nothing to its next stop.
+pub(crate) enum Stopped {
+    /// The error ended the thread.
+    Failed(Box<ScriptError>),
+    /// The resource has too many coroutines alive for another one.
+    NoRoom(Box<ScriptError>),
+}
 
 /// The events that tell a resource about the others, with the name of the other as `resource`.
 const STARTED: &str = "onResourceStart";
@@ -79,6 +91,9 @@ pub struct LuaHost {
     pub(crate) calls: Calls,
     /// Those the host stopped, and why, until the lifecycle asks.
     pub(crate) ended: Vec<(ResourceId, String)>,
+    /// Handlers and timeouts that were not run for want of room, since the last line about them.
+    dropped: BTreeMap<ResourceId, usize>,
+    told_drops_us: Option<i64>,
     last: u32,
 }
 
@@ -135,6 +150,8 @@ impl LuaHost {
             profiler: Profiler::default(),
             calls: Calls::default(),
             ended: Vec::new(),
+            dropped: BTreeMap::new(),
+            told_drops_us: None,
             last: 0,
         }
     }
@@ -239,11 +256,13 @@ impl LuaHost {
         self.served.commands.forget(id);
         self.served.state_bags.forget(id);
         self.calls.forget(id);
+        self.dropped.remove(&id);
     }
 
     /// Drops the state of a resource with its threads, timeouts and handlers. False when it does
     /// not run.
     pub fn stop(&mut self, resource: ResourceId) -> bool {
+        self.tell_drops();
         self.forget(resource);
         let Some(stopped) = self.running.remove(resource) else {
             return false;
@@ -361,6 +380,11 @@ impl LuaHost {
             return Received::Dropped;
         };
         let events = Arc::clone(&self.served.events);
+        // Before the payload goes into the state: what is not queued costs next to nothing.
+        if let Some(runs) = events.no_room_for(&caller, &passed.event) {
+            self.drop_runs(passed.resource, runs);
+            return Received::Dropped;
+        }
         let fired = events.fire(&caller, &passed.event, &passed.payload, source);
         if let Err(error) = fired {
             self.failed(caller.id(), vm.host_error(&error));
@@ -406,6 +430,10 @@ impl LuaHost {
             self.run_entry(&mut budget, &entry);
         }
         scheduler.end();
+        let is_due = |last| now.0 - last >= TELL_DROPS_EVERY_US;
+        if !self.dropped.is_empty() && self.told_drops_us.is_none_or(is_due) {
+            self.tell_drops();
+        }
         if number.is_multiple_of(SWEEP_EVERY) {
             self.served.events.net().sweep();
         }
@@ -418,12 +446,20 @@ impl LuaHost {
         &self,
         budget: &mut TickBudget,
         entry: &Entry,
-    ) -> std::result::Result<(Outcome, MultiValue), Box<ScriptError>> {
+    ) -> std::result::Result<(Outcome, MultiValue), Stopped> {
         let Some(Resource { vm, caller }) = self.running.get(entry.resource) else {
             return Ok((Outcome::Finished, MultiValue::new()));
         };
         let mut arguments = MultiValue::new();
         let scheduler = &self.served.timers;
+        vm.threads().at_tick(budget.number());
+        // Raising that error in the state and reading it back would be most of what a dropped run
+        // costs, so it is not tried.
+        if matches!(entry.work, Work::Handler(..)) && vm.threads().found_no_room() {
+            let why = "too many coroutines are alive";
+            let error = HostError::new(ErrorKind::BudgetExceeded, why);
+            return Err(Stopped::NoRoom(Box::new(vm.host_error(&error))));
+        }
         let thread = match &entry.work {
             Work::Thread(thread) => Ok(thread.clone()),
             Work::Timeout(handler) => caller.thread(*handler),
@@ -432,12 +468,48 @@ impl LuaHost {
                 caller.thread_of(function)
             }
         };
-        let thread = thread.map_err(|error| Box::new(vm.host_error(&error)))?;
+        // At its limit, making one looks at all of them: that is time of this resource.
+        let looked = vm.threads().take_unpaid_us();
+        if looked > 0 {
+            vm.meter().counts().spent(looked);
+            budget.spend(Duration::from_micros(looked));
+        }
+        let thread = thread.map_err(|error| {
+            let error = Box::new(vm.host_error(&error));
+            if vm.threads().is_full() {
+                Stopped::NoRoom(error)
+            } else {
+                Stopped::Failed(error)
+            }
+        })?;
         scheduler.enter(entry, &thread);
         let ran = vm.resume(budget, &thread, arguments, &entry.origin);
         let yielded = matches!(ran, Ok((Outcome::Yielded, _)));
         scheduler.leave(entry, yielded);
-        ran
+        ran.map_err(Stopped::Failed)
+    }
+
+    /// Counts `runs` of handlers or timeouts of a resource that had no room.
+    pub(crate) fn drop_runs(&mut self, id: ResourceId, runs: usize) {
+        *self.dropped.entry(id).or_default() += runs;
+    }
+
+    /// One line and one error for each resource, with the number of what was not run.
+    fn tell_drops(&mut self) {
+        for (id, runs) in std::mem::take(&mut self.dropped) {
+            let Some(vm) = self.vm(id) else {
+                continue;
+            };
+            let (threads, pending) = (vm.max_threads(), vm.max_pending());
+            let why = format!(
+                "{runs} runs of handlers and timeouts were dropped: the resource may have \
+                 {threads} coroutines alive and {pending} handlers waiting (on a server: \
+                 sv_max_threads)"
+            );
+            let error = vm.host_error(&HostError::new(ErrorKind::BudgetExceeded, why));
+            self.note(error);
+            self.told_drops_us = Some(self.clock.monotonic_us().0);
+        }
     }
 
     /// Reports what went wrong in exports since the last time.

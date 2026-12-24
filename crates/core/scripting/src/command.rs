@@ -240,7 +240,10 @@ impl LocalCommands {
             Ok(vec![(function, arguments)])
         };
         let runs = make().map_err(too_much)?;
-        let added = self.scheduler.add_handlers(to.id(), &Origin::COMMAND, runs);
+        let most = to.max_pending();
+        let added = self
+            .scheduler
+            .add_handlers(to.id(), &Origin::COMMAND, runs, most);
         added.map(|_| ())
     }
 }

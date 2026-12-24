@@ -60,10 +60,10 @@ pub use manifest::schema::{
     MAX_PAYLOAD_FIELDS, MAX_SCHEMA_DEPTH,
 };
 pub use manifest::{
-    CAPABILITY_NAMES, Capability, CommandDecl, DependencyReq, Direction, EventDecl, ExportDecl,
-    LimitCaps, Limits, MANIFEST_VERSION, MAX_CAPABILITIES, MAX_COMMANDS, MAX_EVENTS, MAX_EXPORTS,
-    MAX_MANIFEST_BYTES, MAX_SCRIPT_ENTRIES, Manifest, ResourceName, SchemaType, Side, UiDirection,
-    UiMessage,
+    CAPABILITY_NAMES, Capability, CommandDecl, DEFAULT_THREADS, DependencyReq, Direction,
+    EventDecl, ExportDecl, LimitCaps, Limits, MANIFEST_VERSION, MAX_CAPABILITIES, MAX_COMMANDS,
+    MAX_EVENTS, MAX_EXPORTS, MAX_MANIFEST_BYTES, MAX_SCRIPT_ENTRIES, Manifest, ResourceName,
+    SchemaType, Side, UiDirection, UiMessage,
 };
 pub use package::digest::{
     Digest, Entry, MANIFEST_ENTRY_PATH, canonical_entry_list, canonicalize_path, digest_entries,

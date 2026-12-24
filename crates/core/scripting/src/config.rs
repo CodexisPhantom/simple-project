@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use sixm_resources::Limits;
+use sixm_resources::{DEFAULT_THREADS, Limits};
 use sixm_security::capability::Side;
 
 /// The limits of the scripting host. The defaults are the initial values of scripting.md.
@@ -23,8 +23,10 @@ pub struct Config {
     /// Loops, calls and steps of a pattern between two looks at the clock. A single one may take
     /// milliseconds, so this is also how many of those a script can get away with.
     pub check_stride: u32,
-    /// Coroutines one resource may have alive.
-    pub max_threads_per_resource: u32,
+    /// Coroutines one resource may have alive on a server: `sv_max_threads` of its operator.
+    pub max_threads_server: u32,
+    /// The same on a client. A server cannot raise it.
+    pub max_threads_client: u32,
     /// How deep exports may call each other.
     pub max_export_depth: u8,
     /// Whether the conveniences for developers are on.
@@ -41,7 +43,8 @@ impl Default for Config {
             slice_server: Duration::from_millis(4),
             slice_client: Duration::from_micros(400),
             check_stride: 8,
-            max_threads_per_resource: 64,
+            max_threads_server: DEFAULT_THREADS,
+            max_threads_client: 64,
             max_export_depth: 8,
             dev_mode: false,
         }
@@ -66,11 +69,13 @@ impl Config {
             config.cpu_deadline_server = deadline;
             config.cpu_deadline_client = deadline.min(self.cpu_deadline_client);
         }
-        if limits.threads != usual.threads {
-            config.max_threads_per_resource = match side {
-                Side::Server => limits.threads,
-                Side::Client => limits.threads.min(self.max_threads_per_resource),
-            };
+        if let Some(threads) = limits.threads {
+            match side {
+                Side::Server => config.max_threads_server = threads,
+                Side::Client => {
+                    config.max_threads_client = threads.min(self.max_threads_client);
+                }
+            }
         }
         config
     }
@@ -80,6 +85,14 @@ impl Config {
         match side {
             Side::Server => self.max_memory_server,
             Side::Client => self.max_memory_client,
+        }
+    }
+
+    /// Coroutines a resource may have alive on `side`.
+    pub fn max_threads(&self, side: Side) -> u32 {
+        match side {
+            Side::Server => self.max_threads_server,
+            Side::Client => self.max_threads_client,
         }
     }
 

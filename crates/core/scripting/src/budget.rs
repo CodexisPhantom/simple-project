@@ -78,6 +78,11 @@ impl TickBudget {
         self.report.threads_killed += u32::from(!survived);
     }
 
+    /// Counts what the host did for a script outside a run of it.
+    pub(crate) fn spend(&mut self, took: Duration) {
+        self.report.cpu += took;
+    }
+
     pub(crate) fn number(&self) -> u64 {
         self.number
     }

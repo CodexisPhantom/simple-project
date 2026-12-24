@@ -20,9 +20,9 @@ use crate::generated::types::{ErrorKind, HandlerId, HostError, ThreadId, TimerId
 /// Timeouts one resource may have open. They are kept outside its memory.
 const MAX_TIMEOUTS: usize = 1024;
 
-/// Handlers of one resource that may wait for their turn. An event in a loop makes more in one tick
-/// than all ticks after it can run.
-const MAX_HANDLERS: usize = 1024;
+/// Handlers of one resource that may wait for their turn, at least. An event in a loop makes more
+/// in one tick than all ticks after it can run.
+pub(crate) const LEAST_PENDING: usize = 1024;
 
 /// When something is due in microseconds, and which was made first.
 type Place = (i64, u64);
@@ -223,6 +223,12 @@ impl Scheduler {
         queue.handlers.remove(&resource);
     }
 
+    /// Whether `more` handlers of a resource that may have `most` waiting have room.
+    pub(crate) fn has_room(&self, resource: ResourceId, more: usize, most: usize) -> bool {
+        let open = self.queue().handlers.get(&resource).copied();
+        open.unwrap_or(0).saturating_add(more) <= most
+    }
+
     /// Queues handlers with what they get, all or none, and returns their numbers. They run in this
     /// tick, after what is due already, and an endless chain of events takes the slice but no turn of anybody else.
     pub(crate) fn add_handlers(
@@ -230,10 +236,11 @@ impl Scheduler {
         resource: ResourceId,
         origin: &Origin,
         runs: Vec<(Function, MultiValue)>,
+        most: usize,
     ) -> HostResult<Range<u64>> {
         let mut queue = self.queue();
         let open = queue.handlers.entry(resource).or_default();
-        if *open + runs.len() > MAX_HANDLERS {
+        if *open + runs.len() > most {
             let why = format!("{open} handlers wait for their turn already");
             return Err(HostError::new(ErrorKind::BudgetExceeded, why));
         }

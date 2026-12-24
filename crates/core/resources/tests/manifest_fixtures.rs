@@ -70,7 +70,7 @@ fn parses_full_phone_fixture_and_tracks_implied_capability() {
     assert_eq!(manifest.commands[0].name, "phone");
     assert_eq!(manifest.limits.memory_mb, 4);
     assert_eq!(manifest.limits.cpu_ms_per_tick, 0.5);
-    assert_eq!(manifest.limits.threads, 32);
+    assert_eq!(manifest.limits.threads, Some(32));
 }
 
 #[test]

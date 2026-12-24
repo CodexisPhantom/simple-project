@@ -60,7 +60,7 @@ pub struct ServerConfig {
     /// `sv_trusted_key`.
     pub trusted_keys: Vec<TrustedKey>,
     /// `sv_max_memory_mb`, `sv_max_cpu_ms_per_tick` and `sv_max_threads`: how far the `[limits]`
-    /// of a resource may go.
+    /// of a resource may go. The last one is also what a resource without `threads` gets.
     pub limit_caps: LimitCaps,
     /// `sv_dev_mode`, when there is such a line.
     pub dev_mode: Option<bool>,

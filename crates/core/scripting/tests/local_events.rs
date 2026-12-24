@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use common::{Lines, manifest, roomy};
 use sixm_scripting::api::*;
-use sixm_scripting::{Error, ErrorKind, LuaHost, Script};
+use sixm_scripting::{Config, Error, ErrorKind, LuaHost, Script};
 use sixm_security::{CapabilitySet, ResourceId};
 use sixm_telemetry::VirtualClock;
 
@@ -26,8 +26,12 @@ struct Server {
 
 impl Server {
     fn new() -> Self {
+        Self::with(roomy())
+    }
+
+    fn with(config: Config) -> Self {
         let clock = Arc::new(VirtualClock::new(0, 0));
-        let host = LuaHost::server(roomy(), clock.clone(), Arc::new(Nobody));
+        let host = LuaHost::server(config, clock.clone(), Arc::new(Nobody));
         let lines = Lines::default();
         Self { host, clock, lines }
     }
@@ -187,7 +191,11 @@ fn a_thousand_events_leave_nothing_behind() {
 
 #[test]
 fn a_resource_has_1024_handlers_and_as_many_waiting_runs() {
-    let mut server = Server::new();
+    // With few coroutines: as many as these may wait for their turn, and 1024 at least.
+    let mut server = Server::with(Config {
+        max_threads_server: 64,
+        ..roomy()
+    });
     let id = server.start(
         "races",
         "local function refused(why, ...)

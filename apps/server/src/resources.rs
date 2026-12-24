@@ -29,6 +29,8 @@ use crate::api::Api;
 use crate::link::{ClientLink, Ending};
 use crate::reload::{Folders, Reloader};
 
+/// What a coroutine that waits takes of the memory of its resource, about.
+const WAITING_COROUTINE_BYTES: u64 = 2048;
 /// Requests that may wait for the next tick.
 const REQUESTS: usize = 16;
 /// How long the operator waits for an answer. A tick is over long before.
@@ -146,7 +148,18 @@ pub fn resources(
         trust,
         limit_caps: server_cfg.limit_caps,
     };
+    let caps = server_cfg.limit_caps;
+    // A warning and no refusal: how many coroutines a resource may have is the operator's choice.
+    if u64::from(caps.threads) * WAITING_COROUTINE_BYTES > u64::from(caps.memory_mb) << 20 {
+        tracing::warn!(
+            "server.cfg: sv_max_threads {}: a waiting coroutine takes about 2 KB, so a resource \
+             with {} MB runs out of memory before it has that many",
+            caps.threads,
+            caps.memory_mb
+        );
+    }
     let scripts = ScriptConfig {
+        max_threads_server: caps.threads,
         dev_mode: mode == ResourceMode::Developer,
         ..ScriptConfig::default()
     };

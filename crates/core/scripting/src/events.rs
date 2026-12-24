@@ -70,6 +70,17 @@ impl LocalEvents {
         self.net.forget(resource);
     }
 
+    /// How many handlers `caller` has for `event`, when they have no room to wait for their turn.
+    pub(crate) fn no_room_for(&self, caller: &Caller, event: &str) -> Option<usize> {
+        let handlers = self.handlers();
+        let ids = handlers.get(&caller.id()).and_then(|it| it.get(event));
+        let more = ids.map_or(0, Vec::len);
+        let has_room = self
+            .scheduler
+            .has_room(caller.id(), more, caller.max_pending());
+        (!has_room).then_some(more)
+    }
+
     /// Fires `event` in the resource of `caller`. Its handlers are those of this moment, so one
     /// that goes now still gets this event. `source` is the client that sent it.
     pub(crate) fn fire(
@@ -100,9 +111,9 @@ impl LocalEvents {
         });
         let runs: Vec<(Function, MultiValue)> =
             runs.collect::<mlua::Result<_>>().map_err(too_much)?;
-        let added = self
-            .scheduler
-            .add_handlers(caller.id(), &Origin::EVENT, runs);
+        let added =
+            self.scheduler
+                .add_handlers(caller.id(), &Origin::EVENT, runs, caller.max_pending());
         added.map(|_| ())
     }
 }

@@ -48,6 +48,11 @@ impl Server {
             trust: TrustPolicy::default(),
             limit_caps: file.limit_caps,
         };
+        // As the server does.
+        let config = Config {
+            max_threads_server: file.limit_caps.threads,
+            ..config
+        };
         let host = LuaHost::server(config, clock, Arc::new(World));
         Self {
             root: std::env::temp_dir().join(name),
@@ -252,7 +257,8 @@ fn the_limits_of_a_manifest_count() {
     // The script itself is one of them.
     server.write("few", "[limits]\nthreads = 4", &script("3"));
     server.write("many", "[limits]\nthreads = 80", &script("79"));
-    server.write("usual", "", &script("63"));
+    // One that asks for none has what the operator says.
+    server.write("usual", "", &script("79"));
     for name in ["few", "many", "usual"] {
         server.runs(name);
     }

@@ -3,7 +3,7 @@
 mod common;
 
 use common::{roomy, run, vm};
-use sixm_scripting::{ErrorKind, Vm};
+use sixm_scripting::{Config, ErrorKind, Vm};
 
 /// Runs `source`, which has to end in a refusal with `message` that is counted.
 fn is_refused(vm: &Vm, source: &str, message: &str) {
@@ -17,7 +17,11 @@ fn is_refused(vm: &Vm, source: &str, message: &str) {
 }
 
 fn passes(vm: &Vm, source: &str) {
-    if let Err(error) = run(vm, 1, source) {
+    passes_in(vm, 1, source);
+}
+
+fn passes_in(vm: &Vm, tick: u64, source: &str) {
+    if let Err(error) = run(vm, tick, source) {
         panic!("{source}: {error}\n{}", error.trace);
     }
 }
@@ -139,7 +143,10 @@ fn one_call_cannot_take_all_the_memory_or_time() {
 
 #[test]
 fn coroutines_are_counted_and_nest_only_so_deep() {
-    let vm = vm(&roomy());
+    let vm = vm(&Config {
+        max_threads_server: 64,
+        ..roomy()
+    });
     passes(
         &vm,
         r#"
@@ -150,20 +157,34 @@ fn coroutines_are_counted_and_nest_only_so_deep() {
     );
     is_refused(&vm, "coroutine.create(print)", "too many coroutines");
     is_refused(&vm, "coroutine.wrap(print)", "too many coroutines");
-    passes(
+    // The next tick: in this one nothing is looked at again.
+    passes_in(
         &vm,
+        2,
         r#"
-        -- One that is closed, one that has ended and one that nobody holds each make room.
+        -- One that is closed and one that has ended make room.
         coroutine.close(alive[1])
         alive[1] = coroutine.create(function() end)
         coroutine.resume(alive[2])
         alive[2] = coroutine.create(function() end)
         alive[3] = nil
+        "#,
+    );
+    // What nobody holds is found by a collection, and there is one in a tick.
+    passes_in(
+        &vm,
+        3,
+        r#"
         alive[3] = coroutine.wrap(function(...) return ... end)
         assert(alive[3](7) == 7)
         alive = nil
         for _ = 1, 1000 do coroutine.wrap(function() end)() end
-
+        "#,
+    );
+    passes_in(
+        &vm,
+        4,
+        r#"
         local function nest(depth)
             deepest = depth
             local ok, why = coroutine.resume(coroutine.create(function() nest(depth + 1) end))
@@ -174,6 +195,30 @@ fn coroutines_are_counted_and_nest_only_so_deep() {
     );
     let deepest: u32 = vm.lua().globals().get("deepest").expect("depth");
     assert_eq!(deepest, 64, "one in each coroutine");
+}
+
+/// A full collection takes milliseconds with a large state: a script that keeps asking does not get
+/// one each time.
+#[test]
+fn at_the_limit_a_state_is_collected_once_in_a_tick() {
+    let vm = vm(&Config {
+        max_threads_server: 8,
+        ..roomy()
+    });
+    passes(
+        &vm,
+        r#"
+        alive = {}
+        for index = 1, 7 do alive[index] = coroutine.create(print) end
+        assert(not pcall(coroutine.create, print))
+        seen = setmetatable({ {} }, { __mode = "v" })
+        assert(not pcall(coroutine.create, print))
+        assert(seen[1], "it collected again")
+        alive[1] = nil
+        assert(not pcall(coroutine.create, print), "before the next tick")
+        "#,
+    );
+    passes_in(&vm, 2, "assert(coroutine.create(print))");
 }
 
 #[test]

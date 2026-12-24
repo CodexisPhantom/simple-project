@@ -156,6 +156,11 @@ machine that is busy with something else a short script can be stopped too. Only
 resource that does it five times within a second is stopped as a whole. Do little at a time, and look at the
 column `over` of `resmon`.
 
+**Coroutines.** A resource has at most 4,096 of them alive on a server, unless its operator says otherwise
+with `sv_max_threads`, and 64 on a client. Each thread and each handler that waits is one. `CreateThread` raises an
+error when there is no room. A run of a handler or a timeout that finds none is dropped, and the log of the host
+says how many.
+
 **Errors** name the resource, the file and the line, and the way there
 ([format](../plan/scripting.md#74-errors-with-resourcefileline-and-a-trace)):
 

@@ -11,8 +11,10 @@ use crate::error::{Error, Result};
 pub const DEFAULT_MEMORY_MB: u32 = 16;
 /// Default CPU deadline in milliseconds per tick (scripting.md §4.4).
 pub const DEFAULT_CPU_MS_PER_TICK: f64 = 0.5;
-/// Default live thread cap per resource (scripting.md §4.4).
-pub const DEFAULT_THREADS: u32 = 64;
+/// Coroutines a resource may have alive on a server without `sv_max_threads` (scripting.md §4.4).
+/// Each one that waits takes about 2 KB of the memory of its resource, which is the real bound. A
+/// client has its own, lower limit.
+pub const DEFAULT_THREADS: u32 = 4096;
 
 /// Per-resource limits declared in `[limits]`.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,8 +23,9 @@ pub struct Limits {
     pub memory_mb: u32,
     /// CPU slice in milliseconds per tick.
     pub cpu_ms_per_tick: f64,
-    /// Maximum live threads/coroutines.
-    pub threads: u32,
+    /// Maximum live threads/coroutines. Without it the resource has what the side it runs on
+    /// allows.
+    pub threads: Option<u32>,
 }
 
 impl Default for Limits {
@@ -30,7 +33,7 @@ impl Default for Limits {
         Self {
             memory_mb: DEFAULT_MEMORY_MB,
             cpu_ms_per_tick: DEFAULT_CPU_MS_PER_TICK,
-            threads: DEFAULT_THREADS,
+            threads: None,
         }
     }
 }
@@ -45,7 +48,7 @@ impl Limits {
         if self.cpu_ms_per_tick > DEFAULT_CPU_MS_PER_TICK {
             fields.push("cpu_ms_per_tick");
         }
-        if self.threads > DEFAULT_THREADS {
+        if self.threads.is_some_and(|it| it > DEFAULT_THREADS) {
             fields.push("threads");
         }
         fields
@@ -89,7 +92,9 @@ impl LimitCaps {
             limits.cpu_ms_per_tick,
             self.cpu_ms_per_tick,
         )?;
-        above("threads", limits.threads.into(), self.threads.into())
+        limits.threads.map_or(Ok(()), |threads| {
+            above("threads", threads.into(), self.threads.into())
+        })
     }
 }
 
@@ -115,8 +120,8 @@ pub(super) fn parse_limits(table: &toml::Table) -> Result<Limits> {
             reason: "cpu_ms_per_tick must be a finite number greater than 0".to_owned(),
         });
     }
-    let threads = optional_u32(table, "threads")?.unwrap_or(defaults.threads);
-    if threads == 0 {
+    let threads = optional_u32(table, "threads")?;
+    if threads == Some(0) {
         return Err(Error::Manifest {
             key: "limits".to_owned(),
             reason: "threads must be at least 1".to_owned(),
@@ -143,7 +148,8 @@ mod tests {
         let limits = Limits::default();
         assert_eq!(limits.memory_mb, DEFAULT_MEMORY_MB);
         assert_eq!(limits.cpu_ms_per_tick, DEFAULT_CPU_MS_PER_TICK);
-        assert_eq!(limits.threads, DEFAULT_THREADS);
+        assert_eq!(limits.threads, None);
+        assert_eq!(LimitCaps::default().threads, DEFAULT_THREADS);
         assert!(limits.above_defaults().is_empty());
     }
 
@@ -155,25 +161,25 @@ mod tests {
         .unwrap();
         assert_eq!(manifest.limits.memory_mb, 4);
         assert_eq!(manifest.limits.cpu_ms_per_tick, 0.25);
-        assert_eq!(manifest.limits.threads, 32);
+        assert_eq!(manifest.limits.threads, Some(32));
         assert!(manifest.limits.above_defaults().is_empty());
 
         for (line, field) in [
             ("memory_mb = 64", "memory_mb"),
             ("cpu_ms_per_tick = 0.75", "cpu_ms_per_tick"),
-            ("threads = 128", "threads"),
+            ("threads = 8192", "threads"),
         ] {
             let manifest = Manifest::parse(&base(&format!("[limits]\n{line}\n"))).unwrap();
             assert_eq!(manifest.limits.above_defaults(), vec![field]);
         }
 
         let manifest = Manifest::parse(&base(
-            "[limits]\nmemory_mb = 64\ncpu_ms_per_tick = 0.75\nthreads = 128\n",
+            "[limits]\nmemory_mb = 64\ncpu_ms_per_tick = 0.75\nthreads = 8192\n",
         ))
         .unwrap();
         assert_eq!(manifest.limits.memory_mb, 64);
         assert_eq!(manifest.limits.cpu_ms_per_tick, 0.75);
-        assert_eq!(manifest.limits.threads, 128);
+        assert_eq!(manifest.limits.threads, Some(8192));
         assert_eq!(
             manifest.limits.above_defaults(),
             vec!["memory_mb", "cpu_ms_per_tick", "threads"]
@@ -205,7 +211,7 @@ mod tests {
                 ..Limits::default()
             },
             Limits {
-                threads: 65,
+                threads: Some(DEFAULT_THREADS + 1),
                 ..Limits::default()
             },
         ] {
