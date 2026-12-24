@@ -66,16 +66,6 @@ pub fn simulator(world: &World, entity: EntityId) -> Option<ClientId> {
     }
 }
 
-/// The entity in `slot`, when `client` simulates it.
-pub(crate) fn simulator_at(world: &World, slot: usize, client: ClientId) -> Option<EntityId> {
-    let owned = match world.ownership_column()[slot] {
-        Ownership::Transferring { to, .. } => to == client,
-        Ownership::Held => world.owner_column()[slot] == Owner::Client(client),
-        Ownership::Frozen { .. } | Ownership::Free => false,
-    };
-    if owned { live_at(world, slot) } else { None }
-}
-
 /// Gives a player a ped where its record says it was last seen.
 pub fn spawn_ped(
     world: &mut World,

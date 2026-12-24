@@ -8,7 +8,7 @@ use sixm_world::{EntityKind, Neighbor, PlayerRecord, World};
 use crate::baseline::BaselineRing;
 use crate::config::{InterestConfig, SnapshotConfig};
 use crate::create::kind_to_wire;
-use crate::ownership::{Notice, simulator_at};
+use crate::ownership::Notice;
 use crate::state::Occupants;
 
 /// What changed in a set. Every entity that entered needs an `EntitySpawned` before its first
@@ -23,6 +23,16 @@ pub struct InterestDiff {
 
 /// Entities one client cannot show, before the list of them grows.
 const EXCLUDED: usize = 16;
+
+/// Whether `list` holds `entity`. Unlike `contains`, which looks at one id at a time, this
+/// compares a chunk of them without a branch, which the compiler turns into vector instructions.
+/// Every entity of a selection is looked for in the other one.
+fn holds(list: &[EntityId], entity: EntityId) -> bool {
+    list.chunks(16).any(|some| {
+        some.iter()
+            .fold(false, |found, &other| found | (other == entity))
+    })
+}
 
 fn is_excluded(excluded: &[(EntityId, Tick)], entity: EntityId) -> bool {
     excluded.iter().any(|(other, _)| *other == entity)
@@ -62,7 +72,8 @@ impl InterestSet {
                 entered: Vec::with_capacity(room),
                 left: Vec::with_capacity(room),
             },
-            neighbors: Vec::with_capacity(room),
+            // The grid query needs room for twice what it is asked for.
+            neighbors: Vec::with_capacity(2 * room),
             excluded: Vec::with_capacity(EXCLUDED),
             ranked: Vec::with_capacity(2 * room),
             nearest: Vec::with_capacity(room),
@@ -121,10 +132,16 @@ impl InterestSet {
         self.diff.entered.clear();
         self.diff.left.clear();
         let (now, before) = (&self.members, &self.other);
-        let entered = now.iter().filter(|entity| !before.contains(entity));
-        self.diff.entered.extend(entered);
-        let left = before.iter().filter(|entity| !now.contains(entity));
-        self.diff.left.extend(left);
+        for &entity in now {
+            if !holds(before, entity) {
+                self.diff.entered.push(entity);
+            }
+        }
+        for &entity in before {
+            if !holds(now, entity) {
+                self.diff.left.push(entity);
+            }
+        }
         &self.diff
     }
 
@@ -179,8 +196,7 @@ impl InterestSet {
         let aboard = vehicle
             .into_iter()
             .flat_map(|vehicle| occupants.aboard(vehicle));
-        let simulated =
-            (0..world.slot_count()).filter_map(|slot| simulator_at(world, slot, viewer.client));
+        let simulated = occupants.simulated_by(viewer.client);
         let with = |is_mine| move |entity| (entity, is_mine);
         let ped = ped.into_iter().map(with(true));
         let around = vehicle.into_iter().chain(aboard).map(with(false));
@@ -251,7 +267,6 @@ impl InterestSet {
         let grid = world.grid();
         grid.nearest_where(focus, kind, limit, is_candidate, &mut self.neighbors);
         let members = &self.members;
-        self.neighbors
-            .retain(|near| !members.contains(&near.entity));
+        self.neighbors.retain(|near| !holds(members, near.entity));
     }
 }

@@ -1,12 +1,14 @@
 //! From the columns of the world to the states a record carries (networking.md §5.3–§5.4).
 
-use sixm_common::EntityId;
+use sixm_common::{ClientId, EntityId};
 use sixm_proto::control::Seat;
 use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::{
     HandleTable, MovementState, Occupancy, PedFlags, PedState, VehicleFlags, VehicleState,
 };
 use sixm_world::{EntityKind, Ownership, StateClaim, World};
+
+use crate::ownership::simulator;
 
 /// The replicated state of one entity.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,27 +52,47 @@ impl EntityState {
     }
 }
 
-/// Who sits in what, as the server decided. Built once per tick: a ped knows its vehicle, and
-/// looking for the peds of every vehicle for every client would cost far more than the encoding.
+/// Who sits in what and who simulates what, as the server decided. Built once per tick: a ped knows
+/// its vehicle and an entity its owner, and looking through the world the other way round for every
+/// client would cost the square of the players.
 #[derive(Debug, Default)]
 pub struct Occupants {
     /// By vehicle slot, then by seat.
     seats: Vec<[Option<EntityId>; SEAT_COUNT]>,
+    /// What each client simulates, by client and then by slot.
+    simulated: Vec<(ClientId, EntityId)>,
 }
 
 impl Occupants {
-    /// Reads the seats of `world` again. Allocates only when the world has more slots than ever
-    /// before.
+    /// Reads the seats and the owners of `world` again. Allocates only when the world has more
+    /// slots than ever before.
     pub fn refresh(&mut self, world: &World) {
         self.seats.clear();
         self.seats.resize(world.slot_count(), [None; SEAT_COUNT]);
-        for ped in world.entities() {
-            if let Some(vehicle) = world.attached_to(ped)
-                && let Some(seat) = world.seat(ped)
+        self.simulated.clear();
+        // Room for every slot at once, so that a client taking over more does not allocate.
+        self.simulated.reserve(world.slot_count());
+        for entity in world.entities() {
+            if let Some(client) = simulator(world, entity) {
+                self.simulated.push((client, entity));
+            }
+            if let Some(vehicle) = world.attached_to(entity)
+                && let Some(seat) = world.seat(entity)
             {
-                self.seats[vehicle.index() as usize][seat as usize] = Some(ped);
+                self.seats[vehicle.index() as usize][seat as usize] = Some(entity);
             }
         }
+        self.simulated
+            .sort_unstable_by_key(|&(client, entity)| (client, entity.index()));
+    }
+
+    /// The entities `client` simulates, by slot.
+    pub(crate) fn simulated_by(&self, client: ClientId) -> impl Iterator<Item = EntityId> + '_ {
+        let from = self.simulated.partition_point(|&(other, _)| other < client);
+        self.simulated[from..]
+            .iter()
+            .take_while(move |&&(other, _)| other == client)
+            .map(|&(_, entity)| entity)
     }
 
     /// The peds in `vehicle`.

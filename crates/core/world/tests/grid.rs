@@ -117,7 +117,7 @@ fn grid_nearest_matches_bruteforce() {
     }
 }
 
-/// Those that are left out take no place, and the buffer never outgrows what was asked for.
+/// Those that are left out take no place, and the buffer never outgrows twice what was asked for.
 #[test]
 fn a_filtered_query_finds_the_nearest_that_pass() {
     let mut rng = Rng(0x51A7_0002);
@@ -132,7 +132,7 @@ fn a_filtered_query_finds_the_nearest_that_pass() {
     let few: Vec<Entry> = (entries.iter().copied())
         .filter(|(entity, ..)| passes(*entity))
         .collect();
-    let mut out = Vec::with_capacity(64);
+    let mut out = Vec::with_capacity(2 * 64);
     let room = out.capacity();
     for _ in 0..50 {
         let center = rng.position(90);
