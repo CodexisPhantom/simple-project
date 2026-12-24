@@ -10,7 +10,7 @@
 
 [M0-006](M0-006-windows-clippy-job.md) adds a Windows clippy job and puts `cargo deny` and
 dependency policy explicitly out of scope; nothing else in the plan picks them up. SixM is
-GPL-3.0-or-later ([ADR-0004](../decisions/0004-license.md)), so a license-incompatible crate is a
+not under the GPL ([ADR-0040](../decisions/0040-noncommercial-license.md)), so a license-incompatible crate is a
 license defect, and every dependency's build scripts and proc macros run on maintainer and CI
 machines before the result ships into players' game processes. [ADR-0029](../decisions/0029-supply-chain.md)
 decides the policy; this issue implements it in CI.
@@ -18,11 +18,11 @@ decides the policy; this issue implements it in CI.
 ## Scope
 
 - `deny.toml`: the `cargo-deny` policy.
-  - Licenses: explicit allow-list compatible with GPL-3.0-or-later — `MIT`, `Apache-2.0`
+  - Licenses: explicit allow-list without the GPL — `MIT`, `Apache-2.0`
     (including the `Apache-2.0 WITH LLVM-exception` expression some crates use),
     `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0` and its older spelling
-    `Unicode-DFS-2016`, `MPL-2.0` with the MPL file-level copyleft exception recorded, and
-    `GPL-3.0-only` / `GPL-3.0-or-later` for a crate that is itself GPL. Every other expression
+    `Unicode-DFS-2016`, and `MPL-2.0` with the MPL file-level copyleft exception recorded.
+    Every other expression, the GPL included,
     is denied, not warned. An exception needs a row here with a reason and a link to the
     decision that allowed it.
   - Advisories: the RUSTSEC database; a vulnerability denies the build.
@@ -72,7 +72,7 @@ decides the policy; this issue implements it in CI.
 - `cargo deny`'s advisories check and `cargo audit` overlap on purpose: the deny job gates the
   pull request, the scheduled audit catches an advisory published after merge.
 - Native-library licenses (CEF's BSD-style terms, Lua's MIT terms) are recorded in
-  `THIRD_PARTY_NOTICES.md`; if a future native dep conflicts with GPL-3.0-or-later it fails that
+  `THIRD_PARTY_NOTICES.md`; if a future native dep conflicts with the license of SixM it fails that
   review, not this one.
 - Decision refs: [ADR-0029](../decisions/0029-supply-chain.md),
   [ADR-0004](../decisions/0004-license.md), convention 7.

@@ -21,7 +21,7 @@ two outputs:
 ## 2. Workspace skeleton
 
 1. Replace the placeholder root package (`Cargo.toml` + `src/main.rs`) with a virtual workspace:
-   `resolver = "3"`, edition 2024, a shared `[workspace.package]` (license `GPL-3.0-or-later`,
+   `resolver = "3"`, edition 2024, a shared `[workspace.package]` (license `PolyForm-Noncommercial-1.0.0`,
    repository, rust-version), and shared `[workspace.lints]` modeled on
    `third_party/larp/Cargo.toml`: `unsafe_op_in_unsafe_fn = "deny"`, `unused_must_use = "deny"`,
    clippy `all = "warn"`. Each crate sets `lints.workspace = true`.
@@ -41,7 +41,7 @@ two outputs:
 4. Add these files:
    - `rust-toolchain.toml`: pin the current stable version, add the `x86_64-pc-windows-msvc` target.
    - `rustfmt.toml` and `.editorconfig`.
-   - `LICENSE`: the full GPL-3.0 text.
+   - `LICENSE`: the PolyForm Noncommercial 1.0.0 text ([ADR-0040](../plan/decisions/0040-noncommercial-license.md)).
    - `THIRD_PARTY_NOTICES.md`: an empty table (source, path, license, commit).
    - `README.md`: a one-screen overview, linking to `docs/plan/`.
    - `CONTRIBUTING.md`: short; covers branches, commits, the issue template and running CI locally.
