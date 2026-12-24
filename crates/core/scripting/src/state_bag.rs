@@ -373,7 +373,7 @@ impl LocalBags {
         let held = state.bags.get(&bag).and_then(|it| it.entries.get(key));
         // What is there already goes to nobody.
         let is_news = held.is_none_or(|it| !it.is_replicated || it.value != value);
-        let mut may_go = || {
+        let may_go = || {
             let size = key.len() + value.as_ref().map_or(0, BagValue::size);
             may_send_on(size * state.viewers.of(bag).count())
         };

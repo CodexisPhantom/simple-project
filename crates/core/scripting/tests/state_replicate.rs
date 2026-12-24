@@ -350,7 +350,9 @@ fn a_client_sends_no_more_bytes_to_the_others_than_its_share() {
 
     // 256 KiB come back in a second.
     net.clock.advance(1_000_000);
-    let taken: Vec<_> = (10..14).map(|lap| write(&mut net, ANN, text(lap))).collect();
+    let taken: Vec<_> = (10..14)
+        .map(|lap| write(&mut net, ANN, text(lap)))
+        .collect();
     assert_eq!(taken[..2], [Received::Delivered; 2]);
     assert_eq!(taken[2..], [Received::Declined; 2]);
 }

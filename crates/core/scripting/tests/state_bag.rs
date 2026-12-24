@@ -248,7 +248,10 @@ fn a_bag_that_was_cleared_makes_room_for_another() {
         "for id = 1, 4000 do Entity(id).state.x = nil end",
     );
     server.take_outgoing();
-    runs(&mut server, "for id = 10001, 14096 do Entity(id).state.x = 1 end");
+    runs(
+        &mut server,
+        "for id = 10001, 14096 do Entity(id).state.x = 1 end",
+    );
 
     // The same on a client, for what it wrote and for what it heard.
     let clock = Arc::new(VirtualClock::new(0, 0));
@@ -263,5 +266,8 @@ fn a_bag_that_was_cleared_makes_room_for_another() {
             client.hear(&ControlMessage::StateBag { bag, key, value });
         }
     }
-    runs(&mut client, "for id = 1, 4096 do Entity(id).state.x = 1 end");
+    runs(
+        &mut client,
+        "for id = 1, 4096 do Entity(id).state.x = 1 end",
+    );
 }
