@@ -180,7 +180,7 @@ impl Pages {
         let Some(page) = self.pages.iter().find(|it| it.id == page) else {
             return;
         };
-        let reason = reason.map(|reason| ("reason".to_owned(), Scalar::Text(reason.to_owned())));
+        let reason = reason.map(|reason| ("reason".into(), Scalar::Text(reason.to_owned())));
         let payload = api::Payload {
             fields: reason.into_iter().collect(),
         };
