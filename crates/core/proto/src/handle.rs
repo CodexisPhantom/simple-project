@@ -279,12 +279,9 @@ fn next_generation(generation: u8) -> u8 {
     (generation + 1) & EntityHandle::MAX_GENERATION
 }
 
+/// The slot of the entity in its world, which no other live entity has and which is below the
+/// number of buckets. A hash would spread the few entities of a client over all the buckets, and a
+/// server with many clients, each with a table, would miss the cache for each of them.
 fn bucket_of(entity: EntityId) -> usize {
-    let mut hash = entity.index() | (u32::from(entity.generation()) << EntityId::INDEX_BITS);
-    hash ^= hash >> 16;
-    hash = hash.wrapping_mul(0x7feb_352d);
-    hash ^= hash >> 15;
-    hash = hash.wrapping_mul(0x846c_a68b);
-    hash ^= hash >> 16;
-    (hash as usize) & (BUCKET_COUNT - 1)
+    (entity.index() as usize) & (BUCKET_COUNT - 1)
 }
