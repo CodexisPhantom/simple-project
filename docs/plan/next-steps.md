@@ -80,7 +80,7 @@ What is left of track A:
 - #418: one lost datagram of a snapshot can make others freeze. A bug, and worth fixing before two people play over the
   internet.
 - #422: now and then one player's connection times out when hundreds join at once.
-- [optimization.md](optimization.md) is the draft of a plan for speed and memory, with the cause of #422.
+- [optimization.md](optimization.md) is the plan for speed and memory (#425 to #442), with the cause of #422.
 
 Waiting for something else:
 

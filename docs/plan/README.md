@@ -48,7 +48,7 @@ loading ViceHook or Kerosene at runtime ([ADR-0003](decisions/0003-rust-only.md)
 | [risks.md](risks.md) | R1-R9 |
 | [milestones.md](milestones.md) | M0-M10 and Later |
 | [next-steps.md](next-steps.md) | Where the work stands, what can be tested now, what can go on side by side |
-| [optimization.md](optimization.md) | Draft: what makes server, scripts and client faster and smaller, in which order |
+| [optimization.md](optimization.md) | What makes server, scripts and client faster and smaller, in which order |
 | [decisions/](decisions/) | ADR-0001 to ADR-0041 (ADR-0001 to ADR-0018 are D1-D18; later numbers are added as decisions are made) |
 | [research/third-party.md](research/third-party.md) | digest of the submodules |
 | [../bootstrap/answers-A.md](../bootstrap/answers-A.md) | owner's answers to the digest's open questions |
