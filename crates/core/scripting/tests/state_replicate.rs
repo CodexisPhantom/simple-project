@@ -10,7 +10,7 @@ use sixm_proto::{
     BagScope, BagValue, ControlMessage, EntityKind, LeaveReason, frame_control, read_control,
 };
 use sixm_scripting::api::*;
-use sixm_scripting::{LuaHost, Received, Script};
+use sixm_scripting::{Audience, LuaHost, Received, Script};
 use sixm_security::{Capability, CapabilitySet, Grant, ResourceId};
 use sixm_telemetry::VirtualClock;
 
@@ -71,9 +71,10 @@ impl Net {
 
     /// Hands over what the server has for the clients, and returns it.
     fn down(&mut self) -> Vec<(SessionId, ControlMessage)> {
-        let sent = self.server.take_outgoing().into_iter().map(|sent| {
-            let to = sent.to.expect("a client");
-            (to, travelled(&sent.message))
+        let sent = self.server.take_outgoing().into_iter().flat_map(|sent| {
+            let message = travelled(&sent.message);
+            let clients = sent.to.clients().to_vec();
+            clients.into_iter().map(move |to| (to, message.clone()))
         });
         let sent: Vec<_> = sent.collect();
         for (to, message) in &sent {
@@ -90,7 +91,7 @@ impl Net {
         let mut received = Vec::new();
         for Client { session, host } in &mut self.clients {
             for sent in host.take_outgoing() {
-                assert_eq!(sent.to, None);
+                assert_eq!(sent.to, Audience::Server);
                 let ControlMessage::StateBag { bag, key, value } = travelled(&sent.message) else {
                     panic!("{sent:?}");
                 };
@@ -340,7 +341,7 @@ fn a_client_sends_no_more_bytes_to_the_others_than_its_share() {
     };
     assert!(
         told.iter()
-            .any(|sent| (sent.to, &sent.message) == (Some(ANN), &holds))
+            .any(|sent| sent.to.clients().contains(&ANN) && sent.message == holds)
     );
     // What is there already costs nothing, what is small still goes, and others have their own.
     assert_eq!(write(&mut net, ANN, text(4)), Received::Delivered);

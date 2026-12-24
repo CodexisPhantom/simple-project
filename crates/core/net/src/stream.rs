@@ -37,6 +37,8 @@ pub struct StreamReader {
 /// The sending half of a [`Stream`].
 pub struct StreamWriter {
     writer: BoxWriter,
+    /// Frames that wait for [`write_gathered`](Self::write_gathered).
+    gathered: Vec<u8>,
     max_frame: usize,
     recorder: Option<ConnectionRecorder>,
 }
@@ -59,6 +61,7 @@ impl Stream {
             },
             writer: StreamWriter {
                 writer,
+                gathered: Vec::new(),
                 max_frame,
                 recorder: None,
             },
@@ -131,14 +134,8 @@ impl StreamWriter {
     /// leave a partial length prefix or payload on the stream, so later frames
     /// cannot be parsed reliably.
     pub async fn write_frame(&mut self, payload: &[u8]) -> Result<()> {
-        let len = payload.len();
-        if len > self.max_frame || u32::try_from(len).is_err() {
-            return Err(NetError::FrameTooLarge {
-                len,
-                max: self.max_frame,
-            });
-        }
-        write_all_bytes(&mut self.writer, &(len as u32).to_be_bytes()).await?;
+        let len = self.frame_len(payload)?;
+        write_all_bytes(&mut self.writer, &len).await?;
         if !payload.is_empty() {
             write_all_bytes(&mut self.writer, payload).await?;
         }
@@ -146,6 +143,47 @@ impl StreamWriter {
             recorder.record(RecordKind::StreamOut, payload);
         }
         Ok(())
+    }
+
+    /// Frames `payload` into what [`write_gathered`](Self::write_gathered) writes next, so that all
+    /// that waits goes out at once.
+    pub fn gather(&mut self, payload: &[u8]) -> Result<()> {
+        let len = self.frame_len(payload)?;
+        self.gathered.extend_from_slice(&len);
+        self.gathered.extend_from_slice(payload);
+        Ok(())
+    }
+
+    /// Writes what was gathered, the same bytes as a [`write_frame`](Self::write_frame) for each.
+    ///
+    /// # Cancel safety
+    ///
+    /// Not cancellation safe, like [`write_frame`](Self::write_frame).
+    pub async fn write_gathered(&mut self) -> Result<()> {
+        // Its memory goes with it: a join says much more than any time after.
+        let gathered = std::mem::take(&mut self.gathered);
+        write_all_bytes(&mut self.writer, &gathered).await?;
+        if let Some(recorder) = &self.recorder {
+            let mut rest = gathered.as_slice();
+            while let Some((len, after)) = rest.split_first_chunk::<LENGTH_PREFIX_BYTES>() {
+                let (payload, next) = after.split_at(u32::from_be_bytes(*len) as usize);
+                recorder.record(RecordKind::StreamOut, payload);
+                rest = next;
+            }
+        }
+        Ok(())
+    }
+
+    /// The length prefix of a frame.
+    fn frame_len(&self, payload: &[u8]) -> Result<[u8; LENGTH_PREFIX_BYTES]> {
+        let len = payload.len();
+        match u32::try_from(len) {
+            Ok(prefix) if len <= self.max_frame => Ok(prefix.to_be_bytes()),
+            _ => Err(NetError::FrameTooLarge {
+                len,
+                max: self.max_frame,
+            }),
+        }
     }
 
     /// Encodes and writes one control message.
@@ -464,5 +502,34 @@ mod tests {
             .await
             .expect_err("truncated prefix");
         assert!(matches!(err, NetError::UnexpectedEof { needed: 4, got: 2 }));
+    }
+
+    #[tokio::test]
+    async fn gathered_frames_are_the_bytes_of_single_ones() {
+        let written = || VecWriter {
+            data: Arc::default(),
+        };
+        let (single, gathered) = (written(), written());
+        let stream = |writer: &VecWriter| {
+            Stream::new(
+                Box::new(ChunkReader {
+                    data: Vec::new(),
+                    position: 0,
+                    max_chunk: 1,
+                }),
+                Box::new(writer.clone()),
+            )
+        };
+        let (mut one, mut all) = (stream(&single).split().1, stream(&gathered).split().1);
+        for payload in [&b"first"[..], b"", b"third"] {
+            one.write_frame(payload).await.expect("written");
+            all.gather(payload).expect("fits");
+        }
+        assert!(gathered.data.lock().expect("lock").is_empty());
+        all.write_gathered().await.expect("written");
+        assert_eq!(
+            *gathered.data.lock().expect("lock"),
+            *single.data.lock().expect("lock")
+        );
     }
 }

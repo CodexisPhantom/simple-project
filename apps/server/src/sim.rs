@@ -12,7 +12,7 @@ use std::time::Duration;
 use sixm_common::logging::Throttle;
 use sixm_common::{ClientId, EntityId, SessionId, Tick};
 use sixm_net::record::RecordHandle;
-use sixm_proto::{BagScope, ControlMessage, LeaveReason};
+use sixm_proto::{BagScope, ControlMessage, LeaveReason, encode_control};
 use sixm_resources::Offer;
 use sixm_scripting::{Outgoing, Received};
 use sixm_security::Principal;
@@ -216,9 +216,7 @@ impl Simulation {
         self.resources.sweep_state(|entity| world.is_live(entity));
         // After the entities they may be about.
         for Outgoing { to, message } in self.resources.take_outgoing() {
-            if let Some(at) = to.and_then(|session| self.places.of_session(session)) {
-                self.clients[at].1.tell(message);
-            }
+            tell(&mut self.clients, &self.places, to.clients(), message);
         }
         for (session, ending) in self.resources.take_endings() {
             if let Some(at) = self.places.of_session(session) {
@@ -474,6 +472,33 @@ impl Simulation {
                 tracing::warn!(skipped = now - number, "simulation stalled, ticks skipped");
                 number = now;
             }
+        }
+    }
+}
+
+/// Tells the clients of these sessions. What many get is packed here, once for all of them.
+fn tell(
+    clients: &mut [(ClientId, ClientLink)],
+    places: &Places,
+    sessions: &[SessionId],
+    message: ControlMessage,
+) {
+    if let &[session] = sessions {
+        if let Some(at) = places.of_session(session) {
+            clients[at].1.tell(message);
+        }
+        return;
+    }
+    let packed: Arc<[u8]> = match encode_control(&message) {
+        Ok(packed) => packed.into(),
+        Err(error) => {
+            tracing::error!(%error, "a message for many clients cannot be sent");
+            return;
+        }
+    };
+    for &session in sessions {
+        if let Some(at) = places.of_session(session) {
+            clients[at].1.tell_packed(Arc::clone(&packed));
         }
     }
 }

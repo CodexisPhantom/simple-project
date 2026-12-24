@@ -21,7 +21,7 @@ use sixm_net::inbox::{Inbox, InboxWriter, inbox};
 use sixm_net::queue::{Consumer, Producer, PushError, queue};
 use sixm_net::{Closed, ConnectionLike, NetError, Stream, StreamReader, StreamWriter};
 use sixm_proto::limits::{MAX_CONTROL_BACKLOG, MAX_CONTROL_FRAME, MAX_DATAGRAM_PAYLOAD};
-use sixm_proto::{ControlMessage, LeaveReason, read_control};
+use sixm_proto::{ControlMessage, LeaveReason, encode_control, read_control};
 use sixm_resources::config::TRANSFER_STALL;
 use sixm_resources::{Offer, Uploads};
 use sixm_scripting::Violation;
@@ -102,6 +102,15 @@ impl Ping {
     }
 }
 
+/// What waits for the control stream of a client.
+#[derive(Clone, Debug)]
+pub enum Outbound {
+    /// A message for this client alone. Its network task packs it.
+    One(ControlMessage),
+    /// The bytes of a message that many get, packed once.
+    Packed(Arc<[u8]>),
+}
+
 /// The side of the simulation. Dropping it closes the connection.
 pub struct ClientLink {
     pub session: SessionId,
@@ -115,9 +124,9 @@ pub struct ClientLink {
     pub ping: Arc<Ping>,
     /// Bytes of datagrams the simulation gave it since it last wrote down the bandwidth.
     pub sent: u64,
-    control: Producer<ControlMessage>,
+    control: Producer<Outbound>,
     /// What `control` had no room for, oldest first. It takes memory only while something waits.
-    backlog: VecDeque<ControlMessage>,
+    backlog: VecDeque<Outbound>,
     datagrams: Producer<Bytes>,
     /// Where the next datagrams go, and the buffer that is full.
     arena: BytesMut,
@@ -131,6 +140,15 @@ impl ClientLink {
     /// Queues a message for the control stream. A join says more at once than the queue holds, so
     /// the rest waits here. A client with too much of it has lost its session.
     pub fn tell(&mut self, message: ControlMessage) {
+        self.queue_control(Outbound::One(message));
+    }
+
+    /// [`tell`](Self::tell) with a message that was packed once for all who get it.
+    pub fn tell_packed(&mut self, message: Arc<[u8]>) {
+        self.queue_control(Outbound::Packed(message));
+    }
+
+    fn queue_control(&mut self, message: Outbound) {
         let message = match self.backlog.is_empty() {
             true => match self.control.try_push(message) {
                 Err(PushError::Full(message)) => message,
@@ -197,7 +215,7 @@ impl ClientLink {
 pub struct NetLink {
     pub inbox: InboxWriter,
     pub messages: Producer<ControlMessage>,
-    pub control: Consumer<ControlMessage>,
+    pub control: Consumer<Outbound>,
     pub datagrams: Consumer<Bytes>,
     pub ending: oneshot::Receiver<Ending>,
     pub left: oneshot::Sender<LeaveReason>,
@@ -356,7 +374,7 @@ fn about_packages(
 /// the packages first, and again when there are others.
 async fn write_messages(
     mut writer: StreamWriter,
-    mut control: Consumer<ControlMessage>,
+    mut control: Consumer<Outbound>,
     mut offers: watch::Receiver<Arc<Offer>>,
     uploads: &Mutex<Uploads>,
 ) -> &'static str {
@@ -369,8 +387,8 @@ async fn write_messages(
                 uploads.offer(&offer)
             }
             message = control.recv() => {
-                let Some(message) = message else { break };
-                match writer.write_control(&message).await {
+                let Some(first) = message else { break };
+                match write_waiting(&mut writer, first, &mut control).await {
                     Ok(()) => continue,
                     Err(error) => return stream_lost(&error).await,
                 }
@@ -384,6 +402,21 @@ async fn write_messages(
     }
     // The simulation let go of the client, and `ending` says why.
     std::future::pending().await
+}
+
+/// Writes `first` and all that waits behind it in one go.
+async fn write_waiting(
+    writer: &mut StreamWriter,
+    first: Outbound,
+    control: &mut Consumer<Outbound>,
+) -> Result<(), NetError> {
+    for message in std::iter::once(first).chain(control.drain()) {
+        match message {
+            Outbound::One(message) => writer.gather(&encode_control(&message)?)?,
+            Outbound::Packed(bytes) => writer.gather(&bytes)?,
+        }
+    }
+    writer.write_gathered().await
 }
 
 /// A stream fails when its connection ends, and may tell so first. Waits for `closed`, which knows

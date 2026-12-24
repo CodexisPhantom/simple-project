@@ -20,7 +20,7 @@ use sixm_telemetry::VirtualClock;
 use sixm_telemetry::metrics::Sample;
 
 use super::*;
-use crate::link::CONTROL_QUEUE;
+use crate::link::{CONTROL_QUEUE, Outbound};
 
 #[path = "tests/steady.rs"]
 mod steady;
@@ -299,6 +299,14 @@ fn the_observed_rate_is_reported() {
     assert_eq!(simulation.metrics.rate_hz.get(), 15);
 }
 
+/// What a client reads of what waits for its control stream.
+fn message(waiting: Outbound) -> ControlMessage {
+    match waiting {
+        Outbound::One(message) => message,
+        Outbound::Packed(bytes) => sixm_proto::read_control(&bytes).expect("packed here"),
+    }
+}
+
 /// The network end of a client, and what the client makes of what it is sent.
 struct Bot {
     net: NetLink,
@@ -338,7 +346,7 @@ impl Bot {
 
     /// Reads everything that waits.
     fn listen(&mut self) {
-        for message in self.net.control.drain() {
+        for message in self.net.control.drain().map(message) {
             match message {
                 ControlMessage::EntitySpawned {
                     entity,
@@ -657,6 +665,7 @@ fn a_client_whose_connection_ended_is_forgotten() {
             .net
             .control
             .drain()
+            .map(message)
             .filter_map(|message| match message {
                 ControlMessage::PlayerLeft { session, reason } => Some((session, reason)),
                 _ => None,
@@ -728,7 +737,7 @@ fn a_join_that_says_more_than_the_queue_holds_gets_in() {
         // The queue holds a part of it, and the rest follows as the client reads.
         for tick in 0..=OTHERS.div_ceil(CONTROL_QUEUE as u32) {
             simulation.step(Tick(tick));
-            for message in bot.net.control.drain() {
+            for message in bot.net.control.drain().map(message) {
                 match message {
                     ControlMessage::PlayerJoined { .. } => names += 1,
                     ControlMessage::EntitySpawned { .. } => spawns += 1,
@@ -765,7 +774,8 @@ fn a_client_is_told_the_time_as_it_joins() {
         simulation.step(Tick(900));
 
         let heard = bots.iter_mut().map(|bot| {
-            let environments = bot.net.control.drain().filter_map(|message| match message {
+            let environments = bot.net.control.drain().map(message);
+            let environments = environments.filter_map(|message| match message {
                 ControlMessage::Environment {
                     version,
                     minute_of_day,
