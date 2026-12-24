@@ -1,0 +1,18 @@
+[Unit]
+Description=Backup of the database of the SixM services
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=sixm-services
+Group=sixm-services
+Environment=PGHOST=/var/run/postgresql PGDATABASE=sixm_services SIXM_BACKUP_DIR=/var/backups/sixm-services
+ExecStart=/usr/local/lib/sixm-services/backup.sh
+
+# It writes backups and nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/sixm-services
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes

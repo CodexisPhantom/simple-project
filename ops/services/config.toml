@@ -1,0 +1,23 @@
+# The settings of the SixM services (docs/plan/services.md §8). This file has the signing key: only the
+# services may read it. The admin token and the key of the mail provider are in secrets.env.
+[services]
+# The name that players and servers reach these services at. Its address records lead to this computer
+# and TCP port 443 is open, because Let's Encrypt asks there. By setting it you agree to the terms of
+# Let's Encrypt. CHANGE IT before the first start.
+domain = "services.example.net"
+bind = "[::]:443"
+# Try with this first: Let's Encrypt gives only a few real certificates a week for one name.
+# acme_directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
+database_url = "postgres://sixm-services@%2Fvar%2Frun%2Fpostgresql/sixm_services"
+reports_dir = "/var/lib/sixm-services/reports"
+# Mail, to confirm addresses and to set new passwords. The key of the provider goes into secrets.env.
+# mail_provider_endpoint = "https://..."
+# mail_from = "SixM <no-reply@example.net>"
+# For Prometheus. Anybody who reaches it can read it, so never an address of the internet.
+# metrics_bind = "127.0.0.1:9100"
+
+# Signs sessions and join tickets. Keep two copies of it offline; it is in no backup on purpose. Its `kid`
+# is not 1: that one is the test key that the releases carry, and servers keep the key they have for a kid.
+[[services.signing_keys]]
+kid = 2
+secret = "@SIGNING_KEY@"
