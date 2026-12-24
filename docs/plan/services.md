@@ -400,6 +400,20 @@ Arithmetic at 2 000 listed servers, the initial target:
   first wall (20,000 listings × 230 B = 4.6 MB scanned per unfiltered query path, §7), which is why
   ADR-0035's triggers name browse p99 and listed-server count, not heartbeat rate.
 
+**Do the services need more than one instance?** Checked on 2026-12-24 against the triggers of
+[ADR-0035](decisions/0035-single-instance-services-v1.md), with the runs of 2026-12-23 ("Measured" under
+[Tests](#6-tests)). None fired, so one instance stands. Check again after the next load test, and when real
+servers are listed.
+
+| Trigger | Threshold | Now | Fired |
+|---|---|---|---|
+| Listed servers | more than 20 000 | none, the services are not deployed; the run with 20 000 lost none and had no error | no |
+| Page of the browser, p99 at the load of §7 | 100 ms | 11.4 ms with 2 000 servers, 40 ms with 20 000 | no |
+| An availability that one instance cannot give | somebody asks for it | nobody has; §13 restarts and restores | no |
+
+The two runs took one minute each. The one of 30 minutes is not done, so slow growth of memory would not show
+in this table.
+
 The response is a small `bitcode` `HeartbeatAck { listed: bool, next_interval_s: u16, signing_keys: Option<KeyList> }`,
 so new keys and interval changes reach the server without a deploy.
 
