@@ -12,10 +12,11 @@ use sixm_telemetry::{Clock, SystemClock};
 
 use crate::resources::{Ask, Operator};
 
-/// Time between two looks at the folders.
-const EVERY: Duration = Duration::from_millis(50);
+/// Time between two looks at the folders. A look goes through every file of every resource: with
+/// 100 resources of a dozen files, twenty looks a second were a tenth of a core.
+const EVERY: Duration = Duration::from_millis(500);
 /// Looks from a reload to the line with what the resource costs since then: half a second.
-const LOOKS_TO_COST: u32 = 10;
+const LOOKS_TO_COST: u32 = 1;
 
 /// Where the resources that run are.
 #[derive(Default)]

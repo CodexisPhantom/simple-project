@@ -192,3 +192,27 @@ fn errors_of_a_resource_do_not_push_out_those_of_another() {
     assert_eq!(messages.len(), 17);
     assert_eq!((messages[0], messages[16]), ("once", "again 40"));
 }
+
+/// What all states hold together is said once, and nothing is refused (scripting.md §4.3).
+#[test]
+fn more_memory_than_planned_is_told_once_and_the_resources_start() {
+    let config = Config {
+        planned_memory_server: 1 << 20,
+        ..Config::default()
+    };
+    let mut host = LuaHost::server(config, Arc::new(SystemClock), Arc::new(World));
+    let lines = Lines::default();
+    tracing::subscriber::with_default(lines.clone(), || {
+        for name in ["one", "two", "three", "four"] {
+            host.start(&manifest(name), CapabilitySet::default(), &[])
+                .expect("it starts");
+        }
+    });
+    let told: Vec<_> = lines.taken();
+    let told: Vec<_> = told.iter().filter(|line| line.contains("MiB")).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("more than the 1 MiB that are planned for"),
+        "{told:?}"
+    );
+}

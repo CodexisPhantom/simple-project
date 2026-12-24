@@ -303,7 +303,7 @@ separate server state, and `shared_scripts` load into both. Consequences, accept
 - A broken state is a broken resource, never a broken server: a Lua error that escapes a chunk stops
   that resource only. ([ADR-0020](decisions/0020-fault-policy.md) is the game-memory counterpart:
   never resume after a fault.)
-- Cost: memory per state. An empty state holds about 0.5 MB (`lua/state_idle`). Only
+- Cost: memory per state. An empty state holds about 0.65 MB (`lua/state_idle`). Only
   70 KB of it are objects; the rest are the pages Luau keeps per size of object, which fill first.
 
 `#![forbid(unsafe_code)]` in `sixm-scripting` (rule 4 of `00-context.md` §5.3). mlua is a prebuilt
@@ -371,13 +371,16 @@ Per resource, per state:
 | Limit | Value | Derivation | Status |
 |---|---|---|---|
 | per resource, server | 16 MiB | room for a route table or a 100k-row lookup without special handling; the operator may raise it per resource | initial, tune in M6 |
-| all resources, server | 256 MiB | 16 × 16 MiB, the default cap times the number of resources a small server runs; more needs a per-resource grant and a total check | initial, tune in M9 |
+| all resources, server | 256 MiB, warned about | 16 × 16 MiB, the default cap times the number of resources a small server runs; 100 empty resources hold about 65 MiB of it | initial, tune in M9 |
 | per resource, client | 4 MiB | client scripting gets 32 MiB of B3 (150 MB extra RAM, [performance.md](performance.md)), and 8 concurrent client resources is the M6 target | initial, tune in M6 |
-| all resources, client | 32 MiB | 8 × 4 MiB ≈ 21% of 150 MB, leaving 118 MB for sync, net, world state and the rest | initial, tune in M6 |
-| baseline of one empty state | 0.5 MB | `lua/state_idle`, before the generated globals | measured |
+| all resources, client | 32 MiB, warned about | 8 × 4 MiB ≈ 21% of 150 MB, leaving 118 MB for sync, net, world state and the rest; about 50 empty resources fill it | initial, tune in M6 |
+| baseline of one empty state | 0.65 MB | with the generated globals, after the collection that follows its start | measured |
 
 A resource asks for a different cap in `[limits] memory_mb` (§8); the operator's `server.cfg` bounds
-the sum, and a request above the operator's cap fails at start rather than at the first allocation.
+that of each resource, and a request above it fails at start rather than at the first allocation. The
+totals refuse nothing: when the states together hold more, the log says so once, and what runs stays
+for the operator to decide. A state is collected once after its scripts ran, which gives back about a
+fifth of what an idle one holds.
 Exceeding the cap: the coroutine errors, the report is `memory limit exceeded (4 MiB)` with a trace,
 `memory_limit_exceeded` rises, and the resource is stopped after 3 occurrences in 60 s (initial: one
 hit is usually a spike, repeats are a leak).
@@ -699,10 +702,11 @@ undeclared event is a start error, not a runtime surprise.
 ### 7.3 Hot reload
 
 Developer mode only (`sv_dev_mode 1`, which is the default until `server.cfg` says `0`). A thread
-(`sixm_resources::Watcher`) looks at the folder of each started resource 20 times a second. It compares
+(`sixm_resources::Watcher`) looks at the folder of each started resource twice a second. It compares
 names, sizes and times instead of asking the system for events, which get lost on network folders and in
 containers, and it needs no dependency. A change debounces 200 ms (a save that writes three files restarts
-once), then that resource restarts, at most once in 500 ms. The log says `phone reloaded in 41 ms`. Rules:
+once), which in practice is until the next look finds nothing new, so a save is answered within about a
+second. Then that resource restarts, at most once in 500 ms. The log says `phone reloaded in 41 ms`. Rules:
 
 - the scripts are compiled, and the manifest, the trust and the grants checked, before anything stops. A
   mistake found there leaves the running instance alone, with its threads and its state. The log has the
@@ -2368,8 +2372,8 @@ before they are filled in, with the build id and the layer.
    (`tests/memory_cap.rs`). Luau has no `__gc`.
 4. Answered: the interrupt fires in every coroutine, also one of `coroutine.wrap`
    (`tests/cpu_budget.rs`).
-5. Answered in part: an empty state holds 0.5 MB before the generated globals, so 8 client resources
-   start with 4 of their 32 MiB.
+5. Answered in part: an empty state holds 0.65 MB, so 8 client resources
+   start with 5 of their 32 MiB.
 6. Does the candidate `wit-parser` accept one package spread over a directory with a single `package`
    declaration, function types as parameters (`func(payload) -> ()`), and the `use types.{…}` form used
    in part 2? Unverified; settled by the first codegen commit.
