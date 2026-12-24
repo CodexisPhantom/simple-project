@@ -185,50 +185,16 @@ impl<'a> BitReader<'a> {
             });
         }
 
-        if self.bit_pos.is_multiple_of(8) {
-            let byte_index = self.bit_pos / 8;
-            let value = match bits {
-                8 => Some(u32::from(self.bytes[byte_index])),
-                16 => Some(u32::from(u16::from_le_bytes([
-                    self.bytes[byte_index],
-                    self.bytes[byte_index + 1],
-                ]))),
-                24 => Some(
-                    u32::from(self.bytes[byte_index])
-                        | (u32::from(self.bytes[byte_index + 1]) << 8)
-                        | (u32::from(self.bytes[byte_index + 2]) << 16),
-                ),
-                32 => Some(u32::from_le_bytes([
-                    self.bytes[byte_index],
-                    self.bytes[byte_index + 1],
-                    self.bytes[byte_index + 2],
-                    self.bytes[byte_index + 3],
-                ])),
-                _ => None,
-            };
-            if let Some(value) = value {
-                self.bit_pos += width;
-                return Ok(value);
-            }
-        }
-
-        let mut result = 0u32;
-        let mut shift = 0u32;
-        let mut remaining_bits = bits;
-        let mut pos = self.bit_pos;
-        while remaining_bits > 0 {
-            let byte_index = pos / 8;
-            let bit_offset = (pos % 8) as u8;
-            let take = remaining_bits.min(8 - bit_offset);
-            let mask = bit_mask(take) as u8;
-            let chunk = (self.bytes[byte_index] >> bit_offset) & mask;
-            result |= u32::from(chunk) << shift;
-            shift += u32::from(take);
-            remaining_bits -= take;
-            pos += usize::from(take);
-        }
-        self.bit_pos = pos;
-        Ok(result)
+        // Eight bytes at once: a field of 32 bits that starts inside a byte spans at most five.
+        let tail = &self.bytes[self.bit_pos / 8..];
+        let word = tail.first_chunk().copied().unwrap_or_else(|| {
+            let mut word = [0; 8];
+            word[..tail.len()].copy_from_slice(tail);
+            word
+        });
+        let value = (u64::from_le_bytes(word) >> (self.bit_pos % 8)) as u32 & bit_mask(bits);
+        self.bit_pos += width;
+        Ok(value)
     }
 
     /// Reads `bits` bits and sign-extends them from two's complement to `i32`.
