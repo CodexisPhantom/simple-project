@@ -110,6 +110,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: No wall clock below the apps
         run: cargo run --package xtask --profile ci --locked -- lints
+      # Fails when a dependency has no license text, or the committed file is not the one of Cargo.lock.
+      - name: License texts of the dependencies
+        run: cargo run --package xtask --profile ci --locked -- licenses --check
 
   database:
     name: services with a database

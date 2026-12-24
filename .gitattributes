@@ -8,3 +8,5 @@ crates/core/resources/templates/** text eol=lf
 data/builds/** text eol=lf
 crates/core/central/migrations/** text eol=lf
 ops/** text eol=lf
+THIRD_PARTY_LICENSES.txt text eol=lf
+licenses/** text eol=lf
