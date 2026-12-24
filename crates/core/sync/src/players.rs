@@ -413,26 +413,47 @@ impl Players {
                 outflow.snapshots_skipped += 1;
                 continue;
             }
-            // What the player simulates itself comes back in the echo.
-            let states = &self.states;
-            let remote = |(entity, _): &&(EntityId, _)| states.simulator(*entity) != Some(client);
+            let (every, seq) = (
+                self.config.interest.far_every.max(1),
+                player.builder.next_seq(),
+            );
+            let baseline = player.ring.newest_acked_like(seq, every);
+            let (states, ring) = (&self.states, &player.ring);
+            let held = baseline.and_then(|seq| ring.baseline(seq));
+            // Those that are far have their turn by slot, so that each snapshot gets its share.
+            let is_due = |&(&(entity, handle), &is_far): &(&(EntityId, Option<_>), &bool)| {
+                let row = states.get(entity);
+                // What the player simulates itself comes back in the echo.
+                if row.is_some_and(|row| row.simulator == Some(client)) {
+                    return false;
+                }
+                let turn = u32::from(seq.0).wrapping_add(entity.index());
+                turn.is_multiple_of(u32::from(every))
+                    || !is_far
+                        && handle.zip(row).is_none_or(|(handle, row)| {
+                            ring.is_ready(handle, &row.state, seq, held, every)
+                        })
+            };
             self.entities.clear();
-            self.entities
-                .extend(player.interest.named().iter().filter(remote));
+            let interest = &player.interest;
+            let due = interest
+                .named()
+                .iter()
+                .zip(interest.is_far())
+                .filter(is_due);
+            self.entities.extend(due.map(|(&named, _)| named));
             let view = View {
                 states,
                 occupants: &self.occupants,
                 entities: &self.entities,
                 handles: &player.handles,
             };
-            let header = player.builder.begin(now, player.ring.newest_acked());
-            let baseline = header.baseline.and_then(|seq| player.ring.baseline(seq));
-            let written =
-                player
-                    .builder
-                    .write_datagrams(&header, &view, room, baseline, |datagram| {
-                        send(client, datagram)
-                    });
+            let header = player.builder.begin(now, baseline);
+            let written = player
+                .builder
+                .write_datagrams(&header, &view, room, held, |datagram| {
+                    send(client, datagram)
+                });
             debug_assert!(written.is_ok(), "{written:?}");
             let stats = written.unwrap_or_default();
             player.budget.sent(stats.bytes);

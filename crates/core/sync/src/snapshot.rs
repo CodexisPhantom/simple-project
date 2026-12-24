@@ -81,6 +81,11 @@ impl SnapshotBuilder {
         }
     }
 
+    /// The sequence [`begin`](Self::begin) gives next.
+    pub fn next_seq(&self) -> SnapshotSeq {
+        self.next
+    }
+
     /// The header of the next snapshot, encoded against `baseline` or in full without one.
     pub fn begin(&mut self, tick: Tick, baseline: Option<SnapshotSeq>) -> SnapshotHeader {
         let seq = self.next;
