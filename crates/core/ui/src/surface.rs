@@ -5,19 +5,45 @@ mod record;
 
 use sixm_telemetry::MonotonicUs;
 
-use crate::backend::{CefInstallInfo, CssRect, PageFailure, UiBackend, UiEvent};
+use crate::backend::{CefInstallInfo, CssRect, CssSize, PageFailure, UiBackend, UiEvent};
 use crate::bridge::{Bridge, CallbackError, Envelope, Reply};
-use crate::config::UiConfig;
+use crate::config::{CursorMode, UiConfig};
 use crate::error::Result;
+use crate::focus::{Focus, InputRouter};
+use crate::input::{Point, UiInput};
 use crate::lifecycle::{Lifecycle, Step, UiState};
 use crate::page::{PageDescriptor, PageId, UiPage};
 use record::Record;
+
+/// Why a page has no focus although its script asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusLoss {
+    /// The player holds Escape, or did so a moment ago.
+    Escape,
+    /// The page does not answer.
+    Unresponsive,
+    /// The page is gone, the input cannot be taken, or something else took the focus.
+    Revoked,
+}
+
+impl FocusLoss {
+    /// The reason that scripts get.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Escape => "escape",
+            Self::Unresponsive => "unresponsive",
+            Self::Revoked => "revoked",
+        }
+    }
+}
 
 /// What the script of a resource has to hear about its page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiNotice {
     /// The page asks something: always a [`UiEvent::Callback`].
     Asked(UiEvent),
+    /// `ui:focus_lost`: the keyboard went back to the game without the script asking.
+    FocusLost(PageId, FocusLoss),
     /// `ui:bridge_overloaded`: too much was dropped.
     Overloaded(PageId),
     /// `ui:page_crashed`: the page is loaded again, and knows nothing any more.
@@ -36,6 +62,11 @@ pub struct UiService {
     install: Option<CefInstallInfo>,
     /// Where a page is: all of the picture.
     area: CssRect,
+    /// Pixels of the window per CSS pixel.
+    scale: f32,
+    focus: Focus,
+    /// Where the mouse is while a page has it, in pixels of the window.
+    pointer: Point,
     bridge: Bridge,
     lifecycle: Lifecycle,
     records: Vec<Record>,
@@ -60,6 +91,9 @@ impl UiService {
             backend,
             install,
             area,
+            scale: 1.0,
+            focus: Focus::default(),
+            pointer: Point::default(),
             bridge: Bridge::new(&config),
             lifecycle: Lifecycle::new(&config),
             config,
@@ -115,6 +149,10 @@ impl UiService {
         };
         self.replies.extend(self.bridge.close(page));
         self.answer();
+        // Its script is gone: nobody is told.
+        if self.focus.holder() == Some(page) {
+            self.release_focus();
+        }
         self.notices.retain(|notice| notice.page() != page);
         self.unload(index);
         self.records.remove(index);
@@ -145,11 +183,108 @@ impl UiService {
             record.page.set_visible(visible);
             record.hidden = (!visible).then_some(now);
         }
+        // A page that nobody sees does not keep the keyboard.
+        if !visible && self.focus.holder() == Some(page) {
+            self.release_focus();
+        }
         if visible {
             self.need_backend(now);
         }
         if self.state() == UiState::Running {
             self.apply(index);
+        }
+    }
+
+    /// The hook that takes the input from the game. Without one a page gets the focus and no input.
+    pub fn set_input_router(&mut self, router: Box<dyn InputRouter>) {
+        self.focus.set_router(router);
+    }
+
+    /// Gives the keyboard and the mouse to a page, or takes them back from it. Another page that had
+    /// them loses them. The game keeps its input until the page is shown and loaded.
+    pub fn set_focus(&mut self, page: PageId, has_focus: bool, has_cursor: bool, now: MonotonicUs) {
+        if !has_focus {
+            if self.focus.holder() == Some(page) {
+                self.release_focus();
+            }
+            return;
+        }
+        let is_dead = |record: &Record| record.has_failed();
+        if self.state() == UiState::Failed || self.record(page).is_none_or(is_dead) {
+            return;
+        }
+        if self.focus.is_blocked(now) {
+            self.notices
+                .push(UiNotice::FocusLost(page, FocusLoss::Escape));
+            return;
+        }
+        if self.focus.holder() != Some(page) {
+            self.revoke_focus();
+            self.pointer = Point::new(
+                self.area.width * self.scale / 2.0,
+                self.area.height * self.scale / 2.0,
+            );
+        }
+        self.focus.grant(page, has_cursor);
+        self.take_input(now);
+    }
+
+    /// Takes the focus from whoever has it, who is told. For what is above all pages, such as a
+    /// console of the client.
+    pub fn revoke_focus(&mut self) {
+        if let Some(page) = self.focus.holder() {
+            self.lose_focus(page, FocusLoss::Revoked);
+        }
+    }
+
+    /// The page that has the focus, or gets it as soon as it is there.
+    pub fn focus(&self) -> Option<PageId> {
+        self.focus.holder()
+    }
+
+    /// Where to draw a cursor, in pixels of the window: nowhere unless a page that asked for one has
+    /// the input and the configuration leaves it to us.
+    pub fn cursor(&self) -> Option<Point> {
+        let asked = self.focus.captured().is_some_and(|(_, cursor)| cursor);
+        (asked && self.config.cursor == CursorMode::Drawn).then_some(self.pointer)
+    }
+
+    /// Where the mouse is, in pixels of the window.
+    pub fn pointer(&self) -> Point {
+        self.pointer
+    }
+
+    /// Moves the mouse by so many pixels of the window, inside of it, and says where it is now.
+    pub fn move_pointer(&mut self, dx: i32, dy: i32) -> Point {
+        let moved = |at: f32, by: i32, size: f32| {
+            (at + by as f32).clamp(0.0, (size * self.scale - 1.0).max(0.0))
+        };
+        self.pointer = Point::new(
+            moved(self.pointer.x, dx, self.area.width),
+            moved(self.pointer.y, dy, self.area.height),
+        );
+        self.pointer
+    }
+
+    /// Takes what the player did, with places in pixels of the window, for the page that has the
+    /// input. Without one it is nobody's.
+    pub fn input(&mut self, input: UiInput) {
+        let Some((page, _)) = self.focus.captured() else {
+            return;
+        };
+        if let Some(input) = input.on_page(self.scale, self.area)
+            && let Err(error) = self.backend.send_input(page, input)
+        {
+            tracing::debug!(%page, %error, "an input is lost");
+        }
+    }
+
+    /// The window has another size, or other pixels per CSS pixel.
+    pub fn resize(&mut self, viewport: CssSize, scale: f32) {
+        self.area = CssRect::new(0.0, 0.0, viewport.width, viewport.height);
+        self.scale = scale;
+        if let Err(error) = self.backend.resize(viewport, scale) {
+            tracing::warn!(%error, "the pages keep their size");
         }
     }
 
@@ -216,6 +351,14 @@ impl UiService {
     /// Takes what the backend saw since the last frame, and does what has become due. `notices` gets
     /// what scripts have to hear, in order.
     pub fn tick(&mut self, now: MonotonicUs, notices: &mut Vec<UiNotice>) {
+        // Before anything a page or the backend says: this is the player's way out.
+        if self.focus.escape_held(now)
+            && let Some(page) = self.focus.holder()
+        {
+            let resource = self.owner(page);
+            tracing::info!(resource, "the player held Escape and has the keyboard back");
+            self.lose_focus(page, FocusLoss::Escape);
+        }
         let mut events = std::mem::take(&mut self.events);
         if let Err(error) = self.backend.drain_events(&mut events) {
             tracing::warn!(%error, "no events of pages");
@@ -231,6 +374,14 @@ impl UiService {
             Step::Nothing => {}
             Step::Drain => self.drain(),
             Step::GiveUp => self.fail("the host page did not load in time"),
+        }
+        self.take_input(now);
+        if self.focus.is_expired(now)
+            && let Some(page) = self.focus.holder()
+        {
+            let resource = self.owner(page);
+            tracing::warn!(resource, "the page does not answer and loses the keyboard");
+            self.lose_focus(page, FocusLoss::Unresponsive);
         }
         self.bridge.expire(now, &mut self.replies);
         self.answer();
@@ -265,8 +416,12 @@ impl UiService {
             UiEvent::PageFailed { page, reason } => self.fail_page(page, reason),
             UiEvent::Crashed { page } => self.page_crashed(page, now),
             UiEvent::Callback { .. } => self.notices.push(UiNotice::Asked(event)),
+            UiEvent::FocusRenewed { page } => self.focus.renew(page, now),
             // The backend counts them.
-            UiEvent::PageLoaded { .. } | UiEvent::CpuPaintDropped { .. } => {}
+            UiEvent::PageLoaded { .. }
+            | UiEvent::CpuPaintDropped { .. }
+            // Nothing draws the pages yet (#147).
+            | UiEvent::Painted { .. } => {}
         }
     }
 
@@ -351,6 +506,7 @@ impl UiService {
         }
         record.set_loaded(false);
         let page = record.page.id();
+        self.lose_focus(page, FocusLoss::Revoked);
         if let Err(error) = self.backend.destroy_page(page) {
             tracing::warn!(%page, %error, "a page stays");
         }
@@ -405,6 +561,7 @@ impl UiService {
             return self.fail("the host page crashed");
         }
         tracing::warn!("the host page crashed and is loaded again");
+        self.revoke_focus();
         for record in &mut self.records {
             if record.page.is_materialized() {
                 record.set_loaded(false);
@@ -430,6 +587,51 @@ impl UiService {
         self.notices.extend(told);
     }
 
+    /// Takes the input from the game for a lease that waits for its page to be there.
+    fn take_input(&mut self, now: MonotonicUs) {
+        let Some(page) = self.focus.holder() else {
+            return;
+        };
+        let is_there =
+            |it: &Record| it.page.is_visible() && it.page.is_materialized() && !it.has_failed();
+        if !self.record(page).is_some_and(is_there) {
+            return;
+        }
+        match self.focus.capture(now) {
+            Ok(false) => {}
+            Ok(true) => self.tell_focus(Some(page)),
+            Err(error) => {
+                tracing::warn!(%page, %error, "a page does not get the keyboard");
+                self.notices
+                    .push(UiNotice::FocusLost(page, FocusLoss::Revoked));
+            }
+        }
+    }
+
+    /// The focus of `page` ends, without its script having asked.
+    fn lose_focus(&mut self, page: PageId, why: FocusLoss) {
+        if self.focus.holder() == Some(page) {
+            self.release_focus();
+            self.notices.push(UiNotice::FocusLost(page, why));
+        }
+    }
+
+    fn owner(&self, page: PageId) -> Option<&str> {
+        self.page(page).map(UiPage::resource)
+    }
+
+    fn release_focus(&mut self) {
+        if self.focus.release() {
+            self.tell_focus(None);
+        }
+    }
+
+    fn tell_focus(&mut self, page: Option<PageId>) {
+        if let Err(error) = self.backend.set_focus(page) {
+            tracing::warn!(%error, "the browser keeps its focus");
+        }
+    }
+
     fn answer(&mut self) {
         for Reply { page, seq, body } in self.replies.drain(..) {
             if let Err(error) = self.backend.reply(page, seq, &body) {
@@ -452,6 +654,7 @@ impl UiNotice {
     pub fn page(&self) -> PageId {
         match self {
             Self::Asked(UiEvent::Callback { page, .. })
+            | Self::FocusLost(page, _)
             | Self::Overloaded(page)
             | Self::Crashed(page)
             | Self::Failed(page, _)

@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use sixm_game_api::{Error, Input, InputEvent, Result};
+use sixm_game_api::{Error, Input, InputEvent, Key, Result};
 
 use super::{Subscription, subscribe};
 
@@ -40,6 +40,11 @@ impl Input for HookedInput {
         super::captured()
     }
 
+    fn is_down(&self, key: Key) -> bool {
+        // The high bit, through the trampoline: the game itself is told that nothing is held.
+        super::poll_real_async_key_state(i32::from(key.0)) < 0
+    }
+
     fn drain(&self, out: &mut Vec<InputEvent>) -> usize {
         self.sink().as_mut().map_or(0, |sink| sink.drain(out))
     }
@@ -48,8 +53,6 @@ impl Input for HookedInput {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::Ordering;
-
-    use sixm_game_api::Key;
 
     use super::super::{INSTALLED, ReleaseTrigger, TEST_LOCK, producer, release};
     use super::*;

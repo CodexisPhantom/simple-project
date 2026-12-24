@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use crate::backend::{CefInstallInfo, CssRect, CssSize, UiBackend, UiEvent};
 use crate::config::UiConfig;
 use crate::error::Result;
+use crate::input::UiInput;
 use crate::page::{PageDescriptor, PageId};
 
 /// One backend call recorded by [`MockBackend`].
@@ -59,6 +60,18 @@ pub enum RecordedCall {
         seq: u32,
         /// Body of the response.
         body: Vec<u8>,
+    },
+    /// [`UiBackend::set_focus`] was called.
+    Focus {
+        /// The page that has it now.
+        page: Option<PageId>,
+    },
+    /// [`UiBackend::send_input`] was called.
+    Input {
+        /// The focused page.
+        page: PageId,
+        /// What it got.
+        input: UiInput,
     },
     /// [`UiBackend::set_frame_rate`] was called.
     SetFrameRate {
@@ -183,6 +196,16 @@ impl UiBackend for MockBackend {
             seq,
             body: body.to_vec(),
         });
+        Ok(())
+    }
+
+    fn set_focus(&mut self, page: Option<PageId>) -> Result<()> {
+        self.calls.push(RecordedCall::Focus { page });
+        Ok(())
+    }
+
+    fn send_input(&mut self, page: PageId, input: UiInput) -> Result<()> {
+        self.calls.push(RecordedCall::Input { page, input });
         Ok(())
     }
 

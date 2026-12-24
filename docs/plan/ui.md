@@ -347,13 +347,25 @@ function, taking the same two booleans.
   `SendMouseWheelEvent` and `ImeSetComposition`/`ImeCommitText`. Mouse coordinates are window client
   pixels → CSS pixels of the focused page: divide by the device scale factor, subtract the page rect.
 - **Release.** Release happens on: the page calling `SetNuiFocus(false, false)`, the resource stopping,
-  disconnection, the dev console opening, focus moving to another page.
-- **Anti-lockout.** A page can hang, and a captured keyboard would then trap the player. The host
-  page (SixM's, not the resource's) renews the lease every 1 s and the lease expires after 3 missed
-  renewals; the host frame is a different origin and normally a different renderer, so a hung
-  resource script does not block renewal. Expiry force-releases, logs, and fires
-  `ui:focus_lost` to the resource. Three seconds is three renewal periods, about 180 frame
-  intervals at 60 fps, so no slow frame can trip it.
+  disconnection, the dev console opening, focus moving to another page, and the page being hidden or
+  unloaded. `ui:focus_lost` tells a resource of each that its script did not ask for.
+- **The input is taken only for a page that is there.** `SetNuiFocus` before the page is shown and
+  loaded leaves the game its input until it is.
+- **Anti-lockout.** A page can hang, and a captured keyboard would then trap the player. Only the
+  focused page itself renews the lease, every 1 s, from its own main thread; the host page does not
+  renew for it. So a page that hangs stops renewing while the host page and the browser run on, and a
+  dead browser renews nothing either. The lease expires after 3 missed renewals: force release, log,
+  and `ui:focus_lost` to the resource. The backend raises `UiEvent::FocusRenewed` for what the page
+  sends, and never in its place. Three seconds is three renewal periods, about 180 frame intervals at
+  60 fps, so no slow frame can trip it.
+- **Escape.** A page that renews without end, or a helper that renews for it, would still keep the
+  keyboard. So holding Escape for 2 s always gives keyboard and mouse back to the game: force
+  release, log, `ui:focus_lost` with reason `escape`, and every focus request is refused (with the
+  same event) until 5 s have passed without the key being held that long, so the player can open the
+  game's menu and leave. The client decides this itself, before anything a page or the backend says:
+  it reads the key's state from the input hook at each frame, not the queued events (a release drops
+  the queue, and the key-up with it), and not key repeat. The page gets Escape like any key, so a
+  short press keeps its meaning. No setting and no script turns this off.
 - **Cursor.** With `ui.cursor = "drawn"` (initial) the composite draws a built-in cursor texture as
   the last quad, so the cursor is never behind the game's own and never flickers with the layer's
   menu handling. `"os"` hands the window cursor to the normal OS path for people who prefer it, at the
@@ -430,6 +442,7 @@ What scripts hear of all this, each event for the resource whose page it is:
 | `ui:page_crashed` | the page is loaded again and has lost its state | – |
 | `ui:page_failed` | the page is gone until its resource restarts | `crashed`, `not_found`, `capability_denied`, `load_error`, `unavailable` |
 | `ui:unavailable` | no page of any resource is loaded | `idle`: showing one brings them back; `failed`: nothing does |
+| `ui:focus_lost` | the keyboard went back to the game without the script asking (§7) | `escape`, `unresponsive`, `revoked` |
 | `ui:bridge_overloaded` | §6 | – |
 
 A message for a page that is shown but not loaded yet waits for it, at most 64 of them. After **Failed**
@@ -550,7 +563,8 @@ page's content. Neither side translates the other's strings.
   handling (§4) so text renders at the right size on every display. `postMessage` and callbacks
   carry UTF-8 JSON; no encoding conversion is applied to page strings.
 - **Focus basics (§7).** One page holds focus and the cursor at a time; key events go only to the
-  focused page; focus release is forced by the 3 s lease expiry and announced as `ui:focus_lost`.
+  focused page; focus release is forced by the 3 s lease expiry or by holding Escape for 2 s, and
+  announced as `ui:focus_lost`.
   The platform guarantees the focused page *receives* Tab, Shift+Tab, arrows, Enter and Esc — it
   does not decide what they *do* inside the page.
 
@@ -657,6 +671,7 @@ crates/adapters/host/src/
   present/dev_tools.rs  egui mesh upload and triangle pipeline (feature `dev-tools`)
   input.rs              detours on the game's key/mouse polling, capture switch
   input/capture.rs      forwarding decision: game, UI sink, or nobody
+  ../benches/input_route.rs  cost of that decision, at most 100 ns an event (Windows)
 ```
 
 `apps/client/src/lib.rs` wires them: `sixm_host::worker` installs the hooks, builds
@@ -673,6 +688,8 @@ pub trait UiBackend: Send {
     fn set_visible(&mut self, page: PageId, visible: bool, rect: CssRect, z: u8) -> Result<()>;
     fn send_message(&mut self, page: PageId, payload: &[u8]) -> Result<u32>;
     fn reply(&mut self, page: PageId, seq: u32, body: &[u8]) -> Result<()>;
+    fn set_focus(&mut self, page: Option<PageId>) -> Result<()>; // default: nothing
+    fn send_input(&mut self, page: PageId, input: UiInput) -> Result<()>; // default: nothing
     fn set_frame_rate(&mut self, fps: u32) -> Result<()>;
     fn resize(&mut self, viewport: CssSize, scale: f32) -> Result<()>;
     fn drain_events(&mut self, out: &mut Vec<UiEvent>) -> Result<usize>;
@@ -686,8 +703,13 @@ pub enum UiEvent {
     PageFailed { page: PageId, reason: PageFailure },
     Callback { page: PageId, seq: u32, name: CallbackName, payload: Payload },
     Crashed { page: PageId },
+    FocusRenewed { page: PageId },
     CpuPaintDropped { page: PageId },
+    Painted { page: PageId, paint: Paint },
 }
+// A shared texture: cached by `texture`, never by `handle`, whose value Windows uses again. The
+// backend closes the handle; the host keeps at most the current and the previous one of a page open.
+pub struct Paint { pub texture: TextureToken, pub handle: u32, pub number: u32 }
 
 // crates/core/ui/src/frame.rs
 #[repr(transparent)] pub struct TextureToken(NonZeroU64);
@@ -702,7 +724,12 @@ impl UiService {
     pub fn resource_stopped(&mut self, page: PageId);
     pub fn disconnected(&mut self);
     pub fn set_visible(&mut self, page: PageId, visible: bool, now: MonotonicUs);
-    pub fn set_focus(&mut self, page: Option<PageId>, cursor: bool) -> Result<()>;
+    pub fn set_input_router(&mut self, router: Box<dyn InputRouter>);
+    pub fn set_focus(&mut self, page: PageId, has_focus: bool, has_cursor: bool, now: MonotonicUs);
+    pub fn revoke_focus(&mut self);
+    pub fn input(&mut self, input: UiInput); // places in window pixels
+    pub fn move_pointer(&mut self, dx: i32, dy: i32) -> Point;
+    pub fn cursor(&self) -> Option<Point>; // where to draw one
     pub fn send_message(&mut self, page: PageId, payload: &[u8], now: MonotonicUs) -> Result<(), CallbackError>;
     pub fn request(&mut self, host: &str, name: &str, body: &[u8], now: MonotonicUs) -> Result<UiEvent, CallbackError>;
     pub fn complete_callback(&mut self, page: PageId, seq: u32, answer: Result<&[u8], CallbackError>);
@@ -716,10 +743,10 @@ pub trait FrameSource: Send + Sync {
     fn take_latest(&self, out: &mut CompositeFrame) -> bool;
 }
 
-// crates/core/ui/src/input.rs
-pub trait InputRouter: Send + Sync {
-    fn set_capture(&self, captured: bool) -> Result<()>;
-    fn push(&self, input: UiInput) -> bool;
+// crates/core/ui/src/focus.rs — implemented by sixm-client-core over `Game::input()`
+pub trait InputRouter: Send {
+    fn set_capture(&mut self, captured: bool) -> Result<()>;
+    fn escape_down(&mut self) -> bool; // the key's state, also while captured
 }
 
 // crates/adapters/ui-cef/src/lib.rs
@@ -808,12 +835,13 @@ counted in §8.
 
 **Focus capture and release.**
 
-1. Script calls `SetNuiFocus(true, true)`. `UiService` grants the lease, records the
-   page, tells `CefBrowserHost::SetFocus(true)`, and calls `InputRouter::set_capture(true)`.
+1. Script calls `SetNuiFocus(true, true)`. `UiService` grants the lease and records the page; as
+   soon as that page is shown and loaded it calls `InputRouter::set_capture(true)` and
+   `UiBackend::set_focus`.
 2. The input hook stops forwarding keys and mouse buttons to the game and forwards `UiInput` to
    `CefBackend` → `SendKeyEvent`/`SendMouseClickEvent`/`SendMouseMoveEvent`; the composite draws the
    cursor quad last.
-3. The host page renews the lease every 1 s; three missed renewals (3 s) force release.
+3. The focused page renews the lease every 1 s; three missed renewals (3 s) force release.
 4. Release: `SetNuiFocus(false, false)` → capture off, the hook passes everything to the game again, cursor
    quad stops being drawn, and one `blur` goes to the page.
 5. Failure cases: capture while the game is in one of the layer's menus → those menu keys are

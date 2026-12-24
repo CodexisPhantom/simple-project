@@ -5,14 +5,14 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use sixm_client_core::ClientScripts;
 use sixm_game_api::fake::FakeGame;
-use sixm_game_api::{ModelKey, Vec3};
+use sixm_game_api::{Game, InputEvent, Key, ModelKey, Vec3};
 use sixm_resources::Manifest;
 use sixm_scripting::{Config, Script};
 use sixm_security::{Capability, CapabilitySet, Grant, ResourceId};
 use sixm_telemetry::VirtualClock;
 use sixm_ui::{
-    CallbackError, CefInstallInfo, CssRect, CssSize, MockBackend, PageDescriptor, PageId,
-    RecordedCall, Result, UiBackend, UiConfig, UiEvent,
+    CallbackError, CefInstallInfo, CssRect, CssSize, MockBackend, PageDescriptor, PageId, Point,
+    RecordedCall, Result, UiBackend, UiConfig, UiEvent, UiInput,
 };
 
 const MANIFEST: &str = r#"
@@ -82,6 +82,8 @@ forward! {
     set_visible(page: PageId, visible: bool, rect: CssRect, z: u8) -> Result<()>;
     send_message(page: PageId, payload: &[u8]) -> Result<u32>;
     reply(page: PageId, seq: u32, body: &[u8]) -> Result<()>;
+    set_focus(page: Option<PageId>) -> Result<()>;
+    send_input(page: PageId, input: UiInput) -> Result<()>;
     set_frame_rate(fps: u32) -> Result<()>;
     resize(viewport: CssSize, scale: f32) -> Result<()>;
     drain_events(out: &mut Vec<UiEvent>) -> Result<usize>;
@@ -186,7 +188,7 @@ fn a_script_shows_its_page_and_sends_what_is_declared() {
     assert_eq!(descriptor.resource, "panel");
     assert_eq!(descriptor.page, "ui/index.html");
     assert_eq!(descriptor.files, ["ui/index.html", "ui/app.js"]);
-    let RecordedCall::SendMessage { payload, .. } = &calls[2] else {
+    let RecordedCall::SendMessage { payload, .. } = &calls[3] else {
         panic!("{calls:?}");
     };
     let sent: Value = serde_json::from_slice(payload).expect("JSON");
@@ -201,7 +203,14 @@ fn a_script_shows_its_page_and_sends_what_is_declared() {
     };
     let shown: Vec<_> = calls.iter().filter_map(shown).collect();
     assert_eq!(shown, [true, false, true]);
-    assert_eq!(calls.len(), 5, "the page is made once: {calls:?}");
+    // The keyboard is taken for the shown page and given back when it is hidden.
+    let focus = |call: &RecordedCall| match call {
+        RecordedCall::Focus { page } => Some(page.is_some()),
+        _ => None,
+    };
+    let focus: Vec<_> = calls.iter().filter_map(focus).collect();
+    assert_eq!(focus, [true, false]);
+    assert_eq!(calls.len(), 7, "the page is made once: {calls:?}");
     for (name, why) in [("long", "it is no `show`: title: "), ("other", "text")] {
         let said = client.global(resource, name);
         assert!(
@@ -417,4 +426,98 @@ fn a_resource_that_is_not_granted_a_page_reaches_none() {
     client.frames(2);
     assert_eq!(client.global(resource, "denied"), "4");
     assert_eq!(client.mock.taken(), []);
+}
+
+#[test]
+fn a_page_that_stops_answering_gives_the_keyboard_back() {
+    let mut client = Client::new();
+    let resource = client.start(
+        r#"
+        lost = 0
+        AddEventHandler("ui:focus_lost", function() lost += 1 end)
+        SetNuiPageVisible(true)
+        SetNuiFocus(true, true)
+        "#,
+    );
+    client.frames(2);
+    assert!(client.game.input().captured());
+    let calls = client.mock.taken();
+    let Some(&RecordedCall::Focus { page: Some(page) }) = calls.last() else {
+        panic!("{calls:?}");
+    };
+
+    let renew = |client: &mut Client| {
+        let renewed = UiEvent::FocusRenewed { page };
+        client.mock.0.lock().expect("the mock").push_event(renewed);
+    };
+    for _ in 0..5 {
+        renew(&mut client);
+        client.frames(60);
+    }
+    client.game.push_event(InputEvent::KeyDown(Key(65)));
+    client
+        .game
+        .push_event(InputEvent::MouseMove { dx: 10, dy: -5 });
+    renew(&mut client);
+    client.frames(1);
+    assert!(client.game.input().captured());
+    let key = UiInput::Key {
+        code: 65,
+        down: true,
+    };
+    let moved = UiInput::Move {
+        at: Point::new(970.0, 535.0),
+    };
+    let expected = [key, moved].map(|input| RecordedCall::Input { page, input });
+    assert_eq!(client.mock.taken(), expected);
+
+    // The page hangs. The browser runs on: its host page and the rest still send.
+    let alive = |client: &mut Client| {
+        let mut mock = client.mock.0.lock().expect("the mock");
+        mock.push_event(UiEvent::PageLoaded { page: PageId::HOST });
+        mock.push_event(UiEvent::FocusRenewed { page: PageId::HOST });
+    };
+    for _ in 0..5 {
+        alive(&mut client);
+        client.frames(35);
+    }
+    assert!(client.game.input().captured(), "before the third miss");
+    client.frames(10);
+    assert!(!client.game.input().captured());
+    assert_eq!(client.mock.taken(), [RecordedCall::Focus { page: None }]);
+    assert_eq!(client.global(resource, "lost"), "1");
+}
+
+#[test]
+fn a_player_who_holds_escape_gets_the_keyboard_back_from_a_page_that_answers() {
+    let mut client = Client::new();
+    let resource = client.start(
+        r#"
+        lost = ""
+        AddEventHandler("ui:focus_lost", function(event) lost ..= event.reason end)
+        SetNuiPageVisible(true)
+        SetNuiFocus(true, true)
+        "#,
+    );
+    client.frames(2);
+    let calls = client.mock.taken();
+    let Some(&RecordedCall::Focus { page: Some(page) }) = calls.last() else {
+        panic!("{calls:?}");
+    };
+
+    client.game.push_event(InputEvent::KeyDown(Key(0x1B)));
+    for _ in 0..4 {
+        let renewed = UiEvent::FocusRenewed { page };
+        client.mock.0.lock().expect("the mock").push_event(renewed);
+        client.frames(35);
+    }
+    assert!(!client.game.input().captured());
+    assert_eq!(client.global(resource, "lost"), "escape");
+    // The page had the press like any other one.
+    let press = UiInput::Key {
+        code: 0x1B,
+        down: true,
+    };
+    let taken = client.mock.taken();
+    assert!(taken.contains(&RecordedCall::Input { page, input: press }));
 }

@@ -7,6 +7,11 @@ use crate::Result;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Key(pub u16);
 
+impl Key {
+    /// Escape, by its Windows virtual-key code.
+    pub const ESCAPE: Self = Self(0x1B);
+}
+
 /// A mouse button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MouseButton {
@@ -55,6 +60,9 @@ pub trait Input: Send + Sync {
     fn release(&self) -> Result<()>;
     /// Whether input is currently captured.
     fn captured(&self) -> bool;
+    /// Whether `key` is held now, read from the keyboard and not from the events: also while the
+    /// input is captured, and right even when the event of a release never came.
+    fn is_down(&self, key: Key) -> bool;
     /// Appends at most `out.capacity() - out.len()` pending events to `out`,
     /// without clearing its existing contents or reallocating, and returns the
     /// number appended.

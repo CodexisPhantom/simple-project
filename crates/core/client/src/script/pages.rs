@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use sixm_game_api::{Game, Input, InputEvent, Key, MouseButton};
 use sixm_scripting::api::{
     self, CallbackId, Caller, ErrorKind, HandlerId, HostError, HostResult, Scalar, Ui,
 };
@@ -11,7 +12,8 @@ use sixm_scripting::{LuaHost, ScriptBackend, Ticket};
 use sixm_security::ResourceId;
 use sixm_telemetry::Clock;
 use sixm_ui::{
-    CallbackError, CallbackName, PageDescriptor, PageId, UiEvent, UiNotice, UiService, UiState,
+    CallbackError, CallbackName, InputRouter, PageDescriptor, PageId, UiEvent, UiInput, UiNotice,
+    UiService, UiState,
 };
 
 use super::game::GameApi;
@@ -21,6 +23,28 @@ const OVERLOADED: &str = "ui:bridge_overloaded";
 const CRASHED: &str = "ui:page_crashed";
 const FAILED: &str = "ui:page_failed";
 const UNAVAILABLE: &str = "ui:unavailable";
+const FOCUS_LOST: &str = "ui:focus_lost";
+
+/// Events of the input taken in one frame.
+const MAX_INPUT: usize = 256;
+
+/// The input hook of the game, as the pages take it over.
+pub(super) struct Hook(pub Arc<dyn Game>);
+
+impl InputRouter for Hook {
+    fn set_capture(&mut self, captured: bool) -> sixm_ui::Result<()> {
+        let input = self.0.input();
+        let done = match captured {
+            true => input.capture(),
+            false => input.release(),
+        };
+        done.map_err(|error| sixm_ui::Error::Backend(error.to_string()))
+    }
+
+    fn escape_down(&mut self) -> bool {
+        self.0.input().is_down(Key::ESCAPE)
+    }
+}
 
 /// The pages of the resources that run.
 pub(super) struct Pages {
@@ -29,6 +53,7 @@ pub(super) struct Pages {
     pages: Vec<Open>,
     asked: Vec<Asked>,
     notices: Vec<UiNotice>,
+    input: Vec<InputEvent>,
 }
 
 struct Open {
@@ -77,6 +102,7 @@ fn describe(caller: &Caller) -> HostResult<PageDescriptor> {
 fn event_of(notice: &UiNotice) -> Option<(&'static str, Option<&'static str>)> {
     match notice {
         UiNotice::Asked(_) => None,
+        UiNotice::FocusLost(_, why) => Some((FOCUS_LOST, Some(why.code()))),
         UiNotice::Overloaded(_) => Some((OVERLOADED, None)),
         UiNotice::Crashed(_) => Some((CRASHED, None)),
         UiNotice::Failed(_, reason) => Some((FAILED, Some(reason.code()))),
@@ -93,6 +119,7 @@ impl Pages {
             pages: Vec::new(),
             asked: Vec::new(),
             notices: Vec::new(),
+            input: Vec::with_capacity(MAX_INPUT),
         }
     }
 
@@ -138,6 +165,51 @@ impl Pages {
         })
     }
 
+    fn focus(&mut self, caller: &Caller, has_focus: bool, has_cursor: bool) -> HostResult<()> {
+        let index = self.of(caller)?;
+        let now = self.clock.monotonic_us();
+        let page = self.pages[index].id;
+        self.service.set_focus(page, has_focus, has_cursor, now);
+        Ok(())
+    }
+
+    /// Hands what the hook took from the game to the page that has the input.
+    fn pass_input(&mut self, input: &dyn Input) {
+        let mut events = std::mem::take(&mut self.input);
+        input.drain(&mut events);
+        for event in events.drain(..) {
+            let taken = self.taken(event);
+            self.service.input(taken);
+        }
+        self.input = events;
+    }
+
+    fn taken(&mut self, event: InputEvent) -> UiInput {
+        let at = self.service.pointer();
+        let key = |Key(code), down| UiInput::Key { code, down };
+        let button = |button, down| UiInput::Button {
+            button: match button {
+                MouseButton::Left => sixm_ui::MouseButton::Left,
+                MouseButton::Right => sixm_ui::MouseButton::Right,
+                MouseButton::Middle => sixm_ui::MouseButton::Middle,
+                MouseButton::Back => sixm_ui::MouseButton::Back,
+                MouseButton::Forward => sixm_ui::MouseButton::Forward,
+            },
+            down,
+            at,
+        };
+        match event {
+            InputEvent::KeyDown(code) => key(code, true),
+            InputEvent::KeyUp(code) => key(code, false),
+            InputEvent::MouseButtonDown(it) => button(it, true),
+            InputEvent::MouseButtonUp(it) => button(it, false),
+            InputEvent::MouseMove { dx, dy } => UiInput::Move {
+                at: self.service.move_pointer(dx, dy),
+            },
+            InputEvent::MouseWheel { delta } => UiInput::Wheel { delta, at },
+        }
+    }
+
     fn show(&mut self, caller: &Caller, visible: bool) -> HostResult<()> {
         let index = self.of(caller)?;
         let now = self.clock.monotonic_us();
@@ -162,7 +234,8 @@ impl Pages {
     }
 
     /// Takes what happened to the pages since the last frame.
-    pub fn begin(&mut self, host: &mut LuaHost) {
+    pub fn begin(&mut self, host: &mut LuaHost, input: &dyn Input) {
+        self.pass_input(input);
         let mut notices = std::mem::take(&mut self.notices);
         self.service.tick(self.clock.monotonic_us(), &mut notices);
         for notice in notices.drain(..) {
@@ -293,10 +366,9 @@ impl Ui for GameApi {
         Ok(())
     }
 
-    /// Nobody can hold the keyboard yet: the lease of ui.md §7 comes with the input hook.
-    fn set_focus(&self, caller: &Caller, _has_focus: bool, _has_cursor: bool) -> HostResult<()> {
+    fn set_focus(&self, caller: &Caller, has_focus: bool, has_cursor: bool) -> HostResult<()> {
         caller.page()?;
-        self.with_pages(|pages| pages.of(caller).map(drop))?;
+        self.with_pages(|pages| pages.focus(caller, has_focus, has_cursor))?;
         Ok(())
     }
 

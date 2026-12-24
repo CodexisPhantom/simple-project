@@ -42,3 +42,7 @@ semver = { workspace = true }
 [[bench]]
 name = "tick_fast_path"
 harness = false
+
+[[bench]]
+name = "input_route"
+harness = false

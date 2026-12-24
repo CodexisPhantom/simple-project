@@ -298,7 +298,8 @@ pub trait Ui: Send + Sync {
     }
     /// Posts a message to this resource's own UI page.
     fn send(&self, caller: &Caller, message: Payload) -> HostResult<()> { missing("ui.send") }
-    /// Takes or releases keyboard focus and the cursor. Needs ui.page.
+    /// Takes or releases keyboard focus and the cursor. Needs ui.page. A player who holds Escape for
+    /// 2 s takes both back: `ui:focus_lost` gets `escape`, and so does a request in the next 5 s.
     fn set_focus(&self, caller: &Caller, has_focus: bool, has_cursor: bool) -> HostResult<()> {
         missing("ui.set-focus")
     }
