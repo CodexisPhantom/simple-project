@@ -621,8 +621,9 @@ Two entry points into one path:
 
 - **URI**: `sixm://<host>:<port>`, registered per user under `Software\Classes\sixm` in `HKCU` (no
   admin rights, nothing machine-wide). The launcher registers it on first run and unregisters it on
-  uninstall. On Linux M10 uses an XDG `.desktop` entry with
-  `MimeType=x-scheme-handler/sixm`.
+  uninstall. On Linux it writes `sixm-launcher.desktop` with `MimeType=x-scheme-handler/sixm` into
+  `$XDG_DATA_HOME/applications` and makes it the default with `xdg-mime`; uninstalling removes the
+  entry and its line in `mimeapps.list`.
 - **Address field**: accepts `host`, `host:port`, `ip:port` and `[v6]:port`. With no port it uses
   the default port constant from `sixm-proto` ([`networking.md`](networking.md) owns the value); the
   launcher never hard-codes a port number.

@@ -1,6 +1,6 @@
 //! The command line of the launcher.
 //!
-//! Windows builds it from a `sixm://` link of a web page, so a link is only taken when it is alone:
+//! The system builds it from a `sixm://` link of a web page, so a link is only taken when it is alone:
 //! nothing that comes with it can turn into an option.
 
 use std::ffi::OsString;
