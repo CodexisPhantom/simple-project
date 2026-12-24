@@ -30,4 +30,5 @@ whether to delete the settings and logs in `~/.local/state/sixm` as well; `--kee
 The launcher only replaces a program in a folder of your own. Where a package manager or an
 administrator has put it elsewhere, it says so and names the command, if it knows one.
 
-SixM is source-available and free for non-commercial use: see `LICENSE`.
+SixM is source-available and free for non-commercial use: see `LICENSE`. What else is in the program
+is in `THIRD_PARTY_LICENSES.txt`; the install keeps a copy in `~/.local/share/sixm`.

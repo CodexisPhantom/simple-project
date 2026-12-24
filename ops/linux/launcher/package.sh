@@ -33,9 +33,8 @@ staged=$(mktemp -d)
 trap 'rm -rf "$staged"' EXIT
 mkdir "$staged/$name"
 cp "$binary" "$staged/$name/sixm-launcher"
-cp ops/linux/launcher/{install.sh,uninstall.sh,README.md} LICENSE THIRD_PARTY_NOTICES.md "$staged/$name/"
-# The license texts of the dependencies, once they are in the repository (#415).
-if [ -f THIRD_PARTY_LICENSES.txt ]; then cp THIRD_PARTY_LICENSES.txt "$staged/$name/"; fi
+cp ops/linux/launcher/{install.sh,uninstall.sh,README.md} \
+    LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt "$staged/$name/"
 chmod 644 "$staged/$name"/*
 chmod 755 "$staged/$name"/{sixm-launcher,install.sh,uninstall.sh}
 
