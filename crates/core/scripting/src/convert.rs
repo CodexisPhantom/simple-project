@@ -254,17 +254,6 @@ impl<T: IntoScript> IntoScript for Vec<T> {
     }
 }
 
-/// Named values are a table with names, not a list of pairs.
-impl<T: IntoScript> IntoScript for Vec<(String, T)> {
-    fn into_script(self, lua: &Lua) -> mlua::Result<Value> {
-        let table = lua.create_table_with_capacity(0, self.len())?;
-        for (name, value) in self {
-            table.raw_set(name, value.into_script(lua)?)?;
-        }
-        Ok(Value::Table(table))
-    }
-}
-
 impl FromScript for Vector3 {
     fn from_script(value: Value, caller: &Caller) -> Result<Self, Fault> {
         match &value {

@@ -3,12 +3,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use mlua::{FromLuaMulti, IntoLuaMulti};
 use mlua::chunk::ChunkMode;
-use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Thread, VmState};
+use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Thread, Value, VmState};
 use sixm_resources::ResourceName;
 use sixm_security::capability::Side;
 use sixm_telemetry::Clock;
 
+use crate::scheduler::Arguments;
 use crate::budget::{Ended, Meter, TickBudget};
 use crate::config::Config;
 use crate::diagnostics::{self, Origin};
@@ -116,7 +118,7 @@ impl Vm {
             // The tick pays for the compiler, but a long file still gets its time to run.
             begin();
             let thread = main.and_then(|main| self.lua.create_thread(main))?;
-            match self.go_on(&thread, MultiValue::new())?.0 {
+            match self.go_on::<MultiValue>(&thread, ())?.0 {
                 Outcome::Yielded => {
                     let why = "attempt to yield from outside a coroutine";
                     Err(mlua::Error::runtime(why))
@@ -153,14 +155,22 @@ impl Vm {
         &self,
         tick: &mut TickBudget,
         thread: &Thread,
-        arguments: MultiValue,
+        arguments: Arguments,
         origin: &Origin,
     ) -> std::result::Result<(Outcome, MultiValue), Box<ScriptError>> {
         let mut gave = MultiValue::new();
         let most = self.config.cpu_deadline(self.side);
         let outcome = self.within(most, tick, origin, |begin| {
             begin();
-            let (outcome, values) = self.go_on(thread, arguments)?;
+            // Each as a tuple, which goes on the stack without a list in between.
+            let (outcome, values) = match arguments {
+                Arguments::Nothing => self.go_on(thread, ()),
+                Arguments::One(first) => self.go_on(thread, first),
+                Arguments::Two([first, second]) => self.go_on(thread, (first, second)),
+                Arguments::Three([first, second, third]) => {
+                    self.go_on(thread, (first, second, third))
+                }
+            }?;
             gave = values;
             Ok(outcome)
         })?;
@@ -176,7 +186,7 @@ impl Vm {
         thread: &Thread,
         arguments: MultiValue,
         other: Option<&Meter>,
-    ) -> std::result::Result<(Outcome, MultiValue), Box<ScriptError>> {
+    ) -> std::result::Result<(Outcome, Value), Box<ScriptError>> {
         self.threads.at_tick(tick);
         // A state that waits for an export may be called itself. Its clock runs already.
         let is_inside = self.meter.is_running();
@@ -258,8 +268,12 @@ impl Vm {
     }
 
     /// Lets a coroutine run once. What it yields or returns comes with it.
-    fn go_on(&self, thread: &Thread, arguments: MultiValue) -> mlua::Result<(Outcome, MultiValue)> {
-        let resumed = thread.resume::<MultiValue>(arguments);
+    fn go_on<R: FromLuaMulti>(
+        &self,
+        thread: &Thread,
+        arguments: impl IntoLuaMulti,
+    ) -> mlua::Result<(Outcome, R)> {
+        let resumed = thread.resume::<R>(arguments);
         let outcome = if thread.is_resumable() {
             Outcome::Yielded
         } else {

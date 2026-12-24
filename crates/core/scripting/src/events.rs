@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mlua::{Function, MultiValue};
 use sixm_proto::limits::MAX_NAME_BYTES;
 use sixm_security::ResourceId;
 use sixm_security::capability::Side;
@@ -18,7 +17,7 @@ use crate::diagnostics::Origin;
 use crate::generated::api::Events;
 use crate::generated::types::{ErrorKind, HandlerId, HostError, Payload, PlayerId, Receipt};
 use crate::net::NetEvents;
-use crate::scheduler::Scheduler;
+use crate::scheduler::{Arguments, Scheduler};
 
 /// Handlers one resource may have. A script that adds one per tick finds out before it is slow.
 const MAX_HANDLERS: usize = 1024;
@@ -31,7 +30,8 @@ pub(crate) struct LocalEvents {
 }
 
 /// The handlers of one resource by the name of their event, in the order they came.
-type Subscribed = HashMap<String, Vec<HandlerId>>;
+/// A list is shared with the event that fires, and made anew when a handler comes or goes.
+type Subscribed = HashMap<String, Arc<[HandlerId]>>;
 
 impl LocalEvents {
     pub(crate) fn new(net: NetEvents, scheduler: Arc<Scheduler>) -> Self {
@@ -74,7 +74,7 @@ impl LocalEvents {
     pub(crate) fn no_room_for(&self, caller: &Caller, event: &str) -> Option<usize> {
         let handlers = self.handlers();
         let ids = handlers.get(&caller.id()).and_then(|it| it.get(event));
-        let more = ids.map_or(0, Vec::len);
+        let more = ids.map_or(0, |ids| ids.len());
         let has_room = self
             .scheduler
             .has_room(caller.id(), more, caller.max_pending());
@@ -90,36 +90,36 @@ impl LocalEvents {
         payload: &Payload,
         source: Option<PlayerId>,
     ) -> HostResult<()> {
-        let functions = {
+        let ids = {
             let handlers = self.handlers();
-            let Some(ids) = handlers.get(&caller.id()).and_then(|it| it.get(event)) else {
-                return Ok(());
-            };
-            let functions = ids.iter().map(|id| caller.handlers().get(*id));
-            functions.collect::<mlua::Result<Vec<_>>>()
+            handlers.get(&caller.id()).and_then(|it| it.get(event)).cloned()
         };
-        let functions: Vec<Function> = functions.map_err(too_much)?.into_iter().flatten().collect();
+        let Some(ids) = ids else {
+            return Ok(());
+        };
         let Some(lua) = caller.handlers().lua() else {
             return Ok(());
         };
         caller.meter().counts().events_in.add();
         // The tables are in the state, where they count, and each handler has its own.
-        let runs = functions.into_iter().map(|function| {
-            let payload = payload.clone().into_script(&lua)?;
-            let source = source.into_script(&lua)?;
-            Ok((function, MultiValue::from_vec(vec![payload, source])))
-        });
-        let runs: Vec<(Function, MultiValue)> =
-            runs.collect::<mlua::Result<_>>().map_err(too_much)?;
-        let added =
-            self.scheduler
-                .add_handlers(caller.id(), &Origin::EVENT, runs, caller.max_pending());
+        let mut runs = Vec::with_capacity(ids.len());
+        for id in ids.iter() {
+            let Some(function) = caller.handlers().get(*id).map_err(too_much)? else {
+                continue;
+            };
+            let payload = payload.into_script(&lua).map_err(too_much)?;
+            let source = source.into_script(&lua).map_err(too_much)?;
+            runs.push((function, Arguments::Two([payload, source])));
+        }
+        let added = self
+            .scheduler
+            .add_handlers(caller.id(), &Origin::EVENT, runs, caller.max_pending());
         added.map(|_| ())
     }
 }
 
 fn count(handlers: &Subscribed) -> usize {
-    handlers.values().map(Vec::len).sum()
+    handlers.values().map(|ids| ids.len()).sum()
 }
 
 impl Events for LocalEvents {
@@ -131,7 +131,7 @@ impl Events for LocalEvents {
     ) -> HostResult<HandlerId> {
         let mut handlers = self.handlers();
         let handlers = handlers.entry(caller.id()).or_default();
-        if handlers.values().flatten().any(|id| *id == handler) {
+        if handlers.values().any(|ids| ids.contains(&handler)) {
             let why = format!("handler {} has an event already", handler.0);
             return Err(HostError::new(ErrorKind::InvalidArgument, why));
         }
@@ -148,21 +148,22 @@ impl Events for LocalEvents {
             caller.release(handler);
             return Err(refusal);
         }
-        handlers.entry(event.to_owned()).or_default().push(handler);
+        let ids = handlers.entry(event.to_owned()).or_default();
+        *ids = ids.iter().copied().chain([handler]).collect();
         Ok(handler)
     }
 
     fn remove_handler(&self, caller: &Caller, handler: HandlerId) -> HostResult<()> {
         let mut handlers = self.handlers();
         let handlers = handlers.entry(caller.id()).or_default();
-        let has = |ids: &Vec<HandlerId>| ids.contains(&handler);
-        let Some(event) = handlers.iter().find(|(_, ids)| has(ids)) else {
+        let has = |(_, ids): &(&String, &Arc<[HandlerId]>)| ids.contains(&handler);
+        let Some(event) = handlers.iter().find(has) else {
             let why = "RemoveEventHandler takes what AddEventHandler answered";
             return Err(HostError::new(ErrorKind::InvalidArgument, why));
         };
         let event = event.0.clone();
         if let Some(ids) = handlers.get_mut(&event) {
-            ids.retain(|id| *id != handler);
+            *ids = ids.iter().copied().filter(|id| *id != handler).collect();
             if ids.is_empty() {
                 handlers.remove(&event);
             }

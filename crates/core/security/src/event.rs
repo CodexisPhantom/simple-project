@@ -12,6 +12,8 @@ pub mod encode;
 pub mod schema;
 pub mod violation;
 
+use std::sync::Arc;
+
 use sixm_common::SessionId;
 use sixm_proto::limits::{MAX_EVENT_FIELDS, MAX_EVENT_PAYLOAD};
 
@@ -67,6 +69,8 @@ impl EventDeclaration {
 pub struct PayloadSchema {
     /// Sorted by name, at most [`MAX_EVENT_FIELDS`].
     fields: Vec<Field>,
+    /// Their names, to be shared with every payload that is read.
+    names: Box<[Arc<str>]>,
     max_payload: usize,
 }
 
@@ -81,8 +85,10 @@ impl PayloadSchema {
         let ceiling = limits.max_event_payload_bytes.min(MAX_EVENT_PAYLOAD);
         let max_payload = max_payload.unwrap_or(ceiling);
         check_shape(&mut fields, max_payload, ceiling, limits)?;
+        let names = fields.iter().map(|field| field.name.as_str().into()).collect();
         Ok(Self {
             fields,
+            names,
             max_payload,
         })
     }
@@ -120,7 +126,7 @@ impl PayloadSchema {
 /// A checked declaration, ready to validate payloads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventSchema {
-    name: String,
+    name: Arc<str>,
     direction: Direction,
     payload: PayloadSchema,
     rate: RatePolicy,
@@ -149,7 +155,7 @@ impl EventSchema {
             }
         };
         Ok(Self {
-            name,
+            name: name.into(),
             direction,
             payload,
             rate: rate.unwrap_or(RatePolicy::new(
@@ -164,6 +170,11 @@ impl EventSchema {
         &self.name
     }
 
+    /// The same, to be kept without a copy.
+    pub fn shared_name(&self) -> &Arc<str> {
+        &self.name
+    }
+
     /// The sending side.
     pub fn direction(&self) -> Direction {
         self.direction
@@ -172,6 +183,11 @@ impl EventSchema {
     /// The declared fields, sorted by name.
     pub fn fields(&self) -> &[Field] {
         &self.payload.fields
+    }
+
+    /// The names of the fields, in the order of [`fields`](Self::fields).
+    pub fn field_names(&self) -> &[Arc<str>] {
+        &self.payload.names
     }
 
     /// Longest accepted payload in bytes.

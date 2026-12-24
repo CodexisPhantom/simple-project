@@ -1,9 +1,12 @@
 //! Arguments and answers with a declared type: what the manifest says about an export or a command
 //! (scripting.md §8). The check itself is the one of `sixm-security`, which events pass too.
 
+use std::sync::Arc;
+
 use sixm_common::EntityId;
+use sixm_proto::limits::MAX_EVENT_FIELDS;
 use sixm_security::{
-    DeclarationError, ElementType, EncodedPayload, Field, FieldType, Limits, Payload,
+    DeclarationError, ElementType, EncodedPayload, EventSchema, Field, FieldType, Limits, Payload,
     PayloadSchema, PlayerId, SchemaViolation, Value, ViolationKind,
 };
 
@@ -13,23 +16,35 @@ use crate::generated::types::{self, Scalar};
 #[derive(Debug)]
 pub(crate) struct Signature {
     fields: Vec<Field>,
+    /// Theirs, to be shared with every payload.
+    names: Vec<Arc<str>>,
     schema: PayloadSchema,
 }
 
 impl Signature {
     pub(crate) fn declare(fields: Vec<Field>) -> Result<Self, DeclarationError> {
         let schema = PayloadSchema::declare(fields.clone(), None, &Limits::default())?;
-        Ok(Self { fields, schema })
+        let names = fields.iter().map(|field| field.name.as_str().into()).collect();
+        Ok(Self {
+            fields,
+            names,
+            schema,
+        })
     }
 
     pub(crate) fn fields(&self) -> &[Field] {
         &self.fields
     }
 
+    /// The names of the fields, in the same order.
+    pub(crate) fn names(&self) -> &[Arc<str>] {
+        &self.names
+    }
+
     /// Checks values in any order, and returns one per field in the declared order: `None` for an
     /// optional one that is missing. A number becomes what the field says it is. The error says
     /// which value does not fit, and why.
-    pub(crate) fn check(&self, given: &[(String, Scalar)]) -> Result<Vec<Option<Scalar>>, String> {
+    pub(crate) fn check(&self, given: &[(Arc<str>, Scalar)]) -> Result<Vec<Option<Scalar>>, String> {
         let payload = encode(&self.fields, given, |values| self.schema.encode(values))?;
         // It was read once to check it. The values come from there, so that nothing differs.
         let checked = self.schema.validate(payload.as_bytes());
@@ -44,33 +59,38 @@ impl Signature {
 /// does not fit, and why.
 pub(crate) fn encode(
     fields: &[Field],
-    given: &[(String, Scalar)],
+    given: &[(Arc<str>, Scalar)],
     write: impl FnOnce(&[(&str, Value<'_>)]) -> Result<EncodedPayload, SchemaViolation>,
 ) -> Result<EncodedPayload, String> {
     let type_of = |name: &str| {
         let field = fields.iter().find(|field| field.name == name);
         field.map(|field| &field.ty)
     };
-    let lists = given.iter().map(|(name, value)| {
-        let is_entities = type_of(name) == Some(&FieldType::List(ElementType::Entity));
-        elements(value, is_entities)
+    // On the stack: one more than fits, so that `write` says that there are too many.
+    let lists: [Vec<Value<'_>>; MAX_EVENT_FIELDS + 1] = std::array::from_fn(|index| {
+        given.get(index).map_or_else(Vec::new, |(name, value)| {
+            let is_entities = type_of(name) == Some(&FieldType::List(ElementType::Entity));
+            elements(value, is_entities)
+        })
     });
-    let lists: Vec<Vec<Value<'_>>> = lists.collect();
-    let values = given.iter().zip(&lists).map(|((name, value), list)| {
-        let value = to_check(value, type_of(name), list);
-        (name.as_str(), value)
+    let values: [(&str, Value<'_>); MAX_EVENT_FIELDS + 1] = std::array::from_fn(|index| {
+        let value = given.get(index).map(|(name, value)| {
+            (&**name, to_check(value, type_of(name), &lists[index]))
+        });
+        value.unwrap_or(("", Value::Bool(false)))
     });
-    let values: Vec<(&str, Value<'_>)> = values.collect();
-    write(&values).map_err(|violation| explain(&violation, given))
+    let values = &values[..given.len().min(values.len())];
+    write(values).map_err(|violation| explain(&violation, given))
 }
 
 /// The values of a payload that was checked, for a script.
-pub(crate) fn decoded(fields: &[Field], checked: &Payload<'_>) -> types::Payload {
-    let values = fields.iter().filter_map(|field| {
-        let value = from_check(checked.get(&field.name)?, &field.ty);
-        Some((field.name.clone(), value))
-    });
-    let fields = values.collect();
+pub(crate) fn decoded(schema: &EventSchema, checked: &Payload<'_>) -> types::Payload {
+    let mut fields = Vec::with_capacity(schema.fields().len());
+    for (field, name) in schema.fields().iter().zip(schema.field_names()) {
+        if let Some(value) = checked.get(name) {
+            fields.push((Arc::clone(name), from_check(value, &field.ty)));
+        }
+    }
     types::Payload { fields }
 }
 
@@ -88,9 +108,9 @@ fn kind(value: &Scalar) -> &'static str {
     }
 }
 
-fn explain(violation: &SchemaViolation, given: &[(String, Scalar)]) -> String {
+fn explain(violation: &SchemaViolation, given: &[(Arc<str>, Scalar)]) -> String {
     let field = violation.field.as_str();
-    let value = given.iter().find(|(name, _)| name == field);
+    let value = given.iter().find(|(name, _)| &**name == field);
     match (violation.kind, value) {
         (ViolationKind::WrongType { expected, .. }, Some((_, value))) => {
             format!("{field}: expected {expected}, got {}", kind(value))

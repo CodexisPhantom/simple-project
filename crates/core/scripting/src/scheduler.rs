@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mlua::{Function, MultiValue, Thread};
+use mlua::{Function, Thread, Value};
 use sixm_security::ResourceId;
 use sixm_telemetry::{Clock, MonotonicUs};
 
@@ -34,7 +34,17 @@ pub(crate) enum Work {
     /// A function that becomes a coroutine when its time has come.
     Timeout(HandlerId),
     /// The handler of an event or a command, which becomes a coroutine and gets the values.
-    Handler(Function, MultiValue),
+    Handler(Function, Arguments),
+}
+
+/// What a handler is called with, held inline: an event gives two values and a command three.
+#[derive(Default)]
+pub(crate) enum Arguments {
+    #[default]
+    Nothing,
+    One(Value),
+    Two([Value; 2]),
+    Three([Value; 3]),
 }
 
 pub(crate) struct Entry {
@@ -235,7 +245,7 @@ impl Scheduler {
         &self,
         resource: ResourceId,
         origin: &Origin,
-        runs: Vec<(Function, MultiValue)>,
+        runs: Vec<(Function, Arguments)>,
         most: usize,
     ) -> HostResult<Range<u64>> {
         let mut queue = self.queue();

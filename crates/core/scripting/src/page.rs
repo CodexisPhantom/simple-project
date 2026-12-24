@@ -2,11 +2,11 @@
 //! manifest says, and in the JSON a page reads (ui.md §5 and §6). How it gets there is for the
 //! program around the host.
 
-use mlua::MultiValue;
 use serde_json::{Map, Number, Value};
 use sixm_resources::{Manifest, UiDirection, UiMessage};
 use sixm_security::ResourceId;
 
+use crate::scheduler::Arguments;
 use crate::call::{Caller, HostResult};
 use crate::calls::Ticket;
 use crate::convert::IntoScript;
@@ -141,12 +141,14 @@ impl LuaHost {
         let caller = self.resource(resource)?.caller;
         let page = caller.page_with(name)?;
         let given = fields(body).map_err(|why| HostError::new(ErrorKind::InvalidArgument, why))?;
+        let given = given.into_iter().map(|(name, value)| (name.into(), value));
+        let given: Vec<_> = given.collect();
         let checked = page.callback(name).map(|it| (it, it.fields.check(&given)));
         let Some((declared, checked)) = checked else {
             return Err(HostError::new(ErrorKind::NotFound, name));
         };
         let values = checked.map_err(|why| HostError::new(ErrorKind::SchemaMismatch, why))?;
-        let names = declared.fields.fields().iter().map(|it| it.name.clone());
+        let names = declared.fields.names().iter().cloned();
         let fields = names.zip(values);
         let fields = fields.filter_map(|(name, value)| Some((name, value?)));
         let payload = Payload {
@@ -156,7 +158,7 @@ impl LuaHost {
         let function = caller.handlers().get(handler).ok().flatten();
         let (function, lua) = function.zip(caller.handlers().lua()).ok_or_else(gone)?;
         let payload = payload.into_script(&lua).map_err(crate::call::too_much)?;
-        let arguments = MultiValue::from_vec(vec![payload]);
+        let arguments = Arguments::One(payload);
         self.call_later(&caller, &Origin::PAGE, function, arguments)
     }
 
@@ -168,12 +170,12 @@ impl LuaHost {
         name: &str,
         ticket: Ticket,
     ) -> Option<Option<Vec<u8>>> {
-        let Ok(values) = self.calls.take(ticket)? else {
+        let Ok(mut values) = self.calls.take(ticket)? else {
             return Some(None);
         };
         let caller = self.resource(resource).ok()?.caller;
         let declared = caller.page().ok()?.callback(name)?;
-        let value = returned(&caller, &declared.returns, values);
+        let value = returned(&caller, &declared.returns, values.pop_front());
         Some(match value {
             Ok(value) => {
                 let value = value.map_or(Value::Null, json);

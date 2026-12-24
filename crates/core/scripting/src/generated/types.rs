@@ -96,7 +96,7 @@ literals! {
 /// A flat record of named scalars. Nesting uses dotted names.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Payload {
-    pub fields: Vec<(String, Scalar)>,
+    pub fields: Vec<(std::sync::Arc<str>, Scalar)>,
 }
 
 id! {

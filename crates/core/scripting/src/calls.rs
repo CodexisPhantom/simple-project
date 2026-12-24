@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use mlua::{Function, MultiValue};
 use sixm_security::ResourceId;
 
+use crate::scheduler::Arguments;
 use crate::budget::TickBudget;
 use crate::call::{Caller, HostResult};
 use crate::diagnostics::Origin;
@@ -61,7 +62,7 @@ impl LuaHost {
         caller: &Caller,
         origin: &Origin,
         function: Function,
-        arguments: MultiValue,
+        arguments: Arguments,
     ) -> HostResult<Ticket> {
         let timers = &self.served.timers;
         let runs = vec![(function, arguments)];
@@ -72,7 +73,7 @@ impl LuaHost {
     }
 
     /// Runs what is due. An error ends the thread, and the resource goes on.
-    pub(crate) fn run_entry(&mut self, budget: &mut TickBudget, entry: &Entry) {
+    pub(crate) fn run_entry(&mut self, budget: &mut TickBudget, entry: &mut Entry) {
         let ended = match self.go_on(budget, entry) {
             Ok((Outcome::Finished, returned)) => Ok(returned),
             Ok(_) => return self.take_faults(),

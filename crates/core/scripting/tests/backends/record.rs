@@ -74,7 +74,7 @@ fn int(payload: &Payload, name: &str) -> i64 {
 }
 
 fn get<'a>(payload: &'a Payload, name: &str) -> Option<&'a Scalar> {
-    let found = payload.fields.iter().find(|field| field.0 == name);
+    let found = payload.fields.iter().find(|field| &*field.0 == name);
     found.map(|field| &field.1)
 }
 
@@ -175,7 +175,7 @@ fn named(fields: &[Field], args: Payload) -> HostResult<Payload> {
     let named = args.fields.into_iter().map(|(name, value)| {
         let position = name.parse::<usize>().ok().and_then(|it| it.checked_sub(1));
         let field = position.and_then(|it| fields.get(it));
-        (field.map_or(name, |field| field.name.clone()), value)
+        (field.map_or(name, |field| field.name.as_str().into()), value)
     });
     let payload = Payload {
         fields: named.collect(),
@@ -189,7 +189,7 @@ fn named(fields: &[Field], args: Payload) -> HostResult<Payload> {
 
 fn with_source(payload: &Payload, source: Option<PlayerId>) -> Payload {
     let mut payload = payload.clone();
-    let source = source.map(|it| ("source".to_owned(), Scalar::Player(it)));
+    let source = source.map(|it| ("source".into(), Scalar::Player(it)));
     payload.fields.extend(source);
     payload
 }
@@ -336,7 +336,9 @@ impl ScriptBackend for RecordBackend {
         };
         let words = words.zip(1..);
         let words =
-            words.map(|(word, place): (_, u32)| (place.to_string(), Scalar::Text(word.to_owned())));
+            words.map(|(word, place): (_, u32)| {
+                (place.to_string().into(), Scalar::Text(word.to_owned()))
+            });
         let fields_given = words.collect();
         let args = named(
             &fields,

@@ -48,25 +48,25 @@ impl Export {
     }
 
     /// The arguments by name. A script gives them by position, which its field name then is.
-    fn by_name(&self, args: Payload) -> HostResult<Vec<(String, Scalar)>> {
-        let fields = self.params.fields();
-        let named = args.fields.into_iter().map(|(name, value)| {
-            if fields.iter().any(|field| field.name == name) {
-                return Ok((name, value));
+    fn by_name(&self, mut args: Payload) -> HostResult<Payload> {
+        let fields = self.params.names();
+        for (name, _) in &mut args.fields {
+            if fields.contains(name) {
+                continue;
             }
             let position = name.parse::<usize>().ok().and_then(|it| it.checked_sub(1));
             match position.map(|it| fields.get(it)) {
-                Some(Some(field)) => Ok((field.name.clone(), value)),
+                Some(Some(field)) => *name = Arc::clone(field),
                 Some(None) => {
                     let (most, name) = (fields.len(), &self.name);
                     let why = format!("`{name}` takes at most {most} arguments");
-                    Err(HostError::new(ErrorKind::InvalidArgument, why))
+                    return Err(HostError::new(ErrorKind::InvalidArgument, why));
                 }
                 // The check knows no such field, and says so.
-                None => Ok((name, value)),
+                None => {}
             }
-        });
-        named.collect()
+        }
+        Ok(args)
     }
 }
 
@@ -139,26 +139,29 @@ impl LocalExports {
 pub(crate) fn returned(
     caller: &Caller,
     declared: &Signature,
-    mut values: MultiValue,
+    value: Option<Value>,
 ) -> HostResult<Option<Scalar>> {
-    let value = values.pop_front().filter(|value| !value.is_nil());
+    let value = value.filter(|value| !value.is_nil());
     let value = value.map(|value| Scalar::from_script(value, caller));
     let value = value.transpose().map_err(|fault| fault.at(RETURNED))?;
-    let given: Vec<_> = value
-        .map(|it| (RETURNED.to_owned(), it))
-        .into_iter()
-        .collect();
-    let checked = declared.check(&given);
+    let given = value.map(|it| (answer_name(declared), it));
+    let checked = declared.check(given.as_slice());
     let checked = checked.map_err(|why| HostError::new(ErrorKind::SchemaMismatch, why))?;
     Ok(checked.into_iter().flatten().next())
+}
+
+/// The name of the one value an answer has, which one that declares none refuses.
+fn answer_name(declared: &Signature) -> Arc<str> {
+    let name = declared.names().first().map(Arc::clone);
+    name.unwrap_or_else(|| RETURNED.into())
 }
 
 fn answer(
     export: &Export,
     Resource { caller, .. }: &Resource,
-    values: MultiValue,
+    value: Value,
 ) -> HostResult<Payload> {
-    let value = returned(caller, &export.returns, values).map_err(|error| {
+    let value = returned(caller, &export.returns, Some(value)).map_err(|error| {
         if error.kind != ErrorKind::SchemaMismatch {
             return error;
         }
@@ -166,10 +169,8 @@ fn answer(
         let why = format!("what `{name}` of `{resource}` answered: {}", error.message);
         HostError::new(error.kind, why)
     })?;
-    let fields = value
-        .map(|it| (RETURNED.to_owned(), it))
-        .into_iter()
-        .collect();
+    let fields = value.map(|it| (answer_name(&export.returns), it));
+    let fields = fields.into_iter().collect();
     Ok(Payload { fields })
 }
 
@@ -250,7 +251,7 @@ impl LocalExports {
             HostError::new(ErrorKind::NotFound, why)
         })?;
 
-        let args = export.params.check(&export.by_name(args)?);
+        let args = export.params.check(&export.by_name(args)?.fields);
         let args = args.map_err(|why| HostError::new(ErrorKind::SchemaMismatch, why))?;
         let thread = to.thread_of(&function)?;
         let arguments = to.values(args)?;
@@ -283,10 +284,11 @@ impl Caller {
         let Some(lua) = self.handlers().lua() else {
             return Ok(MultiValue::new());
         };
-        let values = values.into_iter().map(|value| match value {
-            Some(value) => value.into_script(&lua),
-            None => Ok(Value::Nil),
-        });
-        values.collect::<mlua::Result<_>>().map_err(too_much)
+        let mut arguments = MultiValue::with_capacity(values.len());
+        for value in values {
+            let value = value.map_or(Ok(Value::Nil), |it| it.into_script(&lua));
+            arguments.push_back(value.map_err(too_much)?);
+        }
+        Ok(arguments)
     }
 }
