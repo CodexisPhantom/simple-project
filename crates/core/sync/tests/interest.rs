@@ -237,6 +237,43 @@ fn set_recomputed_at_5hz() {
     assert_eq!(town.select(), InterestDiff::default());
 }
 
+/// The list of what clients simulate is made once per tick. One kept from before would miss an
+/// entity that is theirs since, or keep one that is not.
+#[test]
+fn what_a_client_simulates_is_as_of_this_selection() {
+    let mut town = Crowd::new();
+    let mine = Owner::Client(town.viewer.client);
+    // Too far to be selected for any other reason.
+    let car = town.spawn(EntityKind::Vehicle, -900.0, 0);
+    town.select();
+    assert!(!town.sees(car));
+
+    town.world
+        .set_ownership(car, mine, Ownership::Held)
+        .expect("live");
+    town.select();
+    assert!(town.sees(car), "given to the client");
+
+    town.world
+        .set_ownership(car, Owner::Client(ClientId(2)), Ownership::Held)
+        .expect("live");
+    town.select();
+    assert!(!town.sees(car), "given to another");
+
+    town.world
+        .set_ownership(car, mine, Ownership::Held)
+        .expect("live");
+    town.select();
+    assert!(town.world.despawn(car));
+    // In the slot the first one left, before the list is made again.
+    let next = town.spawn(EntityKind::Vehicle, -900.0, 0);
+    town.world
+        .set_ownership(next, mine, Ownership::Held)
+        .expect("live");
+    town.select();
+    assert!(!town.sees(car) && town.sees(next), "replaced in one tick");
+}
+
 #[test]
 fn an_entity_that_left_the_world_leaves_the_set() {
     let mut town = Crowd::new();
