@@ -131,13 +131,17 @@ opt-level = 3
 [profile.dev.package.image-webp]
 opt-level = 3
 
-# What is shipped, and what `cargo bench` measures, since `bench` inherits it. One code generation unit
-# and link-time optimization over all crates: snapshots and interest 15% faster and the server program
-# a quarter smaller, for a longer build. `panic` stays `unwind`: Luau, the tasks of tokio and what is
-# saved on drop need it (ADR-0020, observability.md §3).
+# What is shipped. One code generation unit and link-time optimization over all crates: interest
+# selection about 15% faster, snapshot building about 10% and the server program a quarter smaller,
+# for a longer build. `panic` stays `unwind`: Luau, the tasks of tokio and what is saved on drop
+# need it (ADR-0020, observability.md §3).
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+# Not quite what ships: with LTO the benches take 2.5 times the CPU to build, too much for CI.
+[profile.bench]
+lto = false
 
 # CI-only profile: `cargo {clippy,build,test} --profile ci`. Same codegen as `dev` minus what CI never
 # reads: no incremental state (fresh runners cannot reuse it) and line tables only instead of full
