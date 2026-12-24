@@ -472,7 +472,8 @@ fn many_join_and_many_leave_and_each_is_told_of_each_once() {
         for session in newcomers.clone() {
             street.join(&joins, session, dropped);
         }
-        for tick in 48..52 {
+        // The queue holds a part of what there is to say, and the rest follows as the bots read.
+        for tick in 48..48 + 2048 / CONTROL_QUEUE as u32 {
             simulation.step(Tick(tick));
             street.bots.iter_mut().for_each(|(_, bot)| bot.listen());
         }
