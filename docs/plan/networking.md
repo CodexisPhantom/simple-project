@@ -57,8 +57,9 @@ All values are *initial, tune in M3/M9* unless derived here.
   flooding at line rate stays a hosting-level problem ([security.md](security.md) §1); this bounds what
   the application adds to it: a spoofed `Initial` costs one Retry, not a session.
 - **Half-open connection cap.** Connections that have not yet sent a valid admitted `Hello` each hold
-  one fixed stub (≤ 8 KiB: the capped `Hello` read buffer plus the stub record; the `Hello` itself is
-  ≤ 0.5 KiB, §3). At most `2 x capacity + 16` half-open stubs may exist (derived: two full rounds of
+  one fixed stub (the capped `Hello` read buffer plus the stub record; the `Hello` itself is ≤ 0.5 KiB,
+  §3) and what QUIC keeps for them: at most 64 KiB of stream data on the one stream a client may open,
+  and 16 KiB of datagrams. At most `2 x capacity + 16` half-open stubs may exist (derived: two full rounds of
   legitimate handshakes in flight, plus slack for churn; 80 at 32 players, 272 at 128).
   At most 8 half-open stubs per source IP (initial; `[net] max_half_open_per_ip`). Excess connections
   are refused at accept time, before any read. A stub expires after the handshake timeout below.
@@ -86,10 +87,15 @@ All values are *initial, tune in M3/M9* unless derived here.
   dropped and counted without a reply (a reply is an oracle, [security.md](security.md) §5.1); repeated
   excess feeds the same validation disconnect counter (§7.3).
 - **Per-connection memory after admission** is bounded by construction, not by trust:
-  baseline ring ≈ 61 KB plus 2.3 KB of encoder scratch (§3 Data), the bounded queues above, the
-  received datagrams QUIC holds until they are read (72 of full size, ≈ 83 KB, on both ends), and the
-  handle table (4 096 slots, §5.3). Nothing a client sends can grow any of these: there is no
-  client-sent length that allocates. A decode that would exceed its fixed buffer is dropped whole.
+  baseline ring ≈ 61 KB plus 2.3 KB of encoder scratch (§3 Data), the bounded queues above (the
+  datagram inbox gives back what a burst took), the handle table (4 096 slots, §5.3), and what QUIC
+  keeps. Nothing a client sends can grow any of these: there is no client-sent length that allocates.
+  A decode that would exceed its fixed buffer is dropped whole.
+- **What QUIC keeps for one connection of a server**: 8 KiB of datagrams not sent yet (a new one
+  pushes the oldest out, so a client that stops answering holds no more), 16 KiB of datagrams and
+  64 KiB of stream data not read yet, and 1 MiB of stream data on the way to the client. The last is
+  what a package goes through: at most 10 MB/s for one client with 100 ms of delay. A client keeps
+  72 received datagrams of full size (≈ 83 KB) until it reads them.
 
 Implementation: M3-003 (QUIC server limits), M3-004 (handshake timeout and caps), M3-005 (half-open
 registry), M4-018 (datagram/control buckets and counters).

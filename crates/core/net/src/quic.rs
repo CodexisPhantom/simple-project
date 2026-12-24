@@ -705,6 +705,19 @@ fn endpoint_config() -> quinn::EndpointConfig {
 /// 100 ms lost some of them.
 const RECEIVED_WAITING: usize = 72;
 
+// What a server lets QUIC keep for one connection, so that a client that stops answering, or one
+// that is not admitted yet, cannot take more (networking.md §2.4).
+
+/// Datagrams to a client that are not sent yet: a few ticks. A new one pushes the oldest out.
+const SERVER_DATAGRAMS_TO_SEND: usize = 8 * 1024;
+/// Datagrams of a client that are not read yet: half a second of state updates of full size.
+const SERVER_DATAGRAMS_RECEIVED: usize = 16 * 1024;
+/// Stream bytes of a client that are not read yet. It is enough for 64 net events of 4 KiB a
+/// second with 250 ms of delay.
+const SERVER_STREAM_RECEIVE_WINDOW: u32 = 64 * 1024;
+/// Stream bytes on the way to a client. A package goes at up to 10 MB/s with 100 ms of delay.
+const SERVER_SEND_WINDOW: u64 = 1024 * 1024;
+
 /// `streams` is how many the peer may have open.
 fn transport_config(config: &NetConfig, streams: u32) -> Result<quinn::TransportConfig> {
     let mut transport = quinn::TransportConfig::default();
@@ -753,7 +766,13 @@ fn build_server_config(
     let crypto = QuicServerConfig::try_from(tls)
         .map_err(|error| NetError::Config(format!("QUIC server crypto: {error}")))?;
     let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
-    let transport = transport_config(config, MAX_CONCURRENT_BIDI_STREAMS)?;
+    let mut transport = transport_config(config, MAX_CONCURRENT_BIDI_STREAMS)?;
+    transport
+        .datagram_send_buffer_size(SERVER_DATAGRAMS_TO_SEND)
+        .datagram_receive_buffer_size(Some(SERVER_DATAGRAMS_RECEIVED))
+        .stream_receive_window(SERVER_STREAM_RECEIVE_WINDOW.into())
+        .receive_window(SERVER_STREAM_RECEIVE_WINDOW.into())
+        .send_window(SERVER_SEND_WINDOW);
     server.transport_config(Arc::new(transport));
     Ok(server)
 }
@@ -846,7 +865,9 @@ impl ServerCertVerifier for RustlsVerifier {
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+    use std::pin::Pin;
     use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
     use std::time::{Duration, Instant};
 
     use quinn::crypto::rustls::QuicServerConfig;
@@ -859,8 +880,9 @@ mod tests {
         transport_error,
     };
     use crate::NetError;
-    use crate::transport::{ConnectionLike, Transport};
+    use crate::transport::{ConnectionLike, Listener, Transport};
     use sixm_proto::limits::MAX_DATAGRAM_PAYLOAD;
+    use tokio::io::AsyncWrite;
 
     struct AcceptTestCertificate;
 
@@ -1113,6 +1135,82 @@ mod tests {
                 .expect("a stateless reset")
                 .expect("receive");
         }
+    }
+
+    /// A client of a server with the limits of `QuinnTransport`, and both ends of the connection.
+    async fn connected() -> (Listener<QuinnConnection>, QuinnConnection, QuinnConnection) {
+        let certificate = rcgen::generate_simple_self_signed(vec!["sixm".to_owned()])
+            .expect("generate certificate");
+        let identity = ServerIdentity::new(
+            vec![certificate.cert.der().to_vec()],
+            certificate.signing_key.serialize_der(),
+        );
+        let server = QuinnTransport::server(crate::NetConfig::default(), identity)
+            .expect("server transport");
+        let mut listener = server
+            .listen("127.0.0.1:0".parse().expect("loopback"))
+            .await
+            .expect("listen");
+        let addr = listener.local_addr().expect("server address");
+        let client =
+            QuinnTransport::client(crate::NetConfig::default(), Arc::new(AcceptTestCertificate))
+                .expect("client transport");
+        let (client, server) = tokio::join!(client.connect(addr, sixm_proto::alpn()), async {
+            listener.accept().await
+        });
+        (
+            listener,
+            server.expect("accepted"),
+            client.expect("connect"),
+        )
+    }
+
+    /// Bytes a stream takes before it makes its writer wait. No answer of the peer is read in
+    /// between, since the test has one thread and this does not give it up.
+    fn write_until_blocked(stream: &mut quinn::SendStream) -> usize {
+        let mut context = Context::from_waker(Waker::noop());
+        let mut written = 0;
+        while let Poll::Ready(sent) =
+            AsyncWrite::poll_write(Pin::new(&mut *stream), &mut context, &[0; 4096])
+        {
+            written += sent.expect("stream open");
+        }
+        written
+    }
+
+    #[tokio::test]
+    async fn a_client_cannot_make_the_server_keep_more_than_its_limits() {
+        let (_listener, server, client) = connected().await;
+        let (mut stream, _answer) = client.conn.open_bi().await.expect("stream 0");
+        assert_eq!(write_until_blocked(&mut stream), 64 * 1024);
+        tokio::time::timeout(Duration::from_millis(100), client.conn.open_bi())
+            .await
+            .expect_err("a second stream");
+
+        // 40 KB of datagrams that the server does not read.
+        for _ in 0..40 {
+            client
+                .conn
+                .send_datagram(vec![0; 1000].into())
+                .expect("send");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut kept = 0;
+        while let Ok(read) =
+            tokio::time::timeout(Duration::from_millis(100), server.conn.read_datagram()).await
+        {
+            kept += read.expect("datagram").len();
+        }
+        assert!((1..=16 * 1024).contains(&kept), "{kept}");
+    }
+
+    #[tokio::test]
+    async fn a_client_that_stops_answering_holds_what_the_server_may_send() {
+        let (_listener, server, _client) = connected().await;
+        assert_eq!(server.conn.datagram_send_buffer_space(), 8 * 1024);
+        let (mut stream, _answer) = server.conn.open_bi().await.expect("a file stream");
+        assert_eq!(write_until_blocked(&mut stream), 1024 * 1024);
     }
 
     #[tokio::test]
