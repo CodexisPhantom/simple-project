@@ -105,6 +105,13 @@ zeroize = "1.9.2"
 # Blocking, so the launcher needs no runtime for a few downloads. Certificates are checked by the
 # system: `webpki-roots` would bring a list of its own, under a licence that deny.toml does not allow.
 rustls = { version = "0.23.48", default-features = false, features = ["ring"] }
+# TLS of the services and their certificates (services.md open question 1). `instant-acme` speaks ACME
+# (RFC 8555) with the Let's Encrypt of the operator; `x509-parser` reads when a certificate ends.
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12"] }
+instant-acme = { version = "0.8.6", default-features = false, features = ["hyper-rustls", "rcgen", "ring"] }
+x509-parser = "0.18.1"
+hyper = { version = "1.8.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.19", default-features = false, features = ["server-graceful", "tokio"] }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 wit-parser = { version = "0.205.0", default-features = false }

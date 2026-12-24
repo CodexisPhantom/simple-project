@@ -15,10 +15,13 @@ use sixm_telemetry::Role;
 use zeroize::Zeroizing;
 
 use crate::moderation::RESERVED_NAMES;
+use crate::tls::Tls;
 use crate::{Error, Result};
 
 /// Default HTTP bind address: loopback port 8080 for local development.
 pub const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
+/// The ACME server that gives certificates unless the config names another: Let's Encrypt.
+pub const DEFAULT_ACME_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directory";
 /// Default PostgreSQL connection URL for local development.
 pub const DEFAULT_DATABASE_URL: &str = "postgres://sixm:sixm@127.0.0.1:5432/sixm_services";
 /// Default maximum PostgreSQL pool connections for the single-instance v1 deployment.
@@ -75,6 +78,15 @@ pub struct Config {
     /// Where `GET /metrics` is, for whoever watches the services, or `None` for nowhere. Anybody who
     /// reaches it can read it, so not an address of the internet.
     pub metrics_bind: Option<SocketAddr>,
+    /// The name the services are reached at. With one, `bind` speaks TLS with a certificate for it
+    /// from the ACME server; without one, plain HTTP, for development.
+    pub domain: Option<String>,
+    /// The directory of the ACME server.
+    pub acme_directory: String,
+    /// The root of an ACME server that the system does not trust, such as a test one.
+    pub acme_ca_file: Option<PathBuf>,
+    /// Where the account and the certificate are kept, or `None` for `tls` in the data folder.
+    pub tls_dir: Option<PathBuf>,
     /// PostgreSQL connection URL (contains a password; `Debug` redacts it).
     pub database_url: String,
     /// Maximum PostgreSQL pool connections.
@@ -115,6 +127,10 @@ impl Default for Config {
                 .parse()
                 .unwrap_or(SocketAddr::from(([127, 0, 0, 1], 8080))),
             metrics_bind: None,
+            domain: None,
+            acme_directory: DEFAULT_ACME_DIRECTORY.to_owned(),
+            acme_ca_file: None,
+            tls_dir: None,
             database_url: DEFAULT_DATABASE_URL.to_owned(),
             pool_size: DEFAULT_POOL_SIZE,
             signing_keys: Vec::new(),
@@ -140,6 +156,10 @@ impl fmt::Debug for Config {
             .debug_struct("Config")
             .field("bind", &self.bind)
             .field("metrics_bind", &self.metrics_bind)
+            .field("domain", &self.domain)
+            .field("acme_directory", &self.acme_directory)
+            .field("acme_ca_file", &self.acme_ca_file)
+            .field("tls_dir", &self.tls_dir)
             .field("database_url", &"<redacted>")
             .field("pool_size", &self.pool_size)
             .field("signing_keys", &self.signing_keys)
@@ -172,6 +192,10 @@ struct FileConfig {
 struct FileServicesConfig {
     bind: Option<SocketAddr>,
     metrics_bind: Option<SocketAddr>,
+    domain: Option<String>,
+    acme_directory: Option<String>,
+    acme_ca_file: Option<PathBuf>,
+    tls_dir: Option<PathBuf>,
     database_url: Option<String>,
     pool_size: Option<u32>,
     signing_keys: Option<Vec<FileSigningKey>>,
@@ -220,6 +244,19 @@ impl Config {
         })?;
         let config = Self::from_toml_str(&text, path)?;
         config.with_env_overrides()
+    }
+
+    /// Where the certificate comes from, if these services speak TLS.
+    pub fn tls(&self) -> Option<Tls> {
+        Some(Tls {
+            domain: self.domain.clone()?,
+            directory: self.acme_directory.clone(),
+            ca_file: self.acme_ca_file.clone(),
+            folder: self
+                .tls_dir
+                .clone()
+                .unwrap_or_else(|| sixm_telemetry::paths::data_dir(Role::Services).join("tls")),
+        })
     }
 
     /// Apply environment overrides from the real environment.
@@ -361,6 +398,12 @@ impl Config {
             }
             config.reports_dir = services.reports_dir;
             config.metrics_bind = services.metrics_bind;
+            config.domain = services.domain;
+            if let Some(acme_directory) = services.acme_directory {
+                config.acme_directory = acme_directory;
+            }
+            config.acme_ca_file = services.acme_ca_file;
+            config.tls_dir = services.tls_dir;
             if let Some(reserved_names) = services.reserved_names {
                 config.reserved_names = reserved_names;
             }
@@ -403,6 +446,26 @@ impl Config {
             return Err(Error::InvalidConfig {
                 field: "database_url",
                 reason: "must start with postgres:// or postgresql://".to_owned(),
+            });
+        }
+        // The name of the certificate file, too.
+        let is_name = |it: &String| {
+            !it.is_empty()
+                && !it.starts_with('.')
+                && it
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
+        };
+        if self.domain.as_ref().is_some_and(|it| !is_name(it)) {
+            return Err(Error::InvalidConfig {
+                field: "domain",
+                reason: "must be a name, such as services.example.net".to_owned(),
+            });
+        }
+        if !self.acme_directory.starts_with("https://") {
+            return Err(Error::InvalidConfig {
+                field: "acme_directory",
+                reason: "must start with https://".to_owned(),
             });
         }
         if self.admin_token_env.trim().is_empty() {
@@ -621,6 +684,26 @@ mod tests {
             Config::from_toml_str("[services]\n", path).unwrap(),
             defaults
         );
+    }
+
+    #[test]
+    fn with_a_domain_the_services_speak_tls() {
+        let path = Path::new("test.toml");
+        assert_eq!(Config::default().tls(), None);
+        let text = "[services]\ndomain = \"services.example.net\"\ntls_dir = \"/srv/tls\"\n";
+        let tls = Config::from_toml_str(text, path).unwrap().tls().unwrap();
+        assert_eq!(tls.domain, "services.example.net");
+        assert!(tls.directory.contains("letsencrypt.org"));
+        assert_eq!(tls.folder, Path::new("/srv/tls"));
+        for wrong in [
+            "domain = \"\"",
+            "domain = \"../etc\"",
+            "domain = \"a/b\"",
+            "acme_directory = \"http://acme.test/dir\"",
+        ] {
+            let text = format!("[services]\n{wrong}\n");
+            assert!(Config::from_toml_str(&text, path).is_err(), "{wrong}");
+        }
     }
 
     #[test]
