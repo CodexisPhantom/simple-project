@@ -36,8 +36,8 @@ use tokio::sync::watch;
 pub(crate) const CONTROL_QUEUE: usize = 128;
 /// Datagrams that may wait to be sent: a few ticks of them.
 const DATAGRAM_QUEUE: usize = 32;
-/// The buffer that the datagrams of one client are slices of. It is used again as soon as they
-/// were sent, so it holds what a few ticks take.
+/// The datagrams of a client are slices of two buffers of this size, filled in turn: what is in one
+/// was sent long ago when its turn comes again. One holds what a few ticks take.
 const DATAGRAM_ARENA: usize = 8 * 1024;
 /// Received control messages that may wait for the next tick.
 const MESSAGE_QUEUE: usize = 64;
@@ -119,7 +119,9 @@ pub struct ClientLink {
     /// What `control` had no room for, oldest first. It takes memory only while something waits.
     backlog: VecDeque<ControlMessage>,
     datagrams: Producer<Bytes>,
+    /// Where the next datagrams go, and the buffer that is full.
     arena: BytesMut,
+    spare: BytesMut,
     ending: Option<oneshot::Sender<Ending>>,
     left: oneshot::Receiver<LeaveReason>,
     gone: Option<LeaveReason>,
@@ -159,8 +161,9 @@ impl ClientLink {
     /// Queues a datagram, or drops it when too many wait.
     pub fn send(&mut self, bytes: &[u8]) {
         debug_assert!(bytes.len() <= MAX_DATAGRAM_PAYLOAD, "{}", bytes.len());
-        // Takes the buffer from its start again when the datagrams in it are gone.
         if self.arena.capacity() < bytes.len() {
+            std::mem::swap(&mut self.arena, &mut self.spare);
+            // From its start again, without an allocation, if its datagrams are gone.
             self.arena.reserve(DATAGRAM_ARENA);
         }
         self.arena.extend_from_slice(bytes);
@@ -203,6 +206,13 @@ pub struct NetLink {
     session: SessionId,
 }
 
+fn datagram_buffer() -> BytesMut {
+    let mut buffer = BytesMut::with_capacity(DATAGRAM_ARENA);
+    // The first split of a buffer allocates what its parts share: now, and not in a tick.
+    drop(buffer.split());
+    buffer
+}
+
 /// Connects a new session. `offers` are the packages clients get, and `dropped` counts the
 /// datagrams lost in between.
 pub fn link(
@@ -233,7 +243,8 @@ pub fn link(
         control,
         backlog: VecDeque::new(),
         datagrams,
-        arena: BytesMut::new(),
+        arena: datagram_buffer(),
+        spare: datagram_buffer(),
         ending: Some(ending),
         left: left_out,
         gone: None,

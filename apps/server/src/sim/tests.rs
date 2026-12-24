@@ -306,6 +306,8 @@ struct Bot {
     clock: Arc<VirtualClock>,
     replica: Replica,
     heard: Vec<ControlMessage>,
+    /// Snapshots that named an entity before its spawn was read.
+    early: usize,
     ped: Option<(sixm_common::EntityId, EntityState)>,
 }
 
@@ -329,6 +331,7 @@ impl Bot {
             clock,
             replica: Replica::new(&SnapshotConfig::default()),
             heard: Vec::new(),
+            early: 0,
             ped: None,
         }
     }
@@ -353,8 +356,12 @@ impl Bot {
             }
         }
         for datagram in self.net.datagrams.drain() {
-            let received = self.replica.receive(&datagram);
-            received.expect("readable");
+            // A join says more than the control queue holds, so a snapshot may come before the
+            // spawn of what it names. A client drops such a one.
+            match self.replica.receive(&datagram) {
+                Err(sixm_proto::Error::UnknownHandle { .. }) => self.early += 1,
+                received => drop(received.expect("readable")),
+            }
         }
     }
 
