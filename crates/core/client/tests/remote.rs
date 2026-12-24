@@ -2,13 +2,16 @@
 
 mod scene;
 
-use scene::{NOWHERE, Scene, TICK_US, car, ped};
-use sixm_client_core::{Change, FrameMoves};
+use std::sync::Arc;
+
+use scene::{NOWHERE, Scene, TICK_US, car, ped, welcome};
+use sixm_client_core::{Change, ClientFrame, FrameMoves, Held, queues};
 use sixm_common::Tick;
 use sixm_game_api::Game;
 use sixm_proto::control::{EntityKind, Seat};
-use sixm_proto::{Occupancy, PedFlags, PedState, VehicleState};
+use sixm_proto::{ControlMessage, Occupancy, PedFlags, PedState, VehicleState};
 use sixm_sync::EntityState;
+use sixm_telemetry::metrics::Registry;
 use sixm_telemetry::{Clock, MonotonicUs};
 
 /// The delay is three ticks: what the game shows is where the others were then.
@@ -205,6 +208,79 @@ fn a_snapshot_in_parts_is_one_arrival_for_the_jitter() {
     // Nothing was late, so the delay is the least there is.
     let delay = scene.session.delay_ms();
     assert!((delay - 100.0).abs() < 0.1, "{delay} ms");
+}
+
+#[test]
+fn the_nearest_appear_first() {
+    let mut scene = Scene::new();
+    let own = scene.announce(100, EntityKind::Ped);
+    // How far each stands from the player, in the order they were announced.
+    let metres = [70, 10, 120, 40, 90, 20, 60, 110, 30, 100, 50, 80_u8];
+    let peds: Vec<_> = (1..)
+        .zip(metres)
+        .map(|(index, _)| scene.announce(index, EntityKind::Ped))
+        .collect();
+    let states: Vec<_> = peds
+        .iter()
+        .zip(metres)
+        .map(|(&entity, x)| (entity, ped(f32::from(x))))
+        .collect();
+    let mut appeared = Vec::new();
+    for _ in 0..12 {
+        scene.receive(&states, &[]);
+        scene.echo(own, &EntityState::Ped(ped(0.0)));
+        scene.game.advance();
+        let now = scene.clock.monotonic_us();
+        scene.session.show(Some(scene.game.world()), now);
+        let mut together: Vec<_> = scene
+            .changes()
+            .into_iter()
+            .filter_map(|change| match change {
+                Change::Appeared { entity, .. } => peds.iter().position(|&it| it == entity),
+                Change::Vanished(_) => None,
+            })
+            .map(|index| metres[index])
+            .collect();
+        together.sort_unstable();
+        if !together.is_empty() {
+            appeared.push(together);
+        }
+    }
+    let expected = [[10, 20, 30, 40], [50, 60, 70, 80], [90, 100, 110, 120]];
+    assert_eq!(appeared, expected);
+}
+
+#[test]
+fn a_flood_of_messages_takes_several_frames_and_datagrams_wait_for_it() {
+    let mut scene = Scene::new();
+    let (mut net, mut link) = queues(Registry::new().counter("dropped").expect("new registry"));
+    let clock = Arc::clone(&scene.clock);
+    let mut frame = ClientFrame::new(&welcome(), Arc::clone(&clock) as _, clock);
+    let entities: Vec<_> = (1..=600)
+        .map(|index| scene.announce(index, EntityKind::Ped))
+        .collect();
+    for &entity in &entities {
+        let message = ControlMessage::EntitySpawned {
+            entity: entity.bits(),
+            kind: EntityKind::Ped,
+            model: 1,
+        };
+        assert!(net.message(MonotonicUs(0), message));
+    }
+    let last = *entities.last().expect("some");
+    let datagram = scene.snapshot(1, &[(last, ped(1.0))], &[]);
+    assert!(net.datagram(MonotonicUs(0), &datagram));
+
+    let mut advance = || {
+        let stats = frame.advance(None, &Held::default(), &mut link);
+        let replica = frame.session().replica();
+        let is_known = |it: &&_| replica.get(**it).is_some();
+        let known = entities.iter().filter(is_known).count();
+        (known, stats.datagrams, stats.unreadable)
+    };
+    assert_eq!(advance(), (256, 0, 0));
+    assert_eq!(advance(), (512, 0, 0));
+    assert_eq!(advance(), (600, 1, 0));
 }
 
 /// What comes back in an echo is simulated here: showing it 100 ms in the past would pull it back.

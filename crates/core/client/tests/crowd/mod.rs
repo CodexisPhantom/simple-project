@@ -163,7 +163,12 @@ impl Crowd {
 
     /// Runs one frame, and takes the update as the network thread does.
     pub fn frame(&mut self) -> FrameStats {
-        let game: &dyn Game = &*self.game;
+        let game = Arc::clone(&self.game);
+        self.frame_in(&*game)
+    }
+
+    /// Like [`frame`](Self::frame), in another game than the fake one.
+    pub fn frame_in(&mut self, game: &dyn Game) -> FrameStats {
         let held = Held::default();
         let stats = self.frame.advance(Some(game), &held, &mut self.queues);
         let mut buffer = [0; MAX_DATAGRAM_PAYLOAD];

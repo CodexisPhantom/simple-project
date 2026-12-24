@@ -25,6 +25,9 @@ const UPDATES: usize = 8;
 /// Control messages for the server. Those from it may be as many as
 /// [`MAX_CONTROL_BACKLOG`], for the join into a full server.
 const MESSAGES: usize = 1024;
+/// Control messages from the server that one frame handles. After a stall thousands may wait, and
+/// one frame for all of them would be too long.
+const MESSAGES_PER_FRAME: usize = 256;
 
 const WORDS: usize = MAX_DATAGRAM_PAYLOAD.div_ceil(8);
 
@@ -245,11 +248,17 @@ pub struct GameEnd {
 impl Link for GameEnd {
     fn deliver(&mut self, frame: &mut ClientFrame) {
         // First what announces entities, then the datagrams that name them.
-        for _ in 0..self.heard.len() {
+        let waiting = self.heard.len();
+        for _ in 0..waiting.min(MESSAGES_PER_FRAME) {
             let Ok((at, message)) = self.heard.try_recv() else {
                 break;
             };
             frame.on_control(&message, at);
+        }
+        // While messages wait, datagrams wait too: one may name an entity that one of those
+        // messages announces.
+        if waiting > MESSAGES_PER_FRAME {
+            return;
         }
         // What arrives meanwhile stays for the next frame.
         for _ in 0..RECEIVED {

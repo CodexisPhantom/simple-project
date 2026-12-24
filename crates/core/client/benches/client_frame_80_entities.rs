@@ -4,9 +4,13 @@
 //! whole snapshot and an echo, and writes a state update: more than any frame of a real session,
 //! where most have neither. The game is a fake, which answers faster than a real one. It prints how
 //! long each step took, against the split of architecture.md ("One client frame").
+//!
+//! Much of that time is the lock of the fake game. `idle_world` has a world that does nothing, so
+//! it shows what the client itself takes.
 
 #[path = "../tests/crowd/mod.rs"]
 mod crowd;
+mod idle;
 
 use std::hint::black_box;
 use std::sync::Arc;
@@ -47,5 +51,27 @@ fn client_frame_80_entities(c: &mut Criterion) {
     );
 }
 
-criterion_group!(benches, client_frame_80_entities);
+fn client_frame_80_entities_idle_world(c: &mut Criterion) {
+    let mut crowd = Crowd::new(Arc::new(SystemClock));
+    let fake = Arc::clone(&crowd.game);
+    let game = idle::Idle(&fake);
+    c.bench_function("client_frame_80_entities/idle_world", |b| {
+        b.iter_custom(|count| {
+            let mut spent = Duration::ZERO;
+            for _ in 0..count {
+                crowd.arrive();
+                let started = Instant::now();
+                black_box(crowd.frame_in(&game));
+                spent += started.elapsed();
+            }
+            spent
+        });
+    });
+}
+
+criterion_group!(
+    benches,
+    client_frame_80_entities,
+    client_frame_80_entities_idle_world
+);
 criterion_main!(benches);

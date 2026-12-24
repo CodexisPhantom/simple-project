@@ -37,20 +37,9 @@ pub struct Scene {
 impl Scene {
     pub fn new() -> Self {
         let clock = Arc::new(VirtualClock::new(0, 0));
-        let welcome = Welcome {
-            session: 1,
-            server_tick: 0,
-            tick_hz: 30,
-            snapshot_hz: 30,
-            n_ped: 8,
-            n_vehicle: 8,
-            interp_delay_ms: 100,
-            datagram_cap: MAX_DATAGRAM_PAYLOAD as u16,
-            routing_bucket: 0,
-        };
         Self {
             game: FakeGame::new(Arc::clone(&clock) as _, PED, NOWHERE),
-            session: Session::new(&welcome, MonotonicUs(0)),
+            session: Session::new(&welcome(), MonotonicUs(0)),
             handles: HandleTable::new(),
             clock,
             tick: 0,
@@ -165,6 +154,21 @@ impl Scene {
             }
         };
         (position.expect("live"), heading.expect("live").0)
+    }
+}
+
+/// What the server of the scene says first.
+pub fn welcome() -> Welcome {
+    Welcome {
+        session: 1,
+        server_tick: 0,
+        tick_hz: 30,
+        snapshot_hz: 30,
+        n_ped: 8,
+        n_vehicle: 8,
+        interp_delay_ms: 100,
+        datagram_cap: MAX_DATAGRAM_PAYLOAD as u16,
+        routing_bucket: 0,
     }
 }
 
