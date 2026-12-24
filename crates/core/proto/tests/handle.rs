@@ -233,3 +233,54 @@ fn handle_table_counts_generation_wraps() {
     assert_eq!(table.wraps(), 1);
     assert_eq!(table.handle_for(entity).unwrap(), first);
 }
+
+/// The table takes slots as it needs them. Its handles are those of one with all 4 096 free from
+/// the start, slot by slot and generation by generation: the two ends of a connection count on it.
+#[test]
+fn handle_table_gives_the_handles_of_a_table_with_every_slot_up_front() {
+    let mut rng = SplitMix64::new(0x5EED_0437_0000_0001);
+    for limit in [1, 80, MAX_HANDLES] {
+        let mut table = HandleTable::with_limit(limit);
+        // The free slots, the next one last, and the generation of each.
+        let mut free: Vec<u16> = (0..=EntityHandle::MAX_INDEX).rev().collect();
+        let mut generations = [0u8; MAX_HANDLES];
+        let mut live: Vec<(EntityId, EntityHandle)> = Vec::new();
+        let (mut entities, mut wraps) = (0u32, 0);
+        for step in 0..200_000 {
+            // Fills for a while, then empties, so that both ends of the table are reached.
+            let adds = if (step / 10_000) % 2 == 0 { 3 } else { 1 };
+            if live.is_empty() || rng.next() % 4 < adds {
+                // Never one twice, and slots of the world above the number of buckets as well.
+                let (index, generation) = (entities * 37 % 8_192, entities / 8_192);
+                let entity = EntityId::new(index, generation as u16).unwrap();
+                entities += 1;
+                let expected = if live.len() < limit {
+                    let slot = free.pop().unwrap();
+                    Ok(EntityHandle::new(slot, generations[usize::from(slot)]).unwrap())
+                } else {
+                    Err(HandleTableError::Full)
+                };
+                assert_eq!(table.handle_for(entity), expected, "step {step}");
+                if let Ok(handle) = expected {
+                    live.push((entity, handle));
+                }
+            } else {
+                let at = (rng.next() % live.len() as u64) as usize;
+                let (entity, handle) = live.swap_remove(at);
+                assert_eq!(table.free(entity), Some(handle), "step {step}");
+                assert_eq!(table.resolve(handle), None);
+                assert_eq!(table.lookup(entity), None);
+                let slot = usize::from(handle.index());
+                generations[slot] = (generations[slot] + 1) % 16;
+                wraps += u64::from(generations[slot] == 0);
+                free.push(handle.index());
+            }
+            if let Some(&(entity, handle)) = live.get(rng.next() as usize % live.len().max(1)) {
+                assert_eq!(table.lookup(entity), Some(handle));
+                assert_eq!(table.resolve(handle), Some(entity));
+            }
+            assert_eq!(table.len(), live.len());
+        }
+        assert_eq!(table.wraps(), wraps);
+    }
+}
