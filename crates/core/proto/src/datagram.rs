@@ -8,6 +8,7 @@
 use std::marker::PhantomData;
 
 use crate::bitbuf::{BitReader, BitWriter};
+use crate::codes::{PedCodes, VehicleCodes};
 use crate::error::{Error, Result};
 use crate::handle::EntityHandle;
 use crate::limits::MAX_RECORDS_PER_DATAGRAM;
@@ -106,7 +107,9 @@ impl<'a, H: DatagramHeader> DatagramEncoder<'a, H> {
         now: &PedState,
         base: Option<&PedState>,
     ) -> Result<Option<PedState>> {
-        self.append(|out| record::write_ped(out, handle, now, base))
+        let (now, base) = (PedCodes::of(now), base.map(PedCodes::of));
+        let kept = self.write_ped_codes(handle, &now, base.as_ref());
+        Ok(kept.map(|kept| kept.state()))
     }
 
     /// Appends a vehicle record; see [`write_ped`](Self::write_ped).
@@ -116,19 +119,40 @@ impl<'a, H: DatagramHeader> DatagramEncoder<'a, H> {
         now: &VehicleState,
         base: Option<&VehicleState>,
     ) -> Result<Option<VehicleState>> {
+        let (now, base) = (VehicleCodes::of(now), base.map(VehicleCodes::of));
+        let kept = self.write_vehicle_codes(handle, &now, base.as_ref());
+        Ok(kept.map(|kept| kept.state()))
+    }
+
+    /// [`write_ped`](Self::write_ped) for states that are packed already.
+    #[inline]
+    pub fn write_ped_codes(
+        &mut self,
+        handle: EntityHandle,
+        now: &PedCodes,
+        base: Option<&PedCodes>,
+    ) -> Option<PedCodes> {
+        self.append(|out| record::write_ped(out, handle, now, base))
+    }
+
+    /// [`write_vehicle`](Self::write_vehicle) for states that are packed already.
+    #[inline]
+    pub fn write_vehicle_codes(
+        &mut self,
+        handle: EntityHandle,
+        now: &VehicleCodes,
+        base: Option<&VehicleCodes>,
+    ) -> Option<VehicleCodes> {
         self.append(|out| record::write_vehicle(out, handle, now, base))
     }
 
-    fn append<T>(
-        &mut self,
-        write: impl FnOnce(&mut BitWriter<'a>) -> Result<Option<T>>,
-    ) -> Result<Option<T>> {
+    fn append<T>(&mut self, write: impl FnOnce(&mut BitWriter<'a>) -> Option<T>) -> Option<T> {
         if self.count == MAX_RECORDS_PER_DATAGRAM {
-            return Ok(None);
+            return None;
         }
-        let written = write(&mut self.out)?;
+        let written = write(&mut self.out);
         self.count += usize::from(written.is_some());
-        Ok(written)
+        written
     }
 
     /// Fills in the record count and returns the datagram's bytes.

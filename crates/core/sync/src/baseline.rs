@@ -6,17 +6,16 @@
 
 use std::cell::Cell;
 
-use sixm_proto::control::Seat;
 use sixm_proto::{
-    AckWindow, AngleCodec, EntityHandle, MovementState, Occupancy, PedFlags, PedState, SEAT_COUNT,
-    SnapshotParts, SnapshotSeq, SpeedCodec, VehicleFlags, VehicleState, VelocityCodec,
+    AckWindow, EntityHandle, MovementState, PedCodes, PedFlags, SEAT_COUNT, SnapshotParts,
+    SnapshotSeq, VehicleCodes, VehicleFlags,
 };
 
 use sixm_world::EntityKind;
 
 use crate::config::SnapshotConfig;
-use crate::snapshot::Sent;
-use crate::state::EntityState;
+use crate::snapshot::{Sent, SnapshotBuilder};
+use crate::state::{Codes, EntityState};
 
 /// The last snapshots sent to one client. It allocates when created, not after.
 ///
@@ -57,6 +56,20 @@ impl BaselineRing {
     /// Records beyond the configured number of entities are not kept, which bounds the memory;
     /// those entities are written in full again.
     pub fn push(&mut self, seq: SnapshotSeq, sent: &[Sent]) {
+        self.start(seq).add(sent);
+    }
+
+    /// Keeps what `builder` just wrote as the snapshot `seq`, like [`push`](Self::push) without
+    /// packing the states a second time.
+    pub fn keep(&mut self, seq: SnapshotSeq, builder: &SnapshotBuilder) {
+        let snapshot = self.start(seq);
+        for (_, handle, codes) in builder.records() {
+            snapshot.add_codes(*handle, codes);
+        }
+    }
+
+    /// The snapshot `seq` with no records yet, in place of the oldest one.
+    fn start(&mut self, seq: SnapshotSeq) -> &mut Snapshot {
         let depth = self.snapshots.len();
         if let Some(parts) = self.parts.get_mut(self.next) {
             *parts = SnapshotParts::default();
@@ -67,7 +80,7 @@ impl BaselineRing {
         snapshot.acked = false;
         snapshot.peds.clear();
         snapshot.vehicles.clear();
-        snapshot.add(sent);
+        snapshot
     }
 
     /// Keeps the records of one datagram of the snapshot `seq`, which a client receives in several,
@@ -164,25 +177,39 @@ pub struct Snapshot {
 impl Snapshot {
     fn add(&mut self, sent: &[Sent]) {
         for Sent { handle, state, .. } in sent {
-            match state {
-                EntityState::Ped(ped) => push_within(&mut self.peds, Ped::pack(*handle, ped)),
-                EntityState::Vehicle(vehicle) => {
-                    push_within(&mut self.vehicles, Vehicle::pack(*handle, vehicle));
-                }
+            let codes = match state {
+                EntityState::Ped(ped) => Codes::Ped(PedCodes::of(ped)),
+                EntityState::Vehicle(vehicle) => Codes::Vehicle(VehicleCodes::of(vehicle)),
+            };
+            self.add_codes(*handle, &codes);
+        }
+    }
+
+    fn add_codes(&mut self, handle: EntityHandle, codes: &Codes) {
+        match codes {
+            Codes::Ped(ped) => push_within(&mut self.peds, Ped::new(handle, ped)),
+            Codes::Vehicle(vehicle) => {
+                push_within(&mut self.vehicles, Vehicle::new(handle, vehicle));
             }
         }
     }
 
     /// The state of an entity, `None` when the snapshot had no record of it.
     pub fn state(&self, handle: EntityHandle, kind: EntityKind) -> Option<EntityState> {
-        match kind {
-            EntityKind::Ped => find_from(&self.peds, &self.next_ped, |ped| ped.handle == handle)
-                .map(|ped| EntityState::Ped(ped.unpack())),
-            EntityKind::Vehicle => find_from(&self.vehicles, &self.next_vehicle, |vehicle| {
-                vehicle.handle == handle
-            })
-            .map(|vehicle| EntityState::Vehicle(vehicle.unpack())),
-        }
+        let codes = match kind {
+            EntityKind::Ped => Codes::Ped(self.ped(handle)?),
+            EntityKind::Vehicle => Codes::Vehicle(self.vehicle(handle)?),
+        };
+        Some(codes.state())
+    }
+
+    pub(crate) fn ped(&self, handle: EntityHandle) -> Option<PedCodes> {
+        find_from(&self.peds, &self.next_ped, |ped| ped.handle == handle).map(Ped::codes)
+    }
+
+    pub(crate) fn vehicle(&self, handle: EntityHandle) -> Option<VehicleCodes> {
+        let is_it = |vehicle: &Vehicle| vehicle.handle == handle;
+        find_from(&self.vehicles, &self.next_vehicle, is_it).map(Vehicle::codes)
     }
 }
 
@@ -203,7 +230,7 @@ fn find_from<'a, T>(
     entries.get(index)
 }
 
-/// A [`PedState`] in 20 bytes.
+/// A [`PedState`](sixm_proto::PedState) in 20 bytes.
 #[derive(Clone, Copy, Debug)]
 struct Ped {
     position: [f32; 3],
@@ -216,38 +243,31 @@ struct Ped {
 }
 
 impl Ped {
-    fn pack(handle: EntityHandle, state: &PedState) -> Self {
+    fn new(handle: EntityHandle, codes: &PedCodes) -> Self {
         Self {
-            position: state.position,
+            position: codes.position,
             handle,
-            yaw: AngleCodec::PED_YAW.encode(state.yaw) as u16,
-            movement: state.movement,
-            speed: SpeedCodec::encode(state.speed),
-            health: state.health,
-            flags: state.flags,
+            yaw: codes.yaw,
+            movement: codes.movement,
+            speed: codes.speed,
+            health: codes.health,
+            flags: codes.flags,
         }
     }
 
-    fn unpack(&self) -> PedState {
-        PedState {
+    fn codes(&self) -> PedCodes {
+        PedCodes {
             position: self.position,
-            yaw: AngleCodec::PED_YAW.decode(u32::from(self.yaw)),
+            yaw: self.yaw,
             movement: self.movement,
-            speed: SpeedCodec::decode(self.speed),
+            speed: self.speed,
             health: self.health,
             flags: self.flags,
         }
     }
 }
 
-const SEATS: [Seat; SEAT_COUNT] = [
-    Seat::Driver,
-    Seat::FrontRight,
-    Seat::RearLeft,
-    Seat::RearRight,
-];
-
-/// A [`VehicleState`] in 36 bytes.
+/// A [`VehicleState`](sixm_proto::VehicleState) in 36 bytes.
 #[derive(Clone, Copy, Debug)]
 struct Vehicle {
     position: [f32; 3],
@@ -262,48 +282,26 @@ struct Vehicle {
 }
 
 impl Vehicle {
-    fn pack(handle: EntityHandle, state: &VehicleState) -> Self {
-        let mut taken = 0;
-        let occupants = SEATS.map(|seat| match state.occupancy.get(seat) {
-            Some(occupant) => {
-                taken |= 1 << seat as u8;
-                occupant
-            }
-            None => EntityHandle::from_bits(0),
-        });
+    fn new(handle: EntityHandle, codes: &VehicleCodes) -> Self {
         Self {
-            position: state.position,
+            position: codes.position,
             handle,
-            rotation: state
-                .rotation
-                .map(|angle| AngleCodec::VEHICLE.encode(angle) as u16),
-            velocity: state
-                .velocity
-                .map(|axis| VelocityCodec::VEHICLE.encode(axis) as i16),
-            occupants,
-            taken,
-            flags: state.flags,
+            rotation: codes.rotation,
+            velocity: codes.velocity,
+            occupants: codes.occupants,
+            taken: codes.taken,
+            flags: codes.flags,
         }
     }
 
-    fn unpack(&self) -> VehicleState {
-        let occupancy = SEATS
-            .into_iter()
-            .zip(self.occupants)
-            .filter(|(seat, _)| self.taken & (1 << *seat as u8) != 0)
-            .fold(Occupancy::EMPTY, |occupancy, (seat, occupant)| {
-                occupancy.with(seat, occupant)
-            });
-        VehicleState {
+    fn codes(&self) -> VehicleCodes {
+        VehicleCodes {
             position: self.position,
-            rotation: self
-                .rotation
-                .map(|code| AngleCodec::VEHICLE.decode(u32::from(code))),
-            velocity: self
-                .velocity
-                .map(|code| VelocityCodec::VEHICLE.decode(i32::from(code))),
+            rotation: self.rotation,
+            velocity: self.velocity,
             flags: self.flags,
-            occupancy,
+            occupants: self.occupants,
+            taken: self.taken,
         }
     }
 }

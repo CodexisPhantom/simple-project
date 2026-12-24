@@ -2,7 +2,7 @@
 //! itself involved with (networking.md §8).
 
 use sixm_common::{ClientId, EntityId, Tick};
-use sixm_proto::{ControlMessage, HandleTable};
+use sixm_proto::{ControlMessage, EntityHandle, HandleTable};
 use sixm_world::{EntityKind, Neighbor, PlayerRecord, World};
 
 use crate::baseline::BaselineRing;
@@ -46,6 +46,8 @@ pub struct InterestSet {
     n_ped: usize,
     n_vehicle: usize,
     members: Vec<EntityId>,
+    /// The members with their names, so that no snapshot has to look them up.
+    named: Vec<(EntityId, Option<EntityHandle>)>,
     /// The set being built, then the one before.
     other: Vec<EntityId>,
     diff: InterestDiff,
@@ -67,6 +69,7 @@ impl InterestSet {
             n_ped: snapshot.n_ped,
             n_vehicle: snapshot.n_vehicle,
             members: Vec::with_capacity(room),
+            named: Vec::with_capacity(room),
             other: Vec::with_capacity(room),
             diff: InterestDiff {
                 entered: Vec::with_capacity(room),
@@ -91,6 +94,12 @@ impl InterestSet {
     /// others by distance, whatever they are. A snapshot that gets too long leaves out the last.
     pub fn members(&self) -> &[EntityId] {
         &self.members
+    }
+
+    /// The [`members`](Self::members) with the handles the client knows them by, as of the last
+    /// [`announce`](Self::announce). `None` for one it was not told about.
+    pub fn named(&self) -> &[(EntityId, Option<EntityHandle>)] {
+        &self.named
     }
 
     /// Leaves `entity` out from the next selection on, for as long as the configuration says: the
@@ -155,7 +164,7 @@ impl InterestSet {
     /// An entity for which the client has no handle left is not announced, and is tried again
     /// after the next selection.
     pub fn announce(
-        &self,
+        &mut self,
         world: &World,
         client: ClientId,
         handles: &mut HandleTable,
@@ -170,19 +179,22 @@ impl InterestSet {
                 out.push(Notice { client, message });
             }
         }
+        self.named.clear();
         for &entity in &self.members {
-            let Some((kind, model)) = world.kind(entity).zip(world.model(entity)) else {
-                continue;
-            };
-            if handles.lookup(entity).is_some() || handles.handle_for(entity).is_err() {
-                continue;
+            let mut handle = handles.lookup(entity);
+            if handle.is_none()
+                && let Some((kind, model)) = world.kind(entity).zip(world.model(entity))
+                && let Ok(new) = handles.handle_for(entity)
+            {
+                handle = Some(new);
+                let message = ControlMessage::EntitySpawned {
+                    entity: entity.bits(),
+                    kind: kind_to_wire(kind),
+                    model,
+                };
+                out.push(Notice { client, message });
             }
-            let message = ControlMessage::EntitySpawned {
-                entity: entity.bits(),
-                kind: kind_to_wire(kind),
-                model,
-            };
-            out.push(Notice { client, message });
+            self.named.push((entity, handle));
         }
     }
 

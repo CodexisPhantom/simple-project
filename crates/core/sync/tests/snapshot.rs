@@ -211,7 +211,7 @@ fn quantization_error() {
             );
         }
         scene.snapshot(|_| {});
-        for (sent, worst) in scene.client.builder.sent().iter().zip(&mut worst) {
+        for (sent, worst) in scene.client.builder.sent().zip(&mut worst) {
             let (shown, real) = (position(&sent.state), scene.world.position(sent.entity));
             let real = real.expect("live");
             let error = (0..3).map(|axis| (shown[axis] - real[axis]).powi(2));
@@ -343,13 +343,7 @@ fn golden_datagram_round_trip() {
     assert_eq!(sent, [golden]);
 
     let states = decode(golden, &scene.world, &scene.handles).expect("decodes");
-    let known: Vec<_> = scene
-        .client
-        .builder
-        .sent()
-        .iter()
-        .map(|sent| sent.state)
-        .collect();
+    let known: Vec<_> = scene.client.builder.sent().map(|sent| sent.state).collect();
     assert_eq!(states, known, "both ends hold the same state");
     let [EntityState::Ped(ped), EntityState::Vehicle(car)] = states[..] else {
         panic!("{states:?}");
@@ -409,7 +403,6 @@ fn entities_that_cannot_be_sent_are_left_out_and_counted() {
         .client
         .builder
         .sent()
-        .iter()
         .map(|sent| sent.entity)
         .collect();
     assert_eq!(sent, [scene.entities[3]]);

@@ -4,7 +4,8 @@
 //! A field is written only when its quantized value differs from the baseline.
 //! Without a baseline every field is written, with an absolute position.
 
-use crate::bitbuf::{BitReader, BitWriter};
+use crate::bitbuf::{BitReader, BitWriter, Register};
+use crate::codes::{PedCodes, VehicleCodes};
 use crate::error::{Error, Result};
 use crate::handle::EntityHandle;
 use crate::quant::{
@@ -15,8 +16,6 @@ use crate::state::{Occupancy, PedFlags, PedState, SEAT_COUNT, VehicleFlags, Vehi
 const HANDLE_BITS: u8 = 16;
 const MASK_BITS: u8 = 8;
 const HEALTH_BITS: u8 = 8;
-/// Bits of a record that carries no field.
-const EMPTY_RECORD_BITS: u32 = (HANDLE_BITS + MASK_BITS) as u32;
 
 const POSITION_RELATIVE: u8 = 1 << 0;
 const POSITION_ABSOLUTE: u8 = 1 << 1;
@@ -80,15 +79,16 @@ impl Position {
         }
     }
 
-    fn write(self, codec: CoordCodec, out: &mut BitWriter<'_>) -> Result<()> {
+    #[inline]
+    fn put(self, codec: CoordCodec, record: &mut Register) {
         let (codes, bits) = match self {
-            Self::Unchanged => return Ok(()),
+            Self::Unchanged => return,
             Self::Relative(codes) => (codes, codec.bits),
             Self::Absolute(codes) => (codes, CoordCodec::ABSOLUTE.bits),
         };
-        codes
-            .into_iter()
-            .try_for_each(|code| out.write_signed(code, bits))
+        for code in codes {
+            record.push(code as u32, bits);
+        }
     }
 
     fn read(codec: CoordCodec, mask: u8, input: &mut BitReader<'_>) -> Result<Self> {
@@ -130,146 +130,115 @@ fn relative_codes(codec: CoordCodec, now: [f32; 3], base: [f32; 3]) -> Option<[i
     Some(codes)
 }
 
-/// Writes one ped record and returns the state the decoder will hold, or
-/// `None`, with nothing written, when the record does not fit.
+/// Writes one ped record and returns what the decoder will hold, or `None`, with nothing written,
+/// when the record does not fit.
 pub(crate) fn write_ped(
     out: &mut BitWriter<'_>,
     handle: EntityHandle,
-    now: &PedState,
-    base: Option<&PedState>,
-) -> Result<Option<PedState>> {
+    now: &PedCodes,
+    base: Option<&PedCodes>,
+) -> Option<PedCodes> {
     let codec = CoordCodec::PED_REL;
     let base_position = base.map(|base| base.position);
     let position = Position::between(codec, now.position, base_position);
-    let yaw = AngleCodec::PED_YAW.encode(now.yaw);
-    let speed = SpeedCodec::encode(now.speed);
 
-    let changed = |bit: u8, differs: fn(&PedState, &PedState) -> bool| match base {
+    let changed = |bit: u8, differs: fn(&PedCodes, &PedCodes) -> bool| match base {
         Some(base) if !differs(now, base) => 0,
         _ => bit,
     };
     let mask = position.mask()
-        | changed(PED_YAW, |now, base| {
-            AngleCodec::PED_YAW.encode(now.yaw) != AngleCodec::PED_YAW.encode(base.yaw)
-        })
+        | changed(PED_YAW, |now, base| now.yaw != base.yaw)
         | changed(PED_MOVEMENT, |now, base| now.movement != base.movement)
-        | changed(PED_SPEED, |now, base| {
-            SpeedCodec::encode(now.speed) != SpeedCodec::encode(base.speed)
-        })
+        | changed(PED_SPEED, |now, base| now.speed != base.speed)
         | changed(PED_HEALTH, |now, base| now.health != base.health)
         | changed(PED_FLAGS, |now, base| now.flags != base.flags);
 
-    let bits = EMPTY_RECORD_BITS
-        + position_bits(codec, mask)
-        + field_bits(mask, PED_YAW, AngleCodec::PED_YAW.bits)
-        + field_bits(mask, PED_MOVEMENT, MovementState::BITS)
-        + field_bits(mask, PED_SPEED, PED_SPEED_BITS)
-        + field_bits(mask, PED_HEALTH, HEALTH_BITS)
-        + field_bits(mask, PED_FLAGS, PedFlags::BITS);
-    if bits > out.free_bits() {
-        return Ok(None);
-    }
-
-    out.write_bits(u32::from(handle.bits()), HANDLE_BITS)?;
-    out.write_bits(u32::from(mask), MASK_BITS)?;
-    position.write(codec, out)?;
-    let mut decoded = *now;
-    if let Some(position) = position.resolve(codec, base_position) {
-        decoded.position = position;
-    }
+    let mut record = Register::default();
+    record.push(u32::from(handle.bits()), HANDLE_BITS);
+    record.push(u32::from(mask), MASK_BITS);
+    position.put(codec, &mut record);
     if mask & PED_YAW != 0 {
-        out.write_bits(yaw, AngleCodec::PED_YAW.bits)?;
-        decoded.yaw = AngleCodec::PED_YAW.decode(yaw);
-    } else if let Some(base) = base {
-        decoded.yaw = base.yaw;
+        record.push(u32::from(now.yaw), AngleCodec::PED_YAW.bits);
     }
     if mask & PED_MOVEMENT != 0 {
-        out.write_bits(u32::from(now.movement.wire()), MovementState::BITS)?;
+        record.push(u32::from(now.movement.wire()), MovementState::BITS);
     }
     if mask & PED_SPEED != 0 {
-        out.write_bits(u32::from(speed), PED_SPEED_BITS)?;
-        decoded.speed = SpeedCodec::decode(speed);
-    } else if let Some(base) = base {
-        decoded.speed = base.speed;
+        record.push(u32::from(now.speed), PED_SPEED_BITS);
     }
     if mask & PED_HEALTH != 0 {
-        out.write_bits(u32::from(now.health), HEALTH_BITS)?;
+        record.push(u32::from(now.health), HEALTH_BITS);
     }
     if mask & PED_FLAGS != 0 {
-        out.write_bits(u32::from(now.flags.wire()), PedFlags::BITS)?;
+        record.push(u32::from(now.flags.wire()), PedFlags::BITS);
     }
-    Ok(Some(decoded))
+    if !out.write_register(&record) {
+        return None;
+    }
+    // Every field that was not sent equals the one of the baseline.
+    let mut kept = *now;
+    if let Some(position) = position.resolve(codec, base_position) {
+        kept.position = position;
+    }
+    Some(kept)
 }
 
 /// Writes one vehicle record; the result is as for [`write_ped`].
 pub(crate) fn write_vehicle(
     out: &mut BitWriter<'_>,
     handle: EntityHandle,
-    now: &VehicleState,
-    base: Option<&VehicleState>,
-) -> Result<Option<VehicleState>> {
+    now: &VehicleCodes,
+    base: Option<&VehicleCodes>,
+) -> Option<VehicleCodes> {
     let codec = CoordCodec::VEHICLE_REL;
-    let angle = AngleCodec::VEHICLE;
-    let speed = VelocityCodec::VEHICLE;
     let base_position = base.map(|base| base.position);
     let position = Position::between(codec, now.position, base_position);
-    let rotation = now.rotation.map(|axis| angle.encode(axis));
-    let velocity = now.velocity.map(|axis| speed.encode(axis));
 
     let mut mask = position.mask();
-    if base.is_none_or(|base| base.rotation.map(|axis| angle.encode(axis)) != rotation) {
+    if base.is_none_or(|base| base.rotation != now.rotation) {
         mask |= VEHICLE_ROTATION;
     }
-    if base.is_none_or(|base| base.velocity.map(|axis| speed.encode(axis)) != velocity) {
+    if base.is_none_or(|base| base.velocity != now.velocity) {
         mask |= VEHICLE_VELOCITY;
     }
     if base.is_none_or(|base| base.flags != now.flags) {
         mask |= VEHICLE_FLAGS;
     }
-    if base.is_none_or(|base| base.occupancy != now.occupancy) {
+    if base.is_none_or(|base| !now.seats_as(base)) {
         mask |= VEHICLE_OCCUPANCY;
     }
 
-    let bits = EMPTY_RECORD_BITS
-        + position_bits(codec, mask)
-        + field_bits(mask, VEHICLE_ROTATION, 3 * angle.bits)
-        + field_bits(mask, VEHICLE_VELOCITY, 3 * speed.bits)
-        + field_bits(mask, VEHICLE_FLAGS, VehicleFlags::BITS)
-        + field_bits(mask, VEHICLE_OCCUPANCY, occupancy_bits(&now.occupancy));
-    if bits > out.free_bits() {
-        return Ok(None);
-    }
-
-    out.write_bits(u32::from(handle.bits()), HANDLE_BITS)?;
-    out.write_bits(u32::from(mask), MASK_BITS)?;
-    position.write(codec, out)?;
-    let mut decoded = *now;
-    if let Some(position) = position.resolve(codec, base_position) {
-        decoded.position = position;
-    }
+    let mut record = Register::default();
+    record.push(u32::from(handle.bits()), HANDLE_BITS);
+    record.push(u32::from(mask), MASK_BITS);
+    position.put(codec, &mut record);
     if mask & VEHICLE_ROTATION != 0 {
-        for code in rotation {
-            out.write_bits(code, angle.bits)?;
+        for code in now.rotation {
+            record.push(u32::from(code), AngleCodec::VEHICLE.bits);
         }
-        decoded.rotation = rotation.map(|code| angle.decode(code));
-    } else if let Some(base) = base {
-        decoded.rotation = base.rotation;
     }
     if mask & VEHICLE_VELOCITY != 0 {
-        for code in velocity {
-            out.write_signed(code, speed.bits)?;
+        for code in now.velocity {
+            record.push(i32::from(code) as u32, VelocityCodec::VEHICLE.bits);
         }
-        decoded.velocity = velocity.map(|code| speed.decode(code));
-    } else if let Some(base) = base {
-        decoded.velocity = base.velocity;
     }
     if mask & VEHICLE_FLAGS != 0 {
-        out.write_bits(u32::from(now.flags.wire()), VehicleFlags::BITS)?;
+        record.push(u32::from(now.flags.wire()), VehicleFlags::BITS);
     }
     if mask & VEHICLE_OCCUPANCY != 0 {
-        write_occupancy(out, &now.occupancy)?;
+        record.push(u32::from(now.taken()), SEAT_COUNT as u8);
+        for occupant in now.occupants() {
+            record.push(u32::from(occupant.bits()), HANDLE_BITS);
+        }
     }
-    Ok(Some(decoded))
+    if !out.write_register(&record) {
+        return None;
+    }
+    let mut kept = *now;
+    if let Some(position) = position.resolve(codec, base_position) {
+        kept.position = position;
+    }
+    Some(kept)
 }
 
 /// Reads one record. `baseline` says what the handle names; an unknown handle
@@ -377,18 +346,6 @@ fn read_vehicle(
     Ok(state)
 }
 
-fn write_occupancy(out: &mut BitWriter<'_>, occupancy: &Occupancy) -> Result<()> {
-    let seats = occupancy.seats();
-    let taken = seats.iter().enumerate().fold(0, |mask, (seat, occupant)| {
-        mask | u32::from(occupant.is_some()) << seat
-    });
-    out.write_bits(taken, SEAT_COUNT as u8)?;
-    seats
-        .iter()
-        .flatten()
-        .try_for_each(|occupant| out.write_bits(u32::from(occupant.bits()), HANDLE_BITS))
-}
-
 fn read_occupancy(input: &mut BitReader<'_>) -> Result<Occupancy> {
     let taken = input.read_bits(SEAT_COUNT as u8)?;
     let mut seats = [None; SEAT_COUNT];
@@ -415,20 +372,6 @@ fn check_mask(mask: u8, reserved: u8) -> Result<()> {
 /// other field.
 const fn full_mask(reserved: u8) -> u8 {
     !(reserved | POSITION_RELATIVE)
-}
-
-fn occupancy_bits(occupancy: &Occupancy) -> u8 {
-    let taken = occupancy.seats().iter().flatten().count();
-    (SEAT_COUNT + taken * usize::from(HANDLE_BITS)) as u8
-}
-
-const fn field_bits(mask: u8, field: u8, bits: u8) -> u32 {
-    if mask & field != 0 { bits as u32 } else { 0 }
-}
-
-const fn position_bits(codec: CoordCodec, mask: u8) -> u32 {
-    field_bits(mask, POSITION_RELATIVE, 3 * codec.bits)
-        + field_bits(mask, POSITION_ABSOLUTE, 3 * CoordCodec::ABSOLUTE.bits)
 }
 
 fn read_signed3(input: &mut BitReader<'_>, bits: u8) -> Result<[i32; 3]> {

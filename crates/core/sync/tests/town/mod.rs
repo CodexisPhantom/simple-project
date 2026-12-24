@@ -4,8 +4,8 @@ use sixm_common::{ClientId, EntityId, SessionId, Tick};
 use sixm_proto::HandleTable;
 use sixm_proto::control::{Seat, TakebackReason};
 use sixm_sync::{
-    Notice, Occupants, OwnershipConfig, OwnershipTable, SnapshotBuilder, SnapshotConfig, View,
-    spawn_ped,
+    Notice, Occupants, OwnershipConfig, OwnershipTable, SnapshotBuilder, SnapshotConfig, States,
+    View, spawn_ped,
 };
 use sixm_world::{EntityKind, PlayerRecord, StateClaim, World};
 
@@ -145,16 +145,18 @@ impl Town {
         let mut builder = SnapshotBuilder::new(&SnapshotConfig::default());
         let mut occupants = Occupants::default();
         occupants.refresh(&self.world);
-        let entities: Vec<_> = self.world.entities().collect();
+        let mut states = States::default();
+        states.refresh(&self.world);
+        let entities: Vec<_> = self.world.entities().map(|entity| (entity, None)).collect();
         let header = builder.begin(self.now, None);
         let view = View {
-            world: &self.world,
+            states: &states,
             occupants: &occupants,
             entities: &entities,
             handles: &HandleTable::new(),
         };
         builder
-            .write_datagrams(&header, &view, usize::MAX, |_, _| None, |_lost| {})
+            .write_datagrams(&header, &view, usize::MAX, None, |_lost| {})
             .expect("a snapshot");
     }
 }

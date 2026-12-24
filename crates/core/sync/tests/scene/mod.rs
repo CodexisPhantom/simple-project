@@ -4,7 +4,8 @@
 use sixm_common::{EntityId, Tick};
 use sixm_proto::{AckWindow, EntityHandle, HandleTable, SnapshotSeq, VehicleFlags};
 use sixm_sync::{
-    BaselineRing, EntityState, Occupants, SnapshotBuilder, SnapshotConfig, SnapshotStats, View,
+    BaselineRing, EntityState, Occupants, SnapshotBuilder, SnapshotConfig, SnapshotStats, States,
+    View,
 };
 use sixm_world::{EntityKind, MovementState, StateClaim, World};
 
@@ -48,15 +49,9 @@ impl Client {
         let baseline = header.baseline.and_then(|seq| self.ring.baseline(seq));
         let stats = self
             .builder
-            .write_datagrams(
-                &header,
-                view,
-                room,
-                |handle, kind| baseline?.state(handle, kind),
-                send,
-            )
+            .write_datagrams(&header, view, room, baseline, send)
             .expect("snapshot");
-        self.ring.push(header.seq, self.builder.sent());
+        self.ring.keep(header.seq, &self.builder);
         stats
     }
 
@@ -71,9 +66,12 @@ impl Client {
 pub struct Scene {
     pub world: World,
     pub occupants: Occupants,
+    pub states: States,
     pub handles: HandleTable,
     pub entities: Vec<EntityId>,
     pub client: Client,
+    /// The entities with their names, kept so that a snapshot allocates nothing.
+    names: Vec<(EntityId, Option<EntityHandle>)>,
 }
 
 impl Scene {
@@ -93,8 +91,10 @@ impl Scene {
             })
             .collect();
         Self {
+            names: Vec::with_capacity(entities.len()),
             world,
             occupants: Occupants::default(),
+            states: States::default(),
             handles,
             entities,
             client: Client::new(&SnapshotConfig::default()),
@@ -149,10 +149,14 @@ impl Scene {
     /// The same, in at most `room` bytes.
     pub fn snapshot_within(&mut self, room: usize, send: impl FnMut(&[u8])) -> SnapshotStats {
         self.occupants.refresh(&self.world);
+        self.states.refresh(&self.world);
+        self.names.clear();
+        let name = |&entity| (entity, self.handles.lookup(entity));
+        self.names.extend(self.entities.iter().map(name));
         let view = View {
-            world: &self.world,
+            states: &self.states,
             occupants: &self.occupants,
-            entities: &self.entities,
+            entities: &self.names,
             handles: &self.handles,
         };
         self.client.snapshot_within(room, Tick(1), &view, send)
@@ -170,4 +174,13 @@ impl Scene {
         let snapshot = ring.baseline(ring.newest_acked()?)?;
         snapshot.state(handle, self.world.kind(entity)?)
     }
+}
+
+/// The entities with the names the client knows them by.
+pub fn named(
+    entities: &[EntityId],
+    handles: &HandleTable,
+) -> Vec<(EntityId, Option<EntityHandle>)> {
+    let name = |&entity| (entity, handles.lookup(entity));
+    entities.iter().map(name).collect()
 }

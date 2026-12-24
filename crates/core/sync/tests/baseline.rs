@@ -106,7 +106,7 @@ fn baseline_ring_keeps_states_exactly() {
         }
         scene.snapshot(|_| {});
         scene.ack();
-        let sent = scene.client.builder.sent();
+        let sent: Vec<_> = scene.client.builder.sent().collect();
         assert_eq!(sent.len(), 7);
         for sent in sent {
             assert_eq!(scene.acked_state(sent.entity), Some(sent.state));
@@ -128,7 +128,7 @@ fn a_baseline_finds_its_records_in_any_order() {
     let mut scene = Scene::acked(6, 3);
     let ring = &scene.client.ring;
     let seq = ring.newest_acked().expect("acked");
-    let sent = scene.client.builder.sent().to_vec();
+    let sent: Vec<_> = scene.client.builder.sent().collect();
     let ask = |ring: &BaselineRing, index: usize| {
         let snapshot = ring.baseline(seq).expect("in the ring");
         let state = snapshot.state(sent[index].handle, kind(sent[index].state));
