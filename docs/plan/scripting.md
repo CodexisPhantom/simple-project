@@ -303,7 +303,7 @@ separate server state, and `shared_scripts` load into both. Consequences, accept
 - A broken state is a broken resource, never a broken server: a Lua error that escapes a chunk stops
   that resource only. ([ADR-0020](decisions/0020-fault-policy.md) is the game-memory counterpart:
   never resume after a fault.)
-- Cost: memory per state. An empty state holds about 0.65 MB (`lua/state_idle`). Only
+- Cost: memory per state. An empty resource holds about 0.6 MiB. Only
   70 KB of it are objects; the rest are the pages Luau keeps per size of object, which fill first.
 
 `#![forbid(unsafe_code)]` in `sixm-scripting` (rule 4 of `00-context.md` §5.3). mlua is a prebuilt
@@ -371,10 +371,10 @@ Per resource, per state:
 | Limit | Value | Derivation | Status |
 |---|---|---|---|
 | per resource, server | 16 MiB | room for a route table or a 100k-row lookup without special handling; the operator may raise it per resource | initial, tune in M6 |
-| all resources, server | 256 MiB, warned about | 16 × 16 MiB, the default cap times the number of resources a small server runs; 100 empty resources hold about 65 MiB of it | initial, tune in M9 |
+| all resources, server | 256 MiB, warned about | 16 × 16 MiB, the default cap times the number of resources a small server runs; 100 empty resources hold about 60 MiB of it | initial, tune in M9 |
 | per resource, client | 4 MiB | client scripting gets 32 MiB of B3 (150 MB extra RAM, [performance.md](performance.md)), and 8 concurrent client resources is the M6 target | initial, tune in M6 |
 | all resources, client | 32 MiB, warned about | 8 × 4 MiB ≈ 21% of 150 MB, leaving 118 MB for sync, net, world state and the rest; about 50 empty resources fill it | initial, tune in M6 |
-| baseline of one empty state | 0.65 MB | with the generated globals, after the collection that follows its start | measured |
+| baseline of one empty resource | 0.6 MiB | 59.4 MiB for 100 of them, with the generated globals, after the collection that follows a start | measured |
 
 A resource asks for a different cap in `[limits] memory_mb` (§8); the operator's `server.cfg` bounds
 that of each resource, and a request above it fails at start rather than at the first allocation. The
@@ -2372,7 +2372,7 @@ before they are filled in, with the build id and the layer.
    (`tests/memory_cap.rs`). Luau has no `__gc`.
 4. Answered: the interrupt fires in every coroutine, also one of `coroutine.wrap`
    (`tests/cpu_budget.rs`).
-5. Answered in part: an empty state holds 0.65 MB, so 8 client resources
+5. Answered in part: an empty resource holds 0.6 MiB, so 8 client resources
    start with 5 of their 32 MiB.
 6. Does the candidate `wit-parser` accept one package spread over a directory with a single `package`
    declaration, function types as parameters (`func(payload) -> ()`), and the `use types.{…}` form used

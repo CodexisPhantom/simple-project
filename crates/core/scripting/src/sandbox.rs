@@ -1,7 +1,7 @@
 //! What a script finds in its state, and nothing else (scripting.md §4.2).
 
-use std::sync::{Arc, LazyLock};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use mlua::chunk::{ChunkMode, Compiler};
