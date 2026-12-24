@@ -104,6 +104,11 @@ impl Stage {
         self.unwanted.is_empty() && self.leaving.is_empty()
     }
 
+    /// Whether one more spawn may be asked for in this frame.
+    pub(crate) fn has_room(&self) -> bool {
+        self.in_flight + self.unwanted.len() < IN_FLIGHT
+    }
+
     /// Takes something out of the game, or sees to it that it does not get there.
     pub(crate) fn dismiss(&mut self, body: Body) {
         match body {
@@ -124,7 +129,7 @@ impl Stage {
     ) -> Step {
         let failures = match *body {
             Body::Absent { failures } => {
-                if self.in_flight + self.unwanted.len() >= IN_FLIGHT {
+                if !self.has_room() {
                     return Step::Same;
                 }
                 match request(world, model, state) {

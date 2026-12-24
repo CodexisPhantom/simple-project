@@ -138,6 +138,11 @@ pub struct RemoteEntities {
     changes: Vec<Change>,
     /// Where the seats of a vehicle are.
     seat_offsets: [[f32; 3]; SEAT_COUNT],
+    /// Where the ped of the player is, by the newest echo.
+    viewer: Option<[f32; 3]>,
+    /// Those that wait to be spawned: how far from the player, squared, and their place in
+    /// `entities`. Kept to use the room again.
+    waiting: Vec<(f32, usize)>,
 }
 
 impl RemoteEntities {
@@ -152,6 +157,8 @@ impl RemoteEntities {
             failed: VecDeque::new(),
             changes: Vec::new(),
             seat_offsets: [[0.0; 3]; SEAT_COUNT],
+            viewer: None,
+            waiting: Vec::new(),
         }
     }
 
@@ -260,6 +267,9 @@ impl RemoteEntities {
         for sent in received.records {
             if received.is_echo() {
                 self.is_local(sent.entity);
+                if let EntityState::Ped(ped) = sent.state {
+                    self.viewer = Some(ped.position);
+                }
             }
             let Some(remote) = self.find(sent.entity) else {
                 continue;
@@ -290,12 +300,14 @@ impl RemoteEntities {
         let is_coming = |remote: &&Remote| matches!(remote.body, Body::Coming { .. });
         let in_flight = self.entities.iter().filter(is_coming).count();
         self.stage.begin(world, in_flight);
+        self.spawn_waiting(world, now);
         for remote in &mut self.entities {
             let Some(Shown { state, .. }) = remote.shown else {
                 continue;
             };
             let entity = remote.entity;
-            if matches!(remote.body, Body::Absent { .. }) && now.0 < remote.back_at.0 {
+            // Those were seen to above.
+            if matches!(remote.body, Body::Absent { .. }) {
                 continue;
             }
             let step = self
@@ -334,6 +346,41 @@ impl RemoteEntities {
         }
         self.fill_seats(world, now);
         moves
+    }
+
+    /// Asks for what is not in the game yet while there is room, the nearest first: who stands
+    /// next to the player is not the last to be seen.
+    fn spawn_waiting(&mut self, world: &dyn World, now: MonotonicUs) {
+        if !self.stage.has_room() {
+            return;
+        }
+        self.waiting.clear();
+        for (index, remote) in self.entities.iter().enumerate() {
+            let is_due = matches!(remote.body, Body::Absent { .. }) && now.0 >= remote.back_at.0;
+            if let Some(shown) = remote.shown
+                && is_due
+            {
+                let distance = distance_squared(self.viewer, &shown.state);
+                self.waiting.push((distance, index));
+            }
+        }
+        self.waiting
+            .sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for &(_, index) in &self.waiting {
+            if !self.stage.has_room() {
+                break;
+            }
+            let remote = &mut self.entities[index];
+            let Some(Shown { state, .. }) = remote.shown else {
+                continue;
+            };
+            let step = self
+                .stage
+                .step(world, &mut remote.body, remote.model, &state, now);
+            if step == Step::Failed {
+                self.failed.push_back(remote.entity);
+            }
+        }
     }
 
     /// Puts the peds that sit somewhere into their vehicles. The game carries them from then on.
@@ -499,6 +546,16 @@ impl RemoteEntities {
     fn find(&mut self, entity: EntityId) -> Option<&mut Remote> {
         self.entities.iter_mut().find(|it| it.entity == entity)
     }
+}
+
+/// Zero while it is not known where the player is.
+fn distance_squared(from: Option<[f32; 3]>, state: &EntityState) -> f32 {
+    let to = match state {
+        EntityState::Ped(ped) => ped.position,
+        EntityState::Vehicle(vehicle) => vehicle.position,
+    };
+    let Some(from) = from else { return 0.0 };
+    from.iter().zip(to).map(|(a, b)| (a - b) * (a - b)).sum()
 }
 
 /// `false` when there was nothing to do: a ped in a vehicle goes where that goes.
