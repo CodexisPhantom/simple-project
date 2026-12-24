@@ -708,8 +708,9 @@ const RECEIVED_WAITING: usize = 72;
 // What a server lets QUIC keep for one connection, so that a client that stops answering, or one
 // that is not admitted yet, cannot take more (networking.md §2.4).
 
-/// Datagrams to a client that are not sent yet: a few ticks. A new one pushes the oldest out.
-const SERVER_DATAGRAMS_TO_SEND: usize = 8 * 1024;
+/// Datagrams to a client that are not sent yet: about half a second. A new one pushes the oldest
+/// out. With 8 KiB, 1024 players lost more of them than with quinn's 1 MiB.
+const SERVER_DATAGRAMS_TO_SEND: usize = 32 * 1024;
 /// Datagrams of a client that are not read yet: half a second of state updates of full size.
 const SERVER_DATAGRAMS_RECEIVED: usize = 16 * 1024;
 /// Stream bytes of a client that are not read yet. It is enough for 64 net events of 4 KiB a
@@ -1211,7 +1212,7 @@ mod tests {
         let (_listener, server, _client) = connected().await;
         // quinn takes what one datagram costs it off the space it reports.
         let space = server.conn.datagram_send_buffer_space();
-        assert!((7 * 1024..=8 * 1024).contains(&space), "{space}");
+        assert!((31 * 1024..=32 * 1024).contains(&space), "{space}");
         // Each stream alone takes less than the connection may send.
         let (mut streams, mut written) = (Vec::new(), 0);
         for _ in 0..crate::config::MAX_FILE_STREAMS {

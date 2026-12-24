@@ -91,7 +91,7 @@ All values are *initial, tune in M3/M9* unless derived here.
   datagram inbox gives back what a burst took), the handle table (4 096 slots, §5.3), and what QUIC
   keeps. Nothing a client sends can grow any of these: there is no client-sent length that allocates.
   A decode that would exceed its fixed buffer is dropped whole.
-- **What QUIC keeps for one connection of a server**: 8 KiB of datagrams not sent yet (a new one
+- **What QUIC keeps for one connection of a server**: 32 KiB of datagrams not sent yet (a new one
   pushes the oldest out, so a client that stops answering holds no more), 16 KiB of datagrams and
   64 KiB of stream data not read yet, and 4 MiB of stream data on the way to the client. The last is
   what a package goes through: about 40 MB/s for one client with 100 ms of delay. A client keeps
