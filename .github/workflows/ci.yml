@@ -110,6 +110,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: No wall clock below the apps
         run: cargo run --package xtask --profile ci --locked -- lints
+      - name: Tests of the public server list
+        run: python3 -m unittest discover server-list
 
   database:
     name: services with a database

@@ -200,6 +200,9 @@ sudo systemctl daemon-reload
 
 The names and addresses of players are never in it.
 
+To be on the public list of servers on the web, which asks every server for this, see
+[`server-list/`](../../server-list/README.md).
+
 ## Keep `server-identity.toml`
 
 The server makes this file at its first start. Players know your server by the key in it. Keep a copy, and keep it
