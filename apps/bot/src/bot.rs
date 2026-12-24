@@ -317,7 +317,9 @@ impl Bot {
         counts.dropped = self.dropped.get();
         counts.rides += self.script.rides();
         counts.sky = self.game.map(|game| game.sky()).unwrap_or(counts.sky);
-        let finished = self.frame.into_logs().finish();
+        // The fake game goes with the bot, so nothing is left to remove from it.
+        let (logs, _) = self.frame.end();
+        let finished = logs.finish();
         let finished = finished.map(|stats| {
             counts.log = counts.log.into_iter().chain(stats).reduce(both);
         });

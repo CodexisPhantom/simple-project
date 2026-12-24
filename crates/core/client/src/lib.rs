@@ -23,7 +23,8 @@
 //! `frame`), what a client does in each frame of the game; [`queues`](queue::queues) (module `queue`),
 //! between the network thread and the game thread; [`Session`] (module
 //! `session`), one session from its `Welcome` on; [`RemoteEntities`] (module
-//! `entity`), the entities of the others in this game; [`Environment`] (module `environment`), the
+//! `entity`), the entities of the others in this game; [`Cleanup`], what removes them when a
+//! session ends; [`Environment`] (module `environment`), the
 //! server's time of day and weather in it; [`SeatState`] (module `ownership`), the seat of this
 //! player; [`ClientMetrics`] (module `metrics`), what is counted of all that; [`OwnerLog`] and [`ObserverLog`] (module
 //! `position_log`), what the exit test compares; [`ClientScripts`] (module `script`), the scripts of
@@ -46,6 +47,7 @@ mod sent;
 pub mod session;
 pub mod visit;
 
+pub use body::Cleanup;
 pub use connect::{ConnectError, ConnectState, connect};
 pub use entity::{Change, FrameMoves, RemoteEntities};
 pub use environment::Environment;

@@ -14,6 +14,8 @@ const IN_FLIGHT: usize = 4;
 const PATIENCE_US: i64 = 6_000_000;
 /// How often a spawn that failed is tried again.
 const RETRIES: u8 = 1;
+/// Entities asked to leave in one frame when a session ends.
+const CLEARED_PER_FRAME: usize = 32;
 
 /// What an entity is in this game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +34,19 @@ pub(crate) enum Body {
     Local,
     /// It does not appear, and the server was told so.
     Failed,
+}
+
+/// What a session that ended still has in the game, or on its way there.
+#[must_use = "what a session spawned stays in the game until this has removed it"]
+#[derive(Debug)]
+pub struct Cleanup(pub(crate) Stage);
+
+impl Cleanup {
+    /// Removes some of it. To be called once per frame, on the thread of the game, until it gives
+    /// `true`: everything is gone.
+    pub fn step(&mut self, world: &dyn World) -> bool {
+        self.0.clear(world, CLEARED_PER_FRAME)
+    }
 }
 
 /// What came of one step.
@@ -63,6 +78,12 @@ impl Stage {
     /// Begins a frame with `in_flight` spawns that are still wanted, and clears away what is not.
     pub(crate) fn begin(&mut self, world: &dyn World, in_flight: usize) {
         self.in_flight = in_flight;
+        self.clear(world, usize::MAX);
+    }
+
+    /// Deletes at most `limit` of what is not wanted. `true` when nothing of it is left, and
+    /// nothing is on its way.
+    fn clear(&mut self, world: &dyn World, limit: usize) -> bool {
         let leaving = &mut self.leaving;
         self.unwanted
             .retain(|&spawn| match world.spawn_status(spawn) {
@@ -73,12 +94,14 @@ impl Stage {
                 }
                 SpawnStatus::Failed => false,
             });
-        for handle in self.leaving.drain(..) {
+        let now = limit.min(self.leaving.len());
+        for handle in self.leaving.drain(..now) {
             // The game may have deleted it by itself.
             if let Err(error) = world.delete(handle) {
                 tracing::debug!(%error, "entity not deleted");
             }
         }
+        self.unwanted.is_empty() && self.leaving.is_empty()
     }
 
     /// Takes something out of the game, or sees to it that it does not get there.

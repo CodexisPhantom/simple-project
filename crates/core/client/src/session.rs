@@ -8,6 +8,7 @@ use sixm_proto::{ControlMessage, HandleTableError, Welcome};
 use sixm_sync::{InterpolationClock, Rates, Replica, SnapshotConfig};
 use sixm_telemetry::MonotonicUs;
 
+use crate::body::Cleanup;
 use crate::entity::{Change, FrameMoves, RemoteEntities};
 
 /// The server allows one report per second, and ends the session of a client that sends more.
@@ -50,6 +51,11 @@ impl Session {
             remote: RemoteEntities::new(welcome.tick_hz),
             reported: None,
         }
+    }
+
+    /// Ends the session. See [`RemoteEntities::end`].
+    pub fn end(self) -> Cleanup {
+        self.remote.end()
     }
 
     /// See [`RemoteEntities::allow_only`].
