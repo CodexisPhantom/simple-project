@@ -65,6 +65,7 @@ fn places(folder: &Path) -> Places {
         updates: None,
         store: None,
         ask: |_| None,
+        open: |_| {},
         environment,
     }
 }
@@ -106,6 +107,21 @@ fn what_the_user_sets_is_there_the_next_time() {
     assert!(!settings.report.include_dumps);
     assert!(!settings.updates.auto_check_on_start);
     assert_eq!(settings.game.exe, game);
+}
+
+#[test]
+fn the_licenses_of_other_software_are_written_where_the_player_can_read_them() {
+    let folder = folder("licenses");
+    let (app, _window) = open();
+    let _shell = Shell::new(&app, places(&folder));
+    app.invoke_show_licenses();
+    let file = folder.join("licenses.txt");
+    assert_eq!(app.get_licenses_file(), text(&file));
+    assert!(!app.get_licenses_failed());
+    let written = fs::read_to_string(file).expect("written");
+    for of in ["slint 1.19.1", "luau0-src", "the Overpass font"] {
+        assert!(written.contains(of), "{of}");
+    }
 }
 
 #[test]

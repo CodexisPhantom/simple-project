@@ -36,6 +36,9 @@ use crate::ui::{App, Ask, Place, Problem, Question, Screen, Texts, Trouble, Wait
 use crate::wiring::trip::{Goal, Journey};
 use crate::wiring::update::Updates;
 
+/// The licenses of what else is in this program, made by `cargo xtask licenses`.
+const LICENSES: &str = include_str!("../../../THIRD_PARTY_LICENSES.txt");
+
 /// Opens the window and stays until it is closed.
 pub fn run(link: Option<&str>) -> Result<(), Error> {
     let app = App::new()?;
@@ -69,6 +72,8 @@ struct Places {
     updates: Option<Arc<Updates>>,
     /// Asks a server what it is.
     ask: fn(&ConnectTarget) -> Option<ServerInfo>,
+    /// Opens a text file in the program that the player reads such files with.
+    open: fn(&Path),
 }
 
 impl Places {
@@ -84,6 +89,7 @@ impl Places {
             store: None,
             updates: Updates::of_this_build(),
             ask: servers::ask,
+            open: open_file,
             data,
         }
     }
@@ -243,6 +249,23 @@ impl Shell {
         });
         let shell = Rc::clone(self);
         app.on_copy_trouble(move || shell.copy_trouble());
+        let shell = Rc::clone(self);
+        app.on_show_licenses(move || shell.show_licenses());
+    }
+
+    /// Writes the licenses where the player can read them, opens the file, and says where it is.
+    fn show_licenses(&self) {
+        let file = self.places.data.join("licenses.txt");
+        let written = std::fs::create_dir_all(&self.places.data)
+            .and_then(|()| std::fs::write(&file, LICENSES));
+        if let Err(error) = &written {
+            tracing::warn!(%error, "the licenses cannot be written");
+        } else {
+            (self.places.open)(&file);
+        }
+        let app = self.app();
+        app.set_licenses_failed(written.is_err());
+        app.set_licenses_file(file.display().to_string().into());
     }
 
     fn visited(self: &Rc<Self>, screen: Screen) {
@@ -399,4 +422,15 @@ fn error_text(error: AddressError) -> String {
     letters
         .next()
         .map_or_else(String::new, |it| it.to_uppercase().chain(letters).collect())
+}
+
+fn open_file(file: &Path) {
+    let program = if cfg!(windows) {
+        "explorer.exe"
+    } else {
+        "xdg-open"
+    };
+    if let Err(error) = std::process::Command::new(program).arg(file).spawn() {
+        tracing::warn!(%error, "the file does not open");
+    }
 }

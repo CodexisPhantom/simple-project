@@ -18,6 +18,9 @@ export component Settings inherits Page {
     in property <string> game;
     // The file can be read and not written: nothing here is kept.
     in property <bool> is-read-only;
+    // Where the licenses were written, once the player asked for them.
+    in property <string> licenses-file;
+    in property <bool> licenses-failed;
     callback set-channel(int);
     callback set-check-on-start(bool);
     callback look-for-updates();
@@ -26,6 +29,7 @@ export component Settings inherits Page {
     callback find-game();
     callback setup();
     callback take-away();
+    callback show-licenses();
 
     title: @tr("Settings");
 
@@ -173,6 +177,19 @@ export component Settings inherits Page {
             alignment: start;
             init => { Palette.color-scheme = ColorScheme.dark; }
             AboutSlint { }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: @tr("Licenses of other software");
+                clicked => {
+                    root.show-licenses();
+                }
+            }
+        }
+        if root.licenses-file != "": Quiet {
+            text: root.licenses-failed ? @tr("Could not write {}", root.licenses-file) : @tr("They are in {}", root.licenses-file);
+            wrap: word-wrap;
         }
     }
 }
