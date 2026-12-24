@@ -62,6 +62,33 @@ impl<'a> BitWriter<'a> {
         Ok(())
     }
 
+    /// Appends what `register` holds. `false`, with nothing written, when it does not fit.
+    #[inline]
+    pub(crate) fn write_register(&mut self, register: &Register) -> bool {
+        let end = self.bit_len.saturating_add(register.len as usize);
+        if end > self.buf.len().saturating_mul(8) {
+            return false;
+        }
+        let first = self.bit_len / 8;
+        let offset = self.bit_len % 8;
+        // The bits already in its first byte, which the register goes above.
+        let mut carry = match offset {
+            0 => 0,
+            _ => u64::from(self.buf[first]) & ((1 << offset) - 1),
+        };
+        let words = register.words.into_iter().chain([0]);
+        for (bytes, word) in self.buf[first..end.div_ceil(8)].chunks_mut(8).zip(words) {
+            let low = carry | word << offset;
+            carry = match offset {
+                0 => 0,
+                _ => word >> (64 - offset),
+            };
+            bytes.copy_from_slice(&low.to_le_bytes()[..bytes.len()]);
+        }
+        self.bit_len = end;
+        true
+    }
+
     /// Writes the low `bits` bits of `value` as a two's-complement signed integer.
     ///
     /// The range for a signed field of `bits` bits is `-2^(bits-1)..=2^(bits-1)-1`;
@@ -130,6 +157,29 @@ impl<'a> BitWriter<'a> {
     pub fn finish(self) -> Result<&'a [u8]> {
         let len = self.bit_len.div_ceil(8);
         Ok(&self.buf[..len])
+    }
+}
+
+/// Up to 256 bits put together in registers, to write in one go: a record is a dozen fields, and
+/// writing each by itself checks the room and reads the buffer again every time.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Register {
+    words: [u64; 4],
+    len: u32,
+}
+
+impl Register {
+    /// Appends the low `bits` bits of `value`, at most 32, as [`BitWriter::write_bits`] does.
+    #[inline]
+    pub(crate) fn push(&mut self, value: u32, bits: u8) {
+        debug_assert!(bits <= 32 && self.len + u32::from(bits) <= 256);
+        let value = u64::from(value) & ((1 << bits) - 1);
+        let (word, offset) = ((self.len / 64) as usize, self.len % 64);
+        self.words[word] |= value << offset;
+        if offset + u32::from(bits) > 64 {
+            self.words[word + 1] |= value >> (64 - offset);
+        }
+        self.len += u32::from(bits);
     }
 }
 
@@ -251,7 +301,7 @@ fn bit_mask(bits: u8) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{BitReader, BitWriter};
+    use super::{BitReader, BitWriter, Register};
     use crate::Error;
 
     #[test]
@@ -521,6 +571,46 @@ mod tests {
             assert_eq!(out, payload);
             assert_eq!(reader.read_bits(2), Ok(0b11));
         }
+    }
+
+    /// A register written in one go leaves what writing its fields one by one leaves, wherever it
+    /// starts, and writes nothing when it does not fit.
+    #[test]
+    fn bitbuf_a_register_writes_what_its_fields_do() {
+        // All 256 bits of a register.
+        let fields = [16u8, 8, 23, 23, 12, 30, 30, 6, 4, 16, 16, 16, 16, 1, 32, 7];
+        let total: u32 = fields.iter().map(|&bits| u32::from(bits)).sum();
+        for lead in 0..=65u8 {
+            for spare in [0, 1, 40] {
+                let room = (usize::from(lead) + total as usize).div_ceil(8) + spare;
+                let (mut one, mut all) = (vec![0xFF; room], vec![0xFF; room]);
+                let (mut by_one, mut at_once) =
+                    (BitWriter::new(&mut one), BitWriter::new(&mut all));
+                let mut register = Register::default();
+                for writer in [&mut by_one, &mut at_once] {
+                    for _ in 0..lead {
+                        writer.write_bits(1, 1).expect("room");
+                    }
+                }
+                for (index, &bits) in fields.iter().enumerate() {
+                    let value = 0x9E37_79B9u32.wrapping_mul(index as u32 + 1);
+                    by_one.write_bits(value, bits).expect("room");
+                    register.push(value, bits);
+                }
+                assert!(at_once.write_register(&register), "{lead} {spare}");
+                assert_eq!(at_once.bit_len(), by_one.bit_len());
+                by_one.write_bits(1, 1).ok();
+                at_once.write_bits(1, 1).ok();
+                assert_eq!(at_once.finish(), by_one.finish(), "{lead} {spare}");
+            }
+        }
+        let mut register = Register::default();
+        register.push(u32::MAX, 17);
+        let mut buf = [0; 2];
+        let mut writer = BitWriter::new(&mut buf);
+        assert!(!writer.write_register(&register));
+        assert_eq!(writer.bit_len(), 0);
+        assert_eq!(buf, [0, 0]);
     }
 
     #[test]

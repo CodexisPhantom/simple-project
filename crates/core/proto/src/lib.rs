@@ -36,6 +36,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bitbuf;
+pub mod codes;
 pub mod control;
 pub mod datagram;
 pub mod echo;
@@ -51,6 +52,7 @@ pub mod update;
 pub mod version;
 
 pub use bitbuf::{BitReader, BitWriter};
+pub use codes::{PedCodes, VehicleCodes};
 pub use control::{
     AdvertisedFile, AdvertisedResource, BagScope, BagValue, CapKind, ControlMessage,
     CreateDenyReason, DenyReason, EntityKind, HELLO_MAGIC, HELLO_MAX_BYTES, Hello,
