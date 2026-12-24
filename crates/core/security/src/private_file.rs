@@ -41,12 +41,20 @@ fn write_new(path: &Path, text: &str) -> io::Result<()> {
 fn owner_only(path: &Path) -> io::Result<()> {
     let system = std::env::var_os("SystemRoot")
         .ok_or_else(|| io::Error::other("SystemRoot is not set, so icacls cannot be found"))?;
-    let done = std::process::Command::new(Path::new(&system).join("System32").join("icacls.exe"))
-        .arg(path)
-        .args(["/inheritance:r", "/grant:r", "*S-1-3-4:F"])
-        .output()?;
-    if done.status.success() {
-        return Ok(());
+    let icacls = Path::new(&system).join("System32").join("icacls.exe");
+    // In a folder that hands nothing down, Windows writes its usual entries into the file itself.
+    // The second call takes only inherited ones away, so the first one clears those.
+    for change in [
+        &["/reset"][..],
+        &["/inheritance:r", "/grant:r", "*S-1-3-4:F"],
+    ] {
+        let done = std::process::Command::new(&icacls)
+            .arg(path)
+            .args(change)
+            .output()?;
+        if !done.status.success() {
+            return Err(io::Error::other("icacls could not make the file private"));
+        }
     }
-    Err(io::Error::other("icacls could not make the file private"))
+    Ok(())
 }
