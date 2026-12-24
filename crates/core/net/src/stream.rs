@@ -302,8 +302,13 @@ mod tests {
 
     use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+    use sixm_telemetry::SystemClock;
+
     use super::{LENGTH_PREFIX_BYTES, Stream};
     use crate::NetError;
+    use crate::record::{
+        CaptureRole, RecordConfig, RecordHeader, RecordKind, RecordReader, Recording,
+    };
 
     struct ChunkReader {
         data: Vec<u8>,
@@ -520,7 +525,15 @@ mod tests {
                 Box::new(writer.clone()),
             )
         };
-        let (mut one, mut all) = (stream(&single).split().1, stream(&gathered).split().1);
+        let file = format!("sixm-gathered-{}.sixmrec", std::process::id());
+        let file = std::env::temp_dir().join(file);
+        let header = RecordHeader::new(CaptureRole::Server, "gathered");
+        let config = RecordConfig::default();
+        let clock = Arc::new(SystemClock);
+        let recording = Recording::create(&file, &config, &header, clock, None).expect("create");
+        let recorder = recording.handle().connection();
+        let all = stream(&gathered).recorded(Some(recorder));
+        let (mut one, mut all) = (stream(&single).split().1, all.split().1);
         for payload in [&b"first"[..], b"", b"third"] {
             one.write_frame(payload).await.expect("written");
             all.gather(payload).expect("fits");
@@ -531,5 +544,18 @@ mod tests {
             *gathered.data.lock().expect("lock"),
             *single.data.lock().expect("lock")
         );
+
+        // And a recording has each frame, not the one write.
+        recording.finish();
+        let bytes = std::fs::read(&file).expect("recording");
+        std::fs::remove_file(&file).ok();
+        let mut reader = RecordReader::new(bytes.as_slice()).expect("header");
+        let mut recorded = Vec::new();
+        while let Some(frame) = reader.next_frame().expect("frame") {
+            if frame.kind == RecordKind::StreamOut {
+                recorded.push(frame.payload.to_vec());
+            }
+        }
+        assert_eq!(recorded, [&b"first"[..], b"", b"third"]);
     }
 }
