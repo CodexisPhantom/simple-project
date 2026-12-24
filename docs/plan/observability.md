@@ -473,6 +473,8 @@ the console.
 | `sixm_client_spawn_pins_leaked_total` | counter | count | `sixm-gta6` | **0** over the D1 test (Q12) |
 | `sixm_client_spawn_latency_ms` | histogram | ms | `sixm-gta6` | p99 ≤ 2000 (D1 join budget) |
 | `sixm_client_script_cpu_us` | histogram | µs | `sixm_scripting::profiler`, summed over resources | inside the 1 ms; per-resource detail is `resmon` in the client console ([scripting.md §7.5](scripting.md), same numbers, NDJSON) |
+| `sixm_client_write_batch_us` | histogram | µs | `sixm-client-core`, the calls that show remote entities in one frame | together with the next one, what a call costs in the game |
+| `sixm_client_write_calls_total` | counter | calls | `sixm-client-core`, one per lookup and one per position or heading written | an entity that stands costs one per frame, and three every 8th |
 | `sixm_client_position_log_errors_total` | counter | writes | `sixm-telemetry` position writer | > 0 invalidates the D1 comparison, not the session |
 | `sixm_client_record_dropped_total` | counter | records | `sixm-net` recorder | > 0 marks the file truncated (§7.4) |
 | `sixm_client_record_ring_records` | gauge | records | same | ring size, 4 096; 0 or absent means not recording |

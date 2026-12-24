@@ -101,8 +101,10 @@ impl ClientFrame {
     /// Starts at the moment `welcome` arrived. `clock` is what everything goes by. The steps are
     /// measured with `stopwatch`, which is another one when `clock` is that of a replay.
     pub fn new(welcome: &Welcome, clock: Arc<dyn Clock>, stopwatch: Arc<dyn Clock>) -> Self {
+        let mut session = Session::new(welcome, clock.monotonic_us());
+        session.time_with(Arc::clone(&stopwatch));
         Self {
-            session: Session::new(welcome, clock.monotonic_us()),
+            session,
             pace: Pace::new(welcome.tick_hz),
             // No message says the rate of the server: a heartbeat corrects another one.
             environment: Environment::new(EnvironmentConfig::default().clock_rate),
@@ -293,6 +295,11 @@ impl ClientFrame {
         let said = self.stopwatch.monotonic_us();
         stats.moves = self.session.show(game.map(Game::world), now);
         let shown = self.stopwatch.monotonic_us();
+        if let Some(meter) = &self.meter
+            && stats.moves.calls > 0
+        {
+            meter.written(stats.moves.calls, stats.moves.write_us);
+        }
         self.report(now, link);
         self.count(now);
         let done = self.stopwatch.monotonic_us();

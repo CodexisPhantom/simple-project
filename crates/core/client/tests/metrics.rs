@@ -270,6 +270,12 @@ fn the_names_in_the_metrics_line() {
             "sixm_client_script_cpu_us_p99",
             "sixm_client_script_cpu_us_max",
             "sixm_client_script_cpu_us_count",
+            "sixm_client_write_batch_us_p50",
+            "sixm_client_write_batch_us_p95",
+            "sixm_client_write_batch_us_p99",
+            "sixm_client_write_batch_us_max",
+            "sixm_client_write_batch_us_count",
+            "sixm_client_write_calls_total",
             "sixm_client_position_log_errors_total",
         ]
     );

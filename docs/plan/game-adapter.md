@@ -807,6 +807,8 @@ Rules:
   `SET_ENTITY_HEADING`; a ped inside a vehicle is not moved at all, the vehicle is. A ped boarding
   as driver or passenger is placed once with `SET_PED_INTO_VEHICLE(ped, vehicle, seat)` (`-1` is
   the driver seat in the reference signature) and thereafter tracked by seat, not by position.
+  Position and heading are written when they change, and every 8th frame whether they did or not,
+  because the game may move an entity by itself (*initial, tune in the game*).
 - **Delete.** Stop moving, wait out any in-flight create for that entity, `DELETE_ENTITY`, then
   confirm with `DOES_ENTITY_EXIST` for up to 60 frames (*initial, tune in M2*); an entity that
   survives that is logged and left alone, never deleted twice.
