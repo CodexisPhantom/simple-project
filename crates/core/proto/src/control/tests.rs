@@ -714,3 +714,22 @@ fn resource_name_over_cap_is_rejected_for_owned_and_wire_messages() {
 fn a_control_message_is_small() {
     assert!(size_of::<ControlMessage>() <= 64);
 }
+
+/// The box changed where the fields live, not what is sent: these are the bytes of before it.
+#[test]
+fn a_transfer_failure_is_sent_as_before_it_was_boxed() {
+    let failed = ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
+        resource: "core".to_owned(),
+        digest: [5; 32],
+        file: Some("client.lua".to_owned()),
+        reason: TransferFailReason::HashMismatch {
+            expected: [6; 32],
+            actual: [7; 32],
+        },
+    }));
+    let before = [
+        18, 4, 99, 111, 114, 101, 9, 5, 0, 0, 0, 0, 1, 10, 99, 108, 105, 101, 110, 116, 46, 108,
+        117, 97, 0, 9, 6, 0, 0, 0, 0, 9, 7, 0, 0, 0, 0,
+    ];
+    assert_eq!(super::encode_control(&failed).expect("fits"), before);
+}
