@@ -72,7 +72,7 @@ pub use host::{LuaHost, Script};
 pub use net::{Outgoing, Received, Violation};
 pub use page::Page;
 pub use profiler::ResourceProfile;
-pub use resources::{Order, syntax};
+pub use resources::{Compiled, Order, syntax};
 pub use vm::{Outcome, Vm};
 
 /// The API of `wit/`: the traits a server or client implements, and their types.

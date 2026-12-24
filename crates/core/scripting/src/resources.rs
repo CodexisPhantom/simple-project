@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
+use mlua::chunk::Compiler;
 use sixm_resources::config::server_cfg::Action;
 use sixm_resources::{Backend, Finding, Level, ResourceName, ResourcePackage};
 use sixm_security::ResourceId;
@@ -18,7 +19,7 @@ use crate::generated::api::Resources;
 use crate::generated::types::{ErrorKind, HostError, ResourceState};
 use crate::host::{LuaHost, Script};
 use crate::running::Running;
-use crate::vm::Vm;
+use crate::vm::{Code, Vm};
 
 /// Orders that may wait for the end of a tick. A script that gives more is wrong.
 const MAX_ORDERS: usize = 64;
@@ -200,6 +201,59 @@ pub fn syntax(package: &ResourcePackage) -> Result<Vec<Finding>> {
     Ok(findings)
 }
 
+/// The scripts of a package, read, checked and compiled, so that the thread that runs them does
+/// none of that. It can be made on any thread.
+pub struct Compiled(Vec<(String, Source)>);
+
+enum Source {
+    Bytecode(Vec<u8>),
+    /// The compiler refused it. The state reads it again, and says why.
+    Text(String),
+}
+
+impl Source {
+    fn code(&self) -> Code<'_> {
+        match self {
+            Self::Bytecode(bytes) => Code::Bytecode(bytes),
+            Self::Text(text) => Code::Text(text),
+        }
+    }
+}
+
+impl Compiled {
+    /// Those `package` has for `side`. Fails when one cannot be read.
+    pub fn of(package: &ResourcePackage, side: Side) -> std::result::Result<Self, String> {
+        let compiler = Compiler::new();
+        let compiled = sources(package, side)?.into_iter().map(|(file, text)| {
+            let code = compiler.compile(&text);
+            (
+                file.to_owned(),
+                code.map_or(Source::Text(text), Source::Bytecode),
+            )
+        });
+        Ok(Self(compiled.collect()))
+    }
+}
+
+impl LuaHost {
+    /// As [`Backend::start`], with the scripts of `package` compiled beforehand.
+    pub fn start_compiled(
+        &mut self,
+        package: &Arc<ResourcePackage>,
+        compiled: &Compiled,
+        capabilities: CapabilitySet,
+    ) -> std::result::Result<ResourceId, String> {
+        let scripts: Vec<_> = compiled
+            .0
+            .iter()
+            .map(|(file, source)| (file.as_str(), source.code()))
+            .collect();
+        let manifest = &package.manifest;
+        let started = self.start_from(manifest, capabilities, &scripts, Some(Arc::clone(package)));
+        started.map_err(|error| error.to_string())
+    }
+}
+
 fn scripts<'a>(sources: &'a [(&str, String)]) -> impl Iterator<Item = Script<'a>> {
     sources.iter().map(|(file, source)| Script { file, source })
 }
@@ -216,11 +270,8 @@ impl Backend for LuaHost {
         package: &Arc<ResourcePackage>,
         capabilities: CapabilitySet,
     ) -> std::result::Result<ResourceId, String> {
-        let manifest = &package.manifest;
-        let sources = sources(package, self.side())?;
-        let scripts: Vec<_> = scripts(&sources).collect();
-        let started = self.start_from(manifest, capabilities, &scripts, Some(Arc::clone(package)));
-        started.map_err(|error| error.to_string())
+        let compiled = Compiled::of(package, self.side())?;
+        self.start_compiled(package, &compiled, capabilities)
     }
 
     fn stop(&mut self, id: ResourceId) {

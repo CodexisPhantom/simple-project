@@ -17,6 +17,15 @@ use crate::generated::types::HostError;
 use crate::sandbox::{self, Threads};
 use crate::scheduler::LEAST_PENDING;
 
+/// The code of one file, as the state takes it.
+#[derive(Clone, Copy)]
+pub(crate) enum Code<'a> {
+    Text(&'a str),
+    /// Compiled here by [`Compiled::of`](crate::Compiled::of). Never anything that came from
+    /// outside: the state does not check it.
+    Bytecode(&'a [u8]),
+}
+
 /// Whether a script ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
@@ -79,7 +88,8 @@ impl Vm {
         file: &str,
         source: &str,
     ) -> std::result::Result<Outcome, Box<ScriptError>> {
-        self.run_for(self.config.cpu_deadline(self.side), tick, file, source)
+        let most = self.config.cpu_deadline(self.side);
+        self.run_for(most, tick, file, Code::Text(source))
     }
 
     /// The same, with the time all scripts of a tick have: a start does more than any tick after it.
@@ -87,11 +97,11 @@ impl Vm {
         &self,
         tick: &mut TickBudget,
         file: &str,
-        source: &str,
+        code: Code<'_>,
     ) -> std::result::Result<Outcome, Box<ScriptError>> {
         let most = self.config.slice(self.side);
         let most = most.max(self.config.cpu_deadline(self.side));
-        self.run_for(most, tick, file, source)
+        self.run_for(most, tick, file, code)
     }
 
     fn run_for(
@@ -99,10 +109,10 @@ impl Vm {
         most: Duration,
         tick: &mut TickBudget,
         file: &str,
-        source: &str,
+        code: Code<'_>,
     ) -> std::result::Result<Outcome, Box<ScriptError>> {
         self.within(most, tick, &Origin::CHUNK, |begin| {
-            let main = self.load(file, source);
+            let main = self.load(file, code);
             // The tick pays for the compiler, but a long file still gets its time to run.
             begin();
             let thread = main.and_then(|main| self.lua.create_thread(main))?;
@@ -122,14 +132,17 @@ impl Vm {
         file: &str,
         source: &str,
     ) -> std::result::Result<(), Box<ScriptError>> {
-        let read = self.load(file, source);
+        let read = self.load(file, Code::Text(source));
         let most = self.config.cpu_deadline(self.side);
         let explain = |error| self.explain(error, Ended::default(), &Origin::CHUNK, most);
         read.map(|_| ()).map_err(|error| Box::new(explain(error)))
     }
 
-    fn load(&self, file: &str, source: &str) -> mlua::Result<Function> {
-        let chunk = self.lua.load(source).set_mode(ChunkMode::Text);
+    fn load(&self, file: &str, code: Code<'_>) -> mlua::Result<Function> {
+        let chunk = match code {
+            Code::Text(source) => self.lua.load(source).set_mode(ChunkMode::Text),
+            Code::Bytecode(bytes) => self.lua.load(bytes).set_mode(ChunkMode::Binary),
+        };
         let chunk = chunk.set_name(diagnostics::chunk_name(&self.resource, file));
         chunk.into_function()
     }

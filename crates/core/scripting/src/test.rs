@@ -21,6 +21,7 @@ use crate::error::{Error, Result, ScriptError};
 use crate::generated::types::{ErrorKind, HostError, Payload, Scalar};
 use crate::host::{LuaHost, Script};
 use crate::net::Received;
+use crate::vm::Code;
 
 /// What the other side of a test says.
 #[derive(Clone, Debug, PartialEq)]
@@ -160,7 +161,7 @@ impl LuaHost {
             source,
         })?;
         let mut whole = TickBudget::new(self.running().tick(), self.slice());
-        let ran = vm.start(&mut whole, file.file, file.source);
+        let ran = vm.start(&mut whole, file.file, Code::Text(file.source));
         self.take_faults();
         // It cannot yield, and a start always has room.
         let _ = ran.map_err(Error::Script)?;

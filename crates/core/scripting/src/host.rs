@@ -31,7 +31,7 @@ use crate::resources::{LocalResources, Order};
 use crate::running::{Resource, Running};
 use crate::scheduler::{Entry, Scheduler, Work};
 use crate::state_bag::{LocalBags, Refusal};
-use crate::vm::{Outcome, Vm};
+use crate::vm::{Code, Outcome, Vm};
 
 /// Ticks between two looks for buckets of clients that sent nothing for a while.
 const SWEEP_EVERY: u64 = 1024;
@@ -174,7 +174,11 @@ impl LuaHost {
         capabilities: CapabilitySet,
         scripts: &[Script<'_>],
     ) -> Result<ResourceId> {
-        self.start_from(manifest, capabilities, scripts, None)
+        let scripts: Vec<_> = scripts
+            .iter()
+            .map(|script| (script.file, Code::Text(script.source)))
+            .collect();
+        self.start_from(manifest, capabilities, &scripts, None)
     }
 
     /// The same, and the scripts can read the files of `package`.
@@ -182,7 +186,7 @@ impl LuaHost {
         &mut self,
         manifest: &Manifest,
         capabilities: CapabilitySet,
-        scripts: &[Script<'_>],
+        scripts: &[(&str, Code<'_>)],
         package: Option<Arc<ResourcePackage>>,
     ) -> Result<ResourceId> {
         let id = ResourceId(self.last + 1);
@@ -202,10 +206,10 @@ impl LuaHost {
             source,
         })?;
         self.served.events.net().add(id, manifest)?;
-        for script in scripts {
+        for &(file, code) in scripts {
             // A start is not a tick, so there is always room.
             let mut whole = TickBudget::new(self.running.tick(), self.config.slice(self.side));
-            let ran = vm.start(&mut whole, script.file, script.source);
+            let ran = vm.start(&mut whole, file, code);
             self.take_faults();
             if let Err(error) = ran {
                 self.forget(id);
