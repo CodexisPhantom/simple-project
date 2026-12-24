@@ -52,7 +52,7 @@ impl ServerEntities for Nobody {}
 
 const ROUNDS: usize = 100;
 const ANN: SessionId = SessionId(7);
-const DECLARED: &str = r#"
+const NET: &str = r#"
     [[events]]
     name = "net:ping"
     direction = "client_to_server"
@@ -64,7 +64,8 @@ const DECLARED: &str = r#"
     direction = "server_to_client"
     rate = 64
     fields = { number = "u32", name = "string:1..32" }
-
+"#;
+const EXPORT: &str = r#"
     [[exports]]
     name = "count"
     side = "server"
@@ -119,9 +120,9 @@ fn net_event_with_a_reply() -> usize {
         AddEventHandler('net:ping', function(it, source)
             TriggerClientEvent('net:pong', source, { number = it.number, name = it.name })
         end)";
-    let resource = server.start("net", DECLARED, source);
+    let resource = server.start("net", NET, source);
     server.host.join(ANN);
-    let ping = declaring("net", DECLARED).events[0].declaration();
+    let ping = declaring("net", NET).events[0].declaration();
     let ping = EventSchema::declare(ping.expect("a declaration"), &Limits::default());
     let ping = ping.expect("a schema");
     let payload = ping.encode(&[("number", Value::Int(7)), ("name", Value::Text("ann"))]);
@@ -156,7 +157,7 @@ fn local_event(handlers: usize) -> usize {
 fn export_call() -> usize {
     let mut server = Server::new();
     let source = "exports('count', function(player) return player end)";
-    server.start("contacts", DECLARED, source);
+    server.start("contacts", EXPORT, source);
     let phone = server
         .host
         .start(&manifest("phone"), CapabilitySet::default(), &[]);

@@ -12,7 +12,6 @@ use sixm_proto::ControlMessage;
 use sixm_security::ResourceId;
 use sixm_security::capability::Side;
 
-use crate::scheduler::Arguments;
 use crate::budget::TickBudget;
 use crate::call::{Caller, HostResult};
 use crate::calls::Ticket;
@@ -22,6 +21,7 @@ use crate::error::{Error, Result, ScriptError};
 use crate::generated::types::{ErrorKind, HostError, Payload, Scalar};
 use crate::host::{LuaHost, Script};
 use crate::net::Received;
+use crate::scheduler::Arguments;
 use crate::vm::Code;
 
 /// What the other side of a test says.
