@@ -8,9 +8,9 @@
 
 ## Context
 
-D4 makes SixM GPL-3.0-or-later and allows reuse from every `third_party` project, on one condition:
+Only the MIT projects in `third_party` may be reused ([ADR-0040](../decisions/0040-noncommercial-license.md)), on one condition:
 each reused piece gets a row in `THIRD_PARTY_NOTICES.md` with source, path, license and commit
-([ADR-0003](../decisions/0003-rust-only.md), [ADR-0004](../decisions/0004-license.md)).
+([ADR-0003](../decisions/0003-rust-only.md)).
 [game-adapter.md §18](../game-adapter.md#18-ported-logic-and-notices) lists the seven modules that are
 ported from ViceHook (MIT) and says the row is added by the issue that lands the module, not before.
 
