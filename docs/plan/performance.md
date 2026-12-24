@@ -18,12 +18,12 @@ fails review. Where each budget is spent: [architecture.md](architecture.md#wher
 
 **Spike 7 result (2026-12-20, harness only):** no in-game PresentMon capture was possible because
 the game, the layers and the frame-generation backends are unavailable in the spike environment.
-The harness that measures it is in place: `SIXM_SPIKE_OVERLAY=0` hides our draw while the default
-draws one file-texture quad, the hook logs a `present_metrics` line every second with the QPC
+The harness that measures it is in place: `SIXM_SPIKE_OVERLAY=1` draws one file-texture quad
+(nothing is drawn without it), the hook logs a `present_metrics` line every second with the QPC
 bracket p50/p99/max, `composite_runs` and `Present1` dirty-rect counters, and PresentMon captures
-visible vs hidden over 60 s on the same scene give the frame-time p50/p99 delta. B2 therefore stays
-the initial 0.05 ms per present; the first in-game run replaces this paragraph and this row with
-the measured delta and the observed composites-per-game-frame count.
+with and without the variable over 60 s on the same scene give the frame-time p50/p99 delta. B2
+therefore stays the initial 0.05 ms per present; the first in-game run replaces this paragraph and
+this row with the measured delta and the observed composites-per-game-frame count.
 
 ## Launcher (outside D15)
 

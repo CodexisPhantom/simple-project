@@ -318,7 +318,7 @@ fn the_position_logs_agree_on_a_drive() {
     street.ticks(120);
     let peds = [ANA, BEN].map(|index| street.players[index].own().index());
     for player in street.players {
-        let stats = player.frame.into_logs().finish().expect("written");
+        let stats = player.frame.end().0.finish().expect("written");
         assert_eq!(stats.expect("a log").dropped, 0);
     }
     let [ana, ben, cleo] = files.map(|file| {

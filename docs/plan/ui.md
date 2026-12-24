@@ -215,11 +215,12 @@ Implemented in `sixm-host` behind the default `spike` feature (deleted at M1 exi
   `LARP_FG_BACKEND` (`ngx`/`streamline`), `LARP_XESS_FG` multipliers (2-6, optional `x`) and
   `LARP_FSR_FG_PROXY` (`1`/`on`/`true`), with XeSS taking precedence over `LARP_FG_BACKEND`
   because `xefg::on()` suppresses the Streamline factory upgrade in both larp and larp-amd.
-- Measurement harness: `SIXM_SPIKE_OVERLAY=0`/`off`/`false` hides our draw (one atomic check in
-  the hook, original present untouched); default visible; `present::set_overlay_visible` toggles
-  it at runtime. 60 s PresentMon captures visible and hidden on the same machine and scene give
-  the B2 delta, and `composite_runs / game_frame_count` from the same run gives the
-  composites-per-game-frame count.
+- Measurement harness: `SIXM_SPIKE_OVERLAY=1`/`on`/`true`/`yes` shows our draw; without it the hook
+  is one atomic check and the original present is untouched, and no `present_metrics` line is
+  written. `present::set_overlay_visible` toggles it at runtime. 60 s PresentMon captures with and
+  without the variable, on the same machine and scene, give the B2 delta, and
+  `composite_runs / game_frame_count` from the run with it gives the composites-per-game-frame
+  count.
 
 Per layer and per backend (in-game readings pending):
 

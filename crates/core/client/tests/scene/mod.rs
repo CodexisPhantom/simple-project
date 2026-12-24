@@ -103,9 +103,21 @@ impl Scene {
     pub fn receive(&mut self, peds: &[(EntityId, PedState)], cars: &[(EntityId, VehicleState)]) {
         self.clock.advance(TICK_US);
         self.tick += 1;
+        let datagram = self.snapshot(self.tick, peds, cars);
+        let now = self.clock.monotonic_us();
+        self.session.receive(&datagram, now).expect("readable");
+    }
+
+    /// One datagram of the snapshot of `tick`.
+    pub fn snapshot(
+        &self,
+        tick: u32,
+        peds: &[(EntityId, PedState)],
+        cars: &[(EntityId, VehicleState)],
+    ) -> Vec<u8> {
         let header = SnapshotHeader {
-            tick: Tick(self.tick),
-            seq: SnapshotSeq(self.tick as u16),
+            tick: Tick(tick),
+            seq: SnapshotSeq(tick as u16),
             baseline: None,
         };
         let mut buffer = [0; MAX_DATAGRAM_PAYLOAD];
@@ -118,9 +130,7 @@ impl Scene {
             let handle = self.handles.lookup(*entity).expect("announced");
             out.write_vehicle(handle, car, None).expect("a vehicle");
         }
-        let datagram = out.finish().expect("a datagram");
-        let now = self.clock.monotonic_us();
-        self.session.receive(datagram, now).expect("readable");
+        out.finish().expect("a datagram").to_vec()
     }
 
     /// An echo of the tick arrives: this client simulates the entity.

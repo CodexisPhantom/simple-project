@@ -39,7 +39,7 @@ use self::swap_chain::{PresentState, Registry, SwapChainKey, WindowFacts};
 
 static REGISTRY: Registry = Registry::new();
 static FRAME_SOURCE: OnceLock<Arc<dyn FrameSource>> = OnceLock::new();
-static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(true);
+static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 static CREATE_INSTALLED: AtomicBool = AtomicBool::new(false);
 static PRESENT_INSTALLED: Mutex<bool> = Mutex::new(false);
 static CREATE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
@@ -204,10 +204,11 @@ pub(crate) fn init_spike_overlay() -> Result<()> {
     Ok(())
 }
 
+/// The test quad is drawn only for who asks for it.
 fn parse_overlay_visible(value: Option<&str>) -> bool {
-    !matches!(
+    matches!(
         value.map(str::trim),
-        Some(text) if matches!(text.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+        Some(text) if matches!(text.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
     )
 }
 
@@ -853,7 +854,8 @@ mod tests {
         assert!(!parse_overlay_visible(Some("FALSE")));
         assert!(parse_overlay_visible(Some("1")));
         assert!(parse_overlay_visible(Some("on")));
-        assert!(parse_overlay_visible(None));
+        assert!(!parse_overlay_visible(Some("")));
+        assert!(!parse_overlay_visible(None));
     }
 
     #[test]

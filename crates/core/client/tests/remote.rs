@@ -2,14 +2,14 @@
 
 mod scene;
 
-use scene::{NOWHERE, Scene, car, ped};
-use sixm_client_core::FrameMoves;
+use scene::{NOWHERE, Scene, TICK_US, car, ped};
+use sixm_client_core::{Change, FrameMoves};
 use sixm_common::Tick;
 use sixm_game_api::Game;
-use sixm_proto::control::EntityKind;
-use sixm_proto::{PedFlags, PedState, VehicleState};
+use sixm_proto::control::{EntityKind, Seat};
+use sixm_proto::{Occupancy, PedFlags, PedState, VehicleState};
 use sixm_sync::EntityState;
-use sixm_telemetry::Clock;
+use sixm_telemetry::{Clock, MonotonicUs};
 
 /// The delay is three ticks: what the game shows is where the others were then.
 #[test]
@@ -74,17 +74,137 @@ fn a_ped_in_a_vehicle_is_not_moved() {
 }
 
 #[test]
-fn an_entity_the_game_lost_is_followed_and_not_moved() {
+fn an_entity_the_game_removed_comes_back_and_waits_longer_if_that_goes_on() {
     let mut scene = Scene::new();
     let entity = scene.announce(1, EntityKind::Ped);
-    let moves = scene.tick(&[(entity, ped(1.0))], &[]);
-    assert_eq!((moves.shown, moves.moved, moves.refused), (1, 0, 0));
-    assert_eq!(scene.tick(&[(entity, ped(1.0))], &[]).moved, 1);
+    scene.tick(&[(entity, ped(1.0))], &[]);
+    scene.tick(&[(entity, ped(1.0))], &[]);
+    // Ticks until it is in the game again, after the game took it away.
+    let mut lose = || {
+        let there = scene.there(entity).expect("visible");
+        scene.changes();
+        scene.world().delete(there).expect("live");
+        let moves = scene.tick(&[(entity, ped(1.0))], &[]);
+        assert_eq!((moves.shown, moves.moved, moves.refused), (1, 0, 1));
+        assert_eq!(scene.changes(), [Change::Vanished(entity)]);
+        let mut ticks = 0;
+        while scene.there(entity).is_none() {
+            ticks += 1;
+            assert!(ticks < 200, "it does not come back");
+            scene.tick(&[(entity, ped(1.0))], &[]);
+        }
+        assert_ne!(scene.there(entity), Some(there));
+        ticks
+    };
+    assert!(lose() <= 3);
+    let second = lose();
+    assert!((30..=34).contains(&second), "{second} ticks, a second");
+    let third = lose();
+    assert!((60..=64).contains(&third), "{third} ticks, two seconds");
+}
 
-    let there = scene.there(entity).expect("visible");
-    scene.world().delete(there).expect("live");
-    let moves = scene.tick(&[(entity, ped(1.0))], &[]);
-    assert_eq!((moves.shown, moves.moved, moves.refused), (1, 0, 1));
+/// A ped in a seat is not moved, so its loss shows when it is put into its vehicle again.
+#[test]
+fn a_vehicle_and_who_sits_in_it_come_back() {
+    let mut scene = Scene::new();
+    let rider = scene.announce(1, EntityKind::Ped);
+    let taxi = scene.announce(2, EntityKind::Vehicle);
+    let seat = scene.handles.lookup(rider).expect("announced");
+    let driven = VehicleState {
+        occupancy: Occupancy::EMPTY.with(Seat::Driver, seat),
+        ..car(5.0)
+    };
+    let seated = PedState {
+        flags: PedFlags::ATTACHED,
+        ..ped(5.0)
+    };
+    let run = |scene: &mut Scene| {
+        for _ in 0..8 {
+            scene.tick(&[(rider, seated)], &[(taxi, driven)]);
+        }
+        let ped = scene.there(rider).expect("the rider");
+        let car = scene.there(taxi).expect("the taxi");
+        let ped_in = scene.world().ped(ped).and_then(|ped| ped.vehicle());
+        assert_eq!(ped_in, Ok(Some(car)));
+        (ped, car)
+    };
+    let (ped_before, car_before) = run(&mut scene);
+    scene.world().delete(ped_before).expect("live");
+    scene.world().delete(car_before).expect("live");
+    let (ped_after, car_after) = run(&mut scene);
+    assert_ne!((ped_after, car_after), (ped_before, car_before));
+    assert_eq!(scene.game.entity_count(), 3);
+}
+
+#[test]
+fn the_end_of_a_session_leaves_nothing_of_it_in_the_game() {
+    let mut scene = Scene::new();
+    let peds: Vec<_> = (1..=40)
+        .map(|index| scene.announce(index, EntityKind::Ped))
+        .collect();
+    let states: Vec<_> = peds.iter().map(|&entity| (entity, ped(1.0))).collect();
+    for _ in 0..30 {
+        scene.tick(&states, &[]);
+    }
+    assert_eq!(scene.game.entity_count(), 41);
+    // The game removed one by itself, one is about to leave, and one is on its way.
+    let gone = scene.there(peds[0]).expect("visible");
+    scene.world().delete(gone).expect("live");
+    scene.exit(peds[1]);
+    let late = scene.announce(41, EntityKind::Ped);
+    scene.tick(&[(late, ped(2.0))], &[]);
+    assert_eq!(scene.there(late), None);
+
+    let Scene { session, game, .. } = scene;
+    let mut cleanup = session.end();
+    let mut frames = 1;
+    let mut before = game.entity_count();
+    while !cleanup.step(game.world()) {
+        assert!(before - game.entity_count() <= 32, "too much in one frame");
+        before = game.entity_count();
+        game.advance();
+        frames += 1;
+        assert!(frames < 10, "it does not end");
+    }
+    assert!(frames > 1);
+    game.advance();
+    // The ped of the player stays.
+    assert_eq!(game.entity_count(), 1);
+}
+
+#[test]
+fn a_snapshot_in_parts_is_one_arrival_for_the_jitter() {
+    let mut scene = Scene::new();
+    let peds: Vec<_> = (1..=3)
+        .map(|index| scene.announce(index, EntityKind::Ped))
+        .collect();
+    let mut arrivals = Vec::new();
+    for tick in 1..=150_u32 {
+        for (part, &entity) in (0_i64..).zip(&peds) {
+            // Each part follows the one before it after 20 ms, so the last one arrives after the
+            // first of the next snapshot.
+            let at = i64::from(tick) * TICK_US + part * 20_000;
+            // Some parts do not arrive, now and then the first one too.
+            if (part == 0 && tick % 30 == 0) || (part == 2 && tick % 7 == 0) {
+                continue;
+            }
+            let datagram = scene.snapshot(tick, &[(entity, ped(1.0))], &[]);
+            // Some arrive twice.
+            if tick % 5 == 0 {
+                arrivals.push((at + 30_000, datagram.clone()));
+            }
+            arrivals.push((at, datagram));
+        }
+    }
+    arrivals.sort_by_key(|&(at, _)| at);
+    for (at, datagram) in arrivals {
+        let at = MonotonicUs(at);
+        scene.session.receive(&datagram, at).expect("readable");
+        scene.session.show(None, at);
+    }
+    // Nothing was late, so the delay is the least there is.
+    let delay = scene.session.delay_ms();
+    assert!((delay - 100.0).abs() < 0.1, "{delay} ms");
 }
 
 /// What comes back in an echo is simulated here: showing it 100 ms in the past would pull it back.

@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use sixm_common::{EntityId, Tick};
-use sixm_game_api::{Entity, EntityHandle, Heading, ModelKey, Result, Vec3, World};
+use sixm_game_api::{Entity, EntityHandle, Error, Heading, ModelKey, Result, Vec3, World};
 use sixm_proto::control::{EntityKind, Seat};
 use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::{Occupancy, PedFlags};
@@ -12,12 +12,21 @@ use sixm_sync::{
 };
 use sixm_telemetry::MonotonicUs;
 
-use crate::body::{Body, Stage, Step};
+use crate::body::{Body, Cleanup, Stage, Step};
 use crate::ownership::{SEATS, seat_in_game};
 
 /// An entity no datagram had for this long is not there any more, whatever became of its
 /// `EntityExit`: 60 snapshots (networking.md §8).
 const UNSEEN_S: u32 = 3;
+
+/// An entity the game removes comes back at once the first time. After that it waits this long,
+/// and twice as long each further time, so that one the game does not keep is not spawned again in
+/// every frame.
+const FIRST_WAIT_US: i64 = 1_000_000;
+/// How often that wait doubles: up to 32 s.
+const DOUBLINGS: u8 = 5;
+/// One that stayed this long before the game removed it starts over.
+const SETTLED_US: i64 = 60_000_000;
 
 /// One entity another player simulates.
 #[derive(Debug)]
@@ -40,6 +49,12 @@ struct Remote {
     seat: Option<(EntityId, Seat)>,
     /// Where the game was told to put it.
     put_in: Option<(EntityHandle, Seat)>,
+    /// When it last appeared in the game.
+    appeared: MonotonicUs,
+    /// How often in a row the game removed it.
+    losses: u8,
+    /// Not to be spawned before this.
+    back_at: MonotonicUs,
 }
 
 impl Remote {
@@ -50,6 +65,25 @@ impl Remote {
             self.buffer.clear();
             self.shown = None;
         }
+    }
+
+    /// The game removed it by itself. It is spawned again, after a while if that happens often.
+    fn lose(&mut self, now: MonotonicUs) {
+        if now.0 - self.appeared.0 >= SETTLED_US {
+            self.losses = 0;
+        }
+        if let Some(doublings) = self.losses.checked_sub(1) {
+            self.back_at = MonotonicUs(now.0 + (FIRST_WAIT_US << doublings.min(DOUBLINGS)));
+        }
+        self.losses = self.losses.saturating_add(1);
+        self.body = Body::Absent { failures: 0 };
+        self.put_in = None;
+        let (entity, kind) = (self.entity, self.kind);
+        tracing::warn!(
+            ?entity,
+            ?kind,
+            "the game removed this, and it is spawned again"
+        );
     }
 
     fn is_attached(&self) -> bool {
@@ -160,7 +194,18 @@ impl RemoteEntities {
             occupancy: Occupancy::EMPTY,
             seat: None,
             put_in: None,
+            appeared: MonotonicUs(0),
+            losses: 0,
+            back_at: MonotonicUs(0),
         });
+    }
+
+    /// Ends it: what is in the game, or on its way there, is to go.
+    pub fn end(mut self) -> Cleanup {
+        for remote in self.entities.drain(..) {
+            self.stage.dismiss(remote.body);
+        }
+        Cleanup(self.stage)
     }
 
     /// Forgets an entity, and takes it out of the game in the next frame. `false` when it was not
@@ -250,12 +295,16 @@ impl RemoteEntities {
                 continue;
             };
             let entity = remote.entity;
+            if matches!(remote.body, Body::Absent { .. }) && now.0 < remote.back_at.0 {
+                continue;
+            }
             let step = self
                 .stage
                 .step(world, &mut remote.body, remote.model, &state, now);
             match step {
                 Step::Same => {}
                 Step::Appeared { after_us } => {
+                    remote.appeared = now;
                     self.changes.push(Change::Appeared { entity, after_us });
                 }
                 Step::Failed => self.failed.push_back(entity),
@@ -273,19 +322,22 @@ impl RemoteEntities {
                 }
                 Err(error) => {
                     moves.refused += 1;
-                    if !std::mem::replace(&mut remote.is_refused, true) {
+                    if error == Error::UnknownEntity(handle) {
+                        self.changes.push(Change::Vanished(entity));
+                        remote.lose(now);
+                    } else if !std::mem::replace(&mut remote.is_refused, true) {
                         let kind = remote.kind;
                         tracing::warn!(?entity, ?kind, %error, "the game does not move this");
                     }
                 }
             }
         }
-        self.fill_seats(world);
+        self.fill_seats(world, now);
         moves
     }
 
     /// Puts the peds that sit somewhere into their vehicles. The game carries them from then on.
-    fn fill_seats(&mut self, world: &dyn World) {
+    fn fill_seats(&mut self, world: &dyn World, now: MonotonicUs) {
         for index in 0..self.entities.len() {
             let remote = &self.entities[index];
             let (Body::There(ped), Some((vehicle, seat))) = (remote.body, remote.seat) else {
@@ -301,6 +353,12 @@ impl RemoteEntities {
             let put = put.and_then(|ped| ped.put_in_vehicle(place.0, seat_in_game(seat)));
             match put {
                 Ok(()) => self.entities[index].put_in = Some(place),
+                // A ped in a seat is not moved, so this is where its loss shows.
+                Err(Error::UnknownEntity(gone)) if gone == ped => {
+                    let entity = self.entities[index].entity;
+                    self.changes.push(Change::Vanished(entity));
+                    self.entities[index].lose(now);
+                }
                 // Who sat there before may still get out in this frame.
                 Err(error) => tracing::debug!(?vehicle, ?seat, %error, "not in its seat yet"),
             }

@@ -14,6 +14,7 @@ use sixm_sync::{EntityState, EnvironmentConfig, seat_position};
 use sixm_telemetry::position_log::EventKind;
 use sixm_telemetry::{Clock, MonotonicUs};
 
+use crate::body::Cleanup;
 use crate::entity::{Change, FrameMoves};
 use crate::environment::Environment;
 use crate::local::{Local, OwnPed};
@@ -477,8 +478,8 @@ impl ClientFrame {
         &self.logs
     }
 
-    /// Ends the session, and gives the position logs to finish.
-    pub fn into_logs(self) -> PositionLogs {
-        self.logs
+    /// Ends the session. Gives the position logs to finish, and what is left of it in the game.
+    pub fn end(self) -> (PositionLogs, Cleanup) {
+        (self.logs, self.session.end())
     }
 }

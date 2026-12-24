@@ -270,6 +270,8 @@ pub struct InterpolationClock {
     floor_ms: f32,
     /// How late the last arrivals were, in µs.
     late: [u32; ARRIVALS],
+    /// The ticks those snapshots were of.
+    ticks_of_late: [Tick; ARRIVALS],
     arrivals: usize,
     target_ms: f32,
     delay_ms: f32,
@@ -286,6 +288,7 @@ impl InterpolationClock {
             interval_ms,
             floor_ms,
             late: [0; ARRIVALS],
+            ticks_of_late: [Tick(0); ARRIVALS],
             arrivals: 0,
             target_ms: floor_ms,
             delay_ms: floor_ms,
@@ -299,8 +302,13 @@ impl InterpolationClock {
     }
 
     /// The server was in `tick` when it sent the snapshot that arrived at `now_us`. How regular
-    /// those are decides the delay.
+    /// those are decides the delay. To be called for every datagram: those of one snapshot share
+    /// its tick, and only the first of them that arrives counts.
     pub fn observe_arrival(&mut self, tick: Tick, now_us: i64) {
+        if self.ticks_of_late[..self.arrivals.min(ARRIVALS)].contains(&tick) {
+            return;
+        }
+        self.ticks_of_late[self.arrivals % ARRIVALS] = tick;
         self.late[self.arrivals % ARRIVALS] = self.ticks.heard(tick, now_us);
         self.arrivals += 1;
         let mut late = self.late;
