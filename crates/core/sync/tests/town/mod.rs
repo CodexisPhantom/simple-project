@@ -154,7 +154,7 @@ impl Town {
             handles: &HandleTable::new(),
         };
         builder
-            .write_datagrams(&header, &view, usize::MAX, |_| None, |_lost| {})
+            .write_datagrams(&header, &view, usize::MAX, |_, _| None, |_lost| {})
             .expect("a snapshot");
     }
 }

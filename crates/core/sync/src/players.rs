@@ -426,7 +426,7 @@ impl Players {
                 &header,
                 &view,
                 room,
-                |handle| baseline?.state(handle),
+                |handle, kind| baseline?.state(handle, kind),
                 |datagram| send(client, datagram),
             );
             debug_assert!(written.is_ok(), "{written:?}");
@@ -518,10 +518,13 @@ fn write_echo(
     let client = player.record.client;
     let write = |buffer| {
         let mut out = EchoEncoder::new(buffer, &header)?;
-        for &entity in player.interest.members() {
-            if simulator(world, entity) != Some(client) {
-                continue;
-            }
+        // Nothing is left to find after the last of its own: most simulate their ped alone.
+        let own = occupants.simulated_by(client).count();
+        let members = player.interest.members().iter().copied();
+        for entity in members
+            .filter(|&entity| simulator(world, entity) == Some(client))
+            .take(own)
+        {
             let state = EntityState::read(world, occupants, &player.handles, entity);
             let Some((handle, state)) = player.handles.lookup(entity).zip(state) else {
                 continue;

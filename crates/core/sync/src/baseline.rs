@@ -12,6 +12,8 @@ use sixm_proto::{
     SnapshotSeq, SpeedCodec, VehicleFlags, VehicleState, VelocityCodec,
 };
 
+use sixm_world::EntityKind;
+
 use crate::config::SnapshotConfig;
 use crate::snapshot::Sent;
 use crate::state::EntityState;
@@ -152,15 +154,15 @@ impl Snapshot {
     }
 
     /// The state of an entity, `None` when the snapshot had no record of it.
-    pub fn state(&self, handle: EntityHandle) -> Option<EntityState> {
-        let ped = find_from(&self.peds, &self.next_ped, |ped| ped.handle == handle);
-        if let Some(ped) = ped {
-            return Some(EntityState::Ped(ped.unpack()));
+    pub fn state(&self, handle: EntityHandle, kind: EntityKind) -> Option<EntityState> {
+        match kind {
+            EntityKind::Ped => find_from(&self.peds, &self.next_ped, |ped| ped.handle == handle)
+                .map(|ped| EntityState::Ped(ped.unpack())),
+            EntityKind::Vehicle => find_from(&self.vehicles, &self.next_vehicle, |vehicle| {
+                vehicle.handle == handle
+            })
+            .map(|vehicle| EntityState::Vehicle(vehicle.unpack())),
         }
-        find_from(&self.vehicles, &self.next_vehicle, |vehicle| {
-            vehicle.handle == handle
-        })
-        .map(|vehicle| EntityState::Vehicle(vehicle.unpack()))
     }
 }
 

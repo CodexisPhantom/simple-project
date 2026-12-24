@@ -48,7 +48,13 @@ impl Client {
         let baseline = header.baseline.and_then(|seq| self.ring.baseline(seq));
         let stats = self
             .builder
-            .write_datagrams(&header, view, room, |handle| baseline?.state(handle), send)
+            .write_datagrams(
+                &header,
+                view,
+                room,
+                |handle, kind| baseline?.state(handle, kind),
+                send,
+            )
             .expect("snapshot");
         self.ring.push(header.seq, self.builder.sent());
         stats
@@ -161,6 +167,7 @@ impl Scene {
     pub fn acked_state(&self, entity: EntityId) -> Option<EntityState> {
         let handle: EntityHandle = self.handles.lookup(entity)?;
         let ring = &self.client.ring;
-        ring.baseline(ring.newest_acked()?)?.state(handle)
+        let snapshot = ring.baseline(ring.newest_acked()?)?;
+        snapshot.state(handle, self.world.kind(entity)?)
     }
 }

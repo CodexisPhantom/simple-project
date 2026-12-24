@@ -19,6 +19,7 @@ use sixm_proto::{
 
 use crate::baseline::BaselineRing;
 use crate::config::SnapshotConfig;
+use crate::create::kind_from_wire;
 use crate::snapshot::Sent;
 use crate::state::EntityState;
 
@@ -140,7 +141,7 @@ impl Replica {
         let decoder = SnapshotDecoder::new(datagram)?;
         let header = *decoder.header();
         let baseline = header.baseline.and_then(|seq| self.ring.baseline(seq));
-        let state = |handle| baseline?.state(handle);
+        let state = |handle, kind| baseline?.state(handle, kind_from_wire(kind));
         let (handles, known) = (&self.handles, &self.known);
         read(decoder, handles, known, state, &mut self.records)?;
         self.ring.add(header.seq, &self.records);
@@ -153,7 +154,7 @@ impl Replica {
         let decoder = EchoDecoder::new(datagram)?;
         let (tick, input) = (decoder.header().tick, decoder.header().ack_input_seq);
         let (handles, known) = (&self.handles, &self.known);
-        read(decoder, handles, known, |_| None, &mut self.records)?;
+        read(decoder, handles, known, |_, _| None, &mut self.records)?;
         if self.echo.is_none_or(|newest| newest < tick) {
             self.echo = Some(tick);
         }
@@ -245,7 +246,7 @@ fn read<H: DatagramHeader>(
     mut decoder: DatagramDecoder<'_, H>,
     handles: &HandleTable,
     known: &[Option<Known>],
-    baseline: impl Fn(EntityHandle) -> Option<EntityState>,
+    baseline: impl Fn(EntityHandle, EntityKind) -> Option<EntityState>,
     out: &mut Vec<Sent>,
 ) -> Result<()> {
     out.clear();
@@ -255,14 +256,19 @@ fn read<H: DatagramHeader>(
         let kind_and_base = |handle: EntityHandle| {
             handles.resolve(handle)?;
             let known = known.get(usize::from(handle.index()))?.as_ref()?;
-            Some(match (known.kind, base.get_or_init(|| baseline(handle))) {
-                (EntityKind::Ped, Some(EntityState::Ped(ped))) => Baseline::Ped(Some(ped)),
-                (EntityKind::Ped, _) => Baseline::Ped(None),
-                (EntityKind::Vehicle, Some(EntityState::Vehicle(vehicle))) => {
-                    Baseline::Vehicle(Some(vehicle))
-                }
-                (EntityKind::Vehicle, _) => Baseline::Vehicle(None),
-            })
+            Some(
+                match (
+                    known.kind,
+                    base.get_or_init(|| baseline(handle, known.kind)),
+                ) {
+                    (EntityKind::Ped, Some(EntityState::Ped(ped))) => Baseline::Ped(Some(ped)),
+                    (EntityKind::Ped, _) => Baseline::Ped(None),
+                    (EntityKind::Vehicle, Some(EntityState::Vehicle(vehicle))) => {
+                        Baseline::Vehicle(Some(vehicle))
+                    }
+                    (EntityKind::Vehicle, _) => Baseline::Vehicle(None),
+                },
+            )
         };
         let (handle, state) = match decoder.next(kind_and_base)? {
             Some(Record::Ped(handle, ped)) => (handle, EntityState::Ped(ped)),
