@@ -57,6 +57,9 @@ the single-cost limit and the re-measured proof.
 
 ## Notes / references
 
+- **Result, 2026-12-24.** Row 2 of the report: Interest, 2.60 ms of a tick of 13.35 at 896 players (19%): `sixm_sync::interest::InterestSet::select` and
+  `sixm_world::SpatialGrid::nearest_where`. Now 1.03 ms
+  ([scaling.md](../scaling.md#the-three-top-costs-before-and-after)).
 - Spikes that can change this issue: M1-005 and M1-006, for the same reasons as M9-007 — N per build decides
   snapshot size and therefore both the record count and the per-client bytes, and the transport choice
   decides what the send path costs.

@@ -61,6 +61,9 @@ a plan, and the plan's own rule is that unknowns are open questions, not facts.
 
 ## Notes / references
 
+- **Result, 2026-12-24.** Row 1 of the report: Snapshots, 9.01 ms of a tick of 13.35 at 896 players (67%): `sixm_sync::players::Players::send`, with
+  `sixm_sync::snapshot` and `sixm_sync::baseline`. Now 2.10 ms
+  ([scaling.md](../scaling.md#the-three-top-costs-before-and-after)).
 - Spikes that can change this issue: M1-005 and M1-006. The report may name a cost whose constant comes from
   either — N per build decides how many records a snapshot holds, and the transport decision (direct QUIC or
   the launcher relay) decides what the send path costs. Neither changes the method, both change which row is
