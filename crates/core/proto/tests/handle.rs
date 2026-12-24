@@ -77,6 +77,18 @@ fn same_kind_slot_reuse_bumps_generation() {
     assert_eq!(table.resolve(replacement_handle), Some(replacement_ped));
 }
 
+/// A client can hold an entity it was not yet told to drop and the next one in the same world slot.
+#[test]
+fn two_entities_of_one_world_slot_have_handles_of_their_own() {
+    let mut table = HandleTable::new();
+    let [first, second, third] = [1, 2, 3].map(|generation| EntityId::new(7, generation).unwrap());
+    let handles = [first, second, third].map(|entity| table.handle_for(entity).unwrap());
+    assert_eq!(table.free(second), Some(handles[1]));
+    assert_eq!(table.lookup(first), Some(handles[0]));
+    assert_eq!(table.lookup(second), None);
+    assert_eq!(table.lookup(third), Some(handles[2]));
+}
+
 #[test]
 fn handle_table_refuses_to_allocate_past_capacity() {
     let mut table = HandleTable::new();
