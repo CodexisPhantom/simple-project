@@ -392,7 +392,6 @@ impl Bot {
     }
 }
 
-/// Each step begins where the one before ended, so all that can be missing is before the first.
 /// Where the last link was found only says where to look first.
 #[test]
 fn a_link_is_found_wherever_the_last_one_was() {
@@ -408,6 +407,7 @@ fn a_link_is_found_wherever_the_last_one_was() {
     assert_eq!(find_from(&mut links, &mut at, ClientId(3)), Some(&mut 3));
 }
 
+/// Each step begins where the one before ended, so all that can be missing is before the first.
 #[test]
 fn every_step_of_a_tick_is_measured_once() {
     let registry = Registry::new();
