@@ -1,8 +1,9 @@
 //! The simulation thread: the fixed 30 Hz tick, and what it measures.
 //!
-//! Nothing here is async (D16). The network tasks reach it through the queues
-//! of `sixm-net` and read the current tick from [`SimHandle`].
+//! Nothing here is async (D16). The network tasks reach it through bounded queues
+//! and read the current tick from [`SimHandle`].
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
@@ -10,9 +11,8 @@ use std::time::Duration;
 
 use sixm_common::logging::Throttle;
 use sixm_common::{ClientId, EntityId, SessionId, Tick};
-use sixm_net::queue::{Consumer, Producer, queue};
 use sixm_net::record::RecordHandle;
-use sixm_proto::{BagScope, ControlMessage};
+use sixm_proto::{BagScope, ControlMessage, LeaveReason};
 use sixm_resources::Offer;
 use sixm_scripting::{Outgoing, Received};
 use sixm_security::Principal;
@@ -22,9 +22,9 @@ use sixm_telemetry::metrics::{
 };
 use sixm_telemetry::{Clock, SystemClock};
 use sixm_world::{World, WorldTick};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::link::{self, ClientLink, Ending, NetLink, link};
+use crate::link::{ClientLink, Ending, NetLink, link};
 use crate::resources::Resources;
 
 mod steps;
@@ -39,8 +39,11 @@ pub const TICK_HZ: u16 = 30;
 const TICK_BUDGET_US: i64 = 16_600;
 /// Ticks the loop runs back to back to catch up; a longer stall is skipped.
 const MAX_BACKLOG: i64 = TICK_HZ as i64;
-/// Players that may wait for the next tick to start.
+/// Joins that may wait in the queue. Those behind them wait for room, first come first served.
 const JOIN_QUEUE: usize = 64;
+/// Players let in per tick, 240 a second. Everybody there is told of each, so that many at once
+/// would stop the tick; the others wait for the next one.
+const JOINS_PER_TICK: usize = 8;
 
 /// What a server simulates.
 pub struct Game {
@@ -145,7 +148,10 @@ struct Simulation {
     /// Environment messages of this tick, by bucket.
     announcements: Vec<(u16, ControlMessage)>,
     clients: Vec<(ClientId, ClientLink)>,
-    joins: Consumer<ClientLink>,
+    places: Places,
+    /// Who left in this tick, kept for its room.
+    leaving: Vec<(ClientId, LeaveReason)>,
+    joins: mpsc::Receiver<ClientLink>,
     tick: Arc<AtomicU32>,
     recorder: Option<RecordHandle>,
     metrics: SimMetrics,
@@ -201,7 +207,8 @@ impl Simulation {
             link.flush();
         }
         for notice in self.players.notices() {
-            if let Some(link) = find(&mut self.clients, notice.client) {
+            if let Some(at) = self.places.of_client(notice.client) {
+                let link = &mut self.clients[at].1;
                 self.resources.told_client(link.session, &notice.message);
                 link.tell(notice.message);
             }
@@ -209,21 +216,19 @@ impl Simulation {
         self.resources.sweep_state(|entity| world.is_live(entity));
         // After the entities they may be about.
         for Outgoing { to, message } in self.resources.take_outgoing() {
-            if let Some(link) = of_session(&mut self.clients, to) {
-                link.tell(message);
+            if let Some(at) = to.and_then(|session| self.places.of_session(session)) {
+                self.clients[at].1.tell(message);
             }
         }
         for (session, ending) in self.resources.take_endings() {
-            if let Some(link) = of_session(&mut self.clients, Some(session)) {
-                link.end(ending);
+            if let Some(at) = self.places.of_session(session) {
+                self.clients[at].1.end(ending);
             }
         }
         steps.end(Step::Messages);
-        // The players are sent to in the order of their links: from the start of those for every
-        // datagram, a tick would cost the square of the players.
-        let mut at = 0;
         let outflow = self.players.send(world, tick, |client, datagram| {
-            if let Some(link) = find_from(&mut self.clients, &mut at, client) {
+            if let Some(at) = self.places.of_client(client) {
+                let link = &mut self.clients[at].1;
                 link.sent += datagram.len() as u64;
                 link.send(datagram);
             }
@@ -246,9 +251,12 @@ impl Simulation {
         steps.end(Step::Rest);
     }
 
-    /// Lets the new clients in.
+    /// Lets new clients in.
     fn admit(&mut self, tick: Tick) {
-        for mut link in self.joins.drain() {
+        for _ in 0..JOINS_PER_TICK {
+            let Ok(mut link) = self.joins.try_recv() else {
+                break;
+            };
             let world = self.world.world_mut();
             let (session, previous) = (link.session, link.previous);
             let joined = self
@@ -282,6 +290,7 @@ impl Simulation {
                     );
                 }
             }
+            self.places.add(client, session, self.clients.len());
             self.clients.push((client, link));
         }
     }
@@ -289,10 +298,10 @@ impl Simulation {
     /// Moves the players that scripts want in another routing bucket.
     fn change_buckets(&mut self, tick: Tick) {
         for (session, bucket) in self.resources.take_moves() {
-            let mut clients = self.clients.iter_mut();
-            let Some((client, link)) = clients.find(|(_, link)| link.session == session) else {
+            let Some(at) = self.places.of_session(session) else {
                 continue;
             };
+            let (client, link) = &mut self.clients[at];
             let world = self.world.world_mut();
             if !self.players.set_bucket(world, *client, bucket, tick) {
                 continue;
@@ -358,15 +367,22 @@ impl Simulation {
 
     /// Takes the clients that are gone out of the world.
     fn part(&mut self, tick: Tick) {
-        let world = self.world.world_mut();
+        self.leaving.clear();
         self.clients.retain_mut(|(client, link)| {
             let Some(reason) = link.gone() else {
                 return true;
             };
-            self.players.leave(world, *client, reason, tick);
+            self.leaving.push((*client, reason));
             self.resources.leave(link.session);
             false
         });
+        if self.leaving.is_empty() {
+            return;
+        }
+        // All at once: one by one, each of them costs a look at everything the others were told.
+        let world = self.world.world_mut();
+        self.players.leave_all(world, &self.leaving, tick);
+        self.places.rebuild(&self.clients);
     }
 
     /// Tells the clients what changed in the environment, and the time once per second.
@@ -462,35 +478,47 @@ impl Simulation {
     }
 }
 
-/// The link of a session.
-fn of_session(
-    clients: &mut [(ClientId, ClientLink)],
-    session: Option<SessionId>,
-) -> Option<&mut ClientLink> {
-    let mut links = clients.iter_mut().map(|(_, link)| link);
-    links.find(|link| Some(link.session) == session)
+/// Where each link is in [`Simulation::clients`], by client and by session, so that no message
+/// looks for its link among all of them.
+#[derive(Default)]
+struct Places {
+    /// By client id. Ids are the lowest free ones, so this stays as short as the server is full.
+    clients: Vec<Option<usize>>,
+    sessions: HashMap<SessionId, usize>,
 }
 
-fn find(clients: &mut [(ClientId, ClientLink)], client: ClientId) -> Option<&mut ClientLink> {
-    let mut links = clients.iter_mut();
-    links.find_map(|(id, link)| (*id == client).then_some(link))
-}
+impl Places {
+    fn add(&mut self, client: ClientId, session: SessionId, at: usize) {
+        let id = usize::from(client.0);
+        if id >= self.clients.len() {
+            self.clients.resize(id + 1, None);
+        }
+        self.clients[id] = Some(at);
+        self.sessions.insert(session, at);
+    }
 
-/// [`find`], from `at` on and then before it. `at` is left on the link that was found.
-fn find_from<'a, T>(
-    clients: &'a mut [(ClientId, T)],
-    at: &mut usize,
-    client: ClientId,
-) -> Option<&'a mut T> {
-    let mut order = (*at..clients.len()).chain(0..*at);
-    *at = order.find(|&index| clients[index].0 == client)?;
-    Some(&mut clients[*at].1)
+    /// Again from the start, after links left and others moved up.
+    fn rebuild(&mut self, clients: &[(ClientId, ClientLink)]) {
+        self.clients.clear();
+        self.sessions.clear();
+        for (at, (client, link)) in clients.iter().enumerate() {
+            self.add(*client, link.session, at);
+        }
+    }
+
+    fn of_client(&self, client: ClientId) -> Option<usize> {
+        self.clients.get(usize::from(client.0)).copied().flatten()
+    }
+
+    fn of_session(&self, session: SessionId) -> Option<usize> {
+        self.sessions.get(&session).copied()
+    }
 }
 
 /// What the network tasks hold of the simulation.
 #[derive(Clone)]
 pub struct SimHandle {
-    joins: Producer<ClientLink>,
+    joins: mpsc::Sender<ClientLink>,
     tick: Arc<AtomicU32>,
     offers: watch::Receiver<Arc<Offer>>,
     dropped: Counter,
@@ -521,8 +549,8 @@ impl SimHandle {
             offers,
             self.dropped,
         );
-        // A join must not be lost.
-        link::push(&self.joins, client).await;
+        // A join must not be lost: it waits its turn. An error is a server that stops.
+        let _ = self.joins.send(client).await;
         net
     }
 }
@@ -542,7 +570,7 @@ impl SimThread {
         metrics: SimMetrics,
         recorder: Option<RecordHandle>,
     ) -> std::io::Result<(Self, oneshot::Receiver<()>)> {
-        let (joins, new_clients) = queue(JOIN_QUEUE, metrics.dropped);
+        let (joins, new_clients) = mpsc::channel(JOIN_QUEUE);
         let handle = SimHandle {
             joins,
             tick: Arc::new(AtomicU32::new(0)),
@@ -556,6 +584,8 @@ impl SimThread {
             resources: game.resources,
             announcements: Vec::with_capacity(1),
             clients: Vec::new(),
+            places: Places::default(),
+            leaving: Vec::new(),
             joins: new_clients,
             tick: Arc::clone(&handle.tick),
             recorder,

@@ -1,5 +1,6 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::io::Write;
 use std::sync::atomic::AtomicI64;
 use std::sync::{Mutex, PoisonError};
@@ -96,9 +97,9 @@ pub fn players(registry: &Registry) -> Players {
     Players::new(PlayersConfig::default(), creator, rejects)
 }
 
-fn simulation(registry: &Registry) -> (Simulation, Producer<ClientLink>) {
+fn simulation(registry: &Registry) -> (Simulation, mpsc::Sender<ClientLink>) {
     let metrics = SimMetrics::register(registry).expect("new registry");
-    let (joins, new_clients) = queue(JOIN_QUEUE, metrics.dropped);
+    let (joins, new_clients) = mpsc::channel(JOIN_QUEUE);
     let simulation = Simulation {
         world: WorldTick::default(),
         environment: Environment::new(EnvironmentConfig::default(), Tick(0)),
@@ -106,6 +107,8 @@ fn simulation(registry: &Registry) -> (Simulation, Producer<ClientLink>) {
         resources: no_resources(),
         announcements: Vec::with_capacity(1),
         clients: Vec::new(),
+        places: Places::default(),
+        leaving: Vec::new(),
         joins: new_clients,
         tick: Arc::default(),
         recorder: None,
@@ -306,7 +309,7 @@ struct Bot {
 }
 
 impl Bot {
-    fn join(joins: &Producer<ClientLink>, session: u32, dropped: Counter) -> Self {
+    fn join(joins: &mpsc::Sender<ClientLink>, session: u32, dropped: Counter) -> Self {
         let name = format!("bot-{session}");
         let principal = Principal::dev(&name);
         let clock = Arc::new(VirtualClock::new(0, 0));
@@ -319,7 +322,7 @@ impl Bot {
             tokio::sync::watch::channel(Default::default()).1,
             dropped,
         );
-        assert!(joins.push(client));
+        assert!(joins.try_send(client).is_ok(), "room in the queue");
         Self {
             net,
             clock,
@@ -392,19 +395,135 @@ impl Bot {
     }
 }
 
-/// Where the last link was found only says where to look first.
-#[test]
-fn a_link_is_found_wherever_the_last_one_was() {
-    let mut links = [3_u16, 0, 2].map(|id| (ClientId(id), id));
-    let mut at = 0;
-    for id in [3, 3, 0, 2, 3, 2, 0] {
-        assert_eq!(
-            find_from(&mut links, &mut at, ClientId(id)),
-            Some(&mut { id })
-        );
+/// Who is there, and what each of them is to be told of the others: `None` for a join.
+#[derive(Default)]
+struct Street {
+    bots: Vec<(u32, Bot)>,
+    told: HashMap<u32, Vec<(u32, Option<LeaveReason>)>>,
+}
+
+impl Street {
+    fn join(&mut self, joins: &mpsc::Sender<ClientLink>, session: u32, dropped: Counter) {
+        for &(other, _) in &self.bots {
+            self.told.entry(session).or_default().push((other, None));
+            self.told.entry(other).or_default().push((session, None));
+        }
+        let bot = Bot::join(joins, session, dropped);
+        self.bots.push((session, bot));
     }
-    assert_eq!(find_from(&mut links, &mut at, ClientId(1)), None);
-    assert_eq!(find_from(&mut links, &mut at, ClientId(3)), Some(&mut 3));
+
+    /// Lets those go that `goes` picks, every second one without a word.
+    fn leave(&mut self, goes: impl Fn(u32) -> bool) -> usize {
+        let (leaving, staying) = std::mem::take(&mut self.bots)
+            .into_iter()
+            .partition::<Vec<_>, _>(|&(session, _)| goes(session));
+        self.bots = staying;
+        let gone = leaving.len();
+        for (session, bot) in leaving {
+            // In the same tick it asked for something, and the answer is now for nobody.
+            let seat = sixm_proto::Seat::Driver;
+            let ask = ControlMessage::SeatRequest { vehicle: 1, seat };
+            assert!(bot.net.messages.push(ask));
+            let reason = match session % 2 {
+                0 => {
+                    bot.net.left.send(LeaveReason::Quit).expect("listening");
+                    LeaveReason::Quit
+                }
+                _ => LeaveReason::Timeout,
+            };
+            for &(other, _) in &self.bots {
+                let told = self.told.entry(other).or_default();
+                told.push((session, Some(reason)));
+            }
+        }
+        gone
+    }
+}
+
+#[test]
+fn many_join_and_many_leave_and_each_is_told_of_each_once() {
+    let registry = Registry::new();
+    let (mut simulation, joins) = simulation(&registry);
+    let dropped = simulation.metrics.dropped;
+    on_sim_thread(move || {
+        let mut street = Street::default();
+        // 256, and then 128 more, as fast as they are let in.
+        for tick in 0..48 {
+            for place in 1..=8 {
+                street.join(&joins, tick * 8 + place, dropped);
+            }
+            simulation.step(Tick(tick));
+            street.bots.iter_mut().for_each(|(_, bot)| bot.listen());
+        }
+        assert_eq!(street.leave(|session| session % 3 != 0), 256);
+        // Others take the ids that are free now, in the same tick.
+        let newcomers = 385..=392;
+        for session in newcomers.clone() {
+            street.join(&joins, session, dropped);
+        }
+        for tick in 48..52 {
+            simulation.step(Tick(tick));
+            street.bots.iter_mut().for_each(|(_, bot)| bot.listen());
+        }
+
+        assert_eq!(simulation.clients.len(), 136);
+        for (session, bot) in &street.bots {
+            let told = bot.heard.iter().filter_map(|message| match message {
+                ControlMessage::PlayerJoined { session, .. } => Some((*session, None)),
+                ControlMessage::PlayerLeft { session, reason } => Some((*session, Some(*reason))),
+                _ => None,
+            });
+            let told: Vec<_> = told.collect();
+            assert_eq!(told, street.told[session], "session {session}");
+            let is_denied = |it: &ControlMessage| matches!(it, ControlMessage::SeatDenied { .. });
+            assert!(!bot.heard.iter().any(is_denied), "session {session}");
+        }
+        for (at, (client, link)) in simulation.clients.iter().enumerate() {
+            assert_eq!(simulation.places.of_client(*client), Some(at));
+            assert_eq!(simulation.places.of_session(link.session), Some(at));
+        }
+    });
+}
+
+/// Joins that find the queue full wait, and get in first come, first served, eight a tick.
+#[test]
+fn joins_that_wait_get_in_in_the_order_they_came() {
+    const JOINING: u32 = 200;
+    let registry = Registry::new();
+    let (mut simulation, joins) = simulation(&registry);
+    let handle = SimHandle {
+        joins,
+        tick: Arc::default(),
+        offers: tokio::sync::watch::channel(Default::default()).1,
+        dropped: simulation.metrics.dropped,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    // Held to the end: a dropped link is a player who left.
+    let links: Vec<_> = (1..=JOINING)
+        .map(|session| {
+            let handle = handle.clone();
+            let joining = runtime.spawn(async move {
+                let name = format!("bot-{session}");
+                let principal = Principal::dev(&name);
+                handle.join(SessionId(session), None, name, principal).await
+            });
+            // Until it waits, so that they line up in this order.
+            runtime.block_on(tokio::task::yield_now());
+            joining
+        })
+        .collect();
+    on_sim_thread(move || {
+        for tick in 0..JOINING / 8 {
+            simulation.step(Tick(tick));
+            assert_eq!(simulation.clients.len(), 8 * (tick as usize + 1));
+            runtime.block_on(tokio::task::yield_now());
+        }
+        let admitted = simulation.clients.iter().map(|(_, link)| link.session.0);
+        assert!(admitted.eq(1..=JOINING));
+        assert_eq!(links.len(), JOINING as usize);
+    });
 }
 
 /// Each step begins where the one before ended, so all that can be missing is before the first.
