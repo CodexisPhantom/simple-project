@@ -29,10 +29,12 @@ impl Crowd {
         let (denied, spawned) = (counter("denied"), counter("spawned"));
         let models = ModelList::default();
         let creator = Creator::new(CreateConfig::default(), models, denied, spawned);
-        let config = PlayersConfig {
+        let mut config = PlayersConfig {
             budget_bytes_per_s,
             ..PlayersConfig::default()
         };
+        // What a budget leaves out is about distance, which a lower rate for those far would hide.
+        config.interest.far_every = 1;
         let mut players = Players::new(config, creator, counter("rejects"));
         let mut world = WorldTick::default();
         let store = world.world_mut();

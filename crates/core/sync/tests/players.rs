@@ -853,3 +853,22 @@ fn those_far_away_are_shown_where_they_are_under_loss() {
         assert!((there - real).abs() < 0.02, "{there} instead of {real}");
     }
 }
+
+/// Until the first ack is back, those near are in every snapshot, in full.
+#[test]
+fn those_near_are_sent_at_the_full_rate_before_the_first_ack() {
+    let (mut server, mut clients, _) = with_peds([-5.0, 5.0]);
+    clients[0].latency = 30;
+    let mut sizes = Vec::new();
+    for _ in 0..30 {
+        server.tick(&mut clients, |_, bytes| {
+            if snapshot(bytes).is_some() {
+                sizes.push(bytes.len());
+            }
+            false
+        });
+    }
+    // 11 bytes of header and 16 for each in full.
+    assert!(sizes.len() >= 19, "{sizes:?}");
+    assert!(sizes.iter().all(|&size| size == 43), "{sizes:?}");
+}

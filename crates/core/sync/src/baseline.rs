@@ -144,7 +144,8 @@ impl BaselineRing {
     /// Whether a record of `handle` for the snapshot `next` is worth sending out of its turn: its
     /// baseline holds the entity, or no snapshot like `next` is on its way with it, because a
     /// second record in full would say nothing new before the first is acked. One that is older
-    /// than the newest ack is not on its way any more: it got lost.
+    /// than the newest ack is not on its way any more: it got lost. Without a baseline everything is
+    /// written in full anyway, so that a client that has acked nothing yet misses nobody.
     pub(crate) fn is_ready(
         &self,
         handle: EntityHandle,
@@ -152,9 +153,11 @@ impl BaselineRing {
         baseline: Option<SnapshotSeq>,
         every: u16,
     ) -> bool {
-        let baseline = baseline.and_then(|seq| self.baseline(seq));
+        let Some(baseline) = baseline.and_then(|seq| self.baseline(seq)) else {
+            return true;
+        };
         let on_the_way = self.newest_first().take_while(|snapshot| !snapshot.acked);
-        baseline.is_some_and(|snapshot| snapshot.holds(handle))
+        baseline.holds(handle)
             || !on_the_way
                 .filter(|snapshot| snapshot.seq.is_some_and(|seq| is_alike(seq, next, every)))
                 .any(|snapshot| snapshot.holds(handle))
