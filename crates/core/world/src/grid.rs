@@ -9,7 +9,6 @@
 //! by distance, then by [`EntityId`].
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
 
 use sixm_common::EntityId;
 
@@ -70,6 +69,21 @@ const EMPTY: Node = Node {
     previous: NIL,
     next: NIL,
 };
+
+/// What a query has so far: the best `want` of what it saw and up to as many again, in no order.
+struct Found<'a> {
+    entries: &'a mut Vec<Neighbor>,
+    /// Once some were cut off, the farthest of those kept: nothing beyond it can be among them.
+    worst: Option<Neighbor>,
+}
+
+/// Cuts `entries`, more than `want` of them, down to its `want` nearest, and returns the farthest
+/// of those. A heap would keep them in order at every step, for a result that is sorted once.
+fn cut(entries: &mut Vec<Neighbor>, want: usize) -> Neighbor {
+    let (_, &mut worst, _) = entries.select_nth_unstable(want - 1);
+    entries.truncate(want);
+    worst
+}
 
 /// A bucketed index of entity positions.
 #[derive(Debug)]
@@ -152,7 +166,8 @@ impl SpatialGrid {
     /// [`SpatialGrid::cell_size_m`] is therefore considered, and none beyond the block is: past one
     /// cell size, whether an entity is seen depends on where `center` lies in its own cell.
     ///
-    /// `out` never holds more than `want` entries, so a caller that reuses it does not allocate.
+    /// `out` never holds more than twice `want` entries, so a caller that reuses it with room for
+    /// those does not allocate.
     pub fn nearest(
         &self,
         center: [f32; 3],
@@ -166,6 +181,7 @@ impl SpatialGrid {
     /// Like [`SpatialGrid::nearest`], for the entities that `accept` lets through.
     ///
     /// The others take no place in `out`, so its size does not depend on how many there are.
+    /// `accept` may or may not be asked about one that is too far to matter.
     pub fn nearest_where(
         &self,
         center: [f32; 3],
@@ -178,8 +194,10 @@ impl SpatialGrid {
         if want == 0 {
             return 0;
         }
-        // A max-heap of the best `want` so far, built on the caller's buffer.
-        let mut best = BinaryHeap::from(std::mem::take(out));
+        let mut best = Found {
+            entries: out,
+            worst: None,
+        };
         let [x, y] = self.cell_of(center);
         for dy in -1..=1 {
             for dx in -1..=1 {
@@ -188,7 +206,10 @@ impl SpatialGrid {
                 self.scan(cell, center, kind, want, &accept, &mut best);
             }
         }
-        *out = best.into_sorted_vec();
+        if out.len() > want {
+            cut(out, want);
+        }
+        out.sort_unstable();
         out.len()
     }
 
@@ -199,7 +220,7 @@ impl SpatialGrid {
         kind: EntityKind,
         want: usize,
         accept: &impl Fn(EntityId) -> bool,
-        best: &mut BinaryHeap<Neighbor>,
+        best: &mut Found<'_>,
     ) {
         let mut slot = self.heads[bucket_of(cell)];
         while slot != NIL {
@@ -217,14 +238,12 @@ impl SpatialGrid {
                 distance_sq: distance_sq(center, node.position),
             };
             // Distance first: in a crowd most are too far, and `accept` costs more.
-            let is_full = best.len() >= want;
-            if is_full && best.peek().is_some_and(|worst| found >= *worst) || !accept(entity) {
+            if best.worst.is_some_and(|worst| found >= worst) || !accept(entity) {
                 continue;
             }
-            if !is_full {
-                best.push(found);
-            } else if let Some(mut worst) = best.peek_mut() {
-                *worst = found;
+            best.entries.push(found);
+            if best.entries.len() >= want.saturating_mul(2) {
+                best.worst = Some(cut(best.entries, want));
             }
         }
     }

@@ -62,7 +62,8 @@ impl InterestSet {
                 entered: Vec::with_capacity(room),
                 left: Vec::with_capacity(room),
             },
-            neighbors: Vec::with_capacity(room),
+            // The grid query needs room for twice what it is asked for.
+            neighbors: Vec::with_capacity(2 * room),
             excluded: Vec::with_capacity(EXCLUDED),
             ranked: Vec::with_capacity(2 * room),
             nearest: Vec::with_capacity(room),
