@@ -674,6 +674,8 @@ mod tests {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS;
 
+    /// A busy test machine took more than the 5 s a player waits for a dump.
+    const SLOW_DUMP_MS: u32 = 60_000;
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
     struct FakeDumpWriter {
@@ -962,6 +964,7 @@ mod tests {
             let arm = arm_crash_handling_with_log(
                 CrashPolicy {
                     dump_dir: root,
+                    wait_ms: SLOW_DUMP_MS,
                     ..CrashPolicy::default()
                 },
                 Some(Arc::clone(&guard)),
@@ -1096,6 +1099,7 @@ mod tests {
         if let Ok(dir) = std::env::var("SIXM_SPIKE_CHILD_CRASH_DIR") {
             let arm = arm_crash_handling(CrashPolicy {
                 dump_dir: PathBuf::from(dir),
+                wait_ms: SLOW_DUMP_MS,
                 ..CrashPolicy::default()
             })
             .expect("child arm crash handling");
