@@ -167,19 +167,17 @@ fn export_call() -> usize {
     allocations(|| call.call::<()>(()).expect("answers"))
 }
 
+/// Each bound is what was counted and two more. Before the copies went: 32, 22, 49 and 22.
 #[test]
 fn events_and_exports_allocate_little() {
     let counted = [
-        ("a net event with a reply", net_event_with_a_reply(), 0),
-        ("a local event with one handler", local_event(1), 0),
-        ("a local event with four handlers", local_event(4), 0),
-        ("an export call", export_call(), 0),
+        ("a net event with a reply", net_event_with_a_reply(), 19),
+        ("a local event with one handler", local_event(1), 15),
+        ("a local event with four handlers", local_event(4), 21),
+        ("an export call", export_call(), 15),
     ];
     for (what, count, most) in counted {
         println!("{what}: {count} allocations");
-        assert!(
-            count <= most || most == 0,
-            "{what}: {count} allocations, not {most}"
-        );
+        assert!(count <= most, "{what}: {count} allocations, not {most}");
     }
 }
