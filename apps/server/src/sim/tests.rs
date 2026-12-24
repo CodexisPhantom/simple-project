@@ -306,7 +306,7 @@ struct Bot {
     clock: Arc<VirtualClock>,
     replica: Replica,
     heard: Vec<ControlMessage>,
-    /// Snapshots that named an entity before its spawn was read.
+    /// Snapshots that came before the spawn they need.
     early: usize,
     ped: Option<(sixm_common::EntityId, EntityState)>,
 }
@@ -356,10 +356,13 @@ impl Bot {
             }
         }
         for datagram in self.net.datagrams.drain() {
-            // A join says more than the control queue holds, so a snapshot may come before the
-            // spawn of what it names. A client drops such a one.
+            // A join says more than the control queue holds, so a snapshot may come before what it
+            // needs to be read. A client drops such a one and does not ack it.
             match self.replica.receive(&datagram) {
-                Err(sixm_proto::Error::UnknownHandle { .. }) => self.early += 1,
+                Err(
+                    sixm_proto::Error::UnknownHandle { .. }
+                    | sixm_proto::Error::MissingBaseline { .. },
+                ) => self.early += 1,
                 received => drop(received.expect("readable")),
             }
         }
