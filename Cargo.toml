@@ -119,6 +119,10 @@ all = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "deny"
 
 # The launcher draws with the CPU. Without these a frame takes 50 ms and more in a build for development.
+# The check of the browser bundle hashes 300 MB. Without this it takes many seconds in a build for
+# development.
+[profile.dev.package.sha2]
+opt-level = 3
 [profile.dev.package.i-slint-core]
 opt-level = 3
 [profile.dev.package.i-slint-renderer-software]
