@@ -69,7 +69,7 @@ pub use limits::{
 };
 pub use quant::{AngleCodec, CoordCodec, MovementState, PED_SPEED_BITS, SpeedCodec, VelocityCodec};
 pub use record::{Baseline, Record};
-pub use snapshot::{SnapshotDecoder, SnapshotEncoder, SnapshotHeader, SnapshotSeq};
+pub use snapshot::{SnapshotDecoder, SnapshotEncoder, SnapshotHeader, SnapshotParts, SnapshotSeq};
 pub use state::{Occupancy, PedFlags, PedState, SEAT_COUNT, VehicleFlags, VehicleState};
 pub use update::{
     AckWindow, InputFrame, StateUpdateDecoder, StateUpdateEncoder, StateUpdateHeader,

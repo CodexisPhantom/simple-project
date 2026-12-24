@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(seen.phase, launcher::Phase::Loading);
         assert_eq!(seen.loader_state, launcher::LoaderState::Initialising);
         assert_eq!(seen.dll_path, PathBuf::from(&status.dll_path));
-        assert_eq!(seen.protocol_version, 1);
+        assert_eq!(seen.protocol_version, 2);
         assert_eq!(seen.commit, status.commit);
         assert_eq!(seen.last_error, None);
     }

@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::handle::EntityHandle;
 use crate::limits::MAX_RECORDS_PER_DATAGRAM;
 use crate::record::{self, Baseline, Record};
+use crate::snapshot::SnapshotHeader;
 use crate::state::{PedState, VehicleState};
 
 const KIND_BITS: u8 = 3;
@@ -135,6 +136,13 @@ impl<'a, H: DatagramHeader> DatagramEncoder<'a, H> {
         self.out
             .fill_zeroed_bits(self.count_at, self.count as u32, H::COUNT_BITS);
         self.out.finish()
+    }
+}
+
+impl DatagramEncoder<'_, SnapshotHeader> {
+    /// Says that this datagram is the last of its snapshot.
+    pub fn set_last(&mut self) {
+        self.out.fill_zeroed_bits(self.count_at - 1, 1, 1);
     }
 }
 

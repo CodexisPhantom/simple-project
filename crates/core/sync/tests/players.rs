@@ -5,7 +5,10 @@ use std::collections::VecDeque;
 use sixm_common::{ClientId, EntityId, SessionId, Tick};
 use sixm_proto::control::TakebackReason;
 use sixm_proto::update::InputFrame;
-use sixm_proto::{ControlMessage, LeaveReason, MAX_DATAGRAM_PAYLOAD, MovementState};
+use sixm_proto::{
+    ControlMessage, LeaveReason, MAX_DATAGRAM_PAYLOAD, MovementState, SnapshotDecoder,
+    SnapshotHeader,
+};
 use sixm_sync::{
     CreateConfig, Creator, EntityState, ModelList, Players, PlayersConfig, Replica, SnapshotConfig,
     simulator,
@@ -44,6 +47,10 @@ fn input(tick: Tick) -> InputFrame {
 
 impl Server {
     fn new() -> Self {
+        Self::with(PlayersConfig::default())
+    }
+
+    fn with(config: PlayersConfig) -> Self {
         let registry = Registry::new();
         let counter = |name| registry.counter(name).expect("new registry");
         let models = ModelList::default();
@@ -56,7 +63,7 @@ impl Server {
         );
         Self {
             world: WorldTick::default(),
-            players: Players::new(PlayersConfig::default(), creator, rejects),
+            players: Players::new(config, creator, rejects),
             now: Tick(0),
             rejects,
         }
@@ -90,7 +97,7 @@ impl Server {
     }
 
     /// One tick, in which `loses` says of each datagram to a client whether it is lost.
-    fn tick(&mut self, clients: &mut [Client], mut loses: impl FnMut(Tick) -> bool) {
+    fn tick(&mut self, clients: &mut [Client], mut loses: impl FnMut(ClientId, &[u8]) -> bool) {
         self.now += 1;
         let now = self.now;
         self.world.advance(now, []);
@@ -109,7 +116,7 @@ impl Server {
         }
         self.players.send(self.world.world(), now, |id, datagram| {
             let client = clients.iter_mut().find(|client| client.id == id);
-            if let Some(client) = client.filter(|_| !loses(now)) {
+            if let Some(client) = client.filter(|_| !loses(id, datagram)) {
                 let due = now + client.latency;
                 client.link.push_back((due, datagram.to_vec()));
             }
@@ -118,7 +125,7 @@ impl Server {
 
     fn ticks(&mut self, count: u32, clients: &mut [Client]) {
         for _ in 0..count {
-            self.tick(clients, |_| false);
+            self.tick(clients, |_, _| false);
         }
     }
 }
@@ -273,7 +280,7 @@ fn a_lossy_link_still_shows_the_right_place() {
     clients[1].step = 0.1;
     let mut random = 0x9e37_79b9_u32;
     for _ in 0..600 {
-        server.tick(&mut clients, |_| {
+        server.tick(&mut clients, |_, _| {
             random ^= random << 13;
             random ^= random >> 17;
             random ^= random << 5;
@@ -286,6 +293,196 @@ fn a_lossy_link_still_shows_the_right_place() {
     let behind = (position(&state)[0] - clients[1].walked_to()).abs();
     assert!(behind <= 0.1 * 6.0, "{behind} m behind");
     assert_eq!(server.rejects.get(), 0);
+}
+
+/// Datagrams of `payload` bytes, and `count` players who walk in one crowd. A client is told of 64
+/// peds, its own among them, so more than 64 would not all see each other.
+fn crowd(payload: usize, count: u32) -> (Server, Vec<Client>) {
+    let mut config = PlayersConfig::default();
+    config.snapshot.datagram_payload = payload;
+    let mut server = Server::with(config);
+    let mut clients: Vec<_> = (1..=count).map(|session| server.join(session, 1)).collect();
+    for client in &mut clients {
+        client.step = 0.05;
+    }
+    server.ticks(60, &mut clients);
+    (server, clients)
+}
+
+/// Every client shows every other one where it walked to a moment ago.
+fn assert_all_in_place(clients: &[Client]) {
+    for me in clients {
+        let mut shown = 0;
+        for remote in me.replica.remote() {
+            let other = clients
+                .iter()
+                .find(|other| other.ped.expect("a ped").0 == remote.entity)
+                .expect("a player");
+            let (_, state) = remote.state.expect("shown");
+            let behind = (position(&state)[0] - other.walked_to()).abs();
+            assert!(behind <= 0.05 * 6.0, "{behind} m behind");
+            shown += 1;
+        }
+        assert_eq!(shown, clients.len() - 1);
+    }
+}
+
+fn snapshot(bytes: &[u8]) -> Option<SnapshotHeader> {
+    let decoder = SnapshotDecoder::new(bytes);
+    decoder.ok().map(|decoder| *decoder.header())
+}
+
+/// Pseudo-random numbers that are the same in every run.
+fn dice(mut state: u32) -> impl FnMut(u32) -> u32 {
+    move |below| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state % below
+    }
+}
+
+/// What the server encodes against has to be what the client has, to the last datagram. A client
+/// that acked a snapshot it had only a part of fails in [`Client::act`], on a record without a
+/// baseline.
+#[test]
+fn a_snapshot_after_one_that_lost_a_datagram_can_be_read() {
+    let (mut server, mut clients) = crowd(420, 64);
+    let victim = clients[0].id;
+    let mut lost = 0;
+    for _ in 0..60 {
+        server.tick(&mut clients, |id, bytes| {
+            let is_lost = id == victim
+                && lost < 3
+                && snapshot(bytes).is_some_and(|header| header.is_last && header.part > 0);
+            lost += u32::from(is_lost);
+            is_lost
+        });
+    }
+    server.ticks(10, &mut clients);
+    assert_eq!(lost, 3, "no snapshot of several datagrams");
+    assert_all_in_place(&clients);
+}
+
+/// Random loss, bursts, and a stretch in which no snapshot gets through whole, so that the server
+/// has to go back to full records. Everything that arrives can be read, within the budget, and
+/// deltas come back once snapshots do.
+#[test]
+fn heavy_and_bursty_loss_is_recovered_from() {
+    // 2 datagrams a snapshot, and 5 to 7.
+    for payload in [420, 128] {
+        let (mut server, mut clients) = crowd(payload, 64);
+        let watched = clients[0].id;
+        let mut random = dice(0x9e37_79b9);
+        let mut burst = 0;
+        // Bytes to the watched client in each of the last 30 ticks.
+        let mut second = VecDeque::from([0; 30]);
+        let (mut deltas, mut full) = (0, 0);
+        // The most bytes of one second, and all of them while nothing gets through whole.
+        let (mut most, mut cut_off) = (0, 0);
+        for tick in 0..900 {
+            let (mut sent, mut first_lost) = (0, Vec::new());
+            server.tick(&mut clients, |id, bytes| {
+                let header = snapshot(bytes);
+                if id == watched {
+                    sent += bytes.len();
+                    if header.is_some_and(|header| header.part == 0) {
+                        match header.and_then(|header| header.baseline) {
+                            Some(_) => deltas += 1,
+                            None => full += 1,
+                        }
+                    }
+                }
+                match tick {
+                    0..200 => random(10) < 2,
+                    200..400 => random(10) < 3,
+                    400..600 => {
+                        if burst == 0 && random(200) == 0 {
+                            burst = 60 + random(120);
+                        }
+                        let is_lost = burst > 0;
+                        burst = burst.saturating_sub(1);
+                        is_lost
+                    }
+                    600..700 => {
+                        let is_first = header.is_some() && !first_lost.contains(&id);
+                        if is_first {
+                            first_lost.push(id);
+                        }
+                        is_first
+                    }
+                    _ => false,
+                }
+            });
+            second.pop_front();
+            second.push_back(sent);
+            let bytes: usize = second.iter().sum();
+            most = most.max(bytes);
+            if (600..700).contains(&tick) {
+                cut_off += sent;
+            }
+            if tick == 699 {
+                // Full records at 20 Hz want more than the budget. It holds: 100 ticks of it, and
+                // the one second a client may have left unused before.
+                println!(
+                    "{payload} B: {cut_off} B in 100 ticks cut off, at most {most} B a second"
+                );
+                assert!(cut_off <= 20_480 * 100 / 30 + 20_480, "{cut_off} B");
+                assert!(most <= 2 * 20_480, "{most} B in a second");
+                assert!(full > 0, "nothing whole got through, and no full snapshot");
+                (deltas, full) = (0, 0);
+            }
+        }
+        // The first of them may be full, sent before an ack was back.
+        assert!(deltas > 100 && full <= 3, "{deltas} deltas, {full} full");
+        assert_all_in_place(&clients);
+    }
+}
+
+/// Datagrams overtake each other, come twice and late, and some are lost, over more snapshots
+/// than a sequence number counts.
+#[test]
+fn reordered_and_repeated_datagrams_and_a_sequence_that_wraps() {
+    // Two datagrams a snapshot.
+    let (mut server, mut clients) = crowd(64, 10);
+    let mut random = dice(0x2545_f491);
+    let mut highest = 0;
+    let mut wrapped = false;
+    // What is sent from here on is marked with a latency no jitter reaches, until it has one.
+    const NEW: u32 = 1_000;
+    for client in &mut clients {
+        client.latency = NEW;
+    }
+    // 20 snapshots in 30 ticks, so 65,536 of them are 98,304 ticks.
+    for _ in 0..100_000 {
+        server.tick(&mut clients, |_, bytes| {
+            if let Some(header) = snapshot(bytes) {
+                wrapped |= header.seq.0 < highest && highest - header.seq.0 > 0x8000;
+                highest = header.seq.0;
+            }
+            random(10) == 0
+        });
+        let due = server.now + NEW;
+        for client in &mut clients {
+            // What was just sent takes 1 to 12 ticks, and one in ten comes twice.
+            let mut again = Vec::new();
+            for (at, bytes) in client.link.iter_mut().filter(|(at, _)| *at == due) {
+                *at = server.now + 1 + random(12);
+                if random(10) == 0 {
+                    again.push((server.now + 1 + random(12), bytes.clone()));
+                }
+            }
+            client.link.extend(again);
+            client.link.make_contiguous().sort_by_key(|&(at, _)| at);
+        }
+    }
+    assert!(wrapped);
+    for client in &mut clients {
+        client.link.clear();
+        client.latency = 1;
+    }
+    server.ticks(30, &mut clients);
+    assert_all_in_place(&clients);
 }
 
 /// The client compares the state in an echo with what it said in the update the echo names.
@@ -365,7 +562,7 @@ fn a_teleporter_loses_its_ped_and_then_its_session() {
 fn garbage_ends_a_session_and_changes_nothing() {
     let mut server = Server::new();
     let client = server.join(1, 0);
-    server.tick(&mut [], |_| true);
+    server.tick(&mut [], |_, _| true);
     let (players, world) = (&mut server.players, server.world.world_mut());
     let before = *world.position_column().first().expect("a ped");
     let refused = (0..100)

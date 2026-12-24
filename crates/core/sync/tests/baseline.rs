@@ -226,8 +226,8 @@ fn idle_ped_24_bits() {
     let mut datagram = Vec::new();
     let stats = scene.snapshot(|bytes| datagram = bytes.to_vec());
     assert_eq!((stats.full, stats.record_bits), (0, 24));
-    // Ten bytes of header, two of handle, then the mask.
-    assert_eq!((datagram.len(), datagram[12]), (13, 0));
+    // Eleven bytes of header, two of handle, then the mask.
+    assert_eq!((datagram.len(), datagram[13]), (14, 0));
 }
 
 /// networking.md §10.2, with acks that take 150 ms to come back.
@@ -238,14 +238,14 @@ fn d1_bandwidth() {
     for tick in 1..=20_u16 {
         scene.move_all(tick.into());
         let stats = scene.snapshot(|_| {});
-        // 1 057 bits: 132 bytes and one bit.
+        // 1 065 bits: 133 bytes and one bit.
         assert_eq!((stats.record_bits, stats.full), (977, 0), "tick {tick}");
-        assert_eq!(stats.bytes, 133);
+        assert_eq!(stats.bytes, 134);
         bytes += stats.bytes;
         scene.client.ack(SnapshotSeq(tick.saturating_sub(2)));
     }
     const ECHO_AND_CONTROL: usize = 37 * 30 + 200;
-    assert_eq!(bytes + ECHO_AND_CONTROL, 3_970);
+    assert_eq!(bytes + ECHO_AND_CONTROL, 3_990);
 }
 
 /// An entity that left and came back is new to the client, whatever its old handle was.

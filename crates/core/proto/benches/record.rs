@@ -20,6 +20,8 @@ const HEADER: SnapshotHeader = SnapshotHeader {
     tick: Tick(1),
     seq: SnapshotSeq(2),
     baseline: Some(SnapshotSeq(1)),
+    part: 0,
+    is_last: true,
 };
 
 const PED_BASE: PedState = PedState {

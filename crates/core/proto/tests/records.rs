@@ -17,8 +17,8 @@ use sixm_proto::{
 /// Header 0x01020304 / seq 0x0a0b / baseline 0x0a08, then a relative ped, a
 /// relative vehicle and an absolute ped. The bytes come from a separate bit
 /// model of the plan's tables, not from this crate.
-const GOLDEN_SNAPSHOT: &str = "2118100858504050180005201d8000fc010040033d00e80002c07f00002000fe87\
-                               027b008a04783f20f1c003811d7d0000800a4016";
+const GOLDEN_SNAPSHOT: &str = "2118100858504050001c0005201d8000fc010040033d00e80002c07f00002000fe\
+                               87027b008a04783f20f1c003811d7d0000800a4016";
 const GOLDEN_UPDATE: &str = "68020000f8ff0f0408400001e000c077df566f00";
 const GOLDEN_ECHO: &str = "72020000a09178f70500";
 
@@ -26,6 +26,8 @@ const SNAPSHOT: SnapshotHeader = SnapshotHeader {
     tick: Tick(0x0102_0304),
     seq: SnapshotSeq(0x0a0b),
     baseline: Some(SnapshotSeq(0x0a08)),
+    part: 0,
+    is_last: true,
 };
 const ECHO: EchoHeader = EchoHeader {
     tick: Tick(78),
@@ -155,7 +157,7 @@ fn record_sizes_match_the_plan_tables() {
 fn header_sizes_match_the_plan_table() {
     let mut buf = [0; 32];
     let snapshot = SnapshotEncoder::new(&mut buf, &SNAPSHOT).unwrap();
-    assert_eq!(snapshot.finish().unwrap().len() * 8, 80);
+    assert_eq!(snapshot.finish().unwrap().len() * 8, 88);
     let update = StateUpdateEncoder::new(&mut buf, &UPDATE).unwrap();
     assert_eq!(update.finish().unwrap().len() * 8, 160);
     let echo = EchoEncoder::new(&mut buf, &ECHO).unwrap();
@@ -298,8 +300,8 @@ fn eight_player_messages_match_the_bandwidth_table() {
                 .unwrap();
         }
     });
-    // 1 057 bits: the plan's "132 B" rounds down.
-    assert_eq!(bytes.len(), 133);
+    // 1 065 bits: the plan's "133 B" rounds down.
+    assert_eq!(bytes.len(), 134);
     close(bytes.len(), documented(10.0, 7.0, 3.0), 10.0);
 
     let mut buf = [0; 64];
@@ -375,7 +377,7 @@ fn offsets_out_of_range_switch_to_the_absolute_form() {
 #[test]
 fn a_record_that_does_not_fit_leaves_the_datagram_intact() {
     // One bit short of a second moving ped.
-    let mut buf = [0xff; 10 + 20];
+    let mut buf = [0xff; 11 + 20];
     let mut out = SnapshotEncoder::new(&mut buf, &SNAPSHOT).unwrap();
     let write = |out: &mut SnapshotEncoder<'_>| {
         out.write_ped(handle(1, 0), &PED_MOVING, Some(&PED_BASE))
@@ -387,7 +389,7 @@ fn a_record_that_does_not_fit_leaves_the_datagram_intact() {
     assert_eq!(out.free_bits(), free);
 
     let bytes = out.finish().unwrap();
-    assert_eq!(bytes.len(), 21);
+    assert_eq!(bytes.len(), 22);
     let mut input = SnapshotDecoder::new(bytes).unwrap();
     assert_eq!(input.remaining(), 1);
     input
@@ -412,10 +414,10 @@ fn the_record_cap_holds_on_both_ends() {
     assert_eq!(written, MAX_RECORDS_PER_DATAGRAM);
 
     let mut bytes = snapshot(|_| {});
-    // The count sits at bits 67..79; 211 is one more than the cap.
+    // The count sits at bits 75..87; 211 is one more than the cap.
     let count = (MAX_RECORDS_PER_DATAGRAM as u16 + 1) << 3;
-    bytes[8] |= count as u8;
-    bytes[9] |= (count >> 8) as u8;
+    bytes[9] |= count as u8;
+    bytes[10] |= (count >> 8) as u8;
     assert_eq!(
         SnapshotDecoder::new(&bytes).unwrap_err(),
         Error::TooManyRecords {
@@ -461,7 +463,7 @@ fn malformed_datagrams_name_what_is_wrong() {
         })
     );
 
-    // The mask is the third record byte, after the 10-byte header.
+    // The mask is the third record byte, after the 11-byte header.
     for (mask, base) in [
         (0b1000_0000, Baseline::Ped(Some(&PED_BASE))),
         (0b0000_0011, Baseline::Ped(Some(&PED_BASE))),
@@ -469,7 +471,7 @@ fn malformed_datagrams_name_what_is_wrong() {
         (0b1000_0000, Baseline::Vehicle(Some(&VEHICLE_BASE))),
     ] {
         let mut bytes = one_ped.clone();
-        bytes[12] = mask;
+        bytes[13] = mask;
         assert_eq!(
             first(&bytes, Some(base)),
             Err(Error::InvalidRecordMask { mask })
