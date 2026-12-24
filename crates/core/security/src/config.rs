@@ -50,6 +50,11 @@ pub struct Limits {
     /// Burst for all inbound events from one client; default **128**
     /// (security.md §5.1).
     pub client_event_burst: u32,
+    /// Bytes of state that the writes of one client may send to those who see it, per second;
+    /// default **262144** (256 KiB, security.md §5.1).
+    pub client_state_bytes_per_sec: u32,
+    /// The same at once; default **524288** (security.md §5.1).
+    pub client_state_bytes_burst: u32,
     /// Rate violations from one client within `violation_window_secs` before
     /// a disconnect; default **64** (security.md §5.1).
     pub rate_violation_limit: u32,
@@ -90,6 +95,8 @@ impl Default for Limits {
             event_burst: 16,
             client_event_rate_per_sec: 64,
             client_event_burst: 128,
+            client_state_bytes_per_sec: 256 << 10,
+            client_state_bytes_burst: 512 << 10,
             rate_violation_limit: 64,
             schema_violation_limit: 16,
             violation_window_secs: 60,
@@ -161,6 +168,8 @@ mod tests {
         assert_eq!(parsed.event_burst, 16);
         assert_eq!(parsed.client_event_rate_per_sec, 64);
         assert_eq!(parsed.client_event_burst, 128);
+        assert_eq!(parsed.client_state_bytes_per_sec, 262_144);
+        assert_eq!(parsed.client_state_bytes_burst, 524_288);
         assert_eq!(parsed.rate_violation_limit, 64);
         assert_eq!(parsed.schema_violation_limit, 16);
         assert_eq!(parsed.violation_window_secs, 60);

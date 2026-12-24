@@ -203,6 +203,7 @@ document's controls; that section owns the defaults.
 |---|---|---|
 | One declared event, one client | the manifest `rate`, default **8/s**, burst `2 x rate` | A script that fires once per frame needs 60/s and declares it; the default suits chat-like events |
 | All inbound events, one client | **64/s** sustained, **128** burst | Eight default-rate events at 8/s; a client cannot exceed it whatever its manifest declares |
+| State one client writes, as sent on to those who see it | **256 KiB/s**, **512 KiB** burst, counted as key and value times viewers | 1 KiB seen by 128 players is 128 KiB: by the count alone 64 of those a second were 8 MB/s |
 | Payload | **1 KiB** serialized, 32 fields, name ≤ 64 B | The flat-record payload model; a bigger value belongs in a replicated state bag (8 KiB cap) or in `files` |
 | Server CPU per event | 5 µs validate plus dispatch | 8 players x 64 events/s is 17 per tick x 5 µs = 86 µs, 2 % of the 4 ms scripting slice; M9 measures 64 players |
 | Violations from one client | 64 rate or 16 schema rejections in 60 s -> disconnect | Room for a legitimate burst after a hitch, tight enough that a fuzzer trips it quickly |

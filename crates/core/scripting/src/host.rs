@@ -348,7 +348,8 @@ impl LuaHost {
             return received;
         }
         let bags = &self.served.state_bags;
-        match bags.receive(client, bag, key, value, simulates) {
+        let may_send_on = |bytes| net.may_send_on(client, bytes);
+        match bags.receive(client, bag, key, value, simulates, may_send_on) {
             Ok(()) => Received::Delivered,
             Err(Refusal::Declined) => Received::Declined,
             Err(Refusal::Malformed) => net.malformed(client),

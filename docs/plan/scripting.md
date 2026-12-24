@@ -1114,14 +1114,16 @@ included, and an error names the key and the limit:
 | keys per bag | 64 | 64 × a 128 B average is the 8 KiB cap | initial |
 | key length | 1 to 64 B | | |
 | single value | 1 KiB | the same bound as a payload field | |
-| bags per side | 4 096 | the 2 048 entities of a world twice, so that made-up ids cannot fill the memory | initial |
+| bags per side | 4 096 | the 2 048 entities of a world twice, so that made-up ids cannot fill the memory. A bag without a value is none | initial |
 
 The server owns replicated bag authority (D6, [ADR-0006](decisions/0006-netcode-authority.md)). A client
 replicates only for an entity it simulates; a write for a foreign one is dropped and counted, and the
 client hears the value that holds, because it may have lost the entity a moment ago. `GlobalState` and
 `Player(id).state` are replicated by the server alone. What a client sends counts with its net events
 against the 64/s of security.md §5.1. The client host keeps to that itself: a key that has no permit
-goes out in a later frame, with its newest value.
+goes out in a later frame, with its newest value. The server also counts the bytes that such a write
+sends to those who see the entity, and drops one that is over the share of §5.1; the client cannot
+know how many see it, so this is no violation.
 
 Who sees a bag: everyone sees `GlobalState`, the players in the same routing bucket see a player's, and
 those that were told of an entity see the entity's. The bag of an entity or a player goes with it, on
