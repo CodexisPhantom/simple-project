@@ -47,7 +47,9 @@ pub async fn serve(
 
 async fn answer(mut stream: TcpStream, info: &impl Fn() -> ServerInfo) -> io::Result<()> {
     let mut request = Vec::with_capacity(1024);
-    while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+    let mut searched = 0;
+    while !has_end(&request, searched) {
+        searched = request.len();
         if request.len() > MAX_REQUEST || stream.read_buf(&mut request).await? == 0 {
             return Ok(());
         }
@@ -70,4 +72,28 @@ async fn answer(mut stream: TcpStream, info: &impl Fn() -> ServerInfo) -> io::Re
     );
     stream.write_all(answer.as_bytes()).await?;
     stream.shutdown().await
+}
+
+/// Whether the empty line that ends a request is in it. Only what is new is searched, since a
+/// stranger may send one byte at a time.
+fn has_end(request: &[u8], searched: usize) -> bool {
+    // The end may begin in what was searched before.
+    let new = &request[searched.saturating_sub(3)..];
+    new.windows(4).any(|end| end == b"\r\n\r\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_that_comes_byte_by_byte_is_searched_once() {
+        let request = b"GET /info.json HTTP/1.1\r\n\r\n";
+        for read in 0..request.len() {
+            assert!(!has_end(&request[..read], read.saturating_sub(1)));
+        }
+        assert!(has_end(request, request.len() - 1));
+        // An end that was there before the last read is not looked for again.
+        assert!(!has_end(b"\r\n\r\nand more", 8));
+    }
 }

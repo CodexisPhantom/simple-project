@@ -8,9 +8,9 @@ use sixm_proto::{DEFAULT_PORT, alpn};
 
 use crate::session::CONNECTIONS_PER_MINUTE_PER_IP;
 
-/// Maximum concurrent bidirectional streams per connection: stream 0 for the
-/// handshake and one stream for control messages (networking.md §2.1).
-pub const MAX_CONCURRENT_BIDI_STREAMS: u32 = 2;
+/// Bidirectional streams a client may have open: stream 0, which carries the handshake and then the
+/// control messages (networking.md §2.1).
+pub const MAX_CONCURRENT_BIDI_STREAMS: u32 = 1;
 
 /// Files of a resource package a server may have on their way to one client, each on a stream it
 /// opens (networking.md §4.2).
@@ -107,7 +107,7 @@ mod tests {
         assert_eq!(config.connections_per_minute_per_ip.get(), 10);
         assert_eq!(config.handshake_timeout, HANDSHAKE_TIMEOUT);
         assert_eq!(config.idle_timeout, IDLE_TIMEOUT);
-        assert_eq!(MAX_CONCURRENT_BIDI_STREAMS, 2);
+        assert_eq!(MAX_CONCURRENT_BIDI_STREAMS, 1);
         assert_eq!(MAX_FILE_STREAMS, 4);
         assert_eq!(config.handshake_timeout, Duration::from_secs(5));
         assert_eq!(config.max_half_open(), 32);

@@ -19,6 +19,10 @@ pub const DATAGRAM_BURST: u32 = 300;
 /// Datagrams an inbox holds.
 pub const INBOX_CAPACITY: usize = 1_024;
 
+/// Places a queue keeps for the next tick. A client sends one datagram a tick, and what a burst
+/// took beyond this is given back.
+const PLACES_KEPT: usize = 4;
+
 /// One token in the unit of the bucket, so that a refill has no remainder.
 const TOKEN: u64 = 1_000_000;
 
@@ -83,6 +87,8 @@ impl Inbox {
     /// it may.
     pub fn take(&mut self) -> (impl Iterator<Item = Datagram> + '_, bool) {
         self.taken.clear();
+        // It becomes the shared queue now, and the other one comes here at the next call.
+        self.taken.shrink_to(PLACES_KEPT);
         let flooded = {
             let mut state = lock(&self.state);
             std::mem::swap(&mut state.datagrams, &mut self.taken);
@@ -209,6 +215,19 @@ mod tests {
         }
         assert_eq!(take(&mut inbox), ((10..sent).collect(), false));
         assert_eq!(dropped.get(), 10);
+    }
+
+    #[test]
+    fn the_places_of_a_burst_are_given_back() {
+        let (_, _, mut writer, mut inbox) = new();
+        for number in 0..DATAGRAM_BURST {
+            writer.receive(numbered(number));
+        }
+        assert_eq!(take(&mut inbox).0.len(), DATAGRAM_BURST as usize);
+        take(&mut inbox);
+        take(&mut inbox);
+        assert!(inbox.taken.capacity() <= PLACES_KEPT);
+        assert!(lock(&inbox.state).datagrams.capacity() <= PLACES_KEPT);
     }
 
     #[test]
