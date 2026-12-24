@@ -2,12 +2,12 @@
 
 mod scene;
 
-use scene::Client;
+use scene::{Client, named};
 use sixm_common::{ClientId, EntityId, SessionId, Tick};
 use sixm_proto::{ControlMessage, HandleTable};
 use sixm_sync::{
-    BaselineRing, InterestConfig, InterestDiff, InterestSet, Occupants, SnapshotConfig, View,
-    spawn_ped,
+    BaselineRing, InterestConfig, InterestDiff, InterestSet, Occupants, SnapshotConfig, States,
+    View, spawn_ped,
 };
 use sixm_world::{
     EntityKind, Focus, MovementState, Owner, Ownership, PlayerRecord, Seat, StateClaim, World,
@@ -324,10 +324,12 @@ fn saturated_bytes(snapshot: SnapshotConfig) -> (usize, usize) {
                 .expect("live");
         }
         town.occupants.refresh(&town.world);
+        let mut states = States::default();
+        states.refresh(&town.world);
         let view = View {
-            world: &town.world,
+            states: &states,
             occupants: &town.occupants,
-            entities: town.set.members(),
+            entities: &named(town.set.members(), &handles),
             handles: &handles,
         };
         stats = client.snapshot(Tick(step.into()), &view, |_| {});
@@ -475,10 +477,12 @@ fn snapshots_hold_only_announced_entities() {
     town.select();
     let mut client = Client::new(&SnapshotConfig::default());
     let mut records = |town: &Crowd, handles: &HandleTable| {
+        let mut states = States::default();
+        states.refresh(&town.world);
         let view = View {
-            world: &town.world,
+            states: &states,
             occupants: &town.occupants,
-            entities: town.set.members(),
+            entities: &named(town.set.members(), handles),
             handles,
         };
         let stats = client.snapshot(Tick(1), &view, |_| {});

@@ -68,5 +68,5 @@ pub use ownership::{Notice, OwnershipTable, seat_position, simulator, spawn_ped}
 pub use players::{Outflow, Players};
 pub use replica::{Known, Received, Replica};
 pub use snapshot::{Sent, SnapshotBuilder, SnapshotStats, View};
-pub use state::{EntityState, Occupants};
+pub use state::{EntityState, Occupants, States};
 pub use validate::{RejectReason, Update, Validator, Verdict};

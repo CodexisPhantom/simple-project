@@ -9,7 +9,7 @@ use sixm_common::{ClientId, EntityId, SessionId, Tick};
 use sixm_proto::echo::{EchoEncoder, EchoHeader};
 use sixm_proto::record::{Baseline, Record};
 use sixm_proto::update::StateUpdateDecoder;
-use sixm_proto::{ControlMessage, HandleTable, LeaveReason, MAX_DATAGRAM_PAYLOAD};
+use sixm_proto::{ControlMessage, EntityHandle, HandleTable, LeaveReason, MAX_DATAGRAM_PAYLOAD};
 use sixm_telemetry::metrics::Counter;
 use sixm_world::{EntityKind, PlayerRecord, World};
 
@@ -21,7 +21,7 @@ use crate::intake::{Intake, Screened};
 use crate::interest::InterestSet;
 use crate::ownership::{Notice, OwnershipTable, simulator, spawn_ped};
 use crate::snapshot::{SnapshotBuilder, View};
-use crate::state::{EntityState, Occupants, claim};
+use crate::state::{EntityState, Occupants, States, claim};
 use crate::validate::{RejectReason, Update, Validator, Verdict};
 
 /// Notices one tick has room for without allocating.
@@ -65,13 +65,14 @@ pub struct Players {
     validator: Validator,
     creator: Creator,
     occupants: Occupants,
+    states: States,
     players: Vec<Player>,
     /// Where each player is in `players`, by client id.
     places: Vec<Option<usize>>,
     notices: Vec<Notice>,
     /// The updates of the datagram being read, and the entities of the one being written.
     updates: Vec<Update>,
-    entities: Vec<EntityId>,
+    entities: Vec<(EntityId, Option<EntityHandle>)>,
 }
 
 impl Players {
@@ -82,6 +83,7 @@ impl Players {
             validator: Validator::new(config.limits, rejects),
             creator,
             occupants: Occupants::default(),
+            states: States::default(),
             players: Vec::new(),
             places: Vec::new(),
             notices: Vec::with_capacity(NOTICES),
@@ -390,6 +392,7 @@ impl Players {
         mut send: impl FnMut(ClientId, &[u8]),
     ) -> Outflow {
         let mut outflow = Outflow::default();
+        self.states.refresh(world);
         for player in &mut self.players {
             let client = player.record.client;
             player.budget.advance(now);
@@ -410,32 +413,32 @@ impl Players {
                 continue;
             }
             // What the player simulates itself comes back in the echo.
-            let remote = |entity: &&EntityId| simulator(world, **entity) != Some(client);
+            let states = &self.states;
+            let remote = |(entity, _): &&(EntityId, _)| states.simulator(*entity) != Some(client);
             self.entities.clear();
             self.entities
-                .extend(player.interest.members().iter().filter(remote));
+                .extend(player.interest.named().iter().filter(remote));
             let view = View {
-                world,
+                states,
                 occupants: &self.occupants,
                 entities: &self.entities,
                 handles: &player.handles,
             };
             let header = player.builder.begin(now, player.ring.newest_acked());
             let baseline = header.baseline.and_then(|seq| player.ring.baseline(seq));
-            let written = player.builder.write_datagrams(
-                &header,
-                &view,
-                room,
-                |handle, kind| baseline?.state(handle, kind),
-                |datagram| send(client, datagram),
-            );
+            let written =
+                player
+                    .builder
+                    .write_datagrams(&header, &view, room, baseline, |datagram| {
+                        send(client, datagram)
+                    });
             debug_assert!(written.is_ok(), "{written:?}");
             let stats = written.unwrap_or_default();
             player.budget.sent(stats.bytes);
             outflow.records_dropped += stats.over_budget;
             let spent = player.budget.last_second();
             outflow.most_bytes_per_s = outflow.most_bytes_per_s.max(spent);
-            player.ring.push(header.seq, player.builder.sent());
+            player.ring.keep(header.seq, &player.builder);
         }
         outflow
     }

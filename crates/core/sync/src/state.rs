@@ -4,11 +4,13 @@ use sixm_common::{ClientId, EntityId};
 use sixm_proto::control::Seat;
 use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::{
-    HandleTable, MovementState, Occupancy, PedFlags, PedState, VehicleFlags, VehicleState,
+    HandleTable, MovementState, Occupancy, PedCodes, PedFlags, PedState, VehicleCodes,
+    VehicleFlags, VehicleState,
 };
 use sixm_world::{EntityKind, Ownership, StateClaim, World};
 
 use crate::ownership::simulator;
+use crate::snapshot::is_encodable;
 
 /// The replicated state of one entity.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +30,17 @@ impl EntityState {
         handles: &HandleTable,
         entity: EntityId,
     ) -> Option<Self> {
+        Some(match Self::read_unseated(world, entity)? {
+            Self::Vehicle(vehicle) => Self::Vehicle(VehicleState {
+                occupancy: occupants.occupancy(entity, handles),
+                ..vehicle
+            }),
+            ped => ped,
+        })
+    }
+
+    /// The same with nobody in the seats, which is all of it that every client sees alike.
+    fn read_unseated(world: &World, entity: EntityId) -> Option<Self> {
         if !world.is_live(entity) {
             return None;
         }
@@ -46,9 +59,82 @@ impl EntityState {
                 rotation: world.rotation_column()[slot],
                 velocity: world.velocity_column()[slot],
                 flags: VehicleFlags::from_wire(world.flags_column()[slot]),
-                occupancy: occupants.occupancy(entity, handles),
+                occupancy: Occupancy::EMPTY,
             }),
         })
+    }
+}
+
+/// An [`EntityState`] in the codes of the wire.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Codes {
+    Ped(PedCodes),
+    Vehicle(VehicleCodes),
+}
+
+impl Codes {
+    pub(crate) fn state(&self) -> EntityState {
+        match self {
+            Self::Ped(ped) => EntityState::Ped(ped.state()),
+            Self::Vehicle(vehicle) => EntityState::Vehicle(vehicle.state()),
+        }
+    }
+}
+
+/// One entity, as every client is told of it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Row {
+    entity: EntityId,
+    /// The client that simulates it, which hears of it in the echo.
+    simulator: Option<ClientId>,
+    /// A vehicle has nobody in it here: who sits in it has a name of its own for every client.
+    pub state: Codes,
+    /// Whether the wire can carry its position.
+    pub in_range: bool,
+}
+
+/// The state of every entity, packed once per tick: every client that sees one is sent the same,
+/// and reading and quantizing it again for each of them was most of the cost of a snapshot.
+#[derive(Debug, Default)]
+pub struct States {
+    /// By slot.
+    rows: Vec<Option<Row>>,
+}
+
+impl States {
+    /// Reads `world` again. Allocates only when the world has more slots than ever before.
+    pub fn refresh(&mut self, world: &World) {
+        self.rows.clear();
+        self.rows.resize(world.slot_count(), None);
+        for entity in world.entities() {
+            let Some(state) = EntityState::read_unseated(world, entity) else {
+                continue;
+            };
+            let (position, state) = match state {
+                EntityState::Ped(ped) => (ped.position, Codes::Ped(PedCodes::of(&ped))),
+                EntityState::Vehicle(vehicle) => {
+                    let codes = VehicleCodes::of(&vehicle);
+                    (vehicle.position, Codes::Vehicle(codes))
+                }
+            };
+            self.rows[entity.index() as usize] = Some(Row {
+                entity,
+                simulator: simulator(world, entity),
+                state,
+                in_range: is_encodable(position),
+            });
+        }
+    }
+
+    /// `None` when `entity` was gone at the last [`refresh`](Self::refresh).
+    pub(crate) fn get(&self, entity: EntityId) -> Option<&Row> {
+        let row = self.rows.get(entity.index() as usize)?.as_ref()?;
+        (row.entity == entity).then_some(row)
+    }
+
+    /// The client that simulates `entity`.
+    pub(crate) fn simulator(&self, entity: EntityId) -> Option<ClientId> {
+        self.get(entity)?.simulator
     }
 }
 
@@ -103,7 +189,7 @@ impl Occupants {
 
     /// The occupants of `vehicle` that the client knows. One it was not told about yet cannot be
     /// named; the seat is sent when it can.
-    fn occupancy(&self, vehicle: EntityId, handles: &HandleTable) -> Occupancy {
+    pub(crate) fn occupancy(&self, vehicle: EntityId, handles: &HandleTable) -> Occupancy {
         const SEATS: [Seat; SEAT_COUNT] = [
             Seat::Driver,
             Seat::FrontRight,

@@ -176,7 +176,7 @@ fn a_record_is_never_split_across_a_budget_cut() {
             read.extend(received.records.iter().map(|it| (it.entity, it.state)));
         });
         assert!(bytes <= room.max(64), "{bytes} of {room}");
-        let sent = scene.client.builder.sent().iter();
+        let sent = scene.client.builder.sent();
         assert!(
             read.iter()
                 .copied()

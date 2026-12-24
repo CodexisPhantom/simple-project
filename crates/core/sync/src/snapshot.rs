@@ -6,21 +6,22 @@ use sixm_proto::{
     CoordCodec, EntityHandle, HandleTable, MAX_DATAGRAM_PAYLOAD, Result, SnapshotEncoder,
     SnapshotHeader, SnapshotSeq,
 };
-use sixm_world::{EntityKind, World};
 
+use crate::baseline::Snapshot;
 use crate::config::{MIN_DATAGRAM_PAYLOAD, SnapshotConfig};
-use crate::state::{EntityState, Occupants};
+use crate::state::{Codes, EntityState, Occupants, States};
 
 /// What a snapshot is made from.
 #[derive(Clone, Copy, Debug)]
 pub struct View<'a> {
-    /// The world.
-    pub world: &'a World,
+    /// The states of the world, refreshed this tick.
+    pub states: &'a States,
     /// Its seats, refreshed this tick.
     pub occupants: &'a Occupants,
-    /// The entities the client sees, most important first.
-    pub entities: &'a [EntityId],
-    /// The client's handles. An entity gets one when its spawn is announced.
+    /// The entities the client sees, most important first, each with its name for the client. One
+    /// gets a name when its spawn is announced.
+    pub entities: &'a [(EntityId, Option<EntityHandle>)],
+    /// The client's handles, which name who sits in a vehicle.
     pub handles: &'a HandleTable,
 }
 
@@ -66,7 +67,7 @@ pub struct SnapshotBuilder {
     payload: usize,
     scratch: Box<[u8; MAX_DATAGRAM_PAYLOAD]>,
     next: SnapshotSeq,
-    sent: Vec<Sent>,
+    sent: Vec<(EntityId, EntityHandle, Codes)>,
 }
 
 impl SnapshotBuilder {
@@ -95,10 +96,9 @@ impl SnapshotBuilder {
 
     /// Writes the snapshot `header` starts and passes each datagram to `send`.
     ///
-    /// `baseline` gives the state of an entity of a kind in the snapshot the header names, `None`
-    /// when it was not in there. Every datagram carries the header, so losing one loses only its
-    /// own records; each says which part it is and whether it is the last. An unchanged entity still
-    /// has a record, of 24 bits; a client that sees nobody
+    /// `baseline` is the snapshot the header names; an entity that was not in there is written in
+    /// full. Every datagram carries the header, so losing one loses only its own
+    /// records; each says which part it is and whether it is the last. An unchanged entity still has a record, of 24 bits; a client that sees nobody
     /// still gets the header.
     ///
     /// All of them together have at most `room` bytes, or 64 if that is less: any record fits in
@@ -108,7 +108,7 @@ impl SnapshotBuilder {
         header: &SnapshotHeader,
         view: &View<'_>,
         room: usize,
-        baseline: impl Fn(EntityHandle, EntityKind) -> Option<EntityState>,
+        baseline: Option<&Snapshot>,
         mut send: impl FnMut(&[u8]),
     ) -> Result<SnapshotStats> {
         self.sent.clear();
@@ -116,16 +116,22 @@ impl SnapshotBuilder {
         let mut waiting = view
             .entities
             .iter()
-            .filter_map(|&entity| {
-                let state = EntityState::read(view.world, view.occupants, view.handles, entity);
-                let Some((handle, state)) = view.handles.lookup(entity).zip(state) else {
+            .filter_map(|&(entity, handle)| {
+                let Some((handle, row)) = handle.zip(view.states.get(entity)) else {
                     stats.unknown += 1;
                     return None;
                 };
-                if !in_range(&state) {
+                if !row.in_range {
                     stats.out_of_range += 1;
                     return None;
                 }
+                let state = match row.state {
+                    Codes::Vehicle(vehicle) => {
+                        let occupancy = view.occupants.occupancy(entity, view.handles);
+                        Codes::Vehicle(vehicle.with_occupancy(&occupancy))
+                    }
+                    ped => ped,
+                };
                 Some((entity, handle, state))
             })
             .peekable();
@@ -138,22 +144,13 @@ impl SnapshotBuilder {
             let header = SnapshotHeader { part, ..*header };
             let mut out = SnapshotEncoder::new(&mut self.scratch[..payload], &header)?;
             let free = out.free_bits();
-            while let Some((entity, handle, now)) = waiting.peek() {
-                let (entity, handle) = (*entity, *handle);
-                let kind = match now {
-                    EntityState::Ped(_) => EntityKind::Ped,
-                    EntityState::Vehicle(_) => EntityKind::Vehicle,
-                };
-                let base = baseline(handle, kind);
-                let Some(state) = write_record(&mut out, handle, now, base.as_ref())? else {
+            while let Some(&(entity, handle, now)) = waiting.peek() {
+                let (kept, is_full) = write_record(&mut out, handle, &now, baseline);
+                let Some(kept) = kept else {
                     break;
                 };
-                full += usize::from(base.is_none());
-                self.sent.push(Sent {
-                    entity,
-                    handle,
-                    state,
-                });
+                full += usize::from(is_full);
+                self.sent.push((entity, handle, kept));
                 waiting.next();
             }
             record_bits += free - out.free_bits();
@@ -184,38 +181,41 @@ impl SnapshotBuilder {
         })
     }
 
-    /// The records of the last snapshot, for [`BaselineRing::push`](crate::BaselineRing::push).
-    pub fn sent(&self) -> &[Sent] {
+    /// The records of the last snapshot.
+    pub fn sent(&self) -> impl Iterator<Item = Sent> + '_ {
+        self.sent.iter().map(|&(entity, handle, codes)| Sent {
+            entity,
+            handle,
+            state: codes.state(),
+        })
+    }
+
+    /// The same as they are kept, for [`BaselineRing::keep`](crate::BaselineRing::keep).
+    pub(crate) fn records(&self) -> &[(EntityId, EntityHandle, Codes)] {
         &self.sent
     }
 }
 
-/// `None` when the record does not fit what is left of the datagram.
+/// The record as the client will hold it, `None` when it does not fit what is left of the
+/// datagram, and whether it is a full one.
 fn write_record(
     out: &mut SnapshotEncoder<'_>,
     handle: EntityHandle,
-    now: &EntityState,
-    base: Option<&EntityState>,
-) -> Result<Option<EntityState>> {
-    Ok(match (now, base) {
-        (EntityState::Ped(now), Some(EntityState::Ped(base))) => out
-            .write_ped(handle, now, Some(base))?
-            .map(EntityState::Ped),
-        (EntityState::Ped(now), _) => out.write_ped(handle, now, None)?.map(EntityState::Ped),
-        (EntityState::Vehicle(now), Some(EntityState::Vehicle(base))) => out
-            .write_vehicle(handle, now, Some(base))?
-            .map(EntityState::Vehicle),
-        (EntityState::Vehicle(now), _) => out
-            .write_vehicle(handle, now, None)?
-            .map(EntityState::Vehicle),
-    })
-}
-
-fn in_range(state: &EntityState) -> bool {
-    is_encodable(match state {
-        EntityState::Ped(ped) => ped.position,
-        EntityState::Vehicle(vehicle) => vehicle.position,
-    })
+    now: &Codes,
+    baseline: Option<&Snapshot>,
+) -> (Option<Codes>, bool) {
+    match now {
+        Codes::Ped(now) => {
+            let base = baseline.and_then(|snapshot| snapshot.ped(handle));
+            let kept = out.write_ped_codes(handle, now, base.as_ref());
+            (kept.map(Codes::Ped), base.is_none())
+        }
+        Codes::Vehicle(now) => {
+            let base = baseline.and_then(|snapshot| snapshot.vehicle(handle));
+            let kept = out.write_vehicle_codes(handle, now, base.as_ref());
+            (kept.map(Codes::Vehicle), base.is_none())
+        }
+    }
 }
 
 /// The codec would clamp a position beyond its range to a place the entity is not at.
