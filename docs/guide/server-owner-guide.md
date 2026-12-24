@@ -45,6 +45,11 @@ Resources, rights and limits of scripts are in `server.cfg`: see the
 [guide for resources](resource-developer-guide.md). A server is in developer mode, which starts unsigned resources,
 until `server.cfg` has the line `sv_dev_mode 0`.
 
+`sv_max_threads` is how many coroutines one resource may have alive at once, 4,096 without such a line. A
+handler or a thread that waits, with `Wait` or for an answer, is one. A waiting one holds about 2 KiB of the
+resource's memory, so `sv_max_memory_mb` is the real bound, and the server warns when the two do not fit. What
+finds no room is dropped, and the log says how many, at most every ten seconds.
+
 ## Many players behind one address
 
 Players behind one router share an address: a school, a LAN party, or bots that load the server from one

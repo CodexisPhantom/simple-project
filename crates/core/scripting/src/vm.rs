@@ -245,11 +245,7 @@ impl Vm {
     }
 
     /// Lets a coroutine run once. What it yields or returns comes with it.
-    fn go_on(
-        &self,
-        thread: &Thread,
-        arguments: MultiValue,
-    ) -> mlua::Result<(Outcome, MultiValue)> {
+    fn go_on(&self, thread: &Thread, arguments: MultiValue) -> mlua::Result<(Outcome, MultiValue)> {
         let resumed = thread.resume::<MultiValue>(arguments);
         let outcome = if thread.is_resumable() {
             Outcome::Yielded

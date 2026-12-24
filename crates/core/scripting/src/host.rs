@@ -453,6 +453,13 @@ impl LuaHost {
         let mut arguments = MultiValue::new();
         let scheduler = &self.served.timers;
         vm.threads().at_tick(budget.number());
+        // Raising that error in the state and reading it back would be most of what a dropped run
+        // costs, so it is not tried.
+        if matches!(entry.work, Work::Handler(..)) && vm.threads().found_no_room() {
+            let why = "too many coroutines are alive";
+            let error = HostError::new(ErrorKind::BudgetExceeded, why);
+            return Err(Stopped::NoRoom(Box::new(vm.host_error(&error))));
+        }
         let thread = match &entry.work {
             Work::Thread(thread) => Ok(thread.clone()),
             Work::Timeout(handler) => caller.thread(*handler),
@@ -496,7 +503,8 @@ impl LuaHost {
             let (threads, pending) = (vm.max_threads(), vm.max_pending());
             let why = format!(
                 "{runs} runs of handlers and timeouts were dropped: the resource may have \
-                 {threads} coroutines alive and {pending} handlers waiting (sv_max_threads)"
+                 {threads} coroutines alive and {pending} handlers waiting (on a server: \
+                 sv_max_threads)"
             );
             let error = vm.host_error(&HostError::new(ErrorKind::BudgetExceeded, why));
             self.note(error);

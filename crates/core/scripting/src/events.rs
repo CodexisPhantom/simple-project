@@ -111,9 +111,9 @@ impl LocalEvents {
         });
         let runs: Vec<(Function, MultiValue)> =
             runs.collect::<mlua::Result<_>>().map_err(too_much)?;
-        let added = self
-            .scheduler
-            .add_handlers(caller.id(), &Origin::EVENT, runs, caller.max_pending());
+        let added =
+            self.scheduler
+                .add_handlers(caller.id(), &Origin::EVENT, runs, caller.max_pending());
         added.map(|_| ())
     }
 }

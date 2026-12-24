@@ -318,7 +318,7 @@ is not on the list below is then taken away, also what a later Luau adds.
 |---|---|---|
 | base | partial | `_G`, `_VERSION`, `assert`, `error`, `getmetatable`, `ipairs`, `next`, `pairs`, `pcall`, `rawequal`, `rawget`, `rawlen`, `rawset`, `select`, `setmetatable`, `tonumber`, `tostring`, `type`, `typeof`, `unpack`, `xpcall`, and the replaced ones below |
 | `string` | kept, two functions wrapped | `find` and `split` look for at most 256 bytes: they compare all of it at each position, and nothing can stop them |
-| `coroutine` | kept | at most 64 are alive per state (§4.4), however they are made; the one a script runs in counts. One that has ended or that nobody holds makes room |
+| `coroutine` | kept | at most 4,096 are alive per state on a server and 64 on a client (§4.4), however they are made; the one a script runs in counts. One that has ended makes room, and one that nobody holds from the next tick on at the latest |
 | `bit32`, `buffer`, `math`, `table`, `utf8`, `vector` | kept, whole | |
 | `os` | whole | Luau only has `time`, `date`, `clock`, `difftime` |
 | `debug` | kept | Luau only has `info` and `traceback`. `getinfo` is added for scripts that come from Lua: a level or a function in, and `currentline`, `source`, `short_src`, `what`, `name`, `nups` out |
@@ -396,7 +396,7 @@ operation costs far more than one of them, and Luau does not count them.
 | scripting slice, all resources | 4 ms | 0.4 ms | 25% of B5 (16.6 ms of CPU per tick, [performance.md](performance.md)), the other 75% covering netcode, world and I/O. Client: 40% of B1 (1 ms of added frame cost), the rest covering sync, interpolation and net decode | initial, tune in M9 and M1 spike 10 |
 | default per resource | 0.5 ms | 0.05 ms | server: 4 ms ÷ 8 default resources. Client: 0.4 ms ÷ 8 concurrent resources | initial |
 | clock check | every 8 interrupts | every 8 | 1,000,000 turns of a loop take 5 ms without an interrupt, 12 ms with this one and 24 ms with a check each time | measured, tune on Windows |
-| threads per resource | 64 | 64 | 64 × the 2 µs resume cost is 128 µs, 3% of the 4 ms slice | initial |
+| threads per resource | 4,096 (`sv_max_threads`) | 64 | server: a waiting handler holds about 1.9 KiB, so 4,096 fill half of the 16 MiB a state may hold, and the one look through them in a tick at the limit takes about 1 ms; client: 64 × the 2 µs resume cost is 128 µs, 3% of the 4 ms slice | measured, initial |
 | host call round trip | ≤ 1 µs | ≤ 1 µs | the client has 1 ms per frame; 100 host calls would take 100 µs, 10% of it. Measured: 44 ns on an Apple silicon machine | measured; Windows in M1 spike 10 |
 
 Overrun handling, in order:
@@ -581,7 +581,7 @@ Between resources there are exports (§10.2), and the two events of the host bel
 | what a handler is | a thread of its own (§4.5), one of the 64 while it lives | it may `Wait`, and its error is reported without stopping the next handler |
 | payload | a `Payload` (§2.4), a new table for each handler | no handler changes what the next one sees |
 | `RemoveEventHandler` | from the next event on; events fired before still reach it | |
-| caps | 1,024 handlers and 1,024 handlers that wait for their turn per resource; a name has at most 64 bytes | a loop that fires events gets an error instead of filling the host |
+| caps | 1,024 handlers per resource, and as many runs waiting for their turn as it may have coroutines, at least 1,024; a name has at most 64 bytes | a loop that fires events gets an error instead of filling the host |
 | an event that fires itself | takes what is left of each slice, and no turn of another thread | it is queued behind what is due already |
 | `onResourceStart`, `onResourceStop` | the host fires them in every other resource, with `{ resource = <name> }` | a resource learns of the others; its own start is its files |
 
@@ -1153,7 +1153,7 @@ convar that is not secret is public: any server script reads it without a grant.
 |---|---|
 | `sv_trusted_key <key-id> <base64>` | a publisher whose signatures are accepted |
 | `sv_dev_mode 0\|1` | developer mode for resources; `1` if the line is missing |
-| `sv_max_memory_mb`, `sv_max_cpu_ms_per_tick`, `sv_max_threads` | how far the `[limits]` of a resource may go; the §4 defaults without such a line |
+| `sv_max_memory_mb`, `sv_max_cpu_ms_per_tick`, `sv_max_threads` | how far the `[limits]` of a resource may go; the §4 defaults without such a line. A resource that names no `threads` gets `sv_max_threads` |
 
 ### 10.7 Per-resource persistence: KVP (server side only)
 
@@ -1420,7 +1420,8 @@ pub struct Config {
     pub slice_server: Duration,          // 4 ms, all resources
     pub slice_client: Duration,          // 0.4 ms, all resources
     pub check_stride: u32,               // 8
-    pub max_threads_per_resource: u32,   // 64
+    pub max_threads_server: u32,         // 4_096
+    pub max_threads_client: u32,         // 64
     pub max_export_depth: u8,            // 8
     pub dev_mode: bool,
 }

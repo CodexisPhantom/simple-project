@@ -287,8 +287,7 @@ fn what_finds_no_coroutine_is_told_once_with_its_number_and_the_script_goes_on()
         end
         all('first')
         SetTimeout(100, function() all('second') end)
-        SetTimeout(2000, function() all('third') end)
-        SetTimeout(20000, function() all('fourth') end)",
+        SetTimeout(2000, function() all('third') end)",
     );
     // Eight handlers wait in eight coroutines, and each of the others is one of the number.
     assert_eq!(server.tick(1), ["first"; 8]);
@@ -303,8 +302,7 @@ fn what_finds_no_coroutine_is_told_once_with_its_number_and_the_script_goes_on()
 
     // What waited is over, and the script goes on.
     assert_eq!(server.tick(1000), NOTHING);
-    assert_eq!(server.tick(1000), NOTHING, "the third fires");
-    assert_eq!(server.tick(1), ["third"; 8]);
+    assert_eq!(server.tick(1000), ["third"; 8]);
     assert_eq!(errors(&mut server), NOTHING);
 
     server.tick(20_000);

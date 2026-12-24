@@ -162,17 +162,29 @@ fn coroutines_are_counted_and_nest_only_so_deep() {
         &vm,
         2,
         r#"
-        -- One that is closed, one that has ended and one that nobody holds each make room.
+        -- One that is closed and one that has ended make room.
         coroutine.close(alive[1])
         alive[1] = coroutine.create(function() end)
         coroutine.resume(alive[2])
         alive[2] = coroutine.create(function() end)
         alive[3] = nil
+        "#,
+    );
+    // What nobody holds is found by a collection, and there is one in a tick.
+    passes_in(
+        &vm,
+        3,
+        r#"
         alive[3] = coroutine.wrap(function(...) return ... end)
         assert(alive[3](7) == 7)
         alive = nil
         for _ = 1, 1000 do coroutine.wrap(function() end)() end
-
+        "#,
+    );
+    passes_in(
+        &vm,
+        4,
+        r#"
         local function nest(depth)
             deepest = depth
             local ok, why = coroutine.resume(coroutine.create(function() nest(depth + 1) end))

@@ -133,8 +133,10 @@ pub(crate) struct Threads {
     known: AtomicU32,
     /// The tick that runs.
     tick: AtomicU64,
-    /// The last tick in which a look made next to no room. There is no other one in it.
+    /// The last tick in which a look found no room. There is no other look in it.
     full_in: AtomicU64,
+    /// The last tick in which a look collected the whole state.
+    collected_in: AtomicU64,
     /// Microseconds of looks outside any run, which nobody has paid for yet.
     unpaid_us: AtomicU64,
 }
@@ -148,6 +150,12 @@ impl Threads {
     /// Whether no other one can be made.
     pub fn is_full(&self) -> bool {
         self.known.load(Ordering::Relaxed) >= self.most
+    }
+
+    /// Whether a look in this tick found no room, and none came free since.
+    pub fn found_no_room(&self) -> bool {
+        let tick = self.tick.load(Ordering::Relaxed);
+        self.is_full() && self.full_in.load(Ordering::Relaxed) == tick
     }
 
     /// Makes room for a coroutine that the host saw end, without a look at the others.
@@ -166,9 +174,11 @@ impl Threads {
         self.unpaid_us.swap(0, Ordering::Relaxed)
     }
 
-    /// Whether there is room for another one. At the limit this goes through all of them, and may
-    /// collect the whole state: milliseconds, so it is done once in a tick, unless it freed enough
-    /// to pay for the next time.
+    /// Whether there is room for another one. At the limit this looks through all of them, which
+    /// finds those a script ran to their end itself. What nobody holds takes a full collection to
+    /// find: milliseconds with a large state, so there is one in a tick at most.
+    // shortcut: a script that stays within a few of the limit and ends coroutines itself pays a
+    // look through all of them for each new one; count their ends in the guards if that shows up.
     fn has_room(&self, lua: &Lua, meter: &Meter) -> Result<bool> {
         if !self.is_full() {
             return Ok(true);
@@ -178,14 +188,13 @@ impl Threads {
             return Ok(false);
         }
         let started = meter.now();
-        let enough = self.most - (self.most / 8).max(1);
+        let enough = self.most.saturating_sub((self.most / 8).max(1));
         let mut count = self.recount()?;
-        if count > enough {
-            // Some may be out of reach.
+        if count > enough && self.collected_in.swap(tick, Ordering::Relaxed) != tick {
             lua.gc_collect()?;
             count = self.recount()?;
         }
-        if count > enough {
+        if count >= self.most {
             self.full_in.store(tick, Ordering::Relaxed);
         }
         self.known.store(count, Ordering::Relaxed);
@@ -229,6 +238,7 @@ fn count_threads(
         known: AtomicU32::new(0),
         tick: AtomicU64::new(0),
         full_in: AtomicU64::new(u64::MAX),
+        collected_in: AtomicU64::new(u64::MAX),
         unpaid_us: AtomicU64::new(0),
     });
     let (counted, meter) = (Arc::clone(&threads), Arc::clone(meter));
