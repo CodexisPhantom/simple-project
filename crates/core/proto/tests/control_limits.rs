@@ -7,7 +7,8 @@ use std::cell::Cell;
 use sixm_proto::limits::{MAX_BAG_VALUE, MAX_EVENT_PAYLOAD};
 use sixm_proto::{
     AdvertisedFile, AdvertisedResource, BagScope, BagValue, ControlMessage, Error,
-    MAX_CONTROL_FRAME, MAX_NAME_BYTES, ResourceWant, TransferFailReason, TransferFailure, WantFile, read_control,
+    MAX_CONTROL_FRAME, MAX_NAME_BYTES, ResourceWant, TransferFailReason, TransferFailure, WantFile,
+    read_control,
 };
 
 thread_local! {
@@ -188,10 +189,10 @@ fn oversized_want_paths_are_not_names_and_stay_frame_bounded() {
     );
 
     let failed = ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
-            resource: "core".to_owned(),
-            digest: [4; 32],
-            file: Some(long_path),
-            reason: TransferFailReason::Truncated,
+        resource: "core".to_owned(),
+        digest: [4; 32],
+        file: Some(long_path),
+        reason: TransferFailReason::Truncated,
     }));
     let bytes = wire_bytes(&failed);
     assert_eq!(read_control(&bytes), Ok(failed));

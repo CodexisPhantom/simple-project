@@ -33,7 +33,7 @@ use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::watch;
 
 /// Control messages one client may have waiting to be written, without what a join keeps back.
-const CONTROL_QUEUE: usize = 128;
+pub(crate) const CONTROL_QUEUE: usize = 128;
 /// Datagrams that may wait to be sent: a few ticks of them.
 const DATAGRAM_QUEUE: usize = 32;
 /// The buffer that the datagrams of one client are slices of. It is used again as soon as they
@@ -402,10 +402,7 @@ async fn receive_datagrams<C: ConnectionLike>(conn: &C, mut inbox: InboxWriter) 
     }
 }
 
-async fn send_datagrams<C: ConnectionLike>(
-    conn: &C,
-    mut datagrams: Consumer<Bytes>,
-) -> Infallible {
+async fn send_datagrams<C: ConnectionLike>(conn: &C, mut datagrams: Consumer<Bytes>) -> Infallible {
     while let Some(datagram) = datagrams.recv().await {
         if let Err(error) = conn.send_datagram_bytes(datagram) {
             tracing::debug!(%error, "datagram not sent");

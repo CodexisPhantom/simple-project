@@ -348,14 +348,14 @@ fn every_other_control_variant_round_trips() {
             }],
         },
         ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
-                resource: "core".to_owned(),
-                digest: [5; 32],
-                file: Some("client.lua".to_owned()),
-                reason: TransferFailReason::HashMismatch {
-                    expected: [6; 32],
-                    actual: [7; 32],
-            })),
-        },
+            resource: "core".to_owned(),
+            digest: [5; 32],
+            file: Some("client.lua".to_owned()),
+            reason: TransferFailReason::HashMismatch {
+                expected: [6; 32],
+                actual: [7; 32],
+            },
+        })),
         ControlMessage::ResourceStarted {
             resource: 3,
             name: "phone".to_owned(),
@@ -646,10 +646,10 @@ fn resource_file_paths_are_not_capped_at_the_name_limit() {
             }],
         },
         ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
-                resource: "core".to_owned(),
-                digest: [4; 32],
-                file: Some(long_path),
-                reason: TransferFailReason::SignatureFailed,
+            resource: "core".to_owned(),
+            digest: [4; 32],
+            file: Some(long_path),
+            reason: TransferFailReason::SignatureFailed,
         })),
     ];
     for message in messages {
@@ -691,10 +691,10 @@ fn resource_name_over_cap_is_rejected_for_owned_and_wire_messages() {
     );
 
     let failed = ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
-            resource: long_name,
-            digest: [2; 32],
-            file: Some("x".repeat(200)),
-            reason: TransferFailReason::Truncated,
+        resource: long_name,
+        digest: [2; 32],
+        file: Some("x".repeat(200)),
+        reason: TransferFailReason::Truncated,
     }));
     assert_eq!(
         super::frame_control(&failed, &mut [0u8; MAX_CONTROL_FRAME]),

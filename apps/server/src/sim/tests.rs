@@ -20,6 +20,7 @@ use sixm_telemetry::VirtualClock;
 use sixm_telemetry::metrics::Sample;
 
 use super::*;
+use crate::link::CONTROL_QUEUE;
 
 #[path = "tests/steady.rs"]
 mod steady;
@@ -687,7 +688,8 @@ fn a_client_that_does_not_read_is_told_to_go() {
                 client_tick: 0,
             });
         }
-        assert_eq!(bot.net.control.len(), 512, "the queue is as small as ever");
+        let waiting = bot.net.control.len();
+        assert_eq!(waiting, CONTROL_QUEUE, "the queue is as small as ever");
         assert_eq!(bot.net.ending.try_recv(), Ok(Ending::TooSlow));
         simulation.step(Tick(1));
         assert_eq!(simulation.metrics.players.get(), 0);
@@ -697,7 +699,7 @@ fn a_client_that_does_not_read_is_told_to_go() {
 /// A join says at once the name of every player there is, and a spawn of those around.
 #[test]
 fn a_join_that_says_more_than_the_queue_holds_gets_in() {
-    // Twice what the queue holds. A full world of 2047 others passes too, in five times as long.
+    // Many times what the queue holds. A full world of 2047 others passes too.
     const OTHERS: u32 = 1100;
     let registry = Registry::new();
     let (mut simulation, joins) = simulation(&registry);
@@ -713,7 +715,7 @@ fn a_join_that_says_more_than_the_queue_holds_gets_in() {
     on_sim_thread(move || {
         let (mut names, mut spawns) = (0, 0);
         // The queue holds a part of it, and the rest follows as the client reads.
-        for tick in 0..5 {
+        for tick in 0..=OTHERS.div_ceil(CONTROL_QUEUE as u32) {
             simulation.step(Tick(tick));
             for message in bot.net.control.drain() {
                 match message {

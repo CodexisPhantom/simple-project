@@ -151,12 +151,14 @@ async fn the_client_side_of_a_resource_runs_on_a_client() {
 
     // The operator learns who does without it, and why. The name is the server's, whatever the
     // client calls it.
-    let failed = |digest| ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
+    let failed = |digest| {
+        ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
             resource: "x".to_owned(),
             digest,
             file: Some("no such file".to_owned()),
             reason: TransferFailReason::Truncated,
-    }));
+        }))
+    };
     client.send(&failed(digests[1])).await;
     let log = server.logs("a client does without phone 1.0.0");
     assert!(

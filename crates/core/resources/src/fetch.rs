@@ -445,10 +445,10 @@ impl Run {
         }
         if let Some(reason) = failure.reason.wire() {
             let told = ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
-                    resource: failure.resource.clone(),
-                    digest,
-                    file: failure.file.clone(),
-                    reason,
+                resource: failure.resource.clone(),
+                digest,
+                file: failure.file.clone(),
+                reason,
             }));
             self.tell([told]).await?;
         }
