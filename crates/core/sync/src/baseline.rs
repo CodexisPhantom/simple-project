@@ -4,6 +4,8 @@
 //! Entries hold the codes of the wire instead of the values they decode to. That is exact, since
 //! the client only ever holds decoded values, and it is what keeps a ring at 61 KB.
 
+use std::cell::Cell;
+
 use sixm_proto::control::Seat;
 use sixm_proto::{
     AckWindow, AngleCodec, EntityHandle, MovementState, Occupancy, PedFlags, PedState, SEAT_COUNT,
@@ -33,6 +35,8 @@ impl BaselineRing {
             acked: false,
             peds: Vec::with_capacity(config.n_ped),
             vehicles: Vec::with_capacity(config.n_vehicle),
+            next_ped: Cell::new(0),
+            next_vehicle: Cell::new(0),
         };
         Self {
             snapshots: std::iter::repeat_with(empty)
@@ -130,6 +134,9 @@ pub struct Snapshot {
     acked: bool,
     peds: Vec<Ped>,
     vehicles: Vec<Vehicle>,
+    /// Where the next look for a record of each kind starts: after the one found last.
+    next_ped: Cell<usize>,
+    next_vehicle: Cell<usize>,
 }
 
 impl Snapshot {
@@ -146,15 +153,32 @@ impl Snapshot {
 
     /// The state of an entity, `None` when the snapshot had no record of it.
     pub fn state(&self, handle: EntityHandle) -> Option<EntityState> {
-        let ped = self.peds.iter().find(|ped| ped.handle == handle);
+        let ped = find_from(&self.peds, &self.next_ped, |ped| ped.handle == handle);
         if let Some(ped) = ped {
             return Some(EntityState::Ped(ped.unpack()));
         }
-        self.vehicles
-            .iter()
-            .find(|vehicle| vehicle.handle == handle)
-            .map(|vehicle| EntityState::Vehicle(vehicle.unpack()))
+        find_from(&self.vehicles, &self.next_vehicle, |vehicle| {
+            vehicle.handle == handle
+        })
+        .map(|vehicle| EntityState::Vehicle(vehicle.unpack()))
     }
+}
+
+/// The entry `is_it` accepts, looked for from `next` on and then before it. The entities of a
+/// snapshot keep their order from one to the next, so the one asked for is usually the first
+/// looked at. From the start every time, one snapshot costs the square of its records.
+fn find_from<'a, T>(
+    entries: &'a [T],
+    next: &Cell<usize>,
+    is_it: impl Fn(&T) -> bool,
+) -> Option<&'a T> {
+    let (before, from) = entries.split_at(next.get().min(entries.len()));
+    let index = match from.iter().position(&is_it) {
+        Some(index) => before.len() + index,
+        None => before.iter().position(&is_it)?,
+    };
+    next.set(index + 1);
+    entries.get(index)
 }
 
 /// A [`PedState`] in 20 bytes.

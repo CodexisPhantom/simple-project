@@ -114,6 +114,34 @@ fn baseline_ring_keeps_states_exactly() {
     }
 }
 
+/// A lookup starts after the one found last, which may only save time: whatever is asked for, in
+/// whatever order, is found.
+#[test]
+fn a_baseline_finds_its_records_in_any_order() {
+    let mut scene = Scene::acked(6, 3);
+    let ring = &scene.client.ring;
+    let seq = ring.newest_acked().expect("acked");
+    let sent = scene.client.builder.sent().to_vec();
+    let ask = |ring: &BaselineRing, index: usize| {
+        let snapshot = ring.baseline(seq).expect("in the ring");
+        assert_eq!(snapshot.state(sent[index].handle), Some(sent[index].state), "{index}");
+    };
+    // Backwards, the same twice, then peds and vehicles in turns.
+    for index in [8, 7, 6, 5, 4, 3, 2, 1, 0, 4, 4, 0, 6, 1, 7, 5, 8] {
+        ask(ring, index);
+    }
+    // The look after the last record of a kind, then fewer of them than before it.
+    ask(ring, 5);
+    for gone in [5, 4] {
+        scene.client.ring.remove(sent[gone].handle);
+    }
+    let ring = &scene.client.ring;
+    assert_eq!(ring.baseline(seq).expect("in the ring").state(sent[5].handle), None);
+    for index in [3, 0, 8] {
+        ask(ring, index);
+    }
+}
+
 #[test]
 fn full_resend_when_stale() {
     let mut scene = Scene::acked(7, 3);
