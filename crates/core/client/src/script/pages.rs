@@ -124,12 +124,11 @@ impl Pages {
         Ok(())
     }
 
-    fn send(&mut self, caller: &Caller, message: &api::Payload) -> HostResult<()> {
-        let payload = caller.page()?.message(message)?;
+    fn send(&mut self, caller: &Caller, payload: &[u8]) -> HostResult<()> {
         let index = self.of(caller)?;
         let page = self.pages[index].id;
         let now = self.clock.monotonic_us();
-        let sent = self.service.send_message(page, &payload, now);
+        let sent = self.service.send_message(page, payload, now);
         sent.map_err(|error| match error {
             CallbackError::ResourceStopped => HostError::new(
                 ErrorKind::NotFound,
@@ -254,12 +253,18 @@ impl Pages {
 }
 
 impl GameApi {
-    fn with_pages<T>(&self, work: impl FnOnce(&mut Pages) -> HostResult<T>) -> HostResult<T> {
+    /// Does `work` on the pages. A client without a browser says so once and leaves it undone, and
+    /// its scripts go on (ui.md §9). `false` then.
+    fn with_pages(&self, work: impl FnOnce(&mut Pages) -> HostResult<()>) -> HostResult<bool> {
         match &mut *self.pages() {
-            Some(pages) => work(pages),
+            Some(pages) => work(pages).map(|()| true),
             None => {
-                let why = "this client shows no pages";
-                Err(HostError::new(ErrorKind::GameUnavailable, why))
+                self.told_no_pages.call_once(|| {
+                    tracing::warn!(
+                        "this client shows no pages: what scripts do with them is dropped"
+                    );
+                });
+                Ok(false)
             }
         }
     }
@@ -275,23 +280,29 @@ impl Ui for GameApi {
         let registered = caller
             .page_with(name)
             .and_then(|_| self.with_pages(|pages| pages.register(caller, name, handler)));
-        if let Err(error) = registered {
+        // Nobody keeps the handler of a callback that no page can call.
+        if !matches!(registered, Ok(true)) {
             caller.release(handler);
-            return Err(error);
         }
-        Ok(CallbackId(handler.0))
+        registered.map(|_| CallbackId(handler.0))
     }
 
     fn send(&self, caller: &Caller, message: api::Payload) -> HostResult<()> {
-        self.with_pages(|pages| pages.send(caller, &message))
+        let payload = caller.page()?.message(&message)?;
+        self.with_pages(|pages| pages.send(caller, &payload))?;
+        Ok(())
     }
 
     /// Nobody can hold the keyboard yet: the lease of ui.md §7 comes with the input hook.
     fn set_focus(&self, caller: &Caller, _has_focus: bool, _has_cursor: bool) -> HostResult<()> {
-        self.with_pages(|pages| pages.of(caller).map(|_| ()))
+        caller.page()?;
+        self.with_pages(|pages| pages.of(caller).map(drop))?;
+        Ok(())
     }
 
     fn set_page_visible(&self, caller: &Caller, visible: bool) -> HostResult<()> {
-        self.with_pages(|pages| pages.show(caller, visible))
+        caller.page()?;
+        self.with_pages(|pages| pages.show(caller, visible))?;
+        Ok(())
     }
 }

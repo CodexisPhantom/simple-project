@@ -2,7 +2,7 @@
 //! handles of the game.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 
 use sixm_common::EntityId;
 use sixm_game_api::{self as game_api, Entity, EntityHandle, Game, Heading, ModelKey, Vec3, World};
@@ -31,6 +31,7 @@ pub(super) struct GameApi {
     state: Mutex<State>,
     /// `None` while this client shows none.
     pages: Mutex<Option<Pages>>,
+    pub(super) told_no_pages: Once,
 }
 
 #[derive(Default)]
@@ -149,6 +150,7 @@ impl GameApi {
             game,
             state: Mutex::default(),
             pages: Mutex::default(),
+            told_no_pages: Once::new(),
         }
     }
 

@@ -98,17 +98,25 @@ struct Client {
 
 impl Client {
     fn new() -> Self {
+        let mut client = Self::without_browser();
+        let area = CssRect::new(0.0, 0.0, 1920.0, 1080.0);
+        let mock = Box::new(client.mock.clone());
+        client
+            .scripts
+            .show_pages_with(mock, &UiConfig::default(), None, area);
+        client
+    }
+
+    fn without_browser() -> Self {
         let clock = Arc::new(VirtualClock::new(0, 0));
         let game = FakeGame::new(Arc::clone(&clock) as _, ModelKey(7), Vec3::default());
         let game = Arc::new(game);
-        let mut scripts = ClientScripts::new(
+        let scripts = ClientScripts::new(
             Config::default(),
             Arc::clone(&clock) as _,
             Arc::clone(&game) as _,
         );
         let mock = Shared::default();
-        let area = CssRect::new(0.0, 0.0, 1920.0, 1080.0);
-        scripts.show_pages_with(Box::new(mock.clone()), &UiConfig::default(), None, area);
         Self {
             clock,
             game,
@@ -118,14 +126,15 @@ impl Client {
     }
 
     fn start(&mut self, source: &str) -> ResourceId {
-        let manifest = Manifest::parse(MANIFEST).expect("a manifest");
         let grants = [Capability::UiPage].map(Grant::Capability);
+        self.start_with(CapabilitySet::from_iter(grants), source)
+    }
+
+    fn start_with(&mut self, granted: CapabilitySet, source: &str) -> ResourceId {
+        let manifest = Manifest::parse(MANIFEST).expect("a manifest");
         let file = "client/main.lua";
         let script = Script { file, source };
-        let started =
-            self.scripts
-                .host()
-                .start(&manifest, CapabilitySet::from_iter(grants), &[script]);
+        let started = self.scripts.host().start(&manifest, granted, &[script]);
         started.expect("it starts")
     }
 
@@ -358,5 +367,54 @@ fn a_script_runs_on_where_no_browser_does() {
     let again = r#"SendNUIMessage({ title = "still" }) SetNuiPageVisible(false)"#;
     let vm = client.scripts.host().vm(resource).expect("it runs");
     vm.lua().load(again).exec().expect("no error");
+    assert_eq!(client.mock.taken(), []);
+}
+
+#[test]
+fn a_client_without_a_browser_runs_its_scripts_on() {
+    let mut client = Client::without_browser();
+    let resource = client.start(
+        r#"
+        RegisterNUICallback("close", function() return true end)
+        SetNuiPageVisible(true)
+        SetNuiFocus(true, true)
+        SendNUIMessage({ title = "hi" })
+        SetNuiFocus(false, false)
+        _, wrong = pcall(SendNUIMessage, { text = "hi" })
+        ran = true
+        "#,
+    );
+    client.frames(1);
+    assert_eq!(client.global(resource, "ran"), "true");
+    // What is wrong stays wrong, so that a browser finds no surprise.
+    assert!(client.global(resource, "wrong").contains("schema-mismatch"));
+    assert_eq!(
+        client.ask("close", "{}"),
+        Err(CallbackError::ResourceStopped)
+    );
+}
+
+#[test]
+fn a_resource_that_is_not_granted_a_page_reaches_none() {
+    let mut client = Client::new();
+    let resource = client.start_with(
+        CapabilitySet::default(),
+        r#"
+        denied = 0
+        for _, call in {
+            function() SendNUIMessage({ title = "hi" }) end,
+            function() RegisterNUICallback("close", function() end) end,
+            function() SetNuiFocus(true, true) end,
+            function() SetNuiPageVisible(true) end,
+        } do
+            local ok, why = pcall(call)
+            if not ok and string.find(why, "`ui.page` is not granted", 1, true) then
+                denied += 1
+            end
+        end
+        "#,
+    );
+    client.frames(2);
+    assert_eq!(client.global(resource, "denied"), "4");
     assert_eq!(client.mock.taken(), []);
 }
