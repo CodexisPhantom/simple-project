@@ -410,6 +410,17 @@ impl NetEvents {
         taken.map_err(|_| self.strike(client, Violation::Rate, "all events", "too many"))
     }
 
+    /// Whether what a client wrote may be sent on, `bytes` to all who see it together. No
+    /// violation when not: a client cannot know how many those are.
+    pub(crate) fn may_send_on(&self, session: SessionId, bytes: usize) -> bool {
+        let burst = self.limits.client_state_bytes_burst;
+        let policy = RatePolicy::new(self.limits.client_state_bytes_per_sec, burst);
+        // One write that is larger than a burst goes when nothing else did for a while.
+        let bytes = u32::try_from(bytes).unwrap_or(u32::MAX).min(burst);
+        let key = BucketKey::State { session };
+        self.state().inbound.take_many(key, &policy, bytes).is_ok()
+    }
+
     /// Counts state that no client of ours would send.
     pub(crate) fn malformed(&self, session: SessionId) -> Received {
         let mut state = self.state();

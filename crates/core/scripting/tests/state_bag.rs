@@ -231,3 +231,37 @@ fn the_state_of_what_is_gone_is_gone() {
         assert(Player(7).state.job == nil)",
     );
 }
+
+/// A bag without a value is none: it would count against the bags a side may have.
+#[test]
+fn a_bag_that_was_cleared_makes_room_for_another() {
+    let mut server = server();
+    // Cleared before anything was sent, and then after the clients knew.
+    runs(
+        &mut server,
+        "for id = 1, 5000 do Entity(id).state.x = 1 Entity(id).state.x = nil end
+        for id = 1, 4000 do Entity(id).state.x = { value = 1, replicated = true } end",
+    );
+    server.take_outgoing();
+    runs(
+        &mut server,
+        "for id = 1, 4000 do Entity(id).state.x = nil end",
+    );
+    server.take_outgoing();
+    runs(&mut server, "for id = 10001, 14096 do Entity(id).state.x = 1 end");
+
+    // The same on a client, for what it wrote and for what it heard.
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let mut client = LuaHost::client(roomy(), clock, Arc::new(Nobody));
+    runs(
+        &mut client,
+        "for id = 1, 5000 do Entity(id).state.x = 1 Entity(id).state.x = nil end",
+    );
+    for entity in 1..=5000 {
+        for value in [Some(BagValue::Int(1)), None] {
+            let (bag, key) = (BagScope::Entity(entity), "y".to_owned());
+            client.hear(&ControlMessage::StateBag { bag, key, value });
+        }
+    }
+    runs(&mut client, "for id = 1, 4096 do Entity(id).state.x = 1 end");
+}

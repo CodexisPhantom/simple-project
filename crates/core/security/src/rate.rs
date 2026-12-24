@@ -44,6 +44,11 @@ pub enum BucketKey {
         /// The client connection's session.
         session: SessionId,
     },
+    /// The bytes of state that one client's writes send to those who see it.
+    State {
+        /// The client connection's session.
+        session: SessionId,
+    },
     /// New join attempts from one peer address.
     Join {
         /// The peer's socket address.
@@ -139,6 +144,11 @@ impl RateLimiter {
     /// leaves the bucket unchanged and reports the time to the next permit, or
     /// `i64::MAX` when the policy can never produce one (zero rate or burst).
     pub fn take(&mut self, key: BucketKey, policy: &RatePolicy) -> Result<()> {
+        self.take_many(key, policy, 1)
+    }
+
+    /// The same with `count` permits at once, all or none: what is counted in bytes.
+    pub fn take_many(&mut self, key: BucketKey, policy: &RatePolicy, count: u32) -> Result<()> {
         let now = self.clock.monotonic_us().0;
         // A longer period makes a token larger instead of the refill smaller: no rounding.
         let token = u64::from(policy.period_secs.max(1)) * TOKEN_SCALE;
@@ -159,12 +169,13 @@ impl RateLimiter {
         }
         bucket.last_touch_us = now;
 
-        if bucket.tokens >= token {
-            bucket.tokens -= token;
+        let wanted = token.saturating_mul(u64::from(count));
+        if bucket.tokens >= wanted {
+            bucket.tokens -= wanted;
             Ok(())
         } else {
-            let missing = token - bucket.tokens;
-            let retry_after_us = if rate == 0 || capacity < token {
+            let missing = wanted - bucket.tokens;
+            let retry_after_us = if rate == 0 || capacity < wanted {
                 i64::MAX
             } else {
                 i64::try_from(missing.div_ceil(rate)).unwrap_or(i64::MAX)

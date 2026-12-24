@@ -31,7 +31,7 @@ impl Viewers {
         self.0.iter_mut().find(|it| it.session == session)
     }
 
-    fn bucket(&self, session: u32) -> Option<u16> {
+    pub(super) fn bucket(&self, session: u32) -> Option<u16> {
         let mut viewers = self.0.iter();
         viewers.find_map(|it| (it.session.0 == session).then_some(it.bucket))
     }

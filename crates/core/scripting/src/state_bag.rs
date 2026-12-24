@@ -128,7 +128,26 @@ impl Bag {
 }
 
 impl State {
+    /// Drops a bag that holds nothing: it would count against the bags a side may have.
+    fn prune(&mut self, bag: BagScope) {
+        if self.bags.get(&bag).is_some_and(|it| it.entries.is_empty()) {
+            self.bags.remove(&bag);
+        }
+    }
+
     fn write(
+        &mut self,
+        bag: BagScope,
+        key: &str,
+        value: Option<BagValue>,
+        author: Author,
+    ) -> HostResult<()> {
+        let written = self.put(bag, key, value, author);
+        self.prune(bag);
+        written
+    }
+
+    fn put(
         &mut self,
         bag: BagScope,
         key: &str,
@@ -220,9 +239,12 @@ impl State {
             entry.is_known = value.is_some();
             entry.is_dirty = false;
             if entry.value.is_none()
-                && let Some(bag) = self.bags.get_mut(bag)
+                && let Some(held) = self.bags.get_mut(bag)
             {
-                bag.entries.remove(key);
+                held.entries.remove(key);
+                if held.entries.is_empty() {
+                    self.bags.remove(bag);
+                }
             }
             done += 1;
         }
@@ -294,6 +316,10 @@ impl LocalBags {
     /// A client is in another routing bucket: it does not see the players it left, nor they it.
     pub(crate) fn set_bucket(&self, session: SessionId, bucket: u16) {
         let state = &mut *self.state();
+        // Or it would hear of all it left, and of it again.
+        if state.viewers.bucket(session.0) == Some(bucket) {
+            return;
+        }
         let before = state.viewers.beside(session);
         state.viewers.set_bucket(session, bucket);
         let after = state.viewers.beside(session);
@@ -321,7 +347,8 @@ impl LocalBags {
         });
     }
 
-    /// Writes what a client says about an entity, which it has to simulate.
+    /// Writes what a client says about an entity, which it has to simulate. `may_send_on` is asked
+    /// whether that many bytes may go to those who see the entity.
     pub(crate) fn receive(
         &self,
         session: SessionId,
@@ -329,6 +356,7 @@ impl LocalBags {
         key: &str,
         value: Option<BagValue>,
         simulates: bool,
+        may_send_on: impl FnOnce(usize) -> bool,
     ) -> Result<(), Refusal> {
         let BagScope::Entity(entity) = bag else {
             return Err(Refusal::Malformed);
@@ -342,7 +370,14 @@ impl LocalBags {
             resource: None,
             is_replicated: true,
         };
-        if simulates && state.write(bag, key, value, author).is_ok() {
+        let held = state.bags.get(&bag).and_then(|it| it.entries.get(key));
+        // What is there already goes to nobody.
+        let is_news = held.is_none_or(|it| !it.is_replicated || it.value != value);
+        let mut may_go = || {
+            let size = key.len() + value.as_ref().map_or(0, BagValue::size);
+            may_send_on(size * state.viewers.of(bag).count())
+        };
+        if simulates && (!is_news || may_go()) && state.write(bag, key, value, author).is_ok() {
             return Ok(());
         }
         // It may have lost the entity a moment ago, and would keep a value nobody else has.
@@ -380,6 +415,7 @@ impl LocalBags {
                 held.bytes = held.bytes + after.unwrap_or(0) - before.unwrap_or(0);
                 if value.is_none() {
                     held.entries.remove(key.as_str());
+                    state.prune(*bag);
                     return;
                 }
                 let entry = Entry {

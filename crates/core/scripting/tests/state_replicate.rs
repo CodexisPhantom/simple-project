@@ -296,6 +296,65 @@ fn a_client_shares_the_state_of_what_it_simulates() {
     );
 }
 
+/// A player who joins hears of the bucket it is in already.
+#[test]
+fn a_bucket_that_stays_the_same_tells_nothing_again() {
+    let mut net = Net::new();
+    run(
+        &mut net.server,
+        "for _, id in { 7, 8 } do
+            Player(id).state.job = { value = 'cook', replicated = true }
+        end",
+    );
+    net.down();
+    net.server.set_bucket(ANN, 0);
+    assert_eq!(net.down(), []);
+}
+
+/// What a client writes goes to all who see the entity: the bytes count, not only the writes.
+#[test]
+fn a_client_sends_no_more_bytes_to_the_others_than_its_share() {
+    let mut net = Net::new();
+    net.show(0, true);
+    net.show(1, true);
+    // A hundred players in all know the car.
+    for session in 100..198 {
+        net.server.join(SessionId(session));
+        net.server.show(SessionId(session), CAR, true);
+    }
+    net.server.take_outgoing();
+    let bag = BagScope::Entity(CAR.bits());
+    let text = |lap: u32| Some(BagValue::Text(format!("{lap:0>1023}")));
+    let write = |net: &mut Net, who, value| net.server.receive_state(who, bag, "k", value, true);
+
+    // 1 KiB to 100 players is 100 KiB: five fit into the 512 KiB of a burst.
+    let taken: Vec<_> = (0..8).map(|lap| write(&mut net, ANN, text(lap))).collect();
+    assert_eq!(taken[..5], [Received::Delivered; 5]);
+    assert_eq!(taken[5..], [Received::Declined; 3]);
+    // It hears what holds instead.
+    let told = net.server.take_outgoing();
+    let holds = ControlMessage::StateBag {
+        bag,
+        key: "k".to_owned(),
+        value: text(4),
+    };
+    assert!(
+        told.iter()
+            .any(|sent| (sent.to, &sent.message) == (Some(ANN), &holds))
+    );
+    // What is there already costs nothing, what is small still goes, and others have their own.
+    assert_eq!(write(&mut net, ANN, text(4)), Received::Delivered);
+    let small = Some(BagValue::Int(1));
+    assert_eq!(write(&mut net, ANN, small), Received::Delivered);
+    assert_eq!(write(&mut net, BOB, text(9)), Received::Delivered);
+
+    // 256 KiB come back in a second.
+    net.clock.advance(1_000_000);
+    let taken: Vec<_> = (10..14).map(|lap| write(&mut net, ANN, text(lap))).collect();
+    assert_eq!(taken[..2], [Received::Delivered; 2]);
+    assert_eq!(taken[2..], [Received::Declined; 2]);
+}
+
 /// A script may write as often as it likes. What there is no permit for waits, and is not lost.
 #[test]
 fn a_client_never_sends_more_than_it_may() {
