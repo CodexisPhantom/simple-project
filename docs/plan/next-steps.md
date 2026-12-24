@@ -14,30 +14,9 @@ included.
 
 ### What one server carries
 
-Measured on 2026-12-24 with everything in [optimization.md](optimization.md) done: release builds, Apple M3 (8 cores,
-16 GB), **server and bots on the same machine**, loopback, scripted movement spread over the map, 12 s per step. Up to 512
-players it is one run, from 640 to 1,024 three, above that two.
-
-| Players | Tick p99 (limit 16.6 ms) | Tick mean | Bytes/s per client, mean (limit 20,480 at p99) | Server memory (limit 8 GB) | Server cores |
-|---|---|---|---|---|---|
-| 128 | 4 ms | 2.3 ms | 8,000 | 40 MiB | 0.3 |
-| 256 | 4 ms | 2.2 ms | 6,800 | 64 MiB | 0.3 |
-| 512 | 10 ms | 3.2 ms | 6,100 | 114 MiB | 0.5 |
-| 640 | 6.4 / 6.0 / 7.1 ms | 4.0 to 4.2 ms | 9,900 | 137 MiB | 0.6 |
-| 768 | 5 / 5 / 5 ms | 3.8 to 3.9 ms | 7,300 | 161 MiB | 0.7 |
-| 896 | 7.5 / 7.5 / 5 ms | 4.2 ms | 6,900 | 184 MiB | 0.8 |
-| 1024 | 7.5 / 7.5 / 7.5 ms | 4.9 to 5.0 ms | 6,900 | 210 MiB | 0.9 |
-| 1280 | **25** / 15 ms | 10.3 / 8.7 ms | 9,400 / 9,900 | 280 / 269 MiB | 1.4 |
-| 1536 | **25** / **22.8** ms | 10.6 / 13.1 ms | 5,800 / 7,500 | 336 / 344 MiB | 1.8 |
-| 1792 | **25** / **25** ms | 17.1 / 16.4 ms | 5,800 / 6,500 | 404 / 398 MiB | 2.0 |
-
-- **The tick time still breaks first**, on the one thread of the simulation. From 1,280 players on the bots take 3 to 4 of
-  the 8 cores, so part of that may be the machine. All bots got in and stayed, up to 1,792.
-- No tick of the three runs to 1,024 players took more than 9.1 ms, also while 128 joined at once. In the run up to 512
-  players a single one took 25 ms.
-- With everybody at one spot 1,024 players hold too: p99 10 ms, 11,800 bytes/s, p99 14,000. That is one run.
-- At 896 players the snapshots take half of the tick (2.1 ms), interest 1.0 ms, receiving 0.6 ms.
-- Not measured: two machines, Linux or Windows, a link with delay or loss, real players, more than a minute.
+1,024 players on an Apple M3, measured with bots on the same machine: tick p99 7.5 to 10 ms of 16.6, 6,900 to 7,800 bytes
+a second for each client, 210 MiB. At 1,280 players the tick time breaks. All runs, the scenario and what was not measured
+are in [scaling.md](scaling.md).
 
 ## 1. What can be tested now
 
@@ -47,7 +26,7 @@ players it is one run, from 640 to 1,024 three, above that two.
 | Start of the layer and the DLL, then the acceptance run of M2 | Windows, the game, a layer | #106, #109 and the spikes #15, #16, #17, #26; then #29 to #47 one after the other |
 | Two players in one world | The run above works | #78 to #83, #88, #89 (D1, the MVP) |
 | A server of your own: follow the [guide](../guide/server-owner-guide.md), open UDP and TCP, connect from outside | Any machine with a public address | ADR-0041 in practice |
-| Load of one server: `sixm-bot --load-test` | Two machines, so the bots do not take the time of the server. The driver starts the server itself, so it needs a way to load one that runs elsewhere first | #189 |
+| Load of one server: `sixm-bot --load-test` | Two machines, so the bots do not take the time of the server. The driver starts the server itself, so it needs a way to load one that runs elsewhere first | Whether [scaling.md](scaling.md) holds on other machines |
 | Load of the central services for 30 minutes, by hand | PostgreSQL | #192 |
 | Restore of a real backup | A deployed instance | #179 |
 
@@ -76,9 +55,6 @@ server (#411), and in the launcher deleting the account (#410) and reporting a s
 What is left of track A:
 
 - #183: recorded movement instead of a script; there are no recordings yet.
-- #184: the allocation run at 128 bots, the cost of measuring, and a check with `perf` on Linux.
-- #188 is not worth it now: the next cost, receiving, takes 0.7 ms of the 16.6 at 1,024 players.
-- #189 the curve on two machines, #190 `quinn` or not.
 - #430: the release workflow has not run with the new build profile yet.
 - [optimization.md](optimization.md) is done. It says what came out, and what is left for a server that has to carry more.
 
@@ -90,7 +66,6 @@ Waiting for something else:
 - #145 to #149, #152, #154, #156, #157: the compositor in the game, after spike #20.
 - #24, #195 to #197, #199: a Linux computer with the game.
 - #48, #49: measurements in the game.
-- #181, #182, #191: the code is merged; the numbers come from #189.
 
 ## 3. Decisions only the owners can make
 

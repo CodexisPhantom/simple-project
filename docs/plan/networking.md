@@ -119,8 +119,8 @@ The whole QUIC packet must fit the smallest path MTU we accept, 1280 bytes for I
 ```
 
 `MAX_DATAGRAM_PAYLOAD = 1152` bytes (1200 minus 48 held back for a future extension), clamped at
-runtime to `quinn`'s negotiated `max_datagram_size()`. `TARGET_DATAGRAM_PAYLOAD = 640` bytes (initial,
-tune in M9): a snapshot for a full interest set is emitted as several datagrams sharing one header and
+runtime to `quinn`'s negotiated `max_datagram_size()`. `TARGET_DATAGRAM_PAYLOAD = 640` bytes (initial;
+not varied in M9, a link with real loss decides): a snapshot for a full interest set is emitted as several datagrams sharing one header and
 one baseline, so losing one datagram costs a fraction of the state instead of all of it. At the
 128-player sizing of §10 a full snapshot is 938 B, i.e. two datagrams.
 
@@ -747,8 +747,8 @@ and sends it to the client in `Welcome`. One source per number: build data caps,
 
 | Setting | Initial value | Where the number comes from |
 |---|---|---|
-| `n_ped` | 64 | the 128-player bandwidth sizing of §10 (938 B per snapshot fits two datagrams); the game's own render limit from M2 caps it. Initial, tune in M9 |
-| `n_vehicle` | 16 | same sizing; the D1 scenario needs 3. Initial, tune in M9 |
+| `n_ped` | 64 | the 128-player bandwidth sizing of §10 (938 B per snapshot fits two datagrams); the game's own render limit from M2 caps it. Kept by the load test ([scaling.md](scaling.md)); M2 may lower it |
+| `n_vehicle` | 16 | same sizing; the D1 scenario needs 3. Kept, as above |
 | `cell_size_m` | 100 | a tenth of a typical 500 m view distance, so a nearest-N query touches 3×3 = 9 cells |
 | `hysteresis` | 1.2 | enter at radius `r`, leave at `1.2 r`: an entity at the boundary cannot flap under noise |
 
@@ -810,9 +810,8 @@ tick. Measured on a development machine (Apple silicon, one core, not the refere
 | `interest_select_2048` | 2 048 entities over 700 m | 13 µs | 0.29 ms |
 | `interest_select_2048_crowded` | 2 048 within 100 m, three in four in another bucket | 21 µs | 0.46 ms |
 
-The share of the tick with 128 real sessions comes from the step-up run of M9-003; `n_ped` and
-`n_vehicle` stay initial until then, because bandwidth and the render limit of the game bound them, not
-this cost.
+With 128 real sessions the whole interest step takes 0.45 ms of a tick, with 1 024 it takes 1.2 to 1.3 ms
+([scaling.md](scaling.md)). It does not bound `n_ped` and `n_vehicle`; the render limit of the game will.
 
 ## 9. Interpolation on the observer
 
@@ -888,7 +887,7 @@ Server at 8 players: egress 31.8 KB/s, ingress 11.5 KB/s,
 The ≤ 200 B/s control allowance covers `TimeSync` (1 Hz), `Environment` (§4.1: join, changes, 30 s
 heartbeat), joins/leaves, seats and `EntitySpawned`/`EntityExit`, amortized over a second. A join
 burst (eight spawns at roughly 30 B each) transiently exceeds it; the allowance is a sustained-rate
-budget (*initial, tune in M9*), not a per-second hard cap, and the reliable stream absorbs the burst.
+budget (*initial*; the load test does not count the control stream), not a per-second hard cap, and the reliable stream absorbs the burst.
 
 That fits any home link, so the D1 test runs over a simulated 100 ms / 1 % loss link without ever
 touching the loss path.
@@ -913,10 +912,10 @@ Downstream per client                                  ≈ 20 090 B/s ≈ 160 kb
 | 64 | 20 090 B/s | 1 434 B/s | 1.29 MB/s ≈ 10.3 Mbit/s | 92 KB/s ≈ 0.7 Mbit/s |
 | 128 | 20 090 B/s | 1 434 B/s | 2.57 MB/s ≈ 20.5 Mbit/s | 180 KB/s ≈ 1.4 Mbit/s |
 
-The 64 and 128 rows are **initial, tune in M9**: they assume every ped and vehicle in range moves on
+The 64 and 128 rows are an upper bound: they assume every ped and vehicle in range moves on
 every snapshot, no scripting traffic (M6 adds state bags and events), and 100 % of clients at full
-interest. The M9 load test steps players up until one of these budgets breaks and publishes the curve
-next to `fivem-baseline.md`.
+interest. The load test measured 8 000 B/s per client at 128 players, p99 11 700, and 14 000 B/s at p99 with
+everybody at one spot ([scaling.md](scaling.md)).
 
 Server CPU share for this, initial: 128 clients × 80 records × 20 Hz = 205 k records/s of encoding and
 per-client copy at ≤ 100 ns each = 20.5 ms per second, ≈ 2 % of a core, plus the 30 Hz tick (bench
@@ -932,7 +931,7 @@ Levers if M9 says the budget is wrong, in order: lower `n_ped` (linear), drop re
 
 ### 10.4 The ceiling
 
-`budget_bytes_per_s` (*initial 20 480, tune in M9*) bounds the datagrams of one client. `sixm-sync::budget`
+`budget_bytes_per_s` (20 480, kept by the load test: no run to 1 280 players dropped a record) bounds the datagrams of one client. `sixm-sync::budget`
 counts what the simulation hands to the link, without the overhead of QUIC and UDP. Messages of the
 control stream are not in it: they must arrive, and have limits of their own.
 
@@ -1469,7 +1468,7 @@ struct with pointers plus an ECS archetype set, is the concrete reason for SoA i
 **Per-client encoder state:** 2 × `MAX_DATAGRAM_PAYLOAD` scratch = 2 304 B, plus a `BaselineRing` of 32
 snapshots × up to 80 entries × 24 B ≈ 61 KB: 64 peds of 20 B and 16 vehicles of 36 B, kept as wire codes.
 At 128 clients that is ≈ 8 MB of baseline history, the dominant server RAM cost of this design, which is
-why the ring is 32 and not 128 (initial, tune in M9).
+why the ring is 32 and not 128 (initial; a link with a long delay decides).
 
 **Handshake bytes on the wire** (developer mode, no token):
 
@@ -1767,7 +1766,7 @@ in M9" and a regression fails review.
 | 4 | What are the real maximum speeds per movement state and per vehicle class in 1.0.2.1? | M2 measurement | `Limits` in `SyncConfig` changes; a wrong value causes false take-backs, not corruption |
 | 5 | Does the game move a remote entity cleanly when its transform is written every tick, or does it need native smoothing? | M2, confirmed in M4 | the interpolation output gains a smoothing layer and the D1 error term moves into the game-side share |
 | 6 | What jitter and loss do consumer links actually show, and does a 100 ms buffer hold at p99? | M4 with a simulated link, then M9 on the real internet | `interp_delay_ms` widens up to 250 ms, or the snapshot rate rises |
-| 7 | Is 160 kbit/s downstream per client the right ceiling at 128 players? | M9 load test | lower N or the snapshot rate; §10.3 is recomputed |
+| 7 | Is 160 kbit/s downstream per client the right ceiling at 128 players? | M9 load test: yes, p99 is 94 kbit/s at 128 players and 112 with everybody at one spot ([scaling.md](scaling.md)) | lower N or the snapshot rate; §10.3 is recomputed |
 | 8 | How is the server's TLS identity established: pinned self-signed certificate in the launcher, ACME, or a certificate issued by the central services? | `security.md` owner, needed by M3 step 7 | the handshake's transport step and the launcher's pin store change; `Hello` and everything above it do not |
 | 9 | How much does one client's handle table churn, i.e. how often does a 4-bit generation wrap? | M4 with a busy scenario | either more handle bits (18/14 split) or forced full-state resends |
 | 10 | Does the 30 Hz echo really help reconciliation, or does 20 Hz feel the same? | M4 rubber-banding measurement | the echo drops to 20 Hz, saving 0.4 KB/s upstream per client |
