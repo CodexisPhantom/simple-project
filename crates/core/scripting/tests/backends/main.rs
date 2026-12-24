@@ -113,7 +113,7 @@ fn payload(fields: &[(&str, i64)]) -> Payload {
     let fields = fields.iter();
     Payload {
         fields: fields
-            .map(|(name, value)| ((*name).to_owned(), Scalar::Int(*value)))
+            .map(|(name, value)| ((*name).into(), Scalar::Int(*value)))
             .collect(),
     }
 }

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use mlua::{MultiValue, Value};
+use mlua::Value;
 use sixm_common::logging::Throttle;
 use sixm_resources::ResourceName;
 use sixm_resources::manifest::CommandDecl;
@@ -22,6 +22,7 @@ use crate::generated::types::{
     CommandId, ErrorKind, HandlerId, HostError, Payload, PlayerId, Scalar, Vector3,
 };
 use crate::running::Running;
+use crate::scheduler::Arguments;
 use crate::scheduler::Scheduler;
 use crate::typed::Signature;
 
@@ -205,8 +206,10 @@ impl LocalCommands {
             }
         }
         let args = read(command.args.fields(), rest).and_then(|args| {
+            let args = args.into_iter().map(|(name, value)| (name.into(), value));
+            let args: Vec<_> = args.collect();
             let checked = command.args.check(&args)?;
-            let names = command.args.fields().iter().map(|field| field.name.clone());
+            let names = command.args.names().iter().cloned();
             let named = names.zip(checked);
             let fields = named.filter_map(|(name, value)| Some((name, value?)));
             Ok(Payload {
@@ -236,7 +239,7 @@ impl LocalCommands {
             let source = source.map_or(Ok(Value::Nil), |player| player.into_script(&lua))?;
             let args = args.into_script(&lua)?;
             let line = Value::String(lua.create_string(line)?);
-            let arguments = MultiValue::from_vec(vec![source, args, line]);
+            let arguments = Arguments::Three([source, args, line]);
             Ok(vec![(function, arguments)])
         };
         let runs = make().map_err(too_much)?;

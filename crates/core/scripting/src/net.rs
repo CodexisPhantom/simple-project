@@ -67,7 +67,7 @@ pub enum Received {
 /// An event that passed, for the handlers of `resource`.
 pub(crate) struct Passed {
     pub(crate) resource: ResourceId,
-    pub(crate) event: String,
+    pub(crate) event: Arc<str>,
     pub(crate) payload: Payload,
 }
 
@@ -346,7 +346,7 @@ impl NetEvents {
     ) -> HostResult<Receipt> {
         let mut state = self.state();
         let (id, schema) = find(&state, caller, event)?;
-        let payload = self.encode(event, schema, payload)?;
+        let mut payload = self.encode(event, schema, payload)?;
         let rate = *schema.rate();
         let mut receipt = Receipt {
             accepted: 0,
@@ -364,7 +364,11 @@ impl NetEvents {
             let message = ControlMessage::NetEvent {
                 resource: caller.id().0,
                 event: id.0,
-                payload: payload.clone(),
+                // Only one client is the target, which gets the bytes themselves.
+                payload: match target {
+                    Some(_) => std::mem::take(&mut payload),
+                    None => payload.clone(),
+                },
             };
             let to = Some(client);
             state.outbox.push(Outgoing { to, message });
@@ -495,8 +499,8 @@ impl NetEvents {
         }
         Ok(Passed {
             resource,
-            event: name.to_owned(),
-            payload: typed::decoded(found.schema.fields(), &checked),
+            event: Arc::clone(found.schema.shared_name()),
+            payload: typed::decoded(found.schema, &checked),
         })
     }
 
@@ -563,8 +567,8 @@ impl NetEvents {
                 let checked = checked.ok()?;
                 declared.registered[event.0 as usize].then(|| Passed {
                     resource: *id,
-                    event: schema.name().to_owned(),
-                    payload: typed::decoded(schema.fields(), &checked),
+                    event: Arc::clone(schema.shared_name()),
+                    payload: typed::decoded(schema, &checked),
                 })
             }
             _ => None,

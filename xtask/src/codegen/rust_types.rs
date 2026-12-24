@@ -71,10 +71,14 @@ fn render_plain(source: &Source<'_>, definition: &TypeDef) -> String {
     match &definition.shape {
         Shape::Alias(ty) => format!("{derive}pub struct {name}(pub {});\n", rust_type(ty)),
         Shape::Record(_) => {
-            let fields = lines(|it| {
+            let mut fields = lines(|it| {
                 let ty = it.ty.as_ref().map(rust_type).unwrap_or_default();
                 format!("    pub {}: {ty},\n", snake(&it.name))
             });
+            // The names of an event's fields are those of its manifest, shared instead of copied.
+            if definition.name == "payload" {
+                fields = fields.replace("(String,", "(std::sync::Arc<str>,");
+            }
             format!("{derive}pub struct {name} {{\n{fields}}}\n")
         }
         _ => {

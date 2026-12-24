@@ -29,6 +29,7 @@ use crate::net::{NetEvents, Outgoing, Passed, Received};
 use crate::profiler::{Profiler, ResourceProfile};
 use crate::resources::{LocalResources, Order};
 use crate::running::{Resource, Running};
+use crate::scheduler::Arguments;
 use crate::scheduler::{Entry, Scheduler, Work};
 use crate::state_bag::{LocalBags, Refusal};
 use crate::vm::{Code, Outcome, Vm};
@@ -286,7 +287,7 @@ impl LuaHost {
     /// Tells the resources that run what another one did.
     fn announce(&mut self, event: &str, resource: &ResourceName) {
         let name = Scalar::Text(resource.to_string());
-        let fields = vec![("resource".to_owned(), name)];
+        let fields = vec![("resource".into(), name)];
         let payload = Payload { fields };
         for Resource { vm, caller } in self.running.all() {
             if let Err(error) = self.served.events.fire(&caller, event, &payload, None) {
@@ -433,13 +434,13 @@ impl LuaHost {
         let mut budget = TickBudget::new(number, self.config.slice(self.side));
         let scheduler = Arc::clone(&self.served.timers);
         let now = scheduler.begin();
-        while let Some(entry) = scheduler.next() {
+        while let Some(mut entry) = scheduler.next() {
             // Asked first, or a timeout would become a thread for nothing.
             if !budget.asks_room() {
                 scheduler.put_back(entry);
                 break;
             }
-            self.run_entry(&mut budget, &entry);
+            self.run_entry(&mut budget, &mut entry);
         }
         scheduler.end();
         let is_due = |last| now.0 - last >= TELL_DROPS_EVERY_US;
@@ -458,12 +459,12 @@ impl LuaHost {
     pub(crate) fn go_on(
         &self,
         budget: &mut TickBudget,
-        entry: &Entry,
+        entry: &mut Entry,
     ) -> std::result::Result<(Outcome, MultiValue), Stopped> {
         let Some(Resource { vm, caller }) = self.running.get(entry.resource) else {
             return Ok((Outcome::Finished, MultiValue::new()));
         };
-        let mut arguments = MultiValue::new();
+        let mut arguments = Arguments::Nothing;
         let scheduler = &self.served.timers;
         vm.threads().at_tick(budget.number());
         // Raising that error in the state and reading it back would be most of what a dropped run
@@ -473,11 +474,11 @@ impl LuaHost {
             let error = HostError::new(ErrorKind::BudgetExceeded, why);
             return Err(Stopped::NoRoom(Box::new(vm.host_error(&error))));
         }
-        let thread = match &entry.work {
+        let thread = match &mut entry.work {
             Work::Thread(thread) => Ok(thread.clone()),
             Work::Timeout(handler) => caller.thread(*handler),
             Work::Handler(function, values) => {
-                arguments.clone_from(values);
+                arguments = std::mem::take(values);
                 caller.thread_of(function)
             }
         };
