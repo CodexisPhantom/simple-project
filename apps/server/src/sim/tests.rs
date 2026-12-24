@@ -392,6 +392,21 @@ impl Bot {
     }
 }
 
+/// Where the last link was found only says where to look first.
+#[test]
+fn a_link_is_found_wherever_the_last_one_was() {
+    let mut links = [3_u16, 0, 2].map(|id| (ClientId(id), id));
+    let mut at = 0;
+    for id in [3, 3, 0, 2, 3, 2, 0] {
+        assert_eq!(
+            find_from(&mut links, &mut at, ClientId(id)),
+            Some(&mut { id })
+        );
+    }
+    assert_eq!(find_from(&mut links, &mut at, ClientId(1)), None);
+    assert_eq!(find_from(&mut links, &mut at, ClientId(3)), Some(&mut 3));
+}
+
 /// Each step begins where the one before ended, so all that can be missing is before the first.
 #[test]
 fn every_step_of_a_tick_is_measured_once() {
