@@ -32,7 +32,7 @@ them ended before 1024 players, and a fourth at its start, because one bot could
   18,000 bytes/s), and memory is far from it.
 - With everybody at one spot 512 players hold too: p99 10 ms, 13,600 bytes/s, p99 18,000. More were not tried.
 - At 896 players the snapshots take two thirds of the tick (6.1 ms), interest 1.3 ms, receiving 1.0 ms.
-- Single ticks of 80 to 90 ms come up now and then. The cause is not known.
+- Single ticks of up to 100 ms come up while many players join at once ([optimization.md](optimization.md), 2).
 - Not measured: two machines, Linux or Windows, a link with delay or loss, real players, more than a minute.
 
 ## 1. What can be tested now
@@ -80,6 +80,7 @@ What is left of track A:
 - #418: one lost datagram of a snapshot can make others freeze. A bug, and worth fixing before two people play over the
   internet.
 - #422: now and then one player's connection times out when hundreds join at once.
+- [optimization.md](optimization.md) is the plan for speed and memory (#425 to #442), with the cause of #422.
 
 Waiting for something else:
 
