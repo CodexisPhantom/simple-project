@@ -23,7 +23,7 @@
 //!
 //! # Depends on
 //! `sixm-proto` for the default port and `sixm-security` for signatures; `base64`, `serde`, `serde_json`, `toml`, `semver`, `time`, `uuid`,
-//! `tracing`, `thiserror` and `sha2`; `zip` and `windows-sys` with `install`. Every module builds on
+//! `tracing`, `thiserror` and `sha2`; `zip`, `windows-sys` and on Linux `zbus` with `install`. Every module builds on
 //! every system (ADR-0026).
 //!
 //! # Entry points
