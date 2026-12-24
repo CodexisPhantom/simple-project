@@ -45,12 +45,12 @@ jobs:
         system: [windows-x64, linux-x64]
         include:
           - system: windows-x64
-            runner: avrea-windows-latest-2-vcpu
+            runner: windows-latest
             target: x86_64-pc-windows-msvc
             # The linker writes a hash where it would write the time.
             flags: --config target.x86_64-pc-windows-msvc.rustflags=["-Clink-arg=/Brepro"]
           - system: linux-x64
-            runner: avrea-ubuntu-latest-2-vcpu
+            runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             flags: ""
     steps:
@@ -96,7 +96,7 @@ jobs:
   sign:
     name: sign (${{ inputs.channel }})
     needs: build
-    runs-on: avrea-ubuntu-latest-2-vcpu
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     # Holds the release key, and lets a job have it once a maintainer has approved it (ADR-0027).
     environment: release
