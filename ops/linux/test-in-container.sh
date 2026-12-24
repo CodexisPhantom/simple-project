@@ -37,12 +37,12 @@ info() {
 players_are() { info | grep "\"players_online\":$1," > /dev/null; }
 
 mkdir /tmp/guide
-tar -xzf sixm-server-*-linux.tar.gz -C /tmp/guide --wildcards '*/server-owner-guide.md'
-guide=$(echo /tmp/guide/*/server-owner-guide.md)
+tar -xzf sixm-server-*-linux.tar.gz -C /tmp/guide --wildcards '*/server/install-linux.md'
+guide=$(echo /tmp/guide/*/server/install-linux.md)
 # Runs the commands of one section of the guide, as the package has it.
 step() {
     local commands
-    commands=$(awk -v title="### $1" \
+    commands=$(awk -v title="## $1" \
         '/^##/ { here = $0 == title } here && /^```/ { code = !code; next } here && code' "$guide")
     [ -n "$commands" ] || fail "the guide has no commands for $1"
     printf '\n=== %s ===\n%s\n---\n' "$1" "$commands"
