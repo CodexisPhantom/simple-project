@@ -65,6 +65,14 @@ pub struct InterestConfig {
     pub every_ticks: u32,
     /// How long an entity is left out that the client could not make appear.
     pub exclude_ticks: u32,
+    /// An entity no farther than this is in every snapshot, in metres.
+    pub full_rate_m: f32,
+    /// One farther than this is not, nor one that is not among the `full_rate_count` nearest.
+    pub far_m: f32,
+    /// How many of the nearest are in every snapshot, if they are within `far_m`.
+    pub full_rate_count: usize,
+    /// Those others are in every `far_every`th snapshot. 1 sends everybody in every one.
+    pub far_every: u16,
 }
 
 impl Default for InterestConfig {
@@ -74,6 +82,10 @@ impl Default for InterestConfig {
             hysteresis: 1.2,
             every_ticks: 6,
             exclude_ticks: 300,
+            full_rate_m: 15.0,
+            far_m: 30.0,
+            full_rate_count: 16,
+            far_every: 2,
         }
     }
 }

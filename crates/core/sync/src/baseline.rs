@@ -118,13 +118,46 @@ impl BaselineRing {
     /// The baseline of the next snapshot: the newest one the client acked. `None` when all of
     /// those left the ring, and then the next snapshot has to be full.
     pub fn newest_acked(&self) -> Option<SnapshotSeq> {
+        self.acked().next()
+    }
+
+    /// The baseline of the snapshot `next` of a client that is sent some entities with every
+    /// `every`th one only: the newest it acked a multiple of `every` back, which holds those that
+    /// `next` does. Without one, the newest it acked.
+    pub fn newest_acked_like(&self, next: SnapshotSeq, every: u16) -> Option<SnapshotSeq> {
+        let alike = self.acked().find(|&seq| is_alike(seq, next, every));
+        alike.or_else(|| self.newest_acked())
+    }
+
+    fn newest_first(&self) -> impl Iterator<Item = &Snapshot> {
         let (newer, older) = self.snapshots.split_at(self.next);
-        newer
-            .iter()
-            .rev()
-            .chain(older.iter().rev())
-            .find(|snapshot| snapshot.acked)?
-            .seq
+        newer.iter().rev().chain(older.iter().rev())
+    }
+
+    /// The acked snapshots, newest first.
+    fn acked(&self) -> impl Iterator<Item = SnapshotSeq> + '_ {
+        self.newest_first()
+            .filter(|snapshot| snapshot.acked)
+            .filter_map(|snapshot| snapshot.seq)
+    }
+
+    /// Whether a record of `handle` for the snapshot `next` is worth sending out of its turn: its
+    /// baseline holds the entity, or no snapshot like `next` is on its way with it, because a
+    /// second record in full would say nothing new before the first is acked. One that is older
+    /// than the newest ack is not on its way any more: it got lost.
+    pub(crate) fn is_ready(
+        &self,
+        handle: EntityHandle,
+        next: SnapshotSeq,
+        baseline: Option<SnapshotSeq>,
+        every: u16,
+    ) -> bool {
+        let baseline = baseline.and_then(|seq| self.baseline(seq));
+        let on_the_way = self.newest_first().take_while(|snapshot| !snapshot.acked);
+        baseline.is_some_and(|snapshot| snapshot.holds(handle))
+            || !on_the_way
+                .filter(|snapshot| snapshot.seq.is_some_and(|seq| is_alike(seq, next, every)))
+                .any(|snapshot| snapshot.holds(handle))
     }
 
     /// The snapshot `seq`, `None` when it is not in the ring.
@@ -153,6 +186,11 @@ impl BaselineRing {
             + self.parts.capacity() * size_of::<SnapshotParts>()
             + self.snapshots.iter().map(entries).sum::<usize>()
     }
+}
+
+/// Whether `seq` is a multiple of `every` snapshots before `next`.
+fn is_alike(seq: SnapshotSeq, next: SnapshotSeq, every: u16) -> bool {
+    next.0.wrapping_sub(seq.0).is_multiple_of(every.max(1))
 }
 
 /// `entries` never grows past what it was created with.
@@ -201,6 +239,11 @@ impl Snapshot {
             EntityKind::Vehicle => Codes::Vehicle(self.vehicle(handle)?),
         };
         Some(codes.state())
+    }
+
+    fn holds(&self, handle: EntityHandle) -> bool {
+        self.peds.iter().any(|ped| ped.handle == handle)
+            || self.vehicles.iter().any(|vehicle| vehicle.handle == handle)
     }
 
     pub(crate) fn ped(&self, handle: EntityHandle) -> Option<PedCodes> {

@@ -702,6 +702,8 @@ fn a_crowd_with_vehicles_is_sent_the_bytes_it_was() {
         ..PlayersConfig::default()
     };
     config.snapshot.datagram_payload = 420;
+    // Who is sent less often is not what these bytes are about.
+    config.interest.far_every = 1;
     let mut server = Server::with(config);
     let mut clients: Vec<_> = (1..=40).map(|session| server.join(session, 2)).collect();
     for (index, client) in clients.iter_mut().enumerate() {
@@ -748,4 +750,106 @@ fn a_crowd_with_vehicles_is_sent_the_bytes_it_was() {
     }
     println!("{snapshots} snapshot datagrams, hash {hash:#018x}");
     assert_eq!((snapshots, hash), (28_271, 0x47b2_7b79_4e54_5e08));
+}
+
+/// A player, and peds that stand still `distances` metres along the x axis from it.
+fn with_peds(distances: impl IntoIterator<Item = f32>) -> (Server, Vec<Client>, Vec<EntityId>) {
+    let mut server = Server::new();
+    let clients = vec![server.join(1, 1)];
+    let world = server.world.world_mut();
+    let spawn = |x| {
+        world
+            .spawn(EntityKind::Ped, 1, [x, 0.0, 0.0], 0.0, 0)
+            .expect("room")
+    };
+    let peds = distances.into_iter().map(spawn).collect();
+    (server, clients, peds)
+}
+
+/// The tick of the state a client has of `entity`, and its place on the x axis.
+fn shown(client: &Client, entity: EntityId) -> (Tick, f32) {
+    let mut known = client.replica.remote();
+    let known = known.find(|it| it.entity == entity).expect("known");
+    let (tick, state) = known.state.expect("shown");
+    (tick, position(&state)[0])
+}
+
+/// Within 15 m every snapshot has an entity, farther out it does if it is one of the 16 nearest
+/// and within 30 m, and every second one has the others.
+#[test]
+fn those_far_away_are_sent_half_as_often() {
+    let at_20_m = (0..18).map(|index| 20.0 + index as f32 * 0.1);
+    let distances = [5.0].into_iter().chain(at_20_m).chain([40.0]);
+    let (mut server, mut clients, peds) = with_peds(distances);
+    server.ticks(30, &mut clients);
+
+    let mut last: Vec<_> = peds.iter().map(|&ped| shown(&clients[0], ped).0).collect();
+    let mut heard = vec![0; peds.len()];
+    for _ in 0..60 {
+        server.tick(&mut clients, |_, _| false);
+        for (index, &ped) in peds.iter().enumerate() {
+            let tick = shown(&clients[0], ped).0;
+            heard[index] += u32::from(tick != std::mem::replace(&mut last[index], tick));
+        }
+    }
+    // 60 ticks are 40 snapshots. The very near one and 15 at 20 m are the 16 nearest.
+    let expected: Vec<u32> = (0..peds.len())
+        .map(|index| if index < 16 { 40 } else { 20 })
+        .collect();
+    assert_eq!(heard, expected);
+}
+
+/// One that comes near is then in every snapshot, and in full only in the first it was not in
+/// before: the others have it in their baseline.
+#[test]
+fn a_change_of_rate_costs_one_record_in_full() {
+    let (mut server, mut clients, _) = with_peds([-5.0, 35.0]);
+    server.ticks(30, &mut clients);
+
+    // 9 m towards the second one, which stays within 15 m of the first.
+    clients[0].step = 0.1;
+    let mut sizes = Vec::new();
+    for _ in 0..90 {
+        server.tick(&mut clients, |_, bytes| {
+            if snapshot(bytes).is_some() {
+                sizes.push(bytes.len());
+            }
+            false
+        });
+    }
+    // 11 bytes of header and 3 for each that did not change.
+    let in_full = sizes.iter().filter(|&&size| size > 11 + 2 * 3).count();
+    assert_eq!(in_full, 1, "{sizes:?}");
+    assert_eq!(sizes[..2], [17, 14], "one far at first: {sizes:?}");
+    assert!(sizes[sizes.len() - 10..].iter().all(|&size| size == 17));
+}
+
+/// Deltas against a baseline of the same turn, whatever is lost.
+#[test]
+fn those_far_away_are_shown_where_they_are_under_loss() {
+    let start = [5.0, 20.0, 35.0, 40.0, 60.0, 80.0];
+    let (mut server, mut clients, peds) = with_peds(start);
+    let mut random = dice(0x2545_F491);
+    for tick in 1..=600 {
+        let now = server.now;
+        for (&ped, x) in peds.iter().zip(start) {
+            // They come and go across the 30 m, and stop for the last second and more.
+            let phase = tick.min(500) % 100;
+            let claim = StateClaim {
+                position: Some([x + phase.min(100 - phase) as f32 * 0.2, 0.0, 0.0]),
+                ..StateClaim::default()
+            };
+            server
+                .world
+                .world_mut()
+                .apply(ped, &claim, now)
+                .expect("live");
+        }
+        server.tick(&mut clients, |_, _| tick <= 500 && random(10) == 0);
+    }
+    for &ped in &peds {
+        let real = server.world.world().position(ped).expect("live")[0];
+        let (_, there) = shown(&clients[0], ped);
+        assert!((there - real).abs() < 0.02, "{there} instead of {real}");
+    }
 }

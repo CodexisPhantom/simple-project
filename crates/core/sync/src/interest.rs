@@ -48,6 +48,8 @@ pub struct InterestSet {
     members: Vec<EntityId>,
     /// The members with their names, so that no snapshot has to look them up.
     named: Vec<(EntityId, Option<EntityHandle>)>,
+    /// By place in `members`: whether it is one of those sent less often.
+    is_far: Vec<bool>,
     /// The set being built, then the one before.
     other: Vec<EntityId>,
     diff: InterestDiff,
@@ -70,6 +72,7 @@ impl InterestSet {
             n_vehicle: snapshot.n_vehicle,
             members: Vec::with_capacity(room),
             named: Vec::with_capacity(room),
+            is_far: Vec::with_capacity(room),
             other: Vec::with_capacity(room),
             diff: InterestDiff {
                 entered: Vec::with_capacity(room),
@@ -100,6 +103,13 @@ impl InterestSet {
     /// [`announce`](Self::announce). `None` for one it was not told about.
     pub fn named(&self) -> &[(EntityId, Option<EntityHandle>)] {
         &self.named
+    }
+
+    /// By place in [`members`](Self::members), whether the entity is far enough away to be left out
+    /// of some snapshots, as of the last [`select`](Self::select). What the client is involved with
+    /// never is.
+    pub fn is_far(&self) -> &[bool] {
+        &self.is_far
     }
 
     /// Leaves `entity` out from the next selection on, for as long as the configuration says: the
@@ -137,6 +147,7 @@ impl InterestSet {
         self.other
             .extend(self.nearest.iter().map(|found| found.entity));
         std::mem::swap(&mut self.members, &mut self.other);
+        self.rate(world, viewer);
 
         self.diff.entered.clear();
         self.diff.left.clear();
@@ -196,6 +207,47 @@ impl InterestSet {
             }
             self.named.push((entity, handle));
         }
+    }
+
+    /// Says who of the new set is far, while `other` and `is_far` still are the set before.
+    ///
+    /// One that had the full rate keeps it up to the hysteresis factor farther out, as a member
+    /// keeps its place: each way back costs a record in full.
+    fn rate(&mut self, world: &World, viewer: &PlayerRecord) {
+        let focus = viewer.focus_point(world);
+        let closer = self.config.hysteresis.max(1.0).powi(2);
+        let was_full = |entity| {
+            let place = self.other.iter().position(|&other| other == entity);
+            place.is_some_and(|place| self.is_far.get(place) == Some(&false))
+        };
+        // The nearest again, by the distance that decides their rate.
+        self.ranked.clear();
+        for found in &self.nearest {
+            let Some(position) = world.position(found.entity) else {
+                continue;
+            };
+            let square: f32 = (0..3)
+                .map(|axis| (position[axis] - focus[axis]).powi(2))
+                .sum();
+            let bonus = if was_full(found.entity) { closer } else { 1.0 };
+            self.ranked.push(Neighbor {
+                entity: found.entity,
+                distance_sq: square / bonus,
+            });
+        }
+        self.ranked.sort_unstable();
+        let full = self.config.full_rate_m.powi(2);
+        let far = self.config.far_m.powi(2);
+        let count = self.config.full_rate_count;
+        let is_far = |entity: &EntityId| {
+            let rank = self.ranked.iter().position(|near| near.entity == *entity);
+            rank.is_some_and(|rank| {
+                let square = self.ranked[rank].distance_sq;
+                square > full && (square > far || rank >= count)
+            })
+        };
+        self.is_far.clear();
+        self.is_far.extend(self.members.iter().map(is_far));
     }
 
     /// The client's ped, everything it simulates, and the vehicle it sits in with all aboard:
