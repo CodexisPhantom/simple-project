@@ -9,30 +9,34 @@ The launcher, the server, scripting and the central services are written, with t
 **Nothing has run in the game or been used by hand on a Windows computer yet.** Most open issues wait for exactly that:
 their code is merged as "Part of #n", and what is missing is a run by hand.
 
-One server carries **768 players** on an Apple M3, measured with bots. The world has room for 2048 entities, players
+One server carries **1,024 players** on an Apple M3, measured with bots. The world has room for 2048 entities, players
 included.
 
 ### What one server carries
 
-Measured on 2026-12-24 on the code of #421: release builds, Apple M3 (8 cores, 16 GB), **server and bots on the same
-machine**, loopback, scripted movement spread over the map, 12 s per step. From 640 players on every run is listed. One of
-them ended before 1024 players, and a fourth at its start, because one bot could not connect (#422).
+Measured on 2026-12-24 with everything in [optimization.md](optimization.md) done: release builds, Apple M3 (8 cores,
+16 GB), **server and bots on the same machine**, loopback, scripted movement spread over the map, 12 s per step. Up to 512
+players it is one run, from 640 to 1,024 three, above that two.
 
 | Players | Tick p99 (limit 16.6 ms) | Tick mean | Bytes/s per client, mean (limit 20,480 at p99) | Server memory (limit 8 GB) | Server cores |
 |---|---|---|---|---|---|
-| 128 | 4 ms | 2.5 ms | 12,600 | 63 MiB | 0.4 |
-| 256 | 5 ms | 3.2 ms | 10,600 | 107 MiB | 0.5 |
-| 512 | 7.5 ms | 4.7 ms | 10,000 | 194 MiB | 0.8 |
-| 640 | 7.5 / 10 / 10 ms | 5.8 to 6.1 ms | 13,000 | 244 MiB | 1.0 |
-| 768 | 12.5 / 12.5 / 12.5 ms | 6.8 to 7.0 ms | 11,400 | 290 MiB | 1.1 |
-| 896 | **25** / 12.5 / **25** ms | 8.8 to 9.5 ms | 11,100 | 337 MiB | 1.3 |
-| 1024 | **25** / **25** ms | 10.5 / 11.7 ms | 10,900 | 395 MiB | 1.5 |
+| 128 | 4 ms | 2.3 ms | 8,000 | 40 MiB | 0.3 |
+| 256 | 4 ms | 2.2 ms | 6,800 | 64 MiB | 0.3 |
+| 512 | 10 ms | 3.2 ms | 6,100 | 114 MiB | 0.5 |
+| 640 | 6.4 / 6.0 / 7.1 ms | 4.0 to 4.2 ms | 9,900 | 137 MiB | 0.6 |
+| 768 | 5 / 5 / 5 ms | 3.8 to 3.9 ms | 7,300 | 161 MiB | 0.7 |
+| 896 | 7.5 / 7.5 / 5 ms | 4.2 ms | 6,900 | 184 MiB | 0.8 |
+| 1024 | 7.5 / 7.5 / 7.5 ms | 4.9 to 5.0 ms | 6,900 | 210 MiB | 0.9 |
+| 1280 | **25** / 15 ms | 10.3 / 8.7 ms | 9,400 / 9,900 | 280 / 269 MiB | 1.4 |
+| 1536 | **25** / **22.8** ms | 10.6 / 13.1 ms | 5,800 / 7,500 | 336 / 344 MiB | 1.8 |
+| 1792 | **25** / **25** ms | 17.1 / 16.4 ms | 5,800 / 6,500 | 404 / 398 MiB | 2.0 |
 
-- **The tick time breaks first**, on the one thread of the simulation. Bandwidth stays below its limit (p99 16,000 to
-  18,000 bytes/s), and memory is far from it.
-- With everybody at one spot 512 players hold too: p99 10 ms, 13,600 bytes/s, p99 18,000. More were not tried.
-- At 896 players the snapshots take two thirds of the tick (6.1 ms), interest 1.3 ms, receiving 1.0 ms.
-- Single ticks of up to 100 ms come up while many players join at once ([optimization.md](optimization.md), 2).
+- **The tick time still breaks first**, on the one thread of the simulation. From 1,280 players on the bots take 3 to 4 of
+  the 8 cores, so part of that may be the machine. All bots got in and stayed, up to 1,792.
+- No tick of the three runs to 1,024 players took more than 9.1 ms, also while 128 joined at once. In the run up to 512
+  players a single one took 25 ms.
+- With everybody at one spot 1,024 players hold too: p99 10 ms, 11,800 bytes/s, p99 14,000. That is one run.
+- At 896 players the snapshots take half of the tick (2.1 ms), interest 1.0 ms, receiving 0.6 ms.
 - Not measured: two machines, Linux or Windows, a link with delay or loss, real players, more than a minute.
 
 ## 1. What can be tested now
@@ -73,18 +77,16 @@ What is left of track A:
 
 - #183: recorded movement instead of a script; there are no recordings yet.
 - #184: the allocation run at 128 bots, the cost of measuring, and a check with `perf` on Linux.
-- #186, #187: both steps are cheaper (snapshots 9.0 to 6.0 ms, interest 2.4 to 1.3 ms at 896 players), but not by the half
-  the issues ask for. More needs another layout of the grid, fewer records, another wire format or more threads.
-- #188 is not worth it now: the next cost, receiving, takes 1.0 ms of the 16.6.
+- #188 is not worth it now: the next cost, receiving, takes 0.7 ms of the 16.6 at 1,024 players.
 - #189 the curve on two machines, #190 `quinn` or not.
-- #418: one lost datagram of a snapshot can make others freeze. A bug, and worth fixing before two people play over the
-  internet.
-- #422: now and then one player's connection times out when hundreds join at once.
-- [optimization.md](optimization.md) is the plan for speed and memory (#425 to #442), with the cause of #422.
+- #430: the release workflow has not run with the new build profile yet.
+- [optimization.md](optimization.md) is done. It says what came out, and what is left for a server that has to carry more.
+
+#404, the public server list on GitHub Pages, updated by a GitHub Action every 30 minutes, can start: the repository is
+public.
 
 Waiting for something else:
 
-- #404, the public server list on GitHub Pages, updated by a GitHub Action every 30 minutes: when the repository is public.
 - #145 to #149, #152, #154, #156, #157: the compositor in the game, after spike #20.
 - #24, #195 to #197, #199: a Linux computer with the game.
 - #48, #49: measurements in the game.
@@ -92,7 +94,7 @@ Waiting for something else:
 
 ## 3. Decisions only the owners can make
 
-Before the repository is public:
+The repository is public since 2026-12-24. Still open from before:
 
 - Everybody whose code is in SixM agrees to the [license](decisions/0040-noncommercial-license.md), in writing. A lawyer
   reads it and says what counts as commercial, for example a server that takes donations.
@@ -124,7 +126,7 @@ Before a first release:
 
 ## Proposed order
 
-1. The first run in the game, and the launcher by hand on Windows. At the same time #418.
+1. The first run in the game, and the launcher by hand on Windows.
 2. What the game run finds, then two players in one world (D1).
-3. The decisions of section 3, then the repository public, #404 and a first release.
+3. The decisions of section 3, then #404 and a first release.
 4. The browser UI in the game (M7), Linux, and the scaling curve.

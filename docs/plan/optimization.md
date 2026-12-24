@@ -1,8 +1,10 @@
 # Optimization plan
 
-Decided on 2026-12-24: every wave is implemented, one issue each. This page says what and why; the issues say what is done.
-It comes from an analysis of the server, the network, the scripts on both
-sides and the client DLL, at the code of #421. The launcher and the central services were not looked at.
+**Done on 2026-12-24: all four waves are implemented, and the goal is reached.** The next section has the numbers. What
+follows it is the plan as it was written, with its estimates, at the code of #421.
+
+It comes from an analysis of the server, the network, the scripts on both sides and the client DLL. The launcher and the
+central services were not looked at.
 
 How sure a number is:
 
@@ -14,7 +16,39 @@ All of it was measured on an Apple M3. **Nothing was measured on Linux, on Windo
 few places in one crate, M goes through several files or crates, L rebuilds a part. Paths are shortened: `net/src/quic.rs` is
 `crates/core/net/src/quic.rs`, and `server` is `apps/server`.
 
-## Where we are
+## What came out
+
+The load test of [next-steps.md](next-steps.md#what-one-server-carries), the code of #421 and that with all four waves in
+turn on the same Apple M3 (run). The old one ran twice, the new one three times; the first run of the old one ended at 768
+players, because two bots could not connect (#422).
+
+| | Goal | #421 | Now |
+|---|---|---|---|
+| Tick p99 at 1,024 players | 16.6 ms | 25 ms | 7.5 ms |
+| Tick mean at 1,024 players | | 10.7 ms | 5.0 ms |
+| Longest tick of a run, while 128 join at once as well | 33 ms | 92 / 120 ms | 8.5 / 8.3 / 9.1 ms |
+| Server memory at 1,024 players | 0.25 MiB each | 390 MiB, 0.38 each | 210 MiB, 0.21 each |
+| Snapshots at 896 players | | 5.1 ms | 2.1 ms |
+| Interest at 896 players | | 1.2 ms | 1.0 ms |
+| Bytes per second and client at 1,024 players | | 11,100 | 6,900 |
+| Server cores at 1,024 players | | 1.5 | 0.9 |
+
+Single changes, each measured in its pull request:
+
+- Packing a state once per tick (#434) made the snapshots 17 to 24% shorter, not the half it was meant to. The rest is
+  the other changes, mostly #430, #433 and #435.
+- With 3% loss 6 datagrams could not be read instead of 63,432, and 207 updates came late instead of 51,167 (#418).
+- An event to 768 players takes 34 µs and 26 allocations instead of 444 µs and 6,153 (#436, test).
+- 100 empty resources take 59 instead of 74 MiB (#440), and 80 entities that stand still 100 instead of 240 calls into the
+  game per frame (#441, test).
+
+**Not measured:** Linux, Windows, two machines, and anything in the game. To look at there: how 10 updates a second look
+beyond 30 m (#435), and that a ped somebody pushed while it stands still is put back only after up to 7 frames (#441).
+
+Not built, because the goal is reached without them: 5 Hz beyond 60 m, a lower rate behind the player, and what
+[Only if the goal is not reached](#only-if-the-goal-is-not-reached) lists.
+
+## Where we were
 
 One server carries 768 players; the time per tick breaks first ([next-steps.md](next-steps.md#what-one-server-carries)).
 At 896 players a tick takes 9 ms on average: 6.1 ms for snapshots, 1.3 for interest, 1.0 for receiving, 0.6 for the rest
