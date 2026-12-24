@@ -67,6 +67,8 @@ impl Crowd {
         let counter = |name| registry.counter(name).expect("a new name");
         let mut config = PlayersConfig::default();
         config.snapshot.n_ped = n_ped;
+        // The sizes of networking.md §10 are those of a snapshot that has everybody in it.
+        config.interest.far_every = 1;
         let (denied, spawned) = (counter("denied"), counter("spawned"));
         let creator = Creator::new(
             CreateConfig::default(),
