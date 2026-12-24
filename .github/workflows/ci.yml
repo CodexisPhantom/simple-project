@@ -113,6 +113,8 @@ jobs:
       # Fails when a dependency has no license text, or the committed file is not the one of Cargo.lock.
       - name: License texts of the dependencies
         run: cargo run --package xtask --profile ci --locked -- licenses --check
+      - name: Tests of the public server list
+        run: python3 -m unittest discover server-list
 
   database:
     name: services with a database

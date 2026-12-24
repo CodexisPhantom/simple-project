@@ -1,0 +1,123 @@
+/* The colours and the type of the launcher (apps/launcher/ui/theme.slint, docs/plan/launcher.md §11):
+   green is a place or a yes, and each state also has a shape and a word. */
+
+@font-face {
+    font-family: Overpass;
+    src: url(Overpass-Regular.ttf);
+    font-display: swap;
+}
+
+@font-face {
+    font-family: Overpass;
+    font-weight: 700;
+    src: url(Overpass-Bold.ttf);
+    font-display: swap;
+}
+
+:root {
+    color-scheme: dark;
+}
+
+body {
+    margin: 0;
+    padding: 2rem 1rem;
+    background: #14171a;
+    color: #eef1f0;
+    font: 15px/1.5 Overpass, system-ui, sans-serif;
+    overflow-wrap: anywhere;
+}
+
+main {
+    max-width: 880px;
+    margin: 0 auto;
+}
+
+h1 {
+    font-size: 24px;
+}
+
+ul {
+    padding: 0;
+    list-style: none;
+}
+
+article {
+    margin-bottom: 16px;
+    padding: 16px;
+    background: #1d2226;
+    border: 1px solid #313a40;
+    border-radius: 6px;
+}
+
+h2 {
+    display: inline-block;
+    margin: 0;
+    padding: 4px 14px;
+    background: #006747;
+    border: 2px solid #ffffff;
+    border-radius: 6px;
+    color: #ffffff;
+    font-size: 24px;
+}
+
+article p {
+    margin: 8px 0;
+}
+
+.state.online {
+    color: #4fbf93;
+}
+
+.quiet,
+.state.offline,
+dt {
+    color: #a3adb1;
+}
+
+dl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+    margin: 12px 0;
+}
+
+dt {
+    font-size: 13px;
+}
+
+dd {
+    margin: 0;
+}
+
+code {
+    margin-right: 8px;
+    font-size: 16px;
+    user-select: all;
+}
+
+a {
+    color: #eef1f0;
+}
+
+button {
+    padding: 6px 16px;
+    background: #272e33;
+    border: 1px solid #7f8a8f;
+    border-radius: 6px;
+    color: #eef1f0;
+    font: inherit;
+    cursor: pointer;
+}
+
+button:hover {
+    background: #313a40;
+}
+
+:focus-visible {
+    outline: 2px solid #ffffff;
+    outline-offset: 2px;
+}
+
+#said:empty {
+    margin: 0;
+}
