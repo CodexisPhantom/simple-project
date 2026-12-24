@@ -975,7 +975,7 @@ the point: the resource never sees a malformed payload.
 
 **C. Rate limit hit.** Bucket empty -> the event is dropped, counted, and logged once per second. The
 tick does not slow down: dropping is O(1) and allocates nothing. A client over its limit is
-disconnected at the 64th event refused within 60 s (§5.1) — initial, tune in M9.
+disconnected at the 64th event refused within 60 s (§5.1) — initial, tune with the resources of real servers.
 
 **D. Resource signature mismatch.** Server start: the installed digest is not the enabled digest, or
 the signature does not verify against a trusted publisher -> **the resource does not start**, with

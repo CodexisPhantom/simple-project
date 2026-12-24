@@ -495,7 +495,7 @@ call it before M7-005. RAM and bandwidth are sampled off the game thread because
 
 | Name | Type | Unit | Written by | Budget / meaning |
 |---|---|---|---|---|
-| `sixm_server_tick_us` | histogram | µs | `sixm-server` simulation thread | p99 ≤ 16 600 (B5: 50% of the 33 333 µs period; initial, tune in M9) |
+| `sixm_server_tick_us` | histogram | µs | `sixm-server` simulation thread | p99 ≤ 16 600 (B5: 50% of the 33 333 µs period; kept in M9) |
 | `sixm_server_step_receive_us` | histogram | µs | `sixm-server` simulation thread | reading and checking what the clients sent, and net events |
 | `sixm_server_step_sessions_us` | histogram | µs | `sixm-server` simulation thread | players that leave and join |
 | `sixm_server_step_scripts_us` | histogram | µs | `sixm-server` simulation thread | the scripts of all resources, and the bucket moves they ask for |
@@ -508,9 +508,9 @@ call it before M7-005. RAM and bandwidth are sampled off the game thread because
 | `sixm_server_tick_rate_hz` | gauge | Hz | same | observed 30 against configured 30 |
 | `sixm_server_players` | gauge | count | `sixm-world` | — |
 | `sixm_server_entities` | gauge | count | `sixm-world` | — |
-| `sixm_server_net_rx_bytes_per_s` / `…_tx_…` | gauge | B/s | `sixm-net` | M9 publishes the curve |
+| `sixm_server_net_rx_bytes_per_s` / `…_tx_…` | gauge | B/s | `sixm-net` | [scaling.md](scaling.md) |
 | `sixm_server_net_queue_depth` | gauge | msgs | SPSC queues (D16) | sustained 0 means the sim thread keeps up |
-| `sixm_server_ram_rss_mb` | gauge | MiB | `sixm-server`, every 5 s | M9 |
+| `sixm_server_ram_rss_mb` | gauge | MiB | `sixm-server`, every 5 s | ceiling 8 GB; 210 MiB with 1 024 players ([scaling.md](scaling.md)) |
 | `sixm_server_script_cpu_us_per_tick` | histogram | µs | `sixm_scripting::profiler`, summed per tick | inside the tick budget; per resource, `resmon` in the server console |
 | `sixm_server_record_dropped_total` | counter | records | `sixm-net` recorder | > 0 marks a server capture inexact (§7.4) |
 | `sixm_server_record_ring_records` | gauge | records | same | ring size, 4 096; 0 or absent means not recording |

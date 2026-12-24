@@ -79,8 +79,8 @@ substitute a number from a forum post.
 
 ## Open questions
 
-- Does M9 measure FiveM directly at all, or only cite this file? [performance.md](performance.md)
-  carries the same question; it decides whether any "to measure" row ever gets a value.
+- Answered on 2026-12-24: M9 only cites this file, for the two reasons below (slots, no bots). The rows stay "to
+  measure". [scaling.md](scaling.md#next-to-fivem) has the SixM side.
 - Slot ceiling versus tier: 2048 is the software ceiling, but slots above 48 need a paid Element
   Club tier, so a like-for-like max-players comparison against SixM may need a licence the project
   does not have. Resolve before the first M9 publication.

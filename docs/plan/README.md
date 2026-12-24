@@ -37,6 +37,7 @@ loading ViceHook or Kerosene at runtime ([ADR-0003](decisions/0003-rust-only.md)
 | [architecture.md](architecture.md) | tree, crates, layering, frame and tick walkthroughs, threads, budget split |
 | [performance.md](performance.md) | D15 budgets and how each is measured; launcher budgets; M9 method |
 | [fivem-baseline.md](fivem-baseline.md) | FiveM figures we compare against |
+| [scaling.md](scaling.md) | How many players one server carries, measured, and what breaks first |
 | [networking.md](networking.md) | transport, messages, snapshots, ownership, interest, bandwidth |
 | [scripting.md](scripting.md) | mlua host, WIT, capabilities, FiveM mapping, developer tools |
 | [ui.md](ui.md) | CEF UI pages, compositing, focus, script-UI bridge |

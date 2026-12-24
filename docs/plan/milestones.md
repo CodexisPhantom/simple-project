@@ -301,6 +301,7 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
 - **Goal:** the most players per process the hardware allows, measured and published.
 - **Exit:** the step-up curve of [performance.md](performance.md) published next to
   [fivem-baseline.md](fivem-baseline.md); the top three costs profiled and fixed once.
+- **Published:** [scaling.md](scaling.md), 1 024 players on an Apple M3.
 - **Depends on:** M4, M6.
 - **Issues:**
   Provisional (`status/provisional`) until M1-013 re-plans them from the spike results.
