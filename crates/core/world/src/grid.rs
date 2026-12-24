@@ -1,7 +1,7 @@
 //! The spatial grid behind interest selection (networking.md §8).
 //!
 //! The ground plane is cut into square cells, and every entity is linked into the list of its
-//! cell. A query only walks the 3x3 block of cells around its centre. Cells are found by hashing
+//! cell and kind. A query only walks the 3x3 block of cells around its centre. Cells are found by hashing
 //! their coordinates into a fixed table, so the world needs no declared bounds; the links are
 //! arrays indexed by slot, so moving an entity never allocates.
 //!
@@ -17,7 +17,7 @@ use crate::entity::EntityKind;
 /// Side of a cell in metres (networking.md §8: `cell_size_m`, initial).
 pub const DEFAULT_CELL_SIZE_M: f32 = 100.0;
 
-/// Hash table size: twice the entity cap, so most lists hold a single cell.
+/// Hash table size per kind: twice the entity cap, so most lists hold a single cell.
 const TABLE_BITS: u32 = 12;
 
 /// The end of a list.
@@ -89,7 +89,8 @@ fn cut(entries: &mut Vec<Neighbor>, want: usize) -> Neighbor {
 #[derive(Debug)]
 pub struct SpatialGrid {
     cell_size_m: f32,
-    /// First slot of each hash list.
+    /// First slot of each hash list. Peds and vehicles have lists of their own: a query is for one
+    /// kind, and would walk past all of the other.
     heads: Vec<u32>,
     /// One node per entity slot.
     nodes: Vec<Node>,
@@ -107,7 +108,7 @@ impl SpatialGrid {
         );
         Self {
             cell_size_m,
-            heads: vec![NIL; 1 << TABLE_BITS],
+            heads: vec![NIL; 2 << TABLE_BITS],
             nodes: vec![EMPTY; capacity],
         }
     }
@@ -127,7 +128,7 @@ impl SpatialGrid {
         }
         let cell = self.cell_of(position);
         let relink = match self.nodes[slot].entity {
-            Some(_) if self.nodes[slot].cell == cell => false,
+            Some(_) if self.nodes[slot].cell == cell && self.nodes[slot].kind == kind => false,
             Some(_) => {
                 self.unlink(slot);
                 true
@@ -222,15 +223,12 @@ impl SpatialGrid {
         accept: &impl Fn(EntityId) -> bool,
         best: &mut Found<'_>,
     ) {
-        let mut slot = self.heads[bucket_of(cell)];
+        let mut slot = self.heads[list_of(cell, kind)];
         while slot != NIL {
             let node = &self.nodes[slot as usize];
             slot = node.next;
             // Other cells can share this list, so the coordinates decide, not the hash.
-            let Some(entity) = node
-                .entity
-                .filter(|_| node.cell == cell && node.kind == kind)
-            else {
+            let Some(entity) = node.entity.filter(|_| node.cell == cell) else {
                 continue;
             };
             let found = Neighbor {
@@ -255,8 +253,8 @@ impl SpatialGrid {
     }
 
     fn link(&mut self, slot: usize) {
-        let bucket = bucket_of(self.nodes[slot].cell);
-        let head = std::mem::replace(&mut self.heads[bucket], slot as u32);
+        let list = list_of(self.nodes[slot].cell, self.nodes[slot].kind);
+        let head = std::mem::replace(&mut self.heads[list], slot as u32);
         self.nodes[slot].previous = NIL;
         self.nodes[slot].next = head;
         if head != NIL {
@@ -266,13 +264,14 @@ impl SpatialGrid {
 
     fn unlink(&mut self, slot: usize) {
         let Node {
+            kind,
             cell,
             previous,
             next,
             ..
         } = self.nodes[slot];
         if previous == NIL {
-            self.heads[bucket_of(cell)] = next;
+            self.heads[list_of(cell, kind)] = next;
         } else {
             self.nodes[previous as usize].next = next;
         }
@@ -285,6 +284,11 @@ impl SpatialGrid {
 fn distance_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
     let [dx, dy, dz] = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     dx * dx + dy * dy + dz * dz
+}
+
+/// The list of one kind in one cell.
+fn list_of(cell: Cell, kind: EntityKind) -> usize {
+    bucket_of(cell) << 1 | kind as usize
 }
 
 /// Multiplicative hash of a cell onto the table; neighbouring cells land in different lists.

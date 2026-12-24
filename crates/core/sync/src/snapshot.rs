@@ -6,7 +6,7 @@ use sixm_proto::{
     CoordCodec, EntityHandle, HandleTable, MAX_DATAGRAM_PAYLOAD, Result, SnapshotEncoder,
     SnapshotHeader, SnapshotSeq,
 };
-use sixm_world::World;
+use sixm_world::{EntityKind, World};
 
 use crate::config::{MIN_DATAGRAM_PAYLOAD, SnapshotConfig};
 use crate::state::{EntityState, Occupants};
@@ -93,8 +93,8 @@ impl SnapshotBuilder {
 
     /// Writes the snapshot `header` starts and passes each datagram to `send`.
     ///
-    /// `baseline` gives the state of an entity in the snapshot the header names, `None` when it
-    /// was not in there. Every datagram carries the header, so losing one loses only its own
+    /// `baseline` gives the state of an entity of a kind in the snapshot the header names, `None`
+    /// when it was not in there. Every datagram carries the header, so losing one loses only its own
     /// records. An unchanged entity still has a record, of 24 bits; a client that sees nobody
     /// still gets the header.
     ///
@@ -105,7 +105,7 @@ impl SnapshotBuilder {
         header: &SnapshotHeader,
         view: &View<'_>,
         room: usize,
-        baseline: impl Fn(EntityHandle) -> Option<EntityState>,
+        baseline: impl Fn(EntityHandle, EntityKind) -> Option<EntityState>,
         mut send: impl FnMut(&[u8]),
     ) -> Result<SnapshotStats> {
         self.sent.clear();
@@ -136,7 +136,11 @@ impl SnapshotBuilder {
             let free = out.free_bits();
             while let Some((entity, handle, now)) = waiting.peek() {
                 let (entity, handle) = (*entity, *handle);
-                let base = baseline(handle);
+                let kind = match now {
+                    EntityState::Ped(_) => EntityKind::Ped,
+                    EntityState::Vehicle(_) => EntityKind::Vehicle,
+                };
+                let base = baseline(handle, kind);
                 let Some(state) = write_record(&mut out, handle, now, base.as_ref())? else {
                     break;
                 };

@@ -246,6 +246,19 @@ fn a_stale_handle_neither_removes_nor_survives_its_successor() {
     assert!(out.is_empty());
 }
 
+/// Each kind has lists of its own, so a slot that changes kind where it is has to change list.
+#[test]
+fn a_slot_taken_by_the_other_kind_moves_to_its_list() {
+    let mut grid = SpatialGrid::new(CELL, 4);
+    let mut out = Vec::new();
+    grid.insert(id(1, 0), EntityKind::Ped, [0.0; 3]);
+    grid.insert(id(1, 1), EntityKind::Vehicle, [0.0; 3]);
+    assert_eq!(grid.nearest([0.0; 3], EntityKind::Ped, 4, &mut out), 0);
+    assert_eq!(grid.nearest([0.0; 3], EntityKind::Vehicle, 4, &mut out), 1);
+    grid.remove(id(1, 1));
+    assert_eq!(grid.nearest([0.0; 3], EntityKind::Vehicle, 4, &mut out), 0);
+}
+
 /// The world keeps its grid current by itself; a rebuild changes no answer.
 #[test]
 fn the_world_grid_tracks_spawn_apply_and_despawn() {

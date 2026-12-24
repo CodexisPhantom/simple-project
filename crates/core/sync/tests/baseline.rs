@@ -6,8 +6,8 @@ mod scene;
 use scene::{Client, Scene};
 use sixm_common::Tick;
 use sixm_proto::{AckWindow, SnapshotDecoder, SnapshotSeq};
-use sixm_sync::{BaselineRing, SnapshotConfig};
-use sixm_world::StateClaim;
+use sixm_sync::{BaselineRing, EntityState, SnapshotConfig};
+use sixm_world::{EntityKind, StateClaim};
 
 const DEPTH: u16 = 32;
 
@@ -114,6 +114,13 @@ fn baseline_ring_keeps_states_exactly() {
     }
 }
 
+fn kind(state: EntityState) -> EntityKind {
+    match state {
+        EntityState::Ped(_) => EntityKind::Ped,
+        EntityState::Vehicle(_) => EntityKind::Vehicle,
+    }
+}
+
 /// A lookup starts after the one found last, which may only save time: whatever is asked for, in
 /// whatever order, is found.
 #[test]
@@ -124,11 +131,8 @@ fn a_baseline_finds_its_records_in_any_order() {
     let sent = scene.client.builder.sent().to_vec();
     let ask = |ring: &BaselineRing, index: usize| {
         let snapshot = ring.baseline(seq).expect("in the ring");
-        assert_eq!(
-            snapshot.state(sent[index].handle),
-            Some(sent[index].state),
-            "{index}"
-        );
+        let state = snapshot.state(sent[index].handle, kind(sent[index].state));
+        assert_eq!(state, Some(sent[index].state), "{index}");
     };
     // Backwards, the same twice, then peds and vehicles in turns.
     for index in [8, 7, 6, 5, 4, 3, 2, 1, 0, 4, 4, 0, 6, 1, 7, 5, 8] {
@@ -140,12 +144,8 @@ fn a_baseline_finds_its_records_in_any_order() {
         scene.client.ring.remove(sent[gone].handle);
     }
     let ring = &scene.client.ring;
-    assert_eq!(
-        ring.baseline(seq)
-            .expect("in the ring")
-            .state(sent[5].handle),
-        None
-    );
+    let snapshot = ring.baseline(seq).expect("in the ring");
+    assert_eq!(snapshot.state(sent[5].handle, kind(sent[5].state)), None);
     for index in [3, 0, 8] {
         ask(ring, index);
     }
@@ -259,7 +259,9 @@ fn an_exit_removes_the_entity_from_every_snapshot() {
         scene.client.ring.remove(handle);
         for seq in [0, 1] {
             let snapshot = scene.client.ring.baseline(SnapshotSeq(seq)).expect("kept");
-            assert_eq!(snapshot.state(handle), None, "snapshot {seq}");
+            for kind in [EntityKind::Ped, EntityKind::Vehicle] {
+                assert_eq!(snapshot.state(handle, kind), None, "snapshot {seq}");
+            }
         }
     }
     let stats = scene.snapshot(|_| {});
