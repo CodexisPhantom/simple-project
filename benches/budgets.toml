@@ -8,6 +8,7 @@
 # Wire format (networking.md §6, steps 2, 3, 6 and 7).
 [bitbuf_roundtrip]
 budget_ns = 10
+runner_ns = 20 # Fast runners measure 6 to 8 ns, the slow ones are about 3 times slower.
 [quantize_roundtrip]
 budget_ns = 10
 runner_ns = 20 # The Linux runners have measured 4 to 12 ns: not all have the same processor.
