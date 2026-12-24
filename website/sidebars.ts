@@ -1,6 +1,22 @@
 import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 
 const sidebars: SidebarsConfig = {
+  play: [
+    'guide/players/README',
+    'guide/players/install',
+    'guide/players/setup',
+    'guide/players/account',
+    'guide/players/find',
+    'guide/players/join',
+    'guide/players/trust',
+    'guide/players/settings',
+    'guide/players/updates',
+    'guide/players/problems',
+    'guide/players/reports',
+    'guide/players/privacy',
+    'legal/privacy',
+    'legal/acceptable-use',
+  ],
   server: ['guide/server-owner-guide', 'legal/acceptable-use', 'legal/privacy'],
   resources: [
     'guide/resource-developer-guide',
