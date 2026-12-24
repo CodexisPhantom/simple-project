@@ -20,7 +20,7 @@ use crate::listing::{
     Registered, Registration, ServerStatus, read, seal,
 };
 use crate::token::ticket::JOIN_TICKET_LEN;
-use crate::{Accounts, KeyList, PublicKeySet};
+use crate::{Accounts, KeyList, PublicKeySet, RegisteredKid, SigningKey};
 use sixm_telemetry::VirtualClock;
 
 #[test]
@@ -122,10 +122,13 @@ fn api_structs_round_trip() {
         next_interval_s: 30,
     };
     assert_eq!(Registered::decode(&registered.encode()), Ok(registered));
+    let mut keys = PublicKeySet::new();
+    let key = SigningKey::from_seed(&[1; 32]).public_key();
+    keys.insert(RegisteredKid(1), key).expect("a new kid");
     let ack = HeartbeatAck {
         listed: true,
         next_interval_s: 30,
-        signing_keys: Some(KeyList::from_set(PublicKeySet::embedded())),
+        signing_keys: Some(KeyList::from_set(&keys)),
     };
     assert_eq!(HeartbeatAck::decode(&ack.encode()), Ok(ack));
 }

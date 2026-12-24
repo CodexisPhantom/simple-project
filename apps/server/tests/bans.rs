@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,8 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use common::client::Client;
 use common::{Server, write};
 use sixm_net::handshake::{CLOSE_KICKED, JoinError};
-use sixm_proto::REJECT_BANNED;
-use sixm_security::{RegisteredKid, ServerIdentity, SigningKey, TicketClaims, Validity};
+use sixm_proto::{REJECT_AUTH, REJECT_BANNED};
+use sixm_security::{
+    KeyList, PublicKeySet, RegisteredKid, ServerIdentity, SigningKey, TicketClaims, Validity,
+};
 
 /// As large as the services make them.
 const ANN: u128 = u128::MAX - 1;
@@ -25,13 +29,50 @@ fn validity(seconds: u64) -> Validity {
     }
 }
 
+/// What signs the tickets.
+fn signer() -> SigningKey {
+    SigningKey::from_seed(&[0x11; 32])
+}
+
+/// The `[services]` of a server: they only say which key signs the tickets.
+fn services() -> String {
+    let mut keys = PublicKeySet::new();
+    let key = signer().public_key();
+    keys.insert(RegisteredKid(1), key).expect("a new kid");
+    let keys = KeyList::from_set(&keys).encode();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().expect("an address");
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().map_while(Result::ok) {
+            let request = BufReader::new(stream.try_clone().expect("a copy")).lines();
+            let _ = request
+                .map_while(Result::ok)
+                .take_while(|it| !it.is_empty())
+                .count();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                keys.len()
+            );
+            let _ = stream.write_all(&[head.as_bytes(), &keys].concat());
+        }
+    });
+    format!("[services]\nbase_url = \"http://{address}\"\n")
+}
+
+/// A server that knows the key of the tickets.
+fn with_accounts(name: &str, prepare: impl FnOnce(&Path)) -> Server {
+    let server = Server::run(name, &[], &services(), prepare);
+    server.logs("the keys that sign join tickets are known");
+    server
+}
+
 /// Gives the server in `folder` its key, and returns the half that tickets are for.
 fn known_by(folder: &Path) -> [u8; 32] {
     let identity = ServerIdentity::load_or_create(&folder.join("server-identity.toml"));
     *identity.expect("a key").public_key().as_bytes()
 }
 
-async fn join(address: &str, account: u128, server_key: [u8; 32]) -> Result<Client, String> {
+async fn greet(address: &str, account: u128, server_key: [u8; 32]) -> Result<Client, JoinError> {
     static TICKETS: AtomicU32 = AtomicU32::new(1);
     let claims = TicketClaims {
         kid: RegisteredKid(1),
@@ -41,9 +82,12 @@ async fn join(address: &str, account: u128, server_key: [u8; 32]) -> Result<Clie
         session: 1,
         server_key,
     };
-    // The public test key that every build trusts.
-    let ticket = claims.encode(&SigningKey::from_seed(&[0x11; 32])).to_vec();
-    match Client::greet(address, None, Some(ticket)).await {
+    let ticket = claims.encode(&signer()).to_vec();
+    Client::greet(address, None, Some(ticket)).await
+}
+
+async fn join(address: &str, account: u128, server_key: [u8; 32]) -> Result<Client, String> {
+    match greet(address, account, server_key).await {
         Ok(client) => Ok(client),
         Err(JoinError::Rejected(reject)) => {
             assert_eq!(reject.code, REJECT_BANNED, "{}", reject.message);
@@ -56,7 +100,7 @@ async fn join(address: &str, account: u128, server_key: [u8; 32]) -> Result<Clie
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_ban_from_the_console_counts_at_the_next_join() {
     let mut key = [0; 32];
-    let mut server = Server::with("bans", |folder| key = known_by(folder));
+    let mut server = with_accounts("bans", |folder| key = known_by(folder));
     let address = server.address();
     let mut ann = join(&address, ANN, key).await.expect("joined");
     server.logs(&format!("account={ANN}"));
@@ -98,7 +142,7 @@ async fn a_ban_from_the_console_counts_at_the_next_join() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_script_with_the_grant_bans_and_kicks() {
     let mut key = [0; 32];
-    let mut server = Server::with("bans-script", |folder| {
+    let mut server = with_accounts("bans-script", |folder| {
         key = known_by(folder);
         let commands = |capability: &str| {
             format!(
@@ -150,6 +194,22 @@ async fn a_script_with_the_grant_bans_and_kicks() {
     join(&address, ANN, key).await.expect("joined again");
     server.type_line("pardon 1");
     server.logs("player 1 is not banned");
+}
+
+/// No key is built in: whoever has the sources would have its secret half too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_services_no_ticket_is_good() {
+    let mut key = [0; 32];
+    let required = "[server]\naccounts = \"required\"\n";
+    let server = Server::run("no-services", &[], required, |folder| {
+        key = known_by(folder)
+    });
+    server.logs("nobody can join, because no account can be checked");
+    match greet(&server.address(), ANN, key).await {
+        Err(JoinError::Rejected(reject)) => assert_eq!(reject.code, REJECT_AUTH),
+        Err(error) => panic!("{error}"),
+        Ok(_) => panic!("a stranger is in"),
+    }
 }
 
 /// Names are free, so such a ban would only look like one.

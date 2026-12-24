@@ -35,6 +35,10 @@ threads = 2                           # carry the connections; the game has one 
 A name is easily changed. Bans, and rights for one player, only hold for accounts, so choose `required` if you need
 them to.
 
+Accounts need `[services] base_url` (see [the server list](#the-server-list)): from there the server learns how to check
+them. Without it, `optional` is the same as `off`, and `required` lets nobody in. Until the services have answered once,
+players with an account are refused.
+
 The server does not start with a setting that cannot work, such as `max_players = 0`, and says why.
 
 The world has room for 2048 players, cars and other peds together. Nobody can join once it is full, whatever

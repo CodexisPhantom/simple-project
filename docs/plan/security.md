@@ -356,7 +356,7 @@ key.
 Lifetime **60 seconds** (skew allowance 10 s, §7.1 — so the usable window is at most 80 s even for a
 ticket minted at the edge), minted by the services for one `server_key` (the all-zero key is refused
 at mint, so no wildcard ticket exists), and verified **locally** by that
-server against the embedded key set: no per-join round trip, so a server keeps accepting players while
+server with the keys it got from the services: no per-join round trip, so a server keeps accepting players while
 `auth` is unreachable. The ticket names no protocol version — `protocol` is checked in the `Hello`
 that carries the ticket ([networking.md](networking.md) §3), which keeps one field with one owner.
 
@@ -490,7 +490,7 @@ does not imply another (the update root and the CI release key are separate tier
 
 | Key | Signs | Held by | Trusted through |
 |---|---|---|---|
-| Session/ticket key | session tokens, join tickets | auth service | the public keys embedded in every release, selected by `kid` ([services.md](services.md) §3.3); works offline forever |
+| Session/ticket key | session tokens, join tickets | auth service | the public keys a server gets from its services, selected by `kid`; none is built in ([services.md](services.md) §3.3) |
 | Update root key | release-key certificates only (never a manifest directly) | SixM maintainers, offline on hardware tokens | pinned in the launcher binary (`sixm-layers::manifest::TRUST_ANCHORS`, [launcher.md](launcher.md) §7.1) |
 | Release key | update manifests (launcher and client DLL) | CI protected environment, maintainer approval per release job | a root-signed certificate in the signature file of the manifest, verified against the pinned root ([ADR-0027](decisions/0027-release-signing.md), [launcher.md](launcher.md) §7.1 steps 2–3; M5-005) |
 | Publisher key | resource packages | the publisher, offline | the server operator's trust policy; the client's per-server profile (§10) |
@@ -960,7 +960,7 @@ flood cannot become a log flood.
    for that server. **Mismatch -> abort** with both fingerprints in the launcher; the player is not
    connected and nothing is sent.
 6. Application handshake, in this order: `Hello`'s protocol version (**mismatch -> reject**, reason
-   shown by the launcher, no state allocated), ticket verify (signature under an embedded `kid`,
+   shown by the launcher, no state allocated), ticket verify (signature under a known `kid`,
    `server_key` == our identity key, expiry within the 10 s ticket skew (§7.1), nonce unseen), then admission
    (`sixm-security::admission`: licensed, developer or offline, with the 8-player cap in the last two).
 7. **Ticket expired** -> the DLL writes `ticket_expired` to the status file and retries once after

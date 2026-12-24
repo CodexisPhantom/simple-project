@@ -7,13 +7,12 @@
 //! of one kind can never be looked up by the identifier of the other.
 //!
 //! The services' keys sign session tokens and join tickets (services.md §3.3).
-//! [`PublicKeySet::embedded`] carries their current public keys, and
+//! No key is built in: a server trusts what its services answer.
 //! [`RETIRED_KEY_OVERLAP_SECS`] is the one grace-period constant the rotation
 //! runbook reads.
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::OnceLock;
 
 use bitcode::{Decode, Encode};
 use ed25519_dalek::VerifyingKey;
@@ -237,26 +236,6 @@ impl<Id: KeyAddress> KeySet<Id> {
 }
 
 impl KeySet<RegisteredKid> {
-    /// The public keys embedded in this release.
-    ///
-    /// The fixture is checked in under `tests/fixtures/embedded_keys.toml`;
-    /// `embedded_matches_checked_in_fixture` pins the two against each other.
-    /// A rotation ships a new release with the new public key added and the
-    /// retired key removed once its [`RETIRED_KEY_OVERLAP_SECS`] window ends.
-    pub fn embedded() -> &'static Self {
-        static EMBEDDED: OnceLock<PublicKeySet> = OnceLock::new();
-        EMBEDDED.get_or_init(|| {
-            let mut set = PublicKeySet::new();
-            for &(kid, bytes) in EMBEDDED_KEYS {
-                let key = PublicKey::from_bytes(&bytes)
-                    .expect("embedded public key fixture must be a valid curve point");
-                set.insert(RegisteredKid(kid), key)
-                    .expect("embedded key ids must be unique");
-            }
-            set
-        })
-    }
-
     /// Trusts `key` under `kid`. Inserting the same key again is a no-op; a
     /// different key under a taken `kid` is refused, so a refreshed key list
     /// cannot silently replace a trusted key. The reserved kid 0 is refused.
@@ -376,15 +355,6 @@ fn strictly_ascending(entries: &[KeyListEntry]) -> bool {
     entries.windows(2).all(|pair| pair[0].kid < pair[1].kid)
 }
 
-const EMBEDDED_KEYS: &[(u16, [u8; PUBLIC_KEY_LEN])] = &[(
-    1,
-    [
-        0xd0, 0x4a, 0xb2, 0x32, 0x74, 0x2b, 0xb4, 0xab, 0x3a, 0x13, 0x68, 0xbd, 0x46, 0x15, 0xe4,
-        0xe6, 0xd0, 0x22, 0x4a, 0xb7, 0x1a, 0x01, 0x6b, 0xaf, 0x85, 0x20, 0xa3, 0x32, 0xc9, 0x77,
-        0x87, 0x37,
-    ],
-)];
-
 fn write_hex(formatter: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
     bytes
         .iter()
@@ -475,7 +445,7 @@ mod keys {
             keys.verify(RegisteredKid(2), b"session-token", &new_artifact)
                 .unwrap();
 
-            // After the deadline the old kid is removed from the embedded set.
+            // After the deadline the old kid is removed from the set.
             assert_eq!(keys.remove(RegisteredKid(1)), Some(old.public_key()));
             assert_eq!(
                 keys.verify(RegisteredKid(1), b"session-token", &old_artifact),
@@ -485,17 +455,19 @@ mod keys {
                 .unwrap();
         }
 
+        fn trusted() -> PublicKeySet {
+            let mut keys = PublicKeySet::new();
+            keys.insert(RegisteredKid(1), key(1).public_key()).unwrap();
+            keys
+        }
+
         #[test]
         fn unknown_kid_fails_closed() {
             let newer = key(0x99);
             let signature = newer.sign(b"artifact-from-a-newer-release");
             let unknown = RegisteredKid(2);
             assert_eq!(
-                PublicKeySet::embedded().verify(
-                    unknown,
-                    b"artifact-from-a-newer-release",
-                    &signature
-                ),
+                trusted().verify(unknown, b"artifact-from-a-newer-release", &signature),
                 Err(Error::UnknownKid(unknown))
             );
         }
@@ -554,48 +526,9 @@ mod keys {
             assert_eq!(auth_retired_at(u64::MAX), u64::MAX);
         }
 
-        #[derive(serde::Deserialize)]
-        struct Fixture {
-            key: Vec<FixtureKey>,
-        }
-
-        #[derive(serde::Deserialize)]
-        struct FixtureKey {
-            kid: u16,
-            #[serde(default)]
-            seed: Option<String>,
-            public_key: String,
-        }
-
-        fn from_hex<const N: usize>(text: &str) -> [u8; N] {
-            assert_eq!(text.len(), 2 * N, "hex length");
-            std::array::from_fn(|index| {
-                u8::from_str_radix(&text[2 * index..2 * index + 2], 16).expect("hex digit")
-            })
-        }
-
-        #[test]
-        fn embedded_matches_checked_in_fixture() {
-            let fixture: Fixture =
-                toml::from_str(include_str!("../tests/fixtures/embedded_keys.toml"))
-                    .expect("embedded key fixture parses");
-            let embedded = PublicKeySet::embedded();
-            assert_eq!(fixture.key.len(), embedded.len());
-            for item in fixture.key {
-                let kid = RegisteredKid(item.kid);
-                let public_key = from_hex::<32>(&item.public_key);
-                let fixture_key = PublicKey::from_bytes(&public_key).unwrap();
-                assert_eq!(embedded.get(kid), Ok(&fixture_key));
-                if let Some(seed) = item.seed {
-                    let derived = SigningKey::from_seed(&from_hex::<32>(&seed)).public_key();
-                    assert_eq!(derived.as_bytes(), &public_key);
-                }
-            }
-        }
-
         #[test]
         fn key_list_round_trips_and_validates() {
-            let list = KeyList::from_set(PublicKeySet::embedded());
+            let list = KeyList::from_set(&trusted());
             assert_eq!(list.entries().len(), 1);
             let encoded = list.encode();
             let decoded = KeyList::decode(&encoded).unwrap();

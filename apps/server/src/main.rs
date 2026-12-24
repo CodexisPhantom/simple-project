@@ -106,7 +106,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let sections = match ServerSections::load(&path) {
+    let mut sections = match ServerSections::load(&path) {
         Ok(sections) => sections,
         Err(Error::ConfigNotFound { .. }) => ServerSections::default(),
         Err(error) => {
@@ -130,6 +130,17 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if services.is_none() {
+        match sections.server.accounts {
+            // Said in /info.json too, so that no launcher sends a ticket that nobody can check.
+            Accounts::Optional => sections.server.accounts = Accounts::Off,
+            Accounts::Required => tracing::warn!(
+                "accounts are required, but [services] base_url is not set: nobody can join, because \
+                 no account can be checked"
+            ),
+            Accounts::Off => {}
+        }
+    }
     let identity_path = path.with_file_name(IDENTITY_FILE);
     let identity = match ServerIdentity::load_or_create(&identity_path) {
         Ok(identity) => identity,
@@ -151,11 +162,11 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
     let (accounts, max_players) = (sections.server.accounts, sections.server.max_players);
-    let keys = PublicKeySet::embedded().clone();
     let gate = Gate::new(
         accounts,
         max_players,
-        keys,
+        // None until the services say which are theirs.
+        PublicKeySet::new(),
         *identity.public_key().as_bytes(),
     );
     let gate = gate.with_bans(bans.clone());

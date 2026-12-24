@@ -1,7 +1,8 @@
 //! These run against the database of `SIXM_TEST_DATABASE_URL`, and skip without it.
 
 use sixm_security::{
-    Error as SecurityError, MAX_CLOCK_SKEW_SECS, PublicKeySet, RegisteredKid, auth_retired_at,
+    Error as SecurityError, MAX_CLOCK_SKEW_SECS, PublicKeySet, RegisteredKid, SigningKey,
+    auth_retired_at,
 };
 use zeroize::Zeroizing;
 
@@ -14,9 +15,12 @@ const NOBODY: Caller = Caller {
     user_agent: None,
 };
 
-/// The auth key of `PublicKeySet::embedded`.
-fn embedded() -> SigningKeyEntry {
-    key(1, 0x11)
+/// The public half of `key(1, 0x11)`.
+fn trusted() -> PublicKeySet {
+    let mut keys = PublicKeySet::new();
+    let key = SigningKey::from_seed(&[0x11; 32]).public_key();
+    keys.insert(RegisteredKid(1), key).expect("a new kid");
+    keys
 }
 
 fn key(kid: u16, seed: u8) -> SigningKeyEntry {
@@ -82,7 +86,7 @@ fn is_refused(answer: &Answer<TokensResponse>) -> bool {
 
 #[tokio::test]
 async fn concurrent_refresh_has_one_winner() {
-    let Some((state, email)) = setup("concurrent", vec![embedded()]).await else {
+    let Some((state, email)) = setup("concurrent", vec![key(1, 0x11)]).await else {
         return;
     };
     for _ in 0..20 {
@@ -102,7 +106,7 @@ async fn concurrent_refresh_has_one_winner() {
 
 #[tokio::test]
 async fn reuse_revokes_chain() {
-    let Some((state, email)) = setup("reuse", vec![embedded()]).await else {
+    let Some((state, email)) = setup("reuse", vec![key(1, 0x11)]).await else {
         return;
     };
     let other = tokens(&state, &email).await;
@@ -110,7 +114,7 @@ async fn reuse_revokes_chain() {
     let Ok(second) = rotate(&state, &first.refresh_token, &NOBODY).await else {
         panic!("the first refresh is good");
     };
-    let keys = PublicKeySet::embedded();
+    let keys = &trusted();
     let chain = |tokens| claims(tokens, keys).expect("valid").session;
     assert_eq!(chain(&first), chain(&second));
     assert_ne!(chain(&first), chain(&other));
@@ -128,7 +132,7 @@ async fn reuse_revokes_chain() {
 /// A thief and the owner at the same time: whatever comes first, no token of the chain is left.
 #[tokio::test]
 async fn reuse_next_to_a_refresh_leaves_no_live_session() {
-    let Some((state, email)) = setup("race", vec![embedded()]).await else {
+    let Some((state, email)) = setup("race", vec![key(1, 0x11)]).await else {
         return;
     };
     for _ in 0..20 {
@@ -141,9 +145,7 @@ async fn reuse_next_to_a_refresh_leaves_no_live_session() {
             rotate(&state, &second.refresh_token, &NOBODY)
         );
         assert!(is_refused(&reuse));
-        let session = claims(&second, PublicKeySet::embedded())
-            .expect("valid")
-            .session;
+        let session = claims(&second, &trusted()).expect("valid").session;
         let live = query(
             "SELECT count(*) AS live FROM session.session \
              WHERE chain_id = $1::text::uuid AND revoked_at IS NULL",
@@ -158,7 +160,7 @@ async fn reuse_next_to_a_refresh_leaves_no_live_session() {
 
 #[tokio::test]
 async fn revoked_session_mints_nothing() {
-    let Some((state, email)) = setup("revoked", vec![embedded()]).await else {
+    let Some((state, email)) = setup("revoked", vec![key(1, 0x11)]).await else {
         return;
     };
     let tokens = tokens(&state, &email).await;
@@ -175,11 +177,11 @@ async fn revoked_session_mints_nothing() {
 
 #[tokio::test]
 async fn access_token_verifies_offline() {
-    let Some((state, email)) = setup("offline", vec![embedded()]).await else {
+    let Some((state, email)) = setup("offline", vec![key(1, 0x11)]).await else {
         return;
     };
     let tokens = tokens(&state, &email).await;
-    let claims = claims(&tokens, PublicKeySet::embedded()).expect("the embedded key verifies it");
+    let claims = claims(&tokens, &trusted()).expect("the key verifies it");
     let row = query("SELECT id::text FROM account.account WHERE email = $1::text::citext")
         .bind(&email)
         .fetch_one(&state.pool)
