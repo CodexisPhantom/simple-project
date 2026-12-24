@@ -5036,8 +5036,8 @@ dependencies = [
 name = "sixm-net"
 version = "0.1.0"
 dependencies = [
- "criterion",
  "bytes",
+ "criterion",
  "quinn",
  "quinn-proto",
  "rcgen",
