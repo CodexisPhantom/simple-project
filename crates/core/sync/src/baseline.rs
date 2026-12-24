@@ -135,8 +135,8 @@ pub struct Snapshot {
     peds: Vec<Ped>,
     vehicles: Vec<Vehicle>,
     /// Where the next look for a record of each kind starts: after the one found last.
-    next_ped: Cell<usize>,
-    next_vehicle: Cell<usize>,
+    next_ped: Cell<u16>,
+    next_vehicle: Cell<u16>,
 }
 
 impl Snapshot {
@@ -169,15 +169,15 @@ impl Snapshot {
 /// looked at. From the start every time, one snapshot costs the square of its records.
 fn find_from<'a, T>(
     entries: &'a [T],
-    next: &Cell<usize>,
+    next: &Cell<u16>,
     is_it: impl Fn(&T) -> bool,
 ) -> Option<&'a T> {
-    let (before, from) = entries.split_at(next.get().min(entries.len()));
+    let (before, from) = entries.split_at(usize::from(next.get()).min(entries.len()));
     let index = match from.iter().position(&is_it) {
         Some(index) => before.len() + index,
         None => before.iter().position(&is_it)?,
     };
-    next.set(index + 1);
+    next.set((index + 1) as u16);
     entries.get(index)
 }
 
