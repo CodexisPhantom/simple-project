@@ -31,6 +31,8 @@ pub struct PositionLogStats {
     pub written: u64,
     /// Records dropped because the ring was full, closed or stopped.
     pub dropped: u64,
+    /// Records in the ring that the writer thread has not written yet.
+    pub waiting: u64,
     /// Header plus record bytes written to the file.
     pub bytes: u64,
     /// Failed writes; after the first failure the writer thread stops.
@@ -39,6 +41,7 @@ pub struct PositionLogStats {
 
 #[derive(Default)]
 struct WriterShared {
+    pushed: AtomicU64,
     written: AtomicU64,
     dropped: AtomicU64,
     bytes: AtomicU64,
@@ -48,9 +51,13 @@ struct WriterShared {
 
 impl WriterShared {
     fn snapshot(&self) -> PositionLogStats {
+        let written = self.written.load(Ordering::Relaxed);
+        let dropped = self.dropped.load(Ordering::Relaxed);
+        let pushed = self.pushed.load(Ordering::Relaxed);
         PositionLogStats {
-            written: self.written.load(Ordering::Relaxed),
-            dropped: self.dropped.load(Ordering::Relaxed),
+            written,
+            dropped,
+            waiting: pushed.saturating_sub(written + dropped),
             bytes: self.bytes.load(Ordering::Relaxed),
             write_errors: self.write_errors.load(Ordering::Relaxed),
         }
@@ -183,6 +190,7 @@ impl PositionLogWriter {
     }
 
     fn push(&self, record: RecordBytes) {
+        self.shared.pushed.fetch_add(1, Ordering::Relaxed);
         let dropped = match &self.sender {
             Some(sender) => match sender.try_send(record) {
                 Ok(()) => false,
@@ -312,6 +320,8 @@ mod tests {
             "caller blocked for {elapsed:?} on a stalled writer"
         );
         assert!(writer.dropped() > 0, "a stalled writer must drop records");
+        // The ring, and the one the thread took out of it, if it did.
+        assert!((8..=9).contains(&writer.stats().waiting));
 
         {
             let (lock, ready) = &*gate;
@@ -320,6 +330,7 @@ mod tests {
         }
         let stats = writer.finish().expect("finish after releasing sink");
         assert_eq!(stats.dropped + stats.written, 2_000);
+        assert_eq!(stats.waiting, 0);
         assert_eq!(stats.write_errors, 0);
     }
 }

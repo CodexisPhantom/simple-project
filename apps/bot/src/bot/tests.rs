@@ -180,17 +180,14 @@ impl Link {
         self.bot.frame.log_into(logs.expect("files"));
     }
 
-    /// Waits until nothing more is written, for when it is not known how much there is to write.
+    /// Waits until everything is written, for when it is not known how much there is to write.
     fn let_logs_rest(&self) {
         let logs = self.bot.frame.logs();
-        let written = || {
-            let owner = logs.owner.as_ref().map(|log| log.stats().written);
-            (owner, logs.observer.as_ref().map(|log| log.stats().written))
-        };
-        let mut before = None;
-        while before != Some(written()) {
-            before = Some(written());
-            std::thread::sleep(Duration::from_millis(5));
+        let is_behind = |stats: PositionLogStats| stats.waiting > 0 && stats.write_errors == 0;
+        while (logs.owner.as_ref()).is_some_and(|log| is_behind(log.stats()))
+            || (logs.observer.as_ref()).is_some_and(|log| is_behind(log.stats()))
+        {
+            std::thread::yield_now();
         }
     }
 

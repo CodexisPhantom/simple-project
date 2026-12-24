@@ -354,6 +354,7 @@ mod tests {
         report.counts.log = Some(PositionLogStats {
             written: 5,
             dropped: 1,
+            waiting: 0,
             write_errors: 1,
             bytes: 288,
         });
