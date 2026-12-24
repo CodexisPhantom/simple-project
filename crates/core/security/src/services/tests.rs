@@ -212,10 +212,11 @@ fn player_services() -> (ServicesClient, Receiver<String>) {
             let answer = format!(
                 "HTTP/1.1 {status} x\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{answer}"
             );
-            stream.write_all(answer.as_bytes()).expect("sent");
+            // Before the answer: whoever has it may look at once.
             if send.send(path).is_err() {
                 return;
             }
+            stream.write_all(answer.as_bytes()).expect("sent");
         }
     });
     let client = ServicesClient::new(&address, Duration::from_secs(5)).expect("a client");

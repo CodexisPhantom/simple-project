@@ -238,6 +238,7 @@ impl PositionLogs {
         Ok(both.reduce(|a, b| PositionLogStats {
             written: a.written + b.written,
             dropped: a.dropped + b.dropped,
+            waiting: a.waiting + b.waiting,
             write_errors: a.write_errors + b.write_errors,
             bytes: a.bytes + b.bytes,
         }))

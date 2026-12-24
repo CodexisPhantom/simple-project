@@ -343,6 +343,7 @@ fn both(a: PositionLogStats, b: PositionLogStats) -> PositionLogStats {
     PositionLogStats {
         written: a.written + b.written,
         dropped: a.dropped + b.dropped,
+        waiting: a.waiting + b.waiting,
         write_errors: a.write_errors + b.write_errors,
         bytes: a.bytes + b.bytes,
     }
