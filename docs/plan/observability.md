@@ -362,8 +362,11 @@ reason is in ADR-0028: a dumper inside the faulting process shares its allocator
 case that could reopen this is a native segfault inside `mlua` on the server (M6) that leaves the
 record non-actionable repeatedly; that evidence, not a guess, would take it to a new ADR in M9.
 
-Release profile: `panic = "abort"` for `sixm-client` (unwinding across the `extern "system"`
-boundary of a cdylib is undefined; ADR-0020's "never resume"). The hook runs before the abort.
+Release profile: every program is built with `panic = "unwind"`. A panic that reaches the
+`extern "system"` boundary of the client DLL aborts there by itself (Rust 1.81 and newer), after the
+hook. One that stays in Rust is caught where it is today: by tokio at the edge of its task, by mlua
+at the edge of a script callback. Whether `sixm-client` should abort on those too, with a profile of
+its own (`panic` cannot be set for one package), is decided once the DLL runs in the game.
 
 ## 4. The client status file (Q15)
 
