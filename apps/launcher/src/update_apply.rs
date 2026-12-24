@@ -4,10 +4,19 @@
 //! the copy as this helper, and ends. The helper waits for that, replaces the file, and starts what is
 //! there then: the new launcher, or after any trouble the old one, which finds the reason in
 //! `last-error.txt`.
+//!
+//! Linux does let, so there is no helper: once its window is closed, the launcher replaces its own
+//! file and becomes what is in it then, in the same process (M10-008).
 
 use std::ffi::OsString;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(unix)]
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use std::{fs, io};
 
@@ -22,6 +31,10 @@ pub const FLAG: &str = "--apply-update";
 /// A launcher ends in well under a second. One that hangs may not block an update for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
 const REASON: &str = "last-error.txt";
+
+/// What [`finish`] has to do, on Linux.
+#[cfg(unix)]
+static WAITING: Mutex<Option<Swap>> = Mutex::new(None);
 
 /// What the old launcher tells the helper.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +103,15 @@ impl Swap {
         self.staged.parent().unwrap_or(Path::new(""))
     }
 
+    /// Remembers the swap for [`finish`]. This process has to end soon after.
+    #[cfg(unix)]
+    pub fn begin(&self) -> io::Result<()> {
+        *WAITING.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.clone());
+        Ok(())
+    }
+
     /// Starts the helper. This process has to end soon after.
+    #[cfg(not(unix))]
     pub fn begin(&self) -> io::Result<()> {
         let name = format!("sixm-launcher-helper{}", std::env::consts::EXE_SUFFIX);
         let helper = self.folder().join(name);
@@ -101,19 +122,21 @@ impl Swap {
 
     /// What the helper does. There is no window and no log: the next launcher tells the user.
     pub fn run(&self) -> Result<(), String> {
-        self.run_with(PATIENCE, |program, link| {
+        self.run_with(Some(PATIENCE), |program, link| {
             Command::new(program).args(link).spawn().map(drop)
         })
     }
 
+    /// `patience` is how long to wait for the old launcher. None: it is this process.
     fn run_with(
         &self,
-        patience: Duration,
+        patience: Option<Duration>,
         start: impl Fn(&Path, Option<&str>) -> io::Result<()>,
     ) -> Result<(), String> {
         let plan = self.plan();
         let link = self.link.as_deref();
-        let result = self.replace(&plan, patience).and_then(|()| {
+        let waited = patience.map_or(Ok(()), |it| self.wait(it));
+        let result = waited.and_then(|()| self.replace(&plan)).and_then(|()| {
             start(&self.target, link).map_err(|error| {
                 let back = install::revert(&plan);
                 let back = back.map_or_else(|error| error.to_string(), |()| String::new());
@@ -148,17 +171,20 @@ impl Swap {
         }
     }
 
-    fn replace(&self, plan: &InstallPlan, patience: Duration) -> Result<(), String> {
+    fn wait(&self, patience: Duration) -> Result<(), String> {
         match wait_for_end(self.pid, patience) {
-            Ok(true) => {}
+            Ok(true) => Ok(()),
             Ok(false) => {
                 let (pid, seconds) = (self.pid, patience.as_secs());
-                return Err(format!(
+                Err(format!(
                     "the launcher (process {pid}) runs after {seconds} s"
-                ));
+                ))
             }
-            Err(error) => return Err(format!("cannot wait for the launcher: {error}")),
+            Err(error) => Err(format!("cannot wait for the launcher: {error}")),
         }
+    }
+
+    fn replace(&self, plan: &InstallPlan) -> Result<(), String> {
         let download = Download {
             path: self.staged.clone(),
             // Only for the record that this helper does not keep.
@@ -168,6 +194,86 @@ impl Swap {
         let done = install::swap(plan, &download);
         done.map(drop).map_err(|error| error.to_string())
     }
+}
+
+/// Puts the new launcher in place and becomes it, if one is waiting. Everything that has to be on
+/// disk must be there: this returns only when nothing waits, or when not even the old launcher starts.
+#[cfg(unix)]
+pub fn finish() -> Result<(), String> {
+    let waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let Some(swap) = waiting else {
+        return Ok(());
+    };
+    // `exec` comes back only when it could not start the program.
+    swap.run_with(None, |program, link| {
+        Err(Command::new(program).args(link).exec())
+    })
+}
+
+/// Windows has the helper for it.
+#[cfg(not(unix))]
+pub fn finish() -> Result<(), String> {
+    Ok(())
+}
+
+/// Why this launcher cannot replace itself: somebody else put it where it is, a package manager
+/// or an administrator. `own` is a folder of this user, to compare the owners with. Writes nothing.
+#[cfg(unix)]
+pub fn kept_by_another(program: &Path, own: &Path) -> Option<String> {
+    let folder = program.parent()?;
+    let is_ours = fs::metadata(folder).and_then(|found| {
+        let user = fs::metadata(own)?.uid();
+        Ok(found.uid() == user && found.mode() & 0o200 != 0)
+    });
+    // What cannot be looked at fails at the swap, with its own words.
+    if is_ours.unwrap_or(true) {
+        return None;
+    }
+    let package = package_of(program);
+    let program = program.display();
+    Some(match package {
+        Some((package, upgrade)) => {
+            format!("{program} is of the package {package}. Update it with: {upgrade} {package}")
+        }
+        None => format!(
+            "{program} is in a folder that is not yours to write to. Update it the way it was installed."
+        ),
+    })
+}
+
+/// Nobody owns a program of Windows: the helper says when it cannot be replaced.
+#[cfg(not(unix))]
+pub fn kept_by_another(_program: &Path, _own: &Path) -> Option<String> {
+    None
+}
+
+/// The package that `program` is of, and the command that updates one.
+#[cfg(unix)]
+fn package_of(program: &Path) -> Option<(String, &'static str)> {
+    const MANAGERS: [(&str, &[&str], &str); 3] = [
+        ("dpkg-query", &["-S"], "sudo apt install --only-upgrade"),
+        ("rpm", &["-qf", "--qf", "%{NAME}"], "sudo dnf upgrade"),
+        ("pacman", &["-Qoq"], "sudo pacman -S"),
+    ];
+    MANAGERS.iter().find_map(|(query, arguments, upgrade)| {
+        let mut ask = Command::new(query);
+        let answer = ask.args(*arguments).arg(program).output().ok()?;
+        // `dpkg` says `name: /the/file`, the others only the name.
+        let said = String::from_utf8(answer.stdout).ok()?;
+        let name = said.split([':', '\n']).next()?.trim();
+        let is_found = answer.status.success() && !name.is_empty();
+        is_found.then(|| (name.to_owned(), *upgrade))
+    })
+}
+
+/// Removes what the last swap kept of the launcher before, if `program` is the one that runs now.
+/// The helper of Windows does this itself; on Linux nothing of the old launcher is left to do it.
+#[cfg(unix)]
+pub fn forget_old(program: &Path) {
+    let mut old = program.as_os_str().to_owned();
+    old.push(".old");
+    // There is none but right after an update.
+    let _ = fs::remove_file(old);
 }
 
 /// What went wrong the last time, once. Without a reason there is nothing left to do with what is in
@@ -219,7 +325,7 @@ mod tests {
     }
 
     /// Runs the helper, and returns what it started: what was in the file then, and the link.
-    fn run(swap: &Swap, patience: Duration) -> (Result<(), String>, Vec<(String, String)>) {
+    fn run(swap: &Swap, patience: Option<Duration>) -> (Result<(), String>, Vec<(String, String)>) {
         let started = RefCell::new(Vec::new());
         let result = swap.run_with(patience, |program, link| {
             assert_eq!(program, swap.target);
@@ -238,7 +344,7 @@ mod tests {
     #[test]
     fn already_gone_pid_copies_immediately() {
         let swap = swap("gone");
-        let (result, started) = run(&swap, Duration::ZERO);
+        let (result, started) = run(&swap, Some(Duration::ZERO));
         assert_eq!(result, Ok(()));
         assert_eq!(started, [start("new")]);
         assert!(!swap.staged.exists());
@@ -252,7 +358,7 @@ mod tests {
         let mut swap = swap("hangs");
         // Itself: it does not end before the test does.
         swap.pid = std::process::id();
-        let (result, started) = run(&swap, Duration::from_millis(100));
+        let (result, started) = run(&swap, Some(Duration::from_millis(100)));
         result.expect_err("it still runs");
         assert_eq!(started, [start("old")]);
         assert!(swap.staged.exists());
@@ -267,7 +373,7 @@ mod tests {
     fn missing_staged_file_starts_the_old_launcher() {
         let swap = swap("missing");
         fs::remove_file(&swap.staged).expect("removed");
-        let (result, started) = run(&swap, Duration::ZERO);
+        let (result, started) = run(&swap, Some(Duration::ZERO));
         result.expect_err("nothing to install");
         assert_eq!(started, [start("old")]);
     }
@@ -276,7 +382,7 @@ mod tests {
     fn staged_file_hash_mismatch_refuses_the_copy() {
         let swap = swap("mismatch");
         fs::write(&swap.staged, "bad").expect("another program does this");
-        let (result, started) = run(&swap, Duration::ZERO);
+        let (result, started) = run(&swap, Some(Duration::ZERO));
         result.expect_err("another file");
         assert_eq!(started, [start("old")]);
         let reason = take_reason(swap.folder()).expect("a reason");
@@ -287,7 +393,7 @@ mod tests {
     fn a_new_launcher_that_does_not_start_is_taken_back() {
         let swap = swap("broken");
         let tries = RefCell::new(Vec::new());
-        let result = swap.run_with(Duration::ZERO, |program, _| {
+        let result = swap.run_with(Some(Duration::ZERO), |program, _| {
             let what = fs::read_to_string(program)?;
             tries.borrow_mut().push(what.clone());
             if what == "new" {
@@ -299,6 +405,43 @@ mod tests {
         assert_eq!(tries.into_inner(), ["new", "old"]);
         let reason = take_reason(swap.folder()).expect("a reason");
         assert!(reason.contains("not a program"), "{reason}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_in_a_folder_that_cannot_be_written_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        let swap = swap("kept");
+        let own = swap.folder();
+        let folder = swap.target.parent().expect("a folder");
+        assert_eq!(kept_by_another(&swap.target, own), None);
+        let allow = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode));
+        allow(0o500).expect("closed");
+        let why = kept_by_another(&swap.target, own).expect("not ours");
+        allow(0o700).expect("opened");
+        assert!(why.contains("not yours to write to"), "{why}");
+        assert_eq!(fs::read_to_string(&swap.target).expect("there"), "old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_the_last_swap_kept_goes_at_the_next_start() {
+        let swap = swap("forget");
+        fs::write(swap.plan().backup, "before").expect("a file");
+        forget_old(&swap.target);
+        assert!(!swap.plan().backup.exists());
+        assert!(swap.target.exists());
+        forget_old(&swap.target);
+    }
+
+    /// Debian and Ubuntu, where CI and the containers of the tests run.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_package_manager_names_the_package_of_a_program() {
+        if Path::new("/usr/bin/dpkg-query").exists() {
+            let found = package_of(Path::new("/usr/bin/env")).map(|it| it.0);
+            assert_eq!(found.as_deref(), Some("coreutils"));
+        }
     }
 
     #[test]

@@ -31,7 +31,7 @@ use ureq::tls::{RootCerts, TlsConfig};
 
 use super::Shell;
 use crate::ui::{App, Ask, Notice, Problem, Question};
-use crate::update_apply::{Swap, take_reason};
+use crate::update_apply::{Swap, kept_by_another, take_reason};
 
 /// How long the server may say nothing, in every step (launcher.md §7.3).
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -45,7 +45,7 @@ pub(super) struct Updates {
     pub anchors: Vec<TrustAnchor>,
     /// One at a time: they write the same files.
     pub turn: Mutex<()>,
-    /// Starts the helper that replaces this launcher.
+    /// Sees to it that this launcher is replaced once it has ended.
     pub begin: fn(&Swap) -> io::Result<()>,
 }
 
@@ -223,46 +223,62 @@ impl Update {
         Ok(())
     }
 
-    /// Gets the launcher that the manifest wants, and starts the helper that puts it in the place of
-    /// this one. The user goes on to `link` with the new one.
-    fn replace_launcher(&self, link: Option<String>, heard: &Sender<Heard>) -> Result<(), Error> {
-        let _turn = self.updates.turn();
-        require_closed(&*self.probe, self.profile, &self.root)?;
-        let (manifest, _) = fetch(&self.updates, &self.data, self.channel, self.last)?;
-        let launcher = manifest.launcher;
-        // What is packed for Linux is no program yet (M10-008).
-        let is_ours = |it: &&PlatformFile| it.target == TARGET && !it.file.ends_with(".tar.gz");
-        let Some(file) = launcher.platform.iter().find(is_ours) else {
-            return Err(ManifestError::LauncherTooOld(launcher.min_version).into());
-        };
-        let staged = self.get(file.into(), "SixM Launcher".to_owned(), heard)?;
-        let swap = Swap {
-            pid: std::process::id(),
-            staged,
-            sha256: file.sha256,
-            target: std::env::current_exe()?,
-            link,
-        };
-        tracing::info!(target = %swap.target.display(), "a new launcher takes over");
-        Ok((self.updates.begin)(&swap)?)
-    }
-
     fn get(
         &self,
         remote: Remote<'_>,
         name: String,
         heard: &Sender<Heard>,
     ) -> Result<PathBuf, Error> {
-        // Nobody listens any more when the user turned back.
-        let mut progress = |bytes: u64| {
-            let done = bytes as f32 / remote.size.max(1) as f32;
-            let name = name.clone();
-            heard.send(Heard { name, done }).is_ok()
-        };
-        let into = self.data.join("updates");
-        let source = &*self.updates.source;
-        download(source, self.channel, remote, &into, &mut progress)
+        get(&self.updates, &self.data, self.channel, remote, name, heard)
     }
+}
+
+/// Downloads a file of the manifest into the folder for updates, and says how far it is.
+fn get(
+    updates: &Updates,
+    data: &Path,
+    channel: Channel,
+    remote: Remote<'_>,
+    name: String,
+    heard: &Sender<Heard>,
+) -> Result<PathBuf, Error> {
+    // Nobody listens any more when the user turned back.
+    let mut progress = |bytes: u64| {
+        let done = bytes as f32 / remote.size.max(1) as f32;
+        let name = name.clone();
+        heard.send(Heard { name, done }).is_ok()
+    };
+    let into = data.join("updates");
+    download(&*updates.source, channel, remote, &into, &mut progress)
+}
+
+/// Gets the launcher that the manifest wants, and has it put in the place of this one. The user
+/// goes on to `link` with the new one.
+fn replace_launcher(
+    updates: &Updates,
+    data: &Path,
+    (channel, last): (Channel, Option<Accepted>),
+    link: Option<String>,
+    heard: &Sender<Heard>,
+) -> Result<(), Error> {
+    let (manifest, _) = fetch(updates, data, channel, last)?;
+    let launcher = manifest.launcher;
+    // The archive of Linux is for the first install: what replaces a launcher is the program.
+    let is_ours = |it: &&PlatformFile| it.target == TARGET && !it.file.ends_with(".tar.gz");
+    let Some(file) = launcher.platform.iter().find(is_ours) else {
+        return Err(ManifestError::LauncherTooOld(launcher.min_version).into());
+    };
+    let name = "SixM Launcher".to_owned();
+    let staged = get(updates, data, channel, file.into(), name, heard)?;
+    let swap = Swap {
+        pid: std::process::id(),
+        staged,
+        sha256: file.sha256,
+        target: std::env::current_exe()?,
+        link,
+    };
+    tracing::info!(target = %swap.target.display(), "a new launcher takes over");
+    Ok((updates.begin)(&swap)?)
 }
 
 /// The download was copied to its place. Another one would replace what is left of it.
@@ -354,9 +370,6 @@ impl Shell {
 
     /// Installs what is new, without a trip.
     fn update(self: &Rc<Self>) {
-        let Some(update) = self.next_update() else {
-            return;
-        };
         let (is_busy, is_too_old) = {
             let known = &self.state().known;
             let is_busy = known.arriving.or(known.launcher_arriving).is_some();
@@ -365,9 +378,13 @@ impl Shell {
         if is_busy {
             return;
         }
+        // Also without a layer: the launcher is renewed by itself.
         if is_too_old {
             return self.ask_for_launcher("");
         }
+        let Some(update) = self.next_update() else {
+            return;
+        };
         self.show_versions(|it| it.arriving = Some(0));
         let mut done = Done::default();
         self.work_reporting(
@@ -396,13 +413,36 @@ impl Shell {
     }
 
     pub(super) fn renew_launcher(self: &Rc<Self>, address: &str) {
-        let Some(update) = self.next_update() else {
+        let Some(updates) = self.places.updates.clone() else {
             return;
         };
+        // Before anything is downloaded for it.
+        let program = std::env::current_exe();
+        let kept = program
+            .ok()
+            .and_then(|it| kept_by_another(&it, &self.places.data));
+        if let Some(why) = kept {
+            return self.trouble(Problem::LauncherStays, "", why);
+        }
+        let layer = self.in_use();
+        let probe = self.places.probe.clone();
+        let data = self.places.data.clone();
+        let channel = self.channel();
         self.show_versions(|it| it.launcher_arriving = Some(0));
         let link = (!address.is_empty()).then(|| format!("sixm://{address}"));
+        let job = move |heard: &Sender<Heard>| -> Result<(), Error> {
+            let _turn = updates.turn();
+            if let Some((profile, root, _)) = &layer {
+                match require_closed(&*probe, profile, root) {
+                    // Where nobody can tell which programs run, a launcher still replaces itself.
+                    Err(Error::Processes(error)) if error.kind() == io::ErrorKind::Unsupported => {}
+                    checked => checked?,
+                }
+            }
+            replace_launcher(&updates, &data, channel, link, heard)
+        };
         self.work_reporting(
-            move |heard| update.replace_launcher(link, heard),
+            job,
             |shell, heard: Heard| {
                 shell.show_versions(|it| {
                     it.launcher_arriving = Some((heard.done * 100.0) as u8);
@@ -412,7 +452,7 @@ impl Shell {
             |shell, done| {
                 shell.show_versions(|it| it.launcher_arriving = None);
                 let ended = match done {
-                    // The helper waits for the end of this process.
+                    // What replaces this launcher waits for its end.
                     Ok(()) => slint::quit_event_loop(),
                     Err(Error::Manifest(ManifestError::LauncherTooOld(needed))) => {
                         let needed = needed.to_string();

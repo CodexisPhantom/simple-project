@@ -554,6 +554,36 @@ fn the_launcher_installs_and_renews_the_client() {
     assert_eq!(saved(&folder).updates.last_sequence_stable, 3);
 }
 
+/// As on Linux before a layer is set up: the launcher is renewed all the same.
+#[test]
+fn a_launcher_without_a_layer_is_renewed_too() {
+    let folder = folder("no-layer");
+    fs::create_dir_all(folder.join("AppData").join("larp")).expect("folders");
+    let (app, _window) = open();
+    let new = b"the new launcher";
+    let server = Server::default();
+    *server.launcher.lock().expect("no panic") = Some(format!(
+        "min_version = \"9.0.0\"\n[[launcher.platform]]\ntarget = \"{}\"\nfile = \"launcher\"\n\
+         sha256 = \"{}\"\nsize = {}\n",
+        update::TARGET,
+        sixm_layers::FileDigest::of(new),
+        new.len()
+    ));
+    server.offer(1, ("9.0.0", &common::dll("SixM", "9.0.0")), None);
+    server.put("launcher", new);
+    let (shell, _server) = with_server(&app, &folder, server);
+    shell.change(|it| it.layer = None);
+
+    app.invoke_look_for_updates();
+    shell.finish_jobs();
+    app.invoke_update();
+    assert_eq!(app.get_ask().question, Question::Launcher);
+    app.invoke_agreed(app.get_ask());
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::None);
+    assert!(folder.join("updates").join("began").exists());
+}
+
 #[test]
 fn a_launcher_that_is_too_old_makes_way_for_the_new_one() {
     let folder = folder("launcher");

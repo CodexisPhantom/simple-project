@@ -490,9 +490,12 @@ through a hidden subcommand of the same binary:
    sits in a folder this user cannot write to, the copy fails and is reported; the helper never
    asks for elevation (§5).
 
-No separate updater binary and no assumption about renaming a running image. Linux (M10) has no
-such constraint; the self-update there replaces the file and re-execs, with the packaging question
-open (§14, M10-008).
+No separate updater binary and no assumption about renaming a running image. Linux has no such
+constraint and no helper: once the window is closed, the launcher checks the staged file, replaces its
+own, and `exec`s it; one that does not start is taken back the same way. The staged file is in
+`$XDG_STATE_HOME/sixm/updates` (`~/.local/state/sixm/updates`). Where the folder of the program is not
+this user's to write to, nothing is downloaded, and the launcher names the package manager's command
+if one owns the file.
 
 ## 8. CEF bundle
 
@@ -843,7 +846,7 @@ of §7.1 trusts only a launcher the user already has. The first download therefo
 independent statements of identity, and the download page (the project release page, the same one
 `notes_url` in the manifest points back to) shows both:
 
-- the portable per-user executable (Windows `.exe`; Linux per M10-008), signed with Authenticode
+- the portable per-user executable (Windows `.exe`; on Linux a tarball, ADR-0011), signed with Authenticode
   ([ADR-0036](decisions/0036-windows-code-signing.md)) — the publisher name is the bootstrap trust
   signal, before any SixM signature exists on the machine;
 - its SHA-256, printed on the release page next to the download.
@@ -1143,7 +1146,7 @@ size = 9437184
 
 [[launcher.platform]]
 target = "x86_64-unknown-linux-gnu"
-file = "sixm-launcher-0.1.0-linux-x64.tar.gz"
+file = "sixm-launcher-0.1.0-linux-x64"
 sha256 = "5f4e3d2c1b0a99887766554433221100ffeeddccbbaa99887766554433221100"
 size = 11010048
 ```
@@ -1454,8 +1457,9 @@ No hot-path benchmark: the launcher has no per-frame work. Its measurable budget
 8. Removing a shadowing copy: resolved, allowed only on explicit confirmation and only for a proven SixM DLL (the single documented exception to D2, listed under R5 in [risks.md](risks.md)).
 9. **Resolved (spike 11, 2026-12-19):** no uninstall registry key exists for larp, larp-amd,
     ReVictory, VIctory or SixM under HKCU/HKLM; the design does not read the registry.
-10. **Launcher packaging and self-update on Linux.** AppImage, `.deb` or a tarball, and whether the
-    launcher may replace its own binary outside a package manager's knowledge. M10.
+10. **Launcher packaging and self-update on Linux: resolved (M10-008).** A tarball with an install
+    script for one user, and the launcher replaces its own binary: no root, no FUSE, and the signed
+    update works as on Windows ([ADR-0011](decisions/0011-delivery-launcher.md)).
 11. Default server port: resolved, `sixm_proto::DEFAULT_PORT = 30210` (initial; chosen not to clash with a FiveM server on 30120 on the same host), owned by [networking.md](networking.md).
 12. Launch file read side: resolved, `sixm-host` consumes it through `sixm-layers::handoff` at start-up (after logging, on the worker thread) and passes the `ConnectTarget` to `sixm-client-core::connect`; issue M5-019 implements it, and [game-adapter.md](game-adapter.md) §3 places it in the process (§9.2).
 13. **The address of the update server.** Nothing depends on it but the release build, which sets
