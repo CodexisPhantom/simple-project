@@ -26,6 +26,8 @@ pub struct ClientMetrics {
     snapshot_bytes: Histogram,
     log_errors: Counter,
     script_cpu: Histogram,
+    write_batch: Histogram,
+    write_calls: Counter,
 }
 
 impl ClientMetrics {
@@ -39,6 +41,8 @@ impl ClientMetrics {
             snapshot_bytes: registry.histogram(names::CLIENT_SNAPSHOT_BYTES, SNAPSHOT_BOUNDS_B)?,
             log_errors: registry.counter(names::CLIENT_POSITION_LOG_ERRORS_TOTAL)?,
             script_cpu: registry.histogram(names::CLIENT_SCRIPT_CPU_US, PER_FRAME_BOUNDS_US)?,
+            write_batch: registry.histogram(names::CLIENT_WRITE_BATCH_US, PER_FRAME_BOUNDS_US)?,
+            write_calls: registry.counter(names::CLIENT_WRITE_CALLS_TOTAL)?,
         })
     }
 
@@ -79,6 +83,12 @@ impl Meter {
 
     pub fn sent(&mut self, bytes: usize) {
         self.sent += bytes as u64;
+    }
+
+    /// The calls of one frame that showed the entities of the others, and what they took together.
+    pub fn written(&self, calls: usize, took_us: u32) {
+        self.metrics.write_calls.add(calls as u64);
+        self.metrics.write_batch.record(u64::from(took_us));
     }
 
     /// A datagram of the snapshot of `tick`. The size of a snapshot is known when the next one

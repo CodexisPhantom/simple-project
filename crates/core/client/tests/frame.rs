@@ -322,7 +322,9 @@ fn each_step_is_measured() {
     let mut play = Play::new();
     let stats = play.tick(STILL);
     assert_eq!((stats.inbound_us, stats.local_us), (10, 10));
-    assert_eq!((stats.remote_us, stats.outbound_us), (10, 10));
-    assert_eq!(stats.cost_us(), 40);
+    // The writes are timed inside the step that shows the others, which is two looks more.
+    assert_eq!((stats.remote_us, stats.outbound_us), (30, 10));
+    assert_eq!(stats.moves.write_us, 10);
+    assert_eq!(stats.cost_us(), 60);
     assert_eq!(stats.datagrams, 1);
 }

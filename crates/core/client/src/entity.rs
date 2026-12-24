@@ -1,6 +1,8 @@
 //! The entities of the other players in this game: that each one is there, and where, every frame.
 
 use std::collections::VecDeque;
+use std::fmt;
+use std::sync::Arc;
 
 use sixm_common::{EntityId, Tick};
 use sixm_game_api::{Entity, EntityHandle, Error, Heading, ModelKey, Result, Vec3, World};
@@ -10,7 +12,7 @@ use sixm_proto::{Occupancy, PedFlags};
 use sixm_sync::{
     EntityState, InterpolationBuffer, Received, Replica, Shown, Source, TickTime, seat_position,
 };
-use sixm_telemetry::MonotonicUs;
+use sixm_telemetry::{Clock, MonotonicUs};
 
 use crate::body::{Body, Cleanup, Stage, Step};
 use crate::ownership::{SEATS, seat_in_game};
@@ -28,6 +30,14 @@ const DOUBLINGS: u8 = 5;
 /// One that stayed this long before the game removed it starts over.
 const SETTLED_US: i64 = 60_000_000;
 
+/// The game is given a position and heading again only when they change, and every this many
+/// frames whether they did or not, because it may move an entity by itself. The entities take
+/// turns, so that not all come in the same frame.
+const REWRITE_EVERY: u32 = 8;
+
+/// A position, and a yaw in radians.
+type Pose = ([f32; 3], f32);
+
 /// One entity another player simulates.
 #[derive(Debug)]
 struct Remote {
@@ -39,6 +49,8 @@ struct Remote {
     /// The newest tick a datagram had it in.
     seen: Tick,
     shown: Option<Shown>,
+    /// What the game was last given. `None` when it is to be given again.
+    written: Option<Pose>,
     /// The game refused the last move. Said once, not in every frame.
     is_refused: bool,
     /// The player of this game drives it: whatever a snapshot says of it is from before.
@@ -64,6 +76,7 @@ impl Remote {
         if !matches!(self.body, Body::Absent { .. } | Body::Coming { .. }) {
             self.buffer.clear();
             self.shown = None;
+            self.written = None;
         }
     }
 
@@ -113,13 +126,27 @@ pub struct FrameMoves {
     pub shown: usize,
     /// Of those, the ones without news in time: they stand still or go on as they were.
     pub stalled: usize,
-    /// Entities the game moved.
+    /// Entities the game was given a position or a heading for.
     pub moved: usize,
     /// Entities the game did not move, though it should have.
     pub refused: usize,
     /// The fewest states any entity had from the one before the moment shown to the newest. Two
     /// are needed to show it between them. `None` without an entity, or when all just appeared.
     pub depth: Option<usize>,
+    /// Calls of the game that showed them: one that looks an entity up, and one for each position
+    /// or heading written.
+    pub calls: usize,
+    /// How long those took, in µs. Zero without a stopwatch.
+    pub write_us: u32,
+}
+
+/// Times the writes of a frame. A [`Clock`] says nothing about itself.
+struct Stopwatch(Arc<dyn Clock>);
+
+impl fmt::Debug for Stopwatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Stopwatch")
+    }
 }
 
 /// Brings the entities of the other players into the game, and shows them between the states the
@@ -143,6 +170,9 @@ pub struct RemoteEntities {
     /// Those that wait to be spawned: how far from the player, squared, and their place in
     /// `entities`. Kept to use the room again.
     waiting: Vec<(f32, usize)>,
+    /// Counts the frames, for the turns of [`REWRITE_EVERY`].
+    frames: u32,
+    stopwatch: Option<Stopwatch>,
 }
 
 impl RemoteEntities {
@@ -159,7 +189,14 @@ impl RemoteEntities {
             seat_offsets: [[0.0; 3]; SEAT_COUNT],
             viewer: None,
             waiting: Vec::new(),
+            frames: 0,
+            stopwatch: None,
         }
+    }
+
+    /// Times the writes of each frame with `stopwatch`, from now on.
+    pub(crate) fn time_with(&mut self, stopwatch: Arc<dyn Clock>) {
+        self.stopwatch = Some(Stopwatch(stopwatch));
     }
 
     /// Takes where the seats of a vehicle are, from the build data: to the right, forward and up
@@ -196,6 +233,7 @@ impl RemoteEntities {
             },
             seen: self.newest,
             shown: None,
+            written: None,
             is_refused: false,
             is_driven_here: false,
             occupancy: Occupancy::EMPTY,
@@ -317,22 +355,39 @@ impl RemoteEntities {
                 Step::Same => {}
                 Step::Appeared { after_us } => {
                     remote.appeared = now;
+                    remote.written = None;
                     self.changes.push(Change::Appeared { entity, after_us });
                 }
                 Step::Failed => self.failed.push_back(entity),
             }
-            let Body::There(handle) = remote.body else {
+        }
+        self.write(world, now, &mut moves);
+        self.fill_seats(world, now);
+        moves
+    }
+
+    /// Shows those that are in the game where they are to be.
+    fn write(&mut self, world: &dyn World, now: MonotonicUs, moves: &mut FrameMoves) {
+        let started = self.stopwatch.as_ref().map(|clock| clock.0.monotonic_us());
+        self.frames = self.frames.wrapping_add(1);
+        for remote in &mut self.entities {
+            let (Body::There(handle), Some(Shown { state, .. })) = (remote.body, remote.shown)
+            else {
                 continue;
             };
-            match show(world, handle, &state) {
-                Ok(is_moved) => {
-                    moves.moved += usize::from(is_moved);
+            let entity = remote.entity;
+            let is_turn = self.frames.wrapping_add(entity.index()) % REWRITE_EVERY == 0;
+            match show(world, handle, &state, &mut remote.written, is_turn) {
+                // It sits in a vehicle.
+                Ok(None) => remote.is_refused = false,
+                Ok(Some(writes)) => {
+                    moves.calls += 1 + writes;
+                    moves.moved += usize::from(writes > 0);
                     remote.is_refused = false;
-                    if is_moved {
-                        remote.put_in = None;
-                    }
+                    remote.put_in = None;
                 }
                 Err(error) => {
+                    moves.calls += 1;
                     moves.refused += 1;
                     if error == Error::UnknownEntity(handle) {
                         self.changes.push(Change::Vanished(entity));
@@ -344,8 +399,10 @@ impl RemoteEntities {
                 }
             }
         }
-        self.fill_seats(world, now);
-        moves
+        if let (Some(clock), Some(started)) = (&self.stopwatch, started) {
+            let took = clock.0.monotonic_us().0 - started.0;
+            moves.write_us = u32::try_from(took).unwrap_or(0);
+        }
     }
 
     /// Asks for what is not in the game yet while there is room, the nearest first: who stands
@@ -558,21 +615,44 @@ fn distance_squared(from: Option<[f32; 3]>, state: &EntityState) -> f32 {
     from.iter().zip(to).map(|(a, b)| (a - b) * (a - b)).sum()
 }
 
-/// `false` when there was nothing to do: a ped in a vehicle goes where that goes.
-fn show(world: &dyn World, handle: EntityHandle, state: &EntityState) -> Result<bool> {
-    match state {
-        EntityState::Ped(ped) if ped.flags.contains(PedFlags::ATTACHED) => Ok(false),
-        EntityState::Ped(ped) => place(world.ped(handle)?, ped.position, ped.yaw),
-        EntityState::Vehicle(vehicle) => place(
-            world.vehicle(handle)?,
-            vehicle.position,
-            vehicle.rotation[0],
-        ),
-    }
+/// Looks the entity up, which is where its loss shows, and gives the game what it does not have
+/// yet, or all of it in its turn. Gives how much was written. `None` when there was nothing to
+/// look up: a ped in a vehicle goes where that goes.
+fn show(
+    world: &dyn World,
+    handle: EntityHandle,
+    state: &EntityState,
+    written: &mut Option<Pose>,
+    is_turn: bool,
+) -> Result<Option<usize>> {
+    // Stays `None` when a write fails, so that the next frame tries again.
+    let known = written.take().filter(|_| !is_turn);
+    let (to, writes) = match state {
+        EntityState::Ped(ped) if ped.flags.contains(PedFlags::ATTACHED) => return Ok(None),
+        EntityState::Ped(ped) => {
+            let to = (ped.position, ped.yaw);
+            (to, place(world.ped(handle)?, to, known)?)
+        }
+        EntityState::Vehicle(vehicle) => {
+            let to = (vehicle.position, vehicle.rotation[0]);
+            (to, place(world.vehicle(handle)?, to, known)?)
+        }
+    };
+    *written = Some(to);
+    Ok(Some(writes))
 }
 
-fn place<E: Entity + ?Sized>(entity: &E, [x, y, z]: [f32; 3], yaw: f32) -> Result<bool> {
-    entity.set_position(Vec3 { x, y, z })?;
-    entity.set_heading(Heading(yaw.to_degrees()))?;
-    Ok(true)
+/// Writes what differs from `known`, or both without it.
+fn place<E: Entity + ?Sized>(entity: &E, to: Pose, known: Option<Pose>) -> Result<usize> {
+    let ([x, y, z], yaw) = to;
+    let mut writes = 0;
+    if known.is_none_or(|(position, _)| position != to.0) {
+        entity.set_position(Vec3 { x, y, z })?;
+        writes += 1;
+    }
+    if known.is_none_or(|(_, heading)| heading != yaw) {
+        entity.set_heading(Heading(yaw.to_degrees()))?;
+        writes += 1;
+    }
+    Ok(writes)
 }

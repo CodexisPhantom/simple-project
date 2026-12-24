@@ -48,6 +48,39 @@ fn peds_and_vehicles_move_where_the_server_had_them() {
     }
 }
 
+/// What did not change is not written in every frame, and what the game moved comes back.
+#[test]
+fn what_stands_still_is_written_only_in_its_turn() {
+    let mut scene = Scene::new();
+    let stander = scene.announce(1, EntityKind::Ped);
+    let walker = scene.announce(2, EntityKind::Ped);
+    let mut x = 0.0;
+    let mut tick = |scene: &mut Scene| {
+        x += 1.0;
+        scene.tick(&[(stander, ped(1.0)), (walker, ped(x))], &[])
+    };
+    for _ in 0..8 {
+        tick(&mut scene);
+    }
+    let (mut calls, mut moved) = (0, 0);
+    for _ in 0..16 {
+        let moves = tick(&mut scene);
+        calls += moves.calls;
+        moved += moves.moved;
+    }
+    // 16 lookups each, and two turns each, which write the position and the heading. Between
+    // them only the walker is written, and only where it is: it keeps its heading.
+    assert_eq!((calls, moved), ((16 + 2 * 2) + (16 + 16 + 2), 2 + 16));
+
+    let there = scene.there(stander).expect("visible");
+    let ped_there = scene.world().ped(there).expect("live");
+    ped_there.set_position(NOWHERE).expect("live");
+    for _ in 0..8 {
+        tick(&mut scene);
+    }
+    assert_eq!(scene.place(there).0.x, 1.0);
+}
+
 #[test]
 fn a_ped_in_a_vehicle_is_not_moved() {
     let mut scene = Scene::new();

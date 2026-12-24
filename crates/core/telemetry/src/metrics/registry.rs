@@ -62,6 +62,10 @@ pub mod names {
     pub const CLIENT_SPAWN_LATENCY_MS: &str = "sixm_client_spawn_latency_ms";
     /// Script CPU time in µs.
     pub const CLIENT_SCRIPT_CPU_US: &str = "sixm_client_script_cpu_us";
+    /// Time of the calls that show the remote entities of one frame, in µs.
+    pub const CLIENT_WRITE_BATCH_US: &str = "sixm_client_write_batch_us";
+    /// Calls of the game that showed remote entities.
+    pub const CLIENT_WRITE_CALLS_TOTAL: &str = "sixm_client_write_calls_total";
     /// Position-log write errors.
     pub const CLIENT_POSITION_LOG_ERRORS_TOTAL: &str = "sixm_client_position_log_errors_total";
     /// Recorder dropped records.
@@ -301,6 +305,18 @@ pub const METRIC_TABLE: &[MetricSpec] = &[
         names::CLIENT_SCRIPT_CPU_US,
         MetricKind::Histogram,
         "us",
+        None,
+    ),
+    spec(
+        names::CLIENT_WRITE_BATCH_US,
+        MetricKind::Histogram,
+        "us",
+        None,
+    ),
+    spec(
+        names::CLIENT_WRITE_CALLS_TOTAL,
+        MetricKind::Counter,
+        "calls",
         None,
     ),
     spec(

@@ -1,12 +1,14 @@
 //! One session on a server: what it announced, its time, and the entities of the others.
 
+use std::sync::Arc;
+
 use sixm_common::{EntityId, Tick};
 use sixm_game_api::{ModelKey, World};
 use sixm_proto::control::EntityKind;
 use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::{ControlMessage, HandleTableError, Welcome};
 use sixm_sync::{InterpolationClock, Rates, Replica, SnapshotConfig};
-use sixm_telemetry::MonotonicUs;
+use sixm_telemetry::{Clock, MonotonicUs};
 
 use crate::body::Cleanup;
 use crate::entity::{Change, FrameMoves, RemoteEntities};
@@ -51,6 +53,11 @@ impl Session {
             remote: RemoteEntities::new(welcome.tick_hz),
             reported: None,
         }
+    }
+
+    /// See [`RemoteEntities::time_with`].
+    pub(crate) fn time_with(&mut self, stopwatch: Arc<dyn Clock>) {
+        self.remote.time_with(stopwatch);
     }
 
     /// Ends the session. See [`RemoteEntities::end`].

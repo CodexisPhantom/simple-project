@@ -434,6 +434,11 @@ mod tests {
             "sixm_client_spawn_latency_ms"
         );
         assert_eq!(names::CLIENT_SCRIPT_CPU_US, "sixm_client_script_cpu_us");
+        assert_eq!(names::CLIENT_WRITE_BATCH_US, "sixm_client_write_batch_us");
+        assert_eq!(
+            names::CLIENT_WRITE_CALLS_TOTAL,
+            "sixm_client_write_calls_total"
+        );
         assert_eq!(
             names::CLIENT_POSITION_LOG_ERRORS_TOTAL,
             "sixm_client_position_log_errors_total"
