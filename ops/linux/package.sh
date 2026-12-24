@@ -26,7 +26,7 @@ out=$target_dir/linux-package
 rm -rf "$out"
 mkdir -p "$out/$name"
 cp "$binary" ops/linux/{sixm-server.service,config.toml,server.cfg,README.md} \
-    LICENSE THIRD_PARTY_NOTICES.md "$out/$name/"
+    LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt "$out/$name/"
 # The guide is written for the repository, so its links to other pages go there.
 docs=https://github.com/CodexisPhantom/sixm/blob/dev/docs
 sed -e "s#](\.\./#]($docs/#g" -e "s#](resource-developer-guide\.md#]($docs/guide/resource-developer-guide.md#g" \

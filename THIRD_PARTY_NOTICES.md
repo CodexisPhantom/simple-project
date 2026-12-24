@@ -19,3 +19,7 @@ Files of other projects that are part of a program we ship:
 |---|---|---|
 | [Slint](https://slint.dev) 1.19.1 | the window of the launcher | Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0, with the `AboutSlint` mark in the settings |
 | [Overpass](https://github.com/RedHatOfficial/Overpass) 4.000 | `apps/launcher/ui/fonts/` | SIL OFL 1.1 (`apps/launcher/ui/fonts/OFL.txt`) |
+
+The license texts of these and of every dependency are in
+[`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt), made by `cargo xtask licenses` and carried by every package, the
+release and the launcher.

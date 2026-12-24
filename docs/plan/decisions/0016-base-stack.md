@@ -17,6 +17,7 @@ through lock-free SPSC queues. Server allocator: mimalloc, kept only if a benchm
 ## Consequences
 - Outbound QUIC from the DLL under larp must be verified (R3, M1 spike 6).
 - A `bitcode` upgrade is a protocol version bump ([networking.md](../networking.md)).
+- The transport stays `quinn`: measured in M9, it takes no part of the tick ([networking.md §2](../networking.md#2-transport)).
 - The server keeps the allocator of the system: mimalloc showed no gain ([below](#amendment-mimalloc-is-dropped-2026-12-24)).
 
 ## Amendment: mimalloc is dropped (2026-12-24)

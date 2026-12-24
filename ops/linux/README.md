@@ -5,4 +5,5 @@
 How to install, configure, upgrade and uninstall it: `server-owner-guide.md` in this folder, section
 *On Linux*. Uninstalling leaves `/var/lib/sixm`, with your key, config, bans and data.
 
-SixM is source-available and free for non-commercial use: see `LICENSE`.
+SixM is source-available and free for non-commercial use: see `LICENSE`. What else is in the program is in
+`THIRD_PARTY_LICENSES.txt`.

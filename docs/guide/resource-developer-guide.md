@@ -380,7 +380,8 @@ form.addEventListener("submit", (event) => {
 ```
 
 `sixm new panel --template ui` makes a page that works. How pages run, what they may load and how focus works
-is in [ui.md](../plan/ui.md).
+is in [ui.md](../plan/ui.md). A client without a browser says so once in its log and drops what the scripts do
+with their page. The scripts run on.
 
 ## 8. Tests
 

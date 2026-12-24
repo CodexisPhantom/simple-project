@@ -11,7 +11,7 @@ fails review. Where each budget is spent: [architecture.md](architecture.md#wher
 | B2 | Client CPU in the present hook | <= 0.05 ms per present (initial, tune in M1 spike 7; spike 7 harness built, in-game run pending) | [ADR-0019](decisions/0019-present-hook.md) |
 | B3 | Client extra RAM without UI | <= 150 MB | D15 |
 | B4 | CEF processes RAM | <= 250 MB (initial; set from M1 spike 8) | D15 |
-| B5 | Server tick | 30 Hz fixed, `sixm_server_tick_us` p99 <= 16 600 µs (initial: 50% of the 33 333 µs period so a 2x spike still fits; tune in M9) | D15 |
+| B5 | Server tick | 30 Hz fixed, `sixm_server_tick_us` p99 <= 16 600 µs (initial: 50% of the 33 333 µs period so a 2x spike still fits; kept in M9) | D15 |
 | B6 | Bandwidth per client | per [networking.md](networking.md) (budget with arithmetic) | D16 |
 | B7 | Tick carrier fast path | <= 1 µs per call (initial, tune in M1 spike 3); our part takes 7 ns on an Apple M3, and 54 ns with its cost measured | [ADR-0021](decisions/0021-tick-without-fibers.md) |
 | B8 | Hot-loop allocations on the server | 0 per tick in steady state | D15 |
@@ -80,5 +80,4 @@ a limit of their own (`runner_ns`), and the report still says that the budget is
 6. Publish the curve (players vs tick time vs bandwidth vs RAM) next to
    [fivem-baseline.md](fivem-baseline.md), with the scenario and hardware.
 
-Open question (M9): whether to measure FiveM on the same hardware for a direct comparison, or
-only cite [fivem-baseline.md](fivem-baseline.md).
+The result is in [scaling.md](scaling.md). FiveM was not measured on the same hardware; that document says why.

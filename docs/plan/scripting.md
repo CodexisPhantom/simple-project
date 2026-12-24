@@ -371,7 +371,7 @@ Per resource, per state:
 | Limit | Value | Derivation | Status |
 |---|---|---|---|
 | per resource, server | 16 MiB | room for a route table or a 100k-row lookup without special handling; the operator may raise it per resource | initial, tune in M6 |
-| all resources, server | 256 MiB, warned about | 16 × 16 MiB, the default cap times the number of resources a small server runs; 100 empty resources hold about 60 MiB of it | initial, tune in M9 |
+| all resources, server | 256 MiB, warned about | 16 × 16 MiB, the default cap times the number of resources a small server runs; 100 empty resources hold about 60 MiB of it | initial; the whole server took 40 MiB with 128 players and five resources ([scaling.md](scaling.md)) |
 | per resource, client | 4 MiB | client scripting gets 32 MiB of B3 (150 MB extra RAM, [performance.md](performance.md)), and 8 concurrent client resources is the M6 target | initial, tune in M6 |
 | all resources, client | 32 MiB, warned about | 8 × 4 MiB ≈ 21% of 150 MB, leaving 118 MB for sync, net, world state and the rest; about 50 empty resources fill it | initial, tune in M6 |
 | baseline of one empty resource | 0.6 MiB | 59.4 MiB for 100 of them, with the generated globals, after the collection that follows a start | measured |
@@ -396,7 +396,7 @@ operation costs far more than one of them, and Luau does not count them.
 |---|---|---|---|---|
 | script tick rate | 30 Hz (D15) | one script tick per game frame, gated on `GET_FRAME_COUNT` ([ADR-0021](decisions/0021-tick-without-fibers.md)), ≈ 60 Hz at 60 fps | locked decisions | locked |
 | wall time per tick | 33.3 ms | 16.7 ms at 60 fps | reciprocal of the rate | locked |
-| scripting slice, all resources | 4 ms | 0.4 ms | 25% of B5 (16.6 ms of CPU per tick, [performance.md](performance.md)), the other 75% covering netcode, world and I/O. Client: 40% of B1 (1 ms of added frame cost), the rest covering sync, interpolation and net decode | initial, tune in M9 and M1 spike 10 |
+| scripting slice, all resources | 4 ms | 0.4 ms | 25% of B5 (16.6 ms of CPU per tick, [performance.md](performance.md)), the other 75% covering netcode, world and I/O. Client: 40% of B1 (1 ms of added frame cost), the rest covering sync, interpolation and net decode | server: kept, five resources take 0.26 ms with 1 024 players ([scaling.md](scaling.md)). Client: initial, tune in M1 spike 10 |
 | default per resource | 0.5 ms | 0.05 ms | server: 4 ms ÷ 8 default resources. Client: 0.4 ms ÷ 8 concurrent resources | initial |
 | clock check | every 8 interrupts | every 8 | 1,000,000 turns of a loop take 5 ms without an interrupt, 12 ms with this one and 24 ms with a check each time | measured, tune on Windows |
 | threads per resource | 4,096 (`sv_max_threads`) | 64 | server: a waiting handler holds about 1.9 KiB, so 4,096 fill half of the 16 MiB a state may hold, and the one look through them in a tick at the limit takes about 1 ms; client: 64 × the 2 µs resume cost is 128 µs, 3% of the 4 ms slice | measured, initial |
@@ -1028,7 +1028,7 @@ one refinement this document makes to that key.
 
 | Limit | Value | Derivation | Status |
 |---|---|---|---|
-| inbound per client, per declared event | the manifest `rate`, default 8/s, burst 2 × rate | a script that fires once per frame at 60 fps needs 60/s; the default covers chat-like events, and a resource that needs more declares it | initial, tune in M9 |
+| inbound per client, per declared event | the manifest `rate`, default 8/s, burst 2 × rate | a script that fires once per frame at 60 fps needs 60/s; the default covers chat-like events, and a resource that needs more declares it | initial, tune with the resources of real servers |
 | inbound per client, all events | 64/s sustained, 128 burst | 8 default-rate events at 8/s; a client cannot exceed this whatever it declares | initial |
 | payload | 1 KiB serialized, 32 fields | §8 | initial |
 | outbound to one client | the manifest `rate` per event, and 64/s with 128 burst over all | a script in a loop cannot fill the control stream of a client; what is over the limit is in `refused` of the receipt | initial |
@@ -1114,7 +1114,7 @@ included, and an error names the key and the limit:
 
 | Limit | Value | Derivation | Status |
 |---|---|---|---|
-| bytes per bag, keys included | 8 KiB | 8× a full player snapshot; past that the resource wants its own message, not a bag | initial, tune with the M9 numbers |
+| bytes per bag, keys included | 8 KiB | 8× a full player snapshot; past that the resource wants its own message, not a bag | initial, tune with the resources of real servers |
 | keys per bag | 64 | 64 × a 128 B average is the 8 KiB cap | initial |
 | key length | 1 to 64 B | | |
 | single value | 1 KiB | the same bound as a payload field | |

@@ -59,6 +59,9 @@ M9-007 and M9-008.
 
 ## Notes / references
 
+- **Result, 2026-12-24.** Row 3 of the report: Receiving, 1.00 ms of a tick of 13.35 at 896 players (7%): `Simulation::receive` in `apps/server/src/sim.rs`. Now
+  0.61 ms. It did not halve, but the budget that broke at that step (B5) does not break any more
+  ([scaling.md](../scaling.md#the-three-top-costs-before-and-after)).
 - Spikes that can change this issue: M1-005 and M1-006. If the third cost is scripting, M1-010 (mlua in the
   DLL with the D5 sandbox, cost per call) is the relevant earlier number for the client side only — it does
   not change this server-side issue's method.

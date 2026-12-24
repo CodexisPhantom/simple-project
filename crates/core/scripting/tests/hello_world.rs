@@ -91,8 +91,10 @@ fn the_same_resource_says_hello_on_a_client() {
 fn each_side_has_its_own_functions() {
     let world = Arc::new(World);
     let both = "assert(GetPlayers and TriggerServerEvent and GetStateBagValue and CreatePed)";
-    let on_server = "assert(GetResourceKvp and not SendNUIMessage)";
-    let on_client = "assert(SendNUIMessage and not GetResourceKvp)";
+    let on_server = "assert(GetResourceKvp and not (SendNUIMessage or RegisterNUICallback \
+        or SetNuiFocus or SetNuiPageVisible))";
+    let on_client = "assert(SendNUIMessage and RegisterNUICallback and SetNuiFocus \
+        and SetNuiPageVisible and not GetResourceKvp)";
     let mut server = LuaHost::server(config(), Arc::new(SystemClock), world.clone());
     let mut client = LuaHost::client(config(), Arc::new(SystemClock), world);
     for source in [both, on_server] {

@@ -252,6 +252,9 @@ export component App inherits Window {
     callback set-include-dumps(bool);
     callback set-include-layer-log(bool);
     callback take-away();
+    in property <string> licenses-file;
+    in property <bool> licenses-failed;
+    callback show-licenses();
     callback remove-copy(ModFile);
     callback copy-paths();
     callback look-at-copies();
@@ -500,6 +503,9 @@ export component App inherits Window {
                         find-game => { root.browse(Wanted.game); }
                         setup => { root.go(Screen.setup); }
                         take-away => { root.take-away(); }
+                        licenses-file: root.licenses-file;
+                        licenses-failed: root.licenses-failed;
+                        show-licenses => { root.show-licenses(); }
                     }
                     if root.screen == Screen.progress: Progress {
                         seconds: root.seconds;
