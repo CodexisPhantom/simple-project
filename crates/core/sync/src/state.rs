@@ -64,8 +64,8 @@ pub struct Occupants {
 }
 
 impl Occupants {
-    /// Reads the seats and the owners of `world` again. Allocates only when the world has more slots than ever
-    /// before.
+    /// Reads the seats and the owners of `world` again. Allocates only when the world has more
+    /// slots than ever before.
     pub fn refresh(&mut self, world: &World) {
         self.seats.clear();
         self.seats.resize(world.slot_count(), [None; SEAT_COUNT]);
