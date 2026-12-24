@@ -72,19 +72,23 @@ pub(crate) fn encode(
         let field = fields.iter().find(|field| field.name == name);
         field.map(|field| &field.ty)
     };
-    // On the stack: one more than fits, so that `write` says that there are too many.
-    let lists: [Vec<Value<'_>>; MAX_EVENT_FIELDS + 1] = std::array::from_fn(|index| {
-        given.get(index).map_or_else(Vec::new, |(name, value)| {
+    // Only a list needs elements of its own, so most values need no allocation at all.
+    let has_list = given.iter().any(|(_, value)| is_list(value));
+    let lists: Vec<Vec<Value<'_>>> = if has_list {
+        let lists = given.iter().map(|(name, value)| {
             let is_entities = type_of(name) == Some(&FieldType::List(ElementType::Entity));
             elements(value, is_entities)
-        })
-    });
-    let values: [(&str, Value<'_>); MAX_EVENT_FIELDS + 1] = std::array::from_fn(|index| {
-        let value = given
-            .get(index)
-            .map(|(name, value)| (&**name, to_check(value, type_of(name), &lists[index])));
-        value.unwrap_or(("", Value::Bool(false)))
-    });
+        });
+        lists.collect()
+    } else {
+        Vec::new()
+    };
+    // On the stack: one more than fits, so that `write` says that there are too many.
+    let mut values = [("", Value::Bool(false)); MAX_EVENT_FIELDS + 1];
+    for (index, (slot, (name, value))) in values.iter_mut().zip(given).enumerate() {
+        let list = lists.get(index).map_or(&[][..], Vec::as_slice);
+        *slot = (&**name, to_check(value, type_of(name), list));
+    }
     let values = &values[..given.len().min(values.len())];
     write(values).map_err(|violation| explain(&violation, given))
 }
@@ -124,6 +128,13 @@ fn explain(violation: &SchemaViolation, given: &[(Arc<str>, Scalar)]) -> String 
         (kind, _) if field.is_empty() => kind.to_string(),
         (kind, _) => format!("{field}: {kind}"),
     }
+}
+
+fn is_list(value: &Scalar) -> bool {
+    matches!(
+        value,
+        Scalar::Texts(_) | Scalar::Ints(_) | Scalar::Entities(_)
+    )
 }
 
 /// The elements of a list, or nothing.
