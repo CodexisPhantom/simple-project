@@ -45,55 +45,20 @@ impl<'a> BitWriter<'a> {
             });
         }
 
-        if self.bit_len.is_multiple_of(8) {
-            let byte_index = self.bit_len / 8;
-            match bits {
-                8 => {
-                    self.buf[byte_index] = value as u8;
-                    self.bit_len = end;
-                    return Ok(());
-                }
-                16 => {
-                    let raw = (value as u16).to_le_bytes();
-                    self.buf[byte_index] = raw[0];
-                    self.buf[byte_index + 1] = raw[1];
-                    self.bit_len = end;
-                    return Ok(());
-                }
-                24 => {
-                    self.buf[byte_index] = value as u8;
-                    self.buf[byte_index + 1] = (value >> 8) as u8;
-                    self.buf[byte_index + 2] = (value >> 16) as u8;
-                    self.bit_len = end;
-                    return Ok(());
-                }
-                32 => {
-                    let raw = value.to_le_bytes();
-                    self.buf[byte_index] = raw[0];
-                    self.buf[byte_index + 1] = raw[1];
-                    self.buf[byte_index + 2] = raw[2];
-                    self.buf[byte_index + 3] = raw[3];
-                    self.bit_len = end;
-                    return Ok(());
-                }
-                _ => {}
-            }
+        // The whole field at once, above the bits already in its first byte: a byte at a time
+        // costs a check and a read for each of them, in every record of every snapshot.
+        let first = self.bit_len / 8;
+        let offset = self.bit_len % 8;
+        let kept = match offset {
+            0 => 0,
+            _ => u64::from(self.buf[first]) & ((1 << offset) - 1),
+        };
+        let mut word = kept | u64::from(value & bit_mask(bits)) << offset;
+        for byte in &mut self.buf[first..end.div_ceil(8)] {
+            *byte = word as u8;
+            word >>= 8;
         }
-
-        let mut remaining = value & bit_mask(bits);
-        let mut remaining_bits = bits;
-        while remaining_bits > 0 {
-            let byte_index = self.bit_len / 8;
-            let bit_offset = (self.bit_len % 8) as u8;
-            let take = remaining_bits.min(8 - bit_offset);
-            let chunk = remaining & bit_mask(take);
-            let low_mask = ((1u16 << bit_offset) - 1) as u8;
-            let existing_low = self.buf[byte_index] & low_mask;
-            self.buf[byte_index] = existing_low | ((chunk as u8) << bit_offset);
-            remaining >>= take;
-            remaining_bits -= take;
-            self.bit_len += usize::from(take);
-        }
+        self.bit_len = end;
         Ok(())
     }
 
@@ -379,6 +344,28 @@ mod tests {
         assert_eq!(reader.read_bits(2), Ok(0b11));
         assert_eq!(reader.read_bits(4), Ok(0b0101));
         assert_eq!(reader.bits_left(), 2);
+    }
+
+    /// A field starts anywhere in a byte: what is below it stays, the rest of its last byte is
+    /// zero, and the bytes after it are not touched.
+    #[test]
+    fn bitbuf_keeps_its_neighbours_at_every_offset_and_width() {
+        for offset in 1..=8u8 {
+            for bits in 1..=32u8 {
+                let mut buf = [0xFFu8; 6];
+                let mut writer = BitWriter::new(&mut buf);
+                writer.write_bits(u32::MAX, offset).unwrap();
+                writer.write_bits(0xA5C3_96F1, bits).unwrap();
+                let used = usize::from(offset + bits).div_ceil(8);
+                let below = (1u64 << offset) - 1;
+                let field = u64::from(0xA5C3_96F1 & mask(bits)) << offset;
+                assert_eq!(writer.finish().unwrap(), &(below | field).to_le_bytes()[..used]);
+                assert!(
+                    buf[used..].iter().all(|&byte| byte == 0xFF),
+                    "{offset} + {bits}"
+                );
+            }
+        }
     }
 
     #[test]
