@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::rustls;
 use quinn::rustls::client::danger::{
@@ -252,18 +253,22 @@ impl ConnectionLike for QuinnConnection {
     }
 
     fn send_datagram(&self, payload: &[u8]) -> Result<()> {
+        self.send_datagram_bytes(Bytes::copy_from_slice(payload))
+    }
+
+    fn send_datagram_bytes(&self, payload: Bytes) -> Result<()> {
         let conn = &self.conn;
         datagram::send_datagram_checked(
             self.configured_max_datagram_payload,
             conn.max_datagram_size(),
-            payload,
-            |bytes| {
-                conn.send_datagram(bytes.to_vec().into())
+            &payload,
+            |_| {
+                conn.send_datagram(payload.clone())
                     .map_err(|error| transport_error("send datagram", error))
             },
         )?;
         if let Some(recorder) = &self.recorder {
-            recorder.record(RecordKind::DatagramOut, payload);
+            recorder.record(RecordKind::DatagramOut, &payload);
         }
         Ok(())
     }

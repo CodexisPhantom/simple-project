@@ -81,7 +81,7 @@ fn a_steady_tick_allocates_nothing() {
 fn a_steady_tick_of_a_full_server_allocates_nothing() {
     let registry = Registry::new();
     let (mut simulation, joins) = simulation(&registry);
-    let (allocations, first, shown) = on_sim_thread(move || {
+    let (allocations, first, shown, early) = on_sim_thread(move || {
         let mut bots = Vec::new();
         for now in 0..80 {
             for session in bots.len()..128.min(bots.len() + 4) {
@@ -90,14 +90,17 @@ fn a_steady_tick_of_a_full_server_allocates_nothing() {
             tick(&mut simulation, &mut bots, now);
         }
         FIRST.take();
+        let early = |bots: &[Bot]| bots.iter().map(|bot| bot.early).sum::<usize>();
+        let before = early(&bots);
         // Few, because the clients take most of the time here, from whatever test runs beside it.
         let all = (80..170).map(|now| tick(&mut simulation, &mut bots, now));
         let all: usize = all.sum();
         let shown = bots.iter().map(|bot| bot.replica.remote().count());
-        (all, first_allocation(), shown.min())
+        (all, first_allocation(), shown.min(), early(&bots) - before)
     });
     assert_eq!(allocations, 0, "{first}");
     assert_eq!(shown, Some(63), "everyone sees as many as fit");
+    assert_eq!(early, 0, "all spawns came long ago");
 }
 
 /// The counter counts: a join costs allocations, and the ticks around it and after a leave do not.

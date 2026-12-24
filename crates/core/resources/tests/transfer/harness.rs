@@ -221,12 +221,9 @@ impl Joined {
     /// What the server was told of failures.
     pub fn failures(&self) -> impl Iterator<Item = (&Digest, Option<&str>, &TransferFailReason)> {
         self.told.iter().filter_map(|it| match it {
-            ControlMessage::ResourceTransferFailed {
-                digest,
-                file,
-                reason,
-                ..
-            } => Some((digest, file.as_deref(), reason)),
+            ControlMessage::ResourceTransferFailed(failure) => {
+                Some((&failure.digest, failure.file.as_deref(), &failure.reason))
+            }
             _ => None,
         })
     }

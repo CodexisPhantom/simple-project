@@ -13,6 +13,7 @@ default = []
 spike = ["dep:rcgen"]
 
 [dependencies]
+bytes = { workspace = true }
 quinn = { workspace = true }
 quinn-proto = { workspace = true }
 rcgen = { workspace = true, optional = true }

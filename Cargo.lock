@@ -5036,6 +5036,7 @@ dependencies = [
 name = "sixm-net"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "criterion",
  "quinn",
  "quinn-proto",
@@ -5130,6 +5131,7 @@ name = "sixm-server"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "rcgen",
  "serde",
  "serde_json",

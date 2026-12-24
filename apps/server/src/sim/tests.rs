@@ -20,6 +20,7 @@ use sixm_telemetry::VirtualClock;
 use sixm_telemetry::metrics::Sample;
 
 use super::*;
+use crate::link::CONTROL_QUEUE;
 
 #[path = "tests/steady.rs"]
 mod steady;
@@ -305,6 +306,8 @@ struct Bot {
     clock: Arc<VirtualClock>,
     replica: Replica,
     heard: Vec<ControlMessage>,
+    /// Snapshots that came before the spawn they need.
+    early: usize,
     ped: Option<(sixm_common::EntityId, EntityState)>,
 }
 
@@ -328,6 +331,7 @@ impl Bot {
             clock,
             replica: Replica::new(&SnapshotConfig::default()),
             heard: Vec::new(),
+            early: 0,
             ped: None,
         }
     }
@@ -352,8 +356,15 @@ impl Bot {
             }
         }
         for datagram in self.net.datagrams.drain() {
-            let received = self.replica.receive(datagram.as_slice());
-            received.expect("readable");
+            // A join says more than the control queue holds, so a snapshot may come before what it
+            // needs to be read. A client drops such a one and does not ack it.
+            match self.replica.receive(&datagram) {
+                Err(
+                    sixm_proto::Error::UnknownHandle { .. }
+                    | sixm_proto::Error::MissingBaseline { .. },
+                ) => self.early += 1,
+                received => drop(received.expect("readable")),
+            }
         }
     }
 
@@ -461,7 +472,8 @@ fn many_join_and_many_leave_and_each_is_told_of_each_once() {
         for session in newcomers.clone() {
             street.join(&joins, session, dropped);
         }
-        for tick in 48..52 {
+        // The queue holds a part of what there is to say, and the rest follows as the bots read.
+        for tick in 48..48 + 2048 / CONTROL_QUEUE as u32 {
             simulation.step(Tick(tick));
             street.bots.iter_mut().for_each(|(_, bot)| bot.listen());
         }
@@ -687,7 +699,8 @@ fn a_client_that_does_not_read_is_told_to_go() {
                 client_tick: 0,
             });
         }
-        assert_eq!(bot.net.control.len(), 512, "the queue is as small as ever");
+        let waiting = bot.net.control.len();
+        assert_eq!(waiting, CONTROL_QUEUE, "the queue is as small as ever");
         assert_eq!(bot.net.ending.try_recv(), Ok(Ending::TooSlow));
         simulation.step(Tick(1));
         assert_eq!(simulation.metrics.players.get(), 0);
@@ -697,7 +710,7 @@ fn a_client_that_does_not_read_is_told_to_go() {
 /// A join says at once the name of every player there is, and a spawn of those around.
 #[test]
 fn a_join_that_says_more_than_the_queue_holds_gets_in() {
-    // Twice what the queue holds. A full world of 2047 others passes too, in five times as long.
+    // Many times what the queue holds. A full world of 2047 others passes too.
     const OTHERS: u32 = 1100;
     let registry = Registry::new();
     let (mut simulation, joins) = simulation(&registry);
@@ -713,7 +726,7 @@ fn a_join_that_says_more_than_the_queue_holds_gets_in() {
     on_sim_thread(move || {
         let (mut names, mut spawns) = (0, 0);
         // The queue holds a part of it, and the rest follows as the client reads.
-        for tick in 0..5 {
+        for tick in 0..=OTHERS.div_ceil(CONTROL_QUEUE as u32) {
             simulation.step(Tick(tick));
             for message in bot.net.control.drain() {
                 match message {

@@ -14,13 +14,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use bytes::{Bytes, BytesMut};
 use sixm_common::SessionId;
-use sixm_net::datagram::Datagram;
 use sixm_net::handshake::{CLOSE_KICKED, CLOSE_TOO_SLOW, CLOSE_VALIDATION};
 use sixm_net::inbox::{Inbox, InboxWriter, inbox};
 use sixm_net::queue::{Consumer, Producer, PushError, queue};
 use sixm_net::{Closed, ConnectionLike, NetError, Stream, StreamReader, StreamWriter};
-use sixm_proto::limits::{MAX_CONTROL_BACKLOG, MAX_CONTROL_FRAME};
+use sixm_proto::limits::{MAX_CONTROL_BACKLOG, MAX_CONTROL_FRAME, MAX_DATAGRAM_PAYLOAD};
 use sixm_proto::{ControlMessage, LeaveReason, read_control};
 use sixm_resources::config::TRANSFER_STALL;
 use sixm_resources::{Offer, Uploads};
@@ -33,9 +33,12 @@ use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::watch;
 
 /// Control messages one client may have waiting to be written, without what a join keeps back.
-const CONTROL_QUEUE: usize = 512;
+pub(crate) const CONTROL_QUEUE: usize = 128;
 /// Datagrams that may wait to be sent: a few ticks of them.
 const DATAGRAM_QUEUE: usize = 32;
+/// The datagrams of a client are slices of two buffers of this size, filled in turn: what is in one
+/// was sent long ago when its turn comes again. One holds what a few ticks take.
+const DATAGRAM_ARENA: usize = 8 * 1024;
 /// Received control messages that may wait for the next tick.
 const MESSAGE_QUEUE: usize = 64;
 /// How long to wait for the next tick to make room in a queue.
@@ -115,7 +118,10 @@ pub struct ClientLink {
     control: Producer<ControlMessage>,
     /// What `control` had no room for, oldest first. It takes memory only while something waits.
     backlog: VecDeque<ControlMessage>,
-    datagrams: Producer<Datagram>,
+    datagrams: Producer<Bytes>,
+    /// Where the next datagrams go, and the buffer that is full.
+    arena: BytesMut,
+    spare: BytesMut,
     ending: Option<oneshot::Sender<Ending>>,
     left: oneshot::Receiver<LeaveReason>,
     gone: Option<LeaveReason>,
@@ -153,13 +159,15 @@ impl ClientLink {
     }
 
     /// Queues a datagram, or drops it when too many wait.
-    pub fn send(&self, bytes: &[u8]) {
-        match Datagram::from_slice(bytes, bytes.len()) {
-            Ok(datagram) => {
-                self.datagrams.push(datagram);
-            }
-            Err(error) => debug_assert!(false, "{error}"),
+    pub fn send(&mut self, bytes: &[u8]) {
+        debug_assert!(bytes.len() <= MAX_DATAGRAM_PAYLOAD, "{}", bytes.len());
+        if self.arena.capacity() < bytes.len() {
+            std::mem::swap(&mut self.arena, &mut self.spare);
+            // From its start again, without an allocation, if its datagrams are gone.
+            self.arena.reserve(DATAGRAM_ARENA);
         }
+        self.arena.extend_from_slice(bytes);
+        self.datagrams.push(self.arena.split().freeze());
     }
 
     /// Ends the session. The first reason counts.
@@ -190,12 +198,19 @@ pub struct NetLink {
     pub inbox: InboxWriter,
     pub messages: Producer<ControlMessage>,
     pub control: Consumer<ControlMessage>,
-    pub datagrams: Consumer<Datagram>,
+    pub datagrams: Consumer<Bytes>,
     pub ending: oneshot::Receiver<Ending>,
     pub left: oneshot::Sender<LeaveReason>,
     pub ping: Arc<Ping>,
     pub offers: watch::Receiver<Arc<Offer>>,
     session: SessionId,
+}
+
+fn datagram_buffer() -> BytesMut {
+    let mut buffer = BytesMut::with_capacity(DATAGRAM_ARENA);
+    // The first split of a buffer allocates what its parts share: now, and not in a tick.
+    drop(buffer.split());
+    buffer
 }
 
 /// Connects a new session. `offers` are the packages clients get, and `dropped` counts the
@@ -228,6 +243,8 @@ pub fn link(
         control,
         backlog: VecDeque::new(),
         datagrams,
+        arena: datagram_buffer(),
+        spare: datagram_buffer(),
         ending: Some(ending),
         left: left_out,
         gone: None,
@@ -324,13 +341,9 @@ fn about_packages(
                 );
             }
         }
-        ControlMessage::ResourceTransferFailed {
-            digest,
-            file,
-            reason,
-            ..
-        } => {
-            if let Some(text) = uploads.failed(&digest, file.as_deref(), &reason) {
+        ControlMessage::ResourceTransferFailed(failure) => {
+            let file = failure.file.as_deref();
+            if let Some(text) = uploads.failed(&failure.digest, file, &failure.reason) {
                 tracing::warn!(session = session.0, "a client does without {text}");
             }
         }
@@ -355,10 +368,13 @@ async fn write_messages(
                 let mut uploads = uploads.lock().unwrap_or_else(PoisonError::into_inner);
                 uploads.offer(&offer)
             }
-            message = control.recv() => match message {
-                Some(message) => vec![message],
-                None => break,
-            },
+            message = control.recv() => {
+                let Some(message) = message else { break };
+                match writer.write_control(&message).await {
+                    Ok(()) => continue,
+                    Err(error) => return stream_lost(&error).await,
+                }
+            }
         };
         for message in messages {
             if let Err(error) = writer.write_control(&message).await {
@@ -397,12 +413,9 @@ async fn receive_datagrams<C: ConnectionLike>(conn: &C, mut inbox: InboxWriter) 
     }
 }
 
-async fn send_datagrams<C: ConnectionLike>(
-    conn: &C,
-    mut datagrams: Consumer<Datagram>,
-) -> Infallible {
+async fn send_datagrams<C: ConnectionLike>(conn: &C, mut datagrams: Consumer<Bytes>) -> Infallible {
     while let Some(datagram) = datagrams.recv().await {
-        if let Err(error) = conn.send_datagram(datagram.as_slice()) {
+        if let Err(error) = conn.send_datagram_bytes(datagram) {
             tracing::debug!(%error, "datagram not sent");
         }
     }

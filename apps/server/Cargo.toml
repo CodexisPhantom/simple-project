@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+bytes = { workspace = true }
 base64 = { workspace = true }
 rcgen = { workspace = true }
 serde = { workspace = true }
