@@ -7,7 +7,8 @@ use crate::version::{ProtocolVersion, decode_version, encode_version};
 pub use crate::generated::control::{
     AdvertisedFile, AdvertisedResource, BagScope, BagValue, CapKind, ControlMessage,
     CreateDenyReason, DenyReason, EntityKind, LeaveReason, OperatorStatement, Owner, Reject,
-    ResourceFileHeader, ResourceWant, Seat, TakebackReason, TransferFailReason, WantFile, Welcome,
+    ResourceFileHeader, ResourceWant, Seat, TakebackReason, TransferFailReason, TransferFailure,
+    WantFile, Welcome,
 };
 use crate::generated::control::{
     AdvertisedFileWire, AdvertisedResourceWire, ControlMessageWire, RejectWire, ResourceWantWire,
@@ -285,7 +286,7 @@ impl ControlNameFields for ControlMessage {
 
     fn failed_resource(&self) -> Option<&str> {
         match self {
-            Self::ResourceTransferFailed { resource, .. } => Some(resource.as_str()),
+            Self::ResourceTransferFailed(failure) => Some(failure.resource.as_str()),
             _ => None,
         }
     }
@@ -390,12 +391,9 @@ fn validate_lengths<M: ControlNameFields>(message: &M) -> Result<()> {
     Ok(())
 }
 
-/// Frames one control message as length-prefixed-`bitcode` payload bytes into
-/// the caller's buffer and returns the number of bytes written.
-///
-/// The reliable stream owns the length prefix; this function enforces the
-/// 4 KiB control-frame cap and the 64-byte name cap before writing.
-pub fn frame_control(message: &ControlMessage, out: &mut [u8]) -> Result<usize> {
+/// One control message as the `bitcode` payload bytes of its frame. The reliable stream owns the
+/// length prefix; the 4 KiB control-frame cap and the 64-byte name cap are enforced here.
+pub fn encode_control(message: &ControlMessage) -> Result<Vec<u8>> {
     validate_lengths(message)?;
     let encoded = bitcode::encode(message);
     if encoded.len() > MAX_CONTROL_FRAME {
@@ -404,6 +402,12 @@ pub fn frame_control(message: &ControlMessage, out: &mut [u8]) -> Result<usize> 
             max: MAX_CONTROL_FRAME,
         });
     }
+    Ok(encoded)
+}
+
+/// [`encode_control`] into the caller's buffer. Returns the number of bytes written.
+pub fn frame_control(message: &ControlMessage, out: &mut [u8]) -> Result<usize> {
+    let encoded = encode_control(message)?;
     if encoded.len() > out.len() {
         return Err(Error::BufferTooSmall {
             needed: encoded.len(),
@@ -553,12 +557,12 @@ impl ControlMessageWire<'_> {
                 digest,
                 file,
                 reason,
-            } => ControlMessage::ResourceTransferFailed {
+            } => ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
                 resource: resource.to_owned(),
                 digest,
                 file: file.map(str::to_owned),
                 reason,
-            },
+            })),
             Self::ResourceStarted { resource, name } => ControlMessage::ResourceStarted {
                 resource,
                 name: name.to_owned(),

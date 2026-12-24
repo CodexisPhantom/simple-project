@@ -218,6 +218,19 @@ pub enum CapKind {
     ServerTotal,
 }
 
+/// What failed of a package (networking.md §4.2 class 4).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct TransferFailure {
+    /// Resource name.
+    pub resource: String,
+    /// Package digest.
+    pub digest: [u8; 32],
+    /// File path when the failure is file-specific.
+    pub file: Option<String>,
+    /// Failure reason.
+    pub reason: TransferFailReason,
+}
+
 /// Why a resource transfer failed (networking.md §4.2 class 4).
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum TransferFailReason {
@@ -377,17 +390,9 @@ pub enum ControlMessage {
         /// One entry per wanted package.
         wants: Vec<ResourceWant>,
     },
-    /// A package transfer failed on the client (§4.2 class 4).
-    ResourceTransferFailed {
-        /// Resource name.
-        resource: String,
-        /// Package digest.
-        digest: [u8; 32],
-        /// File path when the failure is file-specific.
-        file: Option<String>,
-        /// Failure reason.
-        reason: TransferFailReason,
-    },
+    /// A package transfer failed on the client (§4.2 class 4). Boxed: it is rare, and its two
+    /// hashes would more than double the size of every message.
+    ResourceTransferFailed(Box<TransferFailure>),
     /// A resource with net events runs on the server from now on (scripting.md §10.1).
     ResourceStarted {
         /// Its id, for the net events of this session.

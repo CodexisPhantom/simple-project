@@ -352,7 +352,7 @@ impl Bot {
             }
         }
         for datagram in self.net.datagrams.drain() {
-            let received = self.replica.receive(datagram.as_slice());
+            let received = self.replica.receive(&datagram);
             received.expect("readable");
         }
     }

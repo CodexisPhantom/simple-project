@@ -10,6 +10,8 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
+
 use crate::Result;
 use crate::datagram::Datagram;
 use crate::stream::Stream;
@@ -41,6 +43,12 @@ pub trait ConnectionLike: Send + Sync + Clone + 'static {
     /// [`max_datagram_payload`](Self::max_datagram_payload) before they reach
     /// the transport.
     fn send_datagram(&self, payload: &[u8]) -> Result<()>;
+
+    /// [`send_datagram`](Self::send_datagram) for a caller that has the payload as [`Bytes`], which
+    /// the transport may keep instead of a copy.
+    fn send_datagram_bytes(&self, payload: Bytes) -> Result<()> {
+        self.send_datagram(&payload)
+    }
 
     /// Receives one unreliable datagram into fixed buffer storage.
     fn recv_datagram(&self) -> impl Future<Output = Result<Datagram>> + Send;

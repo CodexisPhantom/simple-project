@@ -162,10 +162,10 @@ async fn nothing_moves_of_a_package_over_a_cap() {
         assert_eq!(joined.failed.len(), 1);
         assert_eq!(joined.failed[0].reason, Reason::OverCap(cap));
         assert_eq!(joined.wanted(), 0, "{cap:?}");
-        let ControlMessage::ResourceTransferFailed { reason, .. } = &joined.told[0] else {
+        let ControlMessage::ResourceTransferFailed(failure) = &joined.told[0] else {
             panic!("{:?}", joined.told);
         };
-        assert_eq!(*reason, sixm_proto::TransferFailReason::OverCap(cap));
+        assert_eq!(failure.reason, sixm_proto::TransferFailReason::OverCap(cap));
         assert!(
             player.error().contains("\"code\":\"over-cap\""),
             "{}",

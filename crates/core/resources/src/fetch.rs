@@ -12,7 +12,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use sixm_net::{ConnectionLike, Fingerprint, Stream};
-use sixm_proto::{AdvertisedResource, CapKind, ControlMessage, ResourceFileHeader};
+use sixm_proto::{
+    AdvertisedResource, CapKind, ControlMessage, ResourceFileHeader, TransferFailure,
+};
 use sixm_security::ResourceMode;
 use sixm_security::Side;
 use sixm_security::capability::CapabilitySet;
@@ -442,12 +444,12 @@ impl Run {
             }
         }
         if let Some(reason) = failure.reason.wire() {
-            let told = ControlMessage::ResourceTransferFailed {
-                resource: failure.resource.clone(),
-                digest,
-                file: failure.file.clone(),
-                reason,
-            };
+            let told = ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
+                    resource: failure.resource.clone(),
+                    digest,
+                    file: failure.file.clone(),
+                    reason,
+            }));
             self.tell([told]).await?;
         }
         self.report(failure).await?;

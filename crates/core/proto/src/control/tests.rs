@@ -2,7 +2,7 @@ use super::{
     BagScope, BagValue, ControlMessage, CreateDenyReason, EntityKind, HELLO_MAGIC, HELLO_MAX_BYTES,
     Hello, JOIN_TICKET_BYTES, LeaveReason, MAX_DEV_NAME_BYTES, MAX_NAME_BYTES, Owner, REJECT_AUTH,
     REJECT_BANNED, REJECT_BUILD, REJECT_CAPACITY, REJECT_PROTOCOL, Reject, RejectCode,
-    ResourceFileHeader, Seat, TransferFailReason, read_control, read_hello,
+    ResourceFileHeader, Seat, TransferFailReason, TransferFailure, read_control, read_hello,
 };
 use crate::error::Error;
 use crate::limits::{MAX_CONTROL_FRAME, MAX_EVENT_PAYLOAD};
@@ -347,14 +347,14 @@ fn every_other_control_variant_round_trips() {
                 }],
             }],
         },
-        ControlMessage::ResourceTransferFailed {
-            resource: "core".to_owned(),
-            digest: [5; 32],
-            file: Some("client.lua".to_owned()),
-            reason: TransferFailReason::HashMismatch {
-                expected: [6; 32],
-                actual: [7; 32],
-            },
+        ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
+                resource: "core".to_owned(),
+                digest: [5; 32],
+                file: Some("client.lua".to_owned()),
+                reason: TransferFailReason::HashMismatch {
+                    expected: [6; 32],
+                    actual: [7; 32],
+            })),
         },
         ControlMessage::ResourceStarted {
             resource: 3,
@@ -645,12 +645,12 @@ fn resource_file_paths_are_not_capped_at_the_name_limit() {
                 }],
             }],
         },
-        ControlMessage::ResourceTransferFailed {
-            resource: "core".to_owned(),
-            digest: [4; 32],
-            file: Some(long_path),
-            reason: TransferFailReason::SignatureFailed,
-        },
+        ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
+                resource: "core".to_owned(),
+                digest: [4; 32],
+                file: Some(long_path),
+                reason: TransferFailReason::SignatureFailed,
+        })),
     ];
     for message in messages {
         assert_eq!(round_trip(message.clone()), message);
@@ -690,12 +690,12 @@ fn resource_name_over_cap_is_rejected_for_owned_and_wire_messages() {
         })
     );
 
-    let failed = ControlMessage::ResourceTransferFailed {
-        resource: long_name,
-        digest: [2; 32],
-        file: Some("x".repeat(200)),
-        reason: TransferFailReason::Truncated,
-    };
+    let failed = ControlMessage::ResourceTransferFailed(Box::new(TransferFailure {
+            resource: long_name,
+            digest: [2; 32],
+            file: Some("x".repeat(200)),
+            reason: TransferFailReason::Truncated,
+    }));
     assert_eq!(
         super::frame_control(&failed, &mut [0u8; MAX_CONTROL_FRAME]),
         expected
@@ -707,4 +707,10 @@ fn resource_name_over_cap_is_rejected_for_owned_and_wire_messages() {
             max: MAX_NAME_BYTES,
         })
     );
+}
+
+/// Every player has queues of these, made in advance.
+#[test]
+fn a_control_message_is_small() {
+    assert!(size_of::<ControlMessage>() <= 64);
 }
