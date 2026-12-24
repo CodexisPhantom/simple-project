@@ -715,8 +715,9 @@ const SERVER_DATAGRAMS_RECEIVED: usize = 16 * 1024;
 /// Stream bytes of a client that are not read yet. It is enough for 64 net events of 4 KiB a
 /// second with 250 ms of delay.
 const SERVER_STREAM_RECEIVE_WINDOW: u32 = 64 * 1024;
-/// Stream bytes on the way to a client. A package goes at up to 10 MB/s with 100 ms of delay.
-const SERVER_SEND_WINDOW: u64 = 1024 * 1024;
+/// Stream bytes on the way to a client. A package comes on four streams of 1.25 MB each, so with
+/// 4 MiB it goes about as fast as without a bound here: 40 MB/s with 100 ms of delay.
+const SERVER_SEND_WINDOW: u64 = 4 * 1024 * 1024;
 
 /// `streams` is how many the peer may have open.
 fn transport_config(config: &NetConfig, streams: u32) -> Result<quinn::TransportConfig> {
@@ -1208,9 +1209,17 @@ mod tests {
     #[tokio::test]
     async fn a_client_that_stops_answering_holds_what_the_server_may_send() {
         let (_listener, server, _client) = connected().await;
-        assert_eq!(server.conn.datagram_send_buffer_space(), 8 * 1024);
-        let (mut stream, _answer) = server.conn.open_bi().await.expect("a file stream");
-        assert_eq!(write_until_blocked(&mut stream), 1024 * 1024);
+        // quinn takes what one datagram costs it off the space it reports.
+        let space = server.conn.datagram_send_buffer_space();
+        assert!((7 * 1024..=8 * 1024).contains(&space), "{space}");
+        // Each stream alone takes less than the connection may send.
+        let (mut streams, mut written) = (Vec::new(), 0);
+        for _ in 0..crate::config::MAX_FILE_STREAMS {
+            let (mut stream, answer) = server.conn.open_bi().await.expect("a file stream");
+            written += write_until_blocked(&mut stream);
+            streams.push((stream, answer));
+        }
+        assert_eq!(written, 4 * 1024 * 1024);
     }
 
     #[tokio::test]

@@ -93,8 +93,8 @@ All values are *initial, tune in M3/M9* unless derived here.
   A decode that would exceed its fixed buffer is dropped whole.
 - **What QUIC keeps for one connection of a server**: 8 KiB of datagrams not sent yet (a new one
   pushes the oldest out, so a client that stops answering holds no more), 16 KiB of datagrams and
-  64 KiB of stream data not read yet, and 1 MiB of stream data on the way to the client. The last is
-  what a package goes through: at most 10 MB/s for one client with 100 ms of delay. A client keeps
+  64 KiB of stream data not read yet, and 4 MiB of stream data on the way to the client. The last is
+  what a package goes through: about 40 MB/s for one client with 100 ms of delay. A client keeps
   72 received datagrams of full size (≈ 83 KB) until it reads them.
 
 Implementation: M3-003 (QUIC server limits), M3-004 (handshake timeout and caps), M3-005 (half-open
