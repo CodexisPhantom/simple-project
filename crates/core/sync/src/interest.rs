@@ -8,7 +8,7 @@ use sixm_world::{EntityKind, Neighbor, PlayerRecord, World};
 use crate::baseline::BaselineRing;
 use crate::config::{InterestConfig, SnapshotConfig};
 use crate::create::kind_to_wire;
-use crate::ownership::{Notice, simulator_at};
+use crate::ownership::Notice;
 use crate::state::Occupants;
 
 /// What changed in a set. Every entity that entered needs an `EntitySpawned` before its first
@@ -197,8 +197,7 @@ impl InterestSet {
         let aboard = vehicle
             .into_iter()
             .flat_map(|vehicle| occupants.aboard(vehicle));
-        let simulated =
-            (0..world.slot_count()).filter_map(|slot| simulator_at(world, slot, viewer.client));
+        let simulated = occupants.simulated_by(viewer.client);
         let with = |is_mine| move |entity| (entity, is_mine);
         let ped = ped.into_iter().map(with(true));
         let around = vehicle.into_iter().chain(aboard).map(with(false));
