@@ -15,6 +15,7 @@ public_info = true
 bind = "0.0.0.0:30210"
 connections_per_minute_per_ip = 10
 max_half_open_per_ip = 8
+threads = 2
 
 # [services]
 # base_url = "https://services.example"  # the server list and accounts

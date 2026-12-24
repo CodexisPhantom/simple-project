@@ -23,6 +23,7 @@ public_info = true                    # false: /info.json is off
 
 [net]
 bind = "0.0.0.0:30210"
+threads = 2                           # carry the connections; the game has one more of its own
 ```
 
 | `accounts` | Who can join |
@@ -87,6 +88,17 @@ sudo test -e /var/lib/sixm/config.toml || sudo install -o root -g sixm -m 0640 c
 sudo install -m 0755 sixm-server /usr/local/bin/
 sudo install -m 0644 sixm-server.service /etc/systemd/system/
 sudo systemctl daemon-reload
+```
+
+### Socket buffers
+
+The server asks Linux for 7.5 MB for the packets it has not read yet, and for those it has not sent. Linux gives
+less unless it is allowed to, and the server then warns at its start: with the usual 200 KB, packets are lost when
+many players join at once.
+
+```bash
+printf 'net.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000\n' | sudo tee /etc/sysctl.d/90-sixm.conf
+sudo sysctl --system
 ```
 
 ### Configure

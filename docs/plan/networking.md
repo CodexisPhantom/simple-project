@@ -45,6 +45,9 @@ different transport can replace it if the M9 measurement says so.
 Two channels, not more: snapshot and echo share the datagram path and header, control messages share
 one stream. A third priority class is added only when a measurement asks for it.
 
+The connections of a server run on `[net] threads` threads (2), and its socket asks for buffers of
+7.5 MB; the server warns when the system gives less.
+
 ### 2.4 Transport abuse limits
 
 The client is never trusted ([ADR-0007](decisions/0007-security.md)); everything a peer sends before

@@ -286,7 +286,7 @@ fn main() -> ExitCode {
         .and_then(|sim| {
             listen::run(
                 (net_config, certificate),
-                sections.net.bind,
+                (sections.net.bind, sections.net.threads),
                 registry,
                 (settings, info),
                 recorder,

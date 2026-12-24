@@ -45,7 +45,13 @@ impl Server {
         Self::run(name, &[], settings, |_| {})
     }
 
-    fn run(name: &str, arguments: &[&str], settings: &str, prepare: impl FnOnce(&Path)) -> Self {
+    /// All of the above at once.
+    pub fn run(
+        name: &str,
+        arguments: &[&str],
+        settings: &str,
+        prepare: impl FnOnce(&Path),
+    ) -> Self {
         let folder = std::env::temp_dir().join(format!("sixm-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         prepare(&folder);

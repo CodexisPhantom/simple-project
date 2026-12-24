@@ -165,3 +165,55 @@ async fn the_client_side_of_a_resource_runs_on_a_client() {
     );
     assert!(!log.contains("no such file"));
 }
+
+/// One client that joins, and fetches the package it is told of until it is ready.
+async fn download(mut client: Client, root: std::path::PathBuf) {
+    let config = Config::for_root(root);
+    let cache = Cache::open(&config, Arc::new(SystemClock)).expect("a cache");
+    let session = Session {
+        id: client.session,
+        server: Fingerprint::from_bytes([0; 32]),
+        trust: ClientTrust::default(),
+        mode: ResourceMode::Strict,
+        config,
+    };
+    let (adverts, heard) = tokio::sync::mpsc::channel(16);
+    let (out, mut fetched) = tokio::sync::mpsc::channel(16);
+    let cache = Arc::new(Mutex::new(cache));
+    tokio::spawn(fetch(client.connection(), session, cache, heard, out));
+    for page in advertised(&mut client).await {
+        adverts.send(page).await.expect("it listens");
+    }
+    loop {
+        match fetched.recv().await.expect("it goes on") {
+            Fetched::Tell(message) => client.send(&message).await,
+            Fetched::Ready(_) => return,
+            Fetched::Failed(failure) => panic!("{failure}"),
+        }
+    }
+}
+
+/// The server carries its connections on two threads unless told otherwise, also while all of them
+/// download at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_clients_get_a_package_at_once() {
+    const CLIENTS: usize = 32;
+    let contacts = format!("[\"{}\"]", "a".repeat(1 << 20));
+    let settings = "connections_per_minute_per_ip = 1000\n";
+    let mut server = Server::run("many-packages", &[], settings, |folder| {
+        write(folder, &contacts)
+    });
+    server.answers("ensure phone", "phone 1.0.0 started");
+    let mut clients = Vec::new();
+    for number in 0..CLIENTS {
+        let client = Client::join(&server.address(), &format!("player-{number}")).await;
+        clients.push((client, server.folder.join(format!("player-{number}"))));
+    }
+    let mut downloads = tokio::task::JoinSet::new();
+    for (client, root) in clients {
+        downloads.spawn(download(client, root));
+    }
+    while let Some(done) = downloads.join_next().await {
+        done.expect("the package arrived");
+    }
+}

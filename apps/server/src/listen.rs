@@ -1,6 +1,7 @@
 //! Wires the QUIC listener to the handshake and the session registry.
 
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -26,7 +27,7 @@ const METRICS_PERIOD: Duration = Duration::from_secs(10);
 /// Listens on `bind` until the process is interrupted or the simulation thread ends.
 pub fn run(
     (config, identity): (NetConfig, ServerIdentity),
-    bind: SocketAddr,
+    (bind, threads): (SocketAddr, NonZeroUsize),
     registry: Arc<Mutex<SessionRegistry>>,
     (settings, info): (ServerSettings, Option<ServerInfo>),
     recorder: Option<RecordHandle>,
@@ -38,6 +39,7 @@ pub fn run(
         transport = transport.with_recorder(recorder);
     }
     tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(threads.get())
         .enable_all()
         .build()?
         .block_on(async {

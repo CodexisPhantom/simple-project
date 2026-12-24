@@ -23,7 +23,7 @@ use quinn::rustls::pki_types::{
     CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime,
 };
 use quinn::rustls::{DigitallySignedStruct, Error as RustlsError, SignatureScheme};
-use socket2::{Domain, Protocol, Socket, Type};
+use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use tokio::io::AsyncWrite;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
@@ -122,6 +122,7 @@ impl Transport for QuinnTransport {
                 NetError::Config("transport was built without a server identity".to_owned())
             })?;
             let socket = bind_udp_socket(addr)?;
+            enlarge_buffers(&socket);
             let runtime = quinn::default_runtime().ok_or_else(|| {
                 NetError::Config("no tokio runtime available for quinn".to_owned())
             })?;
@@ -688,6 +689,32 @@ pub(crate) fn bind_udp_socket(addr: SocketAddr) -> Result<UdpSocket> {
     }
     socket.bind(&addr.into())?;
     Ok(socket.into())
+}
+
+/// What a server asks the system to keep of packets it has not read yet, and of those it has not
+/// sent. With the usual 200 KB of Linux thousands of packets are lost while many join at once.
+const SOCKET_BUFFER: usize = 7_500_000;
+
+/// Asks for larger buffers. A system that gives less is told of, not an error.
+fn enlarge_buffers(socket: &UdpSocket) {
+    let socket = SockRef::from(socket);
+    // What is refused shows in what is read back.
+    let _ = socket.set_recv_buffer_size(SOCKET_BUFFER);
+    let _ = socket.set_send_buffer_size(SOCKET_BUFFER);
+    let received = socket.recv_buffer_size().unwrap_or(0);
+    let sent = socket.send_buffer_size().unwrap_or(0);
+    if received < SOCKET_BUFFER || sent < SOCKET_BUFFER {
+        tracing::warn!(
+            received,
+            sent,
+            asked = SOCKET_BUFFER,
+            "the system gives smaller socket buffers: players may lose packets when many join \
+             (see the server owner guide)"
+        );
+    } else {
+        // Not under `sixm_net`, which says only warnings unless asked: the operator is to see this.
+        tracing::info!(target: "sixm_socket", received, sent, "socket buffers");
+    }
 }
 
 /// quinn's own connection ids have 3 random bytes, and a Retry takes one without looking whether
