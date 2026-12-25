@@ -26,10 +26,11 @@ A wrong command line, such as an unknown option, ends with the usage line.
 | `the game build of clients is not checked` | set `[net] game_build` |
 | `developer mode: resources need no signature` | fine for tests; write `sv_dev_mode 0` for a public server |
 | `more places than the world has room for` | lower `max_players` below 2048 |
-| accounts are required, but there are no services | set `[services] base_url`, or nobody can join |
+| `accounts are required, but [services] base_url is not set` | set `[services] base_url`, or nobody can join |
 | something about socket buffers | see [socket buffers](install-linux.md#socket-buffers) |
 | `config ... not found; using defaults` | the path after `--config` is wrong |
-| `not on the master list` | the services do not answer; players without an account can still join |
+| `not on the master list; trying again` | the services do not answer; players without an account can still join |
+| `no news of the keys that sign join tickets` | the services do not answer; until they did once, players with an account are refused |
 
 ## Players cannot join
 
