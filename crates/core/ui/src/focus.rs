@@ -23,6 +23,11 @@ pub trait InputRouter: Send {
     /// Whether the player holds Escape now: the state of the key itself, also while the input is
     /// taken. Queued events would not do, because the queue is gone with each release.
     fn escape_down(&mut self) -> bool;
+    /// Whether the input is still held. The hook gives it back on its own when the player leaves
+    /// the game's window.
+    fn is_captured(&mut self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -96,6 +101,11 @@ impl Focus {
         if let Some(renewed) = held.and_then(|it| it.renewed.as_mut()) {
             *renewed = now;
         }
+    }
+
+    /// Whether the lease holds an input that the hook has given back to the game.
+    pub fn is_lost(&mut self) -> bool {
+        self.captured().is_some() && self.router.as_mut().is_some_and(|it| !it.is_captured())
     }
 
     /// Whether three renewals were missed.

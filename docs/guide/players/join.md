@@ -35,8 +35,8 @@ a guest**. A server that knows your account does not use this name.
 ## When a menu keeps your keyboard
 
 A server can show menus over the game, and a menu can take your keyboard and mouse. Hold Escape for 2 seconds to
-give them back to the game. A short press of Escape goes to the menu. Menus of servers were not tried in the game
-yet.
+give them back to the game. A short press of Escape goes to the menu. Going to another program gives them back too.
+Menus of servers were not tried in the game yet.
 
 ## When it does not work
 
