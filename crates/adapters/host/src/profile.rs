@@ -54,7 +54,8 @@ pub struct HostProfile {
     pub dll_name: &'static str,
 }
 
-/// Every host profile. The first is the one before detection, which is why `larp` stays there.
+/// Every host profile. PengVIn has none: it is a Linux program and loads a client of its own, not this
+/// DLL. The first is the one before detection, which is why `larp` stays there.
 pub static ALL: [HostProfile; 7] = [
     HostProfile {
         id: LayerId::Larp,
@@ -159,36 +160,34 @@ pub fn all() -> &'static [HostProfile] {
     &ALL
 }
 
-/// The host profile for one layer id.
-pub fn by_id(id: LayerId) -> &'static HostProfile {
-    ALL.iter()
-        .find(|profile| profile.id == id)
-        .expect("every LayerId has a host profile")
+/// The host profile for one layer id, or `None` for a layer that does not load this DLL.
+pub fn by_id(id: LayerId) -> Option<&'static HostProfile> {
+    ALL.iter().find(|profile| profile.id == id)
 }
 
 /// The host profile for a profile name, or `None` for an unknown layer.
 pub fn profile(name: &str) -> Option<&'static HostProfile> {
-    LayerId::parse(name).map(by_id)
+    LayerId::parse(name).and_then(by_id)
 }
 
 /// The host profile for the `larp` layer.
 pub fn larp() -> &'static HostProfile {
-    by_id(LayerId::Larp)
+    by_id(LayerId::Larp).expect("it is in `ALL`")
 }
 
 /// The host profile for the `larp-amd` layer.
 pub fn larp_amd() -> &'static HostProfile {
-    by_id(LayerId::LarpAmd)
+    by_id(LayerId::LarpAmd).expect("it is in `ALL`")
 }
 
 /// The host profile for the `revictory` layer.
 pub fn revictory() -> &'static HostProfile {
-    by_id(LayerId::Revictory)
+    by_id(LayerId::Revictory).expect("it is in `ALL`")
 }
 
 /// The host profile for the `victory` layer.
 pub fn victory() -> &'static HostProfile {
-    by_id(LayerId::Victory)
+    by_id(LayerId::Victory).expect("it is in `ALL`")
 }
 
 /// The profile selected for the current process; starts as `larp` until detection runs.
@@ -308,7 +307,7 @@ fn detect_by_ancestors(executable: &Path) -> Option<&'static HostProfile> {
     for _ in 0..3 {
         let dir = root?;
         if let Detection::Identified { id, .. } = sixm_layers::detect::detect(dir, &env) {
-            return Some(by_id(id));
+            return by_id(id);
         }
         root = dir.parent();
     }
@@ -482,7 +481,10 @@ mod tests {
     #[test]
     fn profiles_are_typed_views_over_the_layer_data() {
         for id in LayerId::ALL {
-            let host = by_id(id);
+            let Some(host) = by_id(id) else {
+                assert_eq!(id, LayerId::Pengvin, "every layer on Windows has one");
+                continue;
+            };
             let layer = sixm_layers::profile::profile(id);
             assert_eq!(host.layer(), layer);
             assert_eq!(host.mods_folders(), layer.mods.folders.as_slice());
