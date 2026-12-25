@@ -12,13 +12,12 @@ pub(crate) mod swap_chain;
 
 use std::cell::Cell;
 use std::num::NonZeroU64;
-use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use sixm_ui::{
-    AlphaMode, CompositeFrame, FrameQuad, FrameSource, PageId, PixelRect, PixelSize, TextureToken,
-    UvRect,
+    AlphaMode, CompositeFrame, FrameQuad, FrameSource, PageId, Paint, PixelRect, PixelSize,
+    TextureToken, UvRect,
 };
 use windows::Win32::Foundation::{E_FAIL, HWND};
 use windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue;
@@ -34,10 +33,11 @@ use crate::detour;
 use crate::error::{Error, Result};
 use crate::metrics;
 
-use self::composite::FrameSlot;
 use self::swap_chain::{PresentState, Registry, SwapChainKey, WindowFacts};
 
 static REGISTRY: Registry = Registry::new();
+/// The LUID of the adapter of the game's device; 0 is none yet.
+static ADAPTER: AtomicU64 = AtomicU64::new(0);
 static FRAME_SOURCE: OnceLock<Arc<dyn FrameSource>> = OnceLock::new();
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 static CREATE_INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -86,18 +86,18 @@ enum PresentKind {
     Present1(*const DXGI_PRESENT_PARAMETERS),
 }
 
-/// Gate one `Present`/`Present1` call and record its counters only when it is
-/// a visible game-window present. Returns the state and the dirty-rect count.
+/// Gate one `Present`/`Present1` call and record its counters only when it is a game-window present
+/// with something to draw.
 fn gate_present(
     flags: DXGI_PRESENT,
-    overlay_visible: bool,
+    has_content: bool,
     registry: &Registry,
     window: &metrics::PresentWindow,
     swap_chain: usize,
     probe: impl FnOnce(HWND) -> WindowFacts,
     kind: PresentKind,
-) -> Option<(Arc<Mutex<PresentState>>, u32)> {
-    if is_present_test(flags) || !overlay_visible {
+) -> Option<Arc<Mutex<PresentState>>> {
+    if is_present_test(flags) || !has_content {
         return None;
     }
     registry.reap();
@@ -118,7 +118,7 @@ fn gate_present(
     if present1 {
         window.record_present1(dirty_rect_count);
     }
-    Some((state, dirty_rect_count))
+    Some(state)
 }
 
 type CreateSwapChainForHwndFn = unsafe extern "system" fn(
@@ -150,43 +150,32 @@ type ResizeBuffers1Fn = unsafe extern "system" fn(
     *const *mut std::ffi::c_void,
 ) -> HRESULT;
 
-/// The spike's single file-texture frame source: one quad from
-/// `data/spike7/overlay.bmp` (or `SIXM_SPIKE_TEXTURE`) published through the
-/// lock-free slot.
-pub(crate) struct SpikeFrameSource {
-    slot: FrameSlot,
-    token: TextureToken,
-}
+/// The spike's frame source: one quad of the test picture, `data/spike7/overlay.bmp` (or
+/// `SIXM_SPIKE_TEXTURE`), while the overlay is switched on.
+pub(crate) struct SpikeFrameSource;
 
-impl SpikeFrameSource {
-    pub(crate) fn new() -> Self {
-        let token = TextureToken::new(NonZeroU64::MIN);
-        let source = Self {
-            slot: FrameSlot::new(),
-            token,
-        };
-        source.publish_quad();
-        source
+impl FrameSource for SpikeFrameSource {
+    fn has_content(&self) -> bool {
+        overlay_visible()
     }
 
-    pub(crate) fn publish_quad(&self) {
-        let mut frame = CompositeFrame::new(PixelSize::new(1920, 1080));
-        frame.epoch = 1;
-        frame.quads[0] = Some(FrameQuad {
+    fn take_latest(&self, out: &mut CompositeFrame) -> bool {
+        *out = CompositeFrame::new(PixelSize::new(1920, 1080));
+        out.epoch = 1;
+        out.quads[0] = Some(FrameQuad {
             page: PageId::new(1),
-            texture: self.token,
+            // Handle 0: the picture of the host itself.
+            paint: Paint {
+                texture: TextureToken::new(NonZeroU64::MIN),
+                handle: 0,
+                number: 0,
+            },
             dst: PixelRect::new(32, 32, 256, 256),
             src: UvRect::new(0.0, 0.0, 1.0, 1.0),
             alpha: AlphaMode::Straight,
             z: 0,
         });
-        self.slot.publish(&frame);
-    }
-}
-
-impl FrameSource for SpikeFrameSource {
-    fn take_latest(&self, out: &mut CompositeFrame) -> bool {
-        self.slot.take_latest(out)
+        true
     }
 }
 
@@ -197,7 +186,7 @@ pub(crate) fn init_spike_overlay() -> Result<()> {
     pipeline::init_texture();
     OVERLAY_VISIBLE.store(is_on("SIXM_SPIKE_OVERLAY"), Ordering::Release);
     if FRAME_SOURCE.get().is_none() {
-        attach_frame_source(Arc::new(SpikeFrameSource::new()))?;
+        attach_frame_source(Arc::new(SpikeFrameSource))?;
     }
     Ok(())
 }
@@ -217,6 +206,12 @@ fn parse_switch(value: Option<&str>) -> bool {
         value.map(str::trim),
         Some(text) if matches!(text.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
     )
+}
+
+/// The LUID of the adapter that the game draws with, `HighPart` in the upper half, once a swap
+/// chain of its window was made. A texture of another process opens only if it was made on it.
+pub fn game_adapter() -> Option<u64> {
+    Some(ADAPTER.load(Ordering::Acquire)).filter(|&luid| luid != 0)
 }
 
 /// Toggle the visible overlay without touching the hook (measurement harness:
@@ -239,6 +234,25 @@ pub(crate) fn attach_frame_source(source: Arc<dyn FrameSource>) -> Result<()> {
 
 fn frame_source() -> Option<&'static Arc<dyn FrameSource>> {
     FRAME_SOURCE.get()
+}
+
+/// Whether there is anything to draw: the whole cost of a present while there is not.
+fn has_content() -> bool {
+    frame_source().is_some_and(|source| source.has_content())
+}
+
+/// The parameters for a `Present1` of a frame that we drew on: more has changed than the caller
+/// knows, so no list of dirty rectangles and no scroll holds. `None` keeps the caller's.
+fn whole_frame(
+    drew: bool,
+    parameters: Option<&DXGI_PRESENT_PARAMETERS>,
+) -> Option<DXGI_PRESENT_PARAMETERS> {
+    let is_partial =
+        |it: &&DXGI_PRESENT_PARAMETERS| it.DirtyRectsCount > 0 || !it.pScrollRect.is_null();
+    parameters
+        .filter(is_partial)
+        .filter(|_| drew)
+        .map(|_| DXGI_PRESENT_PARAMETERS::default())
 }
 
 /// The active state for `swap_chain`, when it is a registered game swap chain.
@@ -460,6 +474,19 @@ fn on_swap_chain_created(
         hwnd.0 as usize,
     );
     let mut state = PresentState::new(key, queue, format, width, height);
+    // Here rather than at a present: one with nothing to draw calls no device, and no page is
+    // drawn before the browser knows the adapter.
+    match state.ensure_device() {
+        Ok(device) => {
+            // SAFETY: the device is live.
+            let luid = unsafe { device.GetAdapterLuid() };
+            let packed = (u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart);
+            ADAPTER.store(packed, Ordering::Release);
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the adapter of the game is unknown, so is every page")
+        }
+    }
     let chain_raw = swap_chain;
     // SAFETY: DXGI just returned this live COM interface pointer; the borrow does not release it.
     let object = unsafe { IUnknown::from_raw_borrowed(&chain_raw) }
@@ -530,9 +557,9 @@ unsafe extern "system" fn present_hook(
         // SAFETY: forwarding the original ABI arguments unchanged.
         return unsafe { original(this, sync_interval, flags) };
     };
-    let Some((state, _)) = gate_present(
+    let Some(state) = gate_present(
         flags,
-        overlay_visible(),
+        has_content(),
         &REGISTRY,
         metrics::window(),
         this as usize,
@@ -566,9 +593,9 @@ unsafe extern "system" fn present1_hook(
         // SAFETY: forwarding the original ABI arguments unchanged.
         return unsafe { original(this, sync_interval, flags, parameters) };
     };
-    let Some((state, dirty_rect_count)) = gate_present(
+    let Some(state) = gate_present(
         flags,
-        overlay_visible(),
+        has_content(),
         &REGISTRY,
         metrics::window(),
         this as usize,
@@ -582,18 +609,11 @@ unsafe extern "system" fn present1_hook(
     };
     metrics::schedule_flush();
     let drew = attempt_overlay(this, state);
-    if drew && !parameters.is_null() && dirty_rect_count > 0 {
-        // SAFETY: non-null pointer passed by the caller to Present1.
-        let mut adjusted = unsafe { *parameters };
-        adjusted.DirtyRectsCount = 0;
-        adjusted.pDirtyRects = null_mut();
-        // SAFETY: `adjusted` is a valid local DXGI_PRESENT_PARAMETERS for the
-        // call and we drew over the frame, so the dirty list must be cleared.
-        unsafe { original(this, sync_interval, flags, &adjusted) }
-    } else {
-        // SAFETY: forwarding the original ABI arguments unchanged.
-        unsafe { original(this, sync_interval, flags, parameters) }
-    }
+    // SAFETY: the caller of Present1 passes null or its own parameters.
+    let own = whole_frame(drew, unsafe { parameters.as_ref() });
+    let parameters = own.as_ref().map_or(parameters, std::ptr::from_ref);
+    // SAFETY: the caller's arguments, or parameters that live until the call returns.
+    unsafe { original(this, sync_interval, flags, parameters) }
 }
 
 fn buffer_size(swap_chain: *mut std::ffi::c_void) -> Option<PixelSize> {
@@ -688,7 +708,7 @@ mod tests {
     mod detours;
 
     use super::swap_chain::{Registry, SwapChainKey, WindowFacts};
-    use super::{SpikeFrameSource, parse_switch};
+    use super::{SpikeFrameSource, parse_switch, whole_frame};
     use sixm_ui::FrameSource;
     use windows::Win32::UI::WindowsAndMessaging::{
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
@@ -862,14 +882,32 @@ mod tests {
 
     #[test]
     fn spike_source_publishes_one_visible_quad() {
-        let source = SpikeFrameSource::new();
         let mut frame = sixm_ui::CompositeFrame::default();
-        assert!(source.take_latest(&mut frame));
+        assert!(SpikeFrameSource.take_latest(&mut frame));
         assert_eq!(frame.quad_count(), 1);
         let quad = frame.visible_quads().next().expect("quad");
         assert_eq!(quad.dst.width, 256);
         assert_eq!(quad.dst.height, 256);
         assert_eq!(quad.alpha, sixm_ui::AlphaMode::Straight);
+    }
+
+    #[test]
+    fn a_frame_we_drew_on_is_presented_whole_and_any_other_as_the_caller_said() {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Dxgi::DXGI_PRESENT_PARAMETERS;
+
+        let mut rect = RECT::default();
+        let dirty = DXGI_PRESENT_PARAMETERS {
+            DirtyRectsCount: 1,
+            pDirtyRects: &mut rect,
+            ..Default::default()
+        };
+        let whole = whole_frame(true, Some(&dirty)).expect("changed");
+        assert_eq!(whole.DirtyRectsCount, 0);
+        assert!(whole.pDirtyRects.is_null() && whole.pScrollRect.is_null());
+        assert!(whole_frame(false, Some(&dirty)).is_none(), "nothing drawn");
+        assert!(whole_frame(true, None).is_none());
+        assert!(whole_frame(true, Some(&DXGI_PRESENT_PARAMETERS::default())).is_none());
     }
 
     #[test]

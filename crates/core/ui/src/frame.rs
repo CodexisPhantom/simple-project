@@ -5,6 +5,7 @@
 
 use std::num::NonZeroU64;
 
+use crate::backend::Paint;
 use crate::config::MAX_PAGES;
 use crate::page::PageId;
 
@@ -138,8 +139,8 @@ impl UvRect {
 pub struct FrameQuad {
     /// Page this quad belongs to.
     pub page: PageId,
-    /// Source texture.
-    pub texture: TextureToken,
+    /// The picture to draw.
+    pub paint: Paint,
     /// Destination rectangle in physical pixels.
     pub dst: PixelRect,
     /// Source UV rectangle.
@@ -157,6 +158,8 @@ pub struct CompositeFrame {
     pub viewport: PixelSize,
     /// Quad slots in draw order; `None` marks an unused slot.
     pub quads: [Option<FrameQuad>; MAX_QUADS],
+    /// Where the tip of a cursor to draw over all quads is, in pixels.
+    pub cursor: Option<(i32, i32)>,
     /// Monotonic frame epoch.
     pub epoch: u64,
 }
@@ -166,6 +169,7 @@ impl Default for CompositeFrame {
         Self {
             viewport: PixelSize::default(),
             quads: [None; MAX_QUADS],
+            cursor: None,
             epoch: 0,
         }
     }
@@ -177,6 +181,7 @@ impl CompositeFrame {
         Self {
             viewport,
             quads: [None; MAX_QUADS],
+            cursor: None,
             epoch: 0,
         }
     }
@@ -198,9 +203,19 @@ pub trait FrameSource: Send + Sync {
     /// available yet.
     fn take_latest(&self, out: &mut CompositeFrame) -> bool;
 
+    /// Whether there is anything to draw. The present thread asks this first and does nothing else
+    /// when there is not: it costs one atomic load.
+    fn has_content(&self) -> bool {
+        true
+    }
+
     /// The window's back buffers have this size now. Called on the present thread, once for each
     /// resize: it must not wait.
     fn resized(&self, _size: PixelSize) {}
+
+    /// The present thread reports that the GPU has run a list that drew the frame of `epoch`. A
+    /// picture that a frame up to then did not have is read no more.
+    fn drawn(&self, _epoch: u64) {}
 }
 
 #[cfg(test)]
@@ -208,6 +223,7 @@ mod tests {
     use super::{
         AlphaMode, CompositeFrame, FrameQuad, MAX_QUADS, PixelRect, PixelSize, TextureToken, UvRect,
     };
+    use crate::backend::Paint;
     use crate::page::PageId;
     use std::mem::{align_of, size_of};
     use std::num::NonZeroU64;
@@ -252,7 +268,11 @@ mod tests {
         let mut frame = CompositeFrame::new(PixelSize::new(1280, 720));
         let quad = FrameQuad {
             page: PageId::new(1),
-            texture: TextureToken::from_u64(3).unwrap(),
+            paint: Paint {
+                texture: TextureToken::from_u64(3).unwrap(),
+                handle: 0,
+                number: 0,
+            },
             dst: PixelRect::new(0, 0, 1280, 720),
             src: UvRect::new(0.0, 0.0, 1.0, 1.0),
             alpha: AlphaMode::Premultiplied,

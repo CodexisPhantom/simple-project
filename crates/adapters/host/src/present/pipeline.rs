@@ -8,20 +8,21 @@ use std::mem::ManuallyDrop;
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use sixm_ui::{AlphaMode, CompositeFrame};
+use sixm_ui::{AlphaMode, CompositeFrame, PixelRect, UvRect};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, ID3DBlob};
 use windows::Win32::Graphics::Direct3D12::{
     D3D_ROOT_SIGNATURE_VERSION_1, D3D12_BLEND_DESC, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_ONE,
     D3D12_BLEND_OP_ADD, D3D12_BLEND_SRC_ALPHA, D3D12_CACHED_PIPELINE_STATE,
-    D3D12_COMPARISON_FUNC_ALWAYS, D3D12_CULL_MODE_NONE, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-    D3D12_DEPTH_STENCIL_DESC, D3D12_DEPTH_STENCILOP_DESC, D3D12_DEPTH_WRITE_MASK_ZERO,
-    D3D12_DESCRIPTOR_HEAP_DESC, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_RANGE,
-    D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND, D3D12_DESCRIPTOR_RANGE_TYPE_SRV, D3D12_FENCE_FLAG_NONE,
-    D3D12_FILL_MODE_SOLID, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_GRAPHICS_PIPELINE_STATE_DESC,
-    D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD,
+    D3D12_COMPARISON_FUNC_ALWAYS, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CULL_MODE_NONE,
+    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_DEPTH_STENCIL_DESC, D3D12_DEPTH_STENCILOP_DESC,
+    D3D12_DEPTH_WRITE_MASK_ZERO, D3D12_DESCRIPTOR_HEAP_DESC,
+    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+    D3D12_DESCRIPTOR_RANGE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND, D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+    D3D12_FENCE_FLAG_NONE, D3D12_FILL_MODE_SOLID, D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+    D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_HEAP_FLAG_NONE,
+    D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD,
     D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED, D3D12_INPUT_LAYOUT_DESC, D3D12_LOGIC_OP_NOOP,
     D3D12_PIPELINE_STATE_FLAG_NONE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, D3D12_RASTERIZER_DESC, D3D12_RENDER_TARGET_BLEND_DESC,
@@ -35,13 +36,13 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, D3D12_ROOT_SIGNATURE_DESC,
     D3D12_ROOT_SIGNATURE_FLAG_NONE, D3D12_SHADER_BYTECODE, D3D12_SHADER_RESOURCE_VIEW_DESC,
     D3D12_SHADER_VISIBILITY_ALL, D3D12_SHADER_VISIBILITY_PIXEL, D3D12_SRV_DIMENSION_TEXTURE2D,
-    D3D12_STATIC_SAMPLER_DESC, D3D12_STREAM_OUTPUT_DESC, D3D12_TEX2D_SRV,
-    D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
-    D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-    D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_VIEWPORT,
-    D3D12SerializeRootSignature, ID3D12CommandAllocator, ID3D12CommandList, ID3D12DescriptorHeap,
-    ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList, ID3D12PipelineState, ID3D12Resource,
-    ID3D12RootSignature,
+    D3D12_STATIC_SAMPLER_DESC, D3D12_STREAM_OUTPUT_DESC, D3D12_SUBRESOURCE_FOOTPRINT,
+    D3D12_TEX2D_SRV, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_COPY_LOCATION,
+    D3D12_TEXTURE_COPY_LOCATION_0, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+    D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+    D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_VIEWPORT, D3D12SerializeRootSignature,
+    ID3D12CommandAllocator, ID3D12CommandList, ID3D12DescriptorHeap, ID3D12Device, ID3D12Fence,
+    ID3D12GraphicsCommandList, ID3D12PipelineState, ID3D12Resource, ID3D12RootSignature,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
@@ -73,6 +74,10 @@ float4 PSMain(VsOut input) : SV_Target {
 
 const EMBEDDED_BMP: &[u8] = include_bytes!("../../../../../data/spike7/overlay.bmp");
 const COMMAND_SLOTS: usize = 4;
+const DESCRIPTORS: u32 = 64;
+/// Where our own textures are in the heap. The pages' come after them.
+const CURSOR_SLOT: u32 = 0;
+const TEST_SLOT: u32 = 1;
 
 static TEXTURE: OnceLock<Arc<TextureData>> = OnceLock::new();
 
@@ -383,63 +388,23 @@ struct CommandSlot {
     allocator: ID3D12CommandAllocator,
     list: ID3D12GraphicsCommandList,
     fence_value: u64,
+    /// The epoch of the frame it drew.
+    epoch: u64,
 }
 
-/// The quad pipeline and its command list ring for one swap chain state.
-pub(crate) struct QuadPipeline {
-    root: ID3D12RootSignature,
-    pipelines: [ID3D12PipelineState; 2],
-    srv_heap: ID3D12DescriptorHeap,
-    srv_gpu: windows::Win32::Graphics::Direct3D12::D3D12_GPU_DESCRIPTOR_HANDLE,
+/// A texture of our own: uploaded with the first list that is recorded, and kept.
+struct Builtin {
     texture: ID3D12Resource,
     upload: ID3D12Resource,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
-    needs_upload: bool,
-    fence: ID3D12Fence,
-    fence_value: u64,
-    slots: Vec<CommandSlot>,
 }
 
-impl QuadPipeline {
-    pub(crate) fn new(
+impl Builtin {
+    fn new(
         device: &ID3D12Device,
-        format: DXGI_FORMAT,
-        texture: Arc<TextureData>,
+        texture: &TextureData,
+        descriptor: D3D12_CPU_DESCRIPTOR_HANDLE,
     ) -> Result<Self, String> {
-        let vs = compile_shader(
-            SHADER,
-            windows::core::s!("VSMain"),
-            windows::core::s!("vs_5_0"),
-        )?;
-        let ps = compile_shader(
-            SHADER,
-            windows::core::s!("PSMain"),
-            windows::core::s!("ps_5_0"),
-        )?;
-        let root = create_root_signature(device)?;
-        let premultiplied =
-            create_pipeline_state(device, &root, &vs, &ps, format, AlphaMode::Premultiplied)?;
-        let straight = create_pipeline_state(device, &root, &vs, &ps, format, AlphaMode::Straight)?;
-
-        // SAFETY: the device is live and the heap description is valid.
-        let srv_heap: ID3D12DescriptorHeap = unsafe {
-            device
-                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
-                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                    NumDescriptors: 1,
-                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-                    NodeMask: 0,
-                })
-                .map_err(|error| format!("CreateDescriptorHeap(SRV) failed: {error}"))?
-        };
-        // SAFETY: the heap is live and holds one descriptor.
-        let (srv_gpu, srv_cpu) = unsafe {
-            (
-                srv_heap.GetGPUDescriptorHandleForHeapStart(),
-                srv_heap.GetCPUDescriptorHandleForHeapStart(),
-            )
-        };
-
         let row_pitch = (texture.width.saturating_mul(4).saturating_add(255)) & !255;
         let upload_size = u64::from(row_pitch)
             .checked_mul(u64::from(texture.height))
@@ -548,8 +513,169 @@ impl QuadPipeline {
         // SAFETY: the texture is a live resource and the descriptor handle
         // points into the SRV heap created above.
         unsafe {
-            device.CreateShaderResourceView(&texture_resource, Some(&srv_desc), srv_cpu);
+            device.CreateShaderResourceView(&texture_resource, Some(&srv_desc), descriptor);
         }
+
+        Ok(Self {
+            texture: texture_resource,
+            upload,
+            footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    Width: texture.width,
+                    Height: texture.height,
+                    Depth: 1,
+                    RowPitch: row_pitch,
+                },
+            },
+        })
+    }
+
+    /// # Safety
+    /// `list` is open, and `self` is kept until it has run.
+    unsafe fn upload(&self, list: &ID3D12GraphicsCommandList) {
+        // SAFETY: bit-copying each live interface pointer into a `ManuallyDrop` lets the copy
+        // locations borrow them for the call without a spurious AddRef or Release.
+        let texture_ref = unsafe { std::ptr::read(&self.texture) };
+        // SAFETY: the same borrow for the upload buffer.
+        let upload_ref = unsafe { std::ptr::read(&self.upload) };
+        let texture_location = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: ManuallyDrop::new(Some(texture_ref)),
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: 0,
+            },
+        };
+        let upload_location = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: ManuallyDrop::new(Some(upload_ref)),
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: self.footprint,
+            },
+        };
+        let to_shader = transition_barrier(
+            &self.texture,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        );
+        // SAFETY: both locations name live resources, the footprint describes the upload buffer,
+        // and the texture is in COPY_DEST until the barrier.
+        unsafe {
+            list.CopyTextureRegion(&texture_location, 0, 0, 0, &upload_location, None);
+            list.ResourceBarrier(&[to_shader]);
+        }
+    }
+}
+
+/// The pointer, its tip at the top left: `#` is its black edge and `o` its white inside.
+const CURSOR: [&str; 17] = [
+    "#",
+    "##",
+    "#o#",
+    "#oo#",
+    "#ooo#",
+    "#oooo#",
+    "#ooooo#",
+    "#oooooo#",
+    "#ooooooo#",
+    "#oooooooo#",
+    "#ooooo#####",
+    "#oo#oo#",
+    "#o# #oo#",
+    "##  #oo#",
+    "#    #oo#",
+    "     #oo#",
+    "      ##",
+];
+pub(crate) const CURSOR_SIZE: (u32, u32) = (12, CURSOR.len() as u32);
+
+fn cursor_data() -> TextureData {
+    let (width, height) = CURSOR_SIZE;
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for row in CURSOR {
+        let pixels = row.bytes().chain(std::iter::repeat(b' '));
+        for pixel in pixels.take(width as usize) {
+            rgba.extend_from_slice(match pixel {
+                b'#' => &[0, 0, 0, 255],
+                b'o' => &[255, 255, 255, 255],
+                _ => &[0, 0, 0, 0],
+            });
+        }
+    }
+    TextureData {
+        width,
+        height,
+        rgba,
+    }
+}
+
+/// The quad pipeline and its command list ring for one swap chain state.
+pub(crate) struct QuadPipeline {
+    root: ID3D12RootSignature,
+    pipelines: [ID3D12PipelineState; 2],
+    srv_heap: ID3D12DescriptorHeap,
+    srv_gpu: D3D12_GPU_DESCRIPTOR_HANDLE,
+    srv_step: u64,
+    builtins: [Builtin; 2],
+    needs_upload: bool,
+    fence: ID3D12Fence,
+    fence_value: u64,
+    drawn: u64,
+    slots: Vec<CommandSlot>,
+}
+
+impl QuadPipeline {
+    pub(crate) fn new(
+        device: &ID3D12Device,
+        format: DXGI_FORMAT,
+        texture: Arc<TextureData>,
+    ) -> Result<Self, String> {
+        let vs = compile_shader(
+            SHADER,
+            windows::core::s!("VSMain"),
+            windows::core::s!("vs_5_0"),
+        )?;
+        let ps = compile_shader(
+            SHADER,
+            windows::core::s!("PSMain"),
+            windows::core::s!("ps_5_0"),
+        )?;
+        let root = create_root_signature(device)?;
+        let premultiplied =
+            create_pipeline_state(device, &root, &vs, &ps, format, AlphaMode::Premultiplied)?;
+        let straight = create_pipeline_state(device, &root, &vs, &ps, format, AlphaMode::Straight)?;
+
+        // SAFETY: the device is live and the heap description is valid.
+        let srv_heap: ID3D12DescriptorHeap = unsafe {
+            device
+                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    NumDescriptors: DESCRIPTORS,
+                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                    NodeMask: 0,
+                })
+                .map_err(|error| format!("CreateDescriptorHeap(SRV) failed: {error}"))?
+        };
+        // SAFETY: the heap is live.
+        let (srv_gpu, srv_cpu) = unsafe {
+            (
+                srv_heap.GetGPUDescriptorHandleForHeapStart(),
+                srv_heap.GetCPUDescriptorHandleForHeapStart(),
+            )
+        };
+
+        // SAFETY: the device is live.
+        let step = unsafe {
+            device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+        };
+        let at = |slot: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: srv_cpu.ptr + (slot * step) as usize,
+        };
+        let builtins = [
+            Builtin::new(device, &cursor_data(), at(CURSOR_SLOT))?,
+            Builtin::new(device, &texture, at(TEST_SLOT))?,
+        ];
 
         // SAFETY: fence creation has no pointer preconditions.
         let fence: ID3D12Fence = unsafe {
@@ -581,6 +707,7 @@ impl QuadPipeline {
                     allocator,
                     list,
                     fence_value: 0,
+                    epoch: 0,
                 }
             };
             slots.push(slot);
@@ -591,21 +718,12 @@ impl QuadPipeline {
             pipelines: [premultiplied, straight],
             srv_heap,
             srv_gpu,
-            texture: texture_resource,
-            upload,
-            footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                Offset: 0,
-                Footprint: windows::Win32::Graphics::Direct3D12::D3D12_SUBRESOURCE_FOOTPRINT {
-                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                    Width: texture.width,
-                    Height: texture.height,
-                    Depth: 1,
-                    RowPitch: row_pitch,
-                },
-            },
+            srv_step: u64::from(step),
+            builtins,
             needs_upload: true,
             fence,
             fence_value: 0,
+            drawn: 0,
             slots,
         })
     }
@@ -616,7 +734,7 @@ impl QuadPipeline {
         &mut self,
         queue: &windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue,
         back_buffer: &ID3D12Resource,
-        rtv: windows::Win32::Graphics::Direct3D12::D3D12_CPU_DESCRIPTOR_HANDLE,
+        rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
         width: u32,
         height: u32,
         frame: &CompositeFrame,
@@ -626,6 +744,12 @@ impl QuadPipeline {
         if completed == u64::MAX {
             return Err("fence completed value is u64::MAX (D3D12 device removed)".to_owned());
         }
+        // Before a slot is used again and forgets what it drew.
+        for slot in &self.slots {
+            if slot.fence_value != 0 && slot.fence_value <= completed {
+                self.drawn = self.drawn.max(slot.epoch);
+            }
+        }
         let Some(slot_index) = self
             .slots
             .iter()
@@ -634,6 +758,7 @@ impl QuadPipeline {
             return Ok(false);
         };
         let mut slot = self.slots.swap_remove(slot_index);
+        slot.epoch = frame.epoch;
         // SAFETY: the allocator's previous list has completed (selected by
         // fence value) and the list was closed after its previous execution.
         let recorded = unsafe {
@@ -680,6 +805,11 @@ impl QuadPipeline {
         Ok(true)
     }
 
+    /// The newest frame epoch whose list the GPU is known to have run.
+    pub(crate) fn drawn_epoch(&self) -> u64 {
+        self.drawn
+    }
+
     /// Whether the GPU is done with everything this pipeline submitted, or never will be.
     fn is_idle(&self) -> bool {
         // SAFETY: querying the fence value has no preconditions. A removed device reads
@@ -696,7 +826,7 @@ impl QuadPipeline {
         &mut self,
         list: &ID3D12GraphicsCommandList,
         back_buffer: &ID3D12Resource,
-        rtv: windows::Win32::Graphics::Direct3D12::D3D12_CPU_DESCRIPTOR_HANDLE,
+        rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
         width: u32,
         height: u32,
         frame: &CompositeFrame,
@@ -710,39 +840,10 @@ impl QuadPipeline {
         unsafe { list.ResourceBarrier(&[to_render]) };
 
         if self.needs_upload {
-            // SAFETY: bit-copying each live interface pointer into a
-            // `ManuallyDrop` lets the copy locations borrow them for the call
-            // without a spurious AddRef or Release.
-            let texture_ref = unsafe { std::ptr::read(&self.texture) };
-            // SAFETY: same borrow without ownership transfer for the upload
-            // buffer, which is alive until the pipeline is dropped.
-            let upload_ref = unsafe { std::ptr::read(&self.upload) };
-            let texture_location = D3D12_TEXTURE_COPY_LOCATION {
-                pResource: ManuallyDrop::new(Some(texture_ref)),
-                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                    SubresourceIndex: 0,
-                },
-            };
-            let upload_location = D3D12_TEXTURE_COPY_LOCATION {
-                pResource: ManuallyDrop::new(Some(upload_ref)),
-                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                    PlacedFootprint: self.footprint,
-                },
-            };
-            // SAFETY: both locations name live resources and the footprint
-            // describes the mapped upload buffer.
-            unsafe {
-                list.CopyTextureRegion(&texture_location, 0, 0, 0, &upload_location, None);
+            for builtin in &self.builtins {
+                // SAFETY: the list is open and the pipeline keeps the textures.
+                unsafe { builtin.upload(list) };
             }
-            let to_shader = transition_barrier(
-                &self.texture,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-            );
-            // SAFETY: the texture is alive and now in COPY_DEST.
-            unsafe { list.ResourceBarrier(&[to_shader]) };
         }
 
         let viewport = D3D12_VIEWPORT {
@@ -764,26 +865,35 @@ impl QuadPipeline {
         }
 
         for quad in frame.visible_quads() {
-            let Some((left, top, right, bottom)) = clip_quad(quad, width, height) else {
-                continue;
-            };
-            let constants = quad_constants(quad, width, height);
-            let scissor = RECT {
-                left,
-                top,
-                right,
-                bottom,
-            };
-            let pipeline = &self.pipelines[super::composite::alpha_index(quad.alpha)];
-            // SAFETY: `constants` is eight f32 values matching the root
-            // constant layout, the SRV descriptor is live, and the scissor
-            // is clamped to the viewport above.
+            // Handle 0 is the test picture. What a page shares is opened by the texture cache (#154),
+            // and until then there is nothing to draw of it.
+            if quad.paint.handle == 0 {
+                // SAFETY: the list is set up above and the slot holds a texture.
+                unsafe {
+                    self.quad(
+                        list,
+                        quad.dst,
+                        quad.src,
+                        quad.alpha,
+                        TEST_SLOT,
+                        (width, height),
+                    )
+                };
+            }
+        }
+        if let Some((x, y)) = frame.cursor {
+            let dst = PixelRect::new(x, y, CURSOR_SIZE.0, CURSOR_SIZE.1);
+            let all = UvRect::new(0.0, 0.0, 1.0, 1.0);
+            // SAFETY: as above.
             unsafe {
-                list.SetPipelineState(pipeline);
-                list.SetGraphicsRoot32BitConstants(0, 8, constants.as_ptr().cast::<c_void>(), 0);
-                list.SetGraphicsRootDescriptorTable(1, self.srv_gpu);
-                list.RSSetScissorRects(&[scissor]);
-                list.DrawInstanced(4, 1, 0, 0);
+                self.quad(
+                    list,
+                    dst,
+                    all,
+                    AlphaMode::Straight,
+                    CURSOR_SLOT,
+                    (width, height),
+                );
             }
         }
 
@@ -795,6 +905,43 @@ impl QuadPipeline {
         // SAFETY: the back buffer was transitioned to RENDER_TARGET above.
         unsafe { list.ResourceBarrier(&[to_present]) };
         Ok(())
+    }
+
+    /// One textured rectangle, cut off at the edges of the target.
+    ///
+    /// # Safety
+    /// `list` is open with this pipeline's heap and root signature set, and `slot` holds a texture.
+    unsafe fn quad(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        dst: PixelRect,
+        src: UvRect,
+        alpha: AlphaMode,
+        slot: u32,
+        (width, height): (u32, u32),
+    ) {
+        let Some((left, top, right, bottom)) = clip_quad(dst, width, height) else {
+            return;
+        };
+        let constants = quad_constants(dst, src, width, height);
+        let scissor = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let texture = D3D12_GPU_DESCRIPTOR_HANDLE {
+            ptr: self.srv_gpu.ptr + u64::from(slot) * self.srv_step,
+        };
+        // SAFETY: `constants` is eight f32 values matching the root constant layout, the descriptor
+        // is in the heap that is set, and the scissor is inside the viewport.
+        unsafe {
+            list.SetPipelineState(&self.pipelines[super::composite::alpha_index(alpha)]);
+            list.SetGraphicsRoot32BitConstants(0, 8, constants.as_ptr().cast::<c_void>(), 0);
+            list.SetGraphicsRootDescriptorTable(1, texture);
+            list.RSSetScissorRects(&[scissor]);
+            list.DrawInstanced(4, 1, 0, 0);
+        }
     }
 }
 
@@ -809,13 +956,13 @@ pub(crate) fn release(pipeline: QuadPipeline) {
     parked.retain(|it| !it.is_idle());
 }
 
-fn quad_constants(quad: &sixm_ui::FrameQuad, width: u32, height: u32) -> [f32; 8] {
+fn quad_constants(dst: PixelRect, src: UvRect, width: u32, height: u32) -> [f32; 8] {
     let width_f = width.max(1) as f32;
     let height_f = height.max(1) as f32;
-    let left = quad.dst.x as f32;
-    let top = quad.dst.y as f32;
-    let right = quad.dst.x.saturating_add_unsigned(quad.dst.width) as f32;
-    let bottom = quad.dst.y.saturating_add_unsigned(quad.dst.height) as f32;
+    let left = dst.x as f32;
+    let top = dst.y as f32;
+    let right = dst.x.saturating_add_unsigned(dst.width) as f32;
+    let bottom = dst.y.saturating_add_unsigned(dst.height) as f32;
     let x0 = (left / width_f) * 2.0 - 1.0;
     let x1 = (right / width_f) * 2.0 - 1.0;
     let y_top = 1.0 - (top / height_f) * 2.0;
@@ -825,10 +972,10 @@ fn quad_constants(quad: &sixm_ui::FrameQuad, width: u32, height: u32) -> [f32; 8
         y_top,
         x1 - x0,
         y_top - y_bottom,
-        quad.src.u0,
-        quad.src.v0,
-        quad.src.u1,
-        quad.src.v1,
+        src.u0,
+        src.v0,
+        src.u1,
+        src.v1,
     ]
 }
 
@@ -853,28 +1000,18 @@ fn transition_barrier(
     }
 }
 
-fn clip_quad(quad: &sixm_ui::FrameQuad, width: u32, height: u32) -> Option<(i32, i32, i32, i32)> {
-    let left = quad.dst.x.max(0);
-    let top = quad.dst.y.max(0);
-    let right = quad
-        .dst
-        .x
-        .saturating_add_unsigned(quad.dst.width)
-        .min(width as i32);
-    let bottom = quad
-        .dst
-        .y
-        .saturating_add_unsigned(quad.dst.height)
-        .min(height as i32);
+fn clip_quad(dst: PixelRect, width: u32, height: u32) -> Option<(i32, i32, i32, i32)> {
+    let left = dst.x.max(0);
+    let top = dst.y.max(0);
+    let right = dst.x.saturating_add_unsigned(dst.width).min(width as i32);
+    let bottom = dst.y.saturating_add_unsigned(dst.height).min(height as i32);
     (left < right && top < bottom).then_some((left, top, right, bottom))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EMBEDDED_BMP, TextureData, parse_bmp};
-    use sixm_ui::FrameQuad;
-    use sixm_ui::{AlphaMode, PageId, PixelRect, TextureToken, UvRect};
-    use std::num::NonZeroU64;
+    use super::{EMBEDDED_BMP, parse_bmp};
+    use sixm_ui::{PixelRect, UvRect};
 
     #[test]
     fn embedded_overlay_bmp_decodes_to_a_rgba_texture() {
@@ -916,41 +1053,33 @@ mod tests {
 
     #[test]
     fn quad_clipping_keeps_only_visible_pixels() {
-        let mut quad = FrameQuad {
-            page: PageId::new(1),
-            texture: TextureToken::new(NonZeroU64::new(1).unwrap()),
-            dst: PixelRect::new(-10, 20, 40, 30),
-            src: UvRect::new(0.0, 0.0, 1.0, 1.0),
-            alpha: AlphaMode::Premultiplied,
-            z: 0,
-        };
-        assert_eq!(super::clip_quad(&quad, 100, 100), Some((0, 20, 30, 50)));
-        quad.dst = PixelRect::new(200, 0, 10, 10);
-        assert_eq!(super::clip_quad(&quad, 100, 100), None);
-        let _ = TextureData {
-            width: 0,
-            height: 0,
-            rgba: Vec::new(),
-        };
+        let dst = PixelRect::new(-10, 20, 40, 30);
+        assert_eq!(super::clip_quad(dst, 100, 100), Some((0, 20, 30, 50)));
+        assert_eq!(
+            super::clip_quad(PixelRect::new(200, 0, 10, 10), 100, 100),
+            None
+        );
     }
 
     #[test]
     fn quad_constants_use_unclipped_rect_so_scissor_crops() {
-        let quad = FrameQuad {
-            page: PageId::new(1),
-            texture: TextureToken::new(NonZeroU64::new(1).unwrap()),
-            dst: PixelRect::new(-10, 20, 40, 30),
-            src: UvRect::new(0.0, 0.0, 1.0, 1.0),
-            alpha: AlphaMode::Premultiplied,
-            z: 0,
-        };
-        assert_eq!(super::clip_quad(&quad, 100, 100), Some((0, 20, 30, 50)));
-        let constants = super::quad_constants(&quad, 100, 100);
+        let dst = PixelRect::new(-10, 20, 40, 30);
+        let constants = super::quad_constants(dst, UvRect::new(0.0, 0.0, 1.0, 1.0), 100, 100);
         let close = |actual: f32, expected: f32| (actual - expected).abs() < 1e-5;
         assert!(close(constants[0], -1.2), "x0 = {}", constants[0]);
         assert!(close(constants[1], 0.6), "y_top = {}", constants[1]);
         assert!(close(constants[2], 0.8), "width = {}", constants[2]);
         assert!(close(constants[3], 0.6), "height = {}", constants[3]);
         assert_eq!(&constants[4..], &[0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn the_cursor_is_a_whole_picture() {
+        let cursor = super::cursor_data();
+        let (width, height) = super::CURSOR_SIZE;
+        assert_eq!(cursor.rgba.len(), (width * height * 4) as usize);
+        assert!(super::CURSOR.iter().all(|row| row.len() <= width as usize));
+        // The tip is at the place of the pointer.
+        assert_eq!(&cursor.rgba[..4], &[0, 0, 0, 255]);
     }
 }

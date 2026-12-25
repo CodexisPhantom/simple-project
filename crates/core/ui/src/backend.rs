@@ -282,6 +282,14 @@ pub trait UiBackend: Send {
     fn send_input(&mut self, _page: PageId, _input: UiInput) -> Result<()> {
         Ok(())
     }
+    /// The game no longer reads the texture of `token`: the browser may paint into it again.
+    ///
+    /// Called once for every [`Paint`] that was announced, after the composite's fence has passed and
+    /// a newer picture replaced it, or at once when a newer one came before it was shown. Never from
+    /// the present hook.
+    fn release_texture(&mut self, _token: TextureToken) -> Result<()> {
+        Ok(())
+    }
     /// Sets the backend's paint frame rate.
     fn set_frame_rate(&mut self, fps: u32) -> Result<()>;
     /// Resizes the viewport in CSS pixels at device scale factor `scale`.

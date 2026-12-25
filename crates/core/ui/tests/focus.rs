@@ -251,3 +251,25 @@ fn a_script_that_releases_and_asks_again_does_not_start_the_hold_over() {
     client.focus(page, true);
     assert_eq!(client.service.focus(), None);
 }
+
+#[test]
+fn the_frame_has_a_cursor_only_while_a_page_that_asked_for_one_has_the_input() {
+    let mut client = Client::new();
+    let page = client.shown("first");
+    let source = client.service.frame_source();
+    let mut frame = sixm_ui::CompositeFrame::default();
+    let mut cursor = |client: &mut Client| {
+        client.tick(16_000);
+        assert!(source.take_latest(&mut frame));
+        frame.cursor
+    };
+    assert_eq!(cursor(&mut client), None);
+    client.focus(page, true);
+    assert_eq!(cursor(&mut client), Some((960, 540)));
+    client.service.move_pointer(10, -5);
+    assert_eq!(cursor(&mut client), Some((970, 535)));
+    assert!(source.has_content(), "a cursor alone is drawn");
+    client.focus(page, false);
+    assert_eq!(cursor(&mut client), None);
+    assert!(!source.has_content());
+}

@@ -1,58 +1,94 @@
 //! The detours on a swap chain of the test itself: WARP, and a window that nobody sees.
-//! The detours and the frame source are one per process, so this is one test.
+//! The detours and the frame source are one per process, and WARP has one device, so this is one test.
 
+use std::mem::ManuallyDrop;
 use std::num::NonZeroU64;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use sixm_ui::{
-    AlphaMode, CompositeFrame, FrameQuad, FrameSource, PageId, PixelRect, PixelSize, TextureToken,
-    UvRect,
+    AlphaMode, CompositeFrame, FrameQuad, FrameSource, PageId, Paint, PixelRect, PixelSize,
+    TextureToken, UvRect,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_COMMAND_QUEUE_DESC, D3D12_FENCE_FLAG_NONE, D3D12CreateDevice, ID3D12CommandQueue,
-    ID3D12Device, ID3D12Fence,
+    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_FENCE_FLAG_NONE,
+    D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_READBACK,
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0,
+    D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
+    D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT,
+    D3D12_RESOURCE_STATES, D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_SUBRESOURCE_FOOTPRINT,
+    D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
+    D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+    D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12CreateDevice, ID3D12CommandAllocator, ID3D12CommandList,
+    ID3D12CommandQueue, ID3D12Device, ID3D12Device5, ID3D12Fence, ID3D12GraphicsCommandList,
+    ID3D12Resource,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIFactory4, IDXGIOutput, IDXGISwapChain1,
-    IDXGISwapChain3,
+    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_ERROR_DEVICE_REMOVED,
+    DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGIAdapter, IDXGIFactory4, IDXGIOutput, IDXGISwapChain1, IDXGISwapChain3,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{IUnknown, Interface, w};
 
+use super::super::composite::{self, CompositeOutcome};
 use super::super::swap_chain::{PresentState, WindowFacts};
 use super::super::{
     CREATE_INSTALLED, CREATE_ORIGINAL, PRESENT_INSTALLED, REGISTRY, attach_frame_source,
-    install_create_detour, install_present_detours, set_overlay_visible,
+    game_adapter, install_create_detour, install_present_detours,
 };
+use crate::metrics;
 
+const EPOCH: u64 = 9;
+
+/// The test picture at (32, 32) and the cursor at (200, 100), while it is switched on.
 #[derive(Default)]
-struct Source(Mutex<Vec<PixelSize>>);
+struct Source {
+    is_shown: AtomicBool,
+    sizes: Mutex<Vec<PixelSize>>,
+    /// What the present thread reports as drawn.
+    drawn: AtomicU64,
+}
 
 impl FrameSource for Source {
+    fn has_content(&self) -> bool {
+        self.is_shown.load(Ordering::Relaxed)
+    }
+
     fn take_latest(&self, out: &mut CompositeFrame) -> bool {
         *out = CompositeFrame::new(PixelSize::new(640, 480));
         out.quads[0] = Some(FrameQuad {
             page: PageId::new(1),
-            texture: TextureToken::new(NonZeroU64::MIN),
+            paint: Paint {
+                texture: TextureToken::new(NonZeroU64::MIN),
+                handle: 0,
+                number: 0,
+            },
             dst: PixelRect::new(32, 32, 64, 64),
             src: UvRect::new(0.0, 0.0, 1.0, 1.0),
             alpha: AlphaMode::Straight,
             z: 0,
         });
+        out.cursor = Some((200, 100));
+        out.epoch = EPOCH;
         true
     }
 
+    fn drawn(&self, epoch: u64) {
+        self.drawn.fetch_max(epoch, Ordering::Relaxed);
+    }
+
     fn resized(&self, size: PixelSize) {
-        self.0.lock().expect("sizes").push(size);
+        self.sizes.lock().expect("sizes").push(size);
     }
 }
 
@@ -123,6 +159,104 @@ impl Gpu {
         }
     }
 
+    /// The back buffer that is presented next, as rows of RGBA.
+    fn read_back(&self, chain: &IDXGISwapChain1) -> Picture {
+        let chain3: IDXGISwapChain3 = chain.cast().expect("IDXGISwapChain3");
+        // SAFETY: the chain is live, the buffer is copied and left as it was, and the copy is
+        // waited for before it is mapped.
+        unsafe {
+            let index = chain3.GetCurrentBackBufferIndex();
+            let buffer: ID3D12Resource = chain.GetBuffer(index).expect("a back buffer");
+            let desc = chain.GetDesc1().expect("a description");
+            let pitch = (desc.Width * 4).next_multiple_of(256);
+            let heap = D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_READBACK,
+                ..Default::default()
+            };
+            let size = u64::from(pitch) * u64::from(desc.Height);
+            let linear = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: size,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_UNKNOWN,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let mut copy: Option<ID3D12Resource> = None;
+            self.device
+                .CreateCommittedResource(
+                    &heap,
+                    D3D12_HEAP_FLAG_NONE,
+                    &linear,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    None,
+                    &mut copy,
+                )
+                .expect("a buffer");
+            let copy = copy.expect("a buffer");
+            let allocator: ID3D12CommandAllocator = self
+                .device
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                .expect("an allocator");
+            let list: ID3D12GraphicsCommandList = self
+                .device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
+                .expect("a list");
+            list.ResourceBarrier(&[barrier(
+                &buffer,
+                D3D12_RESOURCE_STATE_PRESENT,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            )]);
+            let from = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: ManuallyDrop::new(Some(std::ptr::read(&buffer))),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    SubresourceIndex: 0,
+                },
+            };
+            let to = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: ManuallyDrop::new(Some(std::ptr::read(&copy))),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                        Offset: 0,
+                        Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                            Format: desc.Format,
+                            Width: desc.Width,
+                            Height: desc.Height,
+                            Depth: 1,
+                            RowPitch: pitch,
+                        },
+                    },
+                },
+            };
+            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+            list.ResourceBarrier(&[barrier(
+                &buffer,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+                D3D12_RESOURCE_STATE_PRESENT,
+            )]);
+            list.Close().expect("closed");
+            let list: ID3D12CommandList = list.cast().expect("a list");
+            self.queue.ExecuteCommandLists(&[Some(list)]);
+            self.flush();
+            let mut mapped = std::ptr::null_mut();
+            copy.Map(0, None, Some(&mut mapped)).expect("mapped");
+            let bytes = std::slice::from_raw_parts(mapped.cast::<u8>(), size as usize).to_vec();
+            copy.Unmap(0, None);
+            Picture {
+                bytes,
+                pitch: pitch as usize,
+            }
+        }
+    }
+
     /// What a game does before it resizes: waits for its queue.
     fn flush(&self) {
         // SAFETY: the fence and the queue are live.
@@ -138,6 +272,38 @@ impl Gpu {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
+    }
+}
+
+struct Picture {
+    bytes: Vec<u8>,
+    pitch: usize,
+}
+
+impl Picture {
+    fn at(&self, x: usize, y: usize) -> [u8; 4] {
+        let at = y * self.pitch + x * 4;
+        self.bytes[at..at + 4].try_into().expect("four bytes")
+    }
+}
+
+fn barrier(
+    resource: &ID3D12Resource,
+    before: D3D12_RESOURCE_STATES,
+    after: D3D12_RESOURCE_STATES,
+) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                // SAFETY: the caller keeps `resource` alive while the barrier is recorded.
+                pResource: ManuallyDrop::new(Some(unsafe { std::ptr::read(resource) })),
+                Subresource: 0,
+                StateBefore: before,
+                StateAfter: after,
+            }),
+        },
+        ..Default::default()
     }
 }
 
@@ -177,10 +343,14 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     ));
 
     let gpu = Gpu::new();
-    set_overlay_visible(true);
     // The first swap chain brings the other detours.
     let (window, chain) = gpu.chain();
     assert!(*PRESENT_INSTALLED.lock().expect("the flag"));
+    // The browser makes its textures on the adapter of the device that was seen.
+    // SAFETY: the device is live.
+    let luid = unsafe { gpu.device.GetAdapterLuid() };
+    let luid = (u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart);
+    assert_eq!(game_adapter(), Some(luid));
     // A window that is not shown is not the game's.
     present(&chain);
     let shown = WindowFacts::game_for_test(640, 480);
@@ -193,7 +363,14 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
 
     let source = Arc::new(Source::default());
     attach_frame_source(source.clone()).expect("the first source");
+    // Nothing to see: the device is not called, so nothing is made and no list is recorded.
+    for _ in 0..1_000 {
+        present(&chain);
+    }
+    assert!(lock(&state).rtv_heap.is_none() && lock(&state).pipeline.is_none());
+
     // Drawn.
+    source.is_shown.store(true, Ordering::Relaxed);
     present(&chain);
     assert!(lock(&state).pipeline.is_some());
     // SAFETY: `chain` is live.
@@ -210,10 +387,15 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     let format = DXGI_FORMAT_R8G8B8A8_UNORM;
     // SAFETY: nothing holds a back buffer.
     unsafe { chain.ResizeBuffers(2, 320, 240, format, DXGI_SWAP_CHAIN_FLAG(0)) }.expect("resized");
-    assert_eq!(*source.0.lock().expect("sizes"), [PixelSize::new(320, 240)]);
+    assert_eq!(
+        *source.sizes.lock().expect("sizes"),
+        [PixelSize::new(320, 240)]
+    );
     assert!(lock(&state).stale);
     present(&chain);
     assert!(!lock(&state).stale);
+    // The GPU had run the lists before the resize, which this present saw.
+    assert_eq!(source.drawn.load(Ordering::Relaxed), EPOCH);
 
     gpu.flush();
     let chain3: IDXGISwapChain3 = chain.cast().expect("IDXGISwapChain3");
@@ -234,8 +416,24 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     }
     .expect("resized");
     drop(chain3);
-    assert_eq!(source.0.lock().expect("sizes").len(), 2);
+    assert_eq!(source.sizes.lock().expect("sizes").len(), 2);
     present(&chain);
+
+    // What is drawn, read before it is presented.
+    let drawn: Arc<dyn FrameSource> = source.clone();
+    let mut frame = CompositeFrame::default();
+    let before = gpu.read_back(&chain);
+    let outcome = composite::attempt(&state, &chain, Some(&drawn), &mut frame);
+    assert_eq!(outcome, CompositeOutcome::Drew);
+    let after = gpu.read_back(&chain);
+    // The first pixel of the test picture, one to one.
+    assert_eq!(after.at(32, 32), [255, 80, 0, 255]);
+    // The tip of the cursor is black, and it is white inside.
+    assert_eq!(after.at(200, 100), [0, 0, 0, 255]);
+    assert_eq!(after.at(201, 102), [255, 255, 255, 255]);
+    for (x, y) in [(31, 32), (96, 96), (211, 100), (300, 50)] {
+        assert_eq!(after.at(x, y), before.at(x, y), "({x}, {y}) is not ours");
+    }
 
     // A composite that fails.
     let queue = lock(&state).queue.take();
@@ -253,7 +451,23 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     assert_eq!(REGISTRY.tracked(), 1);
     assert!(lock(&state).retired);
 
-    set_overlay_visible(false);
+    // A lost device: the composite fails and counts it, and the original Present runs and says so.
+    let device: ID3D12Device5 = gpu.device.cast().expect("ID3D12Device5");
+    // SAFETY: the device is our own.
+    unsafe { device.RemoveDevice() };
+    let other_state = state_of(&other);
+    let outcome = composite::attempt(&other_state, &other, Some(&drawn), &mut frame);
+    assert_eq!(outcome, CompositeOutcome::Failed);
+    let failures = metrics::window().counters_snapshot().composite_failures;
+    // SAFETY: `other` is live.
+    let result = unsafe { other.Present(0, DXGI_PRESENT(0)) };
+    assert!(
+        result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET,
+        "{result:?}"
+    );
+    assert!(metrics::window().counters_snapshot().composite_failures > failures);
+
+    source.is_shown.store(false, Ordering::Relaxed);
     drop(other);
     // SAFETY: the windows were made above.
     unsafe {
