@@ -72,10 +72,43 @@ impl Desktop<'_> {
             fs::create_dir_all(self.data.join("applications"))?;
             replace_text(&entry, &text)?;
         }
-        if (self.xdg_mime)(&["query", "default", &kind])? != ENTRY {
+        // The answer alone is not enough: with no list naming one, `xdg-mime` gives any entry that
+        // claims the links, and GLib (GNOME) then finds none. Not asked for every time, because
+        // `default` writes the user's list anew.
+        if (self.xdg_mime)(&["query", "default", &kind])? != ENTRY || !self.listed(&kind)? {
             (self.xdg_mime)(&["default", ENTRY, &kind])?;
         }
         Ok(())
+    }
+
+    /// The lists of this user that say which entry opens what.
+    fn lists(&self) -> [PathBuf; 2] {
+        [
+            self.config.join("mimeapps.list"),
+            self.data.join("applications").join("mimeapps.list"),
+        ]
+    }
+
+    /// Whether a list names our entry as the default of `kind`.
+    fn listed(&self, kind: &str) -> io::Result<bool> {
+        let prefix = format!("{kind}=");
+        for list in self.lists() {
+            let text = match fs::read_to_string(list) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                text => text?,
+            };
+            let ours = text
+                .lines()
+                .skip_while(|line| line.trim_end() != "[Default Applications]")
+                .skip(1)
+                .take_while(|line| !line.starts_with('['))
+                .filter_map(|line| line.strip_prefix(&prefix))
+                .any(|ids| ids.trim_end().split(';').next() == Some(ENTRY));
+            if ours {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn unregister(&self, scheme: &str, program: &Path) -> io::Result<()> {
@@ -94,10 +127,7 @@ impl Desktop<'_> {
         }
         // `xdg-mime` has no way back, so its line is taken out of where it and the desktops write.
         let kind = format!("x-scheme-handler/{scheme}");
-        for list in [
-            self.config.join("mimeapps.list"),
-            self.data.join("applications").join("mimeapps.list"),
-        ] {
+        for list in self.lists() {
             forget(&list, &kind)?;
         }
         Ok(())

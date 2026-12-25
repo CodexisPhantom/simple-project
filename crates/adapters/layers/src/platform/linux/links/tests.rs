@@ -50,10 +50,9 @@ fn registering_twice_leaves_one_entry_and_unregistering_nothing() {
     // What `xdg-mime` does with its list, as far as this needs it.
     let xdg_mime = |args: &[&str]| -> io::Result<String> {
         asked.borrow_mut().push(args.join(" "));
+        // The real one answers so before any list names us: the entry claims the links.
         if args[0] == "query" {
-            let text = fs::read_to_string(&list).unwrap_or_default();
-            let ours = text.contains(&format!("{KIND}={ENTRY}"));
-            return Ok(if ours { ENTRY } else { "" }.to_owned());
+            return Ok(ENTRY.to_owned());
         }
         fs::create_dir_all(list.parent().expect("a folder"))?;
         let text = format!(
