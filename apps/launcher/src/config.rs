@@ -36,6 +36,15 @@ pub struct Settings {
     pub updates: Updates,
     pub report: Report,
     pub services: Services,
+    pub client: Client,
+}
+
+/// What the client reads when the game starts.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Client {
+    /// The name as a guest, as typed. Empty means "Player".
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -316,6 +325,13 @@ impl Settings {
             &["report", "include_layer_log"],
             self.report.include_layer_log,
         );
+        // No section for a name that was never chosen.
+        let is_there = document
+            .get("client")
+            .is_some_and(|it| it.get("name").is_some());
+        if is_there || !self.client.name.is_empty() {
+            put(document, &["client", "name"], &*self.client.name);
+        }
     }
 }
 
@@ -517,6 +533,29 @@ last = "play.example.net:30311"
         new.save(&settings).expect("saved");
         let saved = fs::read_to_string(&path).expect("a file");
         assert!(saved.starts_with("schema = 1\n"), "{saved}");
+        assert_eq!(SettingsFile::load(path).1, settings);
+    }
+
+    #[test]
+    fn the_name_as_a_guest_is_written_beside_what_is_there() {
+        let path = file("name", SHARED);
+        let (mut shared, mut settings, _) = SettingsFile::load(path.clone());
+        assert_eq!(settings.client.name, "");
+        shared.save(&settings).expect("saved");
+        let before = fs::read_to_string(&path).expect("a file");
+        assert!(!before.contains("[client]"), "{before}");
+
+        settings.client.name = "Ann".to_owned();
+        shared.save(&settings).expect("saved");
+        let saved = fs::read_to_string(&path).expect("a file");
+        assert!(saved.contains("[client]\nname = \"Ann\""), "{saved}");
+        for line in SHARED.lines() {
+            assert!(saved.contains(line), "`{line}` is not in\n{saved}");
+        }
+        assert_eq!(SettingsFile::load(path.clone()).1, settings);
+
+        settings.client.name.clear();
+        shared.save(&settings).expect("saved");
         assert_eq!(SettingsFile::load(path).1, settings);
     }
 

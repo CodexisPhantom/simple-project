@@ -36,6 +36,9 @@ use sixm_layers::process::Instance;
 use crate::args::Start;
 
 fn main() -> ExitCode {
+    // Asked once, here: after another file is put over a program of Linux that runs, the answer is
+    // the old path with " (deleted)" behind it.
+    let program = std::env::current_exe().ok();
     sixm_telemetry::crash::panic_hook::install(Role::Launcher);
     let start = match args::parse(std::env::args_os().skip(1)) {
         Ok(start) => start,
@@ -77,10 +80,10 @@ fn main() -> ExitCode {
         return hand_over(&folder, &link.unwrap_or_default());
     }
     #[cfg(unix)]
-    if let Ok(program) = std::env::current_exe() {
-        update_apply::forget_old(&program);
+    if let Some(program) = &program {
+        update_apply::forget_old(program);
     }
-    match wiring::run(link.as_deref()) {
+    match wiring::run(link.as_deref(), program) {
         Ok(()) => {
             // A new launcher takes this process over, and what is not written by then is lost.
             drop(log);

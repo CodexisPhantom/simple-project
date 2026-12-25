@@ -29,15 +29,8 @@ again.
 
 ## Your name as a guest
 
-The launcher has no field for it yet. Without a name you are called "Player". To choose one, open the file
-`%LOCALAPPDATA%\SixM\config.toml` with Notepad, add these two lines at the end, and save:
-
-```toml
-[client]
-name = "Ann"
-```
-
-Is there a line `[client]` already, only add the `name` line below it.
+Without a name you are called "Player". To choose one, open [Settings](settings.md) and write it under **Your name as
+a guest**. A server that knows your account does not use this name.
 
 ## When a menu keeps your keyboard
 

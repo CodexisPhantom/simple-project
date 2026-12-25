@@ -95,6 +95,8 @@ pub struct Player {
     pub stats: FrameStats,
     /// How fast it drives, in m/s.
     pub velocity: [f32; 2],
+    /// Its game stands still, and the server goes on.
+    pub is_stuck: bool,
     /// The records of its last update.
     pub said: (Option<PedState>, Option<VehicleState>),
 }
@@ -265,6 +267,7 @@ impl Street {
             },
             stats: FrameStats::default(),
             velocity: [0.0; 2],
+            is_stuck: false,
             said: (None, None),
         });
     }
@@ -336,6 +339,9 @@ impl Street {
             player.ways.inbound.send(now + player.ways.delay, parcel);
         });
         for player in &mut self.players {
+            if player.is_stuck {
+                continue;
+            }
             player.ways.now = now;
             player.ways.now_us = self.clock.monotonic_us().0;
             player.game.advance();

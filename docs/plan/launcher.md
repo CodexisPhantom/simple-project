@@ -1,6 +1,6 @@
 # Launcher
 
-Scope (session B §1): layer detection (larp, its forks, VIctory), installing the SixM client DLL
+Scope (session B §1): layer detection (the layers of §3), installing the SixM client DLL
 into the layer's mods folder (D2), version checks, the update channel, direct connect, and log and
 crash-dump export. The launcher is package `sixm-launcher`, app `apps/launcher/`, milestone M5; the
 server browser is M8, Linux is M10.
@@ -96,6 +96,21 @@ executable or the install folder elsewhere is refused with a log line, never sil
 The layer facts start from [`research/third-party.md`](research/third-party.md) and were checked
 against released binaries in M1 spike 11 (result below). "Loader" means the layer's own mods loader,
 which is the only mechanism SixM uses.
+
+**Current layers (#504).** Read in their sources on 2026-12-25; nothing was run. The launcher lists them first. Their
+profiles are `data/layers/{clancy,victory-bogdy,kelvaroq}.toml`.
+
+| Layer | Program | Mods folders (loader order) | Install folder | Start |
+|---|---|---|---|---|
+| Clancy 2.1.0 | `bin\clancy.exe` | `<root>\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\clancy\mods` | `%LOCALAPPDATA%\clancy\mods` | `run <game> --execute --console <theirs>` |
+| VIctory Bogdy 3.1.1 | `victory-amd.exe` | `BOGDY_MODS_DIR`, `<exe-dir>\mods` | `BOGDY_MODS_DIR`, the player's or `%LOCALAPPDATA%\SixM\mods\victory-bogdy` | `run <game> --execute --console series-x` |
+| Kelvaroq 0.3.1 | `kelvaroq-cli.exe` (starts `native\kelvaroq-engine.exe`) | `%LOCALAPPDATA%\Kelvaroq\mods`, only what `KELVAROQ_MODS` names | the same | `play --console <theirs> -- <game>` |
+
+To measure for all three: that each loads the client from its folder, their load order relative to the game, the log
+each writes on such a start, what a start without their own launcher or scripts costs, and whether a cancel of a
+Kelvaroq start ends the engine too: `kelvaroq-cli.exe` puts it in no job object.
+
+**Older layers**, measured in spike 11:
 
 | Layer | Executable | Mods folders (loader order) | Install folder (D2) | Loader evidence |
 |---|---|---|---|---|
@@ -563,7 +578,11 @@ requires it; the layer's own configuration stays the user's business.
   Without `--execute` none of the three loads mods. ReVictory's own launcher window is not required;
   its CLI `run <game> --execute` suffices (`third_party/ReVictory-RDNA3/apps/larp/src/launcher.rs:488-496`).
 - environment: inherited, plus the launch variable below. The launcher does not set `LARP_*`
-  variables, except the documented disable switch never being set by us. Env behaviour that matters:
+  variables, except the documented disable switch never being set by us. A profile may name variables for the start
+  (`start.env`, `mods.folder_env`, `mods.list_env`): folders with saves and caches, the mods folder of VIctory Bogdy and
+  the mod list of Kelvaroq (§3). A variable the player has set stays; only the list gets our DLL added. What a layer's
+  own launcher stores (`launcher.ini` of Clancy, the `settings` of Kelvaroq, VIctory Bogdy's cache note) is read, never
+  written. Env behaviour that matters:
   `LARP_NO_MODS=1` disables the loader (spike 11 observed it on all three supported layers;
   `LARP_NO_MODS=true` does not disable), `LARP_HOST_NAME` renames the main module only during the
   load window on larp and ReVictory and is ignored by larp-amd, and `LARP_LOG` filters `play.log`,
@@ -816,7 +835,7 @@ its own ([ADR-0013](decisions/0013-platforms.md), R6). What is known and what is
   (R7/R6). All four are spike 12, and M10 consumes the answers. Until then the Linux build detects
   the release folder, shows the Proton path, and refuses to install rather than guessing a prefix.
 - What the launcher does on Linux today: it finds the layer and tells its Linux release (a `linux/` folder and
-  `README-LINUX.txt`) from any other, and installs and starts nothing. The paths of a given prefix come from
+  a `README-LINUX.txt` or `.md`, or VIctory Bogdy's `linux/play.sh`) from any other, and installs and starts nothing. The paths of a given prefix come from
   `Environment::in_prefix`, which nothing calls until spike 12 says which prefix that is, and which Windows user.
   Whether a running layer can be found by name is open too.
 - Design consequence that holds either way: the profile resolver takes an `Environment` value

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 
 use sixm_layers::update::{Body, UpdateSource};
 use slint::Model;
@@ -59,6 +59,7 @@ fn places(folder: &Path) -> Places {
         }
     }
     Places {
+        program: std::env::current_exe().ok(),
         probe: Arc::new(Quiet),
         data: folder.to_owned(),
         exports: vec![folder.join("exports")],
@@ -107,6 +108,44 @@ fn what_the_user_sets_is_there_the_next_time() {
     assert!(!settings.report.include_dumps);
     assert!(!settings.updates.auto_check_on_start);
     assert_eq!(settings.game.exe, game);
+}
+
+#[test]
+fn the_name_as_a_guest_is_kept_unless_it_is_too_long() {
+    use crate::screens::tests::{BIG, click, press, shoot};
+
+    let folder = folder("guest-name");
+    let file = folder.join("config.toml");
+    fs::write(&file, "# mine\n[client]\nname = 'Bo'   # since May\n").expect("a file");
+    let (app, window) = open();
+    let _shell = Shell::new(&app, places(&folder));
+    assert_eq!(app.get_guest_name(), "Bo");
+    app.set_screen(Screen::Settings);
+    shoot(&window, "settings-name", BIG);
+    // Typed into the field itself: behind what is in it.
+    click(&window, 900.0, 322.0);
+    press(&window, "b");
+    assert_eq!(saved(&folder).client.name, "Bob");
+
+    app.invoke_set_guest_name("Ann".into());
+    assert_eq!(saved(&folder).client.name, "Ann");
+    let content = fs::read_to_string(&file).expect("a file");
+    assert!(content.contains("# mine\n[client]\n"), "{content}");
+    assert!(content.contains("   # since May"), "{content}");
+
+    // 33 of these are 66 bytes, and a name has 64 on its way to the other players.
+    let long = "\u{e9}".repeat(33);
+    app.set_guest_name(long.as_str().into());
+    app.invoke_set_guest_name(long.as_str().into());
+    assert!(app.get_is_name_wrong());
+    assert_eq!(saved(&folder).client.name, "Ann");
+    shoot(&window, "settings-name-wrong", BIG);
+
+    app.invoke_set_guest_name("\u{e9}".repeat(32).into());
+    assert!(!app.get_is_name_wrong());
+    assert_eq!(saved(&folder).client.name, "\u{e9}".repeat(32));
+    app.invoke_set_guest_name("".into());
+    assert_eq!(saved(&folder).client.name, "");
 }
 
 #[test]
@@ -455,6 +494,16 @@ fn removing_sixm_needs_no_layer() {
 
 /// The window of a user whose launcher knows an update server.
 fn with_server(app: &App, folder: &Path, server: Server) -> (Rc<Shell>, Arc<Server>) {
+    with_server_as(app, folder, server, places(folder).program)
+}
+
+/// The same for a launcher that was started from `program`.
+fn with_server_as(
+    app: &App,
+    folder: &Path,
+    server: Server,
+    program: Option<PathBuf>,
+) -> (Rc<Shell>, Arc<Server>) {
     struct Shared(Arc<Server>);
     impl UpdateSource for Shared {
         fn open(&self, channel: Channel, name: &str) -> std::io::Result<Body> {
@@ -473,6 +522,7 @@ fn with_server(app: &App, folder: &Path, server: Server) -> (Rc<Shell>, Arc<Serv
         },
     };
     let places = Places {
+        program,
         updates: Some(Arc::new(updates)),
         ..places(folder)
     };
@@ -602,7 +652,9 @@ fn a_launcher_without_a_layer_is_renewed_too() {
     ));
     server.offer(1, ("9.0.0", &common::dll("SixM", "9.0.0")), None);
     server.put("launcher", new);
-    let (shell, _server) = with_server(&app, &folder, server);
+    // Where it was started from, which is not asked again: another file may be there by now.
+    let started_from = folder.join("bin").join("sixm-launcher");
+    let (shell, _server) = with_server_as(&app, &folder, server, Some(started_from.clone()));
     shell.change(|it| it.layer = None);
 
     app.invoke_look_for_updates();
@@ -612,7 +664,9 @@ fn a_launcher_without_a_layer_is_renewed_too() {
     app.invoke_agreed(app.get_ask());
     shell.finish_jobs();
     assert_eq!(app.get_trouble().problem, Problem::None);
-    assert!(folder.join("updates").join("began").exists());
+    let began = fs::read_to_string(folder.join("updates").join("began")).expect("the swap");
+    let target = format!("target: {started_from:?}");
+    assert!(began.contains(&target), "{began}");
 }
 
 #[test]
@@ -709,11 +763,17 @@ fn a_user_who_turns_back_stops_the_download() {
     let folder = folder("turn-back");
     fs::create_dir_all(folder.join("AppData").join("larp")).expect("folders");
     let (app, _window) = open();
-    // Long enough for a second piece after the launcher heard of the first.
-    let dll = vec![7; 64 << 20];
-    let (shell, _) = with_server(&app, &folder, Server::offering(1, ("0.1.0", &dll), None));
+    // More than one piece.
+    let dll = vec![7; 4 << 20];
+    let (shell, server) = with_server(&app, &folder, Server::offering(1, ("0.1.0", &dll), None));
+    let halt = Arc::new(Barrier::new(2));
+    *server.halt.lock().expect("no panic") = Some(Arc::clone(&halt));
     app.invoke_connect("play.example.net".into());
     app.invoke_cancel_trip();
+    // The first piece is there and the launcher is told of it: it hears, and stops listening.
+    halt.wait();
+    shell.look_at_jobs();
+    halt.wait();
     shell.finish_jobs();
     assert_eq!(app.get_trouble().problem, Problem::None);
     assert!(!client(&shell).exists());

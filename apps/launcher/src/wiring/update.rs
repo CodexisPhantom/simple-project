@@ -258,7 +258,7 @@ fn replace_launcher(
     updates: &Updates,
     data: &Path,
     (channel, last): (Channel, Option<Accepted>),
-    link: Option<String>,
+    (program, link): (PathBuf, Option<String>),
     heard: &Sender<Heard>,
 ) -> Result<(), Error> {
     let (manifest, _) = fetch(updates, data, channel, last)?;
@@ -274,7 +274,7 @@ fn replace_launcher(
         pid: std::process::id(),
         staged,
         sha256: file.sha256,
-        target: std::env::current_exe()?,
+        target: program,
         link,
     };
     tracing::info!(target = %swap.target.display(), "a new launcher takes over");
@@ -419,12 +419,12 @@ impl Shell {
         let Some(updates) = self.places.updates.clone() else {
             return;
         };
+        // Without it there is nothing to replace.
+        let Some(program) = self.places.program.clone() else {
+            return;
+        };
         // Before anything is downloaded for it.
-        let program = std::env::current_exe();
-        let kept = program
-            .ok()
-            .and_then(|it| kept_by_another(&it, &self.places.data));
-        if let Some(why) = kept {
+        if let Some(why) = kept_by_another(&program, &self.places.data) {
             return self.trouble(Problem::LauncherStays, "", why);
         }
         let layer = self.in_use();
@@ -442,7 +442,7 @@ impl Shell {
                     checked => checked?,
                 }
             }
-            replace_launcher(&updates, &data, channel, link, heard)
+            replace_launcher(&updates, &data, channel, (program, link), heard)
         };
         self.work_reporting(
             job,

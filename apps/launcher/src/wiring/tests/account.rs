@@ -385,6 +385,8 @@ fn the_account_is_deleted_after_a_yes_and_only_with_an_answer() {
     assert_eq!(deletions(), 0);
 
     ask();
+    // The services do not answer before this is let go: a picture also looks after the jobs.
+    let held = services.asked.lock().expect("the requests");
     agree();
     assert!(app.get_waits().account);
     shoot(window, "account-delete-busy", BIG);
@@ -393,6 +395,7 @@ fn the_account_is_deleted_after_a_yes_and_only_with_an_answer() {
     app.invoke_delete_account();
     press(window, Key::Escape);
     assert_eq!(app.get_account_page(), AccountPage::Delete);
+    drop(held);
     it.shell.finish_jobs();
     assert_eq!(deletions(), 1);
     assert_eq!(app.get_account_page(), AccountPage::Deleted);
