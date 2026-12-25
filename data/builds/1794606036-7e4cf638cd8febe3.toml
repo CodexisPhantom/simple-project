@@ -1,7 +1,8 @@
 # GTA VI build 1.0.2.1. The schema is in docs/plan/game-adapter.md §7.
 # The identity and scan values were measured in game on larp, larp-amd and ReVictory on
 # 2026-12-22 (game-adapter.md §5, §6, §8). Everything else is copied from ViceHook and was not run
-# in the game yet: core.cpp, spawn.cpp and natives.h are files of third_party/vicehook.
+# in the game yet: core.cpp, spawn.cpp and natives.h are files of third_party/vicehook. What names
+# f1c765b7 is from that commit of ViceHook (MIT), which is newer than the submodule.
 schema = 1
 id = "1794606036-7e4cf638cd8febe3"
 label = "1.0.2.1"
@@ -91,12 +92,28 @@ wanted_level = "to measure"
 story_triggers = "to measure"
 autosave = "to measure"
 
-[environment]                           # the name of a native, once it is known
-set_time_of_day = "to measure"
-set_weather = "to measure"
+# The calls that set what the server says. "@hour", "@minute" and "@weather" are filled in, and a
+# number is the cell itself. Confidence reference, f1c765b7: the clock is not stopped, the client sets
+# it again as its own moves on; the weather stays as given (docs/cookbook.md:505-554), with the flags
+# ViceMenu found to take (menu/menu.cpp:1297-1299).
+[environment]
+set_time_of_day = [{ native = "SET_CLOCK_TIME", args = ["@hour", "@minute", 0, 0] }]
+set_weather = [{ native = "SET_WEATHER_TYPE", args = ["@weather", 1, 1, 1, 0, 1, 0] }]
 
-[weather]                               # index on the wire = what the native takes, as "0x..."
-0 = "to measure"
+# Index on the wire = joaat of the game's name for the weather. Confidence reference: the eleven that
+# ViceMenu offers, in its order (f1c765b7, menu/menu.cpp:304-307).
+[weather]
+0 = "0x614A1F91"                        # sunny
+1 = "0xCF3A0F21"                        # am_clear
+2 = "0xF5A87B65"                        # highpressure
+3 = "0xE606165B"                        # am_mixed
+4 = "0xD61BDE01"                        # fog
+5 = "0x9033FF87"                        # am_fog
+6 = "0xC989B7CA"                        # am_heavyrain
+7 = "0xFA4D667F"                        # am_thunder_storm
+8 = "0x437DDD7D"                        # am_thunder_lightning_au
+9 = "0x06695AA4"                        # am_tropical_storm
+10 = "0x320D0951"                       # hurricane
 
 [seats]                               # metres right, forward, up from the vehicle origin, e.g. [-0.4, 0.2, 0.3]
 driver = "to measure"
@@ -313,3 +330,17 @@ args_cells = 14
 returns_cells = 1
 confidence = "reference"
 source = "natives.h:7406"
+
+[natives.SET_CLOCK_TIME]
+id = "0x04D21127C5AD3A60"
+args_cells = 4
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:981 and data/natives-1794606036.json"
+
+[natives.SET_WEATHER_TYPE]
+id = "0x01F6A4A5A6E8B0E5"
+args_cells = 7
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:2874 and data/natives-1794606036.json"

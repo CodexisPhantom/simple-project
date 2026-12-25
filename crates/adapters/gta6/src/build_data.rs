@@ -234,6 +234,28 @@ impl Slot {
     }
 }
 
+/// One native call of those that do what a slot is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotCall {
+    /// Name of the native.
+    pub native: String,
+    /// Its arguments.
+    pub args: Vec<SlotArg>,
+}
+
+/// One argument of a slot's call, of one cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotArg {
+    /// Always the same bits.
+    Literal(u64),
+    /// `@hour`: the hour of the server's clock.
+    Hour,
+    /// `@minute`: its minute in that hour.
+    Minute,
+    /// `@weather`: what `[weather]` has for the server's index.
+    Weather,
+}
+
 /// How far a value can be trusted (game-adapter.md §7.1). `to measure` is not one of them: such a
 /// value is absent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,8 +306,8 @@ pub struct BuildData {
     pub program: ProgramData,
     /// 64-bit model keys by name, `None` until measured.
     pub models: BTreeMap<String, Option<u64>>,
-    /// Native name of each measured slot.
-    pub slots: BTreeMap<Slot, String>,
+    /// The calls of each measured slot.
+    pub slots: BTreeMap<Slot, Vec<SlotCall>>,
     /// What the weather native takes for each index of the wire, `None` until measured.
     pub weather: BTreeMap<u16, Option<u64>>,
     /// Every native the client may call.
@@ -402,7 +424,8 @@ impl BuildData {
     /// Everything that names a native names one of the file, and no native has more cells than the
     /// buffers of a call.
     fn check_natives(&self) -> Result<()> {
-        let slots = self.slots.iter().map(|(slot, name)| (slot.name(), name));
+        let slots = self.slots.iter();
+        let slots = slots.flat_map(|(slot, calls)| calls.iter().map(|call| (slot.name(), call)));
         let named = [
             ("tick.carrier", &self.tick.carrier),
             ("tick.frame_gate", &self.tick.frame_gate),
@@ -410,11 +433,22 @@ impl BuildData {
             ("spawn.ped.native", &self.spawn.ped.native),
             ("spawn.vehicle.native", &self.spawn.vehicle.native),
         ];
-        for (field, name) in named.into_iter().chain(slots) {
+        let called = slots.clone().map(|(field, call)| (field, &call.native));
+        for (field, name) in named.into_iter().chain(called) {
             if !self.natives.contains_key(name) {
                 return Err(invalid_field(
                     field,
                     format!("native `{name}` is missing from [natives]"),
+                ));
+            }
+        }
+        for (field, call) in slots {
+            let takes = self.natives[&call.native].args_cells;
+            if call.args.len() != takes {
+                let has = call.args.len();
+                return Err(invalid_field(
+                    field,
+                    format!("{has} cells, but `{}` takes {takes}", call.native),
                 ));
             }
         }
@@ -639,18 +673,50 @@ fn parse_models(table: &toml::Table) -> Result<BTreeMap<String, Option<u64>>> {
     table.keys().map(model).collect()
 }
 
-fn parse_slots(root: &toml::Table) -> Result<BTreeMap<Slot, String>> {
+fn parse_slots(root: &toml::Table) -> Result<BTreeMap<Slot, Vec<SlotCall>>> {
     let mut slots = BTreeMap::new();
     let suppression = Slot::SUPPRESSION.map(|slot| ("suppression", slot));
     let environment = Slot::ENVIRONMENT.map(|slot| ("environment", slot));
     for (section, slot) in suppression.into_iter().chain(environment) {
         let table = require_table(root, section)?;
         let field = format!("{section}.{}", slot.name());
-        if let Some(native) = measured(required_nonempty_string(table, &field))? {
-            slots.insert(slot, native);
+        match table.get(slot.name()) {
+            Some(toml::Value::String(text)) if text.trim() == TO_MEASURE => {}
+            Some(toml::Value::Array(calls)) if !calls.is_empty() => {
+                let calls = calls.iter().map(|call| parse_slot_call(call, slot, &field));
+                slots.insert(slot, calls.collect::<Result<_>>()?);
+            }
+            Some(_) => return Err(invalid_field(field, "`to measure` or a list of calls")),
+            None => return Err(invalid_field(field, "missing")),
         }
     }
     Ok(slots)
+}
+
+/// `{ native = "<NAME>", args = [...] }`. An argument is a cell as in a spawn template, or a name of
+/// a value that this slot has.
+fn parse_slot_call(call: &toml::Value, slot: Slot, field: &str) -> Result<SlotCall> {
+    let toml::Value::Table(call) = call else {
+        return Err(invalid_field(field, "a call is a table"));
+    };
+    let Some(toml::Value::Array(args)) = call.get("args") else {
+        return Err(invalid_field(field, "a call has a list of `args`"));
+    };
+    let arg = |arg: &toml::Value| {
+        Ok(match (arg.as_str(), slot) {
+            (Some("@hour"), Slot::SetTimeOfDay) => SlotArg::Hour,
+            (Some("@minute"), Slot::SetTimeOfDay) => SlotArg::Minute,
+            (Some("@weather"), Slot::SetWeather) => SlotArg::Weather,
+            _ => match parse_cell(arg, field)? {
+                TemplateCell::Literal(bits) => SlotArg::Literal(bits),
+                _ => return Err(invalid_field(field, "a value of a spawn template")),
+            },
+        })
+    };
+    Ok(SlotCall {
+        native: required_nonempty_string(call, &format!("{field}.native"))?,
+        args: args.iter().map(arg).collect::<Result<_>>()?,
+    })
 }
 
 fn parse_weather(table: &toml::Table) -> Result<BTreeMap<u16, Option<u64>>> {

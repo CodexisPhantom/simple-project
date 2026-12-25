@@ -1,8 +1,9 @@
 //! The natives the client calls: from their names through the build data to the code the scan found.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use crate::build_data::{BuildData, NativeData, Slot};
+use crate::build_data::{BuildData, NativeData, Slot, SlotArg};
 use crate::error::{Error, Result};
 use crate::scan::Bindings;
 
@@ -69,11 +70,22 @@ pub struct Handler {
     pub returns_cells: usize,
 }
 
+/// A call of a slot, ready to be made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotStep {
+    /// The native that is called.
+    pub handler: Handler,
+    /// Its arguments.
+    pub args: Vec<SlotArg>,
+}
+
 /// The handlers of one running game.
 #[derive(Debug)]
 pub struct Natives {
     handlers: Vec<Option<Handler>>,
-    slots: BTreeMap<Slot, Handler>,
+    slots: BTreeMap<Slot, Arc<Vec<SlotStep>>>,
+    /// What the weather native takes for each index of the wire, `None` until measured.
+    pub weather: BTreeMap<u16, Option<u64>>,
     /// The native whose code carries the tick.
     pub carrier: Handler,
     /// The native that counts the frames.
@@ -138,9 +150,18 @@ impl Natives {
         let slots = data.slots.iter();
         Ok(Self {
             handlers: Native::ALL.iter().map(|it| find(it.name())).collect(),
+            // A slot of which one native is missing is not there at all.
             slots: slots
-                .filter_map(|(slot, name)| Some((*slot, find(name)?)))
+                .filter_map(|(slot, calls)| {
+                    let steps = calls.iter().map(|call| {
+                        let handler = find(&call.native)?;
+                        let args = call.args.clone();
+                        Some(SlotStep { handler, args })
+                    });
+                    Some((*slot, Arc::new(steps.collect::<Option<_>>()?)))
+                })
                 .collect(),
+            weather: data.weather.clone(),
             carrier: require(&data.tick.carrier)?,
             frame_gate: require(&data.tick.frame_gate)?,
             thread_probe: require(&data.tick.thread_probe)?,
@@ -157,10 +178,10 @@ impl Natives {
         })
     }
 
-    /// The handler of `slot`, if one was measured.
-    pub fn slot(&self, slot: Slot) -> Result<Handler> {
-        let handler = self.slots.get(&slot).copied();
-        handler.ok_or(Error::NotInBuild {
+    /// The calls of `slot`, if they were measured.
+    pub fn slot(&self, slot: Slot) -> Result<Arc<Vec<SlotStep>>> {
+        let steps = self.slots.get(&slot).cloned();
+        steps.ok_or(Error::NotInBuild {
             native: slot.name(),
         })
     }
@@ -170,7 +191,8 @@ impl Natives {
     pub fn skip_detour(&mut self, trampoline: usize) {
         let detoured = self.carrier.address;
         let others = self.handlers.iter_mut().flatten();
-        for handler in others.chain(self.slots.values_mut()) {
+        let slots = self.slots.values_mut().flat_map(Arc::make_mut);
+        for handler in others.chain(slots.map(|step| &mut step.handler)) {
             if handler.address == detoured {
                 handler.address = trampoline;
             }
@@ -247,11 +269,11 @@ mod tests {
     #[test]
     fn a_scan_that_found_too_little_is_refused() {
         let mut data = data();
-        data.scan.min_bound_natives = 31;
+        data.scan.min_bound_natives = 33;
         let error = Natives::resolve(&data, &bindings(&data, "")).expect_err("one short");
         assert_eq!(
             error.to_string(),
-            "the scan bound 30 natives, fewer than the 31 this build needs"
+            "the scan bound 32 natives, fewer than the 33 this build needs"
         );
     }
 
@@ -287,14 +309,20 @@ mod tests {
     }
 
     #[test]
-    fn a_measured_slot_has_the_handler_of_its_native() {
-        let mut data = data();
-        let slot = (Slot::Autosave, "DELETE_ENTITY".to_owned());
-        data.slots.extend([slot]);
-        let natives = Natives::resolve(&data, &bindings(&data, "")).expect("all there");
+    fn a_measured_slot_has_the_handlers_of_its_natives() {
+        let data = data();
+        let all = bindings(&data, "");
+        let natives = Natives::resolve(&data, &all).expect("all there");
+        let steps = natives.slot(Slot::SetTimeOfDay).expect("measured");
+        let native = &data.natives["SET_CLOCK_TIME"];
         assert_eq!(
-            natives.slot(Slot::Autosave).expect("measured"),
-            natives.get(Native::DeleteEntity).expect("there")
+            steps[0].handler.address,
+            all.get(native.id).expect("bound") as usize
         );
+
+        let without = bindings(&data, "SET_CLOCK_TIME");
+        let natives = Natives::resolve(&data, &without).expect("enough");
+        let error = natives.slot(Slot::SetTimeOfDay).expect_err("unbound");
+        assert_eq!(error.to_string(), "not in this build: set_time_of_day");
     }
 }

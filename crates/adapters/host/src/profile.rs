@@ -432,6 +432,28 @@ mod tests {
                 "revictory",
             ),
             ("victory", &["victory.exe"][..], "victory"),
+            // The new layers, each by the program its game process runs.
+            (
+                "clancy",
+                &["bin/clancy.exe", "Clancy Launcher.exe"][..],
+                "clancy",
+            ),
+            // Under `CLANCY_HOST_NAME` the program goes by another name in the same folder.
+            (
+                "clancy-renamed",
+                &["bin/host.exe", "bin/clancy.exe", "Clancy Launcher.exe"][..],
+                "clancy",
+            ),
+            (
+                "victory-bogdy",
+                &["victory-amd.exe", "scripts/settings.schema.json"][..],
+                "victory-bogdy",
+            ),
+            (
+                "kelvaroq",
+                &["native/kelvaroq-engine.exe", "kelvaroq-cli.exe"][..],
+                "kelvaroq",
+            ),
         ];
         for (tag, files, expected) in cases {
             let root = temp_dir(tag);
