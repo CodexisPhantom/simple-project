@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 
 use sixm_layers::update::{Body, UpdateSource};
 use slint::Model;
@@ -107,6 +107,40 @@ fn what_the_user_sets_is_there_the_next_time() {
     assert!(!settings.report.include_dumps);
     assert!(!settings.updates.auto_check_on_start);
     assert_eq!(settings.game.exe, game);
+}
+
+#[test]
+fn the_name_as_a_guest_is_kept_unless_it_is_too_long() {
+    use crate::screens::tests::{BIG, shoot};
+
+    let folder = folder("guest-name");
+    let file = folder.join("config.toml");
+    fs::write(&file, "# mine\n[client]\nname = 'Bo'   # since May\n").expect("a file");
+    let (app, window) = open();
+    let _shell = Shell::new(&app, places(&folder));
+    assert_eq!(app.get_guest_name(), "Bo");
+    app.set_screen(Screen::Settings);
+    shoot(&window, "settings-name", BIG);
+
+    app.invoke_set_guest_name("Ann".into());
+    assert_eq!(saved(&folder).client.name, "Ann");
+    let content = fs::read_to_string(&file).expect("a file");
+    assert!(content.starts_with("# mine\n"), "{content}");
+    assert!(content.contains("   # since May"), "{content}");
+
+    // 33 of these are 66 bytes, and a name has 64 on its way to the other players.
+    let long = "\u{e9}".repeat(33);
+    app.set_guest_name(long.as_str().into());
+    app.invoke_set_guest_name(long.as_str().into());
+    assert!(app.get_is_name_wrong());
+    assert_eq!(saved(&folder).client.name, "Ann");
+    shoot(&window, "settings-name-wrong", BIG);
+
+    app.invoke_set_guest_name("\u{e9}".repeat(32).into());
+    assert!(!app.get_is_name_wrong());
+    assert_eq!(saved(&folder).client.name, "\u{e9}".repeat(32));
+    app.invoke_set_guest_name("".into());
+    assert_eq!(saved(&folder).client.name, "");
 }
 
 #[test]
@@ -709,11 +743,17 @@ fn a_user_who_turns_back_stops_the_download() {
     let folder = folder("turn-back");
     fs::create_dir_all(folder.join("AppData").join("larp")).expect("folders");
     let (app, _window) = open();
-    // Long enough for a second piece after the launcher heard of the first.
-    let dll = vec![7; 64 << 20];
-    let (shell, _) = with_server(&app, &folder, Server::offering(1, ("0.1.0", &dll), None));
+    // More than one piece.
+    let dll = vec![7; 4 << 20];
+    let (shell, server) = with_server(&app, &folder, Server::offering(1, ("0.1.0", &dll), None));
+    let halt = Arc::new(Barrier::new(2));
+    *server.halt.lock().expect("no panic") = Some(Arc::clone(&halt));
     app.invoke_connect("play.example.net".into());
     app.invoke_cancel_trip();
+    // The first piece is there and the launcher is told of it: it hears, and stops listening.
+    halt.wait();
+    shell.look_at_jobs();
+    halt.wait();
     shell.finish_jobs();
     assert_eq!(app.get_trouble().problem, Problem::None);
     assert!(!client(&shell).exists());

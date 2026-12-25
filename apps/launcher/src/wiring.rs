@@ -22,6 +22,7 @@ use sixm_layers::credentials::SystemStore;
 use sixm_layers::process::{ProcessProbe, SystemProbe};
 use sixm_layers::report::Report;
 use sixm_layers::{AddressError, Channel, ConnectOrigin, ConnectTarget, Detection, Environment};
+use sixm_proto::MAX_NAME_BYTES;
 use sixm_security::services::{ServerInfo, ServicesError, Session, Surroundings, TokenStore};
 use sixm_telemetry::SystemClock;
 use slint::{ComponentHandle, ModelRc, Timer, VecModel};
@@ -237,6 +238,8 @@ impl Shell {
         let shell = Rc::clone(self);
         app.on_set_include_layer_log(move |on| shell.change(|it| it.report.include_layer_log = on));
         let shell = Rc::clone(self);
+        app.on_set_guest_name(move |name| shell.set_guest_name(&name));
+        let shell = Rc::clone(self);
         app.on_set_channel(move |index| shell.ask_for_channel(channel_at(index)));
         let shell = Rc::clone(self);
         app.on_agreed(move |ask| shell.agreed(&ask));
@@ -344,6 +347,15 @@ impl Shell {
         }
     }
 
+    /// One that a server would refuse is not kept.
+    fn set_guest_name(&self, name: &str) {
+        let is_wrong = is_too_long(name);
+        self.app().set_is_name_wrong(is_wrong);
+        if !is_wrong {
+            self.change(|it| it.client.name = name.to_owned());
+        }
+    }
+
     fn settings_are_lost(&self, details: String) {
         self.app().set_is_read_only(true);
         self.trouble(Problem::SettingsRefused, "", details);
@@ -364,6 +376,8 @@ impl Shell {
         app.set_check_on_start(settings.updates.auto_check_on_start);
         app.set_include_dumps(settings.report.include_dumps);
         app.set_include_layer_log(settings.report.include_layer_log);
+        app.set_guest_name(settings.client.name.as_str().into());
+        app.set_is_name_wrong(is_too_long(&settings.client.name));
         app.set_cef_version(settings.cef.version.as_str().into());
         app.set_has_game(!settings.game.exe.as_os_str().is_empty());
         app.set_game(settings.game.exe.to_string_lossy().as_ref().into());
@@ -400,6 +414,11 @@ impl Shell {
             Question::Launcher => self.renew_launcher(&ask.subject),
         }
     }
+}
+
+/// Whether a server refuses the name as a guest. The client sends it trimmed.
+fn is_too_long(name: &str) -> bool {
+    name.trim().len() > MAX_NAME_BYTES
 }
 
 /// The channels in the order of their buttons.
