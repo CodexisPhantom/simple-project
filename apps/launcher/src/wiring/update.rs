@@ -8,21 +8,22 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
-use std::{fs, io};
+use std::{env, fs, io};
 
 use semver::Version;
 use sixm_layers::cef::{self, CefStatus};
 use sixm_layers::manifest::{
-    Accepted, ManifestError, PlatformFile, Request, TRUST_ANCHORS, TrustAnchor,
+    Accepted, ClientFile, ManifestError, PengvinClient, PlatformFile, Request, TRUST_ANCHORS,
+    TrustAnchor,
 };
+use sixm_layers::package::{self, Package};
 use sixm_layers::process::{ProcessProbe, require_closed};
-use sixm_layers::shadow::CLIENT_DLL;
 use sixm_layers::update::{
     Body, Present, Remote, Step, UpdateSource, download, fetch_manifest, plan_update,
 };
 use sixm_layers::{
-    Channel, Download, Error, FileDigest, InstallPlan, Installed, LayerProfile, Manifest,
-    ModsFolders, install,
+    Channel, ClientFiles, Download, Error, FileDigest, InstallPlan, Installed, LayerProfile,
+    Manifest, ModsFolders, install,
 };
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -43,6 +44,8 @@ pub(super) const TARGET: &str = env!("SIXM_TARGET");
 pub(super) struct Updates {
     pub source: Box<dyn UpdateSource + Send + Sync>,
     pub anchors: Vec<TrustAnchor>,
+    /// What the computer has, as [`env::consts::ARCH`] names it.
+    pub processor: &'static str,
     /// One at a time: they write the same files.
     pub turn: Mutex<()>,
     /// Sees to it that this launcher is replaced once it has ended.
@@ -56,6 +59,7 @@ impl Updates {
         Some(Arc::new(Self {
             source: Box::new(source),
             anchors: TRUST_ANCHORS.to_vec(),
+            processor: env::consts::ARCH,
             turn: Mutex::default(),
             begin: Swap::begin,
         }))
@@ -138,17 +142,21 @@ pub(super) struct Heard {
 /// What an accepted manifest means for this launcher.
 struct Offer {
     accepted: Accepted,
-    client: Version,
+    /// None when the channel has no client for the layer in use.
+    client: Option<Version>,
     /// The oldest launcher that can start that client, if this one is older.
     launcher: Option<Version>,
 }
 
 impl Offer {
-    fn new(manifest: &Manifest, accepted: Accepted) -> Self {
+    fn new(manifest: &Manifest, accepted: Accepted, files: ClientFiles) -> Self {
         let needed = &manifest.launcher.min_version;
         Self {
             accepted,
-            client: manifest.client.version.clone(),
+            client: match files {
+                ClientFiles::Dll => Some(manifest.client.version.clone()),
+                ClientFiles::Pengvin => manifest.pengvin.as_ref().map(|it| it.version.clone()),
+            },
             launcher: (own() < *needed).then(|| needed.clone()),
         }
     }
@@ -180,22 +188,50 @@ impl Update {
     pub fn run(&self, done: &mut Done, heard: &Sender<Heard>) -> Result<(), Error> {
         let _turn = self.updates.turn();
         require_closed(&*self.probe, self.profile, &self.root)?;
+        let files = self.folders.client;
+        // Before anything is downloaded for it.
+        if files == ClientFiles::Pengvin {
+            package::require_processor(self.updates.processor)?;
+        }
         let own = own();
         let (manifest, accepted) = fetch(&self.updates, &self.data, self.channel, self.last)?;
-        done.offer = Some(Offer::new(&manifest, accepted));
+        done.offer = Some(Offer::new(&manifest, accepted, files));
         manifest.client_for(&own)?;
+        let pengvin = match files {
+            ClientFiles::Dll => None,
+            ClientFiles::Pengvin => {
+                Some(manifest.pengvin.as_ref().ok_or(Error::NoClientInChannel)?)
+            }
+        };
 
         let bundles = self.data.join("cef");
         let broken = CefStatus::read(&self.data);
         let is_whole = |it: &&Version| broken.is_none() && cef::is_whole(&bundles, it);
+        let library = self.folders.library();
         let present = Present {
-            files: self.folders.client,
-            client: FileDigest::of_file(&self.folders.install.join(CLIENT_DLL)).ok(),
+            files,
+            client: match pengvin {
+                None => FileDigest::of_file(&library).ok(),
+                // The three count as one, so the library stands for them only when all are there.
+                Some(it) => package::is_current(
+                    &self.folders,
+                    &it.version,
+                    it.library.sha256,
+                    it.helper.sha256,
+                )
+                .then_some(it.library.sha256),
+            },
             cef: self.cef.as_ref().filter(is_whole).cloned(),
-            needs_cef: self.cef.is_some() || broken.is_some(),
+            // The bundle of the manifest is the one of the Windows client.
+            needs_cef: files == ClientFiles::Dll && (self.cef.is_some() || broken.is_some()),
         };
         for step in plan_update(&present, &manifest, &own) {
             match (step, &manifest.cef) {
+                (Step::Client, _) if pengvin.is_some() => {
+                    done.client = pengvin
+                        .map(|it| self.install_package(it, heard))
+                        .transpose()?;
+                }
                 (Step::Client, _) => {
                     let client = &manifest.client;
                     let name = format!("SixM {}", client.version);
@@ -222,6 +258,32 @@ impl Update {
             }
         }
         Ok(())
+    }
+
+    /// The three files of PengVIn's client, all downloaded before one is replaced.
+    fn install_package(
+        &self,
+        client: &PengvinClient,
+        heard: &Sender<Heard>,
+    ) -> Result<Installed, Error> {
+        let get = |file: &ClientFile| {
+            let name = format!("SixM {}", client.version);
+            Ok::<_, Error>(Download {
+                path: self.get(file.into(), name, heard)?,
+                version: client.version.clone(),
+                sha256: file.sha256,
+            })
+        };
+        let package = Package {
+            library: get(&client.library)?,
+            helper: get(&client.helper)?,
+            manifest: get(&client.manifest)?,
+        };
+        let installed = package::install(&self.folders, &package);
+        for file in [&package.library, &package.helper, &package.manifest] {
+            forget(&file.path);
+        }
+        installed
     }
 
     fn get(
@@ -344,6 +406,7 @@ impl Shell {
         };
         let (channel, last) = self.channel();
         let data = self.places.data.clone();
+        let files = self.in_use().map(|it| it.2.client).unwrap_or_default();
         self.wait(|it| it.updates = true);
         self.work(
             move || fetch(&updates, &data, channel, last),
@@ -354,7 +417,7 @@ impl Shell {
                     Err(error) if is_asked => return shell.failed(&error),
                     Err(error) => return tracing::warn!(%error, "no news about updates"),
                 };
-                if shell.accept(channel, Offer::new(&manifest, accepted)) && is_asked {
+                if shell.accept(channel, Offer::new(&manifest, accepted, files)) && is_asked {
                     let is_new = {
                         let known = &shell.state().known;
                         known.client.is_none() || known.offered != known.client
@@ -506,7 +569,7 @@ impl Shell {
         let is_current = self.state().settings.channel == channel;
         if is_current {
             self.show_versions(|it| {
-                it.offered = Some(offer.client.to_string());
+                it.offered = offer.client.map(|it| it.to_string());
                 it.needed_launcher = offer.launcher.map(|it| it.to_string());
             });
         }
