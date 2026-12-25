@@ -1,0 +1,346 @@
+//! The real CEF, without a window: the bundle is installed as the launcher does it, the game's side
+//! starts the helper, and what runs is looked at. It needs `SIXM_CEF_BUNDLE`, the zip that
+//! `cargo xtask cef-bundle` made, and is skipped without it.
+#![cfg(windows)]
+
+use std::fs;
+use std::io::{self, Read as _};
+use std::os::windows::ffi::OsStringExt as _;
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle, RawHandle};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use sixm_layers::FileDigest;
+use sixm_layers::manifest::Artifact;
+use sixm_telemetry::VirtualClock;
+use sixm_ui::{PageId, UiBackend as _, UiConfig, UiEvent};
+use sixm_ui_cef::launch::BundleLauncher;
+use sixm_ui_cef::wire::{self, FromHelper, PROTOCOL, ToHelper};
+use sixm_ui_cef::{CefBackend, Files, check_install, oldest_version};
+use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
+use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsTokenRestricted,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess,
+};
+
+/// How long the runner may take for a step. A first start of CEF there takes seconds.
+const PATIENCE: Duration = Duration::from_secs(90);
+/// The integrity levels of Windows: nothing, low, and that of the programs of a user.
+const UNTRUSTED: u32 = 0;
+const LOW: u32 = 0x1000;
+const MEDIUM: u32 = 0x2000;
+
+struct Folder(PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // Chromium's processes may hold files for a moment after their end.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Installs the zip of `cargo xtask cef-bundle` as the launcher does.
+fn install(zip: &Path, data: &Path) {
+    let version = oldest_version();
+    let artifact = Artifact {
+        version: version.clone(),
+        file: format!("sixm-cef-{version}.zip"),
+        sha256: FileDigest::of_file(zip).unwrap(),
+        size: fs::metadata(zip).unwrap().len(),
+        min_layer: None,
+        tested_layers: Vec::new(),
+    };
+    let build = semver::Version::new(0, 1, 0);
+    sixm_layers::cef::install(zip, &artifact, &build, &data.join("cef")).unwrap();
+}
+
+struct NoFiles;
+
+impl Files for NoFiles {
+    fn read(&self, _: &str, _: &str) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// One process of the helper's program.
+struct Seen {
+    id: u32,
+    /// `--type` of its command line, empty for the browser process.
+    kind: String,
+    integrity: u32,
+    is_restricted: bool,
+}
+
+fn open(access: u32, id: u32) -> Option<OwnedHandle> {
+    // SAFETY: asks for a process by its number.
+    let handle = unsafe { OpenProcess(access, 0, id) };
+    // SAFETY: a new handle that nothing else closes.
+    (handle != 0).then(|| unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) })
+}
+
+fn image(process: &OwnedHandle) -> Option<PathBuf> {
+    let mut text = [0u16; 1024];
+    let mut length = text.len() as u32;
+    // SAFETY: the buffer is as long as `length` says.
+    let found = unsafe {
+        QueryFullProcessImageNameW(
+            process.as_raw_handle() as HANDLE,
+            0,
+            text.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    (found != 0).then(|| std::ffi::OsString::from_wide(&text[..length as usize]).into())
+}
+
+fn command_line(process: &OwnedHandle) -> String {
+    // `ProcessCommandLineInformation`: a `UNICODE_STRING` with its text behind it.
+    let mut buffer = vec![0u64; 8 * 1024];
+    let mut needed = 0;
+    // SAFETY: the buffer is as long as it says, and aligned for what comes.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.as_raw_handle() as HANDLE,
+            60,
+            buffer.as_mut_ptr().cast(),
+            (buffer.len() * 8) as u32,
+            &mut needed,
+        )
+    };
+    assert!(status >= 0, "the command line cannot be read: {status:#x}");
+    let length = (buffer[0] & 0xffff) as usize / 2;
+    let start = buffer[1] as usize as *const u16;
+    // SAFETY: the string points into the buffer and has this length.
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(start, length) })
+}
+
+/// The integrity level of the token of `process`, and whether it is restricted.
+fn token(process: &OwnedHandle) -> (u32, bool) {
+    let mut token: HANDLE = 0;
+    // SAFETY: an open process.
+    let opened =
+        unsafe { OpenProcessToken(process.as_raw_handle() as HANDLE, TOKEN_QUERY, &mut token) };
+    assert!(opened != 0, "{}", io::Error::last_os_error());
+    // SAFETY: a new handle that nothing else closes.
+    let owned = unsafe { OwnedHandle::from_raw_handle(token as RawHandle) };
+    let mut label = vec![0u64; 32];
+    let mut length = 0;
+    // SAFETY: the buffer is as long as it says, and aligned for a pointer.
+    let read = unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            label.as_mut_ptr().cast(),
+            (label.len() * 8) as u32,
+            &mut length,
+        )
+    };
+    assert!(read != 0, "{}", io::Error::last_os_error());
+    // SAFETY: the call filled the buffer with this structure, whose SID has at least one part.
+    let level = unsafe {
+        let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = u32::from(*GetSidSubAuthorityCount(sid)) - 1;
+        *GetSidSubAuthority(sid, last)
+    };
+    // SAFETY: an open token.
+    let restricted = unsafe { IsTokenRestricted(token) } != 0;
+    drop(owned);
+    (level, restricted)
+}
+
+/// Every process whose program is `program`.
+fn processes(program: &Path) -> Vec<Seen> {
+    // SAFETY: a snapshot of the processes.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    assert!(snapshot != -1, "{}", io::Error::last_os_error());
+    // SAFETY: a new handle that nothing else closes.
+    let owned = unsafe { OwnedHandle::from_raw_handle(snapshot as RawHandle) };
+    // SAFETY: zero is a valid value.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    let mut seen = Vec::new();
+    // SAFETY: the entry has its size.
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    let program = program.canonicalize().unwrap();
+    while more {
+        let id = entry.th32ProcessID;
+        if let Some(process) = open(PROCESS_QUERY_LIMITED_INFORMATION, id)
+            && image(&process)
+                .and_then(|it| it.canonicalize().ok())
+                .as_ref()
+                == Some(&program)
+        {
+            let command = command_line(&process);
+            let kind = command
+                .split_whitespace()
+                .find_map(|it| it.strip_prefix("--type="));
+            let (integrity, is_restricted) = token(&process);
+            seen.push(Seen {
+                id,
+                kind: kind.unwrap_or_default().to_owned(),
+                integrity,
+                is_restricted,
+            });
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    drop(owned);
+    seen
+}
+
+/// Looks until `ready` says yes.
+fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + PATIENCE;
+    loop {
+        if let Some(it) = ready() {
+            return it;
+        }
+        assert!(Instant::now() < end, "{what} did not happen");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn next(backend: &mut CefBackend) -> Vec<UiEvent> {
+    wait_for("an event", || {
+        let mut events = Vec::new();
+        backend.drain_events(&mut events).unwrap();
+        (!events.is_empty()).then_some(events)
+    })
+}
+
+/// The game's side starts the helper, and the processes of CEF are what ui.md says.
+fn runs_in_the_sandbox(data: &Path, program: &Path) {
+    // A handle of the game that any child would inherit, but for the list of handles.
+    let (mut reader, writer) = io::pipe().unwrap();
+    // SAFETY: a handle that is open.
+    let marked = unsafe {
+        SetHandleInformation(
+            writer.as_raw_handle() as HANDLE,
+            HANDLE_FLAG_INHERIT,
+            HANDLE_FLAG_INHERIT,
+        )
+    };
+    assert!(marked != 0, "{}", io::Error::last_os_error());
+
+    let launcher = BundleLauncher::new(data.to_owned());
+    // Time stands still for the backend: the runner may be slow.
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let mut backend = CefBackend::new(Arc::new(launcher), Arc::new(NoFiles), || Some(0), clock);
+    backend.start(&UiConfig::default(), None).unwrap();
+    assert_eq!(
+        next(&mut backend),
+        [UiEvent::PageLoaded { page: PageId::HOST }]
+    );
+
+    // Nobody but us has the writing end, so without it there is an end at once.
+    drop(writer);
+    let (read, was_read) = mpsc::channel();
+    std::thread::spawn(move || read.send(reader.read(&mut [0; 1]).unwrap()));
+    let read = was_read.recv_timeout(Duration::from_secs(5));
+    assert_eq!(read, Ok(0), "the helper has a handle of the game");
+
+    let seen = wait_for("a renderer and a GPU process", || {
+        let seen = processes(program);
+        let has = |kind: &str| seen.iter().any(|it| it.kind == kind);
+        (has("renderer") && has("gpu-process")).then_some(seen)
+    });
+    for process in &seen {
+        println!(
+            "process {} `{}`: integrity {:#x}, restricted {}",
+            process.id, process.kind, process.integrity, process.is_restricted
+        );
+        match process.kind.as_str() {
+            "renderer" => {
+                assert_eq!(process.integrity, UNTRUSTED);
+                assert!(process.is_restricted);
+            }
+            "gpu-process" => assert!(process.integrity <= LOW),
+            // The browser process is not sandboxed, and the docs say so.
+            "" => assert!(process.integrity >= MEDIUM),
+            _ => {}
+        }
+    }
+
+    // Killed from outside: the game hears of it, and nothing of the helper stays.
+    let browser = seen.iter().find(|it| it.kind.is_empty()).unwrap();
+    let handle = open(PROCESS_TERMINATE, browser.id).unwrap();
+    // SAFETY: a process of this test.
+    assert!(unsafe { TerminateProcess(handle.as_raw_handle() as HANDLE, 1) } != 0);
+    let gone = next(&mut backend);
+    assert_eq!(gone, [UiEvent::Crashed { page: PageId::HOST }]);
+    wait_for("the end of all processes", || {
+        processes(program).is_empty().then_some(())
+    });
+}
+
+/// Asked to run without a sandbox, the helper says why and ends.
+fn refuses_without_the_sandbox(program: &Path) {
+    let (from_helper, their_out) = io::pipe().unwrap();
+    let (their_in, mut to_helper) = io::pipe().unwrap();
+    let handles = [
+        their_in.as_raw_handle() as HANDLE,
+        their_out.as_raw_handle() as HANDLE,
+    ];
+    for handle in handles {
+        // SAFETY: a handle that is open.
+        let marked =
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
+        assert!(marked != 0, "{}", io::Error::last_os_error());
+    }
+    let mut helper = Command::new(program)
+        .arg("--no-sandbox")
+        .arg(format!("--sixm-in={}", handles[0]))
+        .arg(format!("--sixm-out={}", handles[1]))
+        .spawn()
+        .unwrap();
+    drop((their_in, their_out));
+    let start = ToHelper::Start {
+        protocol: PROTOCOL,
+        log_severity: 99,
+        max_fps: 60,
+        adapter: 0,
+    };
+    wire::write(&mut to_helper, &start, b"").unwrap();
+    let (said, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut from_helper = from_helper;
+        while let Ok((message, _)) = wire::read::<FromHelper>(&mut from_helper) {
+            let _ = said.send(message);
+        }
+    });
+    let hello = heard.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(hello, FromHelper::Hello { protocol: PROTOCOL });
+    let refusal = heard.recv_timeout(PATIENCE).unwrap();
+    assert!(
+        matches!(&refusal, FromHelper::Failed { page: 0, detail } if detail.contains("sandbox")),
+        "{refusal:?}"
+    );
+    assert_eq!(helper.wait().unwrap().code(), Some(3));
+}
+
+#[test]
+fn the_helper_runs_in_the_sandbox_or_not_at_all() {
+    let zip = std::env::var_os("SIXM_CEF_BUNDLE").filter(|it| !it.is_empty());
+    let Some(zip) = zip.map(PathBuf::from) else {
+        eprintln!("skipped: SIXM_CEF_BUNDLE is not set");
+        return;
+    };
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let data = Folder(tmp.join(format!("sixm-cef-{}", std::process::id())));
+    install(&zip, &data.0);
+    let found = check_install(&data.0).unwrap();
+    runs_in_the_sandbox(&data.0, &found.helper_path);
+    refuses_without_the_sandbox(&found.helper_path);
+}

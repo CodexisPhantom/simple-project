@@ -2,8 +2,8 @@
 //!
 //! # Owns
 //! The check of the browser bundle in `%LOCALAPPDATA%\SixM\cef` and the file that asks the launcher
-//! to repair it, what the game and the browser say to each other, and the game's side of it: a
-//! `UiBackend` whose browser is another process.
+//! to repair it, what the game and the browser say to each other, and both sides of it: a `UiBackend`
+//! for the game, and CEF's browser process for `sixm-ui-helper`.
 //!
 //! # Must not
 //! Download anything (the launcher does, ADR-0011), load CEF into the game, create a window or a
@@ -11,18 +11,24 @@
 //! process says.
 //!
 //! # Depends on
-//! `sixm-ui` for the backend's trait, `sixm-layers` for file digests, `sixm-telemetry` for the clock.
+//! `sixm-ui` for the backend's trait, `sixm-layers` for file digests, `sixm-telemetry` for the clock, and on
+//! Windows the types of CEF's C API (`cef-dll-sys`, which downloads and links nothing).
 //!
 //! # Entry points
 //! [`check_install`], [`oldest_version`] and [`Refusal`] (module [`install`]), [`CefBackend`],
-//! [`Launch`], [`Connection`] and [`Files`] (module [`client`]), and the protocol (module [`wire`]).
+//! [`Launch`], [`Connection`] and [`Files`] (module [`client`]), and the protocol (module [`wire`]). On
+//! Windows `launch::BundleLauncher` starts the helper, and `helper::run` is the helper's program.
 
 pub mod client;
 pub mod config;
 pub mod error;
+#[cfg(windows)]
+pub mod helper;
 pub mod install;
+#[cfg(windows)]
+pub mod launch;
 pub mod wire;
 
-pub use client::{CefBackend, Connection, Files, Launch};
+pub use client::{CefBackend, Connection, Files, GameAdapter, Launch};
 pub use error::{Error, Result};
 pub use install::{Refusal, check_install, oldest_version};
