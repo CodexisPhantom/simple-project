@@ -11,8 +11,8 @@ use std::thread;
 use std::time::Duration;
 
 use sixm_common::logging::LoggingGuard;
+use sixm_telemetry::SystemClock;
 use sixm_telemetry::metrics::{Window, export, names, sampler};
-use sixm_telemetry::{Clock, SystemClock};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -201,6 +201,8 @@ fn memory_of(id: u32) -> Option<Memory> {
 
 #[cfg(test)]
 mod tests {
+    use sixm_telemetry::Clock;
+
     use super::*;
 
     #[test]
