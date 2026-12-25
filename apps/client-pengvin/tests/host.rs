@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use libloading::{Library, Symbol};
 use sixm_game_api::Vec3;
@@ -357,10 +359,11 @@ fn said(level: u8) -> Vec<String> {
     of_level.map(|(_, message)| message.clone()).collect()
 }
 
-fn threads() -> usize {
-    std::fs::read_dir("/proc/self/task")
-        .expect("the threads")
-        .count()
+/// The names of the threads of this process.
+fn threads() -> Vec<String> {
+    let tasks = std::fs::read_dir("/proc/self/task").expect("the threads");
+    let name = |task: PathBuf| std::fs::read_to_string(task.join("comm")).ok();
+    tasks.filter_map(|it| name(it.ok()?.path())).collect()
 }
 
 /// Calls the tick as PengVIn does, once for each frame.
@@ -382,14 +385,20 @@ fn shut_down(callbacks: &ModCallbacks) {
 fn it_loads_ticks_and_stops_its_threads() {
     alone("it_loads_ticks_and_stops_its_threads", &[], |root| {
         game(root, true);
-        let before = threads();
+        let before = threads().len();
         let client = load(root, ABI_VERSION);
         assert!(client.accepted, "{:?}", said(LOG_ERROR));
         // In a menu there is no player, and nothing is asked of the game.
         ticks(&client.callbacks, 1..=10, false);
         ticks(&client.callbacks, 11..=1010, true);
         shut_down(&client.callbacks);
-        assert_eq!(threads(), before, "a thread goes on");
+        // A thread that ended stays listed for a moment.
+        let end = Instant::now() + Duration::from_secs(5);
+        while threads().len() > before && Instant::now() < end {
+            sleep(Duration::from_millis(10));
+        }
+        let after = threads();
+        assert_eq!(after.len(), before, "a thread goes on: {after:?}");
         let status = status(root);
         assert_eq!(status.phase, Phase::ShuttingDown);
         assert_eq!(status.host_profile, "pengvin");
