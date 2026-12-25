@@ -27,11 +27,18 @@ rm -rf "$out"
 mkdir -p "$out/$name"
 cp "$binary" ops/linux/{sixm-server.service,config.toml,server.cfg,README.md} \
     LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt "$out/$name/"
-# The guide is written for the repository, so its links to other pages go there.
-docs=https://github.com/CodexisPhantom/sixm/blob/dev/docs
-sed -e "s#](\.\./#]($docs/#g" -e "s#](resource-developer-guide\.md#]($docs/guide/resource-developer-guide.md#g" \
+# The guide is written for the repository: its pages for server owners come along, and its links to
+# other pages go there.
+repo=https://github.com/CodexisPhantom/sixm/blob/dev
+mkdir "$out/$name/server"
+sed -e "s#](\.\./#]($repo/docs/#g" -e "s#](resource-developer-guide\.md#]($repo/docs/guide/resource-developer-guide.md#g" \
     docs/guide/server-owner-guide.md > "$out/$name/server-owner-guide.md"
-chmod 644 "$out/$name"/*
+for page in docs/guide/server/*.md; do
+    sed -e "s#](\.\./\.\./\.\./#]($repo/#g" -e "s#](\.\./\.\./#]($repo/docs/#g" \
+        -e "s#](\.\./resource-developer-guide\.md#]($repo/docs/guide/resource-developer-guide.md#g" \
+        "$page" > "$out/$name/server/${page##*/}"
+done
+chmod 644 "$out/$name"/*.* "$out/$name/LICENSE" "$out/$name"/server/*
 chmod 755 "$out/$name/sixm-server"
 
 # The same files whoever packs them: in one order, owned by root, dated by the commit.
