@@ -177,6 +177,7 @@ impl PresentWindow {
         WindowSummary {
             present_calls: self.present_calls.load(Ordering::Relaxed),
             composite_runs: self.composite_runs.load(Ordering::Relaxed),
+            composite_failures: self.composite_failures.load(Ordering::Relaxed),
             composite_skips: self.composite_skips.load(Ordering::Relaxed),
             present1_calls: self.present1_calls.load(Ordering::Relaxed),
             present1_dirty_nonempty: self.present1_dirty_nonempty.load(Ordering::Relaxed),
