@@ -12,13 +12,14 @@ use cef_dll_sys::{
     cef_browser_t, cef_client_t, cef_command_line_t, cef_dialog_handler_t, cef_dictionary_value_t,
     cef_display_handler_t, cef_download_handler_t, cef_errorcode_t, cef_file_dialog_callback_t,
     cef_file_dialog_mode_t, cef_frame_t, cef_life_span_handler_t, cef_load_handler_t,
-    cef_log_severity_t, cef_popup_features_t, cef_rect_t, cef_render_handler_t,
-    cef_request_context_handler_t, cef_request_context_settings_t, cef_request_handler_t,
-    cef_request_t, cef_string_list_t, cef_string_t, cef_task_t, cef_termination_status_t,
-    cef_thread_id_t, cef_window_info_t, cef_window_open_disposition_t,
+    cef_log_severity_t, cef_popup_features_t, cef_process_id_t, cef_process_message_t, cef_rect_t,
+    cef_render_handler_t, cef_render_process_handler_t, cef_request_context_handler_t,
+    cef_request_context_settings_t, cef_request_handler_t, cef_request_t, cef_screen_info_t,
+    cef_string_list_t, cef_string_t, cef_task_t, cef_termination_status_t, cef_thread_id_t,
+    cef_window_info_t, cef_window_open_disposition_t,
 };
 
-use super::{api, requests, say, sys};
+use super::{api, requests, say, sys, view};
 use crate::serve::{self, HOST_URL};
 use crate::wire::FromHelper;
 
@@ -37,14 +38,16 @@ const SWITCHES: [(&str, &str); 6] = [
     ("disable-background-networking", ""),
     ("disable-component-update", ""),
 ];
-/// How often the helper says that CEF's UI thread still runs.
-const ALIVE_MS: i64 = 1_000;
+/// How often the helper says that CEF's UI thread still runs, and asks the focused page whether it
+/// answers, which it has to at least once a second (ui.md §7).
+const ALIVE_MS: i64 = 500;
 
 #[repr(C)]
 struct App {
     // First, so that a pointer to it is one to `App`.
     app: cef_app_t,
     process: cef_browser_process_handler_t,
+    renderer: cef_render_process_handler_t,
 }
 
 #[repr(C)]
@@ -101,6 +104,9 @@ pub(super) fn app() -> *mut cef_app_t {
     it.app.base = base::<cef_app_t>();
     it.app.get_browser_process_handler = Some(process_handler);
     it.app.on_before_command_line_processing = Some(on_command_line);
+    it.app.get_render_process_handler = Some(renderer_handler);
+    it.renderer.base = base::<cef_render_process_handler_t>();
+    it.renderer.on_process_message_received = Some(on_ping);
     it.process.base = base::<cef_browser_process_handler_t>();
     it.process.on_context_initialized = Some(on_context_initialized);
     it.process.on_before_child_process_launch = Some(on_child);
@@ -110,6 +116,77 @@ pub(super) fn app() -> *mut cef_app_t {
 unsafe extern "C" fn process_handler(this: *mut cef_app_t) -> *mut cef_browser_process_handler_t {
     // SAFETY: CEF calls this with the pointer of `app`, which is the start of an `App`.
     unsafe { &raw mut (*this.cast::<App>()).process }
+}
+
+unsafe extern "C" fn renderer_handler(this: *mut cef_app_t) -> *mut cef_render_process_handler_t {
+    // SAFETY: CEF calls this with the pointer of `app`, which is the start of an `App`.
+    unsafe { &raw mut (*this.cast::<App>()).renderer }
+}
+
+/// Whether `message` is the one of this name.
+///
+/// # Safety
+/// `message` is a message of CEF, or null.
+unsafe fn is_named(message: *mut cef_process_message_t, name: &str) -> bool {
+    // SAFETY: the caller says what it is, and the function takes it.
+    let said = unsafe {
+        let get = message.as_ref().and_then(|it| it.get_name);
+        requests::owned(get.map_or(std::ptr::null_mut(), |get| get(message)))
+    };
+    said == name
+}
+
+/// In the process of a page, on its main thread: a page that hangs never gets here, and script
+/// of a page cannot answer in its place.
+unsafe extern "C" fn on_ping(
+    _: *mut cef_render_process_handler_t,
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    _: cef_process_id_t,
+    message: *mut cef_process_message_t,
+) -> c_int {
+    // SAFETY: CEF passes a message or nothing.
+    let is_ping = unsafe { is_named(message, "sixm.ping") };
+    if is_ping {
+        view::send_message(frame, cef_process_id_t::PID_BROWSER, "sixm.alive");
+    }
+    // SAFETY: the references that came with the call.
+    unsafe {
+        release(browser);
+        release(frame);
+        release(message);
+    }
+    c_int::from(is_ping)
+}
+
+/// The answer of a page's process to [`view::ask_focused`].
+unsafe extern "C" fn on_alive(
+    _: *mut cef_client_t,
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    _: cef_process_id_t,
+    message: *mut cef_process_message_t,
+) -> c_int {
+    // SAFETY: CEF passes a message or nothing, and a frame or nothing, whose function takes it.
+    let (is_alive, url) = unsafe {
+        let get = frame.as_ref().and_then(|it| it.get_url);
+        let url = requests::owned(get.map_or(std::ptr::null_mut(), |get| get(frame)));
+        (is_named(message, "sixm.alive"), url)
+    };
+    // By where the frame is, not by what the message says.
+    if is_alive
+        && let Some(page) = requests::page_at(&url)
+        && page == view::focused()
+    {
+        say(&FromHelper::Renewed { page });
+    }
+    // SAFETY: the references that came with the call.
+    unsafe {
+        release(browser);
+        release(frame);
+        release(message);
+    }
+    c_int::from(is_alive)
 }
 
 /// Adds [`SWITCHES`] to the browser process, which hands on what the others need.
@@ -169,6 +246,8 @@ fn client() -> *mut cef_client_t {
     it.client.get_request_handler = Some(request_handler);
     it.render.base = base::<cef_render_handler_t>();
     it.render.get_view_rect = Some(view_rect);
+    it.render.get_screen_info = Some(screen_info);
+    it.client.on_process_message_received = Some(on_alive);
     it.load.base = base::<cef_load_handler_t>();
     it.load.on_load_end = Some(on_load_end);
     it.load.on_load_error = Some(on_load_error);
@@ -389,6 +468,7 @@ fn post(task: *mut cef_task_t) {
 /// Runs on CEF's UI thread: if that one hangs, the client hears nothing and ends the helper.
 unsafe extern "C" fn say_alive(task: *mut cef_task_t) {
     say(&FromHelper::Alive);
+    view::ask_focused();
     post(task);
 }
 
@@ -399,15 +479,29 @@ unsafe extern "C" fn view_rect(
 ) {
     // SAFETY: CEF passes a rectangle to fill, or nothing.
     if let Some(rect) = unsafe { rect.as_mut() } {
-        *rect = cef_rect_t {
-            x: 0,
-            y: 0,
-            width: 1280,
-            height: 720,
-        };
+        *rect = view::rect();
     }
     // SAFETY: the reference that came with the call.
     unsafe { release(browser) };
+}
+
+/// The pixels per CSS pixel of the game's window.
+unsafe extern "C" fn screen_info(
+    _: *mut cef_render_handler_t,
+    browser: *mut cef_browser_t,
+    info: *mut cef_screen_info_t,
+) -> c_int {
+    // SAFETY: CEF passes a structure to fill, or nothing.
+    if let Some(info) = unsafe { info.as_mut() } {
+        info.device_scale_factor = view::scale();
+        info.depth = 32;
+        info.depth_per_component = 8;
+        info.rect = view::rect();
+        info.available_rect = info.rect;
+    }
+    // SAFETY: the reference that came with the call.
+    unsafe { release(browser) };
+    1
 }
 
 /// Whether `frame` is the host page's.
@@ -440,6 +534,12 @@ unsafe extern "C" fn on_load_end(
         requests::trace(|| format!("{} ended with status {status}", requests::traced(&url)));
         // Without a status it is a navigation that was refused, whose URL may be of another page.
         if let Some(page) = requests::page_at(&url).filter(|_| status != 0) {
+            // SAFETY: CEF passes a frame or nothing, and the function takes it.
+            let identifier = unsafe {
+                let get = frame.as_ref().and_then(|it| it.get_identifier);
+                requests::owned(get.map_or(std::ptr::null_mut(), |get| get(frame)))
+            };
+            view::loaded(page, identifier);
             say(&if status < 400 {
                 FromHelper::Loaded { page }
             } else {

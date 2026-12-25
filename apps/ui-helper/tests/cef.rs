@@ -20,7 +20,10 @@ use tracing_subscriber::filter::LevelFilter;
 use sixm_layers::FileDigest;
 use sixm_layers::manifest::Artifact;
 use sixm_telemetry::VirtualClock;
-use sixm_ui::{CallbackName, PageDescriptor, PageId, UiBackend as _, UiConfig, UiEvent};
+use sixm_ui::{
+    CallbackName, CssRect, CssSize, MouseButton, PageDescriptor, PageId, Point, UiBackend as _,
+    UiConfig, UiEvent, UiInput,
+};
 use sixm_ui_cef::launch::BundleLauncher;
 use sixm_ui_cef::wire::{self, FromHelper, PROTOCOL, ToHelper};
 use sixm_ui_cef::{CefBackend, Files, check_install, oldest_version};
@@ -440,7 +443,22 @@ window.addEventListener('message', event =>
 })();
 "#;
 
-/// The files of three resources.
+/// A page with a text field at its left top, which says what reaches it.
+const FORM: &str = r#"'use strict';
+const say = (name, body) => fetch('/__callback/' + name, { method: 'POST', body: JSON.stringify(body) });
+const field = document.createElement('input');
+Object.assign(field.style, { position: 'fixed', left: '0', top: '0', width: '200px', height: '40px' });
+document.body.append(field);
+addEventListener('click', event => say('clicked', { x: event.clientX, y: event.clientY }));
+field.addEventListener('keydown', event => {
+  if (event.key === 'Enter') say('typed', { value: field.value });
+  // The page hangs, and takes its renderer with it.
+  if (event.key === 'F2') for (;;);
+});
+addEventListener('resize', () => say('resized', { w: innerWidth, h: innerHeight, s: devicePixelRatio }));
+"#;
+
+/// The files of the resources.
 #[derive(Default)]
 struct Packages {
     /// [`REACH`] with the addresses the test listens on.
@@ -450,11 +468,17 @@ struct Packages {
 impl Files for Packages {
     fn read(&self, resource: &str, path: &str) -> Option<Vec<u8>> {
         let file = match (resource, path) {
-            (_, "index.html") => "<!doctype html><meta charset=utf-8><script src=app.js></script>",
+            (_, "index.html") => {
+                "<!doctype html><meta charset=utf-8><body><script src=app.js></script>"
+            }
             ("hud", "app.js") => PROBE,
             ("reach", "app.js") => &self.reach,
             (_, "worker.js") => WORKER,
             ("store", "app.js") => STORE,
+            ("thief", "app.js") => {
+                "window.name = 'p1'; fetch('/__callback/named', { method: 'POST', body: '1' });"
+            }
+            ("form", "app.js") => FORM,
             // Says so each time it is loaded.
             ("menu", "app.js") => "fetch('/__callback/here', { method: 'POST', body: '1' });",
             (_, "data.json") => "{}",
@@ -681,6 +705,96 @@ fn files_below(folder: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// How often the focus was renewed in the next `time`.
+fn renewals(backend: &mut CefBackend, time: Duration) -> usize {
+    let mut events = Vec::new();
+    backend.drain_events(&mut events).unwrap();
+    events.clear();
+    std::thread::sleep(time);
+    backend.drain_events(&mut events).unwrap();
+    let renewed = |it: &&UiEvent| matches!(it, UiEvent::FocusRenewed { .. });
+    events.iter().filter(renewed).count()
+}
+
+/// A page is where the client puts it, gets the mouse and the keyboard while it has the focus, and
+/// renews that only while it answers.
+fn takes_input_of_the_focused_page(data: &Path) {
+    let launcher = BundleLauncher::new(data.to_owned());
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let files = Arc::new(Packages::default());
+    let mut backend = CefBackend::new(Arc::new(launcher), files, || Some(0), clock);
+    backend.start(&UiConfig::default(), None).unwrap();
+    next(&mut backend);
+    // A page that takes the name another page's frame could have gets nothing meant for that one.
+    backend
+        .create_page(PageId::new(2), &page_of("thief", &["named"]))
+        .unwrap();
+    question(&mut backend, &mut Vec::new(), "named");
+    let page = PageId::new(1);
+    let callbacks = ["clicked", "typed", "resized"];
+    backend
+        .create_page(page, &page_of("form", &callbacks))
+        .unwrap();
+    wait_for("the page", || {
+        let mut events = Vec::new();
+        backend.drain_events(&mut events).unwrap();
+        events.contains(&UiEvent::PageLoaded { page }).then_some(())
+    });
+    let place = CssRect::new(100.0, 50.0, 400.0, 300.0);
+    backend.set_visible(page, true, place, 0).unwrap();
+    backend.set_focus(Some(page)).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+
+    let at = Point::new(10.0, 20.0);
+    for down in [true, false] {
+        let button = MouseButton::Left;
+        let click = UiInput::Button { button, down, at };
+        backend.send_input(page, click).unwrap();
+    }
+    let mut seen = Vec::new();
+    let (.., said) = question(&mut backend, &mut seen, "clicked");
+    // Where it was clicked in the page, wherever the page is.
+    assert_eq!(said, r#"{"x":10,"y":20}"#);
+    let press = |backend: &mut CefBackend, code: u16| {
+        for down in [true, false] {
+            let key = UiInput::Key { code, down };
+            backend.send_input(page, key).unwrap();
+        }
+    };
+    // `a`, then Shift and `b`, then Enter.
+    press(&mut backend, 0x41);
+    let shift = |backend: &mut CefBackend, down| {
+        let key = UiInput::Key { code: 0xA0, down };
+        backend.send_input(page, key).unwrap();
+    };
+    shift(&mut backend, true);
+    press(&mut backend, 0x42);
+    shift(&mut backend, false);
+    press(&mut backend, 0x0D);
+    let (.., said) = question(&mut backend, &mut seen, "typed");
+    assert_eq!(said, r#"{"value":"aB"}"#);
+
+    backend.resize(CssSize::new(800.0, 600.0), 1.5).unwrap();
+    let full = CssRect::new(0.0, 0.0, 800.0, 600.0);
+    backend.set_visible(page, true, full, 0).unwrap();
+    wait_for("the new size", || {
+        backend.drain_events(&mut seen).unwrap();
+        let said = asked(&seen, "resized");
+        let is_new = said
+            .iter()
+            .any(|(.., said)| *said == r#"{"w":800,"h":600,"s":1.5}"#);
+        is_new.then_some(())
+    });
+
+    let answers = renewals(&mut backend, Duration::from_secs(3));
+    assert!(answers >= 3, "{answers} renewals in 3 s");
+    press(&mut backend, 0x71);
+    std::thread::sleep(Duration::from_secs(1));
+    let answers = renewals(&mut backend, Duration::from_secs(3));
+    assert_eq!(answers, 0, "a page that hangs renews");
+    backend.shutdown().unwrap();
+}
+
 /// Asked to run without a sandbox, the helper says why and ends.
 fn refuses_without_the_sandbox(program: &Path) {
     let (from_helper, their_out) = io::pipe().unwrap();
@@ -748,11 +862,12 @@ fn the_helper_runs_in_the_sandbox_or_not_at_all() {
     install(&zip, &data.0);
     let found = check_install(&data.0).unwrap();
     let (data, program) = (&data.0, &found.helper_path);
-    let parts: [(&str, &dyn Fn()); 5] = [
+    let parts: [(&str, &dyn Fn()); 6] = [
         ("sandbox", &|| runs_in_the_sandbox(data, program)),
         ("pages", &|| serves_the_pages_of_resources(data)),
         ("network", &|| reaches_no_network(data)),
         ("storage", &|| keeps_nothing_after_the_helper(data, program)),
+        ("input", &|| takes_input_of_the_focused_page(data)),
         ("no sandbox", &|| refuses_without_the_sandbox(program)),
     ];
     // Each part runs whatever became of the others: a run on CI should say all it can.

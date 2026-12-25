@@ -7,6 +7,7 @@
 mod browser;
 mod requests;
 mod sys;
+mod view;
 
 use std::ffi::{c_int, c_void};
 use std::fs::File;
@@ -46,7 +47,7 @@ pub unsafe fn run(sandbox_info: *mut c_void) -> c_int {
     let args = sys::main_args();
     // SAFETY: CEF reads the command line of this process itself. It returns when a process that it
     // started is done, and at once with -1 in the browser process.
-    let code = unsafe { (api.execute_process)(&args, std::ptr::null_mut(), sandbox_info) };
+    let code = unsafe { (api.execute_process)(&args, browser::app(), sandbox_info) };
     if code >= 0 {
         return code;
     }
@@ -115,7 +116,30 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
                 path,
                 ..
             } => requests::create(page, &resource, &path),
-            ToHelper::Destroy { page } => requests::destroy(page),
+            ToHelper::Destroy { page } => {
+                view::destroyed(page);
+                requests::destroy(page);
+            }
+            ToHelper::Show {
+                page,
+                visible,
+                x,
+                y,
+                width,
+                height,
+                z,
+            } => view::show(page, visible, x, y, width, height, z),
+            ToHelper::Resize {
+                width,
+                height,
+                scale,
+            } => view::resize(width, height, scale),
+            ToHelper::FrameRate { fps } => {
+                browser::MAX_FPS.store(fps, std::sync::atomic::Ordering::Relaxed);
+                view::frame_rate(fps);
+            }
+            ToHelper::Focus { page } => view::focus(page),
+            ToHelper::Input { page, input } => view::input(page, &input),
             ToHelper::Send { page } => requests::send(page, &body),
             ToHelper::Reply { request, .. } => requests::reply_arrived(request, body),
             ToHelper::File {
@@ -123,12 +147,8 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
                 found,
                 more,
             } => requests::file_arrived(request, found, more, &body),
-            // Where pages are and how often they paint comes with the painting (M7-003, M7-012).
-            ToHelper::Start { .. }
-            | ToHelper::Show { .. }
-            | ToHelper::Release { .. }
-            | ToHelper::FrameRate { .. }
-            | ToHelper::Resize { .. } => {}
+            // What a texture is for comes with the painting (M7-003).
+            ToHelper::Start { .. } | ToHelper::Release { .. } => {}
         }
     }
 }

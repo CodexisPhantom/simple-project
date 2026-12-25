@@ -10,7 +10,7 @@ use std::time::Duration;
 use sixm_telemetry::{Clock, VirtualClock};
 use sixm_ui::{
     CallbackName, CssRect, PageDescriptor, PageFailure, PageId, TextureToken, UiBackend, UiConfig,
-    UiEvent, UiNotice, UiService, UiState,
+    UiEvent, UiInput, UiNotice, UiService, UiState,
 };
 use sixm_ui_cef::wire::{self, FromHelper, MAX_BODY, NO_SANDBOX, PROTOCOL, ToHelper};
 use sixm_ui_cef::{CefBackend, Connection, Files, Launch};
@@ -276,6 +276,52 @@ fn a_texture_that_the_game_gives_back_is_named_to_the_helper() {
         .unwrap();
     let said = was_heard.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(said, ToHelper::Release { texture: 7 });
+}
+
+#[test]
+fn only_the_focused_page_gets_input_and_renews_the_focus() {
+    let (heard, was_heard) = mpsc::channel();
+    let heard = std::sync::Mutex::new(heard);
+    let (mut backend, _) = started(move |mut fake, _| {
+        fake.start();
+        let (create, _) = fake.hear();
+        assert!(matches!(create, ToHelper::Create { .. }), "{create:?}");
+        let (focus, _) = fake.hear();
+        assert_eq!(focus, ToHelper::Focus { page: 1 });
+        // Of a page that has no focus, and of the one that has.
+        fake.say(FromHelper::Renewed { page: 2 });
+        fake.say(FromHelper::Renewed { page: 1 });
+        let heard = heard.lock().unwrap();
+        heard.send(fake.hear().0).unwrap();
+        heard.send(fake.hear().0).unwrap();
+        // Comes too late.
+        fake.say(FromHelper::Renewed { page: 1 });
+        fake.say(FromHelper::Crashed { page: 1 });
+        fake.wait_to_be_killed();
+    });
+    let (hud, other) = (PageId::new(1), PageId::new(2));
+    let input = UiInput::Key {
+        code: 0x41,
+        down: true,
+    };
+    backend.create_page(hud, &descriptor()).unwrap();
+    // Nobody has the focus yet.
+    backend.send_input(hud, input.clone()).unwrap();
+    backend.set_focus(Some(hud)).unwrap();
+    assert_eq!(next(&mut backend), [UiEvent::FocusRenewed { page: hud }]);
+    backend.send_input(other, input.clone()).unwrap();
+    backend.send_input(hud, input.clone()).unwrap();
+    backend.set_focus(None).unwrap();
+    backend.send_input(hud, input.clone()).unwrap();
+    let said = [(); 2].map(|()| was_heard.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert_eq!(
+        said,
+        [
+            ToHelper::Input { page: 1, input },
+            ToHelper::Focus { page: 0 }
+        ]
+    );
+    assert_eq!(next(&mut backend), [UiEvent::Crashed { page: hud }]);
 }
 
 #[test]

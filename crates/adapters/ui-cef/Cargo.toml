@@ -22,7 +22,7 @@ sixm-ui = { path = "../../core/ui", version = "0.1.0" }
 # CEF is for Windows only, so nothing of it is built or downloaded anywhere else.
 [target.'cfg(windows)'.dependencies]
 cef-dll-sys = { workspace = true }
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging"] }
 
 # The launcher writes what `install` reads and reads what it writes, so the tests use its side.
 [dev-dependencies]
