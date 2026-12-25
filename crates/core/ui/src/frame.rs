@@ -160,6 +160,9 @@ pub struct CompositeFrame {
     pub quads: [Option<FrameQuad>; MAX_QUADS],
     /// Where the tip of a cursor to draw over all quads is, in pixels.
     pub cursor: Option<(i32, i32)>,
+    /// How many times a page was unloaded so far. When it goes up, pictures of pages that are gone
+    /// may be open still.
+    pub unloads: u64,
     /// Monotonic frame epoch.
     pub epoch: u64,
 }
@@ -170,6 +173,7 @@ impl Default for CompositeFrame {
             viewport: PixelSize::default(),
             quads: [None; MAX_QUADS],
             cursor: None,
+            unloads: 0,
             epoch: 0,
         }
     }
@@ -182,6 +186,7 @@ impl CompositeFrame {
             viewport,
             quads: [None; MAX_QUADS],
             cursor: None,
+            unloads: 0,
             epoch: 0,
         }
     }
@@ -207,6 +212,12 @@ pub trait FrameSource: Send + Sync {
     /// when there is not: it costs one atomic load.
     fn has_content(&self) -> bool {
         true
+    }
+
+    /// [`CompositeFrame::unloads`] of the latest frame: with nothing to draw, a change of it is the
+    /// one thing left to do.
+    fn unloads(&self) -> u64 {
+        0
     }
 
     /// The window's back buffers have this size now. Called on the present thread, once for each
