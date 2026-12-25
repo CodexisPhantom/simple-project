@@ -9,7 +9,7 @@ const repository = process.env.SIXM_REPOSITORY_URL || 'https://github.com/Codexi
 
 const config: Config = {
   title: 'SixM',
-  tagline: 'Multiplayer servers for GTA VI',
+  tagline: 'Multiplayer servers that anybody can run',
   url: site.origin,
   baseUrl: site.pathname.replace(/\/?$/, '/'),
   trailingSlash: true,

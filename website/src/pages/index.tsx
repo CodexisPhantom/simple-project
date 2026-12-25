@@ -11,7 +11,7 @@ export default function Home() {
     <Layout title="Documentation" description="How to run a SixM server and make resources for it.">
       <main className="container front">
         <h1>SixM</h1>
-        <p>A multiplayer platform for GTA VI. Source-available, and free for non-commercial use.</p>
+        <p>A multiplayer platform where anybody can run a server. Source-available, and free for non-commercial use.</p>
         <p className="front-note">
           <strong>SixM is not finished.</strong> The server and the tools work. Nobody has joined a real game with
           it yet.
