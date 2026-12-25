@@ -15,7 +15,7 @@ mod hooked;
 mod window;
 
 use std::ffi::CStr;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{BOOL, ERROR_DEVICE_NOT_CONNECTED, ERROR_SUCCESS, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -154,6 +154,9 @@ static KEYBOARD_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static XINPUT_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static XINPUT_DIRECT: AtomicUsize = AtomicUsize::new(0);
 static XINPUT_EX_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+/// A bit for each of the four pads XInput has: whether the game's last read of it, outside a
+/// capture, found one.
+static PADS: AtomicU8 = AtomicU8::new(0);
 static RAW_REGISTER_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// Every detour that capture needs is in.
@@ -358,11 +361,17 @@ fn game_keyboard_state(source: &impl PollSource, out: &mut [u8; KEYBOARD_STATE_L
 }
 
 fn game_xinput_state(source: &impl PollSource, index: u32, state: *mut XINPUT_STATE) -> u32 {
-    game_pad_state(state, || source.xinput_state(index, state))
+    game_pad_state(index, state, || source.xinput_state(index, state))
 }
 
-fn game_pad_state(state: *mut XINPUT_STATE, real: impl FnOnce() -> u32) -> u32 {
+/// While captured a pad that is there holds still, and one that is not stays absent: the game would
+/// else see pads come and go with a page, and ask for a controller or pause.
+fn game_pad_state(index: u32, state: *mut XINPUT_STATE, real: impl FnOnce() -> u32) -> u32 {
+    let bit = if index < 4 { 1u8 << index } else { 0 };
     if captured() {
+        if PADS.load(Ordering::Acquire) & bit == 0 {
+            return ERROR_DEVICE_NOT_CONNECTED;
+        }
         if !state.is_null() {
             // SAFETY: `state` is a non-null output pointer supplied by the caller; write the
             // neutral state without creating a reference to possibly uninitialized memory.
@@ -370,7 +379,13 @@ fn game_pad_state(state: *mut XINPUT_STATE, real: impl FnOnce() -> u32) -> u32 {
         }
         ERROR_SUCCESS
     } else {
-        real()
+        let answer = real();
+        if answer == ERROR_SUCCESS {
+            PADS.fetch_or(bit, Ordering::AcqRel);
+        } else {
+            PADS.fetch_and(!bit, Ordering::AcqRel);
+        }
+        answer
     }
 }
 
@@ -447,7 +462,7 @@ unsafe extern "system" fn hook_xinput_get_state(index: u32, state: *mut XINPUT_S
 unsafe extern "system" fn hook_xinput_get_state_ex(index: u32, state: *mut XINPUT_STATE) -> u32 {
     diag::touch(diag::InputApi::XInputGetState);
     // Its buffer ends in a reserved word that XINPUT_STATE lacks: the neutral write leaves it.
-    game_pad_state(state, || {
+    game_pad_state(index, state, || {
         let address = XINPUT_EX_TRAMPOLINE.load(Ordering::Acquire);
         if address == 0 {
             return ERROR_DEVICE_NOT_CONNECTED;
@@ -1060,6 +1075,9 @@ mod tests {
         fake.set_pad_buttons(XINPUT_GAMEPAD_A);
 
         for round in 0..100 {
+            // The game has seen the pad before the capture.
+            let mut seen = NEUTRAL_XINPUT_STATE;
+            game_xinput_state(&fake, 0, std::ptr::from_mut(&mut seen));
             assert_eq!(
                 game_async_key_state(&fake, VK_A),
                 FAKE_PRESSED,
@@ -1385,6 +1403,7 @@ mod tests {
 
     #[test]
     fn xinput_error_is_forwarded_when_not_captured() {
+        let _guard = lock_tests();
         let mut fake = FakePollTable::new();
         fake.pad_result = ERROR_DEVICE_NOT_CONNECTED;
         let mut state = NEUTRAL_XINPUT_STATE;
@@ -1400,6 +1419,8 @@ mod tests {
         let _ = release(ReleaseTrigger::UiClose);
         let subscription = subscribe().expect("subscribe");
         let fake = FakePollTable::new();
+        let mut seen = NEUTRAL_XINPUT_STATE;
+        game_xinput_state(&fake, 0, std::ptr::from_mut(&mut seen));
         capture().expect("capture");
 
         let mut state = MaybeUninit::<XINPUT_STATE>::uninit();
@@ -1415,6 +1436,37 @@ mod tests {
             game_xinput_state(&fake, 0, std::ptr::null_mut()),
             ERROR_SUCCESS
         );
+
+        release(ReleaseTrigger::UiClose).expect("release");
+        drop(subscription);
+    }
+
+    #[test]
+    fn while_captured_a_pad_is_there_only_if_it_was() {
+        let _guard = lock_tests();
+        let _ = release(ReleaseTrigger::UiClose);
+        let subscription = subscribe().expect("subscribe");
+        let mut there = FakePollTable::new();
+        let mut gone = FakePollTable::new();
+        gone.pad_result = ERROR_DEVICE_NOT_CONNECTED;
+        let mut state = NEUTRAL_XINPUT_STATE;
+        let mut read = |source: &FakePollTable, index| {
+            game_xinput_state(source, index, std::ptr::from_mut(&mut state))
+        };
+
+        // Pad 1 stays, pad 2 is pulled out before the capture, and there is no fifth slot.
+        for index in [1, 2, 4] {
+            read(&there, index);
+        }
+        read(&gone, 2);
+        capture().expect("capture");
+        // The source is not asked: what it would say now does not matter.
+        there.pad_result = ERROR_DEVICE_NOT_CONNECTED;
+        gone.pad_result = ERROR_SUCCESS;
+        assert_eq!(read(&there, 1), ERROR_SUCCESS);
+        for index in [2, 3, 4, u32::MAX] {
+            assert_eq!(read(&gone, index), ERROR_DEVICE_NOT_CONNECTED, "{index}");
+        }
 
         release(ReleaseTrigger::UiClose).expect("release");
         drop(subscription);
@@ -1517,16 +1569,16 @@ mod tests {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let before = STUB_XINPUT_CALLS.load(Ordering::Relaxed);
             let mut state = MaybeUninit::<XINPUT_STATE>::uninit();
-            assert_eq!(xinput_stub(7, state.as_mut_ptr()), ERROR_SUCCESS);
+            assert_eq!(xinput_stub(2, state.as_mut_ptr()), ERROR_SUCCESS);
             // SAFETY: the stub initialized the full output state through the pointer.
             let state = unsafe { state.assume_init() };
-            assert_eq!(state.dwPacketNumber, 7);
+            assert_eq!(state.dwPacketNumber, 2);
             assert_eq!(state.Gamepad.wButtons, XINPUT_GAMEPAD_A);
             assert_eq!(STUB_XINPUT_CALLS.load(Ordering::Relaxed), before + 1);
 
             capture().expect("capture");
             let mut captured_state = MaybeUninit::<XINPUT_STATE>::uninit();
-            assert_eq!(xinput_stub(7, captured_state.as_mut_ptr()), ERROR_SUCCESS);
+            assert_eq!(xinput_stub(2, captured_state.as_mut_ptr()), ERROR_SUCCESS);
             // SAFETY: the captured hook wrote the neutral state through the output pointer.
             let captured_state = unsafe { captured_state.assume_init() };
             assert_eq!(captured_state.dwPacketNumber, 0);
@@ -1536,7 +1588,7 @@ mod tests {
                 before + 1,
                 "captured hook must not call the original"
             );
-            assert_eq!(xinput_stub(7, std::ptr::null_mut()), ERROR_SUCCESS);
+            assert_eq!(xinput_stub(2, std::ptr::null_mut()), ERROR_SUCCESS);
             assert_eq!(
                 STUB_XINPUT_CALLS.load(Ordering::Relaxed),
                 before + 1,
@@ -1544,7 +1596,7 @@ mod tests {
             );
 
             release(ReleaseTrigger::UiClose).expect("release");
-            assert_eq!(xinput_stub(7, std::ptr::null_mut()), ERROR_SUCCESS);
+            assert_eq!(xinput_stub(2, std::ptr::null_mut()), ERROR_SUCCESS);
             assert_eq!(
                 STUB_XINPUT_CALLS.load(Ordering::Relaxed),
                 before + 2,
@@ -1586,15 +1638,23 @@ mod tests {
             unsafe { std::mem::transmute(target) };
 
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // There is no fifth pad, so the real function never answers success for it.
             // The buffer is longer than XINPUT_STATE, as the one of XInputGetStateEx is.
             let mut state = [NEUTRAL_XINPUT_STATE; 2];
             state[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+            // A stand-in for the game's last read: a pad in the first slot, none in the second.
+            super::game_pad_state(0, std::ptr::null_mut(), || ERROR_SUCCESS);
+            super::game_pad_state(1, std::ptr::null_mut(), || ERROR_DEVICE_NOT_CONNECTED);
             capture().expect("capture");
             // SAFETY: the buffer holds more than the function writes.
-            assert_eq!(unsafe { read(4, state.as_mut_ptr()) }, ERROR_SUCCESS);
+            assert_eq!(unsafe { read(0, state.as_mut_ptr()) }, ERROR_SUCCESS);
             assert_eq!(state[0].Gamepad.wButtons, 0);
+            for index in [1, 4] {
+                // SAFETY: the same buffer.
+                let answer = unsafe { read(index, state.as_mut_ptr()) };
+                assert_eq!(answer, ERROR_DEVICE_NOT_CONNECTED, "{index}");
+            }
             release(ReleaseTrigger::UiClose).expect("release");
+            // There is no fifth pad, so the real function never answers success for it.
             // SAFETY: the same buffer.
             assert_ne!(unsafe { read(4, state.as_mut_ptr()) }, ERROR_SUCCESS);
         }));

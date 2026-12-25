@@ -947,9 +947,10 @@ Implemented in `sixm-host::input` (`crates/adapters/host/src/input.rs`) and
 - **Capture list (API detours):** `GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState`
   (`user32.dll`) and `XInputGetState` (`xinput1_4.dll`), with `XInputGetStateEx` (export number 100
   of that DLL, added for Kelvaroq, #504). While captured they return "up" to the
-  game: `0` for the key-state calls, a zeroed 256-byte array for `GetKeyboardState`, and
-  `ERROR_SUCCESS` with a neutral `XINPUT_STATE` for `XInputGetState`; the game sees no input and the
-  captured path never calls the original or takes a lock. Our own polling uses
+  game: `0` for the key-state calls, a zeroed 256-byte array for `GetKeyboardState`, and for the pads
+  `ERROR_SUCCESS` with a neutral `XINPUT_STATE` where the game's last uncaptured read of that index
+  found one, else `ERROR_DEVICE_NOT_CONNECTED`, so that no pad appears or vanishes with a page. The
+  game sees no input and the captured path never calls the original or takes a lock. Our own polling uses
   `poll_real_async_key_state`, `poll_real_key_state`, `poll_real_keyboard_state` and
   `poll_real_xinput_state`, which call the trampolines and return the real state. Detours go
   through `detour::Detour` (ADR-0023).
@@ -1002,7 +1003,8 @@ Implemented in `sixm-host::input` (`crates/adapters/host/src/input.rs`) and
   diagnostic seen-set/module lookup tests.
 - **Pending in-game checks:** 100 capture/release iterations with no key left swallowed, the in-game
   enumeration (`SIXM_SPIKE_INPUT_DIAG=1`) with caller module/RVA and the `WM_INPUT` verdict, and
-  the forced UI-kill log on the game process. The local fault-path check exercised the same state
+  the forced UI-kill log on the game process; with no pad plugged in, no pad prompt and no pause when a
+  page opens or closes. The local fault-path check exercised the same state
   transition and `ui_close` log line without the game.
 
 ## 16. Present hook placement
