@@ -264,7 +264,10 @@ fn a_player_is_known_again_for_thirty_seconds() {
     // All connections are in one recording.
     let (code, replayed, errors) = run(&["--replay", &format!("{out}/ann-1/capture.sixmrec")]);
     assert_eq!(code, Some(0), "{errors}");
-    assert_eq!(field(&replayed, "visits"), visits);
+    assert_eq!(
+        field(&replayed, "visits"),
+        field(line("name=ann-1 "), "visits")
+    );
     assert_eq!(field(&replayed, "ticks"), ann["ticks"].to_string());
 }
 
