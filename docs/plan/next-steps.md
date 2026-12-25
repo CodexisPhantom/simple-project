@@ -24,7 +24,7 @@ are in [scaling.md](scaling.md).
 |---|---|---|
 | Launcher by hand: setup, folder browser, settings, connect, update, `sixm://` link, reports | A Windows computer | #92, #94, #103, #104, #105, #107, #108; the Windows part of #167, #168 |
 | Start of the layer and the DLL, then the acceptance run of M2 | Windows, the game, a layer | #106, #109 and the spikes #15, #16, #17, #26; then #29 to #47 one after the other |
-| Two players in one world | The run above works | #78 to #83, #88, #89 (D1, the MVP) |
+| Two players in one world | The run above works. `player_ped` comes from the reference and was not tried by us; `[seats]` is still to measure | #78 to #83, #88, #89 (D1, the MVP) |
 | A server of your own: follow the [guide](../guide/server-owner-guide.md), open UDP and TCP, connect from outside | Any machine with a public address | ADR-0041 in practice |
 | Load of one server: `sixm-bot --load-test` | Two machines, so the bots do not take the time of the server. The driver starts the server itself, so it needs a way to load one that runs elsewhere first | Whether [scaling.md](scaling.md) holds on other machines |
 | Load of the central services for 30 minutes, by hand | PostgreSQL | #192 |

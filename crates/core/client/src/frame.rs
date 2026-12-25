@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sixm_common::{EntityId, Tick};
-use sixm_game_api::Game;
+use sixm_game_api::{Game, ModelKey};
 use sixm_proto::control::Seat;
 use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::update::InputFrame;
@@ -137,6 +137,11 @@ impl ClientFrame {
     pub fn set_seat_offsets(&mut self, offsets: [[f32; 3]; SEAT_COUNT]) {
         self.seat_offsets = offsets;
         self.session.set_seat_offsets(offsets);
+    }
+
+    /// See [`Session::allow_only`].
+    pub fn allow_only(&mut self, models: impl IntoIterator<Item = ModelKey>) {
+        self.session.allow_only(models);
     }
 
     /// Asks the server for a seat. The ped walks on until the answer is there. Who sits somewhere

@@ -14,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use sixm_common::{Config, Role, logging, paths};
-use sixm_game_api::Player;
+use sixm_game_api::{Game, ModelKey, Player};
 use sixm_gta6::raw::Running;
 use sixm_gta6::{Gta6Game, Host, Invoker, SpawnMetrics, Spawner};
 use sixm_telemetry::metrics::Registry;
@@ -47,6 +47,13 @@ pub const FAULT_ENV: &str = "SIXM_SPIKE_FAULT";
 static INSTANCE: AtomicIsize = AtomicIsize::new(0);
 static MUTEX_HANDLE: OnceLock<usize> = OnceLock::new();
 static AFTER_LOAD_HOOK: OnceLock<fn(&dyn Fn())> = OnceLock::new();
+static FRAME_HOOK: OnceLock<MakeFrameHook> = OnceLock::new();
+
+/// What the app does in every frame of the game, on its script thread.
+pub type FrameHook = Box<dyn FnMut(&dyn Game) + Send>;
+
+/// Makes the [`FrameHook`] for a build of the game that has the models given.
+pub type MakeFrameHook = fn(&Registry, Vec<ModelKey>) -> Option<FrameHook>;
 
 const FAULT_MODE_UNSET: u8 = 0;
 const FAULT_MODE_GAME: u8 = 1;
@@ -82,6 +89,12 @@ const FAULT_ENV_WIDE: [u16; 17] = ascii_wide::<17>("SIXM_SPIKE_FAULT");
 /// Store the DLL's `HINSTANCE` for the worker (DllMain calls this before `CreateThread`).
 pub fn store_instance(module: windows_sys::Win32::Foundation::HMODULE) {
     INSTANCE.store(module, Ordering::Release);
+}
+
+/// Makes the [`FrameHook`] with `make`, once the game is ready. The app sets it before the worker
+/// starts.
+pub fn set_frame_hook(make: MakeFrameHook) {
+    let _ = FRAME_HOOK.set(make);
 }
 
 /// Register the spike hook the worker calls after the client reaches `in_game`.
@@ -500,6 +513,10 @@ fn start_tick(
         frame: cost.clone(),
     };
     let spawner = Spawner::new(build, image, metrics, Arc::new(SystemClock));
+    let models = build.models.values().flatten().copied().map(ModelKey);
+    let frame = FRAME_HOOK
+        .get()
+        .and_then(|make| make(registry, models.collect()));
     let work = GameWork {
         game: Gta6Game::new(
             Invoker::new(Running, natives, &build.invoker),
@@ -515,6 +532,7 @@ fn start_tick(
         }),
         read_us: i64::MIN,
         is_read_due: false,
+        frame,
     };
     let budget = Duration::from_micros(build.invoker.call_budget_us);
     let ticker = Ticker::new(
@@ -551,8 +569,8 @@ impl tick::Carrier for Carrier {
     }
 }
 
-/// What the client does in a tick. Until it plays (M4), that is the state of the player in the log, as
-/// often as the server will want it.
+/// What the client does in a tick: the frame of the app, and the state of the player in the log, as
+/// often as the server wants it.
 struct GameWork {
     game: Gta6Game<Running>,
     /// The round through the world a developer asked for.
@@ -560,6 +578,7 @@ struct GameWork {
     /// When the state was read last.
     read_us: i64,
     is_read_due: bool,
+    frame: Option<FrameHook>,
 }
 
 impl Work for GameWork {
@@ -568,6 +587,10 @@ impl Work for GameWork {
         const READ_EVERY_US: i64 = 33_333;
         // SAFETY: the caller is in the detour of the carrier, on the elected thread.
         unsafe { self.game.enter() };
+        // Outside the budget of the queues: it is the client, and what it asks for waits in them.
+        if let Some(frame) = &mut self.frame {
+            frame(&self.game);
+        }
         let now = SystemClock.monotonic_us().0;
         self.is_read_due |= now.saturating_sub(self.read_us) >= READ_EVERY_US;
     }

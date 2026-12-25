@@ -265,7 +265,8 @@ Numbers are the initial split of the D15 1 ms game-thread budget; tuned in M4 an
 7. Call the original handler. Reserve: 0.10 ms.
 
 Steps 2 to 4 are `ClientFrame::advance` (`crates/core/client/src/frame.rs`), which says how long each
-took. Off the game thread: the net thread moves datagrams and messages between the queues and the
+took. `Play::frame` (`play.rs`) calls it from the tick of the game, for the session that `visit` has on
+the net thread, and removes what a session leaves behind. Off the game thread: the net thread moves datagrams and messages between the queues and the
 connection; the present hook composites dirty UI textures on every displayed frame
 ([ADR-0019](decisions/0019-present-hook.md), <= 0.05 ms CPU per present initial).
 
