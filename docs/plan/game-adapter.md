@@ -376,9 +376,9 @@ type_hash_offset = 16                 # record +0x10
 tls_slot_max = 128                    # slots probed 0..127
 
 [models]                              # 64-bit model keys, never truncated (gotcha 12)
-sultan = "to measure"
+sultan = "0x17E47FD641C94862"         # low half of MurmurHash3 x64_128, seed 0, of the lowercase name
 police = "to measure"
-player_ped = "to measure"             # default remote-ped model named by EntitySpawned
+player_ped = "0x6B13B6B43F959856"     # default remote-ped model named by EntitySpawned: player_story000_00
 
 [seats]                               # metres right, forward, up from the vehicle origin, e.g. [-0.4, 0.2, 0.3];
 driver = "to measure"                 # used by server and client alike, all zero until all four are measured
