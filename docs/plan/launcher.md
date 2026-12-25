@@ -815,6 +815,10 @@ its own ([ADR-0013](decisions/0013-platforms.md), R6). What is known and what is
   uses; whether `LOCALAPPDATA` and `SIXM_LAUNCH` reach the Windows process; whether CEF works
   (R7/R6). All four are spike 12, and M10 consumes the answers. Until then the Linux build detects
   the release folder, shows the Proton path, and refuses to install rather than guessing a prefix.
+- What the launcher does on Linux today: it finds the layer and tells its Linux release (a `linux/` folder and
+  `README-LINUX.txt`) from any other, and installs and starts nothing. The paths of a given prefix come from
+  `Environment::in_prefix`, which nothing calls until spike 12 says which prefix that is, and which Windows user.
+  Whether a running layer can be found by name is open too.
 - Design consequence that holds either way: the profile resolver takes an `Environment` value
   (`local_appdata`, `program_files`, `sep`) instead of calling `std::env` directly, so the Linux
   build substitutes the prefix's `drive_c` paths without a second code path (implementation plan

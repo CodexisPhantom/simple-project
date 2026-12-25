@@ -409,6 +409,37 @@ fn a_copy_of_sixm_goes_after_the_question() {
     assert_eq!(app.get_screen(), Screen::Home);
 }
 
+/// As on Linux, where no prefix of a layer is known: the layer is found, nothing goes into it, and the
+/// user hears why.
+#[test]
+fn without_a_prefix_a_layer_is_shown_and_left_alone() {
+    let folder = folder("prefix");
+    let root = layer(&folder);
+    let (app, _window) = open();
+    let mut places = places(&folder);
+    places.environment.local_appdata = PathBuf::new();
+    let shell = Shell::new(&app, places);
+    shell.look_into(root.clone());
+    shell.finish_jobs();
+    assert_eq!(app.get_layer().root, text(&root));
+
+    app.invoke_connect("play.example.net".into());
+    let trouble = app.get_trouble();
+    assert_eq!(trouble.problem, Problem::NotLinuxRelease);
+    assert_eq!(trouble.details, text(&root));
+    assert!(!app.get_is_travelling());
+
+    fs::create_dir(root.join("linux")).expect("a folder");
+    fs::write(root.join("README-LINUX.txt"), "").expect("a file");
+    app.set_trouble(Trouble::default());
+    app.invoke_connect("play.example.net".into());
+    assert_eq!(app.get_trouble().problem, Problem::NoProton);
+    // Neither does an update put a client into it.
+    app.set_trouble(Trouble::default());
+    app.invoke_update();
+    assert_eq!(app.get_trouble().problem, Problem::NoProton);
+}
+
 /// Without a layer there are still the links and the sign-in to take away.
 #[test]
 fn removing_sixm_needs_no_layer() {

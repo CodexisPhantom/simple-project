@@ -382,6 +382,9 @@ impl Shell {
         if is_too_old {
             return self.ask_for_launcher("");
         }
+        if self.refuses_without_prefix() {
+            return;
+        }
         let Some(update) = self.next_update() else {
             return;
         };

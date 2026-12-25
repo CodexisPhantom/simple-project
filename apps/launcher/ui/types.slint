@@ -262,6 +262,10 @@ export enum Problem {
     no-pages,
     // The launcher could not be replaced.
     launcher-stays,
+    // On Linux, where no layer can be installed into or started yet: its release for Linux, and
+    // any other.
+    no-proton,
+    not-linux-release,
 }
 
 export struct Trouble {

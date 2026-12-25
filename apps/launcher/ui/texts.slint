@@ -40,6 +40,8 @@ export global Texts {
         if problem == Problem.launcher-too-old { return @tr("This launcher is too old"); }
         if problem == Problem.no-pages { return @tr("The page viewer needs a repair"); }
         if problem == Problem.launcher-stays { return @tr("The launcher was not updated"); }
+        if problem == Problem.no-proton { return @tr("SixM cannot start {} on Linux yet", subject); }
+        if problem == Problem.not-linux-release { return @tr("This is not the Linux release of {}", subject); }
         ""
     }
 
@@ -78,6 +80,8 @@ export global Texts {
         if problem == Problem.launcher-too-old { return @tr("The newest SixM needs a newer launcher to start it."); }
         if problem == Problem.no-pages { return @tr("It shows the menus and pages of a server, and a new copy of it could not be installed."); }
         if problem == Problem.launcher-stays { return @tr("A new one could not take the place of this one."); }
+        if problem == Problem.no-proton { return @tr("SixM does not know yet where this release keeps its Proton prefix, so it installs nothing into it."); }
+        if problem == Problem.not-linux-release { return @tr("On Linux SixM works with the release of a layer that runs through Proton and has a linux folder."); }
         ""
     }
 
@@ -111,6 +115,8 @@ export global Texts {
         if problem == Problem.launcher-too-old { return @tr("Download the new launcher from where you got this one."); }
         if problem == Problem.launcher-stays { return @tr("Try again. If it stays, download the new launcher from where you got this one."); }
         if problem == Problem.no-pages { return @tr("Try again later, or start anyway: you can play, but a server that needs its pages may not work."); }
+        if problem == Problem.no-proton { return @tr("Play on Windows for now, or wait for a newer launcher."); }
+        if problem == Problem.not-linux-release { return @tr("Pick the folder of the Linux release."); }
         ""
     }
 
