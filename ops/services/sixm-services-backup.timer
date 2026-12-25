@@ -1,0 +1,11 @@
+[Unit]
+Description=A backup of the database of the SixM services every day
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+# After a computer that was off at that time, too.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

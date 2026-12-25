@@ -29,5 +29,6 @@ who joins and which resources run. A resource is a package of scripts, such as a
 | [Logs and performance](server/monitoring.md) | logs, numbers and how many players fit |
 | [Updates and backups](server/updates-backups.md) | what to keep, and how to update |
 | [Server lists](server/server-lists.md) | how players find you |
+| [Central services of your own](server/central-services.md) | accounts and a server list that you run |
 | [What you owe your players](server/responsibilities.md) | their data and their safety |
 | [Problems and solutions](server/problems.md) | messages of the server and what to do |

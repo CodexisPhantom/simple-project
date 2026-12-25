@@ -20,7 +20,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use sixm_central::{AppState, Config, Error, build_metrics_router, build_router};
+use sixm_central::{AppState, Config, Error, build_metrics_router, build_router, serve_tls};
 use sixm_common::Config as CommonConfig;
 use sixm_telemetry::Role;
 
@@ -149,6 +149,20 @@ async fn main() -> ExitCode {
         tokio::spawn(async move { axum::serve(listener, router).await });
     }
     state.spawn_workers();
+    if let Some(tls) = config.tls() {
+        if let Err(error) = serve_tls(listener, tls, state, shutdown_signal()).await {
+            tracing::error!(error = %error, "services server stopped with an error");
+            return ExitCode::from(1);
+        }
+        return ExitCode::SUCCESS;
+    }
+    if !config.bind.ip().is_loopback() {
+        tracing::warn!(
+            event = "plain_http",
+            bind = %config.bind,
+            "no domain is configured, so passwords and tokens cross the network in the clear"
+        );
+    }
     let router = build_router(state).into_make_service_with_connect_info::<SocketAddr>();
     if let Err(error) = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())

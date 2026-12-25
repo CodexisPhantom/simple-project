@@ -1,0 +1,58 @@
+# Every setting of the SixM services. A line with # shows the value that holds without it, or an example;
+# remove the # to set it. A key that does not exist stops the start. This file has the signing key: only the
+# services may read it. The admin token and the key of the mail provider are in secrets.env. Restart after a
+# change: sudo systemctl restart sixm-services
+[services]
+# The name that players and servers reach these services at. Its address records lead to this computer
+# and TCP port 443 is open, because Let's Encrypt asks there. By setting it you agree to the terms of
+# Let's Encrypt. CHANGE IT before the first start.
+domain = "services.example.net"
+# Without `domain` this is plain HTTP, for development only. Built-in value: "127.0.0.1:8080".
+bind = "[::]:443"
+# Try with this first: Let's Encrypt gives only a few real certificates a week for one name. The built-in
+# value is https://acme-v02.api.letsencrypt.org/directory.
+# acme_directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
+# The root of an ACME server that the system does not trust, such as a test one.
+# acme_ca_file = "/etc/sixm-services/acme-root.pem"
+# Where the account and the certificate are kept.
+# tls_dir = "/var/lib/sixm-services/sixm/tls"
+database_url = "postgres://sixm-services@%2Fvar%2Frun%2Fpostgresql/sixm_services"
+reports_dir = "/var/lib/sixm-services/reports"
+# Mail, to confirm addresses and to set new passwords. The key of the provider goes into secrets.env.
+# mail_provider_endpoint = "https://..."
+# mail_from = "SixM <no-reply@example.net>"
+# For Prometheus, at /metrics. Anybody who reaches it can read it, so never an address of the internet.
+# metrics_bind = "127.0.0.1:9100"
+# Connections to the database, 1 to 64.
+# pool_size = 10
+# Names that no server on your list may have. Case, spaces and punctuation do not count. Yours replace the
+# built-in ones, which are the ways to call oneself official SixM.
+# reserved_names = ["sixm", "official"]
+# The environment variables that hold the two secrets.
+# admin_token_env = "SIXM_SERVICES_ADMIN_TOKEN"
+# mail_api_key_env = "SIXM_SERVICES_MAIL_API_KEY"
+# Limits of one request.
+# request_timeout_ms = 5000
+# max_auth_body_bytes = 1024
+# max_heartbeat_body_bytes = 512
+# What the hash of one password costs: memory, passes and lanes of Argon2id.
+# argon2_memory_kib = 65536
+# argon2_iterations = 3
+# argon2_parallelism = 1
+
+# Signs sessions and join tickets. Keep two copies of it offline; it is in no backup on purpose. Keep the 2
+# for the first key and count up for each new one; a number is never used again.
+[[services.signing_keys]]
+kid = 2
+secret = "@SIGNING_KEY@"
+
+# The log. It goes to the journal and into the folder `dir`.
+# [log]
+# filter = "info"
+# dir = "/var/lib/sixm-services/sixm/logs/services"
+# file = true
+# console = true
+# max_file_mb = 64
+# max_dir_mb = 200
+# retention_days = 7
+# queue_lines = 4096

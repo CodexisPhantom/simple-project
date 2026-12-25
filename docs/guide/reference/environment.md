@@ -36,6 +36,8 @@ Each wins over the setting of the same name in their config file.
 | `SIXM_SERVICES_ARGON2_ITERATIONS` | cost of a password hash: rounds |
 | `SIXM_SERVICES_ARGON2_PARALLELISM` | cost of a password hash: lanes |
 
+`SIXM_DB_OWNER` is read by `restore.sh` alone: the role of the services, when somebody else restores a backup.
+
 ## Client and launcher
 
 | Variable | What it does |

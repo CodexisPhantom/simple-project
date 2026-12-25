@@ -1,0 +1,49 @@
+[Unit]
+Description=SixM central services
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=sixm-services
+Group=sixm-services
+ExecStart=/usr/local/bin/sixm-services --config /etc/sixm-services/config.toml
+WorkingDirectory=/var/lib/sixm-services
+# The admin token and the key of the mail provider. systemd reads it, so only root has to.
+EnvironmentFile=/etc/sixm-services/secrets.env
+# Logs go to /var/lib/sixm-services/sixm/logs, the certificate to /var/lib/sixm-services/sixm/tls.
+Environment=XDG_STATE_HOME=/var/lib/sixm-services
+StateDirectory=sixm-services
+StateDirectoryMode=0750
+UMask=0027
+Restart=on-failure
+RestartSec=5
+# Port 443, for a user without any other right.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# Each connection is a file.
+LimitNOFILE=65536
+
+# It writes to its state directory and nowhere else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

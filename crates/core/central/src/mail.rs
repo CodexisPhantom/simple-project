@@ -94,10 +94,10 @@ impl HttpMailer {
     }
 }
 
-/// The provider that the workspace uses. It is deprecated for its lack of post-quantum key exchange,
-/// and a code in a mail is worth nothing after a day.
+/// The provider that the workspace uses, also for the TLS of the listener (`tls`). It is deprecated for
+/// its lack of post-quantum key exchange, as in `sixm-net`.
 #[allow(deprecated)]
-fn ring() -> Arc<rustls::crypto::CryptoProvider> {
+pub(crate) fn ring() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 

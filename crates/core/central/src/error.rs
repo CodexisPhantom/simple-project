@@ -78,6 +78,9 @@ pub enum Error {
     /// Hashing or parsing an argon2id credential failed.
     #[error("password hash error: {0}")]
     PasswordHash(String),
+    /// No certificate was to be had, or one is not usable.
+    #[error("certificate error: {0}")]
+    Certificate(String),
     /// A supplied password does not match the stored argon2id hash.
     #[error("password verification failed")]
     PasswordMismatch,
