@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -19,6 +20,9 @@ use tokio::sync::oneshot;
 use crate::info;
 use crate::sim::{SimHandle, SimThread};
 
+/// What the server says of itself, and whether anything installed on it has a page.
+pub type Said = (ServerInfo, Arc<AtomicBool>);
+
 /// How often expired rate buckets and retained sessions are dropped.
 const SWEEP_PERIOD: Duration = Duration::from_secs(10);
 /// How often the metrics line is logged.
@@ -29,7 +33,7 @@ pub fn run(
     (config, identity): (NetConfig, ServerIdentity),
     (bind, threads): (SocketAddr, NonZeroUsize),
     registry: Arc<Mutex<SessionRegistry>>,
-    (settings, info): (ServerSettings, Option<ServerInfo>),
+    (settings, info): (ServerSettings, Option<Said>),
     recorder: Option<RecordHandle>,
     (sim, sim_ended): (SimThread, oneshot::Receiver<()>),
     metrics: &Registry,
@@ -60,15 +64,16 @@ async fn serve(
     mut listener: Listener<QuinnConnection>,
     registry: Arc<Mutex<SessionRegistry>>,
     settings: Arc<ServerSettings>,
-    info: Option<ServerInfo>,
+    info: Option<Said>,
     sim: SimHandle,
 ) -> Result<()> {
     let address = listener.local_addr()?;
     tracing::info!(%address, "listening");
-    if let Some(info) = info {
+    if let Some((info, has_pages)) = info {
         let registry = Arc::clone(&registry);
         let now = move || ServerInfo {
             players_online: players_online(&registry),
+            pages: Some(has_pages.load(Ordering::Relaxed)),
             ..info.clone()
         };
         tokio::spawn(async move {

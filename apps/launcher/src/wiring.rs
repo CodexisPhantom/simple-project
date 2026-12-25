@@ -135,6 +135,8 @@ struct State {
     way: browse::Way,
     goal: Option<Goal>,
     journey: Option<Journey>,
+    /// The trip is downloading the browser bundle.
+    is_getting_pages: bool,
 }
 
 impl Shell {
@@ -172,6 +174,7 @@ impl Shell {
                 way: browse::Way::default(),
                 goal: None,
                 journey: None,
+                is_getting_pages: false,
             }),
         });
         app.set_usual_port(sixm_proto::DEFAULT_PORT.to_string().into());

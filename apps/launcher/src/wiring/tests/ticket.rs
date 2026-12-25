@@ -1,5 +1,7 @@
 //! To a server of the list, with a ticket that the services give.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sixm_layers::handoff::{PENDING_FILE, USED_FILE};
@@ -51,6 +53,7 @@ fn says(target: &ConnectTarget) -> Option<ServerInfo> {
         protocol: encode_version(PROTOCOL),
         game_build: None,
         server_key: URL_SAFE_NO_PAD.encode([9; 32]),
+        pages: None,
     })
 }
 
@@ -210,6 +213,37 @@ impl Player {
     fn asked(&self) -> usize {
         self.desk.lock().expect("the desk").asked.len()
     }
+}
+
+/// The server is asked once on the way, for its pages and for what it wants of the player.
+#[test]
+fn a_server_is_asked_once_for_the_whole_trip() {
+    static ASKED: AtomicU32 = AtomicU32::new(0);
+    let folder = folder("asked-once");
+    let (app, _window) = open();
+    with_client(&app, &folder);
+    let desk = Arc::default();
+    let services = services(&desk);
+    let file = folder.join("config.toml");
+    let mut settings = fs::read_to_string(&file).expect("settings");
+    settings += &format!("\n[services]\nbase_url = \"{}\"\n", services.address);
+    fs::write(&file, settings).expect("settings");
+    let places = Places {
+        ask: |target| {
+            ASKED.fetch_add(1, Ordering::Relaxed);
+            says(target)
+        },
+        ..places(&folder)
+    };
+    let bundle = server::archive(&[("libcef.dll", b"the browser")]);
+    let dll = common::dll("SixM", "0.1.0");
+    let offered = Server::offering(1, ("0.1.0", &dll), Some(("133.0.0", &bundle)));
+    let (shell, _server) = served(&app, places, offered);
+    shell.finish_jobs();
+    app.invoke_connect("lan.example".into());
+    shell.finish_jobs();
+    assert!(folder.join("cef/133.0.0/version.txt").is_file());
+    assert_eq!(ASKED.load(Ordering::Relaxed), 1);
 }
 
 fn expired() -> serde_json::Value {

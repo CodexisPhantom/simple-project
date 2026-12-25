@@ -60,6 +60,6 @@ send it to somebody who helps you. This page lists the messages.
 | The update was not installed | What arrived is not what SixM signed. | Try again later. If it stays, send the message to whoever helps you. |
 | This launcher is too old | The newest SixM needs a newer launcher. | Download the new launcher from where you got this one. |
 | The launcher was not updated | The new one could not take the place of the old one. | Try again. |
-| The page viewer needs a repair | The part that shows the menus of a server is broken. | Try again later. **Start anyway** plays without it; a server that needs its menus may not work. |
+| The page viewer is not there | The part that shows the menus of a server was not installed: the download failed, or you cancelled it. | Try again later. **Start anyway** plays without it; a server that needs its menus may not work. |
 | The report could not be written | The system did not let the launcher write the file. | Free some space on the disk. |
 | The report was not sent | The SixM services did not take it. The file is still on your computer. | Try again later. |

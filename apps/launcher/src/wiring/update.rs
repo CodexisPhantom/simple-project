@@ -39,6 +39,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What this launcher was built for, as the manifest calls it.
 pub(super) const TARGET: &str = env!("SIXM_TARGET");
+/// How a download of the browser bundle is named, before its version.
+pub(super) const PAGES: &str = "SixM pages ";
 
 /// Where updates come from.
 pub(super) struct Updates {
@@ -167,7 +169,9 @@ impl Offer {
 pub(super) struct Done {
     offer: Option<Offer>,
     client: Option<Installed>,
-    cef: Option<Version>,
+    pub cef: Option<Version>,
+    /// The channel has a bundle that is wanted and not there.
+    pub pages_due: bool,
 }
 
 /// Everything an update needs, on another thread.
@@ -181,9 +185,28 @@ pub(super) struct Update {
     folders: ModsFolders,
     data: PathBuf,
     cef: Option<Version>,
+    /// Whether to get the browser bundle or leave it, or `None` to renew what is there.
+    pub pages: Option<bool>,
 }
 
 impl Update {
+    /// Whether the client in use has a browser bundle: there is none for PengVIn or under Proton.
+    pub fn takes_bundle(&self) -> bool {
+        self.folders.client == ClientFiles::Dll && self.profile.start.script.is_none()
+    }
+
+    /// The bundle, if it is there with all its files and no client has found it broken.
+    fn bundle(&self) -> Option<Version> {
+        let is_sound = CefStatus::read(&self.data).is_none();
+        let bundles = self.data.join("cef");
+        let whole = |it: &Version| is_sound && cef::is_whole(&bundles, it);
+        self.cef.clone().filter(whole)
+    }
+
+    pub fn has_bundle(&self) -> bool {
+        self.bundle().is_some()
+    }
+
     /// Renews what is old. Everything that worked is in `done`.
     pub fn run(&self, done: &mut Done, heard: &Sender<Heard>) -> Result<(), Error> {
         let _turn = self.updates.turn();
@@ -205,8 +228,7 @@ impl Update {
         };
 
         let bundles = self.data.join("cef");
-        let broken = CefStatus::read(&self.data);
-        let is_whole = |it: &&Version| broken.is_none() && cef::is_whole(&bundles, it);
+        let is_there = || self.cef.is_some() || CefStatus::read(&self.data).is_some();
         let library = self.folders.library();
         let present = Present {
             files,
@@ -221,11 +243,13 @@ impl Update {
                 )
                 .then_some(it.library.sha256),
             },
-            cef: self.cef.as_ref().filter(is_whole).cloned(),
+            cef: self.bundle(),
             // The bundle of the manifest is the one of the Windows client.
-            needs_cef: files == ClientFiles::Dll && (self.cef.is_some() || broken.is_some()),
+            needs_cef: self.takes_bundle() && self.pages.unwrap_or_else(is_there),
         };
-        for step in plan_update(&present, &manifest, &own) {
+        let steps = plan_update(&present, &manifest, &own);
+        done.pages_due = steps.contains(&Step::Cef);
+        for step in steps {
             match (step, &manifest.cef) {
                 (Step::Client, _) if pengvin.is_some() => {
                     done.client = pengvin
@@ -245,7 +269,7 @@ impl Update {
                     done.client = Some(installed?);
                 }
                 (Step::Cef, Some(cef)) => {
-                    let name = format!("SixM pages {}", cef.version);
+                    let name = format!("{PAGES}{}", cef.version);
                     let archive = self.get(cef.into(), name, heard)?;
                     let installed = cef::install(&archive, cef, &own, &bundles);
                     forget(&archive);
@@ -549,6 +573,7 @@ impl Shell {
             folders,
             data: self.places.data.clone(),
             cef: self.state().settings.cef.version.parse().ok(),
+            pages: None,
         })
     }
 
