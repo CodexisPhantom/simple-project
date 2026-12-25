@@ -21,6 +21,9 @@
 
 That test only covers TCP. There is no tool that checks the UDP port from outside yet.
 
+A web page can link to your server as `sixm://play.example.net`. The link opens the launcher with that address, and
+the player confirms before anything starts.
+
 ## Bandwidth
 
 In a test with bots, the server sent about 7,000 to 8,000 bytes per second to each player. With 1,024 players that

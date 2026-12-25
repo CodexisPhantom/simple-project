@@ -13,7 +13,8 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(test: &str) -> Self {
-        let folder = std::env::temp_dir().join(format!("sixm-desktop-{}-{test}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("sixm-desktop-{}-{test}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).expect("a folder");
         Self(folder)
@@ -29,7 +30,10 @@ impl Drop for Scratch {
 #[test]
 fn the_program_is_one_quoted_argument_of_the_entry() {
     let value = |program: &str| exec(Path::new(program)).expect("a value");
-    assert_eq!(value("/opt/sixm/sixm-launcher"), "/opt/sixm/sixm-launcher %u");
+    assert_eq!(
+        value("/opt/sixm/sixm-launcher"),
+        "/opt/sixm/sixm-launcher %u"
+    );
     assert_eq!(value("/home/a b/100%/sixm"), r#""/home/a b/100%%/sixm" %u"#);
     assert_eq!(value("/x/a$b"), r#""/x/a\\$b" %u"#);
     assert_eq!(value(r"/x/a\b"), r#""/x/a\\\\b" %u"#);
@@ -69,11 +73,21 @@ fn registering_twice_leaves_one_entry_and_unregistering_nothing() {
     desktop.register("sixm", program).expect("registered");
     desktop.register("sixm", program).expect("registered");
     let text = fs::read_to_string(desktop.entry()).expect("an entry");
-    assert!(text.contains("\nExec=\"/opt/six m/sixm-launcher\" %u\n"), "{text}");
-    assert!(text.contains("\nMimeType=x-scheme-handler/sixm;\n"), "{text}");
+    assert!(
+        text.contains("\nExec=\"/opt/six m/sixm-launcher\" %u\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nMimeType=x-scheme-handler/sixm;\n"),
+        "{text}"
+    );
     let applications = scratch.0.join("data").join("applications");
     assert_eq!(fs::read_dir(applications).expect("a folder").count(), 1);
-    let set = asked.borrow().iter().filter(|it| it.starts_with("default")).count();
+    let set = asked
+        .borrow()
+        .iter()
+        .filter(|it| it.starts_with("default"))
+        .count();
     assert_eq!(set, 1, "the second time it is the default already");
 
     // Another launcher has the entry by now.
@@ -121,7 +135,11 @@ fn a_real_desktop_opens_the_program_with_the_link() {
         if opener[1] == "launch" {
             command.arg(&entry);
         }
-        let status = command.arg(link).stdin(Stdio::null()).status().expect("run");
+        let status = command
+            .arg(link)
+            .stdin(Stdio::null())
+            .status()
+            .expect("run");
         assert!(status.success(), "{opener:?}");
         let mut argument = String::new();
         for _ in 0..100 {
