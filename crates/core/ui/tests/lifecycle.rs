@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use sixm_telemetry::MonotonicUs;
 use sixm_ui::{
     AlphaMode, CallbackError, CallbackName, CefInstallInfo, CompositeFrame, CssRect, CssSize,
-    Error, MockBackend, PageDescriptor, PageFailure, PageId, Paint, PixelRect, PixelSize,
+    Error, MockBackend, PageDescriptor, PageFailure, PageId, Paint, Payload, PixelRect, PixelSize,
     RecordedCall, Result, TextureToken, UiBackend, UiConfig, UiEvent, UiNotice, UiService, UiState,
 };
 
@@ -651,4 +651,92 @@ fn the_pages_follow_a_resize_that_the_present_hook_reports() {
     assert_eq!(frame.viewport, PixelSize::new(1280, 720));
     let quad = frame.quads[0].expect("a quad");
     assert_eq!(quad.dst, PixelRect::new(0, 0, 1280, 720));
+}
+
+/// A question as the backend raises it, under its own number.
+fn question(page: PageId, number: u32, name: &str) -> UiEvent {
+    UiEvent::Callback {
+        page,
+        seq: number,
+        name: CallbackName::new(name).expect("a name"),
+        payload: Payload::from("{}"),
+    }
+}
+
+/// The number of the bridge of the one question the script hears of.
+fn asked(notices: &[UiNotice]) -> u32 {
+    match notices {
+        [UiNotice::Asked(UiEvent::Callback { seq, .. })] => *seq,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The replies the backend was given, with the numbers they went under.
+fn replies(ui: &Ui) -> Vec<(u32, String)> {
+    let mut mock = ui.backend.mock.lock().expect("the mock");
+    let replies = mock.calls().iter().filter_map(|call| match call {
+        RecordedCall::Reply { seq, body, .. } => {
+            Some((*seq, String::from_utf8_lossy(body).into_owned()))
+        }
+        _ => None,
+    });
+    let replies = replies.collect();
+    mock.clear_calls();
+    replies
+}
+
+#[test]
+fn a_question_of_the_backend_is_answered_under_its_number() {
+    let (mut ui, page) = with_a_page();
+    let seq = asked(&ui.raise(question(page, 70, "close")));
+    assert_eq!(replies(&ui), []);
+    ui.service.complete_callback(page, seq, Ok(b"true"));
+    let body = format!("{{\"v\":1,\"seq\":{seq},\"ok\":true,\"payload\":true}}");
+    assert_eq!(replies(&ui), [(70, body)]);
+
+    // A script that takes too long: the reply of the timeout goes the same way.
+    asked(&ui.raise(question(page, 71, "close")));
+    ui.wait(5_000);
+    let [(71, body)] = &replies(&ui)[..] else {
+        panic!("no timeout");
+    };
+    assert!(body.contains("\"busy\""), "{body}");
+}
+
+#[test]
+fn a_question_beyond_the_limits_never_reaches_the_script() {
+    let config = UiConfig {
+        max_callback_per_sec: 1,
+        ..UiConfig::default()
+    };
+    let mut ui = Ui::with(Shared::default(), config);
+    let page = ui.begin("hud");
+    ui.show(page);
+    ui.wait(1);
+    ui.did();
+
+    asked(&ui.raise(question(page, 1, "close")));
+    for (number, name, code) in [
+        (2, "close", "rate_limited"),
+        (3, "open", "unknown_callback"),
+    ] {
+        assert_eq!(ui.raise(question(page, number, name)), []);
+        let got = replies(&ui);
+        let [(to, body)] = &got[..] else {
+            panic!("{got:?}");
+        };
+        assert!(*to == number && body.contains(code), "{to} {body}");
+    }
+}
+
+#[test]
+fn what_a_page_asked_before_it_crashed_is_not_answered() {
+    let (mut ui, page) = with_a_page();
+    let seq = asked(&ui.raise(question(page, 7, "close")));
+    ui.raise(UiEvent::Crashed { page });
+    ui.did();
+    // The new page may ask under the same number.
+    ui.service.complete_callback(page, seq, Ok(b"true"));
+    ui.wait(6_000);
+    assert_eq!(replies(&ui), []);
 }
