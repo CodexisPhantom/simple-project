@@ -499,6 +499,12 @@ the console.
 | `sixm_client_record_ring_records` | gauge | records | same | ring size, 4 096; 0 or absent means not recording |
 | `sixm_client_record_cap_bytes` | gauge | bytes | same | the `--record-max-mb` cap |
 | `sixm_client_overlay_cost_us` | histogram | µs | `sixm-host` overlay pass | p99 ≤ 100, developer builds only |
+| `sixm_client_ui_paints_total` | counter | pictures | `sixm-client-core`, from the UI core | the browser paints one picture for all pages, so this is not per page; at most `max_fps` a second |
+| `sixm_client_ui_paints_dropped_total` | counter | pictures | same | painted on the CPU and not drawn (spike 8); must stay 0 |
+| `sixm_client_ui_composites_total` | counter | command lists | `sixm-host` present detour | per present with something to draw: against `sixm_client_present_cost_us_count` |
+| `sixm_client_ui_texture_opens_total` / `…_evictions_total` | counter | pictures | same | two pictures are open per page; opens that go on rising mean the cache does not hold |
+| `sixm_client_ui_ram_working_set_mb` | gauge | MiB | `sixm-host`, every 5 s, off-thread | all processes of the browser; what they share counts once for each |
+| `sixm_client_ui_ram_private_mb` | gauge | MiB | same | ≤ 250 (B4, as [performance.md](performance.md#how-each-budget-is-measured) measures it) |
 
 Per-frame *cost of SixM work* is what D15 budgets, so it is measured as one number per frame at
 the two entry points we own (the carrier body and the present detour), not reconstructed from

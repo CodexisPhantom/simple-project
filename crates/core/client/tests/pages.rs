@@ -3,16 +3,18 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use sixm_client_core::ClientScripts;
+use sixm_client_core::{ClientMetrics, ClientScripts};
 use sixm_game_api::fake::FakeGame;
 use sixm_game_api::{Game, InputEvent, Key, ModelKey, Vec3};
 use sixm_resources::Manifest;
 use sixm_scripting::{Config, Script};
 use sixm_security::{Capability, CapabilitySet, Grant, ResourceId};
 use sixm_telemetry::VirtualClock;
+use sixm_telemetry::metrics::{Registry, Sample, names};
 use sixm_ui::{
     CallbackError, CefInstallInfo, CssRect, CssSize, MockBackend, PageDescriptor, PageFailure,
-    PageId, Point, RecordedCall, Result, UiBackend, UiConfig, UiEvent, UiInput,
+    PageId, Paint, Point, RecordedCall, Result, TextureToken, UiBackend, UiConfig, UiEvent,
+    UiInput,
 };
 
 const MANIFEST: &str = r#"
@@ -562,4 +564,41 @@ fn a_session_that_ends_ends_the_browser() {
         assert!(client.scripts.clear());
         assert_eq!(client.mock.taken(), []);
     }
+}
+
+#[test]
+fn what_the_browser_paints_is_counted() {
+    let mut client = Client::new();
+    let registry = Registry::new();
+    let metrics = ClientMetrics::register(&registry).expect("a new registry");
+    client.scripts.count_into(metrics);
+    client.start("SetNuiPageVisible(true)");
+    client.frames(2);
+    let paint = |number| {
+        let paint = Paint {
+            texture: TextureToken::from_u64(number).expect("not zero"),
+            handle: 0x40,
+            number: 1,
+        };
+        UiEvent::Painted {
+            page: PageId::HOST,
+            paint,
+        }
+    };
+    let dropped = UiEvent::CpuPaintDropped { page: PageId::HOST };
+    for event in [paint(1), paint(2), dropped] {
+        client.mock.0.lock().expect("the mock").push_event(event);
+    }
+    // The second frame counts nothing twice.
+    client.frames(2);
+    let mut samples = Vec::new();
+    registry.snapshot(&mut samples);
+    let counted = |name| {
+        samples.iter().find_map(|sample| match sample {
+            Sample::Counter { name: of, value } if *of == name => Some(*value),
+            _ => None,
+        })
+    };
+    assert_eq!(counted(names::CLIENT_UI_PAINTS_TOTAL), Some(2));
+    assert_eq!(counted(names::CLIENT_UI_PAINTS_DROPPED_TOTAL), Some(1));
 }
