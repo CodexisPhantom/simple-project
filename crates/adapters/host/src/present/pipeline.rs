@@ -779,11 +779,9 @@ impl QuadPipeline {
         height: u32,
         frame: &CompositeFrame,
     ) -> Result<bool, String> {
-        // SAFETY: reading the completed fence value has no preconditions.
-        let completed = unsafe { self.fence.GetCompletedValue() };
-        if completed == u64::MAX {
+        let Some(completed) = self.completed() else {
             return Err("fence completed value is u64::MAX (D3D12 device removed)".to_owned());
-        }
+        };
         // shortcut: the pictures of pages that are gone stay open until the next draw; the gate in
         // front of this would have to lock the state for a present with nothing to draw otherwise.
         if self.unloads != frame.unloads {
@@ -878,11 +876,19 @@ impl QuadPipeline {
         self.drawn
     }
 
-    /// Whether the GPU is done with everything this pipeline submitted, or never will be.
+    /// The last fence value the GPU has reached. `None` once the device is removed: the fence
+    /// then reads `u64::MAX`, which says nothing about who still reads.
+    fn completed(&self) -> Option<u64> {
+        // SAFETY: reading the completed fence value has no preconditions.
+        let value = unsafe { self.fence.GetCompletedValue() };
+        (value != u64::MAX).then_some(value)
+    }
+
+    /// Whether the GPU is done with everything this pipeline submitted. Never on a removed
+    /// device, so such a pipeline is kept: a software adapter's threads may still read it, and
+    /// the game ends with its device.
     fn is_idle(&self) -> bool {
-        // SAFETY: querying the fence value has no preconditions. A removed device reads
-        // `u64::MAX`, which counts as done.
-        self.fence_value <= unsafe { self.fence.GetCompletedValue() }
+        self.completed().is_some_and(|it| self.fence_value <= it)
     }
 
     /// Record the upload (once), the barriers and one quad per visible entry.
@@ -965,8 +971,9 @@ impl QuadPipeline {
         // SAFETY: the target and the viewport are set, this list signals the next fence value, and
         // the pipeline keeps the overlay until it has run.
         unsafe {
+            // 0 on a removed device: the overlay lets go of nothing.
             let fences = (
-                self.fence.GetCompletedValue(),
+                self.completed().unwrap_or(0),
                 self.fence_value.saturating_add(1),
             );
             self.overlay
@@ -1023,6 +1030,11 @@ impl QuadPipeline {
 
 /// Pipelines that the GPU may still read.
 static PARKED: Mutex<Vec<QuadPipeline>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(super) fn parked() -> usize {
+    PARKED.lock().unwrap_or_else(PoisonError::into_inner).len()
+}
 
 /// Lets go of a pipeline without waiting: one that is still in use is kept until a later one is
 /// let go of.
