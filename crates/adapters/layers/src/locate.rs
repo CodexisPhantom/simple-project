@@ -1,8 +1,9 @@
 //! Folder resolution: injected [`Environment`] + layer root -> [`ModsFolders`] and executable
 //! candidates.
 //!
-//! Nothing here reads `std::env`; every machine path arrives in [`Environment`]. The prefix
-//! launcher on Linux substitutes the Proton drive paths into the same value (launcher.md §12).
+//! Nothing here reads `std::env`; every machine path arrives in [`Environment`]. The launcher on
+//! Linux substitutes the paths of a Proton prefix into the same value ([`Environment::in_prefix`],
+//! launcher.md §12).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -33,6 +34,35 @@ impl Environment {
             variables: BTreeMap::new(),
         }
     }
+
+    /// This environment as a program in the Wine prefix at `prefix` sees it, with its folders as
+    /// paths of this computer. `user` is the Windows user there, which depends on who made the prefix.
+    pub fn in_prefix(&self, prefix: &Path, user: &str) -> Option<Self> {
+        let local_appdata = format!(r"C:\users\{user}\AppData\Local");
+        Some(Self {
+            local_appdata: prefix_path(prefix, &local_appdata)?,
+            sep: '/',
+            ..self.clone()
+        })
+    }
+}
+
+/// Where the Wine prefix at `prefix` has what a Windows program calls `path`: `C:\…` is below
+/// `drive_c`. None for another drive, which leads wherever the prefix says, and for a path that
+/// climbs.
+pub fn prefix_path(prefix: &Path, path: &str) -> Option<PathBuf> {
+    let rest = path
+        .strip_prefix("C:")
+        .or_else(|| path.strip_prefix("c:"))?;
+    let rest = rest.strip_prefix(['\\', '/'])?;
+    let mut found = prefix.join("drive_c");
+    for part in rest.split(['\\', '/']).filter(|it| !it.is_empty()) {
+        if part == ".." || part == "." {
+            return None;
+        }
+        found.push(part);
+    }
+    Some(found)
 }
 
 /// Resolved mods folders in loader order plus the per-user install folder.
@@ -194,7 +224,7 @@ pub fn find_executable(profile: &LayerProfile, root: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Environment, exe_candidates, find_executable, resolve_folders};
+    use super::{Environment, exe_candidates, find_executable, prefix_path, resolve_folders};
     use crate::layer::LayerId;
     use crate::profile::profile;
     use std::path::{Path, PathBuf};
@@ -303,6 +333,41 @@ mod tests {
             ]
         );
         assert_eq!(resolved.install, resolved.folders[2]);
+    }
+
+    #[test]
+    fn prefix_path_mapping() {
+        let map = |path| prefix_path(Path::new("/home/ana/pfx"), path);
+        let mods = PathBuf::from("/home/ana/pfx/drive_c/users/u/AppData/Local/larp/mods");
+        assert_eq!(
+            map(r"C:\users\u\AppData\Local\larp\mods"),
+            Some(mods.clone())
+        );
+        assert_eq!(map("c:/users/u/AppData/Local/larp/mods/"), Some(mods));
+        for outside in [
+            r"Z:\home\ana",
+            r"C:mods",
+            r"C:\..\..\etc",
+            r"\\host\share",
+            "",
+        ] {
+            assert_eq!(map(outside), None, "{outside}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_takes_the_place_of_local_appdata() {
+        let linux = Environment::new("", '/');
+        let inside = linux
+            .in_prefix(Path::new("/home/ana/pfx"), "someone")
+            .expect("a user");
+        let resolved =
+            resolve_folders(profile(LayerId::Larp), Path::new("/home/ana/Larp"), &inside)
+                .expect("resolve");
+        let local = "/home/ana/pfx/drive_c/users/someone/AppData/Local/larp/mods";
+        assert_eq!(resolved.install, PathBuf::from(local));
+        assert_eq!(resolved.folders[0], PathBuf::from("/home/ana/Larp/mods"));
+        assert_eq!(linux.in_prefix(Path::new("/home/ana/pfx"), ".."), None);
     }
 
     #[test]

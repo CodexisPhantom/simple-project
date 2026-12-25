@@ -4,7 +4,7 @@ use std::env;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::rc::Rc;
 
-use sixm_layers::detect::{candidate_roots, digest, revalidate};
+use sixm_layers::detect::{candidate_roots, digest, is_linux_release, revalidate};
 use sixm_layers::profile::profile;
 use sixm_layers::scan::scan;
 use sixm_layers::{
@@ -201,6 +201,27 @@ impl Shell {
         let profile = profile(layer.id);
         let folders = resolve_folders(profile, &layer.root, &self.places.environment).ok()?;
         Some((profile, layer.root.clone(), folders))
+    }
+
+    /// A layer on Linux lives in a Proton prefix, and which one a release uses is not known yet
+    /// (launcher.md §12): nothing is installed into it or started. Says so, and where the layer is.
+    pub(super) fn refuses_without_prefix(&self) -> bool {
+        // Windows always has the folder.
+        if !self.places.environment.local_appdata.as_os_str().is_empty() {
+            return false;
+        }
+        let layer = self.state().settings.layer.clone();
+        let Some(layer) = layer else {
+            return false;
+        };
+        let problem = if is_linux_release(&layer.root) {
+            Problem::NoProton
+        } else {
+            Problem::NotLinuxRelease
+        };
+        let name = &profile(layer.id).display_name;
+        self.trouble(problem, name, layer.root.display().to_string());
+        true
     }
 
     /// The logs of the layer, as far as its profile knows them.

@@ -639,7 +639,7 @@ export component App inherits Window {
         can-retry: root.can-retry;
         fix: root.trouble.problem == Problem.no-game ? @tr("Open Settings")
             : root.trouble.problem == Problem.shadowed || root.trouble.problem == Problem.other-copy || root.trouble.problem == Problem.second-copy ? @tr("Show the copies")
-            : root.trouble.problem == Problem.no-layer || root.trouble.problem == Problem.unsupported-layer ? @tr("Choose a layer")
+            : root.trouble.problem == Problem.no-layer || root.trouble.problem == Problem.unsupported-layer || root.trouble.problem == Problem.not-linux-release ? @tr("Choose a layer")
             : root.trouble.problem == Problem.no-account ? @tr("Sign in")
             : "";
         dismissed => { root.trouble = { problem: Problem.none, subject: "", details: "" }; }
@@ -655,7 +655,7 @@ export component App inherits Window {
                 return;
             }
             root.go(root.trouble.problem == Problem.no-game ? Screen.settings
-                : root.trouble.problem == Problem.no-layer || root.trouble.problem == Problem.unsupported-layer ? Screen.setup
+                : root.trouble.problem == Problem.no-layer || root.trouble.problem == Problem.unsupported-layer || root.trouble.problem == Problem.not-linux-release ? Screen.setup
                 : Screen.diagnostics);
             root.trouble = { problem: Problem.none, subject: "", details: "" };
         }
