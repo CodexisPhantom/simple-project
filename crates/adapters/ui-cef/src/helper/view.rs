@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use std::ffi::c_int;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
 
 use cef_dll_sys::{
     cef_browser_host_t, cef_key_event_t, cef_key_event_type_t, cef_mouse_button_type_t,
     cef_mouse_event_t, cef_process_id_t, cef_rect_t,
 };
+use sixm_telemetry::{Clock as _, SystemClock};
 use sixm_ui::{MouseButton, Point, UiInput};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, ToUnicodeEx,
@@ -41,7 +41,7 @@ static ORIGINS: Mutex<BTreeMap<u32, (f32, f32)>> = Mutex::new(BTreeMap::new());
 static FRAMES: Mutex<BTreeMap<u32, String>> = Mutex::new(BTreeMap::new());
 /// The page that has the focus. 0: none.
 static FOCUSED: AtomicU32 = AtomicU32::new(0);
-static INPUT: Mutex<Option<(Translator, Instant)>> = Mutex::new(None);
+static INPUT: Mutex<Option<Translator>> = Mutex::new(None);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -145,7 +145,7 @@ pub(super) fn destroyed(page: u32) {
 
 pub(super) fn focus(page: u32) {
     FOCUSED.store(page, Ordering::Relaxed);
-    if let Some((translator, _)) = lock(&INPUT).as_mut() {
+    if let Some(translator) = lock(&INPUT).as_mut() {
         translator.reset();
     }
     with_host(|host, it| {
@@ -165,9 +165,9 @@ pub(super) fn input(page: u32, input: &UiInput) {
     let (x, y) = lock(&ORIGINS).get(&page).copied().unwrap_or_default();
     let event = {
         let mut it = lock(&INPUT);
-        let (translator, since) = it.get_or_insert_with(|| (Translator::default(), Instant::now()));
-        let now = i64::try_from(since.elapsed().as_millis()).unwrap_or(i64::MAX);
-        translator.take(input, Point { x, y }, now)
+        let now = SystemClock.monotonic_us().0 / 1_000;
+        it.get_or_insert_with(Translator::default)
+            .take(input, Point { x, y }, now)
     };
     let Some(event) = event else {
         return;
