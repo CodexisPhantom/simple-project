@@ -102,3 +102,26 @@ fn every_line_of_server_cfg_is_on_the_settings_page() {
     }
     assert!(count > 10, "{count}");
 }
+
+#[test]
+fn every_default_port_is_on_the_page_of_ports() {
+    let page = read("docs/guide/reference/ports.md");
+    for (source, before) in [
+        ("crates/core/proto/src/version.rs", "DEFAULT_PORT: u16 = "),
+        ("apps/cli/src/args.rs", "u16) = ([127, 0, 0, 1], "),
+        (
+            "crates/core/central/src/config.rs",
+            "DEFAULT_BIND_ADDR: &str = \"127.0.0.1:",
+        ),
+        ("ops/services/config.toml", "\nbind = \"[::]:"),
+    ] {
+        let text = read(source);
+        let (_, after) = text.split_once(before).expect(before);
+        let port: String = after.chars().take_while(char::is_ascii_digit).collect();
+        assert!(!port.is_empty(), "{source}");
+        assert!(
+            page.contains(&format!("| {port} |")),
+            "{source}: {port} is not on the page"
+        );
+    }
+}
