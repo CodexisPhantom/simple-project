@@ -291,14 +291,14 @@ client renders its own single-player time and weather.
   Every message sent has a version of its own, heartbeats included: one that repeats the last version
   could not correct a clock. The count is shared by all buckets, for clients that change bucket.
 - `minute_of_day` is 0..1439. `weather` is an opaque index into the build-data `[weather]` table
-  (names and ids *to measure*, M2-023); the wire carries no weather name and no native id.
+  (`sunny` is 0; [game-adapter.md §14.1](game-adapter.md#141-single-player-state-suppression-and-environment-application)); the wire carries no weather name and no native id.
 - Between messages the client advances the clock locally at the server-configured rate
   (`[environment] clock_rate`, game-minutes per real second; default 1.0 *initial, tune in M4* — the
   rate is a server-operator fact, not a game fact, and is not asserted here). The 30 s heartbeat
   bounds the drift a wrong local rate can accumulate.
-- Applying a change to the game goes through `sixm-game-api`; the natives are *to measure* (M2-023).
-  Until they are measured the client stores the values, logs once per change, and renders nothing
-  differently. That is a measured dead end, not a silent one.
+- Applying a change to the game goes through `sixm-game-api`, with the natives of the build data. A
+  build without them makes the client store the values and log once per change. That nothing differs in
+  the game is then a measured dead end, not a silent one.
 - Cost: about a dozen bytes on the reliable stream at join, on change, and once per 30 s. Inside the
   200 B/s control allowance of §10.
 

@@ -394,11 +394,11 @@ story_triggers = "to measure"
 autosave = "to measure"
 
 [environment]                         # §14.1; server sets these, client applies them
-set_time_of_day = "to measure"        # native name slot, id/args to measure (M2-023)
-set_weather = "to measure"            # native name slot, id/args to measure (M2-023)
+set_time_of_day = [{ native = "SET_CLOCK_TIME", args = ["@hour", "@minute", 0, 0] }]
+set_weather = [{ native = "SET_WEATHER_TYPE", args = ["@weather", 1, 1, 1, 0, 1, 0] }]
 
-[weather]                             # index on the wire (networking.md §4.1) = native value; M2-023
-0 = "to measure"
+[weather]                             # index on the wire (networking.md §4.1) = what the native takes
+0 = "0x614A1F91"                      # sunny, and ten more
 
 [natives.PLAYER_PED_ID]
 id = "0x6471F11FF69D8A77"
@@ -415,10 +415,13 @@ cell count against `args_cells` before every call and returns `Error::ArgCells` 
 turns a wrong argument list into a logged error instead of a crash in game code
 ([ADR-0020](decisions/0020-fault-policy.md)).
 
-The `[suppression]`, `[environment]` and `[weather]` values above are *capability slots*, not native
-names: each slot names what SixM needs to control, and its value stays `"to measure"` until
-[M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md) and M2-022/M2-023 record the real native name, id and argument cells. No
-native name or id is asserted for them anywhere in this document. `[limits]` values are ceilings
+The keys of `[suppression]` and `[environment]` are *capability slots*: each names what SixM needs to
+control. Its value is `"to measure"` until somebody knows how, and else the list of calls that do it, in
+their order. A call names a `[natives]` entry and gives every argument cell: a number (`0x` and digits for
+bits, so `0` is also `false` and `0.0`), or a value of the slot: `@hour` and `@minute` in
+`set_time_of_day`, `@weather` in `set_weather`. The cells must be as many as the native takes, and a slot
+of which one native is not in the image is not there at all. `[weather]` has 32-bit hashes of the game's
+names. `[limits]` values are ceilings
 measured in game; the server's interest N (`n_ped`/`n_vehicle`) is chosen at or below them by the
 operator in server config ([networking.md §8](networking.md#8-interest-management-r4)).
 
@@ -852,8 +855,8 @@ suppressed, and the in-game clock and weather are set from the server's `Environ
 | Wanted level | level is 0 and cannot rise from local simulation | `wanted_level` | `to measure` |
 | Story / mission triggers | no story mission, cutscene trigger or phone mission starts from local state | `story_triggers` | `to measure` |
 | Autosave | the game writes no single-player save while connected | `autosave` | `to measure` |
-| Time of day | server `minute_of_day` applied, then local advancement by the server rate | `set_time_of_day` | `to measure` |
-| Weather | server weather index applied | `set_weather` + `[weather]` | `to measure` |
+| Time of day | server `minute_of_day` applied, then local advancement by the server rate | `set_time_of_day` | `reference` |
+| Weather | server weather index applied | `set_weather` + `[weather]` | `reference` |
 
 No native name, id, argument cells or call frequency is asserted for any row. Each slot becomes a
 `[natives.<NAME>]` entry with a cited source only after measurement, exactly like §7.3's rows; until
@@ -865,8 +868,10 @@ trait methods of §11 return `Error::NotInBuild { native }` naming the *slot*.
 - Suppression is applied on the elected tick after admission and **before** the first remote entity
   is spawned into the area, so ambient entities are never mistaken for (or counted with) remote ones.
   It is re-applied after any loading-screen transition the spike shows to reset it.
-- `set_time_of_day`/`set_weather` are applied when an `Environment` version arrives (networking.md
-  §4.1); the client then awaits the server heartbeat rather than free-running weather changes.
+- `set_time_of_day` is called again each time the client's clock moves to another minute, so the game's
+  clock is not stopped. `set_weather` is called when the server's weather changes, and the game keeps what
+  it was given (ViceHook `docs/cookbook.md`, at f1c765b7); whether its scripts take it back is for the
+  first run in the game.
 - If a slot is still `to measure`, the call is a logged no-op per session (once, not per tick) and
   `TickStats` carries a suppression-unavailable flag the dev overlay shows. A silent mixed world is
   the failure this avoids: degraded is visible. Whether a session may *start* with suppression
@@ -1540,7 +1545,7 @@ Each step is one or two issues of size S or M.
     All five `[suppression]` slots are `to measure`; no native is asserted. Depends on
     [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md) and M2-022. If a row cannot be held inside the frame budget, §14.1's visible-degraded
     flag is the v1 behaviour for that row until a cheaper native is found.
-15. Which natives set time of day and weather, and is weather settable by a small integer index
-    (the `Environment.weather: u16` wire field) or only by name/hash? Both `[environment]` slots and
-    `[weather]` are `to measure`. Depends on
-    [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md) and M2-023.
+15. Time of day and weather: the natives are in the build data from ViceHook f1c765b7
+    (`SET_CLOCK_TIME`, `SET_WEATHER_TYPE` with a hash of the weather's name, so `Environment.weather` is
+    an index into `[weather]`), and none was run by us. Open: that the sky matches in the game, and
+    whether the game's scripts change either back. M2-023.
