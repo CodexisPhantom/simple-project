@@ -154,7 +154,7 @@ mod tests {
     use crate::{AppState, build_router};
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode};
-    use sixm_security::{KeyList, PublicKeySet};
+    use sixm_security::{KeyList, PublicKeySet, RegisteredKid};
     use sixm_telemetry::clock::VirtualClock;
     use std::sync::Arc;
     use tower::ServiceExt;
@@ -210,8 +210,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signing_keys_matches_embedded() {
-        // Deterministic test key matching the checked-in embedded public key.
+    async fn signing_keys_are_the_public_halves() {
         let mut keys = SigningKeys::empty();
         keys.insert(1, &[0x11; 32]).unwrap();
         let pool = sqlx_postgres::PgPoolOptions::new()
@@ -232,6 +231,9 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 4096).await.unwrap();
         let served = KeyList::decode(&body).expect("served key list decodes");
-        assert_eq!(served, KeyList::from_set(PublicKeySet::embedded()));
+        let mut expected = PublicKeySet::new();
+        let key = sixm_security::SigningKey::from_seed(&[0x11; 32]).public_key();
+        expected.insert(RegisteredKid(1), key).unwrap();
+        assert_eq!(served, KeyList::from_set(&expected));
     }
 }

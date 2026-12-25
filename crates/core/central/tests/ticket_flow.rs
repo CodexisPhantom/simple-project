@@ -12,7 +12,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sixm_central::{AppState, Config, SigningKeyEntry, build_router};
-use sixm_security::{MAX_CLOCK_SKEW_SECS, PublicKeySet, SigningKey, TicketClaims};
+use sixm_security::{MAX_CLOCK_SKEW_SECS, PublicKeySet, RegisteredKid, SigningKey, TicketClaims};
 use sqlx_core::query::query;
 use sqlx_postgres::PgPool;
 use tower::ServiceExt;
@@ -113,8 +113,10 @@ impl Services {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let keys = PublicKeySet::embedded();
-        TicketClaims::verify(&ticket, keys, key, now, MAX_CLOCK_SKEW_SECS).expect("valid");
+        let mut keys = PublicKeySet::new();
+        let signer = SigningKey::from_seed(&[0x11; 32]).public_key();
+        keys.insert(RegisteredKid(1), signer).expect("a new kid");
+        TicketClaims::verify(&ticket, &keys, key, now, MAX_CLOCK_SKEW_SECS).expect("valid");
     }
 }
 

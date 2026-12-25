@@ -20,7 +20,15 @@ const SESSION: SessionClaims = SessionClaims {
     session: 0x5555_6666_7777_8888,
 };
 
-/// The services with the auth key of `PublicKeySet::embedded`, and no database.
+/// The public half of the key that `services` sign with.
+fn trusted() -> PublicKeySet {
+    let mut keys = PublicKeySet::new();
+    let key = sixm_security::SigningKey::from_seed(&[0x11; 32]).public_key();
+    keys.insert(RegisteredKid(1), key).expect("a new kid");
+    keys
+}
+
+/// The services with one key, and no database.
 fn services() -> AppState {
     let pool = sqlx_postgres::PgPoolOptions::new()
         .connect_lazy("postgres://sixm:sixm@127.0.0.1:1/sixm_services")
@@ -44,15 +52,8 @@ async fn ticket_is_163_bytes_and_verifies() {
     assert_eq!(ticket.len(), 163);
     assert_eq!(ticket.len(), JOIN_TICKET_LEN);
 
-    let verify = |key, now| {
-        TicketClaims::verify(
-            &ticket,
-            PublicKeySet::embedded(),
-            key,
-            now,
-            MAX_CLOCK_SKEW_SECS,
-        )
-    };
+    let verify =
+        |key, now| TicketClaims::verify(&ticket, &trusted(), key, now, MAX_CLOCK_SKEW_SECS);
     let claims = verify(&mine, NOW).expect("valid for its server");
     assert_eq!(claims.validity.expires_at - claims.validity.issued_at, 60);
     assert_eq!(

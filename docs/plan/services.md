@@ -87,8 +87,9 @@ flowchart LR
     GS -.->|offline verify| GS
 ```
 
-`DS` never talks to the services, and lacks nothing but the list. Both verify players offline with keys
-embedded in the release; only registration and heartbeat cross the network.
+`DS` never talks to the services, and lacks nothing but the list. Without `[services]` a server
+knows no key and takes no account (§3.3). `GS` verifies players offline with the keys it got from the services;
+only those, registration and heartbeat cross the network.
 
 ### 2.1 Framework and database: proposals for owner review
 
@@ -189,30 +190,30 @@ number of places is `[server] max_players`, any positive number.
 The decision lives in `sixm_security::admission::Gate` and is called by `sixm-server` for every join, so it is
 testable without a game or a network. It needs no word from the services.
 
-### 3.3 Keys, rotation and what is embedded
+### 3.3 Keys and rotation
 
 The services sign session tokens (15 min) and join tickets (60 s) with Ed25519 keys identified by a `u16` key id.
-`kid` 0 is reserved. A key is retired after its last issuance + 15 min + 1 day grace (initial, tune in M8-015). Each
-SixM release embeds the current public keys in `sixm-security::key`, so verification works offline.
-`GET /v1/signing-keys` returns them as well, so that a server that is older than a key gets it without a release: with
-every heartbeat if it is on the list, once an hour if it is not and has services, and never if it has none. Key
+`kid` 0 is reserved. A key is retired after its last issuance + 15 min + 1 day grace (initial, tune in M8-015). A
+server gets the public keys from its services: with every heartbeat if it is on the list, otherwise from
+`GET /v1/signing-keys`, every 30 s until the first answer and then once an hour. After that it verifies offline.
+
+**No key is built in.** There are no services of SixM's own yet, so there is no key that a release could carry, and a
+server without `[services] base_url` accepts no ticket. Once they exist, a release may carry their public keys, so that
+accounts work on servers without a `base_url` too. A key whose secret half is in the repository, for tests, must never
+be one of them: everybody could then be any account. Key
 compromise is not rotation: see the runbook in §13.
 
-**Rotation runbook.** Rotation is a deploy action plus a release; there is no code path that retires a
+**Rotation runbook.** Rotation is a deploy action; there is no code path that retires a
 key on its own in v1.
 
 1. Generate a new Ed25519 keypair offline and give it the next free `kid`. Never reuse a retired one.
-2. Add its public key to `sixm-security::key::PublicKeySet::embedded()` and to its checked-in fixture
-   (`crates/core/security/tests/fixtures/embedded_keys.toml`; never commit a production private seed — `seed` is
-   optional and test-only), release, and add its secret to the services config outside the repository. Signing picks
-   the largest loaded `kid`, while the old key remains loaded for verification.
-3. Keep the old key loaded and embedded until `auth_retired_at(last_issuance)`: last issuance + 900 s
+2. Add its secret to the services config outside the repository. Signing picks the largest loaded `kid`, while the old
+   key remains loaded for verification.
+3. Keep the old key loaded until `auth_retired_at(last_issuance)`: last issuance + 900 s
    (`AUTH_ARTIFACT_LIFETIME_SECS`) + 86,400 s (`RETIRED_KEY_OVERLAP_SECS`).
-4. After that, remove its public key from the embedded set and the fixture and its secret from the services config, and
-   ship the next release. Verification then fails closed with `UnknownKid`.
+4. After that, remove its secret from the services config. Verification then fails closed with `UnknownKid`.
 5. A server or launcher that was offline across the whole overlap refreshes through `GET /v1/signing-keys` once it can
-   reach the services (the same `KeyList` encoding the heartbeat ack carries); the endpoint and
-   `PublicKeySet::embedded()` carry the same keys (`signing_keys_matches_embedded`).
+   reach the services (the same `KeyList` encoding the heartbeat ack carries).
 
 Clock skew on expiry checks is per artifact, `min(60 s, lifetime / 6)` (initial, tune in M8):
 session token 60 s (900/6 = 150, capped), join ticket 10 s (60/6). A single flat 60 s
@@ -235,7 +236,7 @@ the handshake. It also means the game server never holds a long-lived player cre
 does receive is single-use and expires in a minute.
 
 The ticket binds `account_id`, `session_id`, a 16-byte `nonce` and the target server's public key. The server
-verifies it with the embedded key set, checks `server key == its own identity key`, checks expiry against its
+verifies it with the keys of the services (§3.3), checks `server key == its own identity key`, checks expiry against its
 own clock (10 s of skew, §3.3), and keeps a nonce set of issued tickets for one ticket lifetime to
 make each one single-use. Nothing about the player's session, password or email is on the wire.
 
@@ -646,9 +647,9 @@ owned by M8-022 (§13) — code (the export) plus documents (the pages), neither
 ## 11. Without the services
 
 That is the default: `[services]` has no `base_url`, or `enabled = false`. Nothing leaves the machine but the game itself
-and `/info.json`. Players join by address, and as many as `max_players` says. Tickets are still checked with the
-embedded keys, so accounts work as long as the launcher of the player reaches the services. A LAN server sets
-`accounts = "off"`.
+and `/info.json`. Players join by address, and as many as `max_players` says. Such a server knows
+no key to check an account with (§3.3): `accounts = "optional"` is then `off`, also in `/info.json`, and with `required`
+nobody can join, which the log says at the start.
 
 A guest is known by a name, and nothing proves it. Rights and bans that have to hold need an account.
 
@@ -787,7 +788,7 @@ crates/core/security/                       # sixm-security, core, #![forbid(uns
   src/
     lib.rs                                  # crate doc + mods + pub use
     error.rs                                # Error + Result
-    key.rs                                  # KeyId, PublicKeySet, the embedded release keys
+    key.rs                                  # KeyId, PublicKeySet, KeyList
     signature.rs                            # Ed25519 sign/verify over the fixed layouts
     token.rs                                # SessionToken: 115 B
     ticket.rs                               # JoinTicket: 163 B, nonce, server key binding
@@ -823,7 +824,6 @@ pub struct KeyId(u16);
 pub struct PublicKeySet { /* kid -> ed25519_dalek::VerifyingKey */ }
 
 impl PublicKeySet {
-    pub fn embedded() -> &'static Self;
     pub fn insert(&mut self, id: KeyId, key: [u8; 32]);
     pub fn verify(&self, kid: KeyId, signed: &[u8], signature: &[u8; 64]) -> Result<(), Error>;
 }
@@ -1137,7 +1137,7 @@ sequenceDiagram
     S-->>L: join ticket 163 B, 60 s, single use
     L->>C: launch file: address and ticket
     C->>G: QUIC connect plus ticket
-    G->>G: verify signature offline against embedded keys
+    G->>G: verify signature offline with the keys of the services
     G-->>C: admitted as account id
 ```
 
@@ -1148,7 +1148,7 @@ sequenceDiagram
    ([security.md](security.md) §7.2).
 3. The launcher writes the address and the ticket to the launch file; the game process connects and the
    handshake carries the ticket (`networking.md` owns the message).
-4. The server verifies: signature and `kid` in the embedded set, `expires_at > now` with 10 s skew allowance (§3.3),
+4. The server verifies: signature and `kid` in the set it got from the services, `expires_at > now` with 10 s skew allowance (§3.3),
    `server_key == own identity key`, nonce unseen, `players_online < cap`. It records the nonce for 60 s,
    admits the player as `account_id`, and the game session begins with no further services traffic.
 
@@ -1250,7 +1250,7 @@ primitives that M4 reuses for reconnect identity.
 | 15 | bucket refill with an injected clock, key extraction, `X-Forwarded-For` ignored | every route returns 429 at the documented limit | 1 000 rps of `/sessions` from one IP stays bounded |
 | 16 | — | licensed server against a real services instance on localhost: register, heartbeat, admit a player, revoke, fall back to developer mode | services killed mid-session: players stay, server unlists, recovers |
 | 17 | retention boundaries with an injected clock | rows nulled and purged as documented | — |
-| 18 | two keys in the set, old still verifying until retired | `GET /signing-keys` matches the embedded set | — |
+| 18 | two keys in the set, old still verifying until retired | `GET /signing-keys` has the public halves | — |
 | 19 | — | launcher connect against a local services instance | manual: cold start to in-game |
 
 The heartbeat load test is the one benchmark this document owns (D15 is silent on the services, so the budget

@@ -40,7 +40,8 @@ async fn anybody_may_ask_what_the_server_is() {
     assert_eq!(said.name, "Nights");
     assert_eq!(said.description, "Slow \"cars\" only");
     assert_eq!(said.tags, ["rp"]);
-    assert_eq!(said.accounts, Accounts::Optional);
+    // Nothing says how to check an account, so this server takes none.
+    assert_eq!(said.accounts, Accounts::Off);
     assert_eq!((said.players_online, said.max_players), (0, 3));
     let identity = ServerIdentity::load_or_create(&server.folder.join("server-identity.toml"));
     let key = *identity.expect("its key").public_key().as_bytes();
