@@ -1,0 +1,11 @@
+# The CEF that SixM is built against, in the one place that CI and the launcher's side can both read.
+# The client takes any installed bundle from this version on, so a newer CEF reaches players without a
+# new client: CEF keeps the API of an older version in its newer libraries.
+version = "158.0.7"
+
+# The "minimal" distribution for Windows of that version, as CEF publishes it. Nothing is used before
+# its digest matches.
+[windows-x64]
+url = "https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_windows64_minimal.tar.bz2"
+sha256 = "023833365c59078555fc083642083dfdd047213bc91f2fbf54074089bfc3e9af"
+size = 181219954

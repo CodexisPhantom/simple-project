@@ -444,19 +444,21 @@ Install layout, outside every mods folder (R7):
   cef\<cef-version>\
     version.txt                     cef-version, sha256 of each file, SixM build id
     libcef.dll
-    chrome_elf.dll
+    chrome_elf.dll, the other libraries of CEF, v8_context_snapshot.bin
     icudtl.dat
     vk_swiftshader.dll, vk_swiftshader_icd.json
     resources\*.pak
     locales\en-US.pak
-    sixm-ui-helper.exe
+    sixm-ui-helper.exe              CEF's bootstrap.exe under this name
+    sixm-ui-helper.dll              ours, which that program loads
   dumps\
   logs\
 ```
 
-- `<cef-version>` is the CEF version pinned in the workspace's build data for the UI; the directory
-  is versioned so an update never breaks a game process that already loaded the old files, and so a
-  rollback is deleting a folder.
+- `<cef-version>` names the bundle. `data/cef.toml` has the oldest one the client runs with, and the
+  client takes the newest folder that is at least that: CEF keeps the API of an older version in its
+  newer libraries, so a newer CEF reaches players without a new client. The folder is per version so an
+  update never breaks a process that already loaded the old files, and so a rollback is deleting one.
 - `libcef.dll` and `chrome_elf.dll` are loaded by full path (`LoadLibraryExW` with
   `LOAD_WITH_ALTERED_SEARCH_PATH` through the cef-rs library loader), never through the default
   search order. Nothing is written into `%LOCALAPPDATA%\larp\mods` except `sixm-client.dll` itself,
@@ -464,8 +466,9 @@ Install layout, outside every mods folder (R7):
   (`third_party/larp/apps/larp/src/mods.rs:391`).
 - `version.txt` is the install receipt, written last by whoever installed the bundle and checked
   first by the client: one line `cef-version <version>`, one line `sha256:<hex> <path>` per file with
-  `/` between folders, and at the end one line `sixm-build <version>`. A bundle whose `version.txt` is missing, whose version differs from the
-  client's pinned CEF version, or whose any file hash differs is not loaded. `version.txt` is
+  `/` between folders, and at the end one line `sixm-build <version>`. A bundle whose `version.txt` is missing or names another version than its
+  folder, that is older than the client's, that lacks the library or the helper in its receipt, that has
+  an `installer.json` (CEF's own updater), or of which any file hash differs is not used. `version.txt` is
   *evidence*, not a trust anchor: the anchor is the signed update manifest's CEF entry (digest and
   per-file sizes), verified by the launcher before install (M5-005/M5-012, launcher side).
 - **Repair handshake (decided).** On a failed check the client writes `cef-status.toml` atomically
@@ -761,8 +764,8 @@ Bridge envelope: §6, one table, both directions, 54 + `len(resource)` bytes of 
 | `callbacks` | `Vec<CallbackName>` | declared callback names; anything else is `unknown_callback` |
 | `dev` | `bool` | developer mode: `no-store` caching, reload on change |
 
-Install layout and config: §8. Two facts the client asserts before starting: `version.txt` matches
-the pinned CEF version, and `sixm-ui-helper.exe` exists next to `libcef.dll`.
+Install layout and config: §8. Two facts the client asserts before starting: the bundle is whole and
+new enough (§8), and the helper is next to `libcef.dll`.
 
 In the game process, the memory the UI adds is: one `CompositeFrame` (under 1 KiB: a header plus
 `MAX_QUADS` = 8 quads of 64 B each; the cap is 2 × `max_pages`, so a double-buffered handoff never
