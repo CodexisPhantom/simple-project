@@ -41,7 +41,7 @@ guide=$(echo /tmp/guide/*/server-owner-guide.md)
 step() {
     local commands
     commands=$(awk -v title="### $1" \
-        '/^##/ { here = $0 == title } here && /^```/ { code = !code; next } here && code' "$guide" |
+        '/^##/ { here = $0 == title } here && /^```/ { code = !code && /bash/; next } here && code' "$guide" |
         sed "s/services\.example\.net/$domain/g")
     [ -n "$commands" ] || fail "the guide has no commands for $1"
     printf '\n=== %s ===\n%s\n---\n' "$1" "$commands"
