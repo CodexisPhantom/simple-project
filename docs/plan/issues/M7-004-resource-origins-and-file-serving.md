@@ -26,8 +26,9 @@ policy is ours to enforce.
     the package is 404.
   - `Content-Type` from the extension table (`.html`, `.css`, `.js`, `.mjs`, `.wasm`, `.json`, `.png`,
     `.jpg`, `.svg`, `.woff2`; anything else `application/octet-stream`).
-  - `Cache-Control: no-store` while the resource is in developer mode (D18 hot reload), `immutable`
-    otherwise.
+  - `Cache-Control: no-store` on every response: a URL does not name the version of its package, so
+    nothing kept under it may outlive the answer (an earlier draft said `immutable` outside developer
+    mode).
   - The `/__callback/<name>` endpoint, whose validation and reply body are M7-015.
   - Every other scheme (`http`, real `https`, `ftp`, `ws`) aborted before the socket layer; `data:`,
     `blob:` and `about:blank` allowed.
@@ -61,7 +62,7 @@ policy is ours to enforce.
 - A test requests `https://example.com/x` and `http://hud.sixm/index.html` through the handler and asserts
   both are aborted with no network call, which is the default-deny property
   [security.md](../security.md#11-cef-hardening) item 3 requires.
-- `no-store` versus `immutable` is asserted for a descriptor with `dev = true` and `dev = false`.
+- Every response is `no-store`.
 
 ## Notes / references
 
