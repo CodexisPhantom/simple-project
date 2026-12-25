@@ -1,6 +1,6 @@
 //! The schema and its rules, on the committed file.
 
-use super::{BuildData, Slot, TO_MEASURE, TemplateCell};
+use super::{BuildData, Slot, SlotArg, TO_MEASURE, TemplateCell};
 use crate::config::Gta6Config;
 use crate::error::Error;
 use crate::identity::BuildId;
@@ -20,7 +20,7 @@ fn parses_1021_file() {
         ["PLAYER_PED_ID", "GET_FRAME_COUNT", "GET_ID_OF_THIS_THREAD"]
     );
     assert_eq!(data.native_id("PLAYER_PED_ID"), Some(0x6471_f11f_f69d_8a77));
-    assert_eq!(data.natives.len(), 30);
+    assert_eq!(data.natives.len(), 32);
     assert_eq!(
         data.unverified_natives(),
         30,
@@ -47,8 +47,12 @@ fn to_measure_is_allowed_in_limits_models_identity() {
     let data = BuildData::parse(RAW).expect("the committed file");
     assert_eq!(data.limits.max_remote_peds, None);
     assert_eq!(data.models["sultan"], None);
-    assert_eq!(data.weather[&0], None);
-    assert!(data.slots.is_empty(), "no slot has a native yet");
+    let suppression = Slot::SUPPRESSION.iter();
+    assert!(
+        suppression
+            .clone()
+            .all(|slot| !data.slots.contains_key(slot))
+    );
 
     let raw = RAW
         .replacen(
@@ -61,17 +65,19 @@ fn to_measure_is_allowed_in_limits_models_identity() {
             "sultan = \"0x39DA2C754E5F0A12\"",
             1,
         )
-        .replacen("0 = \"to measure\"", "7 = \"0x1F\"", 1)
+        .replacen("0 = \"0x614A1F91\"", "0 = \"to measure\"", 1)
         .replacen(
             "autosave = \"to measure\"",
-            "autosave = \"DELETE_ENTITY\"",
+            "autosave = [{ native = \"DELETE_ENTITY\", args = [\"0x1F\"] }]",
             1,
         );
     let data = BuildData::parse(&raw).expect("measured");
     assert_eq!(data.limits.max_remote_peds, Some(40));
     assert_eq!(data.models["sultan"], Some(0x39da_2c75_4e5f_0a12));
-    assert_eq!(data.weather[&7], Some(0x1f));
-    assert_eq!(data.slots[&Slot::Autosave], "DELETE_ENTITY");
+    assert_eq!(data.weather[&0], None);
+    let autosave = &data.slots[&Slot::Autosave][0];
+    assert_eq!(autosave.native, "DELETE_ENTITY");
+    assert_eq!(autosave.args, [SlotArg::Literal(0x1f)]);
 
     // A slot that has a native needs all of it.
     let raw = raw.replacen("id = \"0x42E65B68B32C7387\"", "id = \"to measure\"", 1);
@@ -107,9 +113,17 @@ fn rejects_natives_that_do_not_fit() {
         ("\"0x10100\", 0,", "\"0x10100\",", "spawn.template"),
         (
             "autosave = \"to measure\"",
-            "autosave = \"SAVE\"",
+            "autosave = [{ native = \"SAVE\", args = [] }]",
             "autosave",
         ),
+        (
+            "autosave = \"to measure\"",
+            "autosave = \"DELETE_ENTITY\"",
+            "suppression.autosave",
+        ),
+        // A value the slot does not have, and a cell too few for the native.
+        ("\"@hour\"", "\"@weather\"", "environment.set_time_of_day"),
+        ("\"@minute\", 0, 0]", "\"@minute\", 0]", "set_time_of_day"),
         (
             "max_arg_cells = 32",
             "max_arg_cells = 13",
@@ -117,8 +131,8 @@ fn rejects_natives_that_do_not_fit() {
         ),
         ("\"@heading\"", "\"@speed\"", "spawn.ped.template"),
         (
-            "0 = \"to measure\"",
-            "clear = \"to measure\"",
+            "0 = \"0x614A1F91\"",
+            "clear = \"0x614A1F91\"",
             "weather.clear",
         ),
     ] {

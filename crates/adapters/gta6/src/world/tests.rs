@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use sixm_game_api::fake::FakeGame;
 use sixm_game_api::{EntityKind, Heading, ModelKey};
@@ -326,4 +326,61 @@ fn health_is_a_whole_number_of_the_game() {
     let ped = World::ped(&game, PED).expect("it is there");
     assert_eq!(ped.health(), Ok(-1.0));
     assert_eq!(ped.set_health(149.6), Ok(()));
+}
+
+/// Every call of the natives `names`, with its cells.
+fn record(game: &Gta6Game<FakeProcess>, names: &[&'static str]) -> Arc<Mutex<Vec<Called>>> {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let state = &mut *game.shared.state();
+    for &name in names {
+        let seen = Arc::clone(&calls);
+        let call = move |_: &_, args: &mut [Cell], _: &mut [Cell]| {
+            seen.lock().expect("unpoisoned").push((name, args.to_vec()));
+        };
+        let natives = &mut state.invoker.process_mut().natives;
+        natives.insert(native_address(name), Box::new(call));
+    }
+    calls
+}
+
+type Called = (&'static str, Vec<Cell>);
+
+const ENVIRONMENT: [(&str, PlainNative); 2] = [
+    ("SET_CLOCK_TIME", |_, _| {}),
+    ("SET_WEATHER_TYPE", |_, _| {}),
+];
+
+#[test]
+fn environment_apply_passes_the_cells_of_the_build() {
+    let game = game(&ENVIRONMENT);
+    let calls = record(&game, &["SET_CLOCK_TIME", "SET_WEATHER_TYPE"]);
+    game.set_time_of_day(14 * 60 + 35).expect("measured");
+    game.set_weather(7).expect("measured");
+    assert_eq!(
+        *calls.lock().expect("unpoisoned"),
+        [
+            ("SET_CLOCK_TIME", vec![14, 35, 0, 0]),
+            ("SET_WEATHER_TYPE", vec![0xfa4d_667f, 1, 1, 1, 0, 1, 0]),
+        ]
+    );
+}
+
+#[test]
+fn environment_apply_refuses_before_any_call() {
+    let game = game(&ENVIRONMENT);
+    let calls = record(&game, &["SET_CLOCK_TIME", "SET_WEATHER_TYPE"]);
+    let error = Error::InvalidArgument("a minute past the end of the day");
+    assert_eq!(game.set_time_of_day(24 * 60), Err(error));
+    let error = Error::InvalidArgument("a weather this build does not name");
+    assert_eq!(game.set_weather(11), Err(error));
+    assert!(calls.lock().expect("unpoisoned").is_empty());
+}
+
+#[test]
+fn environment_apply_without_the_native_is_not_in_build() {
+    let game = game(&[]);
+    let native = "set_time_of_day";
+    assert_eq!(game.set_time_of_day(0), Err(Error::NotInBuild { native }));
+    let native = "set_weather";
+    assert_eq!(game.set_weather(0), Err(Error::NotInBuild { native }));
 }
