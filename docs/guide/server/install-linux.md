@@ -58,6 +58,15 @@ sudoedit /var/lib/sixm/server.cfg
 
 After a change, run `sudo systemctl restart sixm-server`.
 
+[Resources](resources.md) go into `/var/lib/sixm/resources`, and `server.cfg` says which of them start. For a
+resource in the folder `phone`:
+
+```bash
+sudo mkdir -p /var/lib/sixm/resources
+sudo cp -r phone /var/lib/sixm/resources/
+sudo chown -R sixm:sixm /var/lib/sixm/resources
+```
+
 ## Firewall
 
 Open port 30210 for UDP and TCP. [Network and ports](network.md) says why. With `ufw`:

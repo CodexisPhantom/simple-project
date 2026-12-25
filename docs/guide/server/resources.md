@@ -7,13 +7,7 @@ server, and often also on each player's computer. Who writes one reads the
 ## Install one
 
 1. Put the folder or the `.sixm` file into `resources`, in the folder of your config. On the Linux package that is
-   `/var/lib/sixm/resources`:
-
-```bash
-sudo mkdir -p /var/lib/sixm/resources
-sudo cp -r phone /var/lib/sixm/resources/
-sudo chown -R sixm:sixm /var/lib/sixm/resources
-```
+   `/var/lib/sixm/resources`: [the commands](install-linux.md#configure).
 
 2. Add a line to `server.cfg`:
 
