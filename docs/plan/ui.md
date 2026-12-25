@@ -395,8 +395,11 @@ function, taking the same two booleans.
   which SixM reimplements in Rust per [ADR-0003](decisions/0003-rust-only.md)). While captured, no
   game action fires: the player does not walk while typing in a page.
 - **Delivery.** `UiInput` is translated in `sixm-ui-cef` to `CefKeyEvent`, `CefMouseEvent`,
-  `SendMouseWheelEvent` and `ImeSetComposition`/`ImeCommitText`. Mouse coordinates are window client
-  pixels → CSS pixels of the focused page: divide by the device scale factor, subtract the page rect.
+  `SendMouseWheelEvent`. Mouse coordinates are window client pixels → CSS pixels of the focused page:
+  divide by the device scale factor, subtract the page rect. The helper adds the page's place back,
+  counts double clicks, keeps track of what is held, and turns a key into its letters with the layout
+  of the window in front. Composed text (input methods) is not passed on yet: nothing of the game
+  produces it. Every frame but the focused one is `inert`.
 - **Release.** Release happens on: the page calling `SetNuiFocus(false, false)`, the resource stopping,
   disconnection, the dev console opening, focus moving to another page, and the page being hidden or
   unloaded. `ui:focus_lost` tells a resource of each that its script did not ask for.
@@ -405,7 +408,9 @@ function, taking the same two booleans.
 - **Anti-lockout.** A page can hang, and a captured keyboard would then trap the player. Only the
   focused page itself renews the lease, every 1 s, from its own main thread; the host page does not
   renew for it. So a page that hangs stops renewing while the host page and the browser run on, and a
-  dead browser renews nothing either. The lease expires after 3 missed renewals: force release, log,
+  dead browser renews nothing either. The helper asks the focused frame twice a second with a CEF
+  process message, which the frame's renderer answers on its main thread: script of a page can neither
+  see it nor answer it, and no script of the resource is needed. The lease expires after 3 missed renewals: force release, log,
   and `ui:focus_lost` to the resource. The backend raises `UiEvent::FocusRenewed` for what the page
   sends, and never in its place. Three seconds is three renewal periods, about 180 frame intervals at
   60 fps, so no slow frame can trip it.

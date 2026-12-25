@@ -330,6 +330,15 @@ impl UiService {
         if let Err(error) = self.backend.resize(viewport, scale) {
             tracing::warn!(%error, "the pages keep their size");
         }
+        // Each page fills the window, so each gets its new place.
+        for record in &self.records {
+            let (id, visible) = (record.page.id(), record.page.is_visible());
+            if record.page.is_materialized()
+                && let Err(error) = self.backend.set_visible(id, visible, self.area, 0)
+            {
+                tracing::warn!(page = %id, %error, "a page stays as it was");
+            }
+        }
     }
 
     /// Takes a message of a script for its page. A page that is about to load gets it then.

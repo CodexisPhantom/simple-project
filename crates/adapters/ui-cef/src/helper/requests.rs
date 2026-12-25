@@ -206,7 +206,7 @@ fn with_string(text: &str, with: impl FnOnce(&cef_string_t)) {
 }
 
 /// Runs `code` in the host page.
-fn run(code: &str) {
+pub(super) fn run(code: &str) {
     let Some(browser) = BROWSER.get() else {
         return;
     };
@@ -233,6 +233,11 @@ fn run(code: &str) {
 fn quoted(text: &str) -> String {
     // A JSON string is one of JavaScript.
     serde_json::Value::from(text).to_string()
+}
+
+/// The browser, from when its host page is there.
+pub(super) fn browser() -> Option<*mut cef_browser_t> {
+    BROWSER.get().map(|it| it.0)
 }
 
 /// Keeps the browser, whose host page is there. The reference stays.

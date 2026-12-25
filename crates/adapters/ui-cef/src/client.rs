@@ -16,7 +16,7 @@ use sixm_telemetry::{Clock, MonotonicUs};
 use sixm_ui::bridge::{CallbackError, reply};
 use sixm_ui::{
     CallbackName, CefInstallInfo, CssRect, CssSize, Error, PageDescriptor, PageFailure, PageId,
-    Payload, Result, TextureToken, UiBackend, UiConfig, UiEvent,
+    Payload, Result, TextureToken, UiBackend, UiConfig, UiEvent, UiInput,
 };
 use tracing::level_filters::LevelFilter;
 
@@ -165,6 +165,8 @@ pub struct CefBackend {
     clock: Arc<dyn Clock>,
     helper: Option<Helper>,
     pages: HashMap<u32, Page>,
+    /// The page that has the keyboard and the mouse.
+    focused: Option<u32>,
     packages: Packages,
     /// The size and scale of the picture, for a helper that starts.
     viewport: Option<(CssSize, f32)>,
@@ -192,6 +194,7 @@ impl CefBackend {
             clock,
             helper: None,
             pages: HashMap::new(),
+            focused: None,
             packages: Packages::default(),
             viewport: None,
             max_fps: config.max_fps,
@@ -241,6 +244,7 @@ impl CefBackend {
 
     fn forget(&mut self) {
         self.pages.clear();
+        self.focused = None;
         lock(&self.packages).clear();
         self.broken = None;
     }
@@ -299,6 +303,14 @@ impl CefBackend {
                     page: PageId::new(page),
                 });
             }
+            // Only of the page that has the focus now: an answer of the last one comes too late.
+            FromHelper::Renewed { page }
+                if self.focused == Some(page) && self.pages.contains_key(&page) =>
+            {
+                events.push(UiEvent::FocusRenewed {
+                    page: PageId::new(page),
+                });
+            }
             FromHelper::Callback {
                 request,
                 page,
@@ -314,7 +326,8 @@ impl CefBackend {
             FromHelper::Loaded { .. }
             | FromHelper::Failed { .. }
             | FromHelper::Crashed { .. }
-            | FromHelper::CpuPaint { .. } => {}
+            | FromHelper::CpuPaint { .. }
+            | FromHelper::Renewed { .. } => {}
         }
         Ok(())
     }
@@ -443,6 +456,9 @@ impl UiBackend for CefBackend {
     fn destroy_page(&mut self, page: PageId) -> Result<()> {
         let id = page.get();
         lock(&self.packages).remove(&id);
+        if self.focused == Some(id) {
+            self.focused = None;
+        }
         if self.pages.remove(&id).is_some() {
             self.tell(ToHelper::Destroy { page: id }, &[])?;
         }
@@ -481,6 +497,34 @@ impl UiBackend for CefBackend {
         self.tell(answer, body)?;
         if let Some(it) = self.pages.get_mut(&id) {
             it.questions.retain(|it| *it != seq);
+        }
+        Ok(())
+    }
+
+    fn set_focus(&mut self, page: Option<PageId>) -> Result<()> {
+        let page = page
+            .map(PageId::get)
+            .filter(|it| self.pages.contains_key(it));
+        self.focused = page;
+        let page = page.unwrap_or(0);
+        self.tell(ToHelper::Focus { page }, &[])
+    }
+
+    fn send_input(&mut self, page: PageId, input: UiInput) -> Result<()> {
+        let page = page.get();
+        // A page gets no input that it did not ask for (ui.md §7).
+        if self.focused != Some(page) {
+            return Ok(());
+        }
+        let bytes = wire::frame(&ToHelper::Input { page, input }, &[])
+            .map_err(|error| Error::Backend(error.to_string()))?;
+        if let Some(helper) = &self.helper {
+            // shortcut: a full queue loses the input and keeps the helper, which the game may flood
+            // with the mouse. A key that goes up may be among it; merge moves if that is ever seen.
+            let _ = helper.to.try_send(Outgoing {
+                bytes,
+                is_piece: false,
+            });
         }
         Ok(())
     }

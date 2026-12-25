@@ -643,6 +643,8 @@ fn the_pages_follow_a_resize_that_the_present_hook_reports() {
         },
         2.0,
     );
+    // Each page gets its new place.
+    assert_eq!(ui.did(), [Did::Show(page)]);
     ui.painted(page, 1);
     assert_eq!(ui.frame().viewport, PixelSize::new(1920, 1080));
     ui.service.frame_source().resized(PixelSize::new(1280, 720));

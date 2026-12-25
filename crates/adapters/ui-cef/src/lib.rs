@@ -25,6 +25,7 @@ pub mod config;
 pub mod error;
 #[cfg(windows)]
 pub mod helper;
+pub mod input;
 pub mod install;
 #[cfg(windows)]
 pub mod launch;

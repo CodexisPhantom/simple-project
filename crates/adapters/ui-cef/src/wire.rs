@@ -9,10 +9,11 @@ use std::io::{self, Read, Write};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sixm_ui::UiInput;
 
 /// The version of this conversation. The helper comes with the browser bundle and the client does
 /// not, so the two can differ: then the bundle has to be repaired.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 /// The most bytes of a header.
 pub const MAX_HEADER: usize = 16 * 1024;
 /// The most bytes after a header. A larger file goes in pieces.
@@ -89,6 +90,18 @@ pub enum ToHelper {
         /// The number of the texture.
         texture: u64,
     },
+    /// Gives a page the keyboard and the mouse.
+    Focus {
+        /// The page. 0: none.
+        page: u32,
+    },
+    /// What the player did, for the page that has the focus.
+    Input {
+        /// The page.
+        page: u32,
+        /// In CSS pixels of the page.
+        input: UiInput,
+    },
     /// Most paints in a second from now on.
     FrameRate {
         /// Paints.
@@ -122,7 +135,7 @@ pub enum FromHelper {
         /// [`PROTOCOL`] of the helper.
         protocol: u32,
     },
-    /// It still works. Once a second.
+    /// It still works. Twice a second.
     Alive,
     /// A page has loaded. Page 0 is the host page.
     Loaded {
@@ -138,6 +151,12 @@ pub enum FromHelper {
     },
     /// The renderer of a page is gone.
     Crashed {
+        /// The page.
+        page: u32,
+    },
+    /// The page that has the focus answers: its renderer's main thread took a message of the helper
+    /// and answered it, which script of a page cannot do in its place.
+    Renewed {
         /// The page.
         page: u32,
     },

@@ -16,6 +16,11 @@ window.sixm = {
     const it = { frame, held: [] };
     // No way to the top of the browser, which every page shares, and no windows or downloads.
     frame.sandbox = 'allow-scripts allow-same-origin allow-forms';
+    // By this name the helper asks the frame whether it answers.
+    frame.name = 'p' + page;
+    // Nothing is seen or takes input before the client says so.
+    frame.style.visibility = 'hidden';
+    frame.inert = true;
     frame.src = url;
     frame.onload = () => {
       const held = it.held;
@@ -24,6 +29,25 @@ window.sixm = {
     };
     pages.set(page, it);
     document.body.appendChild(frame);
+  },
+  show(page, visible, x, y, width, height, z) {
+    const style = pages.get(page)?.frame.style;
+    if (!style) return;
+    Object.assign(style, {
+      visibility: visible ? 'visible' : 'hidden',
+      left: x + 'px',
+      top: y + 'px',
+      width: width + 'px',
+      height: height + 'px',
+      zIndex: z,
+    });
+  },
+  // Every other frame is inert: it gets no input and cannot take the focus.
+  focus(page) {
+    for (const [number, it] of pages) it.frame.inert = number !== page;
+    const it = pages.get(page);
+    if (it) it.frame.focus();
+    else document.activeElement?.blur();
   },
   destroy(page) {
     pages.get(page)?.frame.remove();
