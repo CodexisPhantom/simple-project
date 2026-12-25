@@ -1,0 +1,4 @@
+name = "SixM"
+version = "0.1.0"
+library = "libsixm_client_pengvin.so"
+enabled = true
