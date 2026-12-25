@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{Once, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::ser::Serialize;
@@ -412,16 +412,19 @@ fn is_command(line: &[u8], exe_name: &str) -> bool {
         && argument.is_none_or(|it| words.next() == Some(it))
 }
 
-/// How long what was started has to end by itself, so that a script can put back what it changed.
-const GRACE: Duration = Duration::from_secs(3);
+/// How often to look whether what was started has ended. It gets about three seconds by itself, so
+/// that a script can put back what it changed.
+const LOOKS: u32 = 60;
 
 /// Ends `child` and every process that came of it. A script starts Proton, and Wine has processes
 /// that cut loose from their parents, so they are told by the variable that all of them inherit.
 pub(crate) fn end(child: &mut Child) -> io::Result<()> {
     let mark = format!("{STARTED_VARIABLE}={}", std::process::id());
     signal("TERM", &marked(&mark)?)?;
-    let asked = Instant::now();
-    while !marked(&mark)?.is_empty() && asked.elapsed() < GRACE {
+    for _ in 0..LOOKS {
+        if marked(&mark)?.is_empty() {
+            break;
+        }
         thread::sleep(Duration::from_millis(50));
     }
     signal("KILL", &marked(&mark)?)?;

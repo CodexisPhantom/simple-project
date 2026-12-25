@@ -262,9 +262,10 @@ fn ending_a_start_reaches_what_left_its_group_and_nothing_else() {
         .args(["-c", script])
         .env(STARTED_VARIABLE, std::process::id().to_string());
     let mut child = command.spawn().expect("sh");
-    let since = Instant::now();
+    let mut looks = 0;
     while mark().len() < 3 {
-        assert!(since.elapsed() < Duration::from_secs(10), "{:?}", mark());
+        looks += 1;
+        assert!(looks < 1000, "{:?}", mark());
         thread::sleep(Duration::from_millis(10));
     }
     end(&mut child).expect("ended");
