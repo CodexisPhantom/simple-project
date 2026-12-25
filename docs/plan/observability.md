@@ -222,11 +222,13 @@ then let the process die.
 ### 3.2 The vectored handler
 
 `sixm-host::crash::vectored` installs `AddVectoredExceptionHandler(1, handler)` from the worker
-thread once the game image is found. The handler:
+thread once the game image is found, and an unhandled-exception filter with it. The handler:
 
 1. ignores exceptions ours is not about (`EXCEPTION_BREAKPOINT` from a debugger, C++ exceptions in
    the layer: `ExceptionCode` not in `{ACCESS_VIOLATION, ILLEGAL_INSTRUCTION, STACK_OVERFLOW,
-   PRIV_INSTRUCTION, INT_DIVIDE_BY_ZERO, IN_PAGE_ERROR}`);
+   PRIV_INSTRUCTION, INT_DIVIDE_BY_ZERO, IN_PAGE_ERROR}`), and every fault whose address is
+   outside SixM's own module. It returns `EXCEPTION_CONTINUE_SEARCH` for them without a log, an
+   allocation, a lock or a mark: the layers recover some of their own faults (ADR-0020);
 2. records the active faulting thread id and the crash thread id, and sets `CRASHED: AtomicBool`
    so a second fault cannot start a second dump; a second fault on another thread waits for the
    in-progress crash thread (bounded at **5 s**) and then terminates, while a re-entrant fault on
@@ -238,7 +240,21 @@ thread once the game image is found. The handler:
 5. ends in `TerminateProcess(GetCurrentProcess(), ExceptionCode)` — always. Early returns of
    `EXCEPTION_CONTINUE_SEARCH` are only for exceptions ours is not about (step 1) and re-entrant
    faults on the active faulting thread or the crash thread itself (step 2). We never resume after
-   a fault in game code (ADR-0020).
+   a fault (ADR-0020).
+
+The unhandled-exception filter takes the faults outside our module that nobody handled or caught.
+It does steps 2 to 4 for them, then calls the filter that was set before it, if any, and returns
+that one's answer, else `EXCEPTION_CONTINUE_SEARCH`. It never resumes by itself. Disarming puts
+the old filter back only if ours is still the current one. Limits:
+
+- A filter that the layer or the game sets after ours replaces ours: no record and no dump for a
+  fault outside our module, unless theirs calls the one before. SixM does not hook
+  `SetUnhandledExceptionFilter`.
+- A call from SixM into the game that faults has its address in the game: it is a fault outside
+  our module, and so is one in a detour trampoline.
+- A filter before ours that recovers (`EXCEPTION_CONTINUE_EXECUTION`) leaves the record of a fault
+  that the game survived, and a later fault gets none.
+- None of this was tried in the game.
 
 What is safe inside the handler, exhaustively: reads of `static` atomics and the preallocated
 buffer, `WriteFile`, `FlushFileBuffers` on the pre-opened crash-record handle, `SetEvent`,

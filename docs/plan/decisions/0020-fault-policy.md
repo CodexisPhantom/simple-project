@@ -1,7 +1,8 @@
 # ADR-0020: Prevent faults in game memory, never resume after one
 
 ## Status
-Accepted (pending M1 spikes 2, 4, 5)
+Accepted (pending M1 spikes 2, 4, 5). Amended 2026-12-25 (#504): the vectored handler acts on
+faults in SixM's own module only.
 
 ## Context
 ViceHook and Kerosene wrap native calls and pointer reads in SEH
@@ -16,10 +17,22 @@ behaviour. Answers Q9 in `docs/bootstrap/answers-A.md`.
   `DOES_ENTITY_EXIST` (or the build's equivalent) before use.
 - A vectored exception handler in `sixm-host` writes a minidump and a log line, then lets the
   process crash. SixM never resumes execution after an access violation in game code.
+- The handler acts only when the fault address is inside SixM's own module. Every other fault it
+  passes on at once. An unhandled-exception filter of SixM records those that nobody handled, the
+  same way, then calls the filter that was there before.
+- SixM does not stop others from recovering their own faults. The layers do, in handlers that come
+  after ours: they emulate console and AMD-only instructions, and catch faults that they expect.
+  Ending the process at the first chance killed a game that would have gone on.
 
 ## Consequences
 - A bad pointer chain becomes a logged `Err`, not a crash; an unexpected native fault is a crash
-  with a dump ([observability.md](../observability.md)).
+  ([observability.md](../observability.md)).
+- A call from SixM into the game that faults has its address in the game, so it counts as a fault
+  outside our module. So does a fault in code that SixM wrote into memory of its own, such as a
+  detour trampoline.
+- When the layer or the game sets its own unhandled-exception filter after ours, ours is not called
+  and there is no SixM dump for a fault outside our module. SixM does not hook
+  `SetUnhandledExceptionFilter` to prevent this.
 
 ## Alternatives rejected
 - `IsBadReadPtr`: racy, consumes guard pages, deprecated.
