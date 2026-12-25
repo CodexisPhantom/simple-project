@@ -17,10 +17,10 @@ Terms used here, and nowhere else in the plan with another meaning:
 
 ```mermaid
 flowchart LR
-  subgraph Game["game process: sixm-client.dll"]
+  subgraph Game["game process: sixm-client.dll, no CEF"]
     Host["sixm-host<br/>present hook + input hook<br/>D3D12 composite"]
     Core["sixm-client-core<br/>sixm-ui facade: pages, focus, bridge"]
-    Backend["sixm-ui-cef<br/>libcef.dll loaded by full path"]
+    Backend["sixm-ui-cef<br/>the client's end of the channel"]
     Device["the layer's D3D12 device<br/>and command queue"]
     Host --> Device
     Backend -- "TextureToken (u64)" --> Host
@@ -28,15 +28,27 @@ flowchart LR
     Backend -- "UiEvent" --> Core
     Host -- "UiInput" --> Core
   end
-  Backend -- "browser_subprocess_path" --> Helper["sixm-ui-helper.exe<br/>renderer / GPU / utility"]
+  subgraph Helper["sixm-ui-helper.exe"]
+    Browser["CEF's browser process<br/>sixm-ui-helper.dll, libcef.dll"]
+  end
+  Backend <-- "two anonymous pipes" --> Browser
+  Browser --> Sandboxed["CEF's renderer, GPU and utility processes<br/>in Chromium's sandbox"]
   Cache["resource package in the client cache<br/>(sixm-resources)"] -- "files" --> Backend
 ```
 
-Three kinds of process exist while UI is live: the game process (Chromium's browser side plus CEF's
-own allocations), CEF's subprocesses — one renderer per materialized page, one GPU process, utility
-processes — all launched from `sixm-ui-helper.exe`, and nothing else. The helper is never colocated
-with `sixm-client.dll`: it lives in the CEF folder (§8), because the layer loads every `.dll` in its
-mods folders (`third_party/larp/apps/larp/src/mods.rs:391`, R7).
+The browser runs in a program of its own, so that Chromium's sandbox can be on
+([ADR-0010](decisions/0010-in-game-ui.md)). Three kinds of process exist while UI is live: the game
+process, which holds only the client's end of the channel; the helper, which is CEF's browser process;
+and CEF's subprocesses — one renderer per materialized page, one GPU process, utility processes — all
+started from the same program. The helper is never colocated with `sixm-client.dll`: it lives in the
+CEF folder (§8), because the layer loads every `.dll` in its mods folders
+(`third_party/larp/apps/larp/src/mods.rs:391`, R7).
+
+The sandbox holds the renderers, and to a lesser degree the GPU process. The helper's browser process
+is **not** sandboxed: it runs with the player's rights. "A page cannot reach the computer" holds for a
+page that takes over its renderer; one that goes on to take over the browser process can do what any
+program of that user can, which includes opening the game's process. What the channel keeps from it is
+in §8.
 
 Nothing in the game process creates a D3D12 device. The device, queue and swap chain always belong to
 the layer ([ADR-0019](decisions/0019-present-hook.md)).
@@ -48,7 +60,7 @@ page (`https://app.sixm/…`, shipped with SixM, not part of any resource; the l
 Each materialized UI page
 is a full-viewport `<iframe>` inside that host page, created and positioned by the host script through
 `postMessage`. Reason: D10 fixes one browser with one isolated frame per resource; a browser per page
-would multiply the browser-side allocation in the game process and break the D15 headroom.
+would multiply the browser-side allocation and break the D15 headroom.
 
 **Origin.** A UI page is loaded from `https://<resource>.sixm/`, where `<resource>` is the resource
 name. The request handler intercepts every request whose host ends in `.sixm` and serves it from the
@@ -97,10 +109,12 @@ the initial split in §8 four pages fit, and spike 8 replaces the split with a m
 
 ## 3. Off-screen rendering
 
-`CefSettings` (set once, §8): `windowless_rendering_enabled = 1`, `shared_texture_enabled = 1`,
-`multi_threaded_message_loop = 1`, `browser_subprocess_path = <install>/sixm-ui-helper.exe`,
-`no_sandbox` decided by spike 12, `log_severity` from the client's log level, and a cache path under
-`%LOCALAPPDATA%\SixM\cache\cef\<version>\`.
+`CefSettings`, set once by each helper process (§8): `windowless_rendering_enabled = 1`,
+`multi_threaded_message_loop = 1`, `no_sandbox = 0`, `command_line_args_disabled = 1` so that no
+Chromium switch from outside counts, no `browser_subprocess_path` (with the sandbox the subprocesses
+must be the same program), no remote debugging port in a release build, `log_severity` from the
+client's log level, and a cache path under `%LOCALAPPDATA%\SixM\cache\cef\<version>\`. The page's window
+has `shared_texture_enabled`.
 
 `shared_texture_enabled` gives `OnAcceleratedPaint` with a shared texture handle per paint. That is
 the only paint path SixM uses; D10 rejects a CPU copy for the composite. The render handler still
@@ -109,10 +123,26 @@ records a counter and logs once per second, and the pixels are dropped. If spike
 resource needs and only CPU paint provides it, the decision returns to
 [ADR-0010](decisions/0010-in-game-ui.md) rather than a CPU path being added quietly.
 
-Each `OnAcceleratedPaint` does O(1) work: it copies the handle, the texture size and the paint
-sequence number into the page's single-slot handoff, drops the previous slot value if it was never
-consumed, and returns. It opens no device resource: the CEF callback thread must never touch the
-game's device or block. Opening, caching and fencing are in §4.
+CEF's texture is valid only during the callback, so the helper copies it into textures of its own,
+and the client reads those across the two processes:
+
+- D3D11 textures with `MISC_SHARED_NTHANDLE | MISC_SHARED` and no keyed mutex, `B8G8R8A8_UNORM` or
+  `R8G8B8A8_UNORM`, one mip, one sample, `BIND_SHADER_RESOURCE`.
+- Two per page. A texture keeps its number for its whole life; another size means new textures with new
+  numbers. The client duplicates each handle once, checks it, and is the only one that closes its copy.
+- The copy happens inside `OnAcceleratedPaint`. The paint is announced only after the copy has finished
+  on the GPU (`Flush` and `D3D11_QUERY_EVENT`, waited for in the helper with a time limit, never in the
+  client).
+- The helper never writes into a texture that the game may still read. The client says "released" with
+  the number (`UiBackend::release_texture`), from its worker and never from the present thread, once
+  its composite fence has passed and a newer paint replaced the texture, or at once for one that was
+  never shown.
+- Both textures busy: the helper drops the paint, keeps that the page is dirty, and calls
+  `Invalidate(PET_VIEW)` at the next release, so the last state of a page always arrives and there is no
+  third texture.
+- The number in a release is not trusted: one the helper does not know, or that is free, is ignored.
+
+Neither side waits in the present hook. Opening, caching and fencing on the client's side are in §4.
 
 ## 4. Composite in the present hook
 
@@ -396,38 +426,36 @@ State machine, per client process:
 ```mermaid
 stateDiagram-v2
   Dormant --> Starting: a resource uses its page for the first time
-  Starting --> Running: CefInitialize + host page loaded
-  Starting --> Failed: install missing, init error, helper exits
+  Starting --> Running: helper started, host page loaded
+  Starting --> Failed: install missing, sandbox cannot start, helper ends
   Starting --> Failed: host page not loaded after 10 s
   Running --> Running: page shown, hidden, created, destroyed
-  Running --> Starting: host page crashed, first time in the crash window
-  Running --> Failed: host page crashed again
+  Running --> Starting: host page crashed or helper ended, first time in the crash window
+  Running --> Failed: and again
   Running --> Draining: disconnect, or last page gone for idle_shutdown_secs
   Draining --> Starting: a page is needed again, the host page loads anew
   Failed --> Failed: logged once, UI unavailable for the session
 ```
 
-- **Dormant** is the normal state: no `libcef.dll`, no helper, no memory. A client that never connects,
-  and a server with no UI, pay nothing (D10).
-- **Starting** loads the library by full path, calls `CefInitialize` once, creates the request
-  context and the host page. `sixm-ui` allows 10 s for it (initial; two orders of magnitude above the
-  expected cold start, which spike 8 measures) and then reports **Failed**: the client keeps running,
-  resources with `ui_page` still start, and `SendNUIMessage` becomes a logged no-op.
-- **Draining** destroys every iframe and the host page, destroys the request context, drops the
-  texture cache and tells scripting `ui:unavailable`. It does **not** call `CefShutdown`:
-  `CefInitialize`/`CefShutdown` are once-per-process, and D1's exit test disconnects and rejoins in
-  one session. `CefShutdown` runs once, from SixM's own UI thread, when the client stops or the
-  process exits — never from `DllMain`, which only signals the worker (spike 1's rule).
+- **Dormant** is the normal state: no helper process, no memory. A client that never connects, and a
+  server with no UI, pay nothing (D10).
+- **Starting** starts the helper, which initializes CEF and loads the host page. The call returns at
+  once; checking and starting happen on a thread of their own. `sixm-ui` allows 10 s for it (initial;
+  two orders of magnitude above the expected cold start, which spike 8 measures) and then reports
+  **Failed**: the client keeps running, resources with `ui_page` still start, and `SendNUIMessage`
+  becomes a logged no-op.
+- **Draining** ends the helper process and tells scripting `ui:unavailable`. All the browser's memory
+  goes with the process, and the next page starts a new one.
 - **Page cap and eviction**: §2.
 
 Process model and the D15 budget:
 
 | Process | Exists | Initial memory share of the 250 MB envelope |
 |---|---|---|
-| game process (browser side) | while CEF is initialized | ≤ 50 MB |
-| CEF GPU process | while CEF is initialized | ≤ 100 MB |
+| helper (CEF's browser process) | while the helper runs | ≤ 50 MB |
+| CEF GPU process | while the helper runs | ≤ 100 MB |
 | one renderer per materialized page | per page, at most `max_pages` = 4 | ≤ 40 MB each |
-| CEF utility process | while CEF is initialized | ≤ 10 MB |
+| CEF utility process | while the helper runs | ≤ 10 MB |
 
 The shares are a split of the D15 total (250 MB, [ADR-0015](decisions/0015-performance-budgets.md)),
 not measurements; spike 8 measures each and replaces the table, and if the sum at four pages exceeds
@@ -435,10 +463,11 @@ not measurements; spike 8 measures each and replaces the table, and if the sum a
 working set in its in-game counters, so the budget is observable in a normal session, not only in a
 bench.
 
-A crashed helper (any CEF subprocess) is not fatal: CEF reports the child exit, the affected page is
+A crashed CEF subprocess is not fatal: CEF reports the child exit, the affected page is
 reloaded once, a second crash within `page_crash_window_secs` (60, initial) marks that page **Failed**
 until its resource restarts and logs, and other pages keep working. The host page follows the same rule,
-and when it fails there is no UI for the session. The game process is never restarted for a UI fault.
+and when it fails there is no UI for the session. A helper that ends, hangs or talks nonsense counts
+as a crash of the host page. The game process is never restarted for a UI fault.
 
 What scripts hear of all this, each event for the resource whose page it is:
 
@@ -452,6 +481,38 @@ What scripts hear of all this, each event for the resource whose page it is:
 
 A message for a page that is shown but not loaded yet waits for it, at most 64 of them. After **Failed**
 a message is dropped without an error, so a script need not check first.
+
+### The helper and its channel
+
+The client starts `sixm-ui-helper.exe` from the bundle. It is CEF's `bootstrap.exe` under that name;
+it loads `sixm-ui-helper.dll` next to it and calls `RunWinMain`, which is how CEF's sandbox has to be
+set up. The two are both unsigned or both signed with the same certificate (CEF refuses a mix). The
+start is in one place (`Launch` in `sixm-ui-cef`): whether a layer lets the client start a program is
+something only the game shows, and if it does not, the launcher starts the helper.
+
+- **What the helper inherits:** exactly the two pipe ends, named in a handle list
+  (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), which it makes non-inheritable at once. It gets an
+  environment block the client builds, not the game's, because Chromium reads variables.
+- **Its life:** started suspended into a job with `KILL_ON_JOB_CLOSE` and no other limit (Chromium
+  puts its own processes into jobs nested in it). The handle of the job is not inheritable and is
+  closed only with the backend, so the helper ends with the game, also after a crash.
+- **Frames:** the length of the header, the length of the body, a JSON header of at most 16 KiB, a
+  body of at most 1 MiB. Both lengths are checked before anything is allocated. A header of an unknown
+  kind ends the connection. Both sides name their protocol number first; they can differ, since the
+  helper comes with the CEF bundle.
+- **Time:** the helper says each second that it works. It is ended after 5 s of silence, or if the
+  host page is not there after 10 s.
+- **The game never waits.** Both directions go through bounded queues and threads of their own. A
+  helper that does not read is ended.
+- **Nothing it says is believed.** A frame that does not fit ends the helper; what a page chose (a
+  callback's name, its length, how many are open) is refused to the page. Only a question of a page
+  has a body, and no more of it is kept than the message limit.
+- **Files:** the helper asks by page and path. The client serves only what that page's manifest
+  declares, and sends bytes: the helper gets no path into the client's cache.
+- **Pictures:** the client duplicates the texture handle out of the helper (it holds the helper's
+  process handle). The helper never gets a handle to the game.
+- **No fallback.** If the sandbox cannot start, there are no pages, and the log and `ui:unavailable`
+  say why. There is no switch that turns it off.
 
 Install layout, outside every mods folder (R7):
 
@@ -477,9 +538,8 @@ Install layout, outside every mods folder (R7):
   client takes the newest folder that is at least that: CEF keeps the API of an older version in its
   newer libraries, so a newer CEF reaches players without a new client. The folder is per version so an
   update never breaks a process that already loaded the old files, and so a rollback is deleting one.
-- `libcef.dll` and `chrome_elf.dll` are loaded by full path (`LoadLibraryExW` with
-  `LOAD_WITH_ALTERED_SEARCH_PATH` through the cef-rs library loader), never through the default
-  search order. Nothing is written into `%LOCALAPPDATA%\larp\mods` except `sixm-client.dll` itself,
+- The helper loads `libcef.dll` by full path (`LoadLibraryExW` with
+  `LOAD_WITH_ALTERED_SEARCH_PATH`), never through the default search order. Nothing is written into `%LOCALAPPDATA%\larp\mods` except `sixm-client.dll` itself,
   because the layer loads every `.dll` it finds there
   (`third_party/larp/apps/larp/src/mods.rs:391`).
 - `version.txt` is the install receipt, written last by whoever installed the bundle and checked
@@ -531,7 +591,8 @@ pipeline; it creates no device and no window, because
 [ADR-0019](decisions/0019-present-hook.md) forbids a device created before the layer's.
 
 **Proton** (Q6, R6): the loader, quinn and the present hook are expected to work; whether CEF's
-shared textures can be opened on vkd3d-proton's device is not known. M1 spike 12 repeats spike 8's
+sandbox starts under Wine, and whether its shared textures can be opened on vkd3d-proton's device, is
+not known. Without the sandbox there are no pages (§8). M1 spike 12 repeats spike 8's
 checks under the larp Proton release. If shared textures fail there, the Linux client ships without
 in-game UI in v1: `ui.available = false`, pages are not materialized, `SendNUIMessage` is a logged
 no-op, and no CPU-copy fallback is added (D10). The client otherwise behaves identically.
@@ -553,6 +614,8 @@ no-op, and no CPU-copy fallback is added (D10). The client otherwise behaves ide
   before the allowlist check (§2), so traversal never reaches the package store.
 - No page gets a handle to the game, a native, or another resource's origin. The bridge is the only
   channel, and it is typed, sized and rate-limited (§6).
+- The browser runs outside the game, with Chromium's sandbox on, and the client checks everything that
+  comes from it (§1, §8).
 
 ## 11. Internationalisation and accessibility
 
@@ -639,23 +702,19 @@ crates/adapters/ui-cef/
   src/
     lib.rs          crate doc, mod lines, pub use
     error.rs        Error and Result<T>
-    config.rs       CefConfig: settings that are not UiConfig (paths, log severity, sandbox)
-    install.rs      CefInstall: the §8 layout, version.txt check, full-path library load
-    library.rs      the cef-rs library handle and process-wide initialize/shutdown ordering
-    app.rs          CefApp: schemes, request context creation, browser process wiring
-    helper.rs       run_helper_process(): the helper's only entry, called from the app crate
-    browser.rs      the one CefBrowser and its host page
-    frame.rs        one iframe per UI page: creation, rect, visibility, load, reload
-    handler/
-      render.rs     GetViewRect, OnAcceleratedPaint, OnPaint (counted, dropped), WasResized
-      navigation.rs LoadError, console messages routed to tracing, crash reporting
-      request.rs    the .sixm resource handler: path rules, types, /__callback, default deny
-      life.rs       LifeSpanHandler: page/iframe lifecycle events
-    shared_texture.rs  TextureToken allocation and validity bookkeeping (no device access)
-    input.rs        UiInput → CefKeyEvent / CefMouseEvent / IME
+    install.rs      the §8 layout, version.txt check, cef-status.toml
+    wire.rs         the frames between the client and the helper, their limits
+    client.rs       CefBackend: the client's end of the channel, plain Rust
+    config.rs       what of UiConfig and the log level goes to the helper
+    launch.rs       starts the helper on Windows: handle list, environment, job
+    helper/         the helper's side: CEF's loader, settings, browser, host page, one iframe per
+                    page, the request handler, render handler, shared textures, input
   tests/
+    install.rs      what a bundle has to be
+    helper.rs       CefBackend against a helper that works, dies, hangs or talks nonsense
     request.rs      path normalization and file allowlist against a fake package
     origin.rs       resource name → host label, and the pack-time rejection rule
+  fuzz/             the frames a helper may send
 ```
 
 `apps/ui-helper` — package `sixm-ui-helper`, no logic:
@@ -663,7 +722,7 @@ crates/adapters/ui-cef/
 ```text
 apps/ui-helper/
   Cargo.toml
-  src/main.rs       #![cfg(windows)]; ExitCode from sixm_ui_cef::run_helper_process()
+  src/lib.rs        #![cfg(windows)]; exports RunWinMain, calls into sixm_ui_cef
 ```
 
 `crates/adapters/host` — the present and input parts this document owns (the rest of the crate is
@@ -684,7 +743,7 @@ crates/adapters/host/src/
 ```
 
 `apps/client/src/lib.rs` wires them: `sixm_host::worker` installs the hooks, builds
-`sixm_ui_cef::CefBackend`, and hands `sixm_ui::UiService` to `sixm_client_core`.
+`sixm_ui_cef::CefBackend` with the launcher of the helper and the verified packages, and hands `sixm_ui::UiService` to `sixm_client_core`.
 
 ### 2. Public interfaces
 
@@ -807,7 +866,7 @@ Bridge envelope: §6, one table, both directions, 54 + `len(resource)` bytes of 
 | `dev` | `bool` | developer mode: `no-store` caching, reload on change |
 
 Install layout and config: §8. Two facts the client asserts before starting: the bundle is whole and
-new enough (§8), and the helper is next to `libcef.dll`.
+new enough (§8), and the helper is next to `libcef.dll`. The channel to the helper: §8.
 
 In the game process, the memory the UI adds is: one `CompositeFrame` (under 1 KiB: a header plus
 `MAX_QUADS` = 8 quads of 64 B each; the cap is 2 × `max_pages`, so a double-buffered handoff never
@@ -824,22 +883,22 @@ counted in §8.
    with `ui_page` calls nothing yet.
 2. The client tells `UiService` of a resource when its script first uses the page. As long as none
    does: **Dormant**, no library loaded.
-3. `UiService` → `Starting`: check install, load `libcef.dll` by full path, `CefInitialize` once,
-   create the request context with the default-deny handler, create the host page.
+3. `UiService` → `Starting`: check install, start the helper. It loads `libcef.dll` by full path,
+   initializes CEF, creates the request context with the default-deny handler and the host page.
 4. Host page `PageLoaded` → **Running**. The resource's page is not materialized until the script
    asks (§2).
 5. First `SetNuiPageVisible(true)`: create the iframe at `https://<resource>.sixm/<page>`, request the
    file through the handler, size it, mark the page visible.
 6. Failure: install missing → `Starting → Failed`, `ui:unavailable` to scripting, one log line; a
-   missing file → that page `Failed` with 404 detail while CEF stays **Running**.
+   missing file → that page `Failed` with 404 detail while the helper stays **Running**.
 
 **A UI message round trip.**
 
 1. Client script calls `SendNUIMessage(value)` during its tick. `sixm-scripting` serializes the
    Lua value to JSON against the manifest schema.
 2. `UiService` checks direction, size (§6), rate. Over limit: drop, count, maybe overload event, done.
-3. `Bridge` wraps it in the envelope with the next `seq`, `CefBackend` posts it to the browser's UI
-   thread, and the host script dispatches `postMessage` with the target origin `https://<resource>.sixm`.
+3. `Bridge` wraps it in the envelope with the next `seq`, `CefBackend` sends it to the helper, and
+   the host script dispatches `postMessage` with the target origin `https://<resource>.sixm`.
 4. The page's listener runs; it may answer with
    `fetch('https://<resource>.sixm/__callback/<name>', {method:'POST', body: json})`.
 5. The request handler validates direction, `name` against `callbacks`, size, depth, rate; enqueues
@@ -874,7 +933,8 @@ counted in §8.
    `ui:page_crashed` so it can resend state).
 3. A second crash of the same page within 60 s (initial) marks it `Failed` until its resource restarts: its
    iframe is replaced by nothing, `ui:page_failed` fires, the log carries the exit code.
-4. The composite keeps working for other pages; the game process is untouched. If the exit was the
+4. The composite keeps working for other pages; the game process is untouched. If the helper itself
+   ended, the client says the host page crashed and starts another one. If the exit was the
    GPU process, the composite stops drawing until a paint arrives again and logs once.
 
 **Swap-chain re-creation.**
@@ -906,19 +966,19 @@ counted in §8.
 | # | Step | Milestone | Size |
 |---|---|---|---|
 | 1 | Spike 7 harness: detour `dxgi.dll` functions, draw one quad from a file texture, measure with PresentMon | M1 spike 7 | M |
-| 2 | Spike 8: install layout, full-path `libcef.dll`, helper as `browser_subprocess_path`, one test page via `OnAcceleratedPaint`, open the handle on the game's device, composite it | M1 spike 8 | M |
+| 2 | Spike 8: install layout, full-path `libcef.dll`, the helper started from the game, one test page via `OnAcceleratedPaint`, open the handle on the game's device, composite it | M1 spike 8 | M |
 | 3 | Spike 8 measurements: per-present cost, per-process memory, paint rate, idle retention after `Draining`, keyed-mutex or fence behaviour | M1 spike 8 | S |
 | 4 | Spike 9: input hook capture/release; enumerate the polling APIs the game uses | M1 spike 9 | M |
 | 5 | `sixm-ui`: `error.rs`, `config.rs`, `page.rs`, `frame.rs`, the `UiBackend` trait, and a mock backend; unit tests | M7 | S |
-| 6 | `sixm-ui-cef`: `install.rs` (layout, `version.txt` check, `cef-status.toml` write on failure, §8), `library.rs`, `app.rs`, `helper.rs`, `apps/ui-helper`; process starts and exits cleanly | M7 | M |
-| 7 | `sixm-ui-cef`: `handler/request.rs` with path rules, allowlist, content types, `/__callback`, default deny; unit tests against a fake package | M7 | M |
-| 8 | `sixm-ui-cef`: `browser.rs` + `frame.rs`, origin per resource, iframe lifecycle, visibility, rects | M7 | M |
-| 9 | `sixm-ui-cef`: `handler/render.rs` + `shared_texture.rs`, verified against spike 8's findings | M7 | M |
+| 6 | `sixm-ui-cef`: `install.rs` (layout, `version.txt` check, `cef-status.toml` write on failure, §8), `wire.rs`, `client.rs`, `launch.rs`, `helper/`, `apps/ui-helper`; the helper starts with the sandbox and ends cleanly | M7 | M |
+| 7 | `sixm-ui-cef`: the request handler with path rules, allowlist, content types, `/__callback`, default deny; unit tests against a fake package | M7 | M |
+| 8 | `sixm-ui-cef`: browser and frames, origin per resource, iframe lifecycle, visibility, rects | M7 | M |
+| 9 | `sixm-ui-cef`: render handler and shared textures, verified against spike 8's findings | M7 | M |
 | 10 | `sixm-host/present/pipeline.rs` + `composite.rs`: quad, alpha states, scissor, cursor; in-game check | M7 | M |
 | 11 | `sixm-host/present/texture.rs`: open/cache/fence/LRU; bench and leak assertions | M7 | M |
 | 12 | `sixm-ui/bridge.rs` + `bridge/limits.rs` + `bridge/route.rs`; envelope tests, limit tests, bench | M7 | M |
 | 13 | WIT declarations for `SendNUIMessage`/`RegisterNUICallback`/`SetNuiFocus`/`SetNuiPageVisible` and the generated Lua stubs plus `.d.ts` (with [scripting.md](scripting.md)) | M7 (after M6 codegen) | M |
-| 14 | `sixm-ui/focus.rs` + `input.rs`, `sixm-host/input/capture.rs`, `sixm-ui-cef/input.rs`; in-game capture and release | M7 | M |
+| 14 | `sixm-ui/focus.rs` + `input.rs`, `sixm-host/input/capture.rs`, input in `sixm-ui-cef`; in-game capture and release | M7 | M |
 | 15 | `sixm-ui/lifecycle.rs`: the state machine, timeouts, page cap and eviction, `Draining` on disconnect | M7 | M |
 | 16 | `sixm-host/present/dev_tools.rs`: egui overlay behind `dev-tools` | M7 (dev only) | S |
 | 17 | Counters and profiler integration: paint rate per page, composite cost, CEF working sets, dropped CPU paints | M7 | S |
@@ -956,10 +1016,9 @@ counted in §8.
 | 8 | Can CEF's shared texture handle be opened on the game's D3D12 device (adapter, keyed mutex, fence)? | No | No UI on that configuration; if it is only Proton, §9's Linux-without-UI applies. If it fails on Windows too, D10 needs a new ADR |
 | 8 | Is `OnAcceleratedPaint` the only paint path the pages need? | Common widgets arrive as CPU paint | Return to [ADR-0010](decisions/0010-in-game-ui.md); do not add a CPU path silently |
 | 8 | Do cross-origin iframes in one browser with OSR give one renderer per resource? | No | One browser per resource behind the same `UiBackend`; §2's one-browser statement becomes a spike result to fold into D10 |
-| 8 | How much memory is retained while `Draining`? | Above the budget | `sixm-ui-helper` becomes the CEF browser process, textures handed to the game; new ADR, §8 changes |
-| 8 | Which CEF/cef-rs version exposes `OnAcceleratedPaint`, `SetWindowlessFrameRate`, the subprocess path and the full-path library loader? | Missing API | Blocked: the pinned version is chosen in the spike, before M7 step 6 |
+| 8 | Does the layer let the client start a program? | No | The launcher starts the helper; only `Launch` changes (§8) |
 | 9 | Which polling does the game read keys and mouse through, and can it be captured cleanly? | Raw input (`WM_INPUT`) must be handled too | Item 14 grows by the extra detour; §7's capture list follows the spike |
-| 12 | Do shared textures and the helper work under Proton (Q6)? | No | Linux client ships without in-game UI in v1 (§9), M10 note only |
+| 12 | Do the sandbox and shared textures work under Proton (Q6)? | No | Linux client ships without in-game UI in v1 (§9), M10 note only |
 
 ## Open questions
 
@@ -976,9 +1035,8 @@ counted in §8.
 4. Does one browser with cross-origin iframes under `--site-per-process` give one renderer per
    resource on the pinned CEF version, which is what D10's isolation needs inside one browser? Spike
    8.
-5. Is memory retained after all browsers are destroyed low enough that `CefShutdown` never being
-   called mid-process is acceptable (D1's disconnect-and-rejoin)? Spike 8. If not, the browser process
-   moves into `sixm-ui-helper` and needs an ADR.
+5. Does a layer let the client start a program? Only the game shows it. If not, the launcher starts
+   the helper (§8).
 6. Which APIs does the game poll for keyboard and mouse, and does it also read raw input
    (`WM_INPUT`), which would bypass a `GetAsyncKeyState` detour? Partially resolved by M1 spike 9:
    the capture list is `GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState` and `XInputGetState`
@@ -987,8 +1045,8 @@ counted in §8.
    environment).
 7. Does `CefInitialize` with `multi_threaded_message_loop = 1` work under Wine/Proton, or is an
    external message loop pumped from a SixM thread required? Spike 12 (extension of spike 8).
-8. Does Chromium's sandbox start under Wine/Proton, or does SixM need `no_sandbox` on Linux, and what
-   that means for the security section? Spike 12.
+8. Does Chromium's sandbox start under Wine/Proton? Without it Linux players have no pages, since
+   there is no switch that turns it off (§8). Spike 12.
 9. Does the layer or the game already set process DPI awareness (per-monitor v2), and is
    `GetDpiForWindow` therefore the right scale factor source for CEF? Spike 8.
 10. Does a hidden-but-loaded page keep its renderer alive in a way that breaks the 250 MB budget at

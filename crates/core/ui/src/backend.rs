@@ -262,7 +262,7 @@ pub struct Paint {
 pub trait UiBackend: Send {
     /// Starts the backend with `cfg` and optional CEF install information, and loads the host page.
     /// [`UiEvent::PageLoaded`] of [`PageId::HOST`] says when it has. Called again after
-    /// [`drain`](Self::drain) and after a crash of the host page: then the library is loaded already.
+    /// [`drain`](Self::drain) and after a crash of the host page. It never waits for the browser.
     fn start(&mut self, cfg: &UiConfig, install: Option<&CefInstallInfo>) -> Result<()>;
     /// Creates `page` from its descriptor. What is sent to it before it has loaded waits for that.
     fn create_page(&mut self, page: PageId, descriptor: &PageDescriptor) -> Result<()>;
@@ -296,8 +296,8 @@ pub trait UiBackend: Send {
     fn resize(&mut self, viewport: CssSize, scale: f32) -> Result<()>;
     /// Drains queued events into `out`, returning the number appended.
     fn drain_events(&mut self, out: &mut Vec<UiEvent>) -> Result<usize>;
-    /// Releases the host page, the request context and the textures, but not the library: a process
-    /// can load that only once.
+    /// Releases the host page, the request context and the textures. The browser runs in a process of
+    /// its own, which ends with this.
     fn drain(&mut self) -> Result<()>;
     /// Shuts the backend down, for good.
     fn shutdown(&mut self) -> Result<()>;

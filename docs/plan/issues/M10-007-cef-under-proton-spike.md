@@ -26,7 +26,7 @@ path is added (D10). So this spike has a defined answer for one of its two outco
 ## Scope
 
 - Run spike 8's checks under the larp Proton release: the CEF bundle outside the mods folder,
-  `libcef.dll` loaded by full path, `sixm-ui-helper` as `browser_subprocess_path`, one test page
+  `libcef.dll` loaded by full path, `sixm-ui-helper` started with its sandbox on, one test page
   through `OnAcceleratedPaint`, `OpenSharedHandle` on the device vkd3d-proton hands us, and the
   composite inside the present hook.
 - Measure, with spike 8's method so the numbers are comparable: composite cost per present, the sum

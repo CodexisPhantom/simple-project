@@ -1,0 +1,624 @@
+//! The side of the game: a [`UiBackend`] whose browser runs in another process (ui.md §1).
+//!
+//! Nothing that comes from there is believed. Every frame has a limit ([`crate::wire`]), a helper has
+//! a time to start and has to say each second that it still works, and one that hangs, dies or talks
+//! nonsense is ended, which costs the pages and never the game. No call of the backend waits for the
+//! helper: starting, reading and writing have threads of their own.
+
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use sixm_telemetry::{Clock, MonotonicUs};
+use sixm_ui::bridge::{CallbackError, reply};
+use sixm_ui::{
+    CallbackName, CefInstallInfo, CssRect, CssSize, Error, PageDescriptor, PageFailure, PageId,
+    Payload, Result, TextureToken, UiBackend, UiConfig, UiEvent,
+};
+use tracing::level_filters::LevelFilter;
+
+use crate::config::log_severity;
+use crate::wire::{self, FromHelper, MAX_BODY, PROTOCOL, ToHelper};
+
+/// How long a helper may take until its host page is there.
+const START_US: i64 = 10_000_000;
+/// How long a helper that started may say nothing. It says something each second.
+const SILENCE_US: i64 = 5_000_000;
+/// Frames that may wait in either direction. A helper that lags more is as good as dead.
+const QUEUE: usize = 256;
+/// Pieces of files that may wait to be written. The rest of the queue stays free for the game.
+const FILE_PIECES: usize = 8;
+/// Questions of one page that may wait for an answer.
+const MOST_QUESTIONS: usize = 64;
+/// The longest path a helper may ask for, and the most of its words that go into the log.
+const MOST_TEXT: usize = 512;
+
+/// Starts helpers. It runs on a thread of its own, so it may take its time.
+pub trait Launch: Send + Sync + 'static {
+    /// Checks the bundle and starts its helper.
+    fn launch(&self) -> io::Result<Connection>;
+}
+
+/// A helper that was started.
+pub struct Connection {
+    /// What it says.
+    pub from_helper: Box<dyn Read + Send>,
+    /// What it hears.
+    pub to_helper: Box<dyn Write + Send>,
+    /// Dropping it ends the helper and every process it started. Both streams then end.
+    pub process: Box<dyn Send>,
+}
+
+/// Where the bytes of the packages are. The client verified them; the helper never learns where they
+/// lie on disk.
+pub trait Files: Send + Sync + 'static {
+    /// A file of the package of `resource`, which the page of it declares.
+    fn read(&self, resource: &str, path: &str) -> Option<Vec<u8>>;
+}
+
+/// What a page may have served to it.
+struct Package {
+    resource: String,
+    files: Vec<String>,
+}
+
+type Packages = Arc<Mutex<HashMap<u32, Package>>>;
+
+/// What the reader of a helper hands to the game.
+enum Incoming {
+    Said(FromHelper, Vec<u8>),
+    /// The conversation is over, and why.
+    Gone(String),
+}
+
+enum Process {
+    Starting,
+    /// Held to be dropped: that ends the helper.
+    Runs {
+        _process: Box<dyn Send>,
+    },
+    Ended,
+}
+
+/// One helper. Dropping it ends it.
+struct Helper {
+    process: Arc<Mutex<Process>>,
+    to: SyncSender<(ToHelper, Vec<u8>)>,
+    from: Receiver<Incoming>,
+    /// When it was last heard of, and when it was started.
+    heard: Arc<AtomicI64>,
+    started: MonotonicUs,
+    /// Whether its host page is there.
+    is_loaded: bool,
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        *lock(&self.process) = Process::Ended;
+    }
+}
+
+struct Page {
+    /// Questions of the page that wait for their scripts.
+    questions: Vec<u32>,
+}
+
+/// The browser of the pages, in a helper process.
+pub struct CefBackend {
+    launcher: Arc<dyn Launch>,
+    files: Arc<dyn Files>,
+    clock: Arc<dyn Clock>,
+    helper: Option<Helper>,
+    pages: HashMap<u32, Page>,
+    packages: Packages,
+    /// The size and scale of the picture, for a helper that starts.
+    viewport: Option<(CssSize, f32)>,
+    max_fps: u32,
+    max_message_bytes: usize,
+    sent: u32,
+    /// Why the helper is to be ended at the next look.
+    broken: Option<&'static str>,
+    is_over: bool,
+}
+
+impl CefBackend {
+    /// Nothing runs before [`start`](UiBackend::start).
+    pub fn new(launcher: Arc<dyn Launch>, files: Arc<dyn Files>, clock: Arc<dyn Clock>) -> Self {
+        let config = UiConfig::default();
+        Self {
+            launcher,
+            files,
+            clock,
+            helper: None,
+            pages: HashMap::new(),
+            packages: Packages::default(),
+            viewport: None,
+            max_fps: config.max_fps,
+            max_message_bytes: config.max_message_bytes,
+            sent: 0,
+            broken: None,
+            is_over: false,
+        }
+    }
+
+    /// Hands a frame to the writer. Without a helper it is dropped: its end is an event that the
+    /// service has not seen yet.
+    fn tell(&mut self, header: ToHelper, body: &[u8]) {
+        let Some(helper) = &self.helper else {
+            return;
+        };
+        if let Err(TrySendError::Full(_)) = helper.to.try_send((header, body.to_vec())) {
+            self.broken = Some("it does not read");
+        }
+    }
+
+    /// Ends the helper, and tells the service what it lost.
+    fn end(&mut self, why: &str, events: &mut Vec<UiEvent>) {
+        let Some(helper) = self.helper.take() else {
+            return;
+        };
+        tracing::warn!(why, "the browser of the pages is ended");
+        self.forget();
+        events.push(if helper.is_loaded {
+            UiEvent::Crashed { page: PageId::HOST }
+        } else {
+            UiEvent::PageFailed {
+                page: PageId::HOST,
+                reason: PageFailure::LoadError(why.to_owned()),
+            }
+        });
+    }
+
+    fn forget(&mut self) {
+        self.pages.clear();
+        lock(&self.packages).clear();
+        self.broken = None;
+    }
+
+    /// Takes one frame of the helper. An error ends it.
+    fn take(
+        &mut self,
+        said: FromHelper,
+        body: Vec<u8>,
+        events: &mut Vec<UiEvent>,
+    ) -> std::result::Result<(), &'static str> {
+        let Some(helper) = &mut self.helper else {
+            return Ok(());
+        };
+        // What it says of a page that is gone came too late, and is nothing.
+        match said {
+            FromHelper::Loaded { page: 0 } => {
+                if !std::mem::replace(&mut helper.is_loaded, true) {
+                    events.push(UiEvent::PageLoaded { page: PageId::HOST });
+                }
+            }
+            FromHelper::Loaded { page } if self.pages.contains_key(&page) => {
+                events.push(UiEvent::PageLoaded {
+                    page: PageId::new(page),
+                });
+            }
+            FromHelper::Failed { page: 0, detail } => {
+                tracing::warn!(detail = ?clipped(&detail), "the browser cannot run");
+                return Err("the browser says it cannot run");
+            }
+            FromHelper::Failed { page, detail } if self.pages.contains_key(&page) => {
+                events.push(UiEvent::PageFailed {
+                    page: PageId::new(page),
+                    reason: PageFailure::LoadError(clipped(&detail).to_owned()),
+                });
+            }
+            FromHelper::Crashed { page: 0 } => return Err("the host page crashed"),
+            FromHelper::Crashed { page } if self.pages.contains_key(&page) => {
+                events.push(UiEvent::Crashed {
+                    page: PageId::new(page),
+                });
+            }
+            FromHelper::CpuPaint { page } if self.pages.contains_key(&page) => {
+                events.push(UiEvent::CpuPaintDropped {
+                    page: PageId::new(page),
+                });
+            }
+            FromHelper::Callback {
+                request,
+                page,
+                name,
+            } => return self.asked(page, request, name, body, events),
+            // The reader answers these itself.
+            FromHelper::Hello { .. } | FromHelper::Alive | FromHelper::File { .. } => {
+                return Err("it says what it may not say now");
+            }
+            FromHelper::Loaded { .. }
+            | FromHelper::Failed { .. }
+            | FromHelper::Crashed { .. }
+            | FromHelper::CpuPaint { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// A page asks its script. What the page chose is refused to the page; a number that the helper
+    /// uses twice ends it.
+    fn asked(
+        &mut self,
+        page: u32,
+        request: u32,
+        name: String,
+        body: Vec<u8>,
+        events: &mut Vec<UiEvent>,
+    ) -> std::result::Result<(), &'static str> {
+        let Some(it) = self.pages.get_mut(&page) else {
+            return Ok(());
+        };
+        if it.questions.contains(&request) {
+            return Err("it asks two questions with one number");
+        }
+        let refusal = if body.len() > self.max_message_bytes {
+            Some(CallbackError::InvalidPayload("the message is too long"))
+        } else if it.questions.len() >= MOST_QUESTIONS {
+            Some(CallbackError::Busy)
+        } else {
+            None
+        };
+        let refusal = match (refusal, CallbackName::new(name)) {
+            (None, Ok(name)) => {
+                it.questions.push(request);
+                events.push(UiEvent::Callback {
+                    page: PageId::new(page),
+                    seq: request,
+                    name,
+                    payload: Payload::new(body),
+                });
+                return Ok(());
+            }
+            (refusal, _) => refusal.unwrap_or(CallbackError::UnknownCallback),
+        };
+        self.tell(ToHelper::Reply { page, request }, &reply(0, Err(refusal)));
+        Ok(())
+    }
+}
+
+impl UiBackend for CefBackend {
+    fn start(&mut self, config: &UiConfig, _install: Option<&CefInstallInfo>) -> Result<()> {
+        // The launcher checks the bundle itself, on its thread: it reads 300 MB.
+        if self.is_over {
+            return Err(Error::Backend("the UI was shut down".to_owned()));
+        }
+        // A helper whose host page crashed goes first.
+        self.helper = None;
+        self.forget();
+        self.max_fps = config.max_fps;
+        self.max_message_bytes = config.max_message_bytes.min(MAX_BODY);
+
+        let (to, outgoing) = mpsc::sync_channel(QUEUE);
+        let (incoming, from) = mpsc::sync_channel(QUEUE);
+        let started = self.clock.monotonic_us();
+        let helper = Helper {
+            process: Arc::new(Mutex::new(Process::Starting)),
+            to: to.clone(),
+            from,
+            heard: Arc::new(AtomicI64::new(started.0)),
+            started,
+            is_loaded: false,
+        };
+        let talk = Talk {
+            process: helper.process.clone(),
+            heard: helper.heard.clone(),
+            clock: self.clock.clone(),
+            files: self.files.clone(),
+            packages: self.packages.clone(),
+            to,
+            incoming,
+            most_body: self.max_message_bytes,
+        };
+        let launcher = self.launcher.clone();
+        std::thread::Builder::new()
+            .name("sixm-ui-helper".to_owned())
+            .spawn(move || talk.run(&*launcher, outgoing))
+            .map_err(|error| Error::Backend(error.to_string()))?;
+        self.helper = Some(helper);
+        let severity = log_severity(LevelFilter::current());
+        self.tell(
+            ToHelper::Start {
+                protocol: PROTOCOL,
+                log_severity: severity,
+                max_fps: self.max_fps,
+            },
+            &[],
+        );
+        if let Some((size, scale)) = self.viewport {
+            self.resize(size, scale)?;
+        }
+        Ok(())
+    }
+
+    fn create_page(&mut self, page: PageId, descriptor: &PageDescriptor) -> Result<()> {
+        let id = page.get();
+        let mut files = descriptor.files.clone();
+        files.push(descriptor.page.clone());
+        let package = Package {
+            resource: descriptor.resource.clone(),
+            files,
+        };
+        // Before the helper hears of the page: it asks for the file at once.
+        lock(&self.packages).insert(id, package);
+        self.pages.insert(
+            id,
+            Page {
+                questions: Vec::new(),
+            },
+        );
+        self.tell(
+            ToHelper::Create {
+                page: id,
+                resource: descriptor.resource.clone(),
+                path: descriptor.page.clone(),
+                dev: descriptor.dev,
+            },
+            &[],
+        );
+        Ok(())
+    }
+
+    fn destroy_page(&mut self, page: PageId) -> Result<()> {
+        let id = page.get();
+        lock(&self.packages).remove(&id);
+        if self.pages.remove(&id).is_some() {
+            self.tell(ToHelper::Destroy { page: id }, &[]);
+        }
+        Ok(())
+    }
+
+    fn set_visible(&mut self, page: PageId, visible: bool, rect: CssRect, z: u8) -> Result<()> {
+        let show = ToHelper::Show {
+            page: page.get(),
+            visible,
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            z,
+        };
+        self.tell(show, &[]);
+        Ok(())
+    }
+
+    fn send_message(&mut self, page: PageId, payload: &[u8]) -> Result<u32> {
+        if payload.len() > MAX_BODY {
+            return Err(Error::Backend("the message is too long".to_owned()));
+        }
+        self.sent = self.sent.wrapping_add(1);
+        self.tell(ToHelper::Send { page: page.get() }, payload);
+        Ok(self.sent)
+    }
+
+    fn reply(&mut self, page: PageId, seq: u32, body: &[u8]) -> Result<()> {
+        let id = page.get();
+        let Some(it) = self.pages.get_mut(&id) else {
+            return Ok(());
+        };
+        it.questions.retain(|it| *it != seq);
+        self.tell(
+            ToHelper::Reply {
+                page: id,
+                request: seq,
+            },
+            body,
+        );
+        Ok(())
+    }
+
+    fn release_texture(&mut self, token: TextureToken) -> Result<()> {
+        let texture = token.get();
+        self.tell(ToHelper::Release { texture }, &[]);
+        Ok(())
+    }
+
+    fn set_frame_rate(&mut self, fps: u32) -> Result<()> {
+        self.max_fps = fps;
+        self.tell(ToHelper::FrameRate { fps }, &[]);
+        Ok(())
+    }
+
+    fn resize(&mut self, viewport: CssSize, scale: f32) -> Result<()> {
+        self.viewport = Some((viewport, scale));
+        let resize = ToHelper::Resize {
+            width: viewport.width,
+            height: viewport.height,
+            scale,
+        };
+        self.tell(resize, &[]);
+        Ok(())
+    }
+
+    fn drain_events(&mut self, out: &mut Vec<UiEvent>) -> Result<usize> {
+        let before = out.len();
+        // No more than one queue full in a frame.
+        let mut taken_now = 0;
+        while taken_now < QUEUE {
+            let Some(Ok(incoming)) = self.helper.as_ref().map(|it| it.from.try_recv()) else {
+                break;
+            };
+            taken_now += 1;
+            let taken = match incoming {
+                Incoming::Said(said, body) => self.take(said, body, out).map_err(str::to_owned),
+                Incoming::Gone(why) => Err(why),
+            };
+            if let Err(why) = taken {
+                self.end(&why, out);
+            }
+        }
+        if let Some(helper) = &self.helper {
+            let now = self.clock.monotonic_us().0;
+            let late = if !helper.is_loaded && now - helper.started.0 >= START_US {
+                Some("it did not start in time")
+            } else if helper.is_loaded
+                // After a long frame of the game the queue is full, and the reader could not read.
+                && taken_now < QUEUE
+                && now - helper.heard.load(Ordering::Relaxed) >= SILENCE_US
+            {
+                Some("it does not answer")
+            } else {
+                None
+            };
+            if let Some(why) = self.broken.or(late) {
+                self.end(why, out);
+            }
+        }
+        Ok(out.len() - before)
+    }
+
+    /// Ends the helper: what a browser holds is freed with its process.
+    fn drain(&mut self) -> Result<()> {
+        self.helper = None;
+        self.forget();
+        Ok(())
+    }
+
+    fn shutdown(&mut self) -> Result<()> {
+        self.is_over = true;
+        self.drain()
+    }
+}
+
+/// What the threads of one helper share.
+struct Talk {
+    process: Arc<Mutex<Process>>,
+    heard: Arc<AtomicI64>,
+    clock: Arc<dyn Clock>,
+    files: Arc<dyn Files>,
+    packages: Packages,
+    to: SyncSender<(ToHelper, Vec<u8>)>,
+    incoming: SyncSender<Incoming>,
+    /// The longest message of a page.
+    most_body: usize,
+}
+
+impl Talk {
+    /// Starts the helper, writes to it on a second thread and reads from it on this one.
+    fn run(self, launcher: &dyn Launch, outgoing: Receiver<(ToHelper, Vec<u8>)>) {
+        let why = match self.converse(launcher, outgoing) {
+            Ok(never) => match never {},
+            Err(error) => error.to_string(),
+        };
+        // Nobody listens any more once the backend has ended it.
+        let _ = self.incoming.send(Incoming::Gone(why));
+    }
+
+    fn converse(
+        &self,
+        launcher: &dyn Launch,
+        outgoing: Receiver<(ToHelper, Vec<u8>)>,
+    ) -> io::Result<std::convert::Infallible> {
+        let Connection {
+            mut from_helper,
+            mut to_helper,
+            process,
+        } = launcher.launch()?;
+        {
+            let mut slot = lock(&self.process);
+            // It was ended while it started: `process` goes, and the helper with it.
+            if matches!(*slot, Process::Ended) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            *slot = Process::Runs { _process: process };
+        }
+        // One token in it for each piece of a file that waits.
+        let (room, written) = mpsc::sync_channel::<()>(FILE_PIECES);
+        std::thread::Builder::new()
+            .name("sixm-ui-helper-write".to_owned())
+            .spawn(move || {
+                // Ends with the helper, or when the backend drops it and every sender is gone.
+                while let Ok((header, body)) = outgoing.recv() {
+                    if wire::write(&mut to_helper, &header, &body).is_err() {
+                        break;
+                    }
+                    if matches!(header, ToHelper::File { .. }) {
+                        let _ = written.try_recv();
+                    }
+                }
+            })?;
+
+        match wire::read(&mut from_helper)? {
+            (FromHelper::Hello { protocol }, _) if protocol == PROTOCOL => {}
+            _ => {
+                return Err(io::Error::other(
+                    "it speaks another version of the protocol",
+                ));
+            }
+        }
+        loop {
+            let (said, mut body) = wire::read(&mut from_helper)?;
+            // What waits for the game is bounded: only a question has a body, and of one that is too
+            // long only as much is kept as shows that it is.
+            if !matches!(said, FromHelper::Callback { .. }) && !body.is_empty() {
+                return Err(io::Error::other("it sends what nothing takes"));
+            }
+            if body.len() > self.most_body {
+                body.truncate(self.most_body + 1);
+                body.shrink_to_fit();
+            }
+            let now = self.clock.monotonic_us().0;
+            self.heard.store(now, Ordering::Relaxed);
+            match said {
+                FromHelper::Alive => {}
+                FromHelper::File {
+                    request,
+                    page,
+                    path,
+                } => self.serve(request, page, &path, &room)?,
+                said => {
+                    if self.incoming.send(Incoming::Said(said, body)).is_err() {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Answers with a file of the package of `page`, if the page declares it. The helper has its own
+    /// look at the path; this one is what counts.
+    fn serve(&self, request: u32, page: u32, path: &str, room: &SyncSender<()>) -> io::Result<()> {
+        if path.len() > MOST_TEXT {
+            return Err(io::Error::other("it asks for a path that is too long"));
+        }
+        let resource = {
+            let packages = lock(&self.packages);
+            let package = packages.get(&page);
+            let declared = package.filter(|it| it.files.iter().any(|file| file == path));
+            declared.map(|it| it.resource.clone())
+        };
+        let file = resource.and_then(|it| self.files.read(&it, path));
+        let found = file.is_some();
+        let file = file.unwrap_or_default();
+        let mut pieces = file.chunks(MAX_BODY).peekable();
+        loop {
+            let piece = pieces.next().unwrap_or_default();
+            let more = pieces.peek().is_some();
+            let header = ToHelper::File {
+                request,
+                found,
+                more,
+            };
+            // The reader may wait: it is no thread of the game.
+            if room.send(()).is_err() || self.to.send((header, piece.to_vec())).is_err() {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            // Nothing of the helper is read meanwhile; that it takes the pieces says it lives.
+            let now = self.clock.monotonic_us().0;
+            self.heard.store(now, Ordering::Relaxed);
+            if !more {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// The words of a helper, cut to what a log line may take.
+fn clipped(text: &str) -> &str {
+    &text[..text.floor_char_boundary(MOST_TEXT)]
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
