@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use sixm_game_api::Frame;
+use sixm_telemetry::metrics::Registry;
+use sixm_telemetry::{Clock, MonotonicUs, SystemClock};
 use sixm_ui::{
     AlphaMode, CompositeFrame, FrameQuad, FrameSource, PageId, Paint, PixelRect, PixelSize,
     TextureToken, UvRect,
@@ -45,11 +48,28 @@ use super::super::swap_chain::{PresentState, WindowFacts};
 use super::super::{
     CREATE_INSTALLED, CREATE_ORIGINAL, PRESENT_INSTALLED, REGISTRY, attach_frame_source,
     game_adapter, init_spike_overlay, install_create_detour, install_present_detours,
+    measure_presents,
 };
 use super::maker::{COLOUR, Maker, SIDE};
 use crate::metrics;
+use crate::tick::FrameCost;
 
 const EPOCH: u64 = 9;
+
+/// The system's clock, and how often it was read.
+#[derive(Default)]
+struct Reads(AtomicU64);
+
+impl Clock for Reads {
+    fn monotonic_us(&self) -> MonotonicUs {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        SystemClock.monotonic_us()
+    }
+
+    fn unix_ms(&self) -> i64 {
+        SystemClock.unix_ms()
+    }
+}
 
 /// The test picture at (32, 32) and the cursor at (200, 100), while it is switched on.
 #[derive(Default)]
@@ -325,7 +345,6 @@ fn barrier(
     }
 }
 
-/// Presents, and fails if DXGI did not get the call.
 /// The developer overlay is drawn with no page at all, and only where its panel is.
 #[cfg(feature = "dev-tools")]
 fn developer_overlay(
@@ -360,6 +379,7 @@ fn developer_overlay(
     source.is_shown.store(true, Ordering::Relaxed);
 }
 
+/// Presents, and fails if DXGI did not get the call.
 fn present(chain: &IDXGISwapChain1) {
     // SAFETY: `chain` is live.
     unsafe {
@@ -417,16 +437,24 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     init_spike_overlay().expect("started");
     let source = Arc::new(Source::default());
     attach_frame_source(source.clone()).expect("the first source");
-    // Nothing to see: the device is not called, so nothing is made and no list is recorded.
+    let reads = Arc::new(Reads::default());
+    let cost = FrameCost::register(&Registry::new(), reads.clone()).expect("registered");
+    let cost = Arc::new(cost);
+    measure_presents(cost.clone());
+
+    // Nothing to see: the device is not called, so nothing is made, no list is recorded and no
+    // clock is read.
     for _ in 0..1_000 {
         present(&chain);
     }
     assert!(lock(&state).rtv_heap.is_none() && lock(&state).pipeline.is_none());
+    assert_eq!((cost.presented(), reads.0.load(Ordering::Relaxed)), (0, 0));
 
     // Drawn.
     source.is_shown.store(true, Ordering::Relaxed);
     present(&chain);
     assert!(lock(&state).pipeline.is_some());
+    assert_eq!(cost.presented(), 1);
     // SAFETY: `chain` is live.
     unsafe {
         let parameters = DXGI_PRESENT_PARAMETERS::default();
@@ -435,6 +463,7 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
             .ok()
             .expect("presented");
     }
+    assert_eq!(cost.presented(), 2);
 
     // A resize: one report, and a stale state until the next present.
     gpu.flush();

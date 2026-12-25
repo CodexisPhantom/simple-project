@@ -492,6 +492,7 @@ fn start_tick(
     natives.skip_detour(trampoline);
     let metrics = SpawnMetrics::register(registry)?;
     let cost = Arc::new(FrameCost::register(registry, Arc::new(SystemClock))?);
+    present::measure_presents(cost.clone());
     let ticks = TickReader::default();
     let host = Host {
         input: Arc::new(HookedInput::default()),
