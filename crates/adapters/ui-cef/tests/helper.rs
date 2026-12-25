@@ -12,7 +12,7 @@ use sixm_ui::{
     CallbackName, CssRect, PageDescriptor, PageFailure, PageId, TextureToken, UiBackend, UiConfig,
     UiEvent, UiNotice, UiService, UiState,
 };
-use sixm_ui_cef::wire::{self, FromHelper, MAX_BODY, PROTOCOL, ToHelper};
+use sixm_ui_cef::wire::{self, FromHelper, MAX_BODY, NO_SANDBOX, PROTOCOL, ToHelper};
 use sixm_ui_cef::{CefBackend, Connection, Files, Launch};
 
 /// The helper's end of the channel.
@@ -355,6 +355,30 @@ fn wait_until(mut done: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(1));
     }
     panic!("it did not happen");
+}
+
+#[test]
+fn a_helper_without_an_enforced_sandbox_gives_no_pages() {
+    let (mut backend, clock) = backend(|mut fake, launched| {
+        assert_eq!(launched, 0, "started again");
+        fake.hear();
+        fake.say(FromHelper::Hello { protocol: PROTOCOL });
+        fake.say(FromHelper::Failed {
+            page: 0,
+            detail: NO_SANDBOX.to_owned(),
+        });
+        fake.wait_to_be_killed();
+    });
+    backend.start(&UiConfig::default(), None).unwrap();
+    let refused = UiEvent::PageFailed {
+        page: PageId::HOST,
+        reason: PageFailure::SandboxNotEnforced,
+    };
+    assert_eq!(next(&mut backend), [refused]);
+    clock.advance(60_000_000);
+    let mut events = Vec::new();
+    backend.drain_events(&mut events).unwrap();
+    assert_eq!(events, []);
 }
 
 #[test]

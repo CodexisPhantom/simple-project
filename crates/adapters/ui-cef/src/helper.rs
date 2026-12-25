@@ -19,7 +19,8 @@ use cef_dll_sys::{cef_log_severity_t, cef_settings_t};
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
-use crate::wire::{self, FromHelper, PROTOCOL, ToHelper};
+use crate::sandbox;
+use crate::wire::{self, FromHelper, NO_SANDBOX, PROTOCOL, ToHelper};
 use sys::Api;
 
 /// The arguments that name the pipes, each followed by the number of a handle.
@@ -80,6 +81,21 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
     if sandbox_info.is_null() || std::env::args_os().any(|it| it == "--no-sandbox") {
         return refuse("the sandbox of the browser cannot be set up".to_owned());
     }
+    // Set up is not enforced, so it is tried (ui.md §8).
+    let cache = data_folder(program).map(|data| data.join("cache"));
+    let is_enforced = cache.is_some_and(|cache| {
+        let _ = std::fs::create_dir_all(&cache);
+        sandbox::check(&cache)
+    });
+    if !is_enforced {
+        say(&FromHelper::Failed {
+            page: 0,
+            detail: NO_SANDBOX.to_owned(),
+        });
+        // Gone at once, the client could see the broken pipe before it reads why.
+        while wire::read::<ToHelper>(&mut from_game).is_ok() {}
+        return Ok(4);
+    }
     browser::MAX_FPS.store(max_fps, std::sync::atomic::Ordering::Relaxed);
     if adapter != 0 {
         let _ = browser::ADAPTER.set(adapter);
@@ -116,12 +132,16 @@ fn pipe(argument: &str) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(handle as RawHandle) })
 }
 
+/// `%LOCALAPPDATA%\SixM`: the program lies in `cef\<version>\` of it.
+fn data_folder(program: &Path) -> Option<&Path> {
+    program.ancestors().nth(3)
+}
+
 /// Starts CEF with the settings of ui.md §3. The error is CEF's exit code.
 fn initialize(program: &Path, severity: u8, sandbox_info: *mut c_void) -> Result<(), c_int> {
-    // The program lies in `<data>\cef\<version>\`.
     let bundle = program.parent().ok_or(0)?;
     let version = bundle.file_name().ok_or(0)?;
-    let data = bundle.parent().and_then(Path::parent).ok_or(0)?;
+    let data = data_folder(program).ok_or(0)?;
     let logs = data.join("logs");
     // CEF makes its cache folder, and no other.
     let _ = std::fs::create_dir_all(&logs);

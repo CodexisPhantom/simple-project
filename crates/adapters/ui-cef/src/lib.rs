@@ -27,6 +27,7 @@ pub mod helper;
 pub mod install;
 #[cfg(windows)]
 pub mod launch;
+pub mod sandbox;
 pub mod wire;
 
 pub use client::{CefBackend, Connection, Files, GameAdapter, Launch};
