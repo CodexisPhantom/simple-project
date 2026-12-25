@@ -31,7 +31,7 @@ builds, and the scheme allowlist asserted end to end.
   is a deliberate, visible decision, not drift.
 - `crates/adapters/ui-cef/src/app.rs`: the scheme allowlist (only `https` for `.sixm` hosts plus `data:`,
   `blob:`, `about:blank`), and dev tools compiled out of release builds.
-- `CefConfig::no_sandbox`: one place, set from spike 8's result, with the reason recorded next to it.
+- The sandbox is on and nothing turns it off ([security.md](../security.md#11-cef-hardening) item 7, #476).
 
 ## Out of scope
 
@@ -58,9 +58,7 @@ builds, and the scheme allowlist asserted end to end.
   refused, and that the refusal is logged once per event.
 - `cargo build -p sixm-ui-cef --release` contains no dev-tools entry point: a `#[cfg(debug_assertions)]`
   gate and a symbol check in the CI release job, quoted in the pull request.
-- `no_sandbox` is decided by spike 8's written result, appears in exactly one place, and if the sandbox is
-  off the security consequence is stated in the issue and handed to
-  [security.md](../security.md#11-cef-hardening) item 7 as an accepted risk.
+- The helper refuses to run without a sandbox: there is no setting, flag or variable for it.
 - A page cannot read another resource's `localStorage` or DOM: in game, with two pages materialized, a
   cross-origin read from one to the other throws and is visible in dev tools.
 

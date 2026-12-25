@@ -29,7 +29,7 @@ than gaining a CPU-copy path. Under Proton, Streamline is the frame-generation p
   [launcher.md §12](../launcher.md#12-linux-m10) and [M10-002](../milestones.md#m10--platforms) start from
   facts.
 - A record of CEF under Proton: whether `CefInitialize` works with `multi_threaded_message_loop = 1`,
-  whether Chromium's sandbox starts (and whether `no_sandbox` is required), whether shared textures reach
+  whether Chromium's sandbox starts (without it there are no pages, #476), whether shared textures reach
   the vkd3d-proton device, and where a refresh token could be stored without DPAPI.
 
 ## Out of scope

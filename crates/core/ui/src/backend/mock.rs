@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use crate::backend::{CefInstallInfo, CssRect, CssSize, UiBackend, UiEvent};
 use crate::config::UiConfig;
 use crate::error::Result;
+use crate::frame::TextureToken;
 use crate::input::UiInput;
 use crate::page::{PageDescriptor, PageId};
 
@@ -91,6 +92,11 @@ pub enum RecordedCall {
     Drain,
     /// [`UiBackend::shutdown`] was called.
     Shutdown,
+    /// [`UiBackend::release_texture`] was called.
+    ReleaseTexture {
+        /// The texture that is free again.
+        token: TextureToken,
+    },
 }
 
 /// Mock [`UiBackend`] that records calls and replays queued events. Its host page loads at once.
@@ -206,6 +212,11 @@ impl UiBackend for MockBackend {
 
     fn send_input(&mut self, page: PageId, input: UiInput) -> Result<()> {
         self.calls.push(RecordedCall::Input { page, input });
+        Ok(())
+    }
+
+    fn release_texture(&mut self, token: TextureToken) -> Result<()> {
+        self.calls.push(RecordedCall::ReleaseTexture { token });
         Ok(())
     }
 
