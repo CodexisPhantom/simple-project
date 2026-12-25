@@ -37,6 +37,14 @@ const sidebars: SidebarsConfig = {
   ],
   resources: [
     'guide/resource-developer-guide',
+    'guide/resources/getting-started',
+    'guide/resources/manifest',
+    'guide/resources/scripts',
+    'guide/resources/events',
+    'guide/resources/permissions',
+    'guide/resources/shipping',
+    'guide/resources/page',
+    'guide/resources/testing',
     {
       type: 'category',
       label: 'Script API',
