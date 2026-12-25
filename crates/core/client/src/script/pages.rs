@@ -234,12 +234,11 @@ impl Pages {
         }
     }
 
-    /// The player left the server: no page stays, and what draws them ends.
-    pub fn leave(&mut self) {
-        self.service.disconnected();
-        self.pages.clear();
-        self.asked.clear();
-        self.notices.clear();
+    /// The session is over: the pages go, and what draws them ends.
+    pub fn leave(mut self) {
+        if let Err(error) = self.service.shutdown() {
+            tracing::warn!(%error, "the browser does not end");
+        }
     }
 
     /// Takes what happened to the pages since the last frame.

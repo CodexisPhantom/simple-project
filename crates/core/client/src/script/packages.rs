@@ -230,19 +230,6 @@ impl Packages {
         }
     }
 
-    /// The server is left: nothing of it runs on, and nothing of it is kept.
-    pub fn leave(&mut self, host: &mut LuaHost) {
-        let running: Vec<_> = self.running.keys().cloned().collect();
-        for name in running {
-            self.stop(host, &name);
-        }
-        self.served.clear();
-        self.ready.clear();
-        self.to_start.clear();
-        self.held.clear();
-        self.outgoing.clear();
-    }
-
     fn start(&mut self, host: &mut LuaHost, name: &ResourceName) {
         // The server may have another version by now, which comes later.
         let Some(Package { client, compiled }) = self.ready.get(name) else {
@@ -269,6 +256,14 @@ impl Packages {
             }
         };
         Backend::note(host, name, &state);
+    }
+
+    /// Stops everything, as at the end of a session.
+    pub fn stop_all(&mut self, host: &mut LuaHost) {
+        self.to_start.clear();
+        while let Some(name) = self.running.keys().next().cloned() {
+            self.stop(host, &name);
+        }
     }
 
     fn stop(&mut self, host: &mut LuaHost, name: &ResourceName) {
@@ -441,31 +436,5 @@ mod tests {
         client.frame();
         assert_ne!(client.scripts.running("phone"), first);
         assert_eq!(client.said("phone"), "the new one");
-    }
-
-    #[test]
-    fn what_a_server_ran_stops_when_it_is_left() {
-        let mut client = Client::new("leaves");
-        client.server_started(0, "phone");
-        client.arrives("phone", "said = 'here'");
-        client.frame();
-        assert!(client.scripts.running("phone").is_some());
-        let clock = Arc::new(Stepping::default());
-        let welcome = sixm_proto::Welcome {
-            session: 1,
-            server_tick: 0,
-            tick_hz: 30,
-            snapshot_hz: 20,
-            n_ped: 64,
-            n_vehicle: 16,
-            interp_delay_ms: 100,
-            datagram_cap: 1200,
-            routing_bucket: 0,
-        };
-        let session = crate::ClientFrame::new(&welcome, clock.clone(), clock);
-        client.game.advance();
-        client.scripts.tick(Some(&session));
-        client.frame();
-        assert_eq!(client.scripts.running("phone"), None);
     }
 }

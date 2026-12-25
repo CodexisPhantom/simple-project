@@ -10,8 +10,9 @@ use sixm_game_api::{
 
 use crate::build_data::Slot;
 use crate::camera;
+use crate::cell::int;
 use crate::entity::{Entities, PLACES, View, check_heading, check_position};
-use crate::invoker::Invoker;
+use crate::invoker::{Invoker, SlotValues};
 use crate::raw::Process;
 use crate::spawn::{SpawnRequest, Spawner};
 
@@ -273,17 +274,39 @@ impl<P: Process> World for Gta6Game<P> {
         Ok(())
     }
 
-    /// Not measured yet (game-adapter.md §14.1), like the two below.
+    /// Not measured yet (game-adapter.md §14.1).
     fn suppress_single_player_state(&self) -> Result<()> {
         Err(not_measured(Slot::AmbientPeds))
     }
 
-    fn set_time_of_day(&self, _: u16) -> Result<()> {
-        Err(not_measured(Slot::SetTimeOfDay))
+    /// The game's clock runs on by itself: the caller sets it again as its own clock moves.
+    fn set_time_of_day(&self, minute_of_day: u16) -> Result<()> {
+        if minute_of_day >= 24 * 60 {
+            return Err(Error::InvalidArgument("a minute past the end of the day"));
+        }
+        let values = SlotValues {
+            hour: int((minute_of_day / 60).into()),
+            minute: int((minute_of_day % 60).into()),
+            ..SlotValues::default()
+        };
+        let invoker = &mut self.shared.state().invoker;
+        Ok(invoker.fill_slot(Slot::SetTimeOfDay, values)?)
     }
 
-    fn set_weather(&self, _: u16) -> Result<()> {
-        Err(not_measured(Slot::SetWeather))
+    /// The game keeps the weather it was given, until one of its scripts gives it another.
+    fn set_weather(&self, weather_index: u16) -> Result<()> {
+        let invoker = &mut self.shared.state().invoker;
+        invoker.natives().slot(Slot::SetWeather)?;
+        let weather = match invoker.natives().weather.get(&weather_index) {
+            Some(Some(weather)) => *weather,
+            Some(None) => return Err(not_measured(Slot::SetWeather)),
+            None => return Err(Error::InvalidArgument("a weather this build does not name")),
+        };
+        let values = SlotValues {
+            weather,
+            ..SlotValues::default()
+        };
+        Ok(invoker.fill_slot(Slot::SetWeather, values)?)
     }
 }
 

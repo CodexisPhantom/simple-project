@@ -116,6 +116,11 @@ impl Spawns {
         }
     }
 
+    /// Whether no spawn is on its way.
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty() && self.unwanted.is_empty()
+    }
+
     /// Gives up the spawns of resources that do not run any more.
     pub fn keep_only(&mut self, world: &dyn World, is_running: impl Fn(ResourceId) -> bool) {
         let unwanted = &mut self.unwanted;

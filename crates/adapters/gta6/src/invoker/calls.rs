@@ -4,12 +4,24 @@
 use sixm_game_api::{EntityHandle, Heading, ModelKey, Vec3};
 
 use super::Invoker;
+use crate::build_data::{Slot, SlotArg};
 use crate::cell::{Cell, as_bool, as_entity, as_float, as_int, as_vector, float, int, vector};
 use crate::error::{Error, Result};
 use crate::natives::Native;
 use crate::raw::Process;
 
 const FALSE: Cell = 0;
+
+/// What the names in the arguments of a slot stand for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SlotValues {
+    /// `@hour`.
+    pub hour: Cell,
+    /// `@minute`.
+    pub minute: Cell,
+    /// `@weather`.
+    pub weather: Cell,
+}
 
 impl<P: Process> Invoker<P> {
     /// Calls a native that returns `N` cells.
@@ -24,6 +36,22 @@ impl<P: Process> Invoker<P> {
             expected: N,
             found: ret.len(),
         })
+    }
+
+    /// Makes the calls that `slot` stands for, in the order of the build data.
+    pub fn fill_slot(&mut self, slot: Slot, values: SlotValues) -> Result<()> {
+        for step in self.natives.slot(slot)?.iter() {
+            let args = step.args.iter().map(|arg| match *arg {
+                SlotArg::Literal(bits) => bits,
+                SlotArg::Hour => values.hour,
+                SlotArg::Minute => values.minute,
+                SlotArg::Weather => values.weather,
+            });
+            let args: Vec<Cell> = args.collect();
+            // SAFETY: the build data has the arguments of this native, from the source it names.
+            unsafe { self.call_handler(slot.name(), step.handler, &args) }?;
+        }
+        Ok(())
     }
 
     /// The character of the player, once there is one.

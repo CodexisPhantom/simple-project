@@ -91,9 +91,9 @@ pub async fn visit(
         };
         tell(News::Connecting);
         match join(server, &hello, pins).await {
-            Ok((conn, joined)) => {
+            Ok((conn, joined, key)) => {
                 tell(News::Connected);
-                return tell(News::Ended(stay(&conn, joined, joins).await));
+                return tell(News::Ended(stay(&conn, joined, key, joins).await));
             }
             Err(trouble) => {
                 let is_new = trouble.key.is_some();
@@ -129,7 +129,7 @@ async fn join(
     server: &ServerAddress,
     hello: &Hello,
     pins: &Path,
-) -> Result<(QuinnConnection, Joined), Trouble> {
+) -> Result<(QuinnConnection, Joined, Fingerprint), Trouble> {
     let store = read_pins(pins).map_err(|error| Trouble::new("known-servers", error))?;
     let addresses = lookup_host((server.host(), server.port())).await;
     let addresses = addresses.map_err(|error| Trouble::new("unknown-host", error))?;
@@ -139,7 +139,12 @@ async fn join(
         let transport = QuinnTransport::client(NetConfig::default(), verifier.clone())
             .map_err(|error| Trouble::new("no-answer", error))?;
         let error = match connect(&transport, address, hello, |_| {}).await {
-            Ok(joined) => return Ok(joined),
+            Ok((conn, joined)) => {
+                // The server showed the key of its pin, or there would be no connection.
+                let key = store.get(server).map(|pin| pin.fingerprint);
+                let key = key.ok_or_else(|| Trouble::new("known-servers", "no pin"))?;
+                return Ok((conn, joined, key));
+            }
             Err(error) => error,
         };
         if let Some(Err(identity)) = verifier.outcome() {
@@ -177,11 +182,20 @@ fn read_pins(file: &Path) -> io::Result<PinStore> {
 
 /// Carries the session between the connection and the thread of the game, until one of them ends
 /// it.
-async fn stay(conn: &QuinnConnection, joined: Joined, joins: &Joins) -> Trouble {
+async fn stay(conn: &QuinnConnection, joined: Joined, key: Fingerprint, joins: &Joins) -> Trouble {
     let welcome = joined.welcome;
+    let (packages, cache) = match joins.packages(welcome.session, key) {
+        Ok(packages) => packages,
+        Err(why) => {
+            conn.close_with(0, "bye");
+            sleep(CLOSE_FLUSH).await;
+            return Trouble::new("known-servers", why);
+        }
+    };
     // The server ends the session when this side of the stream closes.
     let (reader, mut writer) = joined.stream.split();
-    let mut net = joins.join(welcome);
+    let (mut net, transfers) = joins.join(welcome);
+    let fetching = tokio::spawn(transfers.fetch(conn.clone(), packages, cache));
     // Reading a message cannot be cancelled, so it goes on from one round to the next.
     let reading = read(reader);
     tokio::pin!(reading);
@@ -226,6 +240,7 @@ async fn stay(conn: &QuinnConnection, joined: Joined, joins: &Joins) -> Trouble 
             break Trouble::new("connection-lost", NOT_TAKEN);
         }
     };
+    fetching.abort();
     conn.close_with(0, "bye");
     sleep(CLOSE_FLUSH).await;
     trouble
@@ -256,6 +271,8 @@ mod tests {
     use std::sync::Mutex;
 
     use sixm_common::Tick;
+    use sixm_game_api::fake::FakeGame;
+    use sixm_game_api::{ModelKey, Vec3};
     use sixm_net::auth::{DevAuth, VerifiedIdentity};
     use sixm_net::handshake::{ServerSettings, accept};
     use sixm_net::{
@@ -316,7 +333,11 @@ mod tests {
         std::fs::write(&pins, store.to_string()).expect("the pins");
 
         let clock = Arc::new(SystemClock);
-        let (joins, game) = play(clock, &Registry::new(), Vec::new()).expect("new metrics");
+        let at = Vec3::default();
+        let shown = Arc::new(FakeGame::new(Arc::clone(&clock) as _, ModelKey(0), at));
+        let root = std::env::temp_dir().join(format!("sixm-unread-{}", std::process::id()));
+        let (joins, game) =
+            play(clock, &Registry::new(), shown, Vec::new(), root.clone()).expect("new metrics");
         let hello = Hello {
             protocol: PROTOCOL,
             bitcode: PINNED_BITCODE_WIRE,
@@ -332,7 +353,7 @@ mod tests {
         // A game that goes on sending, more than a server takes without reading.
         let sending = async {
             let mut link = loop {
-                if let Ok((_, link)) = game.joined.try_recv() {
+                if let Ok((_, link, _)) = game.joined.try_recv() {
                     break link;
                 }
                 sleep(Duration::from_millis(10)).await;
@@ -360,5 +381,6 @@ mod tests {
             ("connection-lost", NOT_TAKEN)
         );
         let _ = std::fs::remove_file(&pins);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
