@@ -50,10 +50,10 @@ static AFTER_LOAD_HOOK: OnceLock<fn(&dyn Fn())> = OnceLock::new();
 static FRAME_HOOK: OnceLock<MakeFrameHook> = OnceLock::new();
 
 /// What the app does in every frame of the game, on its script thread.
-pub type FrameHook = Box<dyn FnMut(&dyn Game) + Send>;
+pub type FrameHook = Box<dyn FnMut() + Send>;
 
-/// Makes the [`FrameHook`] for a build of the game that has the models given.
-pub type MakeFrameHook = fn(&Registry, Vec<ModelKey>) -> Option<FrameHook>;
+/// Makes the [`FrameHook`] for a game, in which scripts may ask for the models given and no other.
+pub type MakeFrameHook = fn(&Registry, Arc<dyn Game>, Vec<ModelKey>) -> Option<FrameHook>;
 
 const FAULT_MODE_UNSET: u8 = 0;
 const FAULT_MODE_GAME: u8 = 1;
@@ -513,16 +513,17 @@ fn start_tick(
         frame: cost.clone(),
     };
     let spawner = Spawner::new(build, image, metrics, Arc::new(SystemClock));
+    let game = Arc::new(Gta6Game::new(
+        Invoker::new(Running, natives, &build.invoker),
+        spawner,
+        host,
+    ));
     let models = build.models.values().flatten().copied().map(ModelKey);
     let frame = FRAME_HOOK
         .get()
-        .and_then(|make| make(registry, models.collect()));
+        .and_then(|make| make(registry, Arc::clone(&game) as _, models.collect()));
     let work = GameWork {
-        game: Gta6Game::new(
-            Invoker::new(Running, natives, &build.invoker),
-            spawner,
-            host,
-        ),
+        game,
         tour: std::env::var(tour::ENV).ok().and_then(|value| {
             let models = tour::parse(&value);
             if models.is_none() {
@@ -572,7 +573,7 @@ impl tick::Carrier for Carrier {
 /// What the client does in a tick: the frame of the app, and the state of the player in the log, as
 /// often as the server wants it.
 struct GameWork {
-    game: Gta6Game<Running>,
+    game: Arc<Gta6Game<Running>>,
     /// The round through the world a developer asked for.
     tour: Option<Tour>,
     /// When the state was read last.
@@ -589,7 +590,7 @@ impl Work for GameWork {
         unsafe { self.game.enter() };
         // Outside the budget of the queues: it is the client, and what it asks for waits in them.
         if let Some(frame) = &mut self.frame {
-            frame(&self.game);
+            frame();
         }
         let now = SystemClock.monotonic_us().0;
         self.is_read_due |= now.saturating_sub(self.read_us) >= READ_EVERY_US;
@@ -611,12 +612,12 @@ impl Work for GameWork {
         }
         self.is_read_due = false;
         self.read_us = SystemClock.monotonic_us().0;
-        match Player::state(&self.game) {
+        match Player::state(&*self.game) {
             Ok(state) => tracing::debug!(?state, "local player"),
             Err(error) => tracing::debug!(%error, "no local player"),
         }
         if let Some(tour) = &mut self.tour {
-            tour.step(&self.game, &self.game, self.read_us);
+            tour.step(&*self.game, &*self.game, self.read_us);
         }
     }
 
