@@ -21,7 +21,8 @@
 //! [`connect`](connect::connect) (module `connect`), up to the `Welcome`; [`visit`](visit::visit) (module
 //! `visit`), from the address of a server to the end of the connection; [`ClientFrame`] (module
 //! `frame`), what a client does in each frame of the game; [`queues`](queue::queues) (module `queue`),
-//! between the network thread and the game thread; [`Session`] (module
+//! between the network thread and the game thread; [`Play`] (module `play`), the sessions of
+//! [`visit`](visit::visit) on the game thread; [`Session`] (module
 //! `session`), one session from its `Welcome` on; [`RemoteEntities`] (module
 //! `entity`), the entities of the others in this game; [`Cleanup`], what removes them when a
 //! session ends; [`Environment`] (module `environment`), the
@@ -40,6 +41,7 @@ mod local;
 pub mod metrics;
 pub mod ownership;
 mod pace;
+pub mod play;
 pub mod position_log;
 pub mod queue;
 pub mod script;
@@ -55,6 +57,7 @@ pub use frame::{ClientFrame, FrameStats, Held, Link};
 pub use local::OwnPed;
 pub use metrics::ClientMetrics;
 pub use ownership::{SeatRefusal, SeatState};
+pub use play::{Joins, Play, play};
 pub use position_log::{LogInfo, ObserverLog, OwnerLog, PositionLogs};
 pub use queue::{GameEnd, NetEnd, Outgoing, queues};
 pub use script::{ClientScripts, FetchEnd, PackageFeed, package_feed};
