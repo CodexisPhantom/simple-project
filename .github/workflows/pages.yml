@@ -1,4 +1,4 @@
-name: Server list
+name: Pages
 
 # Asks every server of server-list/servers.json what it is and publishes the page with the results on
 # GitHub Pages (server-list/README.md). Nothing is committed. No pull request starts it, and as long as
