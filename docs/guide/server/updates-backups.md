@@ -32,11 +32,12 @@ Stop the server, so that no file changes while you copy it:
 
 ```bash
 sudo systemctl stop sixm-server
-sudo tar -czf sixm-backup.tar.gz -C /var/lib sixm
+sudo sh -c 'umask 077 && tar -czf sixm-backup.tar.gz -C /var/lib sixm'
 sudo systemctl start sixm-server
 ```
 
-The file holds your key. Keep it where nobody else can read it, and copy it to another computer.
+The file holds your key, so only `root` can read it. Copy it to another computer and keep it where nobody else can
+read it.
 
 To restore it, stop the server and unpack:
 
