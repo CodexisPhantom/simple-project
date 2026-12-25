@@ -24,6 +24,13 @@ else
     echo "If you were signed in, delete the entry \"SixM sign-in\" in your keyring."
 fi
 
+# A game server or services of this user keep their data in the same folder unless told otherwise.
+for theirs in server-identity.toml server.cfg trust.toml bans.toml kvp resources tls; do
+    [ -e "$state/$theirs" ] || continue
+    echo "SixM is removed. $state stays: it also holds a game server ($theirs)."
+    exit 0
+done
+
 case ${1-} in
     --delete-data) answer=y ;;
     --keep-data) answer=n ;;

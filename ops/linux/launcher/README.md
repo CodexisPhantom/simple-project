@@ -26,7 +26,8 @@ In the launcher choose *Remove SixM* first, which takes its files out of the lay
 
 It removes the program, the menu entry, the handler of `sixm://` links and your sign-in. It asks
 whether to delete the settings and logs in `~/.local/state/sixm` as well; `--keep-data` and
-`--delete-data` answer without a question.
+`--delete-data` answer without a question. If a game server of yours keeps its data in that folder, the
+folder stays.
 
 ## When it cannot update itself
 
