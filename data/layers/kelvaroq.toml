@@ -1,0 +1,38 @@
+# Kelvaroq 0.3.1 (fablinoo/kelvaroq). Read in its sources and release folder on 2026-12-25; nothing
+# was run, so what only a start of the game shows is to measure.
+schema = 1
+id = "kelvaroq"
+display_name = "Kelvaroq"
+source = "https://github.com/fablinoo/kelvaroq"
+
+[executables]
+# The command line program, which starts native/kelvaroq-engine.exe and waits for it.
+names = ["kelvaroq-cli.exe"]
+process_names = ["kelvaroq-engine.exe", "kelvaroq-cli.exe"]
+dirs = [""]
+
+[fingerprint]
+# kelvaroq-cli.exe of the release has no version resource.
+version_resource = "absent"
+files_any = ["native/kelvaroq-engine.exe"]
+
+[mods]
+# Only the files of this folder that `list_env` names are loaded. SixM gives it the list of the
+# player and adds its own.
+folders = [{ kind = "local_appdata", suffix = "Kelvaroq/mods" }]
+install_folder = { kind = "local_appdata", suffix = "Kelvaroq/mods" }
+list_env = "KELVAROQ_MODS"
+loader_log = "to measure"
+
+[start]
+# Not `launch`, which starts Kelvaroq's own launcher, and that one replaces the list.
+# `{console}` is the choice of the player there, series-x without one.
+args = ["play", "--console", "{console}", "--", "{game_exe}"]
+cwd = "root"
+
+[capabilities]
+mods_loader = true
+host_name_window = false
+
+[support]
+state = "supported"

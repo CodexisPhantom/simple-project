@@ -12,7 +12,8 @@ used by hand on a Windows computer. These pages say what the launcher does, from
 - GTA VI, running on your computer through a **compatibility layer**. GTA VI is made for game consoles, and a
   layer is a program that runs the console version on a computer. SixM does not come with a layer or with the game,
   and these pages do not say where to get them.
-- A layer that SixM can use: larp, larp-amd or ReVictory-RDNA3. VIctory cannot load SixM.
+- A layer that SixM can use: Clancy, VIctory Bogdy or Kelvaroq, or the older larp, larp-amd or ReVictory-RDNA3.
+  See [which layers work](layers.md).
 
 ## Steps
 

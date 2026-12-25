@@ -34,6 +34,20 @@ fn the_linux_release_of_a_layer_is_told_from_the_windows_one() {
 }
 
 #[test]
+fn the_linux_releases_of_clancy_and_victory_bogdy_are_told_too() {
+    for files in [
+        ["README-LINUX.md", "linux/run.sh"],
+        ["README.md", "linux/play.sh"],
+    ] {
+        let tree = Folder::new();
+        for file in files {
+            tree.file(file, b"made up");
+        }
+        assert!(is_linux_release(&tree.0), "{files:?}");
+    }
+}
+
+#[test]
 fn the_mods_folders_and_the_status_file_are_found_inside_a_prefix() {
     let tree = Folder::new();
     let (root, prefix) = (tree.0.join("Larp"), tree.0.join("pfx"));

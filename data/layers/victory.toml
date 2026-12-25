@@ -7,6 +7,7 @@
 schema = 1
 id = "victory"
 display_name = "VIctory"
+# The repository is no longer reachable (2026-12-25); people still have the releases.
 source = "https://github.com/ByBogdy/victory-bogdy"
 
 [executables]

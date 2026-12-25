@@ -1,5 +1,6 @@
 //! `LayerId`, `LayerProfile` and the data types parsed from `data/layers/*.toml`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -10,13 +11,22 @@ pub const PROFILE_SCHEMA: u32 = 1;
 /// The argument placeholder in `[start].args` replaced by the full path to the title executable.
 pub const GAME_EXE_PLACEHOLDER: &str = "{game_exe}";
 
+/// The argument placeholder replaced by the console the player chose in the layer's own launcher.
+pub const CONSOLE_PLACEHOLDER: &str = "{console}";
+
 /// The marker used by profile fields whose value has not been measured yet.
 pub const TO_MEASURE: &str = "to measure";
 
-/// The four layer profiles known to SixM.
+/// The layer profiles known to SixM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LayerId {
+    /// Clancy (`ka1qux/clancy-larp`).
+    Clancy,
+    /// VIctory Bogdy with engine 3.
+    VictoryBogdy,
+    /// Kelvaroq (`fablinoo/kelvaroq`).
+    Kelvaroq,
     /// Upstream larp (`larpcity/larp`).
     Larp,
     /// The larp-amd fork (`iceboerg00/larp-amd`).
@@ -29,11 +39,22 @@ pub enum LayerId {
 
 impl LayerId {
     /// Every layer profile, in the order the launcher lists them.
-    pub const ALL: [Self; 4] = [Self::Larp, Self::LarpAmd, Self::Revictory, Self::Victory];
+    pub const ALL: [Self; 7] = [
+        Self::Clancy,
+        Self::VictoryBogdy,
+        Self::Kelvaroq,
+        Self::Larp,
+        Self::LarpAmd,
+        Self::Revictory,
+        Self::Victory,
+    ];
 
-    /// The profile id string (`larp`, `larp-amd`, `revictory`, `victory`).
+    /// The profile id string (the name of its file).
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Clancy => "clancy",
+            Self::VictoryBogdy => "victory-bogdy",
+            Self::Kelvaroq => "kelvaroq",
             Self::Larp => "larp",
             Self::LarpAmd => "larp-amd",
             Self::Revictory => "revictory",
@@ -128,6 +149,14 @@ pub enum Evidence {
 pub struct ModsSpec {
     /// Loader scan order, first wins; empty when the layer has no mods loader.
     pub folders: Vec<FolderSpec>,
+    /// A variable that names a folder the loader reads first. The player's value takes the place of
+    /// the first of `folders`; without one the start sets it to that folder.
+    #[serde(default)]
+    pub folder_env: Option<String>,
+    /// A variable that names the files of the folder that load, `;` between them, or `all`. The
+    /// start adds ours to what the player has.
+    #[serde(default)]
+    pub list_env: Option<String>,
     /// The per-user folder the launcher installs `sixm-client.dll` into; absent when unsupported.
     #[serde(default)]
     pub install_folder: Option<FolderSpec>,
@@ -184,6 +213,9 @@ pub struct StartSpec {
     pub args: Vec<String>,
     /// Working directory relative to the layer root, or the `to measure` marker.
     pub cwd: String,
+    /// Variables that name folders, set for the start unless the player has them set.
+    #[serde(default)]
+    pub env: BTreeMap<String, FolderSpec>,
 }
 
 /// Capability flags backed by the spike runs.

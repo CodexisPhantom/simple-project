@@ -82,9 +82,13 @@ impl fmt::Display for FingerprintDigest {
 }
 
 /// Whether `root` is the release of a layer for Linux, which runs it with Proton: it has its
-/// scripts in `linux/` and a `README-LINUX.txt` (launcher.md §12).
+/// scripts in `linux/`, beside them a `README-LINUX` of larp or Clancy, or the start script of
+/// VIctory Bogdy (launcher.md §12).
 pub fn is_linux_release(root: &Path) -> bool {
-    root.join("linux").is_dir() && root.join("README-LINUX.txt").is_file()
+    root.join("linux").is_dir()
+        && ["README-LINUX.txt", "README-LINUX.md", "linux/play.sh"]
+            .iter()
+            .any(|file| root.join(file).is_file())
 }
 
 /// Fingerprint `root` and apply the one-unique-match rule.

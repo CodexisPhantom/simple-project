@@ -1,0 +1,42 @@
+# VIctory Bogdy, engine 3.1.1 (rad:zAcnoYcDAjaT2pVwiEwrtdHZ2DRk). Read in its sources on 2026-12-25;
+# nothing was run, so what only a start of the game shows is to measure.
+schema = 1
+id = "victory-bogdy"
+display_name = "VIctory Bogdy"
+source = "rad:zAcnoYcDAjaT2pVwiEwrtdHZ2DRk"
+
+[executables]
+names = ["victory-amd.exe"]
+process_names = ["victory-amd.exe"]
+dirs = [""]
+
+[fingerprint]
+# Its build script links an icon and no version resource. The settings schema is what releases
+# before engine 3 lack (to measure on an old one).
+version_resource = "absent"
+files_any = ["scripts/settings.schema.json"]
+
+[mods]
+# `folder_env` takes the place of the first folder when the player has it set. Without it SixM
+# names a folder of its own for its start, and writes nothing into the folder of the layer.
+folder_env = "BOGDY_MODS_DIR"
+folders = [
+  { kind = "local_appdata", suffix = "SixM/mods/victory-bogdy" },
+  { kind = "exe_dir", suffix = "mods" },
+]
+install_folder = { kind = "local_appdata", suffix = "SixM/mods/victory-bogdy" }
+disable_env = { name = "BOGDY_NO_MODS", value = "1" }
+loader_log = "to measure"
+
+[start]
+args = ["run", "{game_exe}", "--execute", "--console", "series-x"]
+cwd = "root"
+# The folders of its own start scripts, with the saves of the player.
+env = { BOGDY_DATA_DIR = { kind = "local_appdata", suffix = "VIctoryBogdy/data" }, BOGDY_CACHE_DIR = { kind = "local_appdata", suffix = "VIctoryBogdy/bogdy-cache" } }
+
+[capabilities]
+mods_loader = true
+host_name_window = false
+
+[support]
+state = "supported"

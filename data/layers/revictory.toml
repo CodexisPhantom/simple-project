@@ -4,6 +4,7 @@
 schema = 1
 id = "revictory"
 display_name = "ReVictory-RDNA3"
+# The repository is no longer reachable (2026-12-25); people still have the releases.
 source = "https://github.com/VGLALALA/ReVictory-RDNA3"
 
 [executables]
