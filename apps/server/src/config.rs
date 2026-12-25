@@ -49,7 +49,8 @@ pub struct OperatorSettings {
 impl Default for OperatorSettings {
     fn default() -> Self {
         Self {
-            name: "SixM server".to_owned(),
+            // Not a name with SixM in it alone: a list refuses those (`RESERVED_NAMES` of sixm-central).
+            name: "My server".to_owned(),
             description: String::new(),
             region: "other".to_owned(),
             tags: Vec::new(),

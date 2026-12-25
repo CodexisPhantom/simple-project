@@ -96,7 +96,7 @@ is there in about a minute.
    put it into the config and **take the old one out at once**. There is no overlap after a leak.
 2. Restart the services, then `admin /v1/sessions/revoke-all '{"everybody":true}'`. Everybody logs in again.
 3. Release a launcher and a server without the old key. Until a server has the new list of keys, whoever has the
-   old key can make tickets for it. It gets the list with its next heartbeat.
+   old key can make tickets for it. It gets the list within half a minute, as long as it reaches the services.
 
 **The admin token.** Set another one and restart. Then look at what the old one did, since the first day it may
 have been known:

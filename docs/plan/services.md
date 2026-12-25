@@ -195,7 +195,7 @@ testable without a game or a network. It needs no word from the services.
 The services sign session tokens (15 min) and join tickets (60 s) with Ed25519 keys identified by a `u16` key id.
 `kid` 0 is reserved. A key is retired after its last issuance + 15 min + 1 day grace (initial, tune in M8-015). A
 server gets the public keys from its services: with every heartbeat if it is on the list, otherwise from
-`GET /v1/signing-keys`, every 30 s until the first answer and then once an hour. After that it verifies offline.
+`GET /v1/signing-keys`, every 30 s. Without an answer it goes on with the keys it has.
 
 **No key is built in.** There are no services of SixM's own yet, so there is no key that a release could carry, and a
 server without `[services] base_url` accepts no ticket. Once they exist, a release may carry their public keys, so that
