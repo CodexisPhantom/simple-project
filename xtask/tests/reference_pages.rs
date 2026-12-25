@@ -19,7 +19,11 @@ fn usage(source: &str) -> String {
     let source = read(source);
     let (_, text) = source.split_once("USAGE: &str = \"").expect("a USAGE");
     let (text, _) = text.split_once("\";").expect("its end");
-    text.trim_start_matches("\\\n").trim_end().to_owned()
+    // As Rust reads it: a `\` at the end of a line drops the break and the spaces after it.
+    let mut lines = text.split("\\\n");
+    let first = lines.next().unwrap_or_default().to_owned();
+    let text = lines.fold(first, |text, line| text + line.trim_start());
+    text.trim_end().to_owned()
 }
 
 #[test]
