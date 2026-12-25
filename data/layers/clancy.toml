@@ -1,0 +1,42 @@
+# Clancy 2.1.0 (ka1qux/clancy-larp). Read in its sources on 2026-12-25; nothing was run, so what
+# only a start of the game shows is to measure.
+schema = 1
+id = "clancy"
+display_name = "Clancy"
+source = "https://github.com/ka1qux/clancy-larp"
+
+[executables]
+names = ["clancy.exe"]
+process_names = ["clancy.exe"]
+dirs = ["bin"]
+
+[fingerprint]
+# Its build script links no version resource. The name of the program tells it apart.
+version_resource = "absent"
+dirs_any = ["bin"]
+
+[mods]
+# Of two files with one name the first wins.
+folders = [
+  { kind = "root", suffix = "mods" },
+  { kind = "exe_dir", suffix = "mods" },
+  { kind = "local_appdata", suffix = "clancy/mods" },
+]
+install_folder = { kind = "local_appdata", suffix = "clancy/mods" }
+disable_env = { name = "CLANCY_NO_MODS", value = "1" }
+loader_log = "to measure"
+
+[start]
+# `{console}` is the choice of the player in Clancy's launcher, series-x without one.
+args = ["run", "{game_exe}", "--execute", "--console", "{console}"]
+cwd = "root"
+# Its launcher sets these; without them the program uses other folders, with no saves of the player.
+# A data_dir or cache_dir in launcher.ini wins over these.
+env = { CLANCY_DATA_DIR = { kind = "root", suffix = "data" }, CLANCY_CACHE_DIR = { kind = "root", suffix = "cache" } }
+
+[capabilities]
+mods_loader = true
+host_name_window = false
+
+[support]
+state = "supported"

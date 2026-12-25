@@ -282,7 +282,7 @@ impl Shell {
                 let folder = folders.install.display().to_string();
                 return Err(Stop::Said(Problem::NoClient, String::new(), folder));
             };
-            let start = Start::new(profile, &root, &game)?;
+            let start = Start::new(profile, &root, &game, &environment)?;
             let ticket = match has_services {
                 true => way_in(&goal, session, ask)?,
                 false => None,

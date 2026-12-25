@@ -96,6 +96,47 @@ fn victory_is_identified_and_marked_unsupported() {
     assert!(!profile(LayerId::Victory).capabilities.mods_loader);
 }
 
+const CLANCY: [&str; 2] = ["bin/clancy.exe", "Clancy Launcher.exe"];
+const BOGDY: [&str; 2] = ["victory-amd.exe", "scripts/settings.schema.json"];
+const KELVAROQ: [&str; 2] = ["kelvaroq-cli.exe", "native/kelvaroq-engine.exe"];
+
+#[test]
+fn the_current_layers_are_told_from_each_other_and_from_the_older_ones() {
+    for (files, id) in [
+        (CLANCY, LayerId::Clancy),
+        (BOGDY, LayerId::VictoryBogdy),
+        (KELVAROQ, LayerId::Kelvaroq),
+    ] {
+        assert_eq!(identified(&Tree::with(&files).0), id);
+
+        // Beside an older layer, or another of these, the player is asked.
+        for (others, other) in [
+            (&LARP[..], LayerId::Larp),
+            (&CLANCY[..], LayerId::Clancy),
+            (&KELVAROQ[..], LayerId::Kelvaroq),
+        ] {
+            if other == id {
+                continue;
+            }
+            let tree = Tree::with(&files);
+            tree.add("", others);
+            let Detection::Ambiguous { candidates, .. } = detect(&tree.0, &env()) else {
+                panic!("{id} beside {other}");
+            };
+            assert!(candidates.contains(&id) && candidates.contains(&other));
+        }
+    }
+
+    // The program alone is not enough where an older release has one of the same name, or where
+    // the start needs a second one.
+    for alone in ["victory-amd.exe", "kelvaroq-cli.exe"] {
+        assert_eq!(
+            unknown(&Tree::with(&[alone]).0),
+            UnknownReason::NoFingerprintMatch
+        );
+    }
+}
+
 #[test]
 fn two_matching_profiles_return_ambiguous() {
     let tree = Tree::with(&LARP);

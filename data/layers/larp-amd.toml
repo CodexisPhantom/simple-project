@@ -4,6 +4,7 @@
 schema = 1
 id = "larp-amd"
 display_name = "larp-amd"
+# The repository is no longer reachable (2026-12-25); people still have the releases.
 source = "https://github.com/iceboerg00/larp-amd"
 
 [executables]
