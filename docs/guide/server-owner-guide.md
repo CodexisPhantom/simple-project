@@ -30,5 +30,7 @@ who joins and which resources run. A resource is a package of scripts, such as a
 | [Updates and backups](server/updates-backups.md) | what to keep, and how to update |
 | [Server lists](server/server-lists.md) | how players find you |
 | [Central services of your own](server/central-services.md) | accounts and a server list that you run |
+| [Use central services](server/using-services.md) | accounts and the list in the launcher, from somebody who runs services |
+| [Look after your services](server/services-operator.md) | if you run services: mail, reports, accounts, keys, monitoring |
 | [What you owe your players](server/responsibilities.md) | their data and their safety |
 | [Problems and solutions](server/problems.md) | messages of the server and what to do |
