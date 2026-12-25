@@ -44,3 +44,40 @@ before: SixM changes none of its settings.
 - Kelvaroq loads only the mods that are switched on. SixM adds itself to your list for its own start, and leaves the
   list in Kelvaroq's window as it is. If that window's settings file cannot be read, SixM does not start the game.
 - **Cancel** during the start closes Kelvaroq's command line program, and the game may still open. Close its window then.
+
+## On Linux
+
+On Linux, SixM starts Clancy and VIctory Bogdy through Proton, each with its own start script: `linux/run.sh` and
+`linux/play.sh`. **Nobody has tried this with the game, or with a real Proton.** Kelvaroq has no Linux version. SixM
+finds larp and its forks and installs nothing into them.
+
+### Before the first start
+
+1. Set the layer up as its package says (`bash linux/setup.sh`). Its start needs umu-launcher and a Proton.
+2. Start the game with the layer once, without SixM. That makes its Proton prefix.
+3. In SixM, choose the folder of the layer's Linux package.
+
+Until that is done, SixM says what is missing and starts nothing.
+
+### What is where
+
+- SixM puts `sixm-client.dll` into `mods` in the folder of the layer. For VIctory Bogdy with `BOGDY_MODS_DIR` set, it
+  goes into that folder. Name it as a Linux path, or as `Z:\...`. A folder on another drive letter is not used.
+- What the launcher and the game tell each other is in the layer's Proton prefix, in the folder `AppData\Local\SixM` of
+  its Windows user. SixM asks the start script where the prefix is.
+
+### What a start through SixM does
+
+The script does what it does when you run it yourself, so your settings and variables stay: Clancy's
+`~/.config/clancy/linux.env`, `PROTONPATH`, and the `CLANCY_` and `BOGDY_` variables. Three things differ:
+
+- SixM does not run the layer's setup, and a `CLANCY_NO_MODS=1` in `linux.env` keeps SixM out without a warning
+  before the start.
+- What the script prints is not shown. The log of Clancy is in `~/.local/share/clancy/play.log`, those of VIctory Bogdy
+  in `~/.local/share/VIctoryBogdy/logs`. A report of SixM does not contain them.
+- **The pages that a server shows inside the game do not appear.** Under Wine, the browser for them cannot be kept
+  shut in safely.
+
+**Cancel** ends the script and every program that came of it, Proton and Wine included. A Wine program that was
+already running before is left alone.
+

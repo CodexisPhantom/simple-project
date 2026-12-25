@@ -8,7 +8,8 @@ used by hand on a Windows computer. These pages say what the launcher does, from
 
 ## What you need
 
-- A computer with Windows. The launcher is not ready for Linux.
+- A computer with Windows. On Linux the launcher starts Clancy and VIctory Bogdy through Proton, and nobody has
+  [tried that](layers.md#on-linux).
 - GTA VI, running on your computer through a **compatibility layer**. GTA VI is made for game consoles, and a
   layer is a program that runs the console version on a computer. SixM does not come with a layer or with the game,
   and these pages do not say where to get them.

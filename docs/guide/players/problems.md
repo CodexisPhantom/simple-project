@@ -10,6 +10,10 @@ send it to somebody who helps you. This page lists the messages.
 | No layer in that folder | The folder has no program of a layer that SixM knows. | Open the folder that holds the program of your layer. |
 | Choose a layer first | No layer is chosen. | [Set up](setup.md) the launcher. |
 | (your layer) cannot load SixM | This layer has no mods folder. | Use [a layer that works](layers.md). |
+| This is not the Linux release of (your layer) | On Linux: the folder has no start script of the layer. | Choose the folder of its Linux package. |
+| (your layer) has no Linux version | On Linux: the layer runs on Windows only. | Use another layer, or play on Windows. |
+| umu-launcher is not installed | On Linux: the layer's start needs `umu-run`. | Install umu-launcher. |
+| The layer is not set up yet | On Linux: the layer's script misses something, or has no Proton prefix yet. | Read the details, run its setup, and [start it once](layers.md#on-linux). |
 | The game is not where it should be | The game was moved or removed. | Choose its folder again in Settings. |
 | Your settings cannot be saved | Windows does not let the launcher write its file. | Check who may write to `%LOCALAPPDATA%\SixM`. |
 
