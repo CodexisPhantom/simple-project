@@ -10,7 +10,7 @@ publish = false
 [features]
 default = []
 # The launcher side: it writes files. The client DLL links this crate without it.
-install = ["dep:windows-sys", "dep:zbus", "dep:zeroize", "dep:zip"]
+install = ["dep:toml_edit", "dep:windows-sys", "dep:zbus", "dep:zeroize", "dep:zip"]
 
 [dependencies]
 base64 = { workspace = true }
@@ -21,6 +21,7 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true, features = ["formatting", "parsing", "serde"] }
 toml = { workspace = true }
+toml_edit = { workspace = true, optional = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true, optional = true }

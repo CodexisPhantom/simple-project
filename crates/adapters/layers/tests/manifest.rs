@@ -313,7 +313,6 @@ fn what_the_schema_does_not_know_is_refused() {
     let refused = changed("schema = 1", "schema = 2\nnew = true");
     assert!(matches!(refused, Err(ManifestError::Schema(Some(2)))));
     for (from, to) in [
-        ("sequence = 42", "sequence = 42\nexpire_at = \"typo\""),
         ("sequence = 42\n", ""),
         ("sequence = 42", "sequence = -1"),
         ("2026-03-16T09:00:00Z", "soon"),
@@ -324,6 +323,43 @@ fn what_the_schema_does_not_know_is_refused() {
         let refused = changed(from, to);
         assert!(matches!(refused, Err(ManifestError::Parse(_))), "{to}");
     }
+}
+
+/// Only at the top, so that a channel can offer more later; inside a table a typo still fails.
+#[test]
+fn a_part_at_the_top_that_it_does_not_know_is_skipped() {
+    let known = changed("sequence = 42", "sequence = 42\nof_later = \"x\"");
+    assert_eq!(known.expect("accepted").sequence, 42);
+}
+
+#[test]
+fn the_client_of_pengvin_has_all_three_files() {
+    let digest = "a".repeat(64);
+    let file = |name: &str| format!("file = \"{name}\"\nsha256 = \"{digest}\"\nsize = 1\n");
+    let table = |library: &str| {
+        format!(
+            "[pengvin]\nversion = \"0.3.0\"\n[pengvin.library]\n{}[pengvin.helper]\n{}[pengvin.mod]\n{}[launcher]",
+            file(library),
+            file("sixm-pengvin-0.3.0.helper"),
+            file("sixm-pengvin-0.3.0.toml"),
+        )
+    };
+    let manifest = changed("[launcher]", &table("sixm-pengvin-0.3.0.so")).expect("accepted");
+    let pengvin = manifest.pengvin.expect("a client for PengVIn");
+    assert_eq!(pengvin.version, Version::new(0, 3, 0));
+    assert_eq!(pengvin.manifest.file, "sixm-pengvin-0.3.0.toml");
+
+    let refused = changed("[launcher]", &table("../x.so"));
+    assert!(
+        matches!(refused, Err(ManifestError::FileName(_))),
+        "{refused:?}"
+    );
+    let part = table("x.so").replace("[pengvin.helper]", "[pengvin.other]");
+    let refused = changed("[launcher]", &part);
+    assert!(
+        matches!(refused, Err(ManifestError::Parse(_))),
+        "{refused:?}"
+    );
 }
 
 #[test]

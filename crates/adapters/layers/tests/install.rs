@@ -24,6 +24,7 @@ impl Setup {
         let folders = ModsFolders {
             folders: vec![install.clone()],
             install,
+            client: Default::default(),
         };
         let plan = InstallPlan::new(&folders);
         Self { tree, plan }
