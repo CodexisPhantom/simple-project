@@ -83,6 +83,8 @@ impl Swap {
         })
     }
 
+    /// Only Windows has a helper to tell.
+    #[cfg(any(not(unix), test))]
     fn arguments(&self) -> Vec<OsString> {
         let mut arguments: Vec<OsString> = vec![
             FLAG.into(),
@@ -200,7 +202,10 @@ impl Swap {
 /// disk must be there: this returns only when nothing waits, or when not even the old launcher starts.
 #[cfg(unix)]
 pub fn finish() -> Result<(), String> {
-    let waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let waiting = WAITING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
     let Some(swap) = waiting else {
         return Ok(());
     };
