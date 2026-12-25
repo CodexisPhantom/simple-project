@@ -23,5 +23,3 @@ there.
 6. [Shipping](resources/shipping.md): check, pack and sign.
 7. [A page](resources/page.md): HTML over the game.
 8. [Tests](resources/testing.md): run your resource without the game.
-
-The commands of `sixm` are in the [reference](reference/programs.md#sixm).
