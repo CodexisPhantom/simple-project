@@ -164,7 +164,7 @@ fn initialize(program: &Path, severity: u8, sandbox_info: *mut c_void) -> Result
     let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().collect() };
     let mut resources = wide(&bundle.join("resources"));
     let mut locales = wide(&bundle.join("locales"));
-    let mut cache = wide(&data.join("cache").join("cef").join(version));
+    let mut root = wide(&data.join("cache").join("cef").join(version));
     let mut log = wide(&logs.join("cef.log"));
 
     // SAFETY: zero is a valid value of every field: numbers, empty strings and the defaults of the
@@ -177,8 +177,9 @@ fn initialize(program: &Path, severity: u8, sandbox_info: *mut c_void) -> Result
     settings.command_line_args_disabled = 1;
     settings.resources_dir_path = sys::string(&mut resources);
     settings.locales_dir_path = sys::string(&mut locales);
-    settings.cache_path = sys::string(&mut cache);
-    settings.root_cache_path = sys::string(&mut cache);
+    // No `cache_path`: what a page stores stays in memory and goes with this process, so no server
+    // reads what the pages of another one kept. The root is for the files of the installation.
+    settings.root_cache_path = sys::string(&mut root);
     settings.log_file = sys::string(&mut log);
     settings.log_severity = match severity {
         1 => cef_log_severity_t::LOGSEVERITY_VERBOSE,

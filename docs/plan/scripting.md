@@ -673,7 +673,9 @@ The UI rows share one shape: no function takes a page argument, because a resour
 `ui_page` (§8) and so has exactly one page ([ui.md](ui.md) §2). The other difference a resource
 author sees in the page's own code is the origin: `fetch('https://<resource>.sixm/__callback/<name>')`
 instead of `https://cfx-nui-<resource>/<callback>`, with nothing new to learn
-([ADR-0010](decisions/0010-in-game-ui.md)).
+([ADR-0010](decisions/0010-in-game-ui.md)). And what a page stores in the browser (`localStorage` and
+the like) is gone when the player leaves the server: a resource that needs it next time sends it to
+its server script, which keeps it in the server's KVP ([ui.md](ui.md) §8).
 
 ## 7. Developer experience (D18)
 

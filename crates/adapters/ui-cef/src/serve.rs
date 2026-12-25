@@ -93,6 +93,26 @@ pub fn decide<'a>(url: &'a str, asker: &str, is_navigation: bool) -> Target<'a> 
     }
 }
 
+/// The URL of the host page.
+pub const HOST_URL: &str = "https://app.sixm/host.html";
+
+/// Whether a frame that shows `current` may go to `url`. The top frame shows the host page and
+/// nothing else. The frame of a resource stays in its origin. What a new frame may load is
+/// [`decide`]'s rule.
+pub fn may_navigate(current: &str, url: &str, is_top: bool) -> bool {
+    if is_top {
+        return url == HOST_URL;
+    }
+    let Target::File { resource, .. } = target(url) else {
+        return false;
+    };
+    if resource == "app" {
+        return false;
+    }
+    let is_new = current.is_empty() || current == "about:blank";
+    is_new || matches!(target(current), Target::File { resource: shown, .. } if shown == resource)
+}
+
 /// The URL of a file of a resource: [`target`] gives back `resource` and `path`.
 pub fn url(resource: &str, path: &str) -> String {
     let mut url = format!("https://{resource}{HOST_END}/");
@@ -162,6 +182,7 @@ pub const CACHE_CONTROL: &str = "no-store";
 /// `connect-src 'self'` is what its callbacks need, and it opens no socket.
 pub const PAGE_POLICY: &str = "default-src 'none'; script-src 'self'; \
      style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'";
-/// That of the host page, which holds the frames of the resources and nothing else.
+/// That of the host page, which holds the frames of the resources and nothing else. Where a frame goes
+/// is for [`may_navigate`]: what a policy stops loses its page to an error page of Chromium.
 pub const HOST_POLICY: &str =
-    "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src https://*.sixm";
+    "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src * data: blob:";

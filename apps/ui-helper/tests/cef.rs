@@ -4,9 +4,11 @@
 #![cfg(windows)]
 
 use std::fs;
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Write as _};
+use std::net::{TcpListener, UdpSocket};
 use std::os::windows::ffi::OsStringExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle, RawHandle};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -234,6 +236,13 @@ fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// Waits until nothing of the last helper runs: the next one has the same folder of files.
+fn gone(program: &Path) {
+    wait_for("the end of all processes", || {
+        processes(program).is_empty().then_some(())
+    });
+}
+
 fn next(backend: &mut CefBackend) -> Vec<UiEvent> {
     wait_for("an event", || {
         let mut events = Vec::new();
@@ -307,6 +316,89 @@ fn runs_in_the_sandbox(data: &Path, program: &Path) {
     });
 }
 
+/// What the three kinds of worker try, and tell the page.
+const WORKER: &str = r#"'use strict';
+const fetched = url =>
+  fetch(url).then(it => (it.ok ? 'loaded' : 'status ' + it.status), () => 'refused');
+const tried = async () => ({
+  web: await fetched('https://example.com/'),
+  other: await fetched('https://menu.sixm/data.json'),
+});
+if (self.registration) {
+  self.onmessage = event => tried().then(it => event.ports[0].postMessage(it));
+} else if ('onconnect' in self) {
+  self.onconnect = event => tried().then(it => event.ports[0].postMessage(it));
+} else {
+  tried().then(it => self.postMessage(it));
+}
+"#;
+
+/// What goes past the request handler if nothing else stops it: hints of the document, and WebRTC.
+/// Each address is one that the test listens on.
+const REACH: &str = r#"'use strict';
+for (const host of HOSTS) {
+  for (const rel of ['preconnect', 'dns-prefetch', 'prefetch']) {
+    const link = document.createElement('link');
+    link.rel = rel;
+    link.href = 'http://' + host + ':TCP/';
+    document.head.append(link);
+  }
+}
+(async () => {
+  const peer = new RTCPeerConnection({
+    iceServers: HOSTS.flatMap(host => [
+      { urls: 'stun:' + host + ':UDP' },
+      { urls: 'turn:' + host + ':TCP?transport=tcp', username: 'a', credential: 'a' },
+    ]),
+  });
+  peer.createDataChannel('a');
+  await peer.setLocalDescription(await peer.createOffer());
+})();
+const worker = start =>
+  new Promise(done => {
+    setTimeout(() => done('none'), 10000);
+    try {
+      start(done);
+    } catch {
+      done('none');
+    }
+  });
+(async () => {
+  const dedicated = await worker(done => {
+    const it = new Worker('worker.js');
+    it.onmessage = event => done(event.data);
+    it.onerror = () => done('none');
+  });
+  const shared = await worker(done => {
+    const it = new SharedWorker('worker.js');
+    it.port.onmessage = event => done(event.data);
+    it.onerror = () => done('none');
+  });
+  const service = await worker(done => {
+    navigator.serviceWorker
+      .register('worker.js')
+      .then(() => navigator.serviceWorker.ready)
+      .then(it => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = event => done(event.data);
+        it.active.postMessage(null, [channel.port2]);
+      })
+      .catch(() => done('none'));
+  });
+  fetch('/__callback/workers', {
+    method: 'POST',
+    body: JSON.stringify({ dedicated, shared, service }),
+  });
+})();
+"#;
+
+/// A page that says what it finds from last time, and then stores it.
+const STORE: &str = r#"'use strict';
+const kept = localStorage.getItem('kept');
+localStorage.setItem('kept', 'sixm-kept-marker');
+fetch('/__callback/kept', { method: 'POST', body: JSON.stringify({ kept }) });
+"#;
+
 /// What the page of `hud` tries to reach, and tells its script.
 const PROBE: &str = r#"'use strict';
 const call = (name, body) =>
@@ -341,19 +433,28 @@ window.addEventListener('message', event =>
     picture: await shown('https://menu.sixm/data.json'),
   });
   await call('replied', reply);
-  // No policy of the page stops this one: the helper has to.
-  location.href = 'https://menu.sixm/index.html';
+  await call('window', { opened: window.open('https://example.com/') !== null });
+  // No policy of the page stops these: the helper has to.
+  location.href = 'https://example.com/';
+  setTimeout(() => (location.href = 'https://menu.sixm/index.html'), 500);
 })();
 "#;
 
-/// The files of two resources.
-struct Packages;
+/// The files of three resources.
+#[derive(Default)]
+struct Packages {
+    /// [`REACH`] with the addresses the test listens on.
+    reach: String,
+}
 
 impl Files for Packages {
     fn read(&self, resource: &str, path: &str) -> Option<Vec<u8>> {
         let file = match (resource, path) {
             (_, "index.html") => "<!doctype html><meta charset=utf-8><script src=app.js></script>",
             ("hud", "app.js") => PROBE,
+            ("reach", "app.js") => &self.reach,
+            (_, "worker.js") => WORKER,
+            ("store", "app.js") => STORE,
             // Says so each time it is loaded.
             ("menu", "app.js") => "fetch('/__callback/here', { method: 'POST', body: '1' });",
             (_, "data.json") => "{}",
@@ -364,7 +465,9 @@ impl Files for Packages {
 }
 
 fn page_of(resource: &str, callbacks: &[&str]) -> PageDescriptor {
-    let files = vec!["app.js".to_owned(), "data.json".to_owned()];
+    let files = ["app.js", "data.json", "worker.js"]
+        .map(str::to_owned)
+        .to_vec();
     let callbacks = callbacks.iter().map(|it| CallbackName::new(*it).unwrap());
     PageDescriptor::new(resource, "index.html", files, callbacks.collect(), false).unwrap()
 }
@@ -408,7 +511,12 @@ fn question(
 fn serves_the_pages_of_resources(data: &Path) {
     let launcher = BundleLauncher::new(data.to_owned());
     let clock = Arc::new(VirtualClock::new(0, 0));
-    let mut backend = CefBackend::new(Arc::new(launcher), Arc::new(Packages), || Some(0), clock);
+    let mut backend = CefBackend::new(
+        Arc::new(launcher),
+        Arc::new(Packages::default()),
+        || Some(0),
+        clock,
+    );
     backend.start(&UiConfig::default(), None).unwrap();
     assert_eq!(
         next(&mut backend),
@@ -421,7 +529,7 @@ fn serves_the_pages_of_resources(data: &Path) {
     let mut seen = Vec::new();
     let (from, ..) = question(&mut backend, &mut seen, "here");
     assert_eq!(from, menu);
-    let callbacks = ["report", "replied", "heard"];
+    let callbacks = ["report", "replied", "heard", "window"];
     backend
         .create_page(hud, &page_of("hud", &callbacks))
         .unwrap();
@@ -449,7 +557,12 @@ fn serves_the_pages_of_resources(data: &Path) {
     assert_eq!(said, r#"{"ok":true}"#);
     backend.reply(hud, seq, b"null").unwrap();
 
-    // The page now tries to go where `menu` is. Had it got there, `menu` would say so again.
+    let (_, seq, said) = question(&mut backend, &mut seen, "window");
+    assert_eq!(said, r#"{"opened":false}"#);
+    backend.reply(hud, seq, b"null").unwrap();
+
+    // The page now tries to leave: for the web, then for where `menu` is. Had it got there, `menu`
+    // would say so again.
     std::thread::sleep(Duration::from_secs(3));
     backend.drain_events(&mut seen).unwrap();
     assert_eq!(asked(&seen, "here").len(), 1, "{seen:?}");
@@ -463,7 +576,109 @@ fn serves_the_pages_of_resources(data: &Path) {
         !seen.iter().any(|it| matches!(it, UiEvent::Crashed { .. })),
         "{seen:?}"
     );
+    // And it is still the same page.
+    backend.send_message(hud, br#"{"kind":"again"}"#).unwrap();
+    seen.clear();
+    let (.., said) = question(&mut backend, &mut seen, "heard");
+    assert_eq!(
+        said,
+        r#"{"from":"https://app.sixm","message":{"kind":"again"}}"#
+    );
     backend.shutdown().unwrap();
+}
+
+/// The address of this computer in its network, which is not the loopback one.
+fn own_address() -> String {
+    let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+    // Nothing is sent: this only picks the way.
+    socket.connect("192.0.2.1:9").unwrap();
+    socket.local_addr().unwrap().ip().to_string()
+}
+
+/// A page reaches no socket, by any way: its own listeners hear nothing. That they would hear a
+/// browser without the helper's switches is not shown here.
+fn reaches_no_network(data: &Path) {
+    let tcp = TcpListener::bind("0.0.0.0:0").unwrap();
+    let udp = UdpSocket::bind("0.0.0.0:0").unwrap();
+    tcp.set_nonblocking(true).unwrap();
+    udp.set_nonblocking(true).unwrap();
+    let hosts = format!("['{}', '127.0.0.1', 'localhost']", own_address());
+    let port = |it: std::io::Result<std::net::SocketAddr>| it.unwrap().port().to_string();
+    let reach = REACH
+        .replace("HOSTS", &hosts)
+        .replace("TCP", &port(tcp.local_addr()))
+        .replace("UDP", &port(udp.local_addr()));
+
+    let launcher = BundleLauncher::new(data.to_owned());
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let files = Arc::new(Packages { reach });
+    let mut backend = CefBackend::new(Arc::new(launcher), files, || Some(0), clock);
+    backend.start(&UiConfig::default(), None).unwrap();
+    next(&mut backend);
+    backend
+        .create_page(PageId::new(1), &page_of("reach", &["workers"]))
+        .unwrap();
+    let mut seen = Vec::new();
+    let (.., said) = question(&mut backend, &mut seen, "workers");
+    let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+    let refused = serde_json::json!({"web": "refused", "other": "refused"});
+    assert_eq!(said["dedicated"], refused, "{said}");
+    for kind in ["shared", "service"] {
+        // It may not start at all.
+        assert!(said[kind] == refused || said[kind] == "none", "{said}");
+    }
+    std::thread::sleep(Duration::from_secs(5));
+    let heard = tcp.accept().map(|(_, from)| from);
+    assert!(heard.is_err(), "a connection from {heard:?}");
+    let heard = udp.recv_from(&mut [0; 2048]);
+    assert!(heard.is_err(), "a datagram: {heard:?}");
+    backend.shutdown().unwrap();
+}
+
+/// What a page stores lasts as long as the helper, which ends when the player leaves a server.
+fn keeps_nothing_after_the_helper(data: &Path, program: &Path) {
+    let found = |backend: &mut CefBackend, page: u32| {
+        let page = PageId::new(page);
+        backend
+            .create_page(page, &page_of("store", &["kept"]))
+            .unwrap();
+        let (.., said) = question(backend, &mut Vec::new(), "kept");
+        backend.destroy_page(page).unwrap();
+        said
+    };
+    for _ in 0..2 {
+        let launcher = BundleLauncher::new(data.to_owned());
+        let clock = Arc::new(VirtualClock::new(0, 0));
+        let files = Arc::new(Packages::default());
+        let mut backend = CefBackend::new(Arc::new(launcher), files, || Some(0), clock);
+        backend.start(&UiConfig::default(), None).unwrap();
+        next(&mut backend);
+        assert_eq!(found(&mut backend, 1), r#"{"kept":null}"#);
+        assert_eq!(found(&mut backend, 2), r#"{"kept":"sixm-kept-marker"}"#);
+        // Long enough for Chromium to have written it down, if it did.
+        std::thread::sleep(Duration::from_secs(8));
+        backend.shutdown().unwrap();
+        gone(program);
+    }
+    // Past the capture of `cargo test`, so that the CI log says what Chromium still writes.
+    let mut out = io::stderr();
+    for file in files_below(&data.join("cache")) {
+        let bytes = fs::read(&file).unwrap_or_default();
+        writeln!(out, "written: {}, {} bytes", file.display(), bytes.len()).unwrap();
+        let marker = b"sixm-kept-marker";
+        let found = bytes.windows(marker.len()).any(|it| it == marker);
+        assert!(!found, "{} has what a page stored", file.display());
+    }
+}
+
+fn files_below(folder: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .flat_map(|entry| match entry.path() {
+            path if path.is_dir() => files_below(&path),
+            path => vec![path],
+        })
+        .collect()
 }
 
 /// Asked to run without a sandbox, the helper says why and ends.
@@ -530,10 +745,28 @@ fn the_helper_runs_in_the_sandbox_or_not_at_all() {
         .with_max_level(LevelFilter::INFO)
         .with_test_writer()
         .init();
-    let _logs = Logs(data.0.clone());
     install(&zip, &data.0);
     let found = check_install(&data.0).unwrap();
-    runs_in_the_sandbox(&data.0, &found.helper_path);
-    serves_the_pages_of_resources(&data.0);
-    refuses_without_the_sandbox(&found.helper_path);
+    let (data, program) = (&data.0, &found.helper_path);
+    let parts: [(&str, &dyn Fn()); 5] = [
+        ("sandbox", &|| runs_in_the_sandbox(data, program)),
+        ("pages", &|| serves_the_pages_of_resources(data)),
+        ("network", &|| reaches_no_network(data)),
+        ("storage", &|| keeps_nothing_after_the_helper(data, program)),
+        ("no sandbox", &|| refuses_without_the_sandbox(program)),
+    ];
+    // Each part runs whatever became of the others: a run on CI should say all it can.
+    let mut failed = Vec::new();
+    for (name, part) in parts {
+        println!("=== {name}");
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            let _logs = Logs(data.clone());
+            part();
+        }));
+        let ended = catch_unwind(|| gone(program));
+        if ran.and(ended).is_err() {
+            failed.push(name);
+        }
+    }
+    assert!(failed.is_empty(), "failed: {failed:?}");
 }

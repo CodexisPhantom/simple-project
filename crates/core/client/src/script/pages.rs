@@ -238,6 +238,13 @@ impl Pages {
         }
     }
 
+    /// The session is over: the pages go, and what draws them ends.
+    pub fn leave(mut self) {
+        if let Err(error) = self.service.shutdown() {
+            tracing::warn!(%error, "the browser does not end");
+        }
+    }
+
     /// Takes what happened to the pages since the last frame.
     pub fn begin(&mut self, host: &mut LuaHost, input: &dyn Input) {
         self.pass_input(input);

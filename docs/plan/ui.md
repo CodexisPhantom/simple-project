@@ -93,8 +93,12 @@ the FiveM table of [scripting.md](scripting.md).
 - A document loads from its own origin only, by the origin the browser process knows it by. The one
   other way is the host page, which loads the page of a resource into a frame. The host page is
   `https://app.sixm/host.html`, built into the helper, with a policy of its own that allows its script
-  and frames of `.sixm` and nothing else. Its frames are sandboxed: they cannot navigate the browser's
-  top document, open windows or download.
+  and frames of anything: Chromium replaces a page with an error page when a policy stops its
+  navigation, so the helper decides instead (next point). Its frames are sandboxed: they cannot
+  navigate the browser's top document, open windows or download.
+- A frame stays in the origin of its resource and the browser's top frame on the host page: every
+  other navigation is refused and the page stays as it is (M7-009). New windows, downloads and file
+  dialogs are refused. What a page writes to its console goes to the client's log, ten lines a second.
 - Every other scheme (`http`, `https` to a real host, `ftp`, …) is aborted before the socket layer.
   `data:`, `blob:` and `about:blank` are allowed. This is a default-deny policy (D7) and it is
   enforced by SixM, not by the layer: the layer's sandbox filters the *title's* imports only
@@ -493,6 +497,13 @@ What scripts hear of all this, each event for the resource whose page it is:
 | `ui:focus_lost` | the keyboard went back to the game without the script asking (§7) | `escape`, `unresponsive`, `revoked` |
 | `ui:bridge_overloaded` | §6 | – |
 
+**What a page stores lasts while the player is on the server.** The browser's profile is in memory
+(`cache_path` is empty), and every end of a session, a lost connection and going straight to another
+server included, stops the server's scripts and ends the helper. So `localStorage`, `IndexedDB` and
+cookies of a page are gone afterwards, and no server reads what a page of another one kept, whatever
+the two resources are called. What has to last goes through the resource's script to the server,
+which keeps it in its KVP ([scripting.md](scripting.md) §10.7).
+
 A message for a page that is shown but not loaded yet waits for it, at most 64 of them. After **Failed**
 a message is dropped without an error, so a script need not check first.
 
@@ -536,7 +547,7 @@ Install layout, outside every mods folder (R7):
 ```text
 %LOCALAPPDATA%\SixM\
   config.toml
-  cache\cef\<cef-version>\          Chromium's own disk cache
+  cache\cef\<cef-version>\          Chromium's files of the installation; nothing of a page
   cef\<cef-version>\
     version.txt                     cef-version, sha256 of each file, SixM build id
     libcef.dll
@@ -632,6 +643,10 @@ larp Proton release), and no CPU-copy fallback is added for it (D10).
 
 - Default-deny network: nothing leaves a page except a `.sixm` request served from the package
   (§2). The layer's sandbox does not cover Chromium's sockets, so this is enforced here (D7).
+- A second wall behind the request handler, which WebRTC, DNS prefetch, preconnect and Chromium's own
+  services do not ask: the browser process adds switches that resolve no name
+  (`host-resolver-rules`), send everything to a proxy that is none, allow no UDP past it
+  (`webrtc-ip-handling-policy`) and turn off background requests and component updates.
 - Capability check: rendering a UI page needs the `ui.page` capability ([scripting.md](scripting.md) §5 —
   the name is `ui.page` everywhere; an earlier draft of this section said `ui`), and reading a
   declared callback needs the same; a resource without it gets **Failed** with `ui:capability_denied` (D7).

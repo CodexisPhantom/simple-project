@@ -537,3 +537,29 @@ fn a_script_hears_that_the_sandbox_is_not_enforced() {
     let heard = client.global(resource, "heard");
     assert_eq!(heard, "ui:unavailable sandbox_not_enforced;");
 }
+
+/// Two servers never share a browser: what a page stored is in its memory (ui.md §8). `Play` calls
+/// `clear` however a session ends, left, lost or for the next server, and starts the next one only
+/// once that gives `true`.
+#[test]
+fn a_session_that_ends_ends_the_browser() {
+    // While the browser still starts, and while it runs.
+    for is_loaded in [false, true] {
+        let mut client = Client::new();
+        client.start("SetNuiPageVisible(true)");
+        client.frames(2);
+        if is_loaded {
+            let loaded = UiEvent::PageLoaded { page: PageId::HOST };
+            client.mock.0.lock().expect("the mock").push_event(loaded);
+            client.frames(1);
+        }
+        client.mock.taken();
+        assert!(
+            client.scripts.clear(),
+            "nothing of the script is in the game"
+        );
+        assert!(client.mock.taken().contains(&RecordedCall::Shutdown));
+        assert!(client.scripts.clear());
+        assert_eq!(client.mock.taken(), []);
+    }
+}

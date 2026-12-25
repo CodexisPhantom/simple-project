@@ -104,11 +104,16 @@ impl ClientScripts {
         self.packages = Some(Packages::new(feed));
     }
 
-    /// Stops what the server ran and takes what the scripts made out of the game. To be called once
-    /// per frame when the session is over, until it gives `true`.
+    /// Stops what the server ran, takes what the scripts made out of the game and ends the pages.
+    /// To be called once per frame when the session is over, until it gives `true`.
     pub fn clear(&mut self) -> bool {
         if let Some(packages) = &mut self.packages {
             packages.stop_all(&mut self.host);
+        }
+        // Once, and after the scripts stopped: they may still say something to their pages. The
+        // browser ends with what the pages stored, and the next session starts its own (ui.md §8).
+        if let Some(pages) = self.api.pages().take() {
+            pages.leave();
         }
         self.api.advance(|_| false);
         self.api.is_clear()

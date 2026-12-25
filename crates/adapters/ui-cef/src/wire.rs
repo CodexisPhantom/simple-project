@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// The version of this conversation. The helper comes with the browser bundle and the client does
 /// not, so the two can differ: then the bundle has to be repaired.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// The most bytes of a header.
 pub const MAX_HEADER: usize = 16 * 1024;
 /// The most bytes after a header. A larger file goes in pieces.
@@ -140,6 +140,11 @@ pub enum FromHelper {
     Crashed {
         /// The page.
         page: u32,
+    },
+    /// A line for the client's log: what a page wrote to its console, or what it was refused.
+    Log {
+        /// The line.
+        text: String,
     },
     /// The browser wants a file of the package of a page.
     File {
