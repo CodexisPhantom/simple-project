@@ -5220,6 +5220,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sixm-client-pengvin"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "sixm-game-api",
+ "sixm-gta6",
+ "sixm-host",
+ "sixm-layers",
+]
+
+[[package]]
 name = "sixm-common"
 version = "0.1.0"
 dependencies = [

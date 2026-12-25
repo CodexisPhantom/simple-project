@@ -12,6 +12,7 @@ this table with the submodule commit it came from.
 | `sixm-gta6::invoker` and `sixm-gta6::cell`: the calling convention of the natives, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/core.h:19-25`, `src/core.cpp:708-738`, `sdk/inc/nativeCaller.h` | MIT | `10d4c35` |
 | `sixm-host::tick` and `sixm-gta6::carrier`: the detour of the carrier, the frame gate and the election of the script thread, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/core.cpp:328-442` | MIT | `10d4c35` |
 | `sixm-host::input`: the detours that keep keys and pads from the game, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/input.cpp:22-34`, `:109-115` | MIT | `10d4c35` |
+| `sixm-host::pengvin`: the tables of the mod interface, of the `pengvin-mod` crate of PengVIn | `crates/pengvin-mod/src/lib.rs`, `include/pengvin_mod.h` of PengVIn, only these MIT files | MIT | ABI 1.8 |
 
 Files of other projects that are part of a program we ship:
 
