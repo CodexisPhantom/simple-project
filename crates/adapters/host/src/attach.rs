@@ -421,6 +421,10 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     if let Err(error) = present::init_spike_overlay() {
         tracing::warn!(%error, "spike overlay init failed");
     }
+    #[cfg(feature = "dev-tools")]
+    if let Err(error) = present::dev_tools::start(guard.registry()) {
+        tracing::warn!(%error, "no developer overlay");
+    }
     guard.flush();
 
     if let Err(error) = crate::input::install() {

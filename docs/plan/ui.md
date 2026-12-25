@@ -599,6 +599,12 @@ mesh is uploaded into our own upload heap and drawn by a triangle pipeline next 
 pipeline; it creates no device and no window, because
 [ADR-0019](decisions/0019-present-hook.md) forbids a device created before the layer's.
 
+In a build with the feature, `SIXM_OVERLAY=1` shows a panel at the top left, over the pages and the
+pointer: the composite cost of the last second with its counters (B2), and every metric of the client
+as its metrics line last had it. Its own pass is `sixm_client_overlay_cost_us`. The font is one of
+Windows (Consolas, else Arial or Segoe UI), read when the overlay is made: none is shipped, so no font
+licence comes with the client. Nothing in it takes input.
+
 **Proton** (Q6, R6): the loader, quinn and the present hook are expected to work; whether CEF's
 sandbox starts under Wine, and whether its shared textures can be opened on vkd3d-proton's device, is
 not known. Without the sandbox there are no pages (§8). M1 spike 12 repeats spike 8's

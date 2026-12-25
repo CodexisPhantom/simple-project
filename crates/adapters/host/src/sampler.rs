@@ -39,6 +39,8 @@ pub(crate) fn start(guard: &Arc<LoggingGuard>, interval_ms: u64) -> Result<Sende
             guard.metrics_snapshot(&mut samples);
             window.roll(&mut samples);
             tracing::info!("{}", export::log_line(&samples));
+            #[cfg(feature = "dev-tools")]
+            crate::present::dev_tools::client_metrics(export::table(&samples));
         }
         Ok::<_, Infallible>(())
     };

@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use windows::Win32::Graphics::Dxgi::{IDXGISwapChain1, IDXGISwapChain3};
 use windows::core::Interface;
 
+use super::dev_overlay_on;
 use super::pipeline::{self, QuadPipeline};
 use super::swap_chain::PresentState;
 
@@ -38,11 +39,10 @@ pub(crate) fn attempt(
     source: Option<&Arc<dyn FrameSource>>,
     frame: &mut CompositeFrame,
 ) -> CompositeOutcome {
-    let Some(source) = source else {
-        return CompositeOutcome::Nothing;
-    };
     let is_empty = |frame: &CompositeFrame| frame.quad_count() == 0 && frame.cursor.is_none();
-    if !source.take_latest(frame) || is_empty(frame) {
+    let has_frame = source.is_some_and(|it| it.take_latest(frame) && !is_empty(frame));
+    // The developer overlay is drawn with no page as well.
+    if !has_frame && !dev_overlay_on() {
         return CompositeOutcome::Nothing;
     }
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -50,7 +50,7 @@ pub(crate) fn attempt(
         return CompositeOutcome::Nothing;
     }
     let drawn = draw_frame(&mut state, swap_chain, frame);
-    if let Some(pipeline) = &state.pipeline {
+    if let (Some(source), Some(pipeline)) = (source, &state.pipeline) {
         source.drawn(pipeline.drawn_epoch());
     }
     match drawn {
