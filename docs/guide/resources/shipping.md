@@ -19,7 +19,7 @@ give the same bytes.
 it to yourself:
 
 ```sh
-openssl rand -base64 32 > my.key
+(umask 077; openssl rand -base64 32 > my.key)
 sixm sign phone.sixm -k my.key
 ```
 
