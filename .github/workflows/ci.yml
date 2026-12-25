@@ -395,6 +395,30 @@ jobs:
           RUSTUP_TOOLCHAIN: nightly
         run: cargo fuzz run ${{ matrix.target }} --target x86_64-unknown-linux-gnu -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1
 
+  fuzz-ui:
+    name: fuzz (helper_frame)
+    if: github.event_name == 'schedule' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      - name: Install nightly toolchain
+        run: rustup toolchain install nightly --profile minimal --component rust-src
+      # Pinned and built like the fuzz jobs above.
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
+        with:
+          tool: cargo-fuzz@0.13.2
+      - name: Fuzz helper_frame (60 s on pull requests, 300 s weekly)
+        working-directory: crates/adapters/ui-cef
+        env:
+          RUSTUP_TOOLCHAIN: nightly
+        run: cargo fuzz run helper_frame --target x86_64-unknown-linux-gnu -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1
+
   fuzz-scripting:
     name: fuzz (${{ matrix.target }})
     if: github.event_name == 'schedule' || github.event_name == 'pull_request'

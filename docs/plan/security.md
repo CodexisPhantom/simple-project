@@ -608,9 +608,15 @@ Owned by [ui.md](ui.md) §2; the security requirements it must satisfy are:
    origins in the manifest and be granted, and that is a new decision, not an extension of this one.
 6. **Message bridge limits**: 64 KiB in both directions ([ui.md](ui.md)), schema-checked like any
    other declared message.
-7. **Renderer sandbox**: open question 1. Chromium's sandbox may not survive inside a layer-run game
-   on Windows (spike 8) and under Proton it may be off entirely (spike 12). If it is off, items 1-6
-   are the whole isolation story, and that is an accepted risk stated as such, not a footnote.
+7. **Renderer sandbox: on, always.** The browser runs in a program of its own,
+   `sixm-ui-helper` ([ui.md](ui.md) §8), because Chromium's sandbox cannot be set up from inside the
+   game. There is no switch that turns it off: where it cannot start, there are no pages. What it does
+   **not** hold is the helper's own browser process, which runs with the player's rights: a page that
+   takes over its renderer still has to escape the sandbox, and one that takes over the browser process
+   can do what any program of that user can.
+8. **The client believes nothing the helper says**: fixed limits on every frame, bounded queues, no
+   call of the game waits for it, texture handles and numbers from it are claims to be checked, and it
+   gets no handle to the game and no path into the client's cache ([ui.md](ui.md) §8).
 
 ## 12. Controls matrix
 
@@ -630,7 +636,8 @@ Owned by [ui.md](ui.md) §2; the security requirements it must satisfy are:
 | Lua CPU or memory exhaustion | time budget, memory limit, stop on exhaust | `sixm-scripting` | M6 | integration: a while-true resource is suspended, the tick keeps its budget |
 | Resource tampering in transit or at rest | Ed25519 over the package digest (`resource.sig`) + per-file `sha256` | `sixm-resources` (`signature`, `package`) | M6 | fuzz `manifest_parse`; integration: one flipped byte refuses the package |
 | Untrusted publisher | operator trust policy names the accepted publisher keys and enabled digests | `sixm-resources` (`trust`) | M6 | unit: unknown `key_id` fails closed; policy edit invalidates the digest |
-| Malicious UI page | per-resource origin, blocked navigation, CSP, scheme allowlist | `sixm-ui-cef` (`origin`, `browser`) | M7 | integration: page attempts `fetch` to a remote host, request never leaves |
+| Taken-over browser helper | every frame limited and checked, no handle to the game, files by name only | `sixm-ui-cef` (`wire`, `client`) | M7 | fuzz `helper_frame`; a helper that dies, hangs or talks nonsense costs only the pages |
+| Malicious UI page | Chromium's sandbox, per-resource origin, blocked navigation, CSP, scheme allowlist | `sixm-ui-cef` (`origin`, `browser`) | M7 | integration: page attempts `fetch` to a remote host, request never leaves |
 | Cross-resource UI read | one origin and one response context per package | `sixm-ui-cef` | M7 | integration: page A cannot read B's origin |
 | Malicious client update | root-pinned chain (root → release-key certificate → manifest; [launcher.md](launcher.md) §7.1, ADR-0027), unknown root `key_id` fatal, expired/revoked certificate refused, anti-downgrade via `sequence`/`expires_at` | `sixm-security` (`signature`), `sixm-launcher` | M5, M8 | unit: bad signature, unknown root key, expired certificate, older `sequence` (M5-005), revoked key (M8-018) |
 | Server identity | certificate fingerprint pin, hard stop on change | `sixm-net` (`identity`) | M3 | integration: self-signed server, wrong fingerprint rejected |
@@ -650,7 +657,7 @@ Owned by [ui.md](ui.md) §2; the security requirements it must satisfy are:
 |---|---|---|
 | No anti-cheat ([ADR-0014](decisions/0014-later-scope.md)) | A layer-level cheat tool is indistinguishable from our injection; effort buys little | Server validation bounds what a modified client can *affect* (position, speed, state changes) even when it cannot be caught |
 | A server can run code in the player's game process | It is the FiveM model (D5); removing it removes the platform | Containment (§8), no reusable credential in that process (§7.2), a visible server profile |
-| The Chromium sandbox may be off (§11 item 7) | Depends on the layer and on Wine; open question 1 | Per-resource origin, blocked navigation, CSP, no filesystem scheme |
+| The UI helper's browser process is not sandboxed (§11 item 7) | Chromium sandboxes its children, not the process that drives them | Pages run in sandboxed renderers, and per-resource origin, blocked navigation and CSP keep a page from getting that far |
 | The services can see who plays where | They issue tickets and list servers | Documented; offline and LAN modes do not need them |
 | A resource publisher can ship a malicious update | Signing is identity, not safety | Operator trust policy plus client-side verification; a review step is the operator's |
 | Ticket replay across a server restart | The nonce redemption cache is in memory; a restart forgets seen nonces | Window is the ticket's remaining ≤ 60 s life (§7.2, services §4); persisting nonces costs a write per join to close it |
@@ -1063,19 +1070,17 @@ cargo-fuzz needs nightly and the project toolchain is pinned stable.
 
 | Spike | Question this document depends on | If the answer is not the expected one |
 |---|---|---|
-| M1 spike 8 (CEF in the game) | Does Chromium's renderer sandbox survive inside a layer-run game, and does OSR give one renderer per origin? | If the sandbox is off, §11 item 7 becomes an accepted risk with items 1-6 as the whole isolation story; if one renderer per origin does not hold, the per-resource origin claim weakens and [ui.md](ui.md) open question 4 decides between per-resource browsers and frames |
-| M1 spike 12 (Proton) | The same question on Linux, plus where a refresh token can be stored without DPAPI | If the sandbox cannot run under Wine, Linux UI is off in v1 ([answers-A](../bootstrap/answers-A.md) Q6); refresh-token storage on Linux is M10-009 either way (open question 5) |
+| M1 spike 8 (CEF with the game) | Does a layer let the client start the UI helper, and does OSR give one renderer per origin? | If the client may not start it, the launcher does ([ui.md](ui.md) §8); if one renderer per origin does not hold, the per-resource origin claim weakens and [ui.md](ui.md) open question 4 decides between per-resource browsers and frames |
+| M1 spike 12 (Proton) | The same question on Linux, plus where a refresh token can be stored without DPAPI | If the sandbox cannot run under Wine, there are no pages there (§11 item 7) and Linux UI is off in v1 ([answers-A](../bootstrap/answers-A.md) Q6); refresh-token storage on Linux is M10-009 either way (open question 5) |
 | M1 spike 6 (QUIC under larp) | Whether the client DLL reaches the server directly. It does ([networking.md](networking.md) §2.3) | If traffic must go through a launcher relay, the TLS peer becomes the relay: server fingerprint verification moves to an application-layer check, and §7.3's model changes (marked here, decided in [networking.md](networking.md)) |
 | M1 spike 10 (mlua in the DLL) | The cost of the interrupt on Windows | If a look at the clock is too expensive there, it happens less often, which changes the granularity of the stop policy (§6) |
 | M1 spike 11 (VIctory loader) | Nothing in v1; VIctory is M10 | No change |
 
 ## Open questions
 
-1. **Renderer sandbox under the layer.** Can Chromium's sandbox stay enabled for CEF renderer
-   processes inside a layer-run game (M1 spike 8) and under Proton (spike 12)? This is
-   [ui.md](ui.md) open question 8 handed to this document, so the two must be answered together. If
-   the sandbox is off, are the per-resource origin, the blocked navigation, the scheme allowlist and
-   the CSP enough for v1 as a stated accepted risk? Needs an answer before M7 starts.
+1. **Renderer sandbox: decided** (§11 item 7): the browser runs in a program of its own with the
+   sandbox on, and there are no pages where it cannot start. Still open: whether a layer lets the client
+   start that program, and whether the sandbox starts under Wine ([ui.md](ui.md) open questions 5 and 8).
 2. Server identity for an unlisted server: resolved. Listed servers use the master-list fingerprint; an unlisted server (developer mode, LAN) uses trust on first use, with the fingerprint shown in the launcher and a hard error if it later changes. No mDNS in v1.
 3. **Ticket handoff mechanics.** §7.2 puts the ticket in the launcher's single-use session file and
    refreshes it through the status file. With a 60 s ticket lifetime that round trip is on the

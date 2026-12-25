@@ -20,7 +20,24 @@ egui only for developer tools.
 ## Consequences
 - Depends on M1 spikes 7, 8, 9. CEF files live outside the mods folder (R7). See [ui.md](../ui.md).
 
+## Amendment: the browser runs in a program of its own (#476)
+CEF's browser process is `sixm-ui-helper`, started by the client, with Chromium's sandbox on. The game
+process loads no CEF. It talks to the helper over two anonymous pipes, duplicates the handles of the
+textures out of it, and checks everything that comes from it. There is no switch that turns the
+sandbox off: if it cannot start, there are no pages.
+
+Reason: CEF's sandbox has to be set up by the program that starts the browser (CEF's `bootstrap.exe`
+since M138), which a library inside the game cannot do, so in the game pages of any server would run
+unsandboxed.
+
+Price: one more process, messages and input copied between processes, and handles to duplicate.
+Unknown until the game shows it: whether a layer lets the client start a program; if not, the launcher
+starts it. Not sandboxed: the helper's browser process runs with the player's rights. See
+[ui.md](../ui.md) §1 and §8.
+
 ## Alternatives rejected
+- CEF's browser process inside the game, with `no_sandbox`: a page that takes over its renderer then
+  owns the computer.
 - wry: separate window on top of the game.
 - Ultralight: proprietary, conflicts with the GPL.
 - Non-JS renderer: breaks the FiveM UI model.

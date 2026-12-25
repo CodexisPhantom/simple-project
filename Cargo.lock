@@ -5313,7 +5313,10 @@ name = "sixm-ui-cef"
 version = "0.1.0"
 dependencies = [
  "semver",
+ "serde",
+ "serde_json",
  "sixm-layers",
+ "sixm-telemetry",
  "sixm-ui",
  "thiserror 2.0.21",
  "toml",

@@ -11,9 +11,8 @@
 Work order row 15 of [ui.md](../ui.md#5-work-order). D10 makes lazy start a requirement, not an
 optimization: a client that never connects, and a server with no UI, pay nothing. The state machine
 (Dormant, Starting, Running, Draining, Failed) is in
-[ui.md](../ui.md#8-lifecycle-process-model-and-install-layout); the awkward part is that
-`CefInitialize`/`CefShutdown` are once-per-process while the D1 exit test disconnects and rejoins in one
-session, so draining must not shut CEF down. This issue owns the facade `sixm-client-core` talks to and
+[ui.md](../ui.md#8-lifecycle-process-model-and-install-layout); draining ends the helper process, and a
+rejoin in the same session (the D1 exit test) starts a new one (#476). This issue owns the facade `sixm-client-core` talks to and
 the page cap policy with it. The scripting side that receives `ui:unavailable` and `ui:page_crashed`
 arrives with M6-011.
 

@@ -20,6 +20,10 @@ a measurement, and B4 exists only to be set by this spike.
 
 ## Scope
 
+Since #476 the browser runs in `sixm-ui-helper`, a program the client starts, with its sandbox on
+([ui.md](../ui.md#8-lifecycle-process-model-and-install-layout)). What the list below says of CEF inside the
+game process is that of the helper now; the questions about the running game stay open.
+
 - `crates/adapters/ui-cef/src/install.rs`: the `%LOCALAPPDATA%\SixM\cef\<version>\` layout,
   `version.txt` last-written-first-checked, full-path library load.
 - `crates/adapters/ui-cef/src/library.rs`, `app.rs`, `helper.rs`: `CefInitialize` once with

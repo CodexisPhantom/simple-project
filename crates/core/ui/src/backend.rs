@@ -262,7 +262,7 @@ pub struct Paint {
 pub trait UiBackend: Send {
     /// Starts the backend with `cfg` and optional CEF install information, and loads the host page.
     /// [`UiEvent::PageLoaded`] of [`PageId::HOST`] says when it has. Called again after
-    /// [`drain`](Self::drain) and after a crash of the host page: then the library is loaded already.
+    /// [`drain`](Self::drain) and after a crash of the host page. It never waits for the browser.
     fn start(&mut self, cfg: &UiConfig, install: Option<&CefInstallInfo>) -> Result<()>;
     /// Creates `page` from its descriptor. What is sent to it before it has loaded waits for that.
     fn create_page(&mut self, page: PageId, descriptor: &PageDescriptor) -> Result<()>;
@@ -282,14 +282,22 @@ pub trait UiBackend: Send {
     fn send_input(&mut self, _page: PageId, _input: UiInput) -> Result<()> {
         Ok(())
     }
+    /// The game no longer reads the texture of `token`: the browser may paint into it again.
+    ///
+    /// Called once for every [`Paint`] that was announced, after the composite's fence has passed and
+    /// a newer picture replaced it, or at once when a newer one came before it was shown. Never from
+    /// the present hook.
+    fn release_texture(&mut self, _token: TextureToken) -> Result<()> {
+        Ok(())
+    }
     /// Sets the backend's paint frame rate.
     fn set_frame_rate(&mut self, fps: u32) -> Result<()>;
     /// Resizes the viewport in CSS pixels at device scale factor `scale`.
     fn resize(&mut self, viewport: CssSize, scale: f32) -> Result<()>;
     /// Drains queued events into `out`, returning the number appended.
     fn drain_events(&mut self, out: &mut Vec<UiEvent>) -> Result<usize>;
-    /// Releases the host page, the request context and the textures, but not the library: a process
-    /// can load that only once.
+    /// Releases the host page, the request context and the textures. The browser runs in a process of
+    /// its own, which ends with this.
     fn drain(&mut self) -> Result<()>;
     /// Shuts the backend down, for good.
     fn shutdown(&mut self) -> Result<()>;
