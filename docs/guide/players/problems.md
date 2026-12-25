@@ -9,7 +9,7 @@ send it to somebody who helps you. This page lists the messages.
 |---|---|---|
 | No layer in that folder | The folder has no program of a layer that SixM knows. | Open the folder that holds the program of your layer. |
 | Choose a layer first | No layer is chosen. | [Set up](setup.md) the launcher. |
-| (your layer) cannot load SixM | This layer has no mods folder. | Use larp, larp-amd or ReVictory-RDNA3. |
+| (your layer) cannot load SixM | This layer has no mods folder. | Use [a layer that works](layers.md). |
 | The game is not where it should be | The game was moved or removed. | Choose its folder again in Settings. |
 | Your settings cannot be saved | Windows does not let the launcher write its file. | Check who may write to `%LOCALAPPDATA%\SixM`. |
 

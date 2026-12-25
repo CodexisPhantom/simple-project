@@ -78,7 +78,7 @@ impl Shell {
         });
     }
 
-    fn look_at_jobs(self: &Rc<Self>) {
+    pub(super) fn look_at_jobs(self: &Rc<Self>) {
         // What comes after a job may start the next one, so the list is not borrowed meanwhile.
         let mut jobs = self.jobs.running.take();
         jobs.retain_mut(|job| !job(self));

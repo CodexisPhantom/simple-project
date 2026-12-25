@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use sixm_client_core::{SeatRefusal, SeatState};
 use sixm_common::config::load_section;
-use sixm_game_api::{self as game_api, Game, Player as _, Vec3};
+use sixm_game_api::fake::Controls;
+use sixm_game_api::{self as game_api, Game, Heading, Player as _, Vec3};
 use sixm_proto::control::{DenyReason, Owner, Seat, TakebackReason};
 use sixm_proto::{ControlMessage, MovementState};
 use sixm_sync::{EntityState, seat_position, simulator};
@@ -410,6 +411,30 @@ fn in_and_out_and_changing_seats() {
         street.ticks(10);
     }
     assert_eq!(street.rejects.get(), 0);
+}
+
+/// What it moved meanwhile was too fast for one tick, and the server pulled it back.
+#[test]
+fn a_game_that_stutters_is_not_pulled_back() {
+    for stuck in 1..=8 {
+        let mut street = Street::new(1, 2, SEATS);
+        let ana = &street.players[ANA];
+        ana.game.steer(Controls {
+            move_axis: [0.0, 1.0],
+            heading: Heading(0.0),
+        });
+        let (own, from) = (ana.own(), street.at(ana.own()));
+        for _ in 0..12 {
+            street.players[ANA].is_stuck = true;
+            street.ticks(stuck);
+            street.players[ANA].is_stuck = false;
+            street.ticks(2);
+            let corrected = street.players[ANA].stats.corrected_m;
+            assert_eq!(corrected, None, "{stuck} ticks");
+        }
+        assert_eq!(street.rejects.get(), 0, "{stuck} ticks");
+        assert!(metres(street.at(own), from) > 7.0, "it ran");
+    }
 }
 
 /// The player uses the controls of the game, which asks nobody.

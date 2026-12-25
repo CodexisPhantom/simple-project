@@ -51,7 +51,8 @@ pub struct TickClock {
     /// Time of the server minus time here, as far as it is known.
     offset_us: i64,
     measured_us: i64,
-    last: Option<i64>,
+    /// The last tick given, and when.
+    last: Option<(i64, i64)>,
 }
 
 impl TickClock {
@@ -98,14 +99,25 @@ impl TickClock {
 
     /// The next tick to simulate. To be called once per tick; `None` when this side ran ahead and
     /// has to wait for one.
+    ///
+    /// After a pause it is as many ticks later as the pause was long: what moved meanwhile would
+    /// be too fast for the server otherwise.
     pub fn next(&mut self, now_us: i64) -> Option<Tick> {
         let estimate = (now_us + self.offset_us).div_euclid(self.tick_us);
         let next = match self.last {
-            Some(last) if last + 1 > estimate + TOLERANCE => return None,
-            Some(last) if last + 1 >= estimate - TOLERANCE => last + 1,
-            _ => estimate,
+            Some((last, _)) if last + 1 > estimate + TOLERANCE => return None,
+            Some((last, at_us)) => {
+                let passed = (now_us - at_us + self.tick_us / 2).div_euclid(self.tick_us);
+                let next = (last + passed.max(1)).min(estimate + TOLERANCE);
+                if next >= estimate - TOLERANCE {
+                    next
+                } else {
+                    estimate
+                }
+            }
+            None => estimate,
         };
-        self.last = Some(next);
+        self.last = Some((next, now_us));
         Some(self.origin.wrapping_add(next as u32))
     }
 }
@@ -148,6 +160,25 @@ mod tests {
         let (worst, best, jumps) = run(0);
         assert!(best >= 0 && worst <= 4, "{best} to {worst} behind");
         assert_eq!(jumps, 0, "a regular count");
+    }
+
+    #[test]
+    fn a_pause_is_as_long_in_ticks_as_it_was() {
+        for pause in (TICK_US..10 * TICK_US).step_by(1_000) {
+            let mut clock = TickClock::new(30, Tick(0), 0);
+            let mut now = 0;
+            let mut last = clock.next(now).expect("the first");
+            // Two pauses with regular ticks in between.
+            for step in [TICK_US, pause, TICK_US, TICK_US, pause] {
+                now += step;
+                clock.heard(Tick((now / TICK_US) as u32), now);
+                let next = clock.next(now).expect("not ahead");
+                let ticks = f64::from(next.0 - last.0);
+                let off = ticks - step as f64 / TICK_US as f64;
+                assert!(off.abs() <= 0.51, "{ticks} ticks for {step} us");
+                last = next;
+            }
+        }
     }
 
     #[test]

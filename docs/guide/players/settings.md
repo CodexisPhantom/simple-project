@@ -7,6 +7,11 @@ Press **Settings** at the left, or Ctrl+4.
 - **Game**: the folder of the game. **Change** to choose another.
 - **Layer**: the layer in use. **Change** opens the Layer screen, where you can choose another or **Forget** it.
 
+## Your name as a guest
+
+What you are called on a server that does not know your account. Empty means "Player". 64 letters fit, fewer with
+accents or other alphabets.
+
 ## Updates
 
 - **Channel**: **Stable** has versions that passed every test. **Beta** has new things first, with rough edges. The

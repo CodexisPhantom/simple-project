@@ -38,6 +38,10 @@ impl Environment {
     /// This environment as a program in the Wine prefix at `prefix` sees it, with its folders as
     /// paths of this computer. `user` is the Windows user there, which depends on who made the prefix.
     pub fn in_prefix(&self, prefix: &Path, user: &str) -> Option<Self> {
+        // An empty name would drop out of the path, and leave the folder of all users.
+        if user.is_empty() {
+            return None;
+        }
         let local_appdata = format!(r"C:\users\{user}\AppData\Local");
         Some(Self {
             local_appdata: prefix_path(prefix, &local_appdata)?,
@@ -134,7 +138,7 @@ fn executable_dir(profile: &LayerProfile, root: &Path, sep: char) -> PathBuf {
     }
 }
 
-fn resolve_spec(
+pub(crate) fn resolve_spec(
     profile: &LayerProfile,
     spec: &FolderSpec,
     root: &Path,
@@ -179,9 +183,21 @@ pub fn resolve_folders(
             profile: profile.id.as_str(),
         });
     }
+    // What the player has named in `folder_env` takes the place of the first folder.
+    let named = profile
+        .mods
+        .folder_env
+        .as_ref()
+        .and_then(|name| env.variables.get(name))
+        .filter(|value| !value.is_empty())
+        // A relative one counts from where the layer runs, which is its root.
+        .map(|value| root.join(value));
     let mut folders = Vec::with_capacity(profile.mods.folders.len());
-    for folder in &profile.mods.folders {
-        folders.push(resolve_spec(profile, folder, root, env)?);
+    for (index, folder) in profile.mods.folders.iter().enumerate() {
+        folders.push(match (&named, index) {
+            (Some(named), 0) => named.clone(),
+            _ => resolve_spec(profile, folder, root, env)?,
+        });
     }
     let install_spec =
         profile
@@ -191,7 +207,10 @@ pub fn resolve_folders(
             .ok_or(LocateError::MissingInstallFolder {
                 profile: profile.id.as_str(),
             })?;
-    let install = resolve_spec(profile, install_spec, root, env)?;
+    let install = match named {
+        Some(named) => named,
+        None => resolve_spec(profile, install_spec, root, env)?,
+    };
     Ok(ModsFolders { folders, install })
 }
 
@@ -368,6 +387,7 @@ mod tests {
         assert_eq!(resolved.install, PathBuf::from(local));
         assert_eq!(resolved.folders[0], PathBuf::from("/home/ana/Larp/mods"));
         assert_eq!(linux.in_prefix(Path::new("/home/ana/pfx"), ".."), None);
+        assert_eq!(linux.in_prefix(Path::new("/home/ana/pfx"), ""), None);
     }
 
     #[test]
