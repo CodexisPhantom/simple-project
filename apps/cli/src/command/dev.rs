@@ -17,7 +17,7 @@ pub fn run(path: &Path, resmon: SocketAddr) -> Done {
     server.arg("--resmon").arg(resmon.to_string());
     let folder = if path.join(MANIFEST_ENTRY_PATH).is_file() {
         server.arg("--resource").arg(path);
-        path.join(FOLDER)
+        server_folder(path)?
     } else {
         path.to_owned()
     };
@@ -27,6 +27,14 @@ pub fn run(path: &Path, resmon: SocketAddr) -> Done {
     let status = status.map_err(|error| format!("{SERVER} does not run: {error}"))?;
     let code = status.code().and_then(|code| u8::try_from(code).ok());
     Ok(code.map_or(ExitCode::FAILURE, ExitCode::from))
+}
+
+/// The folder of the server of a lone resource. The server makes its files in it, not the folder.
+fn server_folder(resource: &Path) -> Result<PathBuf, String> {
+    let folder = resource.join(FOLDER);
+    let made = std::fs::create_dir_all(&folder);
+    made.map_err(|error| format!("{}: {error}", folder.display()))?;
+    Ok(folder)
 }
 
 /// The server that came with this program, or the one the system knows.
