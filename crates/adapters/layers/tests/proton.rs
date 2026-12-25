@@ -73,3 +73,82 @@ fn the_mods_folders_and_the_status_file_are_found_inside_a_prefix() {
     let path = prefix_path(&prefix, path).expect("on C:");
     assert!(status::read(&path).expect("readable").is_some());
 }
+
+/// Both layers that run through Proton, laid out as their packages for Linux are: told apart, and
+/// started by their own scripts. The script is a stand-in that writes down what it got.
+#[cfg(all(unix, feature = "install"))]
+#[test]
+fn the_linux_packages_of_both_layers_are_started_by_their_scripts() {
+    use std::fs;
+
+    use sixm_layers::process::STARTED_VARIABLE;
+    use sixm_layers::profile::linux_profile;
+    use sixm_layers::proton;
+    use sixm_layers::start::{LAUNCH_VARIABLE, Start};
+
+    let script = r#"here=$(cd "$(dirname "$0")/.." && pwd -P)
+if [ "$1" = --print-env ]; then
+  echo "PROTONPATH=$here/../proton"; echo "WINEPREFIX=$here/../prefix"; exit 0
+fi
+{ printf '%s\n' "$@"; pwd -P; env; } > "$here/../record"
+"#;
+    for (id, script_file, markers) in [
+        (
+            LayerId::Clancy,
+            "linux/run.sh",
+            ["bin/clancy.exe", "README-LINUX.md"],
+        ),
+        (
+            LayerId::VictoryBogdy,
+            "linux/play.sh",
+            ["victory-amd.exe", "scripts/settings.schema.json"],
+        ),
+    ] {
+        let tree = Folder::new();
+        let base = fs::canonicalize(&tree.0).expect("a folder");
+        let root = base.join("layer");
+        for marker in markers {
+            tree.file(&format!("layer/{marker}"), b"");
+        }
+        tree.file(&format!("layer/{script_file}"), script.as_bytes());
+        let game = tree.file("the game/game_scarlett_master.exe", b"");
+        for file in [
+            "proton/proton",
+            "tools/umu-run",
+            "prefix/drive_c/users/steamuser/x",
+        ] {
+            tree.file(file, b"");
+        }
+        let mut env = Environment::new("", '/');
+        let path = format!("{}:/usr/bin:/bin", base.join("tools").display());
+        env.variables.insert("PATH".to_owned(), path);
+
+        let found = detect(&root, &env);
+        assert!(
+            matches!(&found, Detection::Identified { id: it, .. } if *it == id),
+            "{found:?}"
+        );
+        let profile = linux_profile(id);
+        let folders = resolve_folders(profile, &root, &env).expect("no prefix is needed");
+        assert_eq!(folders.install, root.join("mods"), "{id}");
+        let data = proton::data_dir(profile, &root, &game, &env).expect("a prefix");
+        assert!(data.ends_with("drive_c/users/steamuser/AppData/Local/SixM"));
+
+        let start = Start::new(profile, &root, &game, &env).expect("a start");
+        let command = start.prepare(&data.join("status.json"), &data.join("launch.json"));
+        let ran = command.expect("a command").status().expect("bash");
+        assert!(ran.success(), "{id}");
+        let record = fs::read_to_string(base.join("record")).expect("a record");
+        let lines: Vec<&str> = record.lines().collect();
+        let given = match id {
+            LayerId::Clancy => vec!["--no-tail".into(), game.display().to_string()],
+            _ => vec![game.parent().expect("a folder").display().to_string()],
+        };
+        assert_eq!(lines[..given.len()], given, "{id}");
+        assert_eq!(lines[given.len()], root.display().to_string(), "{id}");
+        let launcher = format!("{STARTED_VARIABLE}={}", std::process::id());
+        assert!(lines.contains(&launcher.as_str()), "{id}");
+        let launch = format!("{LAUNCH_VARIABLE}=");
+        assert!(!lines.iter().any(|it| it.starts_with(&launch)), "{id}");
+    }
+}

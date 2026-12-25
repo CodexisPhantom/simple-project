@@ -192,13 +192,15 @@ pub fn resolve_folders(
             profile: profile.id.as_str(),
         });
     }
-    // What the player has named in `folder_env` takes the place of the first folder.
+    // What the player has named in `folder_env` is read first. It takes the place of the folder of
+    // SixM, and stands before a folder that the layer reads anyway.
     let named = profile
         .mods
         .folder_env
         .as_ref()
         .and_then(|name| env.variables.get(name))
         .filter(|value| !value.is_empty())
+        .and_then(|value| named_folder(value, env.sep))
         // A relative one counts from where the layer runs, which is its root.
         .map(|value| root.join(value));
     // PengVIn has its mods folder in a file of the player, not in a variable.
@@ -208,10 +210,15 @@ pub fn resolve_folders(
     };
     let mut folders = Vec::with_capacity(profile.mods.folders.len());
     for (index, folder) in profile.mods.folders.iter().enumerate() {
-        folders.push(match (&named, index) {
-            (Some(named), 0) => named.clone(),
-            _ => resolve_spec(profile, folder, root, env)?,
-        });
+        match (&named, index) {
+            (Some(named), 0) if folder.kind == FolderKind::LocalAppData => {
+                folders.push(named.clone());
+                continue;
+            }
+            (Some(named), 0) => folders.push(named.clone()),
+            _ => {}
+        }
+        folders.push(resolve_spec(profile, folder, root, env)?);
     }
     let install_spec =
         profile
@@ -250,6 +257,19 @@ fn pengvin_mods(env: &Environment) -> Option<PathBuf> {
     }
 }
 
+/// The folder a variable names, as a path of this computer. On Linux the value is read by a
+/// program under Proton, where `Z:` is the whole disk. Another drive leads wherever the prefix
+/// says: None, and the folders of the layer count alone.
+fn named_folder(value: &str, sep: char) -> Option<String> {
+    let mut chars = value.chars();
+    match (chars.next(), chars.next()) {
+        (Some(drive), Some(':')) if sep == '/' => drive
+            .eq_ignore_ascii_case(&'z')
+            .then(|| value[2..].replace('\\', "/")),
+        _ => Some(value.to_owned()),
+    }
+}
+
 /// Every executable candidate for `profile` under `root`, in profile order.
 pub fn exe_candidates(profile: &LayerProfile, root: &Path) -> Vec<PathBuf> {
     let sep = root_separator(root);
@@ -281,7 +301,7 @@ pub fn find_executable(profile: &LayerProfile, root: &Path) -> Option<PathBuf> {
 mod tests {
     use super::{Environment, exe_candidates, find_executable, prefix_path, resolve_folders};
     use crate::layer::LayerId;
-    use crate::profile::profile;
+    use crate::profile::{linux_profile, profile};
     use std::path::{Path, PathBuf};
 
     fn windows_env() -> Environment {
@@ -480,5 +500,32 @@ mod tests {
         let found: Option<PathBuf> = find_executable(profile(LayerId::Larp), &root);
         assert_eq!(found, Some(bin.join("larp.exe")));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn on_linux_a_named_folder_stands_before_that_of_the_layer() {
+        let bogdy = linux_profile(LayerId::VictoryBogdy);
+        let root = Path::new("/games/bogdy");
+        let of = |value: Option<&str>| {
+            let mut env = Environment::new("", '/');
+            if let Some(value) = value {
+                env.variables
+                    .insert("BOGDY_MODS_DIR".to_owned(), value.to_owned());
+            }
+            let found = resolve_folders(bogdy, root, &env).expect("no prefix is needed");
+            (found.install, found.folders)
+        };
+        let beside = PathBuf::from("/games/bogdy/mods");
+        assert_eq!(of(None), (beside.clone(), vec![beside.clone()]));
+        // `Z:` is the whole disk to a program under Proton.
+        for value in ["/home/ana/mods", r"Z:\home\ana\mods"] {
+            let named = PathBuf::from("/home/ana/mods");
+            assert_eq!(
+                of(Some(value)),
+                (named.clone(), vec![named, beside.clone()])
+            );
+        }
+        // Another drive is wherever the prefix says, so the folder of the layer counts alone.
+        assert_eq!(of(Some(r"C:\mods")), (beside.clone(), vec![beside.clone()]));
     }
 }

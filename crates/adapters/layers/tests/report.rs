@@ -32,6 +32,7 @@ impl Setup {
         let folder = Folder::new();
         let request = ReportRequest {
             data_dir: folder.0.join("data"),
+            launcher_dir: folder.0.join("data"),
             launch: Some(folder.0.join("data/launch/pending.used.json")),
             layer_logs: vec![folder.0.join("layer/play.log")],
             machine: "layer: larp 1.3.0".to_owned(),

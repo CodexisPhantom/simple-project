@@ -108,6 +108,28 @@ pub struct LayerProfile {
     pub capabilities: LayerCapabilities,
     /// Whether the launcher installs into this layer.
     pub support: SupportSpec,
+    /// What differs on Linux, where the layer starts through its own script under Proton. Absent
+    /// when nobody has read how that goes.
+    #[serde(default)]
+    pub linux: Option<LinuxSpec>,
+}
+
+/// The Linux side of a layer (launcher.md §12).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinuxSpec {
+    /// The start script, relative to the layer root; absent when the layer has no Linux version.
+    #[serde(default)]
+    pub script: Option<String>,
+    /// What the script is called with, `{game_exe}` or `{game_dir}` in it.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Takes the place of [`ModsSpec::folders`]: those the launcher reaches without the prefix.
+    #[serde(default)]
+    pub folders: Vec<FolderSpec>,
+    /// Takes the place of [`ModsSpec::install_folder`].
+    #[serde(default)]
+    pub install_folder: Option<FolderSpec>,
 }
 
 /// The files of the client that a layer takes.
@@ -240,6 +262,9 @@ pub struct DisableEnv {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartSpec {
+    /// The script that starts the layer instead of its program; set for Linux from [`LinuxSpec`].
+    #[serde(skip)]
+    pub script: Option<String>,
     /// Arguments after the executable; `{game_exe}` is replaced with the title executable path.
     pub args: Vec<String>,
     /// Working directory relative to the layer root, or the `to measure` marker.

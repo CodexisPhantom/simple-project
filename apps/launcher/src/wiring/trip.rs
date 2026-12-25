@@ -8,13 +8,15 @@ use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
 
 use sixm_layers::cef::CefStatus;
 use sixm_layers::manifest::ManifestError;
 use sixm_layers::package::{self, SwitchedOn};
-use sixm_layers::process::require_closed;
+use sixm_layers::process::{self, require_closed};
+use sixm_layers::proton;
 use sixm_layers::shadow;
 use sixm_layers::start::{Start, mods_off};
 use sixm_layers::status::{self, ServerState, Status, WatchHandle};
@@ -184,7 +186,52 @@ impl Shell {
         app.set_seconds(0);
         app.set_is_travelling(true);
         app.invoke_go(Screen::Progress);
-        self.renew(goal);
+        self.after_the_end_of_the_last(goal);
+    }
+
+    /// A start is not to find the last one still running, nor to be ended with it.
+    fn after_the_end_of_the_last(self: &Rc<Self>, goal: Goal) {
+        if self.ending.try_lock().is_ok_and(|it| it.is_none()) {
+            return self.find_prefix(goal);
+        }
+        let ending = Arc::clone(&self.ending);
+        let wanted = goal.clone();
+        self.work(
+            move || wait_for_end(&ending),
+            move |shell, ()| {
+                if shell.is_wanted(&wanted) {
+                    shell.find_prefix(goal);
+                }
+            },
+        );
+    }
+
+    /// A layer under Proton keeps what the client reads in its prefix, which only its script names.
+    fn find_prefix(self: &Rc<Self>, goal: Goal) {
+        let Some((profile, root, _)) = self.in_use() else {
+            return self.renew(goal);
+        };
+        if profile.start.script.is_none() {
+            return self.renew(goal);
+        }
+        let game = self.state().settings.game.exe.clone();
+        let environment = self.places.environment.clone();
+        let wanted = goal.clone();
+        self.work(
+            move || proton::data_dir(profile, &root, &game, &environment),
+            move |shell, found| {
+                if !shell.is_wanted(&wanted) {
+                    return;
+                }
+                match found {
+                    Ok(folder) => {
+                        shell.change(|it| it.install.data_folder = folder);
+                        shell.renew(goal);
+                    }
+                    Err(error) => shell.stop(Stop::Failed(error)),
+                }
+            },
+        );
     }
 
     /// Whether the user has not turned back, and gone somewhere else, in the meantime.
@@ -255,7 +302,7 @@ impl Shell {
         let channel = self.state().settings.channel;
         let probe = self.places.probe.clone();
         let environment = self.places.environment.clone();
-        let data = self.places.data.clone();
+        let (own, data) = (self.places.data.clone(), self.client_data());
         let session = self.state().session.clone();
         let (ask, has_services) = (self.places.ask, self.services.is_some());
         let wanted = goal.clone();
@@ -284,13 +331,20 @@ impl Shell {
                 let path = copy.path.display().to_string();
                 return Err(Stop::Said(Problem::Shadowed, String::new(), path));
             }
-            let dll_path = folders.library();
+            let mut dll_path = folders.library();
             let Some(copy) = copies.into_iter().find(|it| it.path == dll_path) else {
                 let folder = folders.install.display().to_string();
                 let file = folders.client.library().to_owned();
                 return Err(Stop::Said(Problem::NoClient, file, folder));
             };
             let start = Start::new(profile, &root, &game, &environment)?;
+            // The scripts follow links to their folder, and the client names the file from there.
+            if start.is_script {
+                dll_path = fs::canonicalize(&dll_path).unwrap_or(dll_path);
+            }
+            if data != own {
+                share_settings(&own, &data)?;
+            }
             // A mod that the player has off comes on with a start through SixM, and only then.
             let notice = match folders.client {
                 ClientFiles::Dll => Notice::None,
@@ -358,7 +412,7 @@ impl Shell {
         };
         let child = command.spawn();
         let started = child.and_then(|child| {
-            let watch = status::watch(&status_file(&self.places.data), sink);
+            let watch = status::watch(&status_file(&self.client_data()), sink);
             Ok((child, watch.map_err(io::Error::other)?))
         });
         let (child, watch) = match started {
@@ -397,6 +451,7 @@ impl Shell {
 
     /// One look at the game: what the client says, and whether the process lives.
     pub(super) fn look_at_journey(self: &Rc<Self>) {
+        let data = self.client_data();
         let (seen, is_running, status, target) = {
             let state = &mut *self.state();
             let Some(journey) = &mut state.journey else {
@@ -404,7 +459,7 @@ impl Shell {
             };
             // First the process, then the file: what it wrote before it ended is there by then.
             let is_running = matches!(journey.child.try_wait(), Ok(None));
-            if !is_running && let Ok(Some(status)) = status::read(&status_file(&self.places.data)) {
+            if !is_running && let Ok(Some(status)) = status::read(&status_file(&data)) {
                 journey.last = Some(status);
             }
             if let Some(status) = journey.reports.try_iter().last() {
@@ -507,7 +562,7 @@ impl Shell {
         };
         tracing::info!(nonce = %request.nonce, "the ticket got too old");
         let session = self.state().session.clone();
-        let folder = self.places.data.join("launch");
+        let folder = self.client_data().join("launch");
         let nonce = request.nonce;
         let job = move || -> Result<(), Stop> {
             request.created_at = SystemTime::now();
@@ -557,7 +612,7 @@ impl Shell {
             journey.is_trusted = true;
             (journey.goal.target.clone(), key)
         };
-        if let Err(error) = pin(&self.places.data.join("servers.txt"), &target, &key) {
+        if let Err(error) = pin(&self.client_data().join("servers.txt"), &target, &key) {
             tracing::warn!(%error, "the server is not remembered");
             self.end_journey();
             self.stop(Stop::Said(
@@ -679,14 +734,54 @@ impl Shell {
 
     fn end_journey(&self) {
         let journey = self.state().journey.take();
-        let Some(mut journey) = journey else {
+        let Some(Journey { mut child, .. }) = journey else {
             return;
         };
-        tracing::info!(pid = journey.child.id(), "ended by the user");
-        let ended = journey.child.kill().and_then(|()| journey.child.wait());
-        if let Err(error) = ended {
-            tracing::warn!(%error, "the game does not end");
+        tracing::info!(pid = child.id(), "ended by the user");
+        // It takes seconds when something does not end by itself, and the window is to answer.
+        let end = thread::spawn(move || {
+            if let Err(error) = process::end(&mut child) {
+                tracing::warn!(%error, "the game does not end");
+            }
+        });
+        // Nobody waits under this lock now: a game runs only after the last end.
+        *self.ending.lock().unwrap_or_else(PoisonError::into_inner) = Some(end);
+    }
+}
+
+/// The thread that ends a start, until somebody has waited for it.
+pub(super) type Ending = Arc<Mutex<Option<JoinHandle<()>>>>;
+
+/// Returns once no start is being ended.
+pub(super) fn wait_for_end(ending: &Ending) {
+    // Held while it waits, so that whoever asks next waits too.
+    let mut ending = ending.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(end) = ending.take() {
+        // A thread that panicked has said so.
+        let _ = end.join();
+    }
+}
+
+/// The client looks for the settings of the player beside its other files.
+fn share_settings(own: &Path, data: &Path) -> sixm_layers::Result<()> {
+    let (new, target) = (data.join("config.toml.new"), data.join("config.toml"));
+    let copied = fs::create_dir_all(data).and_then(|()| {
+        // A leftover, or a link that is not to be followed: the copy goes into a file of its own.
+        match fs::remove_file(&new) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
         }
+        fs::copy(own.join("config.toml"), &new)?;
+        // As a whole or not at all, and in the place of a link, not through it.
+        fs::rename(&new, &target)
+    });
+    match copied {
+        // Without a file of the player's there is nothing to share.
+        Err(source) if source.kind() != io::ErrorKind::NotFound => {
+            let path = target;
+            Err(sixm_layers::Error::File { path, source })
+        }
+        _ => Ok(()),
     }
 }
 

@@ -80,6 +80,12 @@ pub enum Error {
         /// The process.
         pid: u32,
     },
+    /// The Linux start of a layer needs umu-launcher, which is not installed.
+    #[error("umu-run is not installed; the Linux start of the layer needs umu-launcher")]
+    NoUmu,
+    /// The script of the layer says that something is missing, or its Proton prefix is not made yet.
+    #[error("the Linux setup of the layer is not complete:\n{0}")]
+    LayerNotSetUp(String),
     /// A file of a mod package that the player may have changed, and that cannot be read.
     #[error("cannot read `{path}`, so it is left as it is: {reason}")]
     ModFile {

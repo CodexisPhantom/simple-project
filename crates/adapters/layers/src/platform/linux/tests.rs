@@ -249,3 +249,31 @@ fn a_process_is_told_by_its_command_line() {
     assert!(is(r"Z:\games\clancy\bin\Clancy.exe run", "clancy.exe"));
     assert!(!is("bash clancy.exe", "clancy.exe"));
 }
+
+#[test]
+fn ending_a_start_reaches_what_left_its_group_and_nothing_else() {
+    let started = format!("{STARTED_VARIABLE}={}", std::process::id());
+    let mark = || marked(&started).expect("/proc");
+    let other = Command::new("sleep").arg("30").spawn().expect("sleep");
+    // As wineserver does: `setsid` takes the second one out of the group and from its parent.
+    let script = "setsid sleep 30 & sleep 30";
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", script])
+        .env(STARTED_VARIABLE, std::process::id().to_string());
+    let mut child = command.spawn().expect("sh");
+    let mut looks = 0;
+    while mark().len() < 3 {
+        looks += 1;
+        assert!(looks < 1000, "{:?}", mark());
+        thread::sleep(Duration::from_millis(10));
+    }
+    end(&mut child).expect("ended");
+    assert_eq!(mark(), Vec::<String>::new());
+    let mut other = other;
+    assert!(
+        other.try_wait().expect("sleep").is_none(),
+        "it was not ours"
+    );
+    other.kill().and_then(|()| other.wait()).expect("ended");
+}

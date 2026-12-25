@@ -71,6 +71,8 @@ pub struct Layer {
 #[serde(default)]
 pub struct Install {
     pub mods_folder: PathBuf,
+    /// The folder of SixM in the Proton prefix of the layer; empty where the launcher's own is it.
+    pub data_folder: PathBuf,
     pub client_version: String,
     pub client_sha256: String,
 }
@@ -268,6 +270,11 @@ impl Settings {
             document,
             &["install", "mods_folder"],
             text(&install.mods_folder),
+        );
+        put(
+            document,
+            &["install", "data_folder"],
+            text(&install.data_folder),
         );
         put(
             document,

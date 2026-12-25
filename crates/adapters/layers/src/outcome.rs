@@ -141,12 +141,31 @@ pub fn outcome(launch: &Launch<'_>, status: Option<&Status>) -> Outcome {
 }
 
 /// Whether two paths of Windows name the same file. The client reports the name that the loader gave
-/// it, which may have other letters and the prefix for long paths.
+/// it, which may have other letters and the prefix for long paths. Under Proton it has a path of the
+/// whole disk as `Z:`, where the launcher says `/`.
 fn is_same_file(one: &Path, other: &Path) -> bool {
     let plain = |path: &Path| {
         let path = path.to_string_lossy().replace('/', "\\").to_lowercase();
-        path.strip_prefix(r"\\?\")
-            .map_or(path.clone(), str::to_owned)
+        let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+        path.strip_prefix("z:").unwrap_or(path).to_owned()
     };
     plain(one) == plain(other)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::is_same_file;
+
+    #[test]
+    fn under_proton_z_is_the_whole_disk() {
+        let installed = Path::new("/home/ana/clancy/mods/sixm-client.dll");
+        let loaded = Path::new(r"Z:\home\ana\clancy\mods\sixm-client.dll");
+        assert!(is_same_file(loaded, installed));
+        assert!(!is_same_file(
+            Path::new(r"C:\home\ana\clancy\mods\sixm-client.dll"),
+            installed
+        ));
+    }
 }

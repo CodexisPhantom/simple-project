@@ -44,6 +44,7 @@ Each wins over the setting of the same name in their config file.
 |---|---|
 | `SIXM_DUMP` | `0` keeps the game client from writing a memory dump when it crashes |
 | `SIXM_LAUNCH` | set by the launcher for the game it starts; do not set it yourself |
+| `SIXM_STARTED` | set by the launcher on every start, so that on Linux **Cancel** finds what came of it |
 | `SIXM_SERVICES_URL` | read when the launcher is built: the services it uses |
 | `SIXM_UPDATE_URL` | read when the launcher is built: where it looks for updates |
 

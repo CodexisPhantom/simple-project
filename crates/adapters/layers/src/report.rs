@@ -45,6 +45,8 @@ const RETRY_AFTER: Duration = Duration::from_millis(250);
 pub struct ReportRequest {
     /// The folder of SixM: `%LOCALAPPDATA%\SixM`.
     pub data_dir: PathBuf,
+    /// The folder of the launcher, which is another one where the client runs under Proton.
+    pub launcher_dir: PathBuf,
     /// The launch file of the last start, if there was one.
     pub launch: Option<PathBuf>,
     /// The log of the layer, and folders with logs of it.
@@ -114,7 +116,14 @@ pub fn collect(request: &ReportRequest, now: SystemTime, caps: Caps) -> Report {
     };
     let made = OffsetDateTime::from(now);
     finder.sixm_logs(&request.data_dir.join("logs"), made);
-    finder.dumps(&request.data_dir.join("dumps"), request.include_dumps);
+    if request.launcher_dir != request.data_dir {
+        finder.sixm_logs(&request.launcher_dir.join("logs"), made);
+    }
+    let mut dumps = vec![request.data_dir.join("dumps")];
+    if request.launcher_dir != request.data_dir {
+        dumps.push(request.launcher_dir.join("dumps"));
+    }
+    finder.dumps(&dumps, request.include_dumps);
     finder.sessions(
         &request.data_dir.join("sessions"),
         request.include_recording,
@@ -332,9 +341,9 @@ impl Finder {
         }
     }
 
-    fn dumps(&mut self, folder: &Path, include_dumps: bool) {
+    fn dumps(&mut self, folders: &[PathBuf], include_dumps: bool) {
         let newest = |ending, count| {
-            let files = files_in(folder).into_iter();
+            let files = folders.iter().flat_map(|it| files_in(it));
             let files = files.filter(|it| it.path.extension().is_some_and(|it| it == ending));
             newest_first(files.collect()).into_iter().take(count)
         };

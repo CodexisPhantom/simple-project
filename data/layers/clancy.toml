@@ -40,3 +40,11 @@ host_name_window = false
 
 [support]
 state = "supported"
+
+# On Linux linux/run.sh runs clancy.exe under Proton. It adds `--execute` itself and leaves the
+# console to Clancy. The mods folder in the Clancy folder needs no prefix and counts first.
+[linux]
+script = "linux/run.sh"
+args = ["--no-tail", "{game_exe}"]
+folders = [{ kind = "root", suffix = "mods" }, { kind = "exe_dir", suffix = "mods" }]
+install_folder = { kind = "root", suffix = "mods" }
