@@ -5548,6 +5548,7 @@ name = "sixm-ui-helper"
 version = "0.1.0"
 dependencies = [
  "semver",
+ "serde_json",
  "sixm-layers",
  "sixm-telemetry",
  "sixm-ui",
