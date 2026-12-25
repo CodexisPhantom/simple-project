@@ -46,7 +46,7 @@ fn parses_1021_file() {
 fn to_measure_is_allowed_in_limits_models_identity() {
     let data = BuildData::parse(RAW).expect("the committed file");
     assert_eq!(data.limits.max_remote_peds, None);
-    assert_eq!(data.models["sultan"], None);
+    assert_eq!(data.models["police"], None);
     assert!(!data.slots.contains_key(&Slot::StoryTriggers));
     assert!(!data.slots.contains_key(&Slot::Autosave));
 
@@ -57,8 +57,8 @@ fn to_measure_is_allowed_in_limits_models_identity() {
             1,
         )
         .replacen(
-            "sultan = \"to measure\"",
-            "sultan = \"0x39DA2C754E5F0A12\"",
+            "police = \"to measure\"",
+            "police = \"0x39DA2C754E5F0A12\"",
             1,
         )
         .replacen("0 = \"0x614A1F91\"", "0 = \"to measure\"", 1)
@@ -69,7 +69,7 @@ fn to_measure_is_allowed_in_limits_models_identity() {
         );
     let data = BuildData::parse(&raw).expect("measured");
     assert_eq!(data.limits.max_remote_peds, Some(40));
-    assert_eq!(data.models["sultan"], Some(0x39da_2c75_4e5f_0a12));
+    assert_eq!(data.models["police"], Some(0x39da_2c75_4e5f_0a12));
     assert_eq!(data.weather[&0], None);
     let autosave = &data.slots[&Slot::Autosave][0];
     assert_eq!(autosave.native, "DELETE_ENTITY");

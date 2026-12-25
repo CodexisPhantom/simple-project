@@ -28,6 +28,7 @@ pub mod helper;
 pub mod install;
 #[cfg(windows)]
 pub mod launch;
+pub mod sandbox;
 pub mod serve;
 pub mod wire;
 

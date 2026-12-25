@@ -219,7 +219,8 @@ mod tests {
         std::fs::remove_file(&file).expect("the file");
     }
 
-    /// The file this repository ships has no measured model, which is not a reason to refuse it.
+    /// The file this repository ships has things that nobody measured, which is not a reason to refuse
+    /// it. Without the ped, players do not see each other.
     #[test]
     fn the_build_data_of_this_repository_loads() {
         let builds = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/builds");
@@ -229,7 +230,8 @@ mod tests {
                 .extension()
                 .is_some_and(|extension| extension == "toml")
             {
-                load_models(&path).expect("models");
+                let models = load_models(&path).expect("models");
+                assert!(models.iter().any(|(name, _)| name == crate::PLAYER_PED));
                 assert_eq!(load_seats(&path).expect("seats"), None, "to measure");
             }
         }

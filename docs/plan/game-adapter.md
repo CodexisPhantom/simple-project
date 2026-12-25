@@ -376,9 +376,9 @@ type_hash_offset = 16                 # record +0x10
 tls_slot_max = 128                    # slots probed 0..127
 
 [models]                              # 64-bit model keys, never truncated (gotcha 12)
-sultan = "to measure"
+sultan = "0x17E47FD641C94862"         # low half of MurmurHash3 x64_128, seed 0, of the lowercase name
 police = "to measure"
-player_ped = "to measure"             # default remote-ped model named by EntitySpawned
+player_ped = "0x6B13B6B43F959856"     # default remote-ped model named by EntitySpawned: player_story000_00
 
 [seats]                               # metres right, forward, up from the vehicle origin, e.g. [-0.4, 0.2, 0.3];
 driver = "to measure"                 # used by server and client alike, all zero until all four are measured
@@ -748,8 +748,10 @@ the token of a type as the last of 4,096 takes 14 µs, once per spawn.
 
 A native call is guarded by argument cell counts from build data and by `DOES_ENTITY_EXIST` before
 any entity-native call. A vectored exception handler in `sixm-host` writes a minidump plus one
-`tracing` error and then lets the process die; SixM never resumes execution after an access
-violation in game code. There is no SEH shim, no `IsBadReadPtr`, and no `catch_unwind` around game
+`tracing` error for a fault in SixM's own module and then lets the process die; faults elsewhere it
+passes on, and an unhandled-exception filter records those that nobody handled
+([observability.md §3.2](observability.md#32-the-vectored-handler)). SixM never resumes execution
+after an access violation in game code. There is no SEH shim, no `IsBadReadPtr`, and no `catch_unwind` around game
 calls pretending to be a fault barrier (unwinding through foreign frames is undefined behaviour).
 
 ## 14. Spawn, delete and move: polled state machines
@@ -1051,7 +1053,7 @@ src/
   present.rs      DXGI creation and Present detours, swap-chain registry (ADR-0019)
   input.rs        keyboard and mouse capture detours, event queue (spike 9)
   crash.rs        arm policy: arm() -> ArmGuard, crash thread wiring (ADR-0020)
-  crash/vectored.rs  VEH: extern "system" handler, minidump and log, then crash (ADR-0020)
+  crash/vectored.rs  VEH for faults in our module, unhandled filter for the rest; minidump and log (ADR-0020)
   crash/dump.rs      MiniDumpWriteDump binding, dump type, free-space guard
   crash/loader_window.rs  enter()/exit() around DllMain; the atomic the handler reads
   ffi/mod.rs      raw Win32 declarations and thin safe wrappers
