@@ -28,7 +28,8 @@ use std::sync::{Arc, OnceLock};
 
 use sixm_client_core::visit::{News, visit_blocking};
 use sixm_client_core::{Joins, play};
-use sixm_game_api::ModelKey;
+use sixm_common::Role;
+use sixm_game_api::{Game, ModelKey};
 use sixm_host::attach;
 use sixm_host::crash;
 use sixm_host::crash::loader_window;
@@ -39,7 +40,7 @@ use sixm_net::identity::ServerAddress;
 use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL};
 use sixm_telemetry::SystemClock;
 use sixm_telemetry::metrics::Registry;
-use sixm_telemetry::paths::known_servers_file;
+use sixm_telemetry::paths::{data_dir, known_servers_file};
 use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HMODULE};
 use windows_sys::Win32::System::Threading::CreateThread;
 
@@ -51,12 +52,17 @@ const DLL_PROCESS_DETACH: u32 = 0;
 static JOINS: OnceLock<Joins> = OnceLock::new();
 
 /// Plays the sessions with the server in the frames of the game.
-fn client_frame(registry: &Registry, models: Vec<ModelKey>) -> Option<attach::FrameHook> {
-    let (joins, mut play) = play(Arc::new(SystemClock), registry, models)
+fn client_frame(
+    registry: &Registry,
+    game: Arc<dyn Game>,
+    models: Vec<ModelKey>,
+) -> Option<attach::FrameHook> {
+    let root = data_dir(Role::Client);
+    let (joins, mut play) = play(Arc::new(SystemClock), registry, game, models, root)
         .inspect_err(|error| tracing::error!(%error, "the client does not play"))
         .ok()?;
     JOINS.set(joins).ok()?;
-    Some(Box::new(move |game| play.frame(game)))
+    Some(Box::new(move || play.frame()))
 }
 
 /// The DLL entry point.
