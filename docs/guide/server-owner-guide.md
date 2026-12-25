@@ -250,7 +250,9 @@ sudo ./provision.sh
 
 `provision.sh` makes the user `sixm-services`, a database with a role of the same name that owns it and can do nothing
 else, `/etc/sixm-services/config.toml` with a new signing key, `/etc/sixm-services/secrets.env` with a new admin token,
-and the units. There is no password of the database: PostgreSQL knows the user of the system.
+and the units. There is no password of the database: PostgreSQL knows the user of the system. The secrets are in
+those two files, which only the services (`config.toml`) and root (`secrets.env`) can read. Keep two offline copies of
+the signing key. `config.toml` lists every setting, and the `README.md` of the package the ports and the commands.
 
 Servers and players use your services only when told to. Each game server needs `[services] base_url` with your
 address, which also brings it the key that signs join tickets, and each player's launcher needs the same two lines in
@@ -260,9 +262,6 @@ its `config.toml`:
 [services]
 base_url = "https://services.example.net"
 ```
-
-The secrets are in those two files, which only the services (`config.toml`) and root (`secrets.env`) can read. Keep
-two offline copies of the signing key.
 
 ### Set the domain
 

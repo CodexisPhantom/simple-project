@@ -686,6 +686,40 @@ mod tests {
         );
     }
 
+    /// The config of the Linux package is where an operator finds every setting.
+    #[test]
+    fn the_config_of_the_package_names_every_setting() {
+        let template = include_str!("../../../../ops/services/config.toml")
+            .replace("@SIGNING_KEY@", &"11".repeat(ED25519_KEY_BYTES));
+        let set = template
+            .lines()
+            .map(|line| match line.strip_prefix("# ") {
+                Some(rest) if rest.starts_with('[') || is_assignment(rest) => rest,
+                _ => line,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Config::from_toml_str(&set, Path::new("config.toml")).expect("every line of it is read");
+        for line in format!("{:#?}", Config::default()).lines() {
+            let field = line.strip_prefix("    ").and_then(|it| it.split_once(": "));
+            if let Some((name, _)) = field
+                && name != "signing_keys"
+            {
+                assert!(
+                    set.contains(&format!("\n{name} = ")),
+                    "{name} is not in the config"
+                );
+            }
+        }
+    }
+
+    fn is_assignment(line: &str) -> bool {
+        line.split_once(" = ").is_some_and(|(key, _)| {
+            key.bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        })
+    }
+
     #[test]
     fn with_a_domain_the_services_speak_tls() {
         let path = Path::new("test.toml");
