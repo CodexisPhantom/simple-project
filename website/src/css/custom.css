@@ -1,0 +1,99 @@
+/* The colours and the type of the launcher (apps/launcher/ui/theme.slint, docs/plan/launcher.md §11):
+   green is a place or a yes, amber warns, red stops. */
+
+@font-face {
+  font-family: Overpass;
+  src: url('../../../apps/launcher/ui/fonts/Overpass-Regular.ttf');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Overpass;
+  font-weight: 600 700;
+  src: url('../../../apps/launcher/ui/fonts/Overpass-Bold.ttf');
+  font-display: swap;
+}
+
+:root {
+  --ifm-font-family-base: Overpass, system-ui, sans-serif;
+  --ifm-color-primary: #006747;
+  --ifm-color-primary-dark: #005d40;
+  --ifm-color-primary-darker: #00583c;
+  --ifm-color-primary-darkest: #004832;
+  --ifm-color-primary-light: #00714e;
+  --ifm-color-primary-lighter: #007652;
+  --ifm-color-primary-lightest: #008660;
+  --ifm-font-color-base: #14171a;
+}
+
+html[data-theme='dark'] {
+  --ifm-color-primary: #4fbf93;
+  --ifm-color-primary-dark: #42b286;
+  --ifm-color-primary-darker: #3ea87f;
+  --ifm-color-primary-darkest: #338a68;
+  --ifm-color-primary-light: #65c6a0;
+  --ifm-color-primary-lighter: #6fcaa6;
+  --ifm-color-primary-lightest: #8fd5b9;
+  --ifm-font-color-base: #eef1f0;
+  --ifm-background-color: #14171a;
+  --ifm-background-surface-color: #1d2226;
+  --ifm-navbar-background-color: #0f1214;
+  --ifm-footer-background-color: #0f1214;
+  --ifm-toc-border-color: #313a40;
+  --ifm-table-border-color: #313a40;
+  --ifm-color-emphasis-300: #313a40;
+}
+
+:focus-visible {
+  outline: 3px solid var(--ifm-color-primary);
+  outline-offset: 2px;
+}
+
+/* A wide table scrolls by itself on a phone, and a long name in code breaks. */
+.markdown :not(pre) > code {
+  overflow-wrap: anywhere;
+}
+
+.front {
+  max-width: 880px;
+  padding-block: 3rem;
+}
+
+.front-note {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid #f2b632;
+  background: var(--ifm-background-surface-color);
+}
+
+.front ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 16px;
+  margin: 2rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The green guide sign of the launcher, which a server stands on there. */
+.front li a {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  height: 100%;
+  padding: 1.25rem;
+  border-radius: 6px;
+  background: #006747;
+  color: #fff;
+  box-shadow: inset 0 0 0 3px #006747, inset 0 0 0 5px #fff;
+}
+
+.front li a:hover {
+  background: #007a55;
+  color: #fff;
+  text-decoration: none;
+  box-shadow: inset 0 0 0 3px #007a55, inset 0 0 0 5px #fff;
+}
+
+.front li a strong {
+  font-size: 1.5rem;
+}

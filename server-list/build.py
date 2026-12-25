@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Makes the page of the public server list: asks every server of servers.json what it is, and writes
-the page and results.json into a folder (.github/workflows/server-list.yml).
+the page and results.json into a folder (.github/workflows/pages.yml).
 
 The answers come from strangers. They get a time limit and a size limit, no redirect is followed, only
 public addresses are asked, and every text is escaped on the page.
@@ -292,7 +292,8 @@ def page(results, repository):
 <p>Copy an address and type it into the SixM launcher. Anybody runs a server, and its operator writes what
 it says of itself here.</p>
 <p class="quiet">Checked {when(results["checked"])}. The list is checked every 30 minutes, and can be late.
-<a href="{add}">Add your server</a>.</p>
+<a href="{add}">Add your server</a>.
+<a href="../">Documentation</a>.</p>
 <p id="said" role="status"></p>
 {listed}
 </main>
