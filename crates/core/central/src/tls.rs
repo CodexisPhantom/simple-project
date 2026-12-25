@@ -10,6 +10,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use axum::extract::ConnectInfo;
+use axum::http::StatusCode;
+use axum::response::IntoResponse as _;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -37,6 +39,9 @@ const CHALLENGE: &[u8] = b"acme-tls/1";
 /// How long a connection may take to set up TLS, and to send the head of each request.
 const HANDSHAKE_PATIENCE: Duration = Duration::from_secs(10);
 const HEAD_PATIENCE: Duration = Duration::from_secs(30);
+/// How long a request may take with its body and its answer. The largest body is a report of 100 MiB:
+/// at 1 Mbit/s that is 14 minutes, and the launcher gives up after 15.
+const REQUEST_PATIENCE: Duration = Duration::from_secs(15 * 60);
 /// How long requests that run get when the services stop.
 const STOP_PATIENCE: Duration = Duration::from_secs(10);
 const DAY: i64 = 86_400;
@@ -46,6 +51,9 @@ const RENEW_BEFORE: i64 = 30 * DAY;
 const URGENT: i64 = 7 * DAY;
 /// The first wait after a certificate was not to be had, and the longest one.
 const RETRY: (Duration, Duration) = (Duration::from_secs(60), Duration::from_secs(3600));
+/// How long one order may take. The requests to the ACME server have no limit of their own, and one
+/// that stalls would end all renewals.
+const ORDER_PATIENCE: Duration = Duration::from_secs(5 * 60);
 /// How often at least the certificate is looked at: a computer that slept did not count the time.
 const LOOK: Duration = Duration::from_secs(12 * 3600);
 
@@ -206,7 +214,15 @@ async fn account(tls: &Tls) -> Result<Account> {
 }
 
 /// A new certificate from the ACME server, as it is kept.
-async fn order(tls: &Tls, certificates: &Certificates) -> Result<String> {
+async fn order(tls: &Tls, certificates: &Certificates, patience: Duration) -> Result<String> {
+    let ordered = tokio::time::timeout(patience, ask(tls, certificates)).await;
+    ordered.map_err(|_| {
+        let waited = patience.as_secs();
+        acme(format!("the ACME server did not finish within {waited} s"))
+    })?
+}
+
+async fn ask(tls: &Tls, certificates: &Certificates) -> Result<String> {
     let account = account(tls).await?;
     let names = [Identifier::Dns(tls.domain.clone())];
     let mut order = account
@@ -248,6 +264,18 @@ async fn order(tls: &Tls, certificates: &Certificates) -> Result<String> {
     Ok(format!("{chain}\n{key}"))
 }
 
+/// Serves a new certificate and keeps it. One that cannot be written is served all the same: ordering it
+/// again at each try would use up what Let's Encrypt gives out for a name in a week.
+fn take(tls: &Tls, certificates: &Certificates, pem: &str) -> Result<Validity> {
+    let (key, validity) = parse(pem.as_bytes())?;
+    let file = tls.certificate_file();
+    if let Err(error) = write_private(&file, pem.as_bytes()) {
+        tracing::error!(event = "certificate_not_kept", file = %file.display(), %error);
+    }
+    set(&certificates.current, Some(key));
+    Ok(validity)
+}
+
 /// Gets a certificate and renews it, forever. `known` is the one that was kept.
 async fn keep(
     tls: Tls,
@@ -262,14 +290,11 @@ async fn keep(
             tokio::time::sleep(LOOK.min(Duration::from_secs(wait.unsigned_abs()))).await;
             continue;
         }
-        let renewed = order(&tls, &certificates).await.and_then(|pem| {
-            let (key, validity) = parse(pem.as_bytes())?;
-            write_private(&tls.certificate_file(), pem.as_bytes())?;
-            Ok((key, validity))
-        });
+        let renewed = order(&tls, &certificates, ORDER_PATIENCE)
+            .await
+            .and_then(|pem| take(&tls, &certificates, &pem));
         match renewed {
-            Ok((key, validity)) => {
-                set(&certificates.current, Some(key));
+            Ok(validity) => {
                 tracing::info!(
                     event = "certificate_obtained",
                     domain = %tls.domain,
@@ -353,6 +378,7 @@ pub async fn serve_tls(
                 acceptor,
                 router,
                 graceful.watcher(),
+                REQUEST_PATIENCE,
             ));
         }
     };
@@ -377,6 +403,7 @@ async fn connection(
     acceptor: TlsAcceptor,
     router: axum::Router,
     watcher: hyper_util::server::graceful::Watcher,
+    patience: Duration,
 ) {
     let handshake = tokio::time::timeout(HANDSHAKE_PATIENCE, acceptor.accept(stream));
     let Ok(Ok(stream)) = handshake.await else {
@@ -389,7 +416,13 @@ async fn connection(
     let service = service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
         // What the limits of an address go by.
         request.extensions_mut().insert(ConnectInfo(peer));
-        router.clone().oneshot(request)
+        let answer = router.clone().oneshot(request);
+        async move {
+            let late = |_| Ok(StatusCode::REQUEST_TIMEOUT.into_response());
+            tokio::time::timeout(patience, answer)
+                .await
+                .unwrap_or_else(late)
+        }
     });
     let connection = http1::Builder::new()
         .timer(TokioTimer::new())
@@ -430,25 +463,104 @@ mod tests {
         made.cert.der().clone()
     }
 
-    #[tokio::test]
-    async fn a_kept_certificate_serves_the_services_over_tls_after_a_restart() {
-        let folder = std::env::temp_dir().join(format!("sixm-tls-{}", std::process::id()));
-        let tls = Tls {
+    /// Settings with a folder of this test alone.
+    fn settings(test: &str, directory: &str) -> Tls {
+        let folder = format!("sixm-tls-{test}-{}", std::process::id());
+        Tls {
             domain: DOMAIN.to_owned(),
-            // Nobody answers there: a kept certificate needs no ACME server.
-            directory: "https://127.0.0.1:1/dir".to_owned(),
+            directory: directory.to_owned(),
             ca_file: None,
-            folder: folder.clone(),
-        };
-        let root = kept(&tls);
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
-        let address = listener.local_addr().expect("an address");
+            folder: std::env::temp_dir().join(folder),
+        }
+    }
+
+    fn state() -> AppState {
         let config = crate::Config::default();
-        let state = AppState::new(
+        AppState::new(
             crate::db::lazy_pool(&config).expect("a pool"),
             crate::SigningKeys::from_entries(&[]).expect("no keys"),
             Arc::new(sixm_telemetry::clock::SystemClock),
-        );
+        )
+    }
+
+    #[tokio::test]
+    async fn an_acme_server_that_never_answers_does_not_stop_the_renewals() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let address = listener.local_addr().expect("an address");
+        let silent = tokio::spawn(async move {
+            let mut open = Vec::new();
+            loop {
+                open.push(listener.accept().await.expect("a connection"));
+            }
+        });
+        let tls = settings("silent", &format!("https://{address}/dir"));
+        let certificates = Certificates::default();
+        let ordered = order(&tls, &certificates, Duration::from_millis(200));
+        let ordered = tokio::time::timeout(Duration::from_secs(20), ordered).await;
+        let error = ordered.expect("given up").expect_err("no certificate");
+        assert!(error.to_string().contains("did not finish"), "{error}");
+        silent.abort();
+    }
+
+    #[test]
+    fn a_certificate_that_cannot_be_written_is_served_all_the_same() {
+        let tls = settings("unwritable", "https://127.0.0.1:1/dir");
+        // A file where the folder of the certificates should be.
+        std::fs::write(&tls.folder, "").expect("written");
+        let made = rcgen::generate_simple_self_signed([DOMAIN.to_owned()]).expect("a certificate");
+        let pem = format!("{}{}", made.cert.pem(), made.signing_key.serialize_pem());
+        let certificates = Certificates::default();
+        take(&tls, &certificates, &pem).expect("taken");
+        assert!(certificates.current.read().expect("a lock").is_some());
+        std::fs::remove_file(tls.folder).expect("removed");
+    }
+
+    #[tokio::test]
+    async fn a_body_that_does_not_come_is_answered_with_408() {
+        let tls = settings("slow", "https://127.0.0.1:1/dir");
+        let root = kept(&tls);
+        let certificates = Arc::new(Certificates::default());
+        let pem = std::fs::read(tls.certificate_file()).expect("kept");
+        set(&certificates.current, Some(parse(&pem).expect("parsed").0));
+        let acceptor = TlsAcceptor::from(Arc::new(server_config(certificates).expect("a config")));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let address = listener.local_addr().expect("an address");
+        let near = TcpStream::connect(address).await.expect("connected");
+        let (far, peer) = listener.accept().await.expect("accepted");
+        let graceful = GracefulShutdown::new();
+        tokio::spawn(connection(
+            far,
+            peer,
+            acceptor,
+            build_router(state()),
+            graceful.watcher(),
+            Duration::from_millis(200),
+        ));
+
+        let name = ServerName::try_from(DOMAIN).expect("a name");
+        let mut stream = client(&root, b"http/1.1")
+            .connect(name, near)
+            .await
+            .expect("a handshake");
+        let request = "POST /v1/sessions HTTP/1.1\r\nhost: services.test\r\n\
+            content-type: application/json\r\ncontent-length: 100\r\n\r\n{";
+        stream.write_all(request.as_bytes()).await.expect("sent");
+        let mut answer = [0; 12];
+        let read = stream.read_exact(&mut answer);
+        let read = tokio::time::timeout(Duration::from_secs(20), read).await;
+        read.expect("answered in time").expect("answered");
+        assert_eq!(&answer, b"HTTP/1.1 408");
+        std::fs::remove_dir_all(tls.folder).expect("removed");
+    }
+
+    #[tokio::test]
+    async fn a_kept_certificate_serves_the_services_over_tls_after_a_restart() {
+        // Nobody answers there: a kept certificate needs no ACME server.
+        let tls = settings("kept", "https://127.0.0.1:1/dir");
+        let root = kept(&tls);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let address = listener.local_addr().expect("an address");
+        let state = state();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let served = tokio::spawn(serve_tls(listener, tls.clone(), state, async {
             let _ = stopped.await;
@@ -482,7 +594,7 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-        std::fs::remove_dir_all(folder).expect("removed");
+        std::fs::remove_dir_all(tls.folder).expect("removed");
     }
 
     #[tokio::test]
