@@ -26,7 +26,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_U
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS,
     DXGI_PRESENT_TEST, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FULLSCREEN_DESC, IDXGIFactory2,
-    IDXGISwapChain1, IDXGISwapChain3,
+    IDXGIObject, IDXGISwapChain1, IDXGISwapChain3,
 };
 use windows::core::{HRESULT, IUnknown, Interface};
 
@@ -100,6 +100,7 @@ fn gate_present(
     if is_present_test(flags) || !overlay_visible {
         return None;
     }
+    registry.reap();
     let state = registry.state_for_present(swap_chain, probe)?;
     let (dirty_rect_count, present1) = match kind {
         PresentKind::Present => (0, false),
@@ -194,18 +195,24 @@ impl FrameSource for SpikeFrameSource {
 pub(crate) fn init_spike_overlay() -> Result<()> {
     metrics::init_backend_label();
     pipeline::init_texture();
-    OVERLAY_VISIBLE.store(
-        parse_overlay_visible(std::env::var("SIXM_SPIKE_OVERLAY").ok().as_deref()),
-        Ordering::Release,
-    );
+    OVERLAY_VISIBLE.store(is_on("SIXM_SPIKE_OVERLAY"), Ordering::Release);
     if FRAME_SOURCE.get().is_none() {
         attach_frame_source(Arc::new(SpikeFrameSource::new()))?;
     }
     Ok(())
 }
 
-/// The test quad is drawn only for who asks for it.
-fn parse_overlay_visible(value: Option<&str>) -> bool {
+/// `SIXM_NO_PRESENT_HOOK=1` leaves DXGI alone, to measure what the hook costs (B2).
+pub(crate) fn is_switched_off() -> bool {
+    is_on("SIXM_NO_PRESENT_HOOK")
+}
+
+fn is_on(variable: &str) -> bool {
+    parse_switch(std::env::var(variable).ok().as_deref())
+}
+
+/// A switch is on only for who asks for it.
+fn parse_switch(value: Option<&str>) -> bool {
     matches!(
         value.map(str::trim),
         Some(text) if matches!(text.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
@@ -452,7 +459,16 @@ fn on_swap_chain_created(
         queue.as_raw() as usize,
         hwnd.0 as usize,
     );
-    let state = PresentState::new(key, queue, format, width, height);
+    let mut state = PresentState::new(key, queue, format, width, height);
+    let chain_raw = swap_chain;
+    // SAFETY: DXGI just returned this live COM interface pointer; the borrow does not release it.
+    let object = unsafe { IUnknown::from_raw_borrowed(&chain_raw) }
+        .and_then(|unknown| unknown.cast::<IDXGIObject>().ok());
+    if let Some(object) = object
+        && let Err(error) = state.watch(&object)
+    {
+        tracing::warn!(%error, "the end of this swap chain goes unseen until another takes its window");
+    }
     let retired = REGISTRY.register(key, window, Arc::new(Mutex::new(state)));
     tracing::info!(
         swap_chain = key.swap_chain,
@@ -580,6 +596,40 @@ unsafe extern "system" fn present1_hook(
     }
 }
 
+fn buffer_size(swap_chain: *mut std::ffi::c_void) -> Option<PixelSize> {
+    // SAFETY: the hook is called on a live swap chain; the borrow does not release it.
+    let unknown = unsafe { IUnknown::from_raw_borrowed(&swap_chain) }?;
+    let chain: IDXGISwapChain1 = unknown.cast().ok()?;
+    // SAFETY: `chain` is live.
+    let desc = unsafe { chain.GetDesc1() }.ok()?;
+    Some(PixelSize::new(desc.Width, desc.Height))
+}
+
+/// Runs a resize of a swap chain: our views of its back buffers go before, and the frame source
+/// hears the new size after. Nothing is waited for: the game has to flush its queue before the
+/// call, and our work went to that queue earlier.
+fn resize_through(swap_chain: *mut std::ffi::c_void, resize: impl FnOnce() -> HRESULT) -> HRESULT {
+    // DXGI may implement one of the two with the other.
+    let Some(_guard) = HookGuard::enter() else {
+        return resize();
+    };
+    let Some(state) = state_for(swap_chain) else {
+        return resize();
+    };
+    state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .mark_stale();
+    let result = resize();
+    if result.is_ok()
+        && let Some(source) = frame_source()
+        && let Some(size) = buffer_size(swap_chain)
+    {
+        source.resized(size);
+    }
+    result
+}
+
 unsafe extern "system" fn resize_buffers_hook(
     this: *mut std::ffi::c_void,
     buffer_count: u32,
@@ -588,24 +638,16 @@ unsafe extern "system" fn resize_buffers_hook(
     format: DXGI_FORMAT,
     flags: u32,
 ) -> HRESULT {
-    if let Some(state) = state_for(this) {
-        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.mark_stale();
-        tracing::debug!(
-            swap_chain = state.key.swap_chain,
-            width,
-            height,
-            "ResizeBuffers: state marked stale"
-        );
-    }
     let original_addr = RESIZE_BUFFERS_ORIGINAL.load(Ordering::Acquire);
     if original_addr == 0 {
         return E_FAIL;
     }
     // SAFETY: the trampoline was stored for the original `ResizeBuffers` signature.
     let original: ResizeBuffersFn = unsafe { std::mem::transmute(original_addr) };
-    // SAFETY: forwarding the original ABI arguments unchanged.
-    unsafe { original(this, buffer_count, width, height, format, flags) }
+    resize_through(this, || {
+        // SAFETY: forwarding the original ABI arguments unchanged.
+        unsafe { original(this, buffer_count, width, height, format, flags) }
+    })
 }
 
 unsafe extern "system" fn resize_buffers1_hook(
@@ -618,41 +660,35 @@ unsafe extern "system" fn resize_buffers1_hook(
     node_mask: *const u32,
     present_queue: *const *mut std::ffi::c_void,
 ) -> HRESULT {
-    if let Some(state) = state_for(this) {
-        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.mark_stale();
-        tracing::debug!(
-            swap_chain = state.key.swap_chain,
-            width,
-            height,
-            "ResizeBuffers1: state marked stale"
-        );
-    }
     let original_addr = RESIZE_BUFFERS1_ORIGINAL.load(Ordering::Acquire);
     if original_addr == 0 {
         return E_FAIL;
     }
     // SAFETY: the trampoline was stored for the original `ResizeBuffers1` signature.
     let original: ResizeBuffers1Fn = unsafe { std::mem::transmute(original_addr) };
-    // SAFETY: forwarding the original ABI arguments unchanged.
-    unsafe {
-        original(
-            this,
-            buffer_count,
-            width,
-            height,
-            format,
-            flags,
-            node_mask,
-            present_queue,
-        )
-    }
+    resize_through(this, || {
+        // SAFETY: forwarding the original ABI arguments unchanged.
+        unsafe {
+            original(
+                this,
+                buffer_count,
+                width,
+                height,
+                format,
+                flags,
+                node_mask,
+                present_queue,
+            )
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    mod detours;
+
     use super::swap_chain::{Registry, SwapChainKey, WindowFacts};
-    use super::{SpikeFrameSource, parse_overlay_visible};
+    use super::{SpikeFrameSource, parse_switch};
     use sixm_ui::FrameSource;
     use windows::Win32::UI::WindowsAndMessaging::{
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
@@ -837,25 +873,14 @@ mod tests {
     }
 
     #[test]
-    fn create_detour_installs_on_the_real_dxgi_factory_method() {
-        super::install_create_detour().expect("dxgi CreateSwapChainForHwnd detour installs");
-        assert!(super::CREATE_INSTALLED.load(std::sync::atomic::Ordering::SeqCst));
-        assert!(super::CREATE_ORIGINAL.load(std::sync::atomic::Ordering::Acquire) != 0);
-        assert!(matches!(
-            super::install_create_detour(),
-            Err(crate::Error::Unavailable(_))
-        ));
-    }
-
-    #[test]
     fn overlay_toggle_parses_documented_values() {
-        assert!(!parse_overlay_visible(Some("0")));
-        assert!(!parse_overlay_visible(Some("off")));
-        assert!(!parse_overlay_visible(Some("FALSE")));
-        assert!(parse_overlay_visible(Some("1")));
-        assert!(parse_overlay_visible(Some("on")));
-        assert!(!parse_overlay_visible(Some("")));
-        assert!(!parse_overlay_visible(None));
+        assert!(!parse_switch(Some("0")));
+        assert!(!parse_switch(Some("off")));
+        assert!(!parse_switch(Some("FALSE")));
+        assert!(parse_switch(Some("1")));
+        assert!(parse_switch(Some("on")));
+        assert!(!parse_switch(Some("")));
+        assert!(!parse_switch(None));
     }
 
     #[test]
@@ -873,15 +898,5 @@ mod tests {
         assert!(super::HookGuard::enter().is_none());
         drop(guard);
         assert!(super::HookGuard::enter().is_some());
-    }
-
-    #[test]
-    fn failed_present_detour_install_does_not_mark_installed() {
-        let result = super::install_present_detours(std::ptr::null_mut());
-        assert!(matches!(result, Err(crate::Error::Unavailable(_))));
-        let installed = super::PRESENT_INSTALLED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(!*installed);
     }
 }

@@ -6,10 +6,10 @@
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::null_mut;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use sixm_ui::{AlphaMode, CompositeFrame};
-use windows::Win32::Foundation::{CloseHandle, RECT, WAIT_OBJECT_0};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, ID3DBlob};
 use windows::Win32::Graphics::Direct3D12::{
@@ -46,7 +46,6 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 use windows::core::{Interface, PCSTR};
 
 const SHADER: &str = r#"
@@ -681,51 +680,11 @@ impl QuadPipeline {
         Ok(true)
     }
 
-    /// Wait for every command list this pipeline submitted to finish, so its
-    /// allocators, pipeline states, descriptor heaps and resources can be
-    /// released safely.
-    pub(crate) fn drain(&mut self) {
-        if self.fence_value == 0 {
-            return;
-        }
-        // SAFETY: querying the fence value has no preconditions.
-        let completed = unsafe { self.fence.GetCompletedValue() };
-        if completed == u64::MAX {
-            tracing::warn!("present pipeline drain skipped: D3D12 device removed");
-            return;
-        }
-        if completed >= self.fence_value {
-            return;
-        }
-        // SAFETY: CreateEventW has no pointer preconditions and the returned
-        // event handle is closed below.
-        let event = match unsafe { CreateEventW(None, false, false, windows::core::PCWSTR::null()) }
-        {
-            Ok(event) => event,
-            Err(error) => {
-                tracing::warn!(%error, "present pipeline drain: CreateEventW failed");
-                return;
-            }
-        };
-        // SAFETY: `event` is a live event handle and the fence is live.
-        unsafe {
-            match self.fence.SetEventOnCompletion(self.fence_value, event) {
-                Ok(()) => {
-                    let wait = WaitForSingleObject(event, INFINITE);
-                    if wait != WAIT_OBJECT_0 {
-                        tracing::warn!(
-                            wait = wait.0,
-                            "present pipeline drain: WaitForSingleObject failed"
-                        );
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "present pipeline drain: SetEventOnCompletion failed");
-                }
-            }
-            // SAFETY: `event` was created above and is closed once.
-            let _ = CloseHandle(event);
-        }
+    /// Whether the GPU is done with everything this pipeline submitted, or never will be.
+    fn is_idle(&self) -> bool {
+        // SAFETY: querying the fence value has no preconditions. A removed device reads
+        // `u64::MAX`, which counts as done.
+        self.fence_value <= unsafe { self.fence.GetCompletedValue() }
     }
 
     /// Record the upload (once), the barriers and one quad per visible entry.
@@ -839,10 +798,15 @@ impl QuadPipeline {
     }
 }
 
-impl Drop for QuadPipeline {
-    fn drop(&mut self) {
-        self.drain();
-    }
+/// Pipelines that the GPU may still read.
+static PARKED: Mutex<Vec<QuadPipeline>> = Mutex::new(Vec::new());
+
+/// Lets go of a pipeline without waiting: one that is still in use is kept until a later one is
+/// let go of.
+pub(crate) fn release(pipeline: QuadPipeline) {
+    let mut parked = PARKED.lock().unwrap_or_else(PoisonError::into_inner);
+    parked.push(pipeline);
+    parked.retain(|it| !it.is_idle());
 }
 
 fn quad_constants(quad: &sixm_ui::FrameQuad, width: u32, height: u32) -> [f32; 8] {

@@ -197,6 +197,10 @@ pub trait FrameSource: Send + Sync {
     /// Copies the latest frame into `out`; returns `false` when no frame is
     /// available yet.
     fn take_latest(&self, out: &mut CompositeFrame) -> bool;
+
+    /// The window's back buffers have this size now. Called on the present thread, once for each
+    /// resize: it must not wait.
+    fn resized(&self, _size: PixelSize) {}
 }
 
 #[cfg(test)]

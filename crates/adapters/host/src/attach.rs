@@ -407,12 +407,16 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     // Every refusal above returns with no detour installed (game-adapter.md §6). The layers create
     // their D3D12 device 0.58 s or more after they load this DLL, so the swap-chain creation detour
     // still goes in while no device exists (ADR-0019).
-    match present::install_create_detour() {
-        Ok(()) => tracing::info!(
-            host_profile = host_profile.name,
-            "present creation detour installed"
-        ),
-        Err(error) => tracing::warn!(%error, "present creation detour failed"),
+    if present::is_switched_off() {
+        tracing::info!("no present hook: SIXM_NO_PRESENT_HOOK");
+    } else {
+        match present::install_create_detour() {
+            Ok(()) => tracing::info!(
+                host_profile = host_profile.name,
+                "present creation detour installed"
+            ),
+            Err(error) => tracing::warn!(%error, "present creation detour failed"),
+        }
     }
     if let Err(error) = present::init_spike_overlay() {
         tracing::warn!(%error, "spike overlay init failed");
