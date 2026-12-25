@@ -565,7 +565,7 @@ fn a_session_that_ends_ends_the_browser() {
             .0
             .lock()
             .expect("the mock")
-            .raise(UiEvent::PageLoaded { page: PageId::HOST });
+            .push_event(UiEvent::PageLoaded { page: PageId::HOST });
         let first = session();
         for on in [Some(&first), Some(&first), next.as_ref()] {
             assert!(!client.mock.taken().contains(&RecordedCall::Drain));
