@@ -19,7 +19,10 @@ fn pages() -> Vec<(PathBuf, String)> {
     paths.sort();
     paths.insert(0, guide.join("resource-developer-guide.md"));
     let folder = |path: &Path| path.parent().expect("a folder").to_path_buf();
-    paths.iter().map(|path| (folder(path), read(path))).collect()
+    paths
+        .iter()
+        .map(|path| (folder(path), read(path)))
+        .collect()
 }
 
 /// All of it as one text.
