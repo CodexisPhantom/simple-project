@@ -91,6 +91,7 @@ pub struct UiService {
     epoch: u64,
     /// Textures that the GPU may still read, each with the first frame that is without it.
     retired: Vec<(u64, TextureToken)>,
+    unloads: u64,
 }
 
 impl UiService {
@@ -120,6 +121,7 @@ impl UiService {
             slot: Arc::new(Slot::new()),
             epoch: 0,
             retired: Vec::new(),
+            unloads: 0,
         }
     }
 
@@ -431,6 +433,7 @@ impl UiService {
         let mut frame = CompositeFrame::new(viewport);
         self.epoch += 1;
         frame.epoch = self.epoch;
+        frame.unloads = self.unloads;
         frame.cursor = self.cursor().map(|at| (at.x as i32, at.y as i32));
         // The page shown last is on top, so they go in the order they were shown in.
         let mut below = 0;
@@ -620,6 +623,7 @@ impl UiService {
             return;
         }
         record.set_loaded(false);
+        self.unloads += 1;
         let page = record.page.id();
         self.lose_focus(page, FocusLoss::Revoked);
         if let Err(error) = self.backend.destroy_page(page) {
@@ -683,6 +687,7 @@ impl UiService {
         for record in &mut self.records {
             if record.page.is_materialized() {
                 record.set_loaded(false);
+                self.unloads += 1;
                 self.notices.push(UiNotice::Crashed(record.page.id()));
             }
         }
