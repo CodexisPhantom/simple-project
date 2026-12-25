@@ -8,6 +8,7 @@ use std::io::{self, Read as _, Write as _};
 use std::net::{TcpListener, UdpSocket};
 use std::os::windows::ffi::OsStringExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle, RawHandle};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -848,16 +849,29 @@ fn the_helper_runs_in_the_sandbox_or_not_at_all() {
         .with_max_level(LevelFilter::INFO)
         .with_test_writer()
         .init();
-    let _logs = Logs(data.0.clone());
     install(&zip, &data.0);
     let found = check_install(&data.0).unwrap();
-    runs_in_the_sandbox(&data.0, &found.helper_path);
-    serves_the_pages_of_resources(&data.0);
-    gone(&found.helper_path);
-    reaches_no_network(&data.0);
-    gone(&found.helper_path);
-    keeps_nothing_after_the_helper(&data.0, &found.helper_path);
-    gone(&found.helper_path);
-    takes_input_of_the_focused_page(&data.0);
-    refuses_without_the_sandbox(&found.helper_path);
+    let (data, program) = (&data.0, &found.helper_path);
+    let parts: [(&str, &dyn Fn()); 6] = [
+        ("sandbox", &|| runs_in_the_sandbox(data, program)),
+        ("pages", &|| serves_the_pages_of_resources(data)),
+        ("network", &|| reaches_no_network(data)),
+        ("storage", &|| keeps_nothing_after_the_helper(data, program)),
+        ("input", &|| takes_input_of_the_focused_page(data)),
+        ("no sandbox", &|| refuses_without_the_sandbox(program)),
+    ];
+    // Each part runs whatever became of the others: a run on CI should say all it can.
+    let mut failed = Vec::new();
+    for (name, part) in parts {
+        println!("=== {name}");
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            let _logs = Logs(data.clone());
+            part();
+        }));
+        let ended = catch_unwind(|| gone(program));
+        if ran.and(ended).is_err() {
+            failed.push(name);
+        }
+    }
+    assert!(failed.is_empty(), "failed: {failed:?}");
 }
