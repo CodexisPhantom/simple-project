@@ -332,8 +332,13 @@ mod tests {
         assert_eq!(read, ServerSections::default());
         assert_eq!(common, sixm_common::Config::default().with_env_overrides());
 
-        let spawn: crate::spawns::SpawnEntry =
-            toml::from_str("kind = 'ped'\nmodel = 'a'\nposition = [0, 0, 0]").expect("an entry");
+        let file = temp_file(
+            "spawn",
+            "[[spawn]]\nkind = 'ped'\nmodel = 'a'\nposition = [0, 0, 0]\n",
+        );
+        let spawns = ServerSections::load(&file).expect("an entry").spawns;
+        std::fs::remove_file(&file).ok();
+        let spawn = spawns.first().expect("an entry");
         let every = (&read.server, &read.net, &read.services, &read.environment);
         let every = format!("{every:#?}\n{:#?}\n{spawn:#?}", common.log);
         for line in every.lines() {
