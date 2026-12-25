@@ -63,6 +63,8 @@ pub fn failure(outcome: &Outcome, target: &ConnectTarget) -> Option<(Problem, St
         Outcome::Refused { reason } => {
             let problem = match reason.as_ref().map(|it| it.code.as_str()) {
                 Some("changed-server") => Problem::ChangedServer,
+                // The mod of PengVIn was loaded too long after the start.
+                Some("launch-too-old") => Problem::LaunchTooOld,
                 Some(code) if NO_CONNECTION.contains(&code) => Problem::NoConnection,
                 _ => Problem::Refused,
             };

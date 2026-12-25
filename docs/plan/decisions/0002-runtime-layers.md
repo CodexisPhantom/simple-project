@@ -11,6 +11,9 @@ reachable. The layers to support now are Clancy 2.1.0, VIctory Bogdy (engine 3.1
 lists them in that order, the older ones after them, whose profiles stay as measured. The new profiles come from the
 layers' sources; nothing was run.
 
+Amended 2026-12-25 (#510): on Linux the launcher also supports PengVIn 0.3.2, a Linux program that runs the game
+itself. It takes a client of its own, installed as a package into its mods folder. Read in its sources; nothing was run.
+
 ## Context
 PC players run the Xbox build through community layers. larp has a documented `mods\` loader
 (`third_party/larp/apps/larp/src/mods.rs`, header doc); M1 spike 11 (2026-12-19) verified its forks'

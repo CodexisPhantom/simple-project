@@ -7,11 +7,25 @@ SixM does not come with a layer. These are the ones the launcher knows:
 | Clancy | Installs and starts it. |
 | VIctory Bogdy, engine 3 | Installs and starts it. |
 | Kelvaroq | Installs and starts it. |
+| PengVIn, on Linux | Installs and starts it. |
 | larp, larp-amd, ReVictory-RDNA3 | Installs and starts them. |
 | VIctory, the older releases | Sees them, and cannot load SixM. |
 
-**Clancy, VIctory Bogdy and Kelvaroq have not been tried.** What the launcher does with them comes from reading their
-programs. Nobody has started the game with them through SixM.
+**Clancy, VIctory Bogdy, Kelvaroq and PengVIn have not been tried.** What the launcher does with them comes from
+reading their programs. Nobody has started the game with them through SixM.
+
+On Linux, SixM starts PengVIn, Clancy and VIctory Bogdy ([more below](#on-linux)). Nobody has tried any of the three
+with the game.
+
+## PengVIn, on Linux
+
+- SixM starts the PengVIn that you have installed, with the folder of your game. It does not change PengVIn's own
+  settings.
+- SixM puts a mod of its own into your mods folder of PengVIn, in a folder `sixm`: usually
+  `~/.local/share/PengVIn/mods/sixm`, or in the mods folder that you have named in PengVIn. In its `mod.toml`, SixM
+  keeps the lines that you have added.
+- If you have switched `sixm` off in PengVIn, a start from SixM switches it on again, and says so. An update does not.
+- **Cancel** ends PengVIn and the game it has started.
 
 ## What a start through SixM leaves out
 
@@ -47,9 +61,12 @@ before: SixM changes none of its settings.
 
 ## On Linux
 
-On Linux, SixM starts Clancy and VIctory Bogdy through Proton, each with its own start script: `linux/run.sh` and
-`linux/play.sh`. **Nobody has tried this with the game, or with a real Proton.** Kelvaroq has no Linux version. SixM
-finds larp and its forks and installs nothing into them.
+On Linux, SixM starts three layers: [PengVIn](#pengvin-on-linux), which is a Linux program, and Clancy and VIctory
+Bogdy through Proton, each with its own start script: `linux/run.sh` and `linux/play.sh`. **Nobody has tried any of the
+three with the game**, nor the last two with a real Proton. Kelvaroq has no Linux version. SixM finds larp and its
+forks and installs nothing into them.
+
+The rest of this section is about Clancy and VIctory Bogdy.
 
 ### Before the first start
 

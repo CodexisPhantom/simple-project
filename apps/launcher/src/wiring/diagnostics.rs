@@ -7,9 +7,10 @@ use std::sync::PoisonError;
 use std::time::SystemTime;
 use std::{env, fs, io};
 
+use sixm_layers::package;
 use sixm_layers::process::require_closed;
 use sixm_layers::report::{self, ReportRequest};
-use sixm_layers::{InstallPlan, ModsFolders, Shadowing, cef, install, shadow, status};
+use sixm_layers::{ClientFiles, InstallPlan, ModsFolders, Shadowing, cef, install, shadow, status};
 use sixm_security::services::ServicesError;
 use zeroize::Zeroizing;
 
@@ -152,7 +153,10 @@ impl Shell {
             let mut files = install::Removed::default();
             if let Some((profile, root, folders)) = layer {
                 require_closed(&*probe, profile, &root)?;
-                files = install::uninstall(&InstallPlan::new(&folders), &[])?;
+                files = match folders.client {
+                    ClientFiles::Dll => install::uninstall(&InstallPlan::new(&folders), &[])?,
+                    ClientFiles::Pengvin => package::uninstall(&folders)?,
+                };
             }
             cef::remove_others(&bundles, None);
             Ok(files)
@@ -348,7 +352,12 @@ impl Shell {
             return self.ask_for_launcher("");
         }
         let (problem, subject) = match error {
-            Error::LayerRuns { exe, .. } => (Problem::LayerRuns, exe.as_str()),
+            // A name with a first argument, as Linux tells the game from the window: the program.
+            Error::LayerRuns { exe, .. } => {
+                (Problem::LayerRuns, exe.split(' ').next().unwrap_or(exe))
+            }
+            Error::ModFile { .. } => (Problem::ModFile, ""),
+            Error::WrongProcessor(_) | Error::NoClientInChannel => (Problem::NoClientOffered, ""),
             Error::Processes(_) => (Problem::Blind, ""),
             Error::NoUmu => (Problem::NoUmu, ""),
             Error::LayerNotSetUp(_) => (Problem::LayerNotSetUp, ""),

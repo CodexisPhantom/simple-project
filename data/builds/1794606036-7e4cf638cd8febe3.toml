@@ -77,10 +77,12 @@ type_record_size = 136
 type_hash_offset = 16                   # record +0x10
 tls_slot_max = 128
 
-[models]                                # 64-bit keys
-sultan = "to measure"
-police = "to measure"
-player_ped = "to measure"
+# 64-bit keys: the low half of MurmurHash3 x64_128, seed 0, of the lowercase name of the model.
+# ViceHook f1c765b7, docs/SPAWNING.md and menu/spawnlist.h; seen in the game there, not run by us.
+[models]
+sultan = "0x17E47FD641C94862"
+police = "to measure"                   # no model of that name is known
+player_ped = "0x6B13B6B43F959856"       # player_story000_00
 
 [suppression]                           # the name of a native, once it is known
 ambient_peds = "to measure"

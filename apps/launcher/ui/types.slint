@@ -173,7 +173,7 @@ export struct Waits {
 }
 
 // What has just happened, where nothing else shows it.
-export enum Notice { none, copied, game-saved, copy-removed, taken-away, up-to-date, update-there, updated }
+export enum Notice { none, copied, game-saved, copy-removed, taken-away, up-to-date, update-there, updated, mod-switched-on, mod-list-unread }
 
 // How a version stands next to the one it should be.
 export enum Verdict {
@@ -270,6 +270,11 @@ export enum Problem {
     // On Linux, what the start script of a layer needs.
     no-umu,
     layer-not-set-up,
+    // What can go wrong with the mod package of PengVIn.
+    mod-not-loaded,
+    launch-too-old,
+    mod-file,
+    no-client-offered,
 }
 
 export struct Trouble {

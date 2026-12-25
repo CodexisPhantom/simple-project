@@ -108,6 +108,7 @@ fn event_of(notice: &UiNotice) -> Option<(&'static str, Option<&'static str>)> {
         UiNotice::Failed(_, reason) => Some((FAILED, Some(reason.code()))),
         UiNotice::Unavailable(_, UiState::Failed) => Some((UNAVAILABLE, Some("failed"))),
         UiNotice::Unavailable(..) => Some((UNAVAILABLE, Some("idle"))),
+        UiNotice::NoSandbox(_) => Some((UNAVAILABLE, Some("sandbox_not_enforced"))),
     }
 }
 

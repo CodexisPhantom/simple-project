@@ -39,6 +39,8 @@ pub const USAGE: &str = "usage:
 const DAY: u64 = 86_400;
 /// How long a manifest installs something new (launcher.md §7.1, initial).
 const MANIFEST_DAYS: u64 = 30;
+/// The files for PengVIn, `sixm-pengvin-<version>` and an ending, by their key in the manifest.
+const PENGVIN: [(&str, &str); 3] = [("library", ".so"), ("helper", ".helper"), ("mod", ".toml")];
 /// The names of the launchers, and the systems they are for.
 const LAUNCHERS: [(&str, &str); 2] = [
     ("-windows-x64.exe", "x86_64-pc-windows-msvc"),
@@ -187,8 +189,12 @@ fn manifest(options: &Options, now: SystemTime, anchors: &[TrustAnchor]) -> Resu
     )?;
     if channel == Channel::Stable {
         let beta = Published::read(options.get("beta")?, Channel::Beta)?.manifest;
-        let is_tested = (&checked.client, &checked.cef, &checked.launcher)
-            == (&beta.client, &beta.cef, &beta.launcher);
+        let is_tested = (
+            &checked.client,
+            &checked.cef,
+            &checked.pengvin,
+            &checked.launcher,
+        ) == (&beta.client, &beta.cef, &beta.pengvin, &beta.launcher);
         ensure!(is_tested, "these files are not the ones that beta has");
     }
     fs::write(folder.join("manifest.toml"), &text)?;
@@ -261,6 +267,7 @@ fn describe(
 ) -> Result<String> {
     let mut client = None;
     let mut cef = None;
+    let mut pengvin: [Option<(String, Table)>; 3] = Default::default();
     let mut launchers = Vec::new();
     for entry in fs::read_dir(folder).with_context(|| folder.display().to_string())? {
         let path = entry?.path();
@@ -274,6 +281,20 @@ fn describe(
         } else if let Some(version) = between("sixm-cef-", ".zip") {
             let again = cef.replace(describe_file(&path, name, ("version", version))?);
             ensure!(again.is_none(), "there are two CEF bundles");
+        } else if let Some((part, version)) = PENGVIN
+            .iter()
+            .enumerate()
+            .find_map(|(part, (_, ending))| Some((part, between("sixm-pengvin-", ending)?)))
+        {
+            let mut file = describe_file(&path, name, ("version", version))?;
+            // The three have one version, which the manifest says once.
+            file.remove("version");
+            let again = pengvin[part].replace((version.to_owned(), file));
+            ensure!(
+                again.is_none(),
+                "there are two of the {} for PengVIn",
+                PENGVIN[part].0
+            );
         } else if let Some(target) = LAUNCHERS.iter().find_map(launcher) {
             let file = describe_file(&path, name, ("target", target))?;
             launchers.push((target, file));
@@ -303,11 +324,28 @@ fn describe(
     if let Some(cef) = cef {
         table.insert("cef".into(), cef.into());
     }
+    if pengvin.iter().any(Option::is_some) {
+        table.insert("pengvin".into(), pengvin_table(pengvin)?.into());
+    }
     let mut launcher = Table::new();
     launcher.insert("min_version".into(), min_launcher.into());
     launcher.insert("platform".into(), launchers.collect::<Vec<_>>().into());
     table.insert("launcher".into(), launcher.into());
     Ok(table.to_string())
+}
+
+/// The `[pengvin]` table: all three files of one version, or no table.
+fn pengvin_table(files: [Option<(String, Table)>; 3]) -> Result<Table> {
+    let mut table = Table::new();
+    for ((part, ending), file) in PENGVIN.into_iter().zip(files) {
+        let (version, file) =
+            file.with_context(|| format!("PengVIn has no {part}: sixm-pengvin-<version>{ending}"))?;
+        let version = Value::String(version);
+        let same = table.entry("version").or_insert_with(|| version.clone());
+        ensure!(*same == version, "the files for PengVIn have two versions");
+        table.insert(part.into(), file.into());
+    }
+    Ok(table)
 }
 
 fn describe_file(path: &Path, name: &str, (key, value): (&str, &str)) -> Result<Table> {

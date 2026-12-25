@@ -15,6 +15,9 @@ use sixm_security::{SigningKey, Validity};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+/// A version of PengVIn's client, and its library, helper and `mod.toml`.
+pub type Pengvin = (&'static str, [Vec<u8>; 3]);
+
 /// The files of a server, by name.
 #[derive(Default)]
 pub struct Server {
@@ -29,6 +32,8 @@ pub struct Server {
     pub halt: Mutex<Option<Arc<Barrier>>>,
     /// Lines for the table `launcher` of the next manifest.
     pub launcher: Mutex<Option<String>>,
+    /// The version and the library, helper and `mod.toml` of PengVIn's client in the next manifest.
+    pub pengvin: Mutex<Option<Pengvin>>,
 }
 
 impl Server {
@@ -55,6 +60,17 @@ impl Server {
                      sha256 = \"{digest}\"\nsize = {size}\n"
                 );
                 self.put(&format!("{table}-{version}.bin"), bytes);
+            }
+        }
+        if let Some((version, files)) = self.pengvin.lock().expect("no panic").clone() {
+            manifest += &format!("[pengvin]\nversion = \"{version}\"\n");
+            for (part, bytes) in ["library", "helper", "mod"].into_iter().zip(files) {
+                let (digest, size) = (FileDigest::of(&bytes), bytes.len());
+                manifest += &format!(
+                    "[pengvin.{part}]\nfile = \"{part}-{version}.bin\"\n\
+                     sha256 = \"{digest}\"\nsize = {size}\n"
+                );
+                self.put(&format!("{part}-{version}.bin"), &bytes);
             }
         }
         self.put("manifest.toml", manifest.as_bytes());

@@ -110,6 +110,19 @@ To measure for all three: that each loads the client from its folder, their load
 each writes on such a start, what a start without their own launcher or scripts costs, and whether a cancel of a
 Kelvaroq start ends the engine too: `kelvaroq-cli.exe` puts it in no job object.
 
+**On Linux: PengVIn 0.3.2** (`data/layers/pengvin.toml`, #510), read in its sources on 2026-12-25; nothing was run.
+It is a Linux program, so it loads another client: a package in a folder of its own, not a DLL.
+
+| | |
+|---|---|
+| Program | `$XDG_DATA_HOME/PengVIn/current/pengvin` (else `~/.local/share/…`) |
+| Mods folder | `title.mods` of `$XDG_CONFIG_HOME/PengVIn/config.toml`, else `$XDG_DATA_HOME/PengVIn/mods` |
+| Install folder | `<mods folder>/sixm/`: `mod.toml`, `libsixm_client_pengvin.so`, `sixm-net-helper` |
+| Start | `run --game <game folder>` |
+| Switched on | `[enabled] sixm` of `<mods folder>/.pengvin/state.toml` wins over `enabled` of `mod.toml` |
+
+To measure: that it loads the mod on such a start, and that a cancel ends the game too (§12).
+
 **Older layers**, measured in spike 11:
 
 | Layer | Executable | Mods folders (loader order) | Install folder (D2) | Loader evidence |
@@ -257,6 +270,14 @@ flowchart TD
 The shipped file name is fixed: `sixm-client.dll` (answers-A Q15). One DLL, one version per
 channel, installed into the profile's install folder.
 
+**PengVIn takes a package** of three files (§3). All are downloaded and checked before any is written. Each is written
+beside its target and renamed, so nothing writes into a library or program that a running game has mapped, and nothing
+is replaced while the game runs. `sixm-net-helper` gets its execute bit. A link at one of our names is replaced, never
+followed. In `mod.toml` the launcher owns `name`, `version`, `library`, `abi` and `network`; the player's other keys
+stay, and a file that cannot be parsed is not overwritten and stops the install. An update leaves `enabled` alone; a
+start through SixM sets it, and the `sixm` key of `state.toml`, back to true and says so. A `state.toml` that cannot be
+parsed is not written. x86-64 only, said before anything is downloaded.
+
 **Atomic replace.** The sequence, on Windows:
 
 1. `create_new` the target's temp name `sixm-client.dll.part` in the same folder (same volume, so
@@ -360,6 +381,7 @@ Five versions matter and each has one source:
 |---|---|---|
 | Launcher | its own build, `--version` | self-update (§7.4) |
 | SixM client DLL | manifest `[client].version` | update or reinstall the DLL |
+| SixM client for PengVIn | manifest `[pengvin].version` | update or reinstall the package |
 | Layer | fingerprint / version resource, advisory | warn only: the layer is the user's install |
 | Game build | the DLL, D12 | the DLL refuses to start and reports `loader_state = unsupported_build` |
 | Protocol | `sixm-proto`, checked at handshake | server rejects; the launcher shows the server's reason |
@@ -426,6 +448,14 @@ in step 3 of §7.3:
 The one-step `.old` rollback (§5) is a local file restore, not a manifest: it is offered only when
 the `.old` file's hash equals the hash recorded when that version was installed, and it never
 lowers the recorded `sequence`.
+
+**Parts a launcher does not know.** A key or table at the top of a manifest that the launcher does not know is
+skipped, and its name is logged. Inside a table an unknown key still refuses the manifest, so a typo does not pass.
+**Something that an old launcher must not ignore gets a new `schema` number.**
+
+**`[pengvin]`** is the client for PengVIn: `version`, `min_layer`, `tested_layers`, and the tables `library`, `helper`
+and `mod`, each with `file`, `sha256` and `size`. It is complete or absent. The release files are
+`sixm-pengvin-<version>.so`, `.helper` and `.toml`; `cargo xtask release manifest` takes all three or none.
 
 Verification lives in `sixm-security` (crypto is game-agnostic and the resource signing in M6 needs
 the same primitive); the pinned root keys and the certificate and manifest schemas live in
@@ -597,7 +627,8 @@ requires it; the layer's own configuration stays the user's business.
 
 Two mechanisms, one payload:
 
-- **Launch file** at `%LOCALAPPDATA%\SixM\launch\pending.json`, written by the launcher before the
+- **Launch file** at `%LOCALAPPDATA%\SixM\launch\pending.json` (with PengVIn
+  `$XDG_STATE_HOME/sixm/launch/pending.json`, else `~/.local/state/sixm/…`), written by the launcher before the
   spawn: a nonce, the target address, the join ticket, the launcher version, the channel, and where
   the address came from. The game process consumes it through `sixm-layers::handoff`, which renames
   it to `pending.used.json` (single use, and the record survives for a report); the client writes the
@@ -822,11 +853,13 @@ rule in `00-context.md` §5.3 rule 6.
 
 ## 12. Linux (M10)
 
-The launcher is native on Linux and starts a layer's **Proton release** ([ADR-0013](decisions/0013-platforms.md), R6).
-The screens and steps are those of Windows. What differs by layer is `[linux]` in its profile
-([ADR-0026](decisions/0026-layer-data.md)), what differs by system is in `sixm-layers` (`platform`, `proton`). The facts
-about Clancy and VIctory Bogdy were read in their sources on 2026-12-25 (#510); **nothing was run with the game or with
-a real Proton**, and their start scripts in the tests are stand-ins.
+The launcher is native on Linux and starts three layers: PengVIn, a Linux program that it installs into and starts
+(§3), and Clancy and VIctory Bogdy through their **Proton release** ([ADR-0013](decisions/0013-platforms.md), R6). The
+screens and steps are those of Windows. What differs by layer is its profile
+([ADR-0026](decisions/0026-layer-data.md)), for the two under Proton `[linux]` in it; what differs by system is in
+`sixm-layers` (`platform`, `proton`). The facts about the three were read in their sources on 2026-12-25 (#510).
+**Nobody has tried any of the three with the game**, nor the last two with a real Proton, and the programs and start
+scripts in the tests are stand-ins. The table and the first points below are about Clancy and VIctory Bogdy.
 
 | | Clancy | VIctory Bogdy |
 |---|---|---|
@@ -846,8 +879,11 @@ a real Proton**, and their start scripts in the tests are stand-ins.
   `SIXM_LAUNCH` is left unset, so that no Linux path goes into the game. `BOGDY_MODS_DIR` stays as the player set it.
 - The browser bundle stays in the launcher's own folder, where no client reads it: there are no in-game pages under
   Wine in v1.
-- **Cancel:** every start gets `SIXM_STARTED`, and Proton and Wine hand it on, also to `wineserver`, which leaves the
-  script's process group. The launcher ends the processes of this user that have it, with TERM and after 3 s with KILL.
+- **Cancel:** every start gets `SIXM_STARTED`. Proton and Wine hand it on, also to `wineserver`, which leaves the
+  script's process group, and `pengvin run` hands it on to `pengvin title`, which has a group of its own. The launcher
+  ends the processes of this user that have it, with TERM and after about 3 s with KILL. It does that off the window's
+  thread; the next start, and closing the launcher, wait until it is done.
+- PengVIn is given `SIXM_LAUNCH`, and its launch and status files stay in the launcher's own folder.
 - A layer that runs is told by the program in its command line in `/proc`.
 - Kelvaroq has no Linux version, and the launcher says so.
 - larp and its forks have no `[linux]` script: their sources are gone, and which script, prefix and variables their
@@ -1170,6 +1206,14 @@ version = "133.0.0-sixm.1"
 file = "sixm-cef-133.0.0-sixm.1.zip"
 sha256 = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
 size = 121634816
+
+[pengvin]
+version = "0.1.0"
+min_layer = "pengvin/0.3.2"
+tested_layers = ["pengvin/0.3.2"]
+library = { file = "sixm-pengvin-0.1.0.so", sha256 = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809", size = 4915200 }
+helper = { file = "sixm-pengvin-0.1.0.helper", sha256 = "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a", size = 2097152 }
+mod = { file = "sixm-pengvin-0.1.0.toml", sha256 = "3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b", size = 128 }
 
 [launcher]
 min_version = "0.1.0"

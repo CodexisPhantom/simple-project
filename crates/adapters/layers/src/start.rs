@@ -61,6 +61,7 @@ impl Start {
         let chosen = own::chosen(profile.id, root, game_exe, env)?;
         let argument = |it: &String| match it.as_str() {
             GAME_EXE_PLACEHOLDER => game_exe.as_os_str().to_owned(),
+            GAME_DIR_PLACEHOLDER => game_exe.parent().unwrap_or(game_exe).as_os_str().to_owned(),
             CONSOLE_PLACEHOLDER => chosen.console.unwrap_or("series-x").into(),
             it => it.into(),
         };

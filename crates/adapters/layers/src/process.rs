@@ -19,7 +19,7 @@ use crate::platform;
 pub const STARTED_VARIABLE: &str = "SIXM_STARTED";
 
 /// Ends a layer that the launcher has started, with everything that came of that start, and nothing
-/// else.
+/// else. It can take seconds, so not on the thread of a window.
 pub fn end(child: &mut Child) -> io::Result<()> {
     platform::end(child)
 }

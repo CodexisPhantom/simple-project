@@ -192,6 +192,13 @@ pub fn candidate_roots(env: &Environment, remembered: &[PathBuf]) -> Vec<PathBuf
         let home = PathBuf::from(home);
         push(home.join("Desktop"));
         push(home.join("Downloads"));
+        // PengVIn installs itself with the data of the user; only Linux has no folder for programs.
+        if env.local_appdata.as_os_str().is_empty() {
+            let data = env.variables.get("XDG_DATA_HOME").map(PathBuf::from);
+            let data = data.filter(|it| it.is_absolute());
+            let data = data.unwrap_or_else(|| home.join(".local/share"));
+            push(data.join("PengVIn"));
+        }
     }
     for root in remembered {
         push(root.clone());

@@ -10,13 +10,13 @@ use std::sync::OnceLock;
 
 use crate::error::{Error, Result};
 use crate::layer::{
-    FolderKind, FolderSpec, GAME_DIR_PLACEHOLDER, GAME_EXE_PLACEHOLDER, LayerId, LayerProfile,
-    PROFILE_SCHEMA,
+    ClientFiles, FolderKind, FolderSpec, GAME_DIR_PLACEHOLDER, GAME_EXE_PLACEHOLDER, LayerId,
+    LayerProfile, PROFILE_SCHEMA,
 };
 use crate::locate::Environment;
 
 /// The shipped profiles, in launcher order.
-pub const EMBEDDED_PROFILES: [(&str, &str); 7] = [
+pub const EMBEDDED_PROFILES: [(&str, &str); 8] = [
     (
         "clancy",
         include_str!("../../../../data/layers/clancy.toml"),
@@ -28,6 +28,10 @@ pub const EMBEDDED_PROFILES: [(&str, &str); 7] = [
     (
         "kelvaroq",
         include_str!("../../../../data/layers/kelvaroq.toml"),
+    ),
+    (
+        "pengvin",
+        include_str!("../../../../data/layers/pengvin.toml"),
     ),
     ("larp", include_str!("../../../../data/layers/larp.toml")),
     (
@@ -209,19 +213,15 @@ fn validate_profile(profile: &LayerProfile, name_hint: &str) -> Result<()> {
                 "a profile with mods_loader = true must declare mods.install_folder",
             ));
         }
-        if !profile
-            .start
-            .args
-            .contains(&GAME_EXE_PLACEHOLDER.to_owned())
-            || !profile
-                .start
-                .args
-                .iter()
-                .any(|arg| arg == "--execute" || arg == "play")
-        {
+        let has = |word: &str| profile.start.args.iter().any(|arg| arg == word);
+        let runs_game = match profile.client {
+            ClientFiles::Dll => has(GAME_EXE_PLACEHOLDER) && (has("--execute") || has("play")),
+            ClientFiles::Pengvin => has(GAME_DIR_PLACEHOLDER) && has("run"),
+        };
+        if !runs_game {
             return Err(invalid(
                 id,
-                "a profile with mods_loader = true must start `{game_exe}` with `--execute` or `play`",
+                "a profile with mods_loader = true must run the game: `{game_exe}` with `--execute` or `play`, for PengVIn `run` with `{game_dir}`",
             ));
         }
     }

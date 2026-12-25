@@ -8,7 +8,8 @@ use sixm_layers::detect::{candidate_roots, digest, is_linux_release, revalidate}
 use sixm_layers::profile::profile_for;
 use sixm_layers::scan::scan;
 use sixm_layers::{
-    Detection, Environment, LayerId, LayerProfile, LayerRecord, ModsFolders, Revalidation,
+    ClientFiles, Detection, Environment, LayerId, LayerProfile, LayerRecord, ModsFolders, Revalidation,
+    ScanLimits, find_executable, resolve_folders,
     ScanLimits, find_executable, resolve_folders,
 };
 
@@ -233,6 +234,10 @@ impl Shell {
             return false;
         };
         let profile = self.profile_of(layer.id);
+        // A layer that takes the Linux client is a Linux program itself.
+        if profile.client == ClientFiles::Pengvin {
+            return false;
+        }
         let problem = match (&profile.start.script, &profile.linux) {
             (Some(script), _) if layer.root.join(script).is_file() => return false,
             (Some(_), _) => Problem::NotLinuxRelease,

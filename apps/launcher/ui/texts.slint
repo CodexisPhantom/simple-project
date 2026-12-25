@@ -45,6 +45,10 @@ export global Texts {
         if problem == Problem.no-linux-version { return @tr("{} has no Linux version", subject); }
         if problem == Problem.no-umu { return @tr("umu-launcher is not installed"); }
         if problem == Problem.layer-not-set-up { return @tr("The layer is not set up yet"); }
+        if problem == Problem.mod-not-loaded { return @tr("PengVIn ran without SixM"); }
+        if problem == Problem.launch-too-old { return @tr("PengVIn took too long to start"); }
+        if problem == Problem.mod-file { return @tr("A file of yours cannot be read"); }
+        if problem == Problem.no-client-offered { return @tr("There is no SixM client for this"); }
         ""
     }
 
@@ -54,12 +58,12 @@ export global Texts {
         if problem == Problem.no-layer { return @tr("SixM runs inside a compatibility layer, and does not know yet which one you use."); }
         if problem == Problem.unsupported-layer { return @tr("This layer has no mods folder, and SixM never forces its way into a program."); }
         if problem == Problem.no-game { return @tr("The layer needs the path of the game to start it."); }
-        if problem == Problem.no-client { return @tr("There is no sixm-client.dll in the mods folder."); }
+        if problem == Problem.no-client { return @tr("There is no {} in the mods folder.", subject); }
         if problem == Problem.layer-runs { return @tr("Files cannot be replaced, and a second game cannot start, while it runs."); }
         if problem == Problem.shadowed { return @tr("The layer looks into this folder first, so it would load the older copy."); }
         if problem == Problem.mods-off { return @tr("The variable {} tells the layer to load no mods.", subject); }
-        if problem == Problem.folder-refused { return @tr("Windows does not let the launcher write there."); }
-        if problem == Problem.not-started { return @tr("Windows could not run the program."); }
+        if problem == Problem.folder-refused { return @tr("The system does not let the launcher write there."); }
+        if problem == Problem.not-started { return @tr("The system could not run the program."); }
         if problem == Problem.did-not-load { return @tr("The layer ended, or ran the game, without loading sixm-client.dll."); }
         if problem == Problem.ended { return @tr("It ended before it reached the server."); }
         if problem == Problem.other-version { return @tr("It reports version {}, not the one that is installed.", subject); }
@@ -88,6 +92,10 @@ export global Texts {
         if problem == Problem.no-linux-version { return @tr("Its release has Windows programs only, so SixM installs nothing into it here."); }
         if problem == Problem.no-umu { return @tr("The layer runs through Proton, and its start needs umu-run."); }
         if problem == Problem.layer-not-set-up { return @tr("SixM does not set up a layer or repair it. This is what was found:"); }
+        if problem == Problem.mod-not-loaded { return @tr("Its mod was not loaded, or could not read which server to go to."); }
+        if problem == Problem.launch-too-old { return @tr("The address of a start counts for two minutes, and the mod was loaded later."); }
+        if problem == Problem.mod-file { return @tr("SixM leaves it as it is, and does not start on it."); }
+        if problem == Problem.no-client-offered { return @tr("Nothing was downloaded or changed."); }
         ""
     }
 
@@ -96,7 +104,7 @@ export global Texts {
         if problem == Problem.unknown-folder { return @tr("Choose the folder that holds the program of the layer."); }
         if problem == Problem.no-layer || problem == Problem.unsupported-layer { return @tr("Pick the folder of a layer that SixM supports."); }
         if problem == Problem.no-game { return @tr("Choose the folder of the game in Settings."); }
-        if problem == Problem.no-client { return @tr("Copy sixm-client.dll into the folder below, then try again."); }
+        if problem == Problem.no-client { return @tr("Copy the client into the folder below, then try again."); }
         if problem == Problem.layer-runs { return @tr("Close it, then try again."); }
         if problem == Problem.shadowed || problem == Problem.other-copy || problem == Problem.second-copy { return @tr("Remove the copies you did not mean to keep. Diagnostics lists them all."); }
         if problem == Problem.mods-off { return @tr("Remove the variable from your system settings and start the launcher again. Starting anyway runs the game without SixM."); }
@@ -126,6 +134,9 @@ export global Texts {
         if problem == Problem.no-linux-version { return @tr("Use another layer on Linux, or play on Windows."); }
         if problem == Problem.no-umu { return @tr("Install umu-launcher, then try again."); }
         if problem == Problem.layer-not-set-up { return @tr("Run the setup of the layer and start it once by itself, then try again."); }
+        if problem == Problem.mod-not-loaded { return @tr("In PengVIn, check that mods are on, that sixm is one of them, and that its mods folder is the first one below. Then start again from here."); }
+        if problem == Problem.launch-too-old { return @tr("Close the game, then start again from here."); }
+        if problem == Problem.mod-file { return @tr("Repair or remove the file below, then try again."); }
         ""
     }
 
@@ -173,6 +184,8 @@ export global Texts {
         if notice == Notice.up-to-date { return @tr("SixM is up to date"); }
         if notice == Notice.update-there { return @tr("There is an update"); }
         if notice == Notice.updated { return @tr("SixM is installed"); }
+        if notice == Notice.mod-switched-on { return @tr("SixM switched its mod on again in PengVIn"); }
+        if notice == Notice.mod-list-unread { return @tr("PengVIn's list of mods cannot be read: check that sixm is on"); }
         ""
     }
 
