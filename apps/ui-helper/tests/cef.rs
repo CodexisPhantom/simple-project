@@ -13,10 +13,12 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use tracing_subscriber::filter::LevelFilter;
+
 use sixm_layers::FileDigest;
 use sixm_layers::manifest::Artifact;
 use sixm_telemetry::VirtualClock;
-use sixm_ui::{PageId, UiBackend as _, UiConfig, UiEvent};
+use sixm_ui::{CallbackName, PageDescriptor, PageId, UiBackend as _, UiConfig, UiEvent};
 use sixm_ui_cef::launch::BundleLauncher;
 use sixm_ui_cef::wire::{self, FromHelper, PROTOCOL, ToHelper};
 use sixm_ui_cef::{CefBackend, Files, check_install, oldest_version};
@@ -63,6 +65,26 @@ fn install(zip: &Path, data: &Path) {
     };
     let build = semver::Version::new(0, 1, 0);
     sixm_layers::cef::install(zip, &artifact, &build, &data.join("cef")).unwrap();
+}
+
+/// The logs of the helper, printed when the test fails: a run on CI takes long, so it says what it
+/// can.
+struct Logs(PathBuf);
+
+impl Drop for Logs {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        for name in ["requests.log", "cef.log"] {
+            let text = fs::read_to_string(self.0.join("logs").join(name)).unwrap_or_default();
+            let lines: Vec<_> = text.lines().collect();
+            println!("--- {name}, the last of {} lines", lines.len());
+            for line in &lines[lines.len().saturating_sub(300)..] {
+                println!("{line}");
+            }
+        }
+    }
 }
 
 struct NoFiles;
@@ -285,6 +307,165 @@ fn runs_in_the_sandbox(data: &Path, program: &Path) {
     });
 }
 
+/// What the page of `hud` tries to reach, and tells its script.
+const PROBE: &str = r#"'use strict';
+const call = (name, body) =>
+  fetch('/__callback/' + name, { method: 'POST', body: JSON.stringify(body) }).then(it => it.json());
+const fetched = url =>
+  fetch(url).then(it => (it.ok ? 'loaded' : 'status ' + it.status), () => 'refused');
+const shown = url => new Promise(done => {
+  const image = new Image();
+  image.onload = () => done('loaded');
+  image.onerror = () => done('refused');
+  image.src = url;
+});
+const socket = url => new Promise(done => {
+  try {
+    const it = new WebSocket(url);
+    it.onopen = () => done('loaded');
+    it.onerror = () => done('refused');
+  } catch {
+    done('refused');
+  }
+});
+window.addEventListener('message', event =>
+  call('heard', { from: event.origin, message: event.data }));
+(async () => {
+  const reply = await call('report', {
+    own: await fetched('data.json'),
+    undeclared: await fetched('server.lua'),
+    web: await fetched('https://example.com/'),
+    socket: await socket('wss://example.com/'),
+    disk: await fetched('file:///C:/Windows/win.ini'),
+    other: await fetched('https://menu.sixm/data.json'),
+    picture: await shown('https://menu.sixm/data.json'),
+  });
+  await call('replied', reply);
+  // No policy of the page stops this one: the helper has to.
+  location.href = 'https://menu.sixm/index.html';
+})();
+"#;
+
+/// The files of two resources.
+struct Packages;
+
+impl Files for Packages {
+    fn read(&self, resource: &str, path: &str) -> Option<Vec<u8>> {
+        let file = match (resource, path) {
+            (_, "index.html") => "<!doctype html><meta charset=utf-8><script src=app.js></script>",
+            ("hud", "app.js") => PROBE,
+            // Says so each time it is loaded.
+            ("menu", "app.js") => "fetch('/__callback/here', { method: 'POST', body: '1' });",
+            (_, "data.json") => "{}",
+            _ => return None,
+        };
+        Some(file.into())
+    }
+}
+
+fn page_of(resource: &str, callbacks: &[&str]) -> PageDescriptor {
+    let files = vec!["app.js".to_owned(), "data.json".to_owned()];
+    let callbacks = callbacks.iter().map(|it| CallbackName::new(*it).unwrap());
+    PageDescriptor::new(resource, "index.html", files, callbacks.collect(), false).unwrap()
+}
+
+/// Every question of this name among `events`: the page that asked, its number and what it said.
+fn asked<'a>(events: &'a [UiEvent], wanted: &str) -> Vec<(PageId, u32, &'a str)> {
+    let asked = events.iter().filter_map(|event| match event {
+        UiEvent::Callback {
+            page,
+            seq,
+            name,
+            payload,
+        } if name.as_str() == wanted => {
+            let said = std::str::from_utf8(payload.as_bytes()).unwrap();
+            Some((*page, *seq, said))
+        }
+        _ => None,
+    });
+    asked.collect()
+}
+
+/// Looks until there is a question of this name.
+fn question(
+    backend: &mut CefBackend,
+    seen: &mut Vec<UiEvent>,
+    name: &str,
+) -> (PageId, u32, String) {
+    let end = Instant::now() + PATIENCE;
+    loop {
+        if let Some(&(page, seq, said)) = asked(seen, name).first() {
+            return (page, seq, said.to_owned());
+        }
+        assert!(Instant::now() < end, "no `{name}` among {seen:?}");
+        backend.drain_events(seen).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The pages of two resources come from memory, reach what is their own and nothing else, and talk
+/// with their scripts.
+fn serves_the_pages_of_resources(data: &Path) {
+    let launcher = BundleLauncher::new(data.to_owned());
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let mut backend = CefBackend::new(Arc::new(launcher), Arc::new(Packages), || Some(0), clock);
+    backend.start(&UiConfig::default(), None).unwrap();
+    assert_eq!(
+        next(&mut backend),
+        [UiEvent::PageLoaded { page: PageId::HOST }]
+    );
+    let (hud, menu) = (PageId::new(1), PageId::new(2));
+    backend
+        .create_page(menu, &page_of("menu", &["here"]))
+        .unwrap();
+    let mut seen = Vec::new();
+    let (from, ..) = question(&mut backend, &mut seen, "here");
+    assert_eq!(from, menu);
+    let callbacks = ["report", "replied", "heard"];
+    backend
+        .create_page(hud, &page_of("hud", &callbacks))
+        .unwrap();
+    // Before its page is there: the message waits for it.
+    backend
+        .send_message(hud, br#"{"kind":"send","payload":[1,"two"]}"#)
+        .unwrap();
+
+    let (from, seq, said) = question(&mut backend, &mut seen, "report");
+    assert_eq!(from, hud);
+    assert_eq!(
+        said,
+        r#"{"own":"loaded","undeclared":"status 404","web":"refused","socket":"refused","disk":"refused","other":"refused","picture":"refused"}"#
+    );
+
+    let (_, heard, said) = question(&mut backend, &mut seen, "heard");
+    assert_eq!(
+        said,
+        r#"{"from":"https://app.sixm","message":{"kind":"send","payload":[1,"two"]}}"#
+    );
+    backend.reply(hud, heard, b"null").unwrap();
+
+    backend.reply(hud, seq, br#"{"ok":true}"#).unwrap();
+    let (_, seq, said) = question(&mut backend, &mut seen, "replied");
+    assert_eq!(said, r#"{"ok":true}"#);
+    backend.reply(hud, seq, b"null").unwrap();
+
+    // The page now tries to go where `menu` is. Had it got there, `menu` would say so again.
+    std::thread::sleep(Duration::from_secs(3));
+    backend.drain_events(&mut seen).unwrap();
+    assert_eq!(asked(&seen, "here").len(), 1, "{seen:?}");
+    for page in [hud, menu] {
+        let loaded = seen
+            .iter()
+            .filter(|it| **it == UiEvent::PageLoaded { page });
+        assert_eq!(loaded.count(), 1, "{page:?} in {seen:?}");
+    }
+    assert!(
+        !seen.iter().any(|it| matches!(it, UiEvent::Crashed { .. })),
+        "{seen:?}"
+    );
+    backend.shutdown().unwrap();
+}
+
 /// Asked to run without a sandbox, the helper says why and ends.
 fn refuses_without_the_sandbox(program: &Path) {
     let (from_helper, their_out) = io::pipe().unwrap();
@@ -344,8 +525,15 @@ fn the_helper_runs_in_the_sandbox_or_not_at_all() {
     };
     // Below the user's own folder: a bundle is not installed where others can write.
     let data = Folder(std::env::temp_dir().join(format!("sixm-cef-{}", std::process::id())));
+    // The helper logs as much as the client does.
+    tracing_subscriber::fmt()
+        .with_max_level(LevelFilter::INFO)
+        .with_test_writer()
+        .init();
+    let _logs = Logs(data.0.clone());
     install(&zip, &data.0);
     let found = check_install(&data.0).unwrap();
     runs_in_the_sandbox(&data.0, &found.helper_path);
+    serves_the_pages_of_resources(&data.0);
     refuses_without_the_sandbox(&found.helper_path);
 }

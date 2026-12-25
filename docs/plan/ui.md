@@ -90,6 +90,11 @@ the FiveM table of [scripting.md](scripting.md).
 - Every response carries `Cache-Control: no-store`. A URL does not name the version of its package,
   so nothing kept under it may outlive the answer: not over a restart of the resource, not on another
   server with a resource of the same name. The bytes are in memory anyway.
+- A document loads from its own origin only, by the origin the browser process knows it by. The one
+  other way is the host page, which loads the page of a resource into a frame. The host page is
+  `https://app.sixm/host.html`, built into the helper, with a policy of its own that allows its script
+  and frames of `.sixm` and nothing else. Its frames are sandboxed: they cannot navigate the browser's
+  top document, open windows or download.
 - Every other scheme (`http`, `https` to a real host, `ftp`, …) is aborted before the socket layer.
   `data:`, `blob:` and `about:blank` are allowed. This is a default-deny policy (D7) and it is
   enforced by SixM, not by the layer: the layer's sandbox filters the *title's* imports only

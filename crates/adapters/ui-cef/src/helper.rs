@@ -5,6 +5,7 @@
 //! client over the two pipes whose handles the command line names.
 
 mod browser;
+mod requests;
 mod sys;
 
 use std::ffi::{c_int, c_void};
@@ -104,15 +105,30 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
         return refuse(format!("cef_initialize failed with code {code}"));
     }
     loop {
-        let Ok((said, _)) = wire::read::<ToHelper>(&mut from_game) else {
+        let Ok((said, body)) = wire::read::<ToHelper>(&mut from_game) else {
             return Ok(0);
         };
-        // Pages of resources come with their files (M7-004, M7-012).
-        if let ToHelper::Create { page, .. } = said {
-            say(&FromHelper::Failed {
+        match said {
+            ToHelper::Create {
                 page,
-                detail: "this helper shows no pages of resources yet".to_owned(),
-            });
+                resource,
+                path,
+                ..
+            } => requests::create(page, &resource, &path),
+            ToHelper::Destroy { page } => requests::destroy(page),
+            ToHelper::Send { page } => requests::send(page, &body),
+            ToHelper::Reply { request, .. } => requests::reply_arrived(request, body),
+            ToHelper::File {
+                request,
+                found,
+                more,
+            } => requests::file_arrived(request, found, more, &body),
+            // Where pages are and how often they paint comes with the painting (M7-003, M7-012).
+            ToHelper::Start { .. }
+            | ToHelper::Show { .. }
+            | ToHelper::Release { .. }
+            | ToHelper::FrameRate { .. }
+            | ToHelper::Resize { .. } => {}
         }
     }
 }
@@ -171,6 +187,10 @@ fn initialize(program: &Path, severity: u8, sandbox_info: *mut c_void) -> Result
         4 => cef_log_severity_t::LOGSEVERITY_ERROR,
         _ => cef_log_severity_t::LOGSEVERITY_DISABLE,
     };
+    // Verbose or info.
+    if severity <= 2 {
+        requests::trace_into(&logs.join("requests.log"));
+    }
     let args = sys::main_args();
     // SAFETY: the structures have their size, the strings live until the call returns, the
     // application lives as long as the process and `sandbox_info` is CEF's own.
@@ -189,9 +209,13 @@ fn api() -> &'static Api {
 
 /// Tells the client. When it cannot be told, nobody needs this process any more.
 fn say(message: &FromHelper) {
+    say_with(message, &[]);
+}
+
+fn say_with(message: &FromHelper, body: &[u8]) {
     if let Some(to_game) = TO_GAME.get() {
         let mut to_game = to_game.lock().unwrap_or_else(PoisonError::into_inner);
-        if wire::write(&mut *to_game, message, &[]).is_err() {
+        if wire::write(&mut *to_game, message, body).is_err() {
             end(0);
         }
     }

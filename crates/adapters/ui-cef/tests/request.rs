@@ -1,6 +1,6 @@
 //! The rules for what a page may load (ui.md §2), as tables.
 
-use sixm_ui_cef::serve::{Target, content_type, target};
+use sixm_ui_cef::serve::{PAGE_POLICY, Target, content_type, decide, target, url};
 
 fn file(resource: &'static str, path: &str) -> Target<'static> {
     let path = path.to_owned();
@@ -126,4 +126,77 @@ fn types_by_extension() {
     ] {
         assert_eq!(content_type(path), expected, "{path}");
     }
+}
+
+#[test]
+fn a_document_loads_from_its_own_origin_only() {
+    let own = "https://hud.sixm/a.js";
+    let call = "https://hud.sixm/__callback/close";
+    for (address, initiator, is_navigation) in [
+        (own, "https://hud.sixm", false),
+        (own, "https://hud.sixm/", true),
+        (call, "https://hud.sixm", false),
+        // The host page puts the page of a resource into a frame.
+        (own, "https://app.sixm", true),
+        // The browser loads the host page.
+        ("https://app.sixm/host.html", "", true),
+        ("https://app.sixm/host.html", "null", true),
+        ("https://app.sixm/host.js", "https://app.sixm", false),
+        // A navigation says who asks with a referrer, which may be a whole URL.
+        (own, "https://app.sixm/", true),
+        (own, "https://hud.sixm/index.html?a=/b", true),
+    ] {
+        assert_eq!(
+            decide(address, initiator, is_navigation),
+            target(address),
+            "{address} from {initiator}"
+        );
+    }
+    for (address, initiator, is_navigation) in [
+        // Another resource, whether it fetches, shows, navigates or calls.
+        (own, "https://menu.sixm", false),
+        (own, "https://menu.sixm", true),
+        (call, "https://menu.sixm", false),
+        // The host page shows them and reads nothing of them, and calls no script.
+        (own, "https://app.sixm", false),
+        (call, "https://app.sixm", true),
+        // Nobody: a sandboxed frame or a `data:` document.
+        (own, "null", false),
+        (own, "", true),
+        (call, "null", true),
+        (own, "https://hud.sixm.example.com", false),
+        (own, "https://menu.sixm/https://app.sixm/", true),
+        (own, "https://example.com/.sixm", true),
+        ("https://app.sixm/host.html", "https://hud.sixm/", true),
+        (own, "http://hud.sixm", false),
+        ("https://app.sixm/host.js", "https://hud.sixm", false),
+    ] {
+        assert_eq!(
+            decide(address, initiator, is_navigation),
+            Target::Abort,
+            "{address} from {initiator}"
+        );
+    }
+}
+
+#[test]
+fn the_url_of_a_file_names_it() {
+    for path in [
+        "index.html",
+        "ui/my page#?100%.html",
+        "filé.png",
+        "a'\"<>.js",
+    ] {
+        let address = url("hud", path);
+        assert_eq!(target(&address), file("hud", path), "{address}");
+    }
+}
+
+#[test]
+fn the_policy_of_a_page_is_the_one_of_the_plan() {
+    assert_eq!(
+        PAGE_POLICY,
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+         img-src 'self' data:; connect-src 'self'"
+    );
 }

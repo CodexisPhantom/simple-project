@@ -8,8 +8,8 @@ use std::path::Path;
 
 use cef_dll_sys::{
     CEF_API_VERSION_LAST, cef_app_t, cef_browser_settings_t, cef_client_t, cef_dictionary_value_t,
-    cef_main_args_t, cef_request_context_t, cef_settings_t, cef_string_t, cef_task_t,
-    cef_thread_id_t, cef_window_info_t,
+    cef_main_args_t, cef_request_context_t, cef_settings_t, cef_string_t, cef_string_userfree_t,
+    cef_task_t, cef_thread_id_t, cef_window_info_t,
 };
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::LibraryLoader::{
@@ -41,6 +41,7 @@ pub(crate) struct Api {
         *mut cef_request_context_t,
     ) -> c_int,
     pub post_delayed_task: unsafe extern "C" fn(cef_thread_id_t, *mut cef_task_t, i64) -> c_int,
+    pub free_string: unsafe extern "C" fn(cef_string_userfree_t),
 }
 
 impl Api {
@@ -80,6 +81,7 @@ impl Api {
             get_exit_code: get!(c"cef_get_exit_code"),
             create_browser: get!(c"cef_browser_host_create_browser"),
             post_delayed_task: get!(c"cef_post_delayed_task"),
+            free_string: get!(c"cef_string_userfree_utf16_free"),
         })
     }
 }
