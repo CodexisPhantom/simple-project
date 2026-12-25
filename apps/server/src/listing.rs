@@ -34,27 +34,33 @@ impl Listing {
     }
 }
 
-/// Asks for the keys the services sign with now and then, for a server that is not on their list.
+/// Asks for the keys the services sign with, for a server that is not on their list, as often as a
+/// heartbeat brings them to one that is: a new key signs at once, and one that leaked has to go.
 /// Without an answer, the ones it has go on counting. Until the first answer it has none, and nobody
 /// can join with an account.
 pub fn follow_keys(services: ServicesClient, gate: Gate) -> std::io::Result<()> {
-    const EVERY: Duration = Duration::from_secs(60 * 60);
-    const UNTIL_THE_FIRST: Duration = Duration::from_secs(30);
+    const EVERY: Duration = Duration::from_secs(30);
     let thread = std::thread::Builder::new().name("keys".to_owned());
     let follow = move || {
-        let mut wait = UNTIL_THE_FIRST;
+        // Only a change is worth a line.
+        let mut answered = None;
         loop {
             match services.signing_keys() {
                 Ok(keys) => {
                     gate.trust(keys);
-                    if wait != EVERY {
+                    if answered != Some(true) {
                         tracing::info!("the keys that sign join tickets are known");
                     }
-                    wait = EVERY;
+                    answered = Some(true);
                 }
-                Err(error) => tracing::warn!(%error, "no news of the keys that sign join tickets"),
+                Err(error) => {
+                    if answered != Some(false) {
+                        tracing::warn!(%error, "no news of the keys that sign join tickets");
+                    }
+                    answered = Some(false);
+                }
             }
-            std::thread::sleep(wait);
+            std::thread::sleep(EVERY);
         }
     };
     thread.spawn(follow).map(drop)

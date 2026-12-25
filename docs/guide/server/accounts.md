@@ -24,8 +24,8 @@ base_url = "https://services.example"  # without this line there are no accounts
 | `off` | everybody is known by the name they choose | the same |
 
 Your server has no built-in way to check an account. It learns it from `[services] base_url`. It asks every 30
-seconds until the first answer, then once an hour, or with every message to the server list when it is on it. Until
-the services have answered once, players who come with an account are refused.
+seconds, or with every message to the server list when it is on it. Until the services have answered once, players
+who come with an account are refused.
 
 ## Places
 
