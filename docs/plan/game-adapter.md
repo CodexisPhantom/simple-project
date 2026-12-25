@@ -907,9 +907,8 @@ spike 9). Placement: `sixm-host::input`, function detours through the same detou
   the only owner of that queue (routing detail in [ui.md](ui.md)).
   A full queue drops its oldest event and counts it, so that a key that was let go still arrives.
 - `sixm-host::input::HookedInput` is the `Input` of the core. It is the UI sink from `capture()` to
-  `release()`, and refuses to capture when the detours are not in. Nobody puts events into the queue
-  yet: whether they come from the window messages or from our own polling follows from the raw-input
-  verdict below.
+  `release()`, and refuses to capture when the detours are not in. The events come from the messages
+  of the game's window (below).
 - On release, keys we swallowed are not replayed: the game reads current hardware state, so nothing
   has to be un-swallowed. Releasing on UI close, on resource stop, and on connection loss is
   mandatory; a captured input with no UI is a bug we assert against in the in-game checks.
@@ -932,18 +931,39 @@ Implemented in `sixm-host::input` (`crates/adapters/host/src/input.rs`) and
   `poll_real_async_key_state`, `poll_real_key_state`, `poll_real_keyboard_state` and
   `poll_real_xinput_state`, which call the trampolines and return the real state. Detours go
   through `detour::Detour` (ADR-0023).
-- **Raw-input verdict:** `to measure` in-game. Diagnostic mode `SIXM_SPIKE_INPUT_DIAG=1` logs every
+- **Past the polls** (`sixm-host::input::window`, #504). By their sources Clancy, VIctory Bogdy and
+  Kelvaroq take the movement of the mouse from raw input, its buttons and wheel from the messages of
+  their window, and lock the system's pointer. While captured:
+  - `GetRawInputData` and `GetRawInputBuffer`: movement, wheel and presses are taken out of the record
+    that was read. Releases, other devices, size queries and errors stay.
+  - `DispatchMessageW`, only for the window of the game's swap chain: button downs, double clicks, both
+    wheels, `WM_KEYDOWN`, `WM_CHAR` and `WM_MOUSEMOVE` are dropped. What the UI needs is read first.
+    Releases, system keys (Alt+F4, Alt+Tab), focus, size, close and `WM_INPUT` pass, and so does
+    everything of other windows, such as a message box of the layer.
+  - `ClipCursor` with a rectangle and `SetCursorPos` answer success and do nothing; `GetCursorPos`
+    answers the held place, which a `SetCursorPos` moves. This goes to every caller in the process but
+    us, a window of the layer included. The pointer is unlocked at the capture and put back at the held
+    place before the capture ends, unless the player is in another program. VIctory Bogdy reads its
+    look from the pointer when its raw look hook is not in (`bogdy-hle` `modules/gameinput/mnk.rs`,
+    `recenter`); it then sees no movement. Kelvaroq uses `GetCursorInfo` only for whether the pointer
+    shows, and none of the three uses `GetPhysicalCursorPos`, so neither is detoured.
+  - The UI's pointer moves by the differences of `WM_MOUSEMOVE`. It starts in the middle, as the
+    system's pointer does in a game that holds it there, and stops where that one meets the edge of the
+    screen. Raw input is not fed to the UI.
+  - If one of these detours cannot be put in, capture is unavailable as a whole.
+- **Lost focus:** the present hook gives the input back once the game's window is not the one in front,
+  and the page loses its focus (`ui:focus_lost`, `revoked`). The messages that tell of a lost focus are
+  sent, not dispatched, so a game that presents no frame while in the background keeps the capture until
+  its next one.
+- **Raw-input verdict** (spike 9, before the above): `to measure` in-game. Diagnostic mode `SIXM_SPIKE_INPUT_DIAG=1` logs every
   distinct `(api, caller module, caller RVA)` once, using fixed-size lock-free seen sets, for the
-  four poll APIs and for diagnostic-only detours on `RegisterRawInputDevices`, `GetRawInputData`
-  and `GetRawInputBuffer`. Release logs `input api enumeration summary` with `apis_seen`,
-  `raw_input_sites` and `raw_input_seen`. The local harness installed all seven detours and logged
-  the calling exe and RVAs (for example `GetAsyncKeyState caller_rva=0x15af`), and a null
-  `RegisterRawInputDevices` probe logged `raw_input=true`; no game process was run, so whether the
-  game reads `WM_INPUT` stays `to measure`. If the in-game run shows any of the three raw-input
-  APIs, the recommendation is a low-level hook plus `RIDEV` removal on capture (M2 work, not built
-  here).
+  poll APIs, the two raw-input reads and a diagnostic-only detour on `RegisterRawInputDevices`.
+  Release logs `input api enumeration summary` with `apis_seen`, `raw_input_sites` and
+  `raw_input_seen`. The local harness logged the calling exe and RVAs (for example
+  `GetAsyncKeyState caller_rva=0x15af`), and a null `RegisterRawInputDevices` probe logged
+  `raw_input=true`; no game process was run.
 - **Release triggers:** `ui_close` (including a dropped UI `Subscription`, the killed-UI fault
-  path), `resource_stop`, `connection_loss` and `process_shutdown`
+  path), `resource_stop`, `connection_loss`, `focus_lost` and `process_shutdown`
   (`DllMain(DLL_PROCESS_DETACH)` clears the capture atomic lock-free). `release(trigger)` is
   idempotent and logs `input capture released trigger="<name>"`; the `DllMain` detach path cannot
   log under the loader lock. Releasing does not replay swallowed keys; the game reads current
