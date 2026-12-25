@@ -37,6 +37,8 @@ static SIZE: Mutex<Size> = Mutex::new(Size {
 });
 /// Where each page is in the view, in CSS pixels.
 static ORIGINS: Mutex<BTreeMap<u32, (f32, f32)>> = Mutex::new(BTreeMap::new());
+/// CEF's identifier of the frame of each page that has loaded: a page can change its name, not this.
+static FRAMES: Mutex<BTreeMap<u32, String>> = Mutex::new(BTreeMap::new());
 /// The page that has the focus. 0: none.
 static FOCUSED: AtomicU32 = AtomicU32::new(0);
 static INPUT: Mutex<Option<(Translator, Instant)>> = Mutex::new(None);
@@ -125,8 +127,14 @@ pub(super) fn show(page: u32, visible: bool, x: f32, y: f32, width: f32, height:
     ));
 }
 
+/// The page has loaded into the frame with this identifier.
+pub(super) fn loaded(page: u32, frame: String) {
+    lock(&FRAMES).insert(page, frame);
+}
+
 pub(super) fn destroyed(page: u32) {
     lock(&ORIGINS).remove(&page);
+    lock(&FRAMES).remove(&page);
     if FOCUSED
         .compare_exchange(page, 0, Ordering::Relaxed, Ordering::Relaxed)
         .is_ok()
@@ -302,16 +310,16 @@ fn typed(code: u16, scan: u32, modifiers: u32) -> Vec<u16> {
 
 /// Asks the frame of the focused page whether its renderer's main thread still takes messages.
 pub(super) fn ask_focused() {
-    let page = focused();
-    let Some(browser) = requests::browser().filter(|_| page != 0) else {
+    let identifier = lock(&FRAMES).get(&focused()).cloned();
+    let (Some(browser), Some(identifier)) = (requests::browser(), identifier) else {
         return;
     };
-    let mut name: Vec<u16> = format!("p{page}").encode_utf16().collect();
-    let name = sys::string(&mut name);
+    let mut identifier: Vec<u16> = identifier.encode_utf16().collect();
+    let identifier = sys::string(&mut identifier);
     // SAFETY: the browser that the helper keeps, and its own function.
     let frame = unsafe {
-        let get = browser.as_ref().and_then(|it| it.get_frame_by_name);
-        get.map_or(std::ptr::null_mut(), |get| get(browser, &name))
+        let get = browser.as_ref().and_then(|it| it.get_frame_by_identifier);
+        get.map_or(std::ptr::null_mut(), |get| get(browser, &identifier))
     };
     send_message(frame, cef_process_id_t::PID_RENDERER, "sixm.ping");
     // SAFETY: the reference that came with the frame.

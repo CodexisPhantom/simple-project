@@ -473,6 +473,9 @@ impl Files for Packages {
             ("reach", "app.js") => &self.reach,
             (_, "worker.js") => WORKER,
             ("store", "app.js") => STORE,
+            ("thief", "app.js") => {
+                "window.name = 'p1'; fetch('/__callback/named', { method: 'POST', body: '1' });"
+            }
             ("form", "app.js") => FORM,
             // Says so each time it is loaded.
             ("menu", "app.js") => "fetch('/__callback/here', { method: 'POST', body: '1' });",
@@ -720,6 +723,11 @@ fn takes_input_of_the_focused_page(data: &Path) {
     let mut backend = CefBackend::new(Arc::new(launcher), files, || Some(0), clock);
     backend.start(&UiConfig::default(), None).unwrap();
     next(&mut backend);
+    // A page that takes the name another page's frame could have gets nothing meant for that one.
+    backend
+        .create_page(PageId::new(2), &page_of("thief", &["named"]))
+        .unwrap();
+    question(&mut backend, &mut Vec::new(), "named");
     let page = PageId::new(1);
     let callbacks = ["clicked", "typed", "resized"];
     backend

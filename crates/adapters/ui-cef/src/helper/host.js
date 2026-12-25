@@ -16,8 +16,6 @@ window.sixm = {
     const it = { frame, held: [] };
     // No way to the top of the browser, which every page shares, and no windows or downloads.
     frame.sandbox = 'allow-scripts allow-same-origin allow-forms';
-    // By this name the helper asks the frame whether it answers.
-    frame.name = 'p' + page;
     // Nothing is seen or takes input before the client says so.
     frame.style.visibility = 'hidden';
     frame.inert = true;

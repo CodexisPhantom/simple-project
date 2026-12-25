@@ -38,8 +38,8 @@ const SWITCHES: [(&str, &str); 6] = [
     ("disable-background-networking", ""),
     ("disable-component-update", ""),
 ];
-/// How often the helper says that CEF's UI thread still runs.
-/// Also how often the focused page is asked whether it answers: at least once a second (ui.md §7).
+/// How often the helper says that CEF's UI thread still runs, and asks the focused page whether it
+/// answers, which it has to at least once a second (ui.md §7).
 const ALIVE_MS: i64 = 500;
 
 #[repr(C)]
@@ -534,6 +534,12 @@ unsafe extern "C" fn on_load_end(
         requests::trace(|| format!("{} ended with status {status}", requests::traced(&url)));
         // Without a status it is a navigation that was refused, whose URL may be of another page.
         if let Some(page) = requests::page_at(&url).filter(|_| status != 0) {
+            // SAFETY: CEF passes a frame or nothing, and the function takes it.
+            let identifier = unsafe {
+                let get = frame.as_ref().and_then(|it| it.get_identifier);
+                requests::owned(get.map_or(std::ptr::null_mut(), |get| get(frame)))
+            };
+            view::loaded(page, identifier);
             say(&if status < 400 {
                 FromHelper::Loaded { page }
             } else {
