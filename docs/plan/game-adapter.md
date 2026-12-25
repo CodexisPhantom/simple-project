@@ -70,6 +70,9 @@ Three facts fix the whole entry sequence (`research/third-party.md`, gotchas 1 a
 - a duplicate copy can load (a renamed file defeats de-duplication by name), so the second copy
   must go inert (`third_party/Kerosene/src/instance.cpp:10-14`).
 
+Kelvaroq loads mods later, after it has mapped, bound and hooked the image (§4). The same sequence holds: the
+worker's first scan finds the image.
+
 ```mermaid
 sequenceDiagram
     participant L as Layer main thread
@@ -126,6 +129,9 @@ hints, and which swap chain the present hook targets.
 | `larp` | `<larp-root>\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\larp\mods` (`mods.rs:370-382`); argv `run <game_exe> --execute` observed | Mods load on the main thread before `run::run`; may stack Streamline or larp FG on the swap chain; `.asi` handover irrelevant to us | innermost | MVP |
 | `larp-amd` | same three (`larp-amd/apps/larp/src/mods.rs:91-149`); argv `run <game_exe> --execute` observed | Loader runs only for `run --execute`; no `LARP_HOST_NAME` (observed ignored), no shipped `winmm.dll` proxy in the inspected release; swap chain may be the XeSS-FG or FSR-FG proxy (`larp-amd/crates/larp-gpu/src/host.rs:13764-13781`) | innermost, fallback outermost per backend | MVP |
 | `revictory` | `<exe-dir>\..\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\larp\mods` (observed; source `ReVictory-RDNA3/apps/larp/src/mods.rs:286-293`); argv `run <game_exe> --execute` observed | Its own state is under `%LOCALAPPDATA%\revictory`, mods and cache under `%LOCALAPPDATA%\larp`; overlay already in the back buffer when `Present` runs (`overlay.rs:1-15`); D3D12 from its bundled Agility SDK | innermost | MVP |
+| `clancy` | `<clancy-root>\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\clancy\mods`; argv `run <game_exe> --execute --console <c>` | Mods load before the image is mapped. With `CLANCY_HOST_NAME` the main module goes by another file name, in the same folder, while they do; detection goes by the folder. Swap chain from `CreateSwapChainForHwnd` on the graphics queue, possibly a Streamline, XeSS or FSR proxy (`clancy-larp/crates/clancy-gpu/src/host.rs:18983-19004`) | innermost | Supported; game not run |
+| `victory-bogdy` | `BOGDY_MODS_DIR` or `%LOCALAPPDATA%\SixM\mods\victory-bogdy`, `<exe-dir>\mods`; argv `run <game_exe> --execute --console series-x` | Mods load before the image is mapped (`victory-bogdy-engine/apps/bogdy/src/main.rs:459-464`). Swap chain from `CreateSwapChainForHwnd` on the graphics queue, possibly XeSS or an FSR proxy (`victory-bogdy-engine/crates/bogdy-gpu/src/host.rs:19575-19595`) | innermost | Supported; game not run |
+| `kelvaroq` | `%LOCALAPPDATA%\Kelvaroq\mods`, only the files `KELVAROQ_MODS` names; argv `play --console <c> -- <game_exe>` | Mods load after the image is mapped, bound and hooked (`kelvaroq/engine/apps/kelvaroq-engine/src/run.rs:164-260`). Swap chain from `CreateSwapChainForHwnd` on a present queue of its own (`kelvaroq/engine/crates/kelvaroq-gpu/src/host/present_queue/mod.rs:43`); the splash screen has a composition swap chain, which is not ours. Pads may be read with `XInputGetStateEx` | innermost | Supported; game not run |
 | `victory` | none in the inspected release (`victory.exe`, `victory 0.6.0` / ReVIctory v0.6.0): no mods loader and no `mods` path; V1.3/V1.4 (`victory-amd.exe`) not inspected (`to measure`); source also refuses host DLLs outside System32 (`victory-hle/src/host.rs:103`, `:133`) | Not on the MVP path; detected, unsupported for the inspected release | innermost | Unsupported for the inspected release (spike 11: no loader in `victory 0.6.0`; V1.3/V1.4 `to measure`; R12 carried to M10-004) |
 
 Rules the profile encodes:
@@ -923,7 +929,8 @@ Implemented in `sixm-host::input` (`crates/adapters/host/src/input.rs`) and
 2026-12-20; the in-game run is pending (no playable game/UI harness in this environment).
 
 - **Capture list (API detours):** `GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState`
-  (`user32.dll`) and `XInputGetState` (`xinput1_4.dll`). While captured they return "up" to the
+  (`user32.dll`) and `XInputGetState` (`xinput1_4.dll`), with `XInputGetStateEx` (export number 100
+  of that DLL, added for Kelvaroq, #504). While captured they return "up" to the
   game: `0` for the key-state calls, a zeroed 256-byte array for `GetKeyboardState`, and
   `ERROR_SUCCESS` with a neutral `XINPUT_STATE` for `XInputGetState`; the game sees no input and the
   captured path never calls the original or takes a lock. Our own polling uses
@@ -977,6 +984,8 @@ What this document adds is only the adapter-side split; the drawing itself stays
   (`third_party/ReVictory-RDNA3/apps/larp/src/agility.rs:1-60`).
 - On creation we record `(swap chain, command queue, hwnd)` and ignore swap chains whose window is
   not the game window. The window predicate per profile is part of the host profile.
+- A composition swap chain is not made by that call: it is never recorded, and its presents are
+  only passed on.
 - `Present` detours are installed once, from the first real swap chain; they are code detours, so
   every swap chain of that class is covered, including Streamline's and the XeSS/FSR proxies.
 - Our draw takes a lock-free single slot holding the last UI frame; a miss draws nothing and still

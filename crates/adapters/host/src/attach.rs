@@ -35,8 +35,8 @@ use crate::profile;
 use crate::sampler;
 use crate::status::{ClientStatus, LoaderState, Phase};
 use crate::tick::{self, Batch, ElectionConfig, FrameCost, TickReader, TickStats, Ticker, Watch};
+use crate::work::GameWork;
 pub use crate::work::{FrameHook, MakeFrameHook, set_frame_hook};
-use crate::work::{GameWork, frame_hook};
 
 /// The single-instance mutex name (answers-A Q15, Kerosene's lesson).
 pub const INSTANCE_MUTEX: &str = "Local\\SixM.client";
@@ -413,14 +413,12 @@ fn start_tick(
         frame: cost.clone(),
     };
     let spawner = Spawner::new(build, image, metrics, Arc::new(SystemClock));
-    let work = GameWork::new(
-        Gta6Game::new(
-            Invoker::new(Running, natives, &build.invoker),
-            spawner,
-            host,
-        ),
-        frame_hook(registry, build),
+    let game = Gta6Game::new(
+        Invoker::new(Running, natives, &build.invoker),
+        spawner,
+        host,
     );
+    let work = GameWork::new(game, registry, build);
     let budget = Duration::from_micros(build.invoker.call_budget_us);
     let ticker = Ticker::new(
         Box::new(carrier),

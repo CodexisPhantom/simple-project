@@ -1,6 +1,6 @@
 //! What the client does in a tick, the same in every layer.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use sixm_game_api::{Game, ModelKey, Player};
 use sixm_gta6::raw::Process;
@@ -14,10 +14,10 @@ use crate::tour::{self, Tour};
 static FRAME_HOOK: OnceLock<MakeFrameHook> = OnceLock::new();
 
 /// What the app does in every frame of the game, on its script thread.
-pub type FrameHook = Box<dyn FnMut(&dyn Game) + Send>;
+pub type FrameHook = Box<dyn FnMut() + Send>;
 
-/// Makes the [`FrameHook`] for a build of the game that has the models given.
-pub type MakeFrameHook = fn(&Registry, Vec<ModelKey>) -> Option<FrameHook>;
+/// Makes the [`FrameHook`] for a game, in which scripts may ask for the models given and no other.
+pub type MakeFrameHook = fn(&Registry, Arc<dyn Game>, Vec<ModelKey>) -> Option<FrameHook>;
 
 /// Makes the [`FrameHook`] with `make`, once the game is ready. The app sets it before the worker
 /// starts.
@@ -25,17 +25,10 @@ pub fn set_frame_hook(make: MakeFrameHook) {
     let _ = FRAME_HOOK.set(make);
 }
 
-/// The hook of the app for a game of `build`, if it set one and it can be made.
-pub(crate) fn frame_hook(registry: &Registry, build: &BuildData) -> Option<FrameHook> {
-    let models = build.models.values().flatten().copied().map(ModelKey);
-    let make = FRAME_HOOK.get()?;
-    make(registry, models.collect())
-}
-
 /// What the client does in a tick: the frame of the app, and the state of the player in the log, as
 /// often as the server wants it.
 pub(crate) struct GameWork<P> {
-    game: Gta6Game<P>,
+    game: Arc<Gta6Game<P>>,
     /// The round through the world a developer asked for.
     tour: Option<Tour>,
     /// When the state was read last.
@@ -45,7 +38,16 @@ pub(crate) struct GameWork<P> {
 }
 
 impl<P: Process> GameWork<P> {
-    pub fn new(game: Gta6Game<P>, frame: Option<FrameHook>) -> Self {
+    /// Also makes the hook of the app, if it set one, for `game`, which is of `build`.
+    pub fn new(game: Gta6Game<P>, registry: &Registry, build: &BuildData) -> Self
+    where
+        Gta6Game<P>: Game + 'static,
+    {
+        let game = Arc::new(game);
+        let models = build.models.values().flatten().copied().map(ModelKey);
+        let frame = FRAME_HOOK
+            .get()
+            .and_then(|make| make(registry, Arc::clone(&game) as _, models.collect()));
         let tour = std::env::var(tour::ENV).ok().and_then(|value| {
             let models = tour::parse(&value);
             if models.is_none() {
@@ -71,7 +73,7 @@ impl<P: Process> Work for GameWork<P> {
         unsafe { self.game.enter() };
         // Outside the budget of the queues: it is the client, and what it asks for waits in them.
         if let Some(frame) = &mut self.frame {
-            frame(&self.game);
+            frame();
         }
         let now = SystemClock.monotonic_us().0;
         self.is_read_due |= now.saturating_sub(self.read_us) >= READ_EVERY_US;
@@ -93,12 +95,12 @@ impl<P: Process> Work for GameWork<P> {
         }
         self.is_read_due = false;
         self.read_us = SystemClock.monotonic_us().0;
-        match Player::state(&self.game) {
+        match Player::state(&*self.game) {
             Ok(state) => tracing::debug!(?state, "local player"),
             Err(error) => tracing::debug!(%error, "no local player"),
         }
         if let Some(tour) = &mut self.tour {
-            tour.step(&self.game, &self.game, self.read_us);
+            tour.step(&*self.game, &*self.game, self.read_us);
         }
     }
 

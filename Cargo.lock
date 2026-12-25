@@ -5186,6 +5186,7 @@ version = "0.1.0"
 dependencies = [
  "semver",
  "sixm-client-core",
+ "sixm-common",
  "sixm-game-api",
  "sixm-host",
  "sixm-layers",

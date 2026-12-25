@@ -31,8 +31,8 @@ use crate::error::Result;
 use crate::game;
 use crate::status::{ClientError, ClientStatus, LoaderState, Phase};
 use crate::tick::{self, Batch, ElectionConfig, FrameCost, TickReader, TickSlot, Ticker};
+use crate::work::GameWork;
 pub use crate::work::{FrameHook, MakeFrameHook, set_frame_hook};
-use crate::work::{GameWork, frame_hook};
 
 /// The file name of this library in the folder of the mod.
 pub const LIBRARY: &str = "libsixm_client_pengvin.so";
@@ -265,7 +265,7 @@ fn set_up(host: &HostApi, status: &mut ClientStatus, log: &LoggingGuard) -> Resu
     };
     let invoker = Invoker::new(process, natives, &data.invoker);
     let game = Gta6Game::new(invoker, spawner, host);
-    let work = GameWork::new(game, frame_hook(registry, &data));
+    let work = GameWork::new(game, registry, &data);
     let budget = Duration::from_micros(data.invoker.call_budget_us);
     let ticker = Ticker::new(
         Box::new(Frames {

@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use common::Server;
+use common::{Server, write};
 use sixm_client_core::visit::visit_blocking;
 use sixm_client_core::{News, Play, play};
 use sixm_game_api::fake::FakeGame;
@@ -25,7 +25,7 @@ const FRAME: Duration = Duration::from_millis(16);
 
 /// A player with a game that is not there, joined as the client DLL joins.
 struct Player {
-    game: FakeGame,
+    game: Arc<FakeGame>,
     play: Play,
     news: Receiver<News>,
 }
@@ -46,10 +46,18 @@ impl Player {
             ticket: None,
         };
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        // A server without build data names model 0 for every ped.
-        let models = vec![ModelKey(0)];
-        let (joins, play) =
-            play(Arc::clone(&clock), &Registry::new(), models).expect("new metrics");
+        let at = Vec3::default();
+        let game = Arc::new(FakeGame::new(Arc::clone(&clock), ModelKey(0), at));
+        let root = server.folder.join(name);
+        let in_it = Arc::clone(&game) as _;
+        let (joins, play) = play(
+            clock,
+            &Registry::new(),
+            in_it,
+            vec![ModelKey(0), ModelKey(1)],
+            root,
+        )
+        .expect("new metrics");
         let (tell, news) = channel();
         std::thread::spawn(move || {
             let told = |it: News| {
@@ -66,13 +74,12 @@ impl Player {
             let next = || Some(hello.clone());
             visit_blocking(&address, next, &pins, &joins, told).expect("a runtime");
         });
-        let game = FakeGame::new(clock, ModelKey(0), Vec3::default());
         Self { game, play, news }
     }
 
     fn frame(&mut self) {
         self.game.advance();
-        self.play.frame(&self.game);
+        self.play.frame();
     }
 
     /// Where the own ped is.
@@ -181,4 +188,41 @@ fn players_see_each_other_move_and_leave() {
             .all(|it| it.play.session().is_none() && it.game.entity_count() == 1)
     });
     assert!(bob.is_over() && cat.is_over());
+}
+
+/// Says that it is there, and puts a ped beside the player.
+const HERE: &str = r#"
+client_scripts = ["client.lua"]
+capabilities = ["game.read", "game.spawn", "net.trigger"]
+
+[[events]]
+name = "here:am"
+direction = "client_to_server"
+fields = {}
+"#;
+const HERE_SERVER: &str = r#"RegisterNetEvent("here:am")
+AddEventHandler("here:am", function() print("somebody is here") end)"#;
+const HERE_CLIENT: &str = r#"TriggerServerEvent("here:am", {})
+CreateThread(function()
+    CreatePed({ model = 1, at = GetPlayerPosition(), heading = 0 })
+end)"#;
+
+#[test]
+fn the_scripts_of_the_server_run_in_the_frames_and_leave_nothing_behind() {
+    let server = Server::with("play-scripts", |folder| {
+        write(folder, "here", HERE, HERE_SERVER);
+        std::fs::write(folder.join("resources/here/client.lua"), HERE_CLIENT).expect("written");
+        let cfg = "grant here game.spawn\nensure here\n";
+        std::fs::write(folder.join("server.cfg"), cfg).expect("server.cfg");
+    });
+    let mut ann = Player::join(&server, "ann");
+    // The package comes from the server, the script sends an event and spawns.
+    until(&mut [&mut ann], "the script", |it| {
+        it[0].game.entity_count() == 2
+    });
+    server.logs("somebody is here");
+    drop(server);
+    until(&mut [&mut ann], "the end", |it| {
+        it[0].play.session().is_none() && it[0].game.entity_count() == 1
+    });
 }

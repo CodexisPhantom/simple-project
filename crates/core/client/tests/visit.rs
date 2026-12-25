@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use sixm_client_core::{Joins, News, Play, play, visit};
 use sixm_common::Tick;
+use sixm_game_api::fake::FakeGame;
+use sixm_game_api::{ModelKey, Vec3};
 use sixm_net::auth::{DevAuth, VerifiedIdentity};
 use sixm_net::handshake::{ServerSettings, accept};
 use sixm_net::identity::{Fingerprint, PinStore, ServerAddress};
@@ -62,8 +64,14 @@ async fn listen() -> (Listener<QuinnConnection>, ServerAddress, Fingerprint) {
 
 /// The two sides of a game that runs no frame. The session lasts while the second one is there.
 fn still_game() -> (Joins, Play) {
+    still_game_in(std::env::temp_dir().join(format!("sixm-visit-{}", std::process::id())))
+}
+
+fn still_game_in(root: PathBuf) -> (Joins, Play) {
     let clock = Arc::new(VirtualClock::new(0, 0));
-    play(clock, &Registry::new(), Vec::new()).expect("new metrics")
+    let at = Vec3::default();
+    let game = Arc::new(FakeGame::new(Arc::clone(&clock) as _, ModelKey(0), at));
+    play(clock, &Registry::new(), game, Vec::new(), root).expect("new metrics")
 }
 
 /// Admits the next client that trusts the server, and sends it away again.
@@ -200,4 +208,34 @@ async fn an_old_ticket_is_told_once_and_the_next_one_goes_to_the_server() {
     };
     assert_eq!((old.code, old.key), ("ticket_expired", None));
     let _ = std::fs::remove_file(&pins);
+}
+
+#[tokio::test]
+async fn a_list_of_trusted_publishers_that_cannot_be_read_ends_the_session() {
+    let (mut listener, server, key) = listen().await;
+    let pins = pins_file("publishers");
+    std::fs::write(&pins, pinned(&server, key)).expect("the pins");
+    let root = std::env::temp_dir().join(format!("sixm-publishers-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("trust")).expect("a folder");
+    std::fs::write(root.join("trust").join("publishers.toml"), "[[publisher]").expect("written");
+    let (joins, _game) = still_game_in(root.clone());
+    let mut told = Vec::new();
+    let visit = visit(
+        &server,
+        || Some(hello()),
+        &pins,
+        &joins,
+        |news| told.push(news),
+    );
+    let both = async { tokio::join!(visit, serve(&mut listener)) };
+    timeout(Duration::from_secs(20), both)
+        .await
+        .expect("an end");
+    let [News::Connecting, News::Connected, News::Ended(end)] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(end.code, "known-servers");
+    assert!(end.message.contains("publishers.toml"), "{}", end.message);
+    let _ = std::fs::remove_file(&pins);
+    let _ = std::fs::remove_dir_all(&root);
 }

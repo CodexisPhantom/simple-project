@@ -190,6 +190,12 @@ impl GameApi {
         spawns.advance(world);
     }
 
+    /// Whether nothing a script made is in the game, or on its way there.
+    pub fn is_clear(&self) -> bool {
+        let state = self.state();
+        state.spawns.is_empty() && state.local.values().all(|it| it.owner.is_none())
+    }
+
     /// Does something with an entity a script knows.
     fn with<T>(
         &self,
