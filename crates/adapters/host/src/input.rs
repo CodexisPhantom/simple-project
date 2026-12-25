@@ -604,12 +604,18 @@ fn install_inner() -> Result<()> {
         installed += 1;
     }
 
-    // All three keyboard polls and the reads past them, or capture would hold back only a part.
-    let keyboard = [&ASYNC_KEY_TRAMPOLINE, &KEY_TRAMPOLINE, &KEYBOARD_TRAMPOLINE]
-        .iter()
-        .all(|it| it.load(Ordering::Acquire) != 0);
+    // Every poll and every read past them, or capture would hold back only a part.
+    let polls = [
+        &ASYNC_KEY_TRAMPOLINE,
+        &KEY_TRAMPOLINE,
+        &KEYBOARD_TRAMPOLINE,
+        &XINPUT_TRAMPOLINE,
+        &XINPUT_EX_TRAMPOLINE,
+    ]
+    .iter()
+    .all(|it| it.load(Ordering::Acquire) != 0);
     // The window's messages are the one source of events; it is claimed for good.
-    let whole = window::install(user32) && keyboard && producer().map(std::mem::forget).is_ok();
+    let whole = window::install(user32) && polls && producer().map(std::mem::forget).is_ok();
     if diag_enabled {
         install_raw_input_diagnostics(user32);
     }
