@@ -112,7 +112,7 @@ fn what_the_user_sets_is_there_the_next_time() {
 
 #[test]
 fn the_name_as_a_guest_is_kept_unless_it_is_too_long() {
-    use crate::screens::tests::{BIG, shoot};
+    use crate::screens::tests::{BIG, click, press, shoot};
 
     let folder = folder("guest-name");
     let file = folder.join("config.toml");
@@ -122,6 +122,10 @@ fn the_name_as_a_guest_is_kept_unless_it_is_too_long() {
     assert_eq!(app.get_guest_name(), "Bo");
     app.set_screen(Screen::Settings);
     shoot(&window, "settings-name", BIG);
+    // Typed into the field itself: behind what is in it.
+    click(&window, 900.0, 322.0);
+    press(&window, "b");
+    assert_eq!(saved(&folder).client.name, "Bob");
 
     app.invoke_set_guest_name("Ann".into());
     assert_eq!(saved(&folder).client.name, "Ann");
