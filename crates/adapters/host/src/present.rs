@@ -35,6 +35,7 @@ use windows::core::{HRESULT, IUnknown, Interface};
 use crate::detour;
 use crate::error::{Error, Result};
 use crate::metrics;
+use crate::tick::FrameCost;
 
 use self::swap_chain::{PresentState, Registry, SwapChainKey, WindowFacts};
 
@@ -42,6 +43,8 @@ static REGISTRY: Registry = Registry::new();
 /// The LUID of the adapter of the game's device; 0 is none yet.
 static ADAPTER: AtomicU64 = AtomicU64::new(0);
 static FRAME_SOURCE: OnceLock<Arc<dyn FrameSource>> = OnceLock::new();
+/// Where what a present costs the game goes, once there is a tick to share a frame with.
+static COST: OnceLock<Arc<FrameCost>> = OnceLock::new();
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 static CREATE_INSTALLED: AtomicBool = AtomicBool::new(false);
 static PRESENT_INSTALLED: Mutex<bool> = Mutex::new(false);
@@ -522,7 +525,24 @@ fn on_swap_chain_created(
     );
 }
 
+/// Has every present that draws, or tries to, measured into `cost`. A present with nothing to
+/// draw reads no clock.
+pub(crate) fn measure_presents(cost: Arc<FrameCost>) {
+    let _ = COST.set(cost);
+}
+
 fn attempt_overlay(swap_chain_raw: *mut std::ffi::c_void, state: Arc<Mutex<PresentState>>) -> bool {
+    let attempt = || attempt_composite(swap_chain_raw, state);
+    match COST.get() {
+        Some(cost) => cost.present(attempt),
+        None => attempt(),
+    }
+}
+
+fn attempt_composite(
+    swap_chain_raw: *mut std::ffi::c_void,
+    state: Arc<Mutex<PresentState>>,
+) -> bool {
     let raw = swap_chain_raw;
     // SAFETY: the hook is called on a live swap chain interface pointer; the
     // borrow does not release it.

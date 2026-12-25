@@ -61,6 +61,8 @@ pub enum UiNotice {
     /// `ui:unavailable`: no page of any resource is loaded. After `Draining` the next one that is
     /// shown brings them back, after `Failed` nothing does.
     Unavailable(PageId, UiState),
+    /// `ui:unavailable` for good: the browser's sandbox restricts nothing here (ui.md §8).
+    NoSandbox(PageId),
 }
 
 /// A question that came through the backend and waits for its script.
@@ -90,6 +92,8 @@ pub struct UiService {
     pointer: Point,
     bridge: Bridge,
     lifecycle: Lifecycle,
+    /// Whether that is why the UI failed.
+    no_sandbox: bool,
     records: Vec<Record>,
     /// How many pages there were.
     made: u32,
@@ -124,6 +128,7 @@ impl UiService {
             pointer: Point::default(),
             bridge: Bridge::new(&config),
             lifecycle: Lifecycle::new(&config),
+            no_sandbox: false,
             config,
             records: Vec::new(),
             made: 0,
@@ -174,7 +179,7 @@ impl UiService {
         self.need_backend(now);
         // The others heard it when it happened.
         if state == UiState::Failed {
-            self.notices.push(UiNotice::Unavailable(id, state));
+            self.notices.push(self.unavailable(id, state));
         }
         Ok(id)
     }
@@ -500,7 +505,10 @@ impl UiService {
             UiEvent::PageFailed {
                 page: PageId::HOST,
                 reason,
-            } => self.fail(&reason.to_string()),
+            } => {
+                self.no_sandbox |= reason == PageFailure::SandboxNotEnforced;
+                self.fail(&reason.to_string());
+            }
             UiEvent::Crashed { page: PageId::HOST } => self.host_crashed(now),
             UiEvent::PageFailed { page, reason } => self.fail_page(page, reason),
             UiEvent::Crashed { page } => self.page_crashed(page, now),
@@ -773,8 +781,17 @@ impl UiService {
 
     fn tell_all(&mut self, state: UiState) {
         let pages = self.records.iter().map(|record| record.page.id());
-        let told = pages.map(|page| UiNotice::Unavailable(page, state));
+        let told: Vec<_> = pages.map(|page| self.unavailable(page, state)).collect();
         self.notices.extend(told);
+    }
+
+    /// What the script of `page` hears when no page is loaded.
+    fn unavailable(&self, page: PageId, state: UiState) -> UiNotice {
+        if self.no_sandbox && state == UiState::Failed {
+            UiNotice::NoSandbox(page)
+        } else {
+            UiNotice::Unavailable(page, state)
+        }
     }
 
     /// Takes the input from the game for a lease that waits for its page to be there.
@@ -857,7 +874,8 @@ impl UiNotice {
             | Self::Overloaded(page)
             | Self::Crashed(page)
             | Self::Failed(page, _)
-            | Self::Unavailable(page, _) => *page,
+            | Self::Unavailable(page, _)
+            | Self::NoSandbox(page) => *page,
             Self::Asked(_) => PageId::HOST,
         }
     }

@@ -740,3 +740,23 @@ fn what_a_page_asked_before_it_crashed_is_not_answered() {
     ui.wait(6_000);
     assert_eq!(replies(&ui), []);
 }
+
+#[test]
+fn without_a_sandbox_there_are_no_pages_and_no_second_try() {
+    let mut ui = Ui::stuck();
+    let page = ui.begin("hud");
+    ui.show(page);
+    ui.did();
+
+    let refused = UiEvent::PageFailed {
+        page: PageId::HOST,
+        reason: PageFailure::SandboxNotEnforced,
+    };
+    assert_eq!(ui.raise(refused), [UiNotice::NoSandbox(page)]);
+    assert!(ui.is(UiState::Failed));
+    let late = ui.begin("menu");
+    ui.show(late);
+    assert_eq!(ui.send(late), Ok(()));
+    assert_eq!(ui.wait(60_000), [UiNotice::NoSandbox(late)]);
+    assert!(!ui.did().contains(&Did::Start));
+}

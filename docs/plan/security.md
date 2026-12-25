@@ -610,7 +610,9 @@ Owned by [ui.md](ui.md) §2; the security requirements it must satisfy are:
    other declared message.
 7. **Renderer sandbox: on, always.** The browser runs in a program of its own,
    `sixm-ui-helper` ([ui.md](ui.md) §8), because Chromium's sandbox cannot be set up from inside the
-   game. There is no switch that turns it off: where it cannot start, there are no pages. What it does
+   game. There is no switch that turns it off: where it cannot start, there are no pages, and none where it
+   starts and restricts nothing, as under Wine: the helper tries a restricted token before it loads
+   anything ([ui.md](ui.md) §8, §9). What it does
    **not** hold is the helper's own browser process, which runs with the player's rights: a page that
    takes over its renderer still has to escape the sandbox, and one that takes over the browser process
    can do what any program of that user can.

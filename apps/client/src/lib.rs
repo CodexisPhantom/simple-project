@@ -24,8 +24,11 @@
 use std::error::Error;
 use std::ffi::c_void;
 use std::ptr::null_mut;
+use std::sync::{Arc, OnceLock};
 
 use sixm_client_core::visit::{News, visit_blocking};
+use sixm_client_core::{Joins, play};
+use sixm_game_api::ModelKey;
 use sixm_host::attach;
 use sixm_host::crash;
 use sixm_host::crash::loader_window;
@@ -34,6 +37,8 @@ use sixm_host::status::{ClientError, ServerState};
 use sixm_net::BuildId;
 use sixm_net::identity::ServerAddress;
 use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL};
+use sixm_telemetry::SystemClock;
+use sixm_telemetry::metrics::Registry;
 use sixm_telemetry::paths::known_servers_file;
 use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HMODULE};
 use windows_sys::Win32::System::Threading::CreateThread;
@@ -41,6 +46,18 @@ use windows_sys::Win32::System::Threading::CreateThread;
 const DLL_PROCESS_ATTACH: u32 = 1;
 const DLL_THREAD_ATTACH: u32 = 2;
 const DLL_PROCESS_DETACH: u32 = 0;
+
+/// The network's side of the frames of the game, once there are some.
+static JOINS: OnceLock<Joins> = OnceLock::new();
+
+/// Plays the sessions with the server in the frames of the game.
+fn client_frame(registry: &Registry, models: Vec<ModelKey>) -> Option<attach::FrameHook> {
+    let (joins, mut play) = play(Arc::new(SystemClock), registry, models)
+        .inspect_err(|error| tracing::error!(%error, "the client does not play"))
+        .ok()?;
+    JOINS.set(joins).ok()?;
+    Some(Box::new(move |game| play.frame(game)))
+}
 
 /// The DLL entry point.
 #[unsafe(no_mangle)]
@@ -51,6 +68,7 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_v
             attach::store_instance(module);
             attach::set_after_load_hook(spike_after_load);
             launch::set_connector(join_server);
+            attach::set_frame_hook(client_frame);
             // SAFETY: `attach::worker_thread` is a valid thread start routine for the process
             // lifetime; `module` is passed through as an opaque handle value.
             let thread = unsafe {
@@ -125,7 +143,8 @@ fn visit_server(launch: Launch) -> Result<(), Box<dyn Error>> {
             ..hello.clone()
         })
     };
-    visit_blocking(&server, next, &known_servers_file(), |news| {
+    let joins = JOINS.get().ok_or("the client has no tick of the game")?;
+    visit_blocking(&server, next, &known_servers_file(), joins, |news| {
         tracing::info!(?news, %server, "server");
         let (state, trouble) = match news {
             News::Connecting => (ServerState::Connecting, None),

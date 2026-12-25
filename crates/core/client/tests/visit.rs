@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sixm_client_core::{News, visit};
+use sixm_client_core::{Joins, News, Play, play, visit};
 use sixm_common::Tick;
 use sixm_net::auth::{DevAuth, VerifiedIdentity};
 use sixm_net::handshake::{ServerSettings, accept};
@@ -16,6 +16,7 @@ use sixm_net::{
 };
 use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL};
 use sixm_telemetry::VirtualClock;
+use sixm_telemetry::metrics::Registry;
 use tokio::time::timeout;
 
 struct OpenDoor;
@@ -59,6 +60,12 @@ async fn listen() -> (Listener<QuinnConnection>, ServerAddress, Fingerprint) {
     (listener, server, key)
 }
 
+/// The two sides of a game that runs no frame. The session lasts while the second one is there.
+fn still_game() -> (Joins, Play) {
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    play(clock, &Registry::new(), Vec::new()).expect("new metrics")
+}
+
 /// Admits the next client that trusts the server, and sends it away again.
 async fn serve(listener: &mut Listener<QuinnConnection>) {
     let registry = Mutex::new(SessionRegistry::new(
@@ -91,6 +98,7 @@ fn pinned(server: &ServerAddress, key: Fingerprint) -> String {
 async fn a_new_server_is_joined_once_the_user_has_confirmed_its_key() {
     let (mut listener, server, key) = listen().await;
     let pins = pins_file("new");
+    let (joins, _game) = still_game();
     let mut told = Vec::new();
     let hello = || Some(hello());
     let confirm = |news: News| {
@@ -100,7 +108,12 @@ async fn a_new_server_is_joined_once_the_user_has_confirmed_its_key() {
         }
         told.push(news);
     };
-    let both = async { tokio::join!(visit(&server, hello, &pins, confirm), serve(&mut listener)) };
+    let both = async {
+        tokio::join!(
+            visit(&server, hello, &pins, &joins, confirm),
+            serve(&mut listener)
+        )
+    };
     timeout(Duration::from_secs(20), both)
         .await
         .expect("an end");
@@ -124,9 +137,10 @@ async fn a_server_with_another_key_than_before_is_the_end() {
     let pins = pins_file("changed");
     let before = Fingerprint::from_bytes([7; 32]);
     std::fs::write(&pins, pinned(&server, before)).expect("the pins");
+    let (joins, _game) = still_game();
     let mut told = Vec::new();
     let hello = || Some(hello());
-    let visit = visit(&server, hello, &pins, |news| told.push(news));
+    let visit = visit(&server, hello, &pins, &joins, |news| told.push(news));
     timeout(Duration::from_secs(20), visit)
         .await
         .expect("an end");
@@ -143,9 +157,10 @@ async fn a_file_of_known_servers_that_cannot_be_read_trusts_nobody() {
     let (_listener, server, _) = listen().await;
     let pins = pins_file("broken");
     std::fs::write(&pins, "not a pin\n").expect("the pins");
+    let (joins, _game) = still_game();
     let mut told = Vec::new();
     let hello = || Some(hello());
-    visit(&server, hello, &pins, |news| told.push(news)).await;
+    visit(&server, hello, &pins, &joins, |news| told.push(news)).await;
     let [News::Connecting, News::Refused(trouble)] = &told[..] else {
         panic!("{told:?}");
     };
@@ -158,6 +173,7 @@ async fn an_old_ticket_is_told_once_and_the_next_one_goes_to_the_server() {
     let (mut listener, server, key) = listen().await;
     let pins = pins_file("ticket");
     std::fs::write(&pins, pinned(&server, key)).expect("the pins");
+    let (joins, _game) = still_game();
     let mut told = Vec::new();
     let mut looks = 0;
     let next = || {
@@ -166,7 +182,7 @@ async fn an_old_ticket_is_told_once_and_the_next_one_goes_to_the_server() {
     };
     let both = async {
         tokio::join!(
-            visit(&server, next, &pins, |news| told.push(news)),
+            visit(&server, next, &pins, &joins, |news| told.push(news)),
             serve(&mut listener)
         )
     };
