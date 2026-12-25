@@ -34,6 +34,7 @@ pub use capture::{
     subscribe,
 };
 pub use hooked::HookedInput;
+pub(crate) use window::{set_game_window, watch_focus};
 
 /// Environment flag enabling the input API enumeration diagnostic.
 pub const INPUT_DIAG_ENV: &str = "SIXM_SPIKE_INPUT_DIAG";
@@ -53,15 +54,18 @@ pub enum ReleaseTrigger {
     ConnectionLoss,
     /// The process is shutting down.
     ProcessShutdown,
+    /// The player left the game's window.
+    FocusLost,
 }
 
 impl ReleaseTrigger {
     /// Every mandatory release trigger.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::UiClose,
         Self::ResourceStop,
         Self::ConnectionLoss,
         Self::ProcessShutdown,
+        Self::FocusLost,
     ];
 
     /// The name written to the log and docs.
@@ -71,6 +75,7 @@ impl ReleaseTrigger {
             Self::ResourceStop => "resource_stop",
             Self::ConnectionLoss => "connection_loss",
             Self::ProcessShutdown => "process_shutdown",
+            Self::FocusLost => "focus_lost",
         }
     }
 
@@ -80,6 +85,7 @@ impl ReleaseTrigger {
             Self::ResourceStop => 2,
             Self::ConnectionLoss => 3,
             Self::ProcessShutdown => 4,
+            Self::FocusLost => 5,
         }
     }
 
@@ -89,6 +95,7 @@ impl ReleaseTrigger {
             2 => Some(Self::ResourceStop),
             3 => Some(Self::ConnectionLoss),
             4 => Some(Self::ProcessShutdown),
+            5 => Some(Self::FocusLost),
             _ => None,
         }
     }
@@ -195,6 +202,7 @@ pub fn capture() -> Result<()> {
         if state & CAPTURED_BIT != 0 {
             return Ok(());
         }
+        window::begin();
         let next = bump_capture_generation(state) | CAPTURED_BIT;
         if STATE
             .compare_exchange_weak(state, next, Ordering::AcqRel, Ordering::Acquire)
@@ -598,7 +606,8 @@ fn install_inner() -> Result<()> {
     let keyboard = [&ASYNC_KEY_TRAMPOLINE, &KEY_TRAMPOLINE, &KEYBOARD_TRAMPOLINE]
         .iter()
         .all(|it| it.load(Ordering::Acquire) != 0);
-    let whole = window::install(user32) && keyboard;
+    // The window's messages are the one source of events; it is claimed for good.
+    let whole = window::install(user32) && keyboard && producer().map(std::mem::forget).is_ok();
     if diag_enabled {
         install_raw_input_diagnostics(user32);
     }
@@ -1259,10 +1268,11 @@ mod tests {
                 "ui_close",
                 "resource_stop",
                 "connection_loss",
-                "process_shutdown"
+                "process_shutdown",
+                "focus_lost"
             ]
         );
-        assert_eq!(ReleaseTrigger::ALL.len(), 4);
+        assert_eq!(ReleaseTrigger::ALL.len(), 5);
     }
 
     #[test]

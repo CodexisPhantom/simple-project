@@ -1,24 +1,36 @@
 //! What reaches the game past the polls, held back while a page has the input (game-adapter.md §15):
-//! raw input. A release always gets through, or a key or button would stay down in the game.
+//! raw input, and the messages of the game's window. A release always gets through, or a key or
+//! button would stay down in the game.
+//!
+//! What is held back from the window's messages goes to the UI from there.
 //!
 //! While nothing is captured each detour reads one atomic and calls the original. No detour takes a
 //! lock, allocates or logs.
 
 use std::ffi::c_void;
 use std::ptr::{addr_of, addr_of_mut};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use windows_sys::Win32::Foundation::HMODULE;
+use sixm_game_api::{InputEvent, Key, MouseButton};
+
+use windows_sys::Win32::Foundation::{HMODULE, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::{
     HRAWINPUT, RAW_INPUT_DATA_COMMAND_FLAGS, RAWINPUT, RAWINPUTHEADER, RID_INPUT, RIM_TYPEKEYBOARD,
     RIM_TYPEMOUSE,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GA_ROOT, GetAncestor, GetForegroundWindow, MSG, WHEEL_DELTA, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     RI_KEY_BREAK, RI_MOUSE_BUTTON_1_UP, RI_MOUSE_BUTTON_2_UP, RI_MOUSE_BUTTON_3_UP,
     RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_UP, WM_NULL,
 };
 
-use super::{captured, diag, install_user32_export};
+use super::capture::forward_from_window;
+use super::{ReleaseTrigger, captured, diag, install_user32_export, release};
 
 /// `MOUSE_MOVE_ABSOLUTE`: the two numbers of a movement are a place, not a distance.
 const MOUSE_MOVE_ABSOLUTE: u16 = 1;
@@ -32,6 +44,139 @@ const NO_KEY: u16 = 0xFF;
 
 static DATA_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static BUFFER_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static DISPATCH_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+/// The window the game is shown in, 0 until a swap chain tells.
+static GAME_WINDOW: AtomicUsize = AtomicUsize::new(0);
+/// Where the system's pointer was in it at the last movement, [`NOWHERE`] before the first.
+static LAST_MOVE: AtomicU64 = AtomicU64::new(NOWHERE);
+/// No place: the two numbers of a movement message are 16 bits each.
+const NOWHERE: u64 = u64::MAX;
+
+/// Tells which window the game is shown in: the one of its swap chain.
+pub(crate) fn set_game_window(window: usize) {
+    GAME_WINDOW.store(window, Ordering::Release);
+}
+
+/// Gives the input back when the player is no longer in the game's window. For the present hook,
+/// once a frame: the messages that tell of a lost focus are sent, not dispatched.
+pub(crate) fn watch_focus() {
+    if captured() {
+        focus_seen(has_focus());
+    }
+}
+
+fn focus_seen(has_focus: bool) {
+    if !has_focus {
+        let _ = release(ReleaseTrigger::FocusLost);
+    }
+}
+
+fn has_focus() -> bool {
+    let game = GAME_WINDOW.load(Ordering::Acquire) as isize;
+    // SAFETY: two queries that take any value of a window.
+    game != 0 && unsafe { GetForegroundWindow() == GetAncestor(game, GA_ROOT) }
+}
+
+/// Forgets what belongs to the last capture. Before the next one is taken.
+pub(super) fn begin() {
+    LAST_MOVE.store(NOWHERE, Ordering::Release);
+}
+
+/// Whether the game must not get this message of its window. Releases, the system keys (Alt+F4,
+/// Alt+Tab), focus, size, close and raw input, which must be cleaned up, are not among them.
+fn is_held(message: u32) -> bool {
+    matches!(
+        message,
+        WM_MOUSEMOVE
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONDBLCLK
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONDBLCLK
+            | WM_MBUTTONDOWN
+            | WM_MBUTTONDBLCLK
+            | WM_XBUTTONDOWN
+            | WM_XBUTTONDBLCLK
+            | WM_MOUSEWHEEL
+            | WM_MOUSEHWHEEL
+            | WM_KEYDOWN
+            | WM_CHAR
+    )
+}
+
+/// What a button, wheel or key message is for the UI. Movement is apart: it needs the last place.
+fn event_of(message: u32, wparam: WPARAM) -> Option<InputEvent> {
+    use InputEvent::{KeyDown, KeyUp, MouseButtonDown, MouseButtonUp, MouseWheel};
+    let high = (wparam >> 16) as u16;
+    let side = if high == 1 {
+        MouseButton::Back
+    } else {
+        MouseButton::Forward
+    };
+    Some(match message {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => MouseButtonDown(MouseButton::Left),
+        WM_LBUTTONUP => MouseButtonUp(MouseButton::Left),
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => MouseButtonDown(MouseButton::Right),
+        WM_RBUTTONUP => MouseButtonUp(MouseButton::Right),
+        WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => MouseButtonDown(MouseButton::Middle),
+        WM_MBUTTONUP => MouseButtonUp(MouseButton::Middle),
+        WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => MouseButtonDown(side),
+        WM_XBUTTONUP => MouseButtonUp(side),
+        // shortcut: parts of a notch, which touchpads send, are lost; sum them when one is missed.
+        WM_MOUSEWHEEL => MouseWheel {
+            delta: i32::from(high.cast_signed()) / WHEEL_DELTA as i32,
+        },
+        WM_KEYDOWN => KeyDown(Key(wparam as u16)),
+        WM_KEYUP => KeyUp(Key(wparam as u16)),
+        _ => return None,
+    })
+}
+
+/// How far the system's pointer went since the last movement message, to the place in `lparam`.
+fn movement(lparam: LPARAM) -> Option<InputEvent> {
+    let place = |at: u64| {
+        let part = |bits: u64| i32::from((bits as u16).cast_signed());
+        (part(at), part(at >> 16))
+    };
+    let now = lparam as u64 & 0xFFFF_FFFF;
+    let last = LAST_MOVE.swap(now, Ordering::AcqRel);
+    if last == NOWHERE || last == now {
+        return None;
+    }
+    let ((x, y), (from_x, from_y)) = (place(now), place(last));
+    Some(InputEvent::MouseMove {
+        dx: x - from_x,
+        dy: y - from_y,
+    })
+}
+
+unsafe extern "system" fn hook_dispatch_message(message: *const MSG) -> LRESULT {
+    let address = DISPATCH_TRAMPOLINE.load(Ordering::Acquire);
+    if address == 0 {
+        return 0;
+    }
+    // SAFETY: the address is the trampoline for DispatchMessageW's signature.
+    let original: unsafe extern "system" fn(*const MSG) -> LRESULT =
+        unsafe { std::mem::transmute(address) };
+    if captured() && !message.is_null() {
+        // SAFETY: the caller's message, only read.
+        let it = unsafe { &*message };
+        // Only the game's window: a message box of a layer stays usable.
+        if it.hwnd != 0 && it.hwnd as usize == GAME_WINDOW.load(Ordering::Acquire) {
+            let event = match it.message {
+                WM_MOUSEMOVE => movement(it.lParam),
+                other => event_of(other, it.wParam),
+            };
+            if let Some(event) = event {
+                forward_from_window(event);
+            }
+            if is_held(it.message) {
+                return 0;
+            }
+        }
+    }
+    // SAFETY: the caller's argument, forwarded unchanged.
+    unsafe { original(message) }
+}
 
 /// Takes out of a raw input record what the game must not see: movement, wheel and presses. Records
 /// of other devices stay as they are.
@@ -158,19 +303,32 @@ pub(super) fn install(user32: HMODULE) -> bool {
         hook_get_raw_input_buffer as *const (),
         &BUFFER_TRAMPOLINE,
     );
-    data && buffer
+    let dispatch = install_user32_export(
+        "DispatchMessageW",
+        user32,
+        c"DispatchMessageW",
+        hook_dispatch_message as *const (),
+        &DISPATCH_TRAMPOLINE,
+    );
+    data && buffer && dispatch
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, PoisonError};
     use windows_sys::Win32::UI::Input::{
         GetRawInputBuffer, GetRawInputData, RAWKEYBOARD, RAWMOUSE, RIM_TYPEHID,
     };
+
+    use windows_sys::Win32::Foundation::{HWND, POINT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        RI_MOUSE_BUTTON_1_DOWN, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_WNDPROC,
+        RI_MOUSE_BUTTON_1_DOWN, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, SetWindowLongPtrW, WM_INPUT,
+        WM_KEYFIRST, WM_MOUSELAST, WM_SYSKEYDOWN, WS_POPUP,
     };
 
     use super::*;
+    use crate::input::{TEST_LOCK, capture, last_release_trigger, subscribe, user32_module};
 
     /// A record with room to spare, so that its kind decides what is read.
     fn record(kind: u32) -> RAWINPUT {
@@ -277,18 +435,124 @@ mod tests {
         }
     }
 
+    /// What reached the window procedure of a test window.
+    static REACHED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+    unsafe extern "system" fn keep(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if message == WM_INPUT || (WM_KEYFIRST..=WM_MOUSELAST).contains(&message) {
+            REACHED.lock().expect("reached").push(message);
+            return 0;
+        }
+        // SAFETY: the arguments of this call.
+        unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+
+    fn window() -> HWND {
+        let class = crate::ffi::wide("STATIC");
+        // SAFETY: a window of the system's own class that is not shown, on this thread, and a
+        // window procedure with the signature of one.
+        unsafe {
+            let window = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                8,
+                8,
+                0,
+                0,
+                0,
+                std::ptr::null(),
+            );
+            assert_ne!(window, 0, "a window");
+            SetWindowLongPtrW(window, GWLP_WNDPROC, keep as *const () as isize);
+            window
+        }
+    }
+
+    /// Whether a dispatched message reaches the window.
+    fn reaches(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+        let message = MSG {
+            hwnd: window,
+            message,
+            wParam: wparam,
+            lParam: lparam,
+            time: 0,
+            pt: POINT { x: 0, y: 0 },
+        };
+        REACHED.lock().expect("reached").clear();
+        // SAFETY: a message of a window of this thread.
+        unsafe { DispatchMessageW(&message) };
+        REACHED.lock().expect("reached").pop().is_some()
+    }
+
     #[test]
-    fn a_read_that_fails_or_asks_for_a_size_stays_as_it_is() {
-        use crate::input::{ReleaseTrigger, TEST_LOCK, capture, release, subscribe, user32_module};
+    fn the_detours_hold_back_only_while_captured() {
+        use InputEvent::{KeyDown, KeyUp, MouseButtonDown, MouseButtonUp, MouseMove, MouseWheel};
 
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = release(ReleaseTrigger::UiClose);
-        let _subscription = subscribe().expect("subscribe");
+        let mut subscription = subscribe().expect("subscribe");
         assert!(install(user32_module()), "the detours");
-        capture().expect("capture");
+        let (game, other) = (window(), window());
+        let place = |x: i16, y: i16| {
+            (u32::from(x.cast_unsigned()) | u32::from(y.cast_unsigned()) << 16) as LPARAM
+        };
+        // Down, up and wheel of a notch towards the player, as their messages say it.
+        let messages = [
+            (WM_MOUSEMOVE, 0, place(10, -3)),
+            (WM_MOUSEMOVE, 0, place(14, -5)),
+            (WM_LBUTTONDOWN, 0, 0),
+            (WM_LBUTTONUP, 0, 0),
+            (WM_KEYDOWN, 0x41, 0),
+            (WM_CHAR, 0x61, 0),
+            (WM_KEYUP, 0x41, 0),
+            (WM_MOUSEWHEEL, 0xFF88 << 16, 0),
+            (WM_SYSKEYDOWN, 0x73, 0),
+            (WM_INPUT, 0, 0),
+        ];
+        let reached = |window| {
+            messages
+                .iter()
+                .filter(|(message, wparam, lparam)| reaches(window, *message, *wparam, *lparam))
+                .map(|(message, ..)| *message)
+                .collect::<Vec<_>>()
+        };
+        let all: Vec<u32> = messages.iter().map(|(message, ..)| *message).collect();
 
+        set_game_window(0);
+        begin();
+        capture().expect("capture");
+        assert_eq!(reached(game), all, "no window is known yet");
+
+        set_game_window(game as usize);
+        assert_eq!(
+            reached(game),
+            [WM_LBUTTONUP, WM_KEYUP, WM_SYSKEYDOWN, WM_INPUT]
+        );
+        assert_eq!(reached(other), all, "another window keeps working");
+        let mut events = Vec::with_capacity(16);
+        subscription.drain(&mut events);
+        assert_eq!(
+            events,
+            [
+                MouseMove { dx: 4, dy: -2 },
+                MouseButtonDown(MouseButton::Left),
+                MouseButtonUp(MouseButton::Left),
+                KeyDown(Key(0x41)),
+                KeyUp(Key(0x41)),
+                MouseWheel { delta: -1 },
+            ]
+        );
+
+        // Reads that fail or ask for a size stay as they are.
         let header = size_of::<RAWINPUTHEADER>() as u32;
         let mut record = mouse(0, 0, (3, 4));
         let mut size = size_of::<RAWINPUT>() as u32;
@@ -307,6 +571,19 @@ mod tests {
             );
         }
         assert_eq!(mouse_of(&record).lLastX, 3);
-        release(ReleaseTrigger::UiClose).expect("release");
+
+        focus_seen(true);
+        assert!(captured());
+        focus_seen(false);
+        assert!(!captured());
+        assert_eq!(last_release_trigger(), Some(ReleaseTrigger::FocusLost));
+        assert_eq!(reached(game), all, "nothing is held after the release");
+
+        set_game_window(0);
+        // SAFETY: windows of this thread.
+        unsafe {
+            DestroyWindow(game);
+            DestroyWindow(other);
+        }
     }
 }
