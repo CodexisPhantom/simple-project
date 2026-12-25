@@ -5,6 +5,8 @@
 A SixM account comes from central services. There are no public central services yet. So unless you run your own,
 or use somebody's, a name is all there is: every player joins by the name they choose.
 
+A server refuses a name longer than 64 letters, or fewer with accents or other alphabets (64 bytes).
+
 A name is easily changed. So without central services, **bans and rights for one player do not hold**.
 
 ## The setting
