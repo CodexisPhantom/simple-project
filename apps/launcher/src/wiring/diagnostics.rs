@@ -142,16 +142,18 @@ impl Shell {
         });
     }
 
-    /// Takes SixM out of the layer.
+    /// Takes SixM out of the layer, and off this computer's links and sign-in. Without a layer whose
+    /// folders are known, as on Linux so far, there is only the rest.
     pub(super) fn take_away(self: &Rc<Self>) {
-        let Some((profile, root, folders)) = self.in_use() else {
-            return;
-        };
+        let layer = self.in_use();
         let probe = self.places.probe.clone();
         let bundles = self.places.data.join("cef");
         let job = move || {
-            require_closed(&*probe, profile, &root)?;
-            let files = install::uninstall(&InstallPlan::new(&folders), &[])?;
+            let mut files = install::Removed::default();
+            if let Some((profile, root, folders)) = layer {
+                require_closed(&*probe, profile, &root)?;
+                files = install::uninstall(&InstallPlan::new(&folders), &[])?;
+            }
             cef::remove_others(&bundles, None);
             Ok(files)
         };

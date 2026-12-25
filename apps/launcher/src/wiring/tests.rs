@@ -409,6 +409,19 @@ fn a_copy_of_sixm_goes_after_the_question() {
     assert_eq!(app.get_screen(), Screen::Home);
 }
 
+/// Without a layer there are still the links and the sign-in to take away.
+#[test]
+fn removing_sixm_needs_no_layer() {
+    let folder = folder("no-layer-away");
+    let (app, _window) = open();
+    let shell = Shell::new(&app, places(&folder));
+    app.invoke_take_away();
+    app.invoke_agreed(app.get_ask());
+    shell.finish_jobs();
+    assert_eq!(app.get_waits(), Waits::default());
+    assert_eq!(app.get_notice(), Notice::TakenAway);
+}
+
 /// The window of a user whose launcher knows an update server.
 fn with_server(app: &App, folder: &Path, server: Server) -> (Rc<Shell>, Arc<Server>) {
     struct Shared(Arc<Server>);

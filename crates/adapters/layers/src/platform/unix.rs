@@ -70,11 +70,13 @@ pub(crate) fn wait_for_end(pid: u32, patience: Duration) -> io::Result<bool> {
     Ok(false)
 }
 
-/// Who opens the links of this user. A desktop file does it on Linux, which is for M10.
-pub(crate) fn register_links(_scheme: &str, _command: &str) -> io::Result<()> {
+/// Who opens the links of this user: Linux has its own, in `linux/links.rs`.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn register_links(_scheme: &str, _program: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-pub(crate) fn unregister_links(_scheme: &str, _command: &str) -> io::Result<()> {
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn unregister_links(_scheme: &str, _program: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }

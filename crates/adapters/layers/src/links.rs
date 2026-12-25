@@ -18,19 +18,15 @@ const FORWARD_FILE: &str = "link.txt";
 const MAX_LINK: usize = 300;
 
 /// Lets `program` open the links of this user. Needs no administrator, and changes nothing when it
-/// already does. Only Windows has a place for it so far.
+/// already does. Windows keeps that in the registry and Linux in a desktop entry; macOS, which is
+/// only for development, has no place for it.
 pub fn register(program: &Path) -> io::Result<()> {
-    platform::register_links(SCHEME, &command(program))
+    platform::register_links(SCHEME, program)
 }
 
 /// Takes the links away again, unless another program has them by now.
 pub fn unregister(program: &Path) -> io::Result<()> {
-    platform::unregister_links(SCHEME, &command(program))
-}
-
-/// Windows puts the link where `%1` is. In quotes, so that it stays one argument.
-fn command(program: &Path) -> String {
-    format!("\"{}\" \"%1\"", program.display())
+    platform::unregister_links(SCHEME, program)
 }
 
 /// Hands `link` to the launcher whose data is in `folder`. An empty one only asks it to come forward.
@@ -101,12 +97,5 @@ mod tests {
         fs::write(folder.join(FORWARD_FILE), long).expect("a file");
         assert_eq!(receive(&folder), None);
         assert!(!folder.join(FORWARD_FILE).exists());
-    }
-
-    #[test]
-    fn the_link_is_one_argument_of_the_program() {
-        let program = Path::new(r"C:\Program Files\SixM\sixm-launcher.exe");
-        let expected = r#""C:\Program Files\SixM\sixm-launcher.exe" "%1""#;
-        assert_eq!(command(program), expected);
     }
 }

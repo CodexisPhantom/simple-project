@@ -133,8 +133,14 @@ fn links_key(scheme: &str) -> String {
     format!(r"Software\Classes\{scheme}")
 }
 
-/// Makes `command` open the `scheme` links of this user.
-pub(crate) fn register_links(scheme: &str, command: &str) -> io::Result<()> {
+/// Windows puts the link where `%1` is. In quotes, so that it stays one argument.
+fn links_command_of(program: &Path) -> String {
+    format!("\"{}\" \"%1\"", program.display())
+}
+
+/// Makes `program` open the `scheme` links of this user.
+pub(crate) fn register_links(scheme: &str, program: &Path) -> io::Result<()> {
+    let command = &links_command_of(program);
     if links_command(scheme)?.as_deref() == Some(command) {
         return Ok(());
     }
@@ -145,9 +151,9 @@ pub(crate) fn register_links(scheme: &str, command: &str) -> io::Result<()> {
     set_text(&format!(r"{key}\shell\open\command"), "", command)
 }
 
-/// Removes the key if it still leads to `command`.
-pub(crate) fn unregister_links(scheme: &str, command: &str) -> io::Result<()> {
-    if links_command(scheme)?.as_deref() != Some(command) {
+/// Removes the key if it still leads to `program`.
+pub(crate) fn unregister_links(scheme: &str, program: &Path) -> io::Result<()> {
+    if links_command(scheme)?.as_deref() != Some(&links_command_of(program)) {
         return Ok(());
     }
     let key = wide(Path::new(&links_key(scheme)));
@@ -473,20 +479,27 @@ mod tests {
     #[test]
     fn links_belong_to_the_program_that_registered_last() {
         let scheme = format!("sixm-test-{}", std::process::id());
-        let (one, two) = (r#""C:\a b\one.exe" "%1""#, r#""two.exe" "%1""#);
-        let is = |expected: Option<&str>| {
+        let (one, two) = (Path::new(r"C:\a b\one.exe"), Path::new("two.exe"));
+        let is = |expected: Option<&Path>| {
             let found = links_command(&scheme).expect("readable");
-            assert_eq!(found.as_deref(), expected);
+            assert_eq!(found, expected.map(links_command_of));
         };
         is(None);
-        for command in [one, one, two] {
-            register_links(&scheme, command).expect("registered");
-            is(Some(command));
+        for program in [one, one, two] {
+            register_links(&scheme, program).expect("registered");
+            is(Some(program));
         }
         unregister_links(&scheme, one).expect("nothing to do");
         is(Some(two));
         unregister_links(&scheme, two).expect("removed");
         is(None);
         unregister_links(&scheme, two).expect("nothing to do");
+    }
+
+    #[test]
+    fn the_link_is_one_argument_of_the_program() {
+        let program = Path::new(r"C:\Program Files\SixM\sixm-launcher.exe");
+        let expected = r#""C:\Program Files\SixM\sixm-launcher.exe" "%1""#;
+        assert_eq!(links_command_of(program), expected);
     }
 }

@@ -1,6 +1,8 @@
-//! What Linux has and macOS has not: a place for the session of a player (M10-009). That is the
-//! Secret Service of the desktop, else a file that only this user can read, else nothing, and then
+//! What Linux has and macOS has not: who opens `sixm://` links (`links`), and a place for the
+//! session of a player (M10-009). That is the Secret Service of the desktop, else a file that only this user can read, else nothing, and then
 //! the launcher holds the session until it is closed. What holds it is chosen anew at each start.
+
+mod links;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -19,6 +21,8 @@ use zbus::blocking::Connection;
 use zbus::blocking::connection::Builder;
 use zbus::zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Type, Value};
 use zeroize::Zeroizing;
+
+pub(crate) use links::{register_links, unregister_links};
 
 /// A user and a secret.
 type Credential = (String, Zeroizing<String>);
@@ -156,12 +160,17 @@ impl Store<'_> {
     }
 }
 
-/// `$XDG_CONFIG_HOME/sixm`, or `~/.config/sixm`. A relative path counts as not set (XDG).
-fn config_folder(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+/// One of the base folders of XDG: what its variable says, or `fallback` in the home folder. A
+/// relative path counts as not set.
+fn base_folder(xdg: Option<OsString>, home: Option<OsString>, fallback: &str) -> Option<PathBuf> {
     let absolute = |it: OsString| Some(PathBuf::from(it)).filter(|it| it.is_absolute());
-    let config = xdg.and_then(absolute);
-    let config = config.or_else(|| home.and_then(absolute).map(|it| it.join(".config")));
-    config.map(|it| it.join("sixm"))
+    let set = xdg.and_then(absolute);
+    set.or_else(|| home.and_then(absolute).map(|it| it.join(fallback)))
+}
+
+/// `$XDG_CONFIG_HOME/sixm`, or `~/.config/sixm`.
+fn config_folder(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    base_folder(xdg, home, ".config").map(|it| it.join("sixm"))
 }
 
 fn encode(user: &str, secret: &str) -> Zeroizing<String> {
