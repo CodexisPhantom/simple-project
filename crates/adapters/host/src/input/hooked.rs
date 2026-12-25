@@ -54,16 +54,16 @@ impl Input for HookedInput {
 mod tests {
     use std::sync::atomic::Ordering;
 
-    use super::super::{INSTALLED, ReleaseTrigger, TEST_LOCK, producer, release};
+    use super::super::{ReleaseTrigger, TEST_LOCK, WHOLE, producer, release};
     use super::*;
 
     #[test]
     fn the_core_gets_the_events_only_while_it_holds_the_input() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let was_installed = INSTALLED.swap(false, Ordering::AcqRel);
+        let was_installed = WHOLE.swap(false, Ordering::AcqRel);
         let input = HookedInput::default();
         assert_eq!(input.capture(), Err(Error::NotReady("the input hook")));
-        INSTALLED.store(true, Ordering::Release);
+        WHOLE.store(true, Ordering::Release);
 
         let events = producer().expect("free");
         let mut out = Vec::with_capacity(4);
@@ -88,6 +88,6 @@ mod tests {
         input.capture().expect("its own");
         drop(input);
         assert!(!super::super::captured());
-        INSTALLED.store(was_installed, Ordering::Release);
+        WHOLE.store(was_installed, Ordering::Release);
     }
 }
