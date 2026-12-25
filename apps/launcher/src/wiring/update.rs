@@ -189,6 +189,7 @@ impl Update {
         let broken = CefStatus::read(&self.data);
         let is_whole = |it: &&Version| broken.is_none() && cef::is_whole(&bundles, it);
         let present = Present {
+            files: self.folders.client,
             client: FileDigest::of_file(&self.folders.install.join(CLIENT_DLL)).ok(),
             cef: self.cef.as_ref().filter(is_whole).cloned(),
             needs_cef: self.cef.is_some() || broken.is_some(),

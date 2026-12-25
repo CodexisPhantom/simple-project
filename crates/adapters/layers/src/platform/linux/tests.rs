@@ -236,3 +236,16 @@ fn a_real_secret_service_keeps_the_token_for_the_next_start() {
     next.delete(&name).expect("deleted");
     assert!(next.read(&name).expect("searched").is_none());
 }
+
+#[test]
+fn a_process_is_told_by_its_command_line() {
+    let is = |line: &str, name| is_command(line.replace(' ', "\0").as_bytes(), name);
+    assert!(is(
+        "/home/ana/.local/share/PengVIn/current/pengvin title --handoff-fd 3",
+        "pengvin title"
+    ));
+    assert!(!is("/usr/bin/pengvin gui", "pengvin title"));
+    assert!(!is("/usr/bin/pengvin", "pengvin run"));
+    assert!(is(r"Z:\games\clancy\bin\Clancy.exe run", "clancy.exe"));
+    assert!(!is("bash clancy.exe", "clancy.exe"));
+}

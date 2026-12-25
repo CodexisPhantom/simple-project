@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use common::Folder;
 use semver::Version;
 use server::{Server, anchor, archive, release, root};
+use sixm_layers::ClientFiles;
 use sixm_layers::cef::{self, CefState, CefStatus};
 use sixm_layers::install::install;
 use sixm_layers::manifest::{Accepted, Artifact, ManifestError, Request};
@@ -208,6 +209,7 @@ fn revoked_key_keeps_installed_dll() {
     let folders = ModsFolders {
         folders: vec![folder.0.join("mods")],
         install: folder.0.join("mods"),
+        client: Default::default(),
     };
     let installed = install(&InstallPlan::new(&folders), &download).expect("installed");
     let (_, last) = fetch_knowing(&server, &revoked, None).expect("accepted");
@@ -271,6 +273,7 @@ fn plan_lists_launcher_client_cef_in_order() {
     let server = Server::offering(1, ("0.2.0", CLIENT), Some(("133.0.0", b"a bundle")));
     let (manifest, _) = fetch(&server, None).expect("accepted");
     let mut present = Present {
+        files: ClientFiles::Dll,
         client: Some(FileDigest::of(b"an older client")),
         cef: Some(Version::new(132, 0, 0)),
         needs_cef: true,
@@ -287,6 +290,7 @@ fn equal_versions_plan_nothing() {
     let server = Server::offering(1, ("0.2.0", CLIENT), Some(("133.0.0", b"a bundle")));
     let (manifest, _) = fetch(&server, None).expect("accepted");
     let present = Present {
+        files: ClientFiles::Dll,
         client: Some(FileDigest::of(CLIENT)),
         cef: Some(Version::new(133, 0, 0)),
         needs_cef: true,
@@ -301,6 +305,7 @@ fn staged_file_is_reverified_before_install() {
     let plan = InstallPlan::new(&ModsFolders {
         folders: vec![mods.clone()],
         install: mods.clone(),
+        client: Default::default(),
     });
     let (server, manifest) = with_client();
     let path = get(&server, &manifest.client, &folder.0.join("updates")).expect("there");

@@ -16,6 +16,7 @@ fn folders(tree: &Folder) -> ModsFolders {
     ModsFolders {
         folders: FOLDERS.map(|it| tree.0.join(it)).to_vec(),
         install: tree.0.join("user"),
+        client: Default::default(),
     }
 }
 

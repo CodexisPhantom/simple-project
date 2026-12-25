@@ -140,6 +140,7 @@ mod tests {
         let folders = ModsFolders {
             folders: vec!["one".into(), "two".into()],
             install: "two".into(),
+            client: Default::default(),
         };
         let copy = |folder: &str, wins| Shadowing {
             path: std::path::Path::new(folder).join(CLIENT_DLL),
