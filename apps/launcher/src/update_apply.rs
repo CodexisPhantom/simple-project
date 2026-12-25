@@ -443,9 +443,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_package_manager_names_the_package_of_a_program() {
-        if Path::new("/usr/bin/dpkg-query").exists() {
-            let found = package_of(Path::new("/usr/bin/env")).map(|it| it.0);
-            assert_eq!(found.as_deref(), Some("coreutils"));
+        let program = Path::new("/usr/bin/dpkg-query");
+        if program.exists() {
+            let found = package_of(program).map(|it| it.0);
+            assert_eq!(found.as_deref(), Some("dpkg"));
         }
     }
 
