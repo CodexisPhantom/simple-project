@@ -11,20 +11,19 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cef_dll_sys::{
     cef_base_ref_counted_t, cef_browser_t, cef_callback_t, cef_frame_t, cef_postdataelement_type_t,
-    cef_request_handler_t, cef_request_t, cef_resource_handler_t, cef_resource_read_callback_t,
-    cef_resource_request_handler_t, cef_response_t, cef_string_t, cef_string_userfree_t,
+    cef_request_context_handler_t, cef_request_handler_t, cef_request_t, cef_resource_handler_t,
+    cef_resource_read_callback_t, cef_resource_request_handler_t, cef_response_t, cef_string_t,
+    cef_string_userfree_t,
 };
 
 use super::browser::release;
 use super::{api, say_with, sys};
 use crate::client::MOST_TEXT;
-use crate::serve::{self, Target};
+use crate::serve::{self, HOST_URL, Target};
 use crate::wire::{FromHelper, MAX_BODY};
 
 const HOST_HTML: &str = include_str!("host.html");
 const HOST_JS: &str = include_str!("host.js");
-/// The URL of the host page.
-pub(super) const HOST_URL: &str = "https://app.sixm/host.html";
 
 /// The resources of the pages the client made, by their numbers.
 static PAGES: Mutex<BTreeMap<u32, String>> = Mutex::new(BTreeMap::new());
@@ -174,7 +173,7 @@ unsafe extern "C" fn has_any<V, T>(base: *mut cef_base_ref_counted_t) -> c_int {
 ///
 /// # Safety
 /// `text` is null or a string of CEF.
-unsafe fn borrowed(text: *const cef_string_t) -> String {
+pub(super) unsafe fn borrowed(text: *const cef_string_t) -> String {
     // SAFETY: the caller says so.
     let Some(text) = (unsafe { text.as_ref() }) else {
         return String::new();
@@ -306,7 +305,46 @@ pub(super) fn reply_arrived(number: u32, body: Vec<u8>) {
     done.callback.go_on();
 }
 
-/// What CEF asks for every request of a page.
+/// What CEF asks for the requests that come without a browser, such as those of service workers: the
+/// same rule.
+pub(super) unsafe extern "C" fn for_request_without_browser(
+    _: *mut cef_request_context_handler_t,
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    request: *mut cef_request_t,
+    is_navigation: c_int,
+    is_download: c_int,
+    initiator: *const cef_string_t,
+    disable_default_handling: *mut c_int,
+) -> *mut cef_resource_request_handler_t {
+    // SAFETY: the same arguments, and `for_request` does not read its first one.
+    unsafe {
+        for_request(
+            std::ptr::null_mut(),
+            browser,
+            frame,
+            request,
+            is_navigation,
+            is_download,
+            initiator,
+            disable_default_handling,
+        )
+    }
+}
+
+/// The URL of `request`.
+///
+/// # Safety
+/// `request` is a request of CEF, or null.
+pub(super) unsafe fn url_of(request: *mut cef_request_t) -> String {
+    // SAFETY: the caller says what it is, and the function takes it.
+    unsafe {
+        let get = request.as_ref().and_then(|it| it.get_url);
+        owned(get.map_or(std::ptr::null_mut(), |get| get(request)))
+    }
+}
+
+/// What CEF asks for the requests of a browser.
 pub(super) unsafe extern "C" fn for_request(
     _: *mut cef_request_handler_t,
     browser: *mut cef_browser_t,
@@ -317,11 +355,8 @@ pub(super) unsafe extern "C" fn for_request(
     initiator: *const cef_string_t,
     disable_default_handling: *mut c_int,
 ) -> *mut cef_resource_request_handler_t {
-    // SAFETY: CEF passes a request or nothing, and the function takes it.
-    let url = unsafe {
-        let get = request.as_ref().and_then(|it| it.get_url);
-        owned(get.map_or(std::ptr::null_mut(), |get| get(request)))
-    };
+    // SAFETY: CEF passes a request or nothing.
+    let url = unsafe { url_of(request) };
     // SAFETY: CEF passes a string or nothing.
     let initiator = unsafe { borrowed(initiator) };
     let wanted = match serve::decide(&url, &initiator, is_navigation != 0) {

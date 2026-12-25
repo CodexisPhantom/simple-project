@@ -93,6 +93,26 @@ pub fn decide<'a>(url: &'a str, initiator: &str, is_navigation: bool) -> Target<
     }
 }
 
+/// The URL of the host page.
+pub const HOST_URL: &str = "https://app.sixm/host.html";
+
+/// Whether a frame that shows `current` may go to `url`. The top frame shows the host page and
+/// nothing else. The frame of a resource stays in its origin. What a new frame may load is
+/// [`decide`]'s rule.
+pub fn may_navigate(current: &str, url: &str, is_top: bool) -> bool {
+    if is_top {
+        return url == HOST_URL;
+    }
+    let Target::File { resource, .. } = target(url) else {
+        return false;
+    };
+    if resource == "app" {
+        return false;
+    }
+    let is_new = current.is_empty() || current == "about:blank";
+    is_new || matches!(target(current), Target::File { resource: shown, .. } if shown == resource)
+}
+
 /// The URL of a file of a resource: [`target`] gives back `resource` and `path`.
 pub fn url(resource: &str, path: &str) -> String {
     let mut url = format!("https://{resource}{HOST_END}/");

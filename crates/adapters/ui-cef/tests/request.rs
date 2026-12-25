@@ -1,6 +1,8 @@
 //! The rules for what a page may load (ui.md §2), as tables.
 
-use sixm_ui_cef::serve::{PAGE_POLICY, Target, content_type, decide, target, url};
+use sixm_ui_cef::serve::{
+    HOST_URL, PAGE_POLICY, Target, content_type, decide, may_navigate, target, url,
+};
 
 fn file(resource: &'static str, path: &str) -> Target<'static> {
     let path = path.to_owned();
@@ -193,4 +195,30 @@ fn the_policy_of_a_page_is_the_one_of_the_plan() {
         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
          img-src 'self' data:; connect-src 'self'"
     );
+}
+
+#[test]
+fn a_frame_stays_where_it_is() {
+    let own = "https://hud.sixm/index.html";
+    let other = "https://menu.sixm/index.html";
+    assert!(may_navigate("", HOST_URL, true));
+    assert!(may_navigate("", own, false));
+    assert!(may_navigate("about:blank", own, false));
+    assert!(may_navigate(own, "https://hud.sixm/second.html", false));
+    for (current, to, is_top) in [
+        (HOST_URL, own, true),
+        (HOST_URL, "https://example.com/", true),
+        (own, other, false),
+        (own, "https://example.com/", false),
+        (own, "data:text/html,a", false),
+        (own, "about:blank", false),
+        (own, "file:///C:/Windows/win.ini", false),
+        (own, "https://hud.sixm/", false),
+        (own, "https://hud.sixm/__callback/close", false),
+        (own, HOST_URL, false),
+        ("", HOST_URL, false),
+        ("chrome-error://chromewebdata/", own, false),
+    ] {
+        assert!(!may_navigate(current, to, is_top), "{current} to {to}");
+    }
 }

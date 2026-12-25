@@ -9,18 +9,34 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use cef_dll_sys::{
     cef_app_t, cef_base_ref_counted_t, cef_browser_process_handler_t, cef_browser_settings_t,
-    cef_browser_t, cef_client_t, cef_command_line_t, cef_errorcode_t, cef_frame_t,
-    cef_load_handler_t, cef_rect_t, cef_render_handler_t, cef_request_handler_t, cef_string_t,
-    cef_task_t, cef_termination_status_t, cef_thread_id_t, cef_window_info_t,
+    cef_browser_t, cef_client_t, cef_command_line_t, cef_dialog_handler_t, cef_dictionary_value_t,
+    cef_display_handler_t, cef_download_handler_t, cef_errorcode_t, cef_file_dialog_callback_t,
+    cef_file_dialog_mode_t, cef_frame_t, cef_life_span_handler_t, cef_load_handler_t,
+    cef_log_severity_t, cef_popup_features_t, cef_rect_t, cef_render_handler_t,
+    cef_request_context_handler_t, cef_request_context_settings_t, cef_request_handler_t,
+    cef_request_t, cef_string_list_t, cef_string_t, cef_task_t, cef_termination_status_t,
+    cef_thread_id_t, cef_window_info_t, cef_window_open_disposition_t,
 };
 
 use super::{api, requests, say, sys};
+use crate::serve::{self, HOST_URL};
 use crate::wire::FromHelper;
 
 /// The paints in a second that the client asked for.
 pub(super) static MAX_FPS: AtomicU32 = AtomicU32::new(60);
 /// The adapter of the game, if there is a game.
 pub(super) static ADAPTER: OnceLock<u64> = OnceLock::new();
+/// Nothing of the browser reaches a network (ui.md §10). The request handler answers what a page
+/// asks for, but WebRTC, DNS prefetch, preconnect and Chromium's own services do not ask it.
+const SWITCHES: [(&str, &str); 6] = [
+    ("host-resolver-rules", "MAP * ~NOTFOUND"),
+    // A proxy that is none, for this computer's own addresses too.
+    ("proxy-server", "0.0.0.0:1"),
+    ("proxy-bypass-list", "<-loopback>"),
+    ("webrtc-ip-handling-policy", "disable_non_proxied_udp"),
+    ("disable-background-networking", ""),
+    ("disable-component-update", ""),
+];
 /// How often the helper says that CEF's UI thread still runs.
 const ALIVE_MS: i64 = 1_000;
 
@@ -38,6 +54,10 @@ struct Client {
     render: cef_render_handler_t,
     load: cef_load_handler_t,
     request: cef_request_handler_t,
+    life_span: cef_life_span_handler_t,
+    download: cef_download_handler_t,
+    dialog: cef_dialog_handler_t,
+    display: cef_display_handler_t,
 }
 
 unsafe extern "C" fn add_ref(_: *mut cef_base_ref_counted_t) {}
@@ -80,6 +100,7 @@ pub(super) fn app() -> *mut cef_app_t {
     let mut it: Box<App> = Box::new(unsafe { std::mem::zeroed() });
     it.app.base = base::<cef_app_t>();
     it.app.get_browser_process_handler = Some(process_handler);
+    it.app.on_before_command_line_processing = Some(on_command_line);
     it.process.base = base::<cef_browser_process_handler_t>();
     it.process.on_context_initialized = Some(on_context_initialized);
     it.process.on_before_child_process_launch = Some(on_child);
@@ -91,29 +112,56 @@ unsafe extern "C" fn process_handler(this: *mut cef_app_t) -> *mut cef_browser_p
     unsafe { &raw mut (*this.cast::<App>()).process }
 }
 
+/// Adds [`SWITCHES`] to the browser process, which hands on what the others need.
+unsafe extern "C" fn on_command_line(
+    _: *mut cef_app_t,
+    process_type: *const cef_string_t,
+    command_line: *mut cef_command_line_t,
+) {
+    // SAFETY: CEF passes a string or nothing.
+    let is_browser = unsafe { process_type.as_ref() }.is_none_or(|it| it.length == 0);
+    if is_browser {
+        for (name, value) in SWITCHES {
+            // SAFETY: CEF passes a command line or nothing.
+            unsafe { append_switch(command_line, name, value) };
+        }
+    }
+    // SAFETY: the reference that came with the call.
+    unsafe { release(command_line) };
+}
+
+/// # Safety
+/// `command_line` is a command line of CEF, or null.
+unsafe fn append_switch(command_line: *mut cef_command_line_t, name: &str, value: &str) {
+    // SAFETY: the caller says what it is.
+    let append = unsafe { command_line.as_ref() }.and_then(|it| it.append_switch_with_value);
+    if let Some(append) = append {
+        let mut name: Vec<u16> = name.encode_utf16().collect();
+        let mut value: Vec<u16> = value.encode_utf16().collect();
+        let (name, value) = (sys::string(&mut name), sys::string(&mut value));
+        // SAFETY: the function of that command line, with strings that live until it returns.
+        unsafe { append(command_line, &name, &value) };
+    }
+}
+
 /// Tells each process of CEF the adapter of the game. The GPU process is the one that reads it, and
 /// Chromium does not hand this switch on by itself (`ui/gl/gl_switches.cc`).
 unsafe extern "C" fn on_child(
     _: *mut cef_browser_process_handler_t,
     command_line: *mut cef_command_line_t,
 ) {
-    // SAFETY: CEF passes a command line or nothing.
-    let append = unsafe { command_line.as_ref() }.and_then(|it| it.append_switch_with_value);
-    if let (Some(adapter), Some(append)) = (ADAPTER.get(), append) {
-        let mut name: Vec<u16> = "use-adapter-luid".encode_utf16().collect();
+    if let Some(adapter) = ADAPTER.get() {
         // `HighPart,LowPart` of the LUID, the first of them signed.
         let value = format!("{},{}", (adapter >> 32) as u32 as i32, *adapter as u32);
-        let mut value: Vec<u16> = value.encode_utf16().collect();
-        let (name, value) = (sys::string(&mut name), sys::string(&mut value));
-        // SAFETY: the function of that command line, with strings that live until it returns.
-        unsafe { append(command_line, &name, &value) };
+        // SAFETY: CEF passes a command line or nothing.
+        unsafe { append_switch(command_line, "use-adapter-luid", &value) };
     }
     // SAFETY: the reference that came with the call.
     unsafe { release(command_line) };
 }
 
 fn client() -> *mut cef_client_t {
-    // SAFETY: zero is a valid value of all four, as in `app`.
+    // SAFETY: zero is a valid value of all of them, as in `app`.
     let mut it: Box<Client> = Box::new(unsafe { std::mem::zeroed() });
     it.client.base = base::<cef_client_t>();
     it.client.get_render_handler = Some(render_handler);
@@ -127,6 +175,20 @@ fn client() -> *mut cef_client_t {
     it.request.base = base::<cef_request_handler_t>();
     it.request.on_render_process_terminated = Some(on_renderer_gone);
     it.request.get_resource_request_handler = Some(requests::for_request);
+    it.request.on_before_browse = Some(on_before_browse);
+    // The sandbox of the frames keeps a page from most of these already (host.js).
+    it.client.get_life_span_handler = Some(life_span_handler);
+    it.client.get_download_handler = Some(download_handler);
+    it.client.get_dialog_handler = Some(dialog_handler);
+    it.client.get_display_handler = Some(display_handler);
+    it.life_span.base = base::<cef_life_span_handler_t>();
+    it.life_span.on_before_popup = Some(on_before_popup);
+    it.download.base = base::<cef_download_handler_t>();
+    it.download.can_download = Some(can_download);
+    it.dialog.base = base::<cef_dialog_handler_t>();
+    it.dialog.on_file_dialog = Some(on_file_dialog);
+    it.display.base = base::<cef_display_handler_t>();
+    it.display.on_console_message = Some(on_console_message);
     Box::into_raw(it).cast()
 }
 
@@ -142,6 +204,137 @@ macro_rules! handler {
 handler!(render_handler, render, cef_render_handler_t);
 handler!(load_handler, load, cef_load_handler_t);
 handler!(request_handler, request, cef_request_handler_t);
+handler!(life_span_handler, life_span, cef_life_span_handler_t);
+handler!(download_handler, download, cef_download_handler_t);
+handler!(dialog_handler, dialog, cef_dialog_handler_t);
+handler!(display_handler, display, cef_display_handler_t);
+
+fn log(text: String) {
+    say(&FromHelper::Log { text });
+}
+
+/// The first 512 letters of `text`: a frame has room for no more than that.
+fn short(text: &str) -> String {
+    text.chars().take(512).collect()
+}
+
+unsafe extern "C" fn on_before_browse(
+    _: *mut cef_request_handler_t,
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    request: *mut cef_request_t,
+    _: c_int,
+    _: c_int,
+) -> c_int {
+    // SAFETY: CEF passes a request and a frame or nothing, and their functions take them.
+    let (url, current, is_top) = unsafe {
+        let get = frame.as_ref().and_then(|it| it.get_url);
+        let current = requests::owned(get.map_or(std::ptr::null_mut(), |get| get(frame)));
+        (requests::url_of(request), current, is_main(frame))
+    };
+    let may = serve::may_navigate(&current, &url, is_top);
+    if !may {
+        log(format!("a navigation to {} is refused", short(&url)));
+    }
+    // SAFETY: the references that came with the call.
+    unsafe {
+        release(browser);
+        release(frame);
+        release(request);
+    }
+    c_int::from(!may)
+}
+
+unsafe extern "C" fn on_before_popup(
+    _: *mut cef_life_span_handler_t,
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    _: c_int,
+    _: *const cef_string_t,
+    _: *const cef_string_t,
+    _: cef_window_open_disposition_t,
+    _: c_int,
+    _: *const cef_popup_features_t,
+    _: *mut cef_window_info_t,
+    _: *mut *mut cef_client_t,
+    _: *mut cef_browser_settings_t,
+    _: *mut *mut cef_dictionary_value_t,
+    _: *mut c_int,
+) -> c_int {
+    log("a new window is refused".to_owned());
+    // SAFETY: the references that came with the call.
+    unsafe {
+        release(browser);
+        release(frame);
+    }
+    1
+}
+
+unsafe extern "C" fn can_download(
+    _: *mut cef_download_handler_t,
+    browser: *mut cef_browser_t,
+    _: *const cef_string_t,
+    _: *const cef_string_t,
+) -> c_int {
+    log("a download is refused".to_owned());
+    // SAFETY: the reference that came with the call.
+    unsafe { release(browser) };
+    0
+}
+
+/// No dialog that lets a player pick a file for a page.
+unsafe extern "C" fn on_file_dialog(
+    _: *mut cef_dialog_handler_t,
+    browser: *mut cef_browser_t,
+    _: cef_file_dialog_mode_t,
+    _: *const cef_string_t,
+    _: *const cef_string_t,
+    _: cef_string_list_t,
+    _: cef_string_list_t,
+    _: cef_string_list_t,
+    callback: *mut cef_file_dialog_callback_t,
+) -> c_int {
+    log("a file dialog is refused".to_owned());
+    // SAFETY: CEF passes a callback or nothing, and its function takes it.
+    unsafe {
+        if let Some(cancel) = callback.as_ref().and_then(|it| it.cancel) {
+            cancel(callback);
+        }
+        release(browser);
+        release(callback);
+    }
+    1
+}
+
+unsafe extern "C" fn on_console_message(
+    _: *mut cef_display_handler_t,
+    browser: *mut cef_browser_t,
+    _: cef_log_severity_t,
+    message: *const cef_string_t,
+    source: *const cef_string_t,
+    line: c_int,
+) -> c_int {
+    // SAFETY: CEF passes strings or nothing.
+    let (message, source) = unsafe { (requests::borrowed(message), requests::borrowed(source)) };
+    log(format!("{}:{line}: {}", short(&source), short(&message)));
+    // SAFETY: the reference that came with the call.
+    unsafe { release(browser) };
+    // The client's log has it.
+    1
+}
+
+/// The context of the pages: in memory, with the rule for the requests that have no browser.
+fn request_context() -> *mut cef_dll_sys::cef_request_context_t {
+    // SAFETY: zero is a valid value of both: no path, so nothing is kept on disk, and null functions.
+    let mut settings: cef_request_context_settings_t = unsafe { std::mem::zeroed() };
+    settings.size = size_of::<cef_request_context_settings_t>();
+    // SAFETY: as above.
+    let mut handler: Box<cef_request_context_handler_t> = Box::new(unsafe { std::mem::zeroed() });
+    handler.base = base::<cef_request_context_handler_t>();
+    handler.get_resource_request_handler = Some(requests::for_request_without_browser);
+    // SAFETY: the settings have their size, and the handler lives as long as the process.
+    unsafe { (api().create_context)(&settings, Box::into_raw(handler)) }
+}
 
 unsafe extern "C" fn on_context_initialized(_: *mut cef_browser_process_handler_t) {
     // SAFETY: zero is a valid value of every field of both.
@@ -156,10 +349,11 @@ unsafe extern "C" fn on_context_initialized(_: *mut cef_browser_process_handler_
     settings.size = std::mem::offset_of!(cef_browser_settings_t, ax_viewport_collapse);
     settings.windowless_frame_rate =
         c_int::try_from(MAX_FPS.load(Ordering::Relaxed)).unwrap_or(c_int::MAX);
-    let mut url: Vec<u16> = requests::HOST_URL.encode_utf16().collect();
+    let mut url: Vec<u16> = HOST_URL.encode_utf16().collect();
     let url = sys::string(&mut url);
-    // SAFETY: the structures have their size, the string lives until the call returns, and the
-    // client lives as long as the process.
+    let context = request_context();
+    // SAFETY: the structures have their size, the string lives until the call returns, the client
+    // lives as long as the process, and CEF takes the reference of the context.
     let made = unsafe {
         (api().create_browser)(
             &window,
@@ -167,7 +361,7 @@ unsafe extern "C" fn on_context_initialized(_: *mut cef_browser_process_handler_
             &url,
             &settings,
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            context,
         )
     };
     if made != 1 {

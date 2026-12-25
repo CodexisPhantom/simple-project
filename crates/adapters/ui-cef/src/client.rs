@@ -36,6 +36,43 @@ const MOST_QUESTIONS: usize = 64;
 /// The longest path a helper may ask for, and the most of its words that go into the log.
 pub(crate) const MOST_TEXT: usize = 512;
 
+/// Lines of the helper that go into the log in a second: a page can write as many as it likes.
+const LINES_PER_SEC: u32 = 10;
+
+/// The log of the pages, at a bounded rate.
+#[derive(Debug, Default)]
+struct Lines {
+    /// When this second began, and how many lines came in it.
+    since: i64,
+    came: u32,
+}
+
+impl Lines {
+    fn write(&mut self, text: &str, now: i64) {
+        if let Some(left_out) = self.begin(now) {
+            tracing::info!(left_out, "lines of the pages were left out");
+        }
+        if self.take() {
+            tracing::info!(text = ?clipped(text), "from a page");
+        }
+    }
+
+    /// Starts the next second when it is due, and says how many lines the last one left out.
+    fn begin(&mut self, now: i64) -> Option<u32> {
+        if now - self.since < 1_000_000 {
+            return None;
+        }
+        self.since = now;
+        let came = std::mem::take(&mut self.came);
+        came.checked_sub(LINES_PER_SEC).filter(|it| *it > 0)
+    }
+
+    fn take(&mut self) -> bool {
+        self.came = self.came.saturating_add(1);
+        self.came <= LINES_PER_SEC
+    }
+}
+
 /// Starts helpers. It runs on a thread of its own, so it may take its time.
 pub trait Launch: Send + Sync + 'static {
     /// Checks the bundle and starts its helper.
@@ -268,7 +305,10 @@ impl CefBackend {
                 name,
             } => return self.asked(page, request, name, body, events),
             // The reader answers these itself.
-            FromHelper::Hello { .. } | FromHelper::Alive | FromHelper::File { .. } => {
+            FromHelper::Hello { .. }
+            | FromHelper::Alive
+            | FromHelper::Log { .. }
+            | FromHelper::File { .. } => {
                 return Err("it says what it may not say now");
             }
             FromHelper::Loaded { .. }
@@ -613,6 +653,7 @@ impl Talk {
                 ));
             }
         }
+        let mut lines = Lines::default();
         loop {
             let (said, mut body) = wire::read(&mut from_helper)?;
             // What waits for the game is bounded: only a question has a body, and of one that is too
@@ -628,6 +669,7 @@ impl Talk {
             self.heard.store(now, Ordering::Relaxed);
             match said {
                 FromHelper::Alive => {}
+                FromHelper::Log { text } => lines.write(&text, now),
                 FromHelper::File {
                     request,
                     page,
@@ -691,4 +733,21 @@ fn clipped(text: &str) -> &str {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LINES_PER_SEC, Lines};
+
+    #[test]
+    fn a_page_writes_so_many_lines_in_a_second() {
+        let mut lines = Lines::default();
+        assert_eq!(lines.begin(5_000_000), None);
+        let taken = (0..LINES_PER_SEC + 3).filter(|_| lines.take()).count();
+        assert_eq!(taken as u32, LINES_PER_SEC);
+        assert_eq!(lines.begin(5_999_999), None);
+        assert_eq!(lines.begin(6_000_000), Some(3));
+        assert!(lines.take());
+        assert_eq!(lines.begin(7_000_000), None);
+    }
 }
