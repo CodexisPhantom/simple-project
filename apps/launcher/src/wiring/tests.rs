@@ -59,6 +59,7 @@ fn places(folder: &Path) -> Places {
         }
     }
     Places {
+        program: std::env::current_exe().ok(),
         probe: Arc::new(Quiet),
         data: folder.to_owned(),
         exports: vec![folder.join("exports")],
@@ -125,7 +126,7 @@ fn the_name_as_a_guest_is_kept_unless_it_is_too_long() {
     app.invoke_set_guest_name("Ann".into());
     assert_eq!(saved(&folder).client.name, "Ann");
     let content = fs::read_to_string(&file).expect("a file");
-    assert!(content.starts_with("# mine\n"), "{content}");
+    assert!(content.contains("# mine\n[client]\n"), "{content}");
     assert!(content.contains("   # since May"), "{content}");
 
     // 33 of these are 66 bytes, and a name has 64 on its way to the other players.
@@ -489,6 +490,16 @@ fn removing_sixm_needs_no_layer() {
 
 /// The window of a user whose launcher knows an update server.
 fn with_server(app: &App, folder: &Path, server: Server) -> (Rc<Shell>, Arc<Server>) {
+    with_server_as(app, folder, server, places(folder).program)
+}
+
+/// The same for a launcher that was started from `program`.
+fn with_server_as(
+    app: &App,
+    folder: &Path,
+    server: Server,
+    program: Option<PathBuf>,
+) -> (Rc<Shell>, Arc<Server>) {
     struct Shared(Arc<Server>);
     impl UpdateSource for Shared {
         fn open(&self, channel: Channel, name: &str) -> std::io::Result<Body> {
@@ -507,6 +518,7 @@ fn with_server(app: &App, folder: &Path, server: Server) -> (Rc<Shell>, Arc<Serv
         },
     };
     let places = Places {
+        program,
         updates: Some(Arc::new(updates)),
         ..places(folder)
     };
@@ -636,7 +648,9 @@ fn a_launcher_without_a_layer_is_renewed_too() {
     ));
     server.offer(1, ("9.0.0", &common::dll("SixM", "9.0.0")), None);
     server.put("launcher", new);
-    let (shell, _server) = with_server(&app, &folder, server);
+    // Where it was started from, which is not asked again: another file may be there by now.
+    let started_from = folder.join("bin").join("sixm-launcher");
+    let (shell, _server) = with_server_as(&app, &folder, server, Some(started_from.clone()));
     shell.change(|it| it.layer = None);
 
     app.invoke_look_for_updates();
@@ -646,7 +660,9 @@ fn a_launcher_without_a_layer_is_renewed_too() {
     app.invoke_agreed(app.get_ask());
     shell.finish_jobs();
     assert_eq!(app.get_trouble().problem, Problem::None);
-    assert!(folder.join("updates").join("began").exists());
+    let began = fs::read_to_string(folder.join("updates").join("began")).expect("the swap");
+    let target = format!("target: {started_from:?}");
+    assert!(began.contains(&target), "{began}");
 }
 
 #[test]

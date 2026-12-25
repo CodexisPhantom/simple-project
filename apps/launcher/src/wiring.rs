@@ -41,9 +41,9 @@ use crate::wiring::update::Updates;
 const LICENSES: &str = include_str!("../../../THIRD_PARTY_LICENSES.txt");
 
 /// Opens the window and stays until it is closed.
-pub fn run(link: Option<&str>) -> Result<(), Error> {
+pub fn run(link: Option<&str>, program: Option<PathBuf>) -> Result<(), Error> {
     let app = App::new()?;
-    let shell = Shell::new(&app, Places::of_this_user());
+    let shell = Shell::new(&app, Places::of_this_user(program));
     scenery::follow(&app);
     shell.find_layer();
     shell.look_at_status();
@@ -59,6 +59,8 @@ pub fn run(link: Option<&str>) -> Result<(), Error> {
 
 /// Where everything is.
 struct Places {
+    /// This program, where it was when it started.
+    program: Option<PathBuf>,
     /// `%LOCALAPPDATA%\SixM`: the settings, and what the client writes.
     data: PathBuf,
     /// Folders for a report, the best one first (launcher.md §10).
@@ -78,9 +80,8 @@ struct Places {
 }
 
 impl Places {
-    fn of_this_user() -> Self {
+    fn of_this_user(program: Option<PathBuf>) -> Self {
         let data = sixm_telemetry::paths::data_dir(Role::Launcher);
-        let program = std::env::current_exe().ok();
         let beside = program.as_deref().and_then(Path::parent);
         let exports = beside.into_iter().chain([&*data]);
         Self {
@@ -92,6 +93,7 @@ impl Places {
             ask: servers::ask,
             open: open_file,
             data,
+            program,
         }
     }
 }
