@@ -236,3 +236,43 @@ fn a_real_secret_service_keeps_the_token_for_the_next_start() {
     next.delete(&name).expect("deleted");
     assert!(next.read(&name).expect("searched").is_none());
 }
+
+#[test]
+fn a_process_is_told_by_its_command_line() {
+    let is = |line: &str, name| is_command(line.replace(' ', "\0").as_bytes(), name);
+    assert!(is(
+        "/home/ana/.local/share/PengVIn/current/pengvin title --handoff-fd 3",
+        "pengvin title"
+    ));
+    assert!(!is("/usr/bin/pengvin gui", "pengvin title"));
+    assert!(!is("/usr/bin/pengvin", "pengvin run"));
+    assert!(is(r"Z:\games\clancy\bin\Clancy.exe run", "clancy.exe"));
+    assert!(!is("bash clancy.exe", "clancy.exe"));
+}
+
+#[test]
+fn ending_a_start_reaches_what_left_its_group_and_nothing_else() {
+    let started = format!("{STARTED_VARIABLE}={}", std::process::id());
+    let mark = || marked(&started).expect("/proc");
+    let other = Command::new("sleep").arg("30").spawn().expect("sleep");
+    // As wineserver does: `setsid` takes the second one out of the group and from its parent.
+    let script = "setsid sleep 30 & sleep 30";
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", script])
+        .env(STARTED_VARIABLE, std::process::id().to_string());
+    let mut child = command.spawn().expect("sh");
+    let since = Instant::now();
+    while mark().len() < 3 {
+        assert!(since.elapsed() < Duration::from_secs(10), "{:?}", mark());
+        thread::sleep(Duration::from_millis(10));
+    }
+    end(&mut child).expect("ended");
+    assert_eq!(mark(), Vec::<String>::new());
+    let mut other = other;
+    assert!(
+        other.try_wait().expect("sleep").is_none(),
+        "it was not ours"
+    );
+    other.kill().and_then(|()| other.wait()).expect("ended");
+}

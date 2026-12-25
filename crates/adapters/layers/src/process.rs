@@ -1,17 +1,28 @@
 //! Is the layer running, and is there another launcher (launcher.md §5).
 //!
 //! Windows does not let anybody replace a DLL that a process has loaded, so the launcher looks before
-//! it installs and says what to close. It never ends a process. A game that starts after the look is
-//! caught by the install itself, which reports the locked file.
+//! it installs and says what to close. It ends no process but those it started itself. A game that
+//! starts after the look is caught by the install itself, which reports the locked file.
 
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::Path;
+use std::process::Child;
 use std::time::Duration;
 
 use crate::error::{Error, Result};
 use crate::layer::LayerProfile;
 use crate::platform;
+
+/// The variable that every start of a layer gets, with the id of the launcher. What the layer starts
+/// inherits it.
+pub const STARTED_VARIABLE: &str = "SIXM_STARTED";
+
+/// Ends a layer that the launcher has started, with everything that came of that start, and nothing
+/// else.
+pub fn end(child: &mut Child) -> io::Result<()> {
+    platform::end(child)
+}
 
 /// How often to look again while the launcher waits for the user to close the game.
 pub const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(1);
@@ -22,7 +33,7 @@ pub trait ProcessProbe {
     fn running(&self, exe_name: &str, root: &Path) -> io::Result<Option<u32>>;
 }
 
-/// The processes that really run. Only Windows has them so far.
+/// The processes that really run. Windows and Linux tell which.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemProbe;
 

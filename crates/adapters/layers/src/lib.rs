@@ -13,7 +13,7 @@
 //!
 //! With the feature `install`, which only the launcher turns on: putting the client DLL into a mods
 //! folder (`install`) while the layer does not run (`process`), getting updates (`update`) and the
-//! browser bundle (`cef`), how the layer is started (`start`),
+//! browser bundle (`cef`), how the layer is started (`start`) and where its Proton prefix is (`proton`),
 //! `sixm://` links (`links`), where the token of the player is (`credentials`), and the diagnostics report (`report`) without secrets (`privacy`).
 //!
 //! # Must not
@@ -63,6 +63,8 @@ pub mod privacy;
 #[cfg(feature = "install")]
 pub mod process;
 pub mod profile;
+#[cfg(feature = "install")]
+pub mod proton;
 #[cfg(feature = "install")]
 pub mod report;
 pub mod revocation;

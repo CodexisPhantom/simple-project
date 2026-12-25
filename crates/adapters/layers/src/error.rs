@@ -80,6 +80,12 @@ pub enum Error {
         /// The process.
         pid: u32,
     },
+    /// The Linux start of a layer needs umu-launcher, which is not installed.
+    #[error("umu-run is not installed; the Linux start of the layer needs umu-launcher")]
+    NoUmu,
+    /// The script of the layer says that something is missing, or its Proton prefix is not made yet.
+    #[error("the Linux setup of the layer is not complete:\n{0}")]
+    LayerNotSetUp(String),
     /// Whether the layer runs is not known.
     #[error("cannot tell whether the layer runs: {0}")]
     Processes(#[source] std::io::Error),
