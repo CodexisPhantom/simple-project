@@ -42,6 +42,9 @@ export global Texts {
         if problem == Problem.launcher-stays { return @tr("The launcher was not updated"); }
         if problem == Problem.no-proton { return @tr("SixM cannot start {} on Linux yet", subject); }
         if problem == Problem.not-linux-release { return @tr("This is not the Linux release of {}", subject); }
+        if problem == Problem.no-linux-version { return @tr("{} has no Linux version", subject); }
+        if problem == Problem.no-umu { return @tr("umu-launcher is not installed"); }
+        if problem == Problem.layer-not-set-up { return @tr("The layer is not set up yet"); }
         ""
     }
 
@@ -82,6 +85,9 @@ export global Texts {
         if problem == Problem.launcher-stays { return @tr("A new one could not take the place of this one."); }
         if problem == Problem.no-proton { return @tr("SixM does not know yet where this release keeps its Proton prefix, so it installs nothing into it."); }
         if problem == Problem.not-linux-release { return @tr("On Linux SixM works with the release of a layer that runs through Proton and has a linux folder."); }
+        if problem == Problem.no-linux-version { return @tr("Its release has Windows programs only, so SixM installs nothing into it here."); }
+        if problem == Problem.no-umu { return @tr("The layer runs through Proton, and its start needs umu-run."); }
+        if problem == Problem.layer-not-set-up { return @tr("SixM does not set up a layer or repair it. This is what was found:"); }
         ""
     }
 
@@ -117,6 +123,9 @@ export global Texts {
         if problem == Problem.no-pages { return @tr("Try again later, or start anyway: you can play, but a server that needs its pages may not work."); }
         if problem == Problem.no-proton { return @tr("Play on Windows for now, or wait for a newer launcher."); }
         if problem == Problem.not-linux-release { return @tr("Pick the folder of the Linux release."); }
+        if problem == Problem.no-linux-version { return @tr("Use another layer on Linux, or play on Windows."); }
+        if problem == Problem.no-umu { return @tr("Install umu-launcher, then try again."); }
+        if problem == Problem.layer-not-set-up { return @tr("Run the setup of the layer and start it once by itself, then try again."); }
         ""
     }
 

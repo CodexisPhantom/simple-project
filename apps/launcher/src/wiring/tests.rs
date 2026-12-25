@@ -924,6 +924,126 @@ fn a_trip_from_the_button_to_the_server_and_back() {
     assert_eq!(app.get_screen(), Screen::Home);
 }
 
+/// As on Linux: the layer starts through its script, and what the client reads and writes is in the
+/// Proton prefix that the script names. The script and `umu-run` are stand-ins.
+#[cfg(unix)]
+#[test]
+fn a_trip_under_proton_goes_through_the_script_and_the_prefix() {
+    let _turn = TURN.lock();
+    let folder = folder("proton");
+    let root = folder.join("clancy");
+    for name in [
+        "bin/clancy.exe",
+        "linux/run.sh",
+        "../tools/umu-run",
+        "../proton/proton",
+    ] {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().expect("a folder")).expect("folders");
+        fs::write(file, "").expect("a file");
+    }
+    let prefix = folder.join("prefix");
+    let script = r#"prefix="$PWD/../prefix"
+if [ "$1" = --print-env ]; then
+  [ -d "$prefix" ] || { echo 'error: run linux/setup.sh first' >&2; exit 1; }
+  echo "PROTONPATH:   $PWD/../proton"; echo "WINEPREFIX:   $prefix"; exit 0
+fi
+echo "$@ ${SIXM_LAUNCH-}" > called; while [ -e called ]; do sleep 0.02; done"#;
+    fs::write(root.join("linux/run.sh"), script).expect("a script");
+
+    let (app, _window) = open();
+    let mut places = places(&folder);
+    places.environment.local_appdata = PathBuf::new();
+    let tools = format!("{}:/usr/bin:/bin", folder.join("tools").display());
+    places
+        .environment
+        .variables
+        .insert("PATH".to_owned(), tools);
+    let shell = Shell::new(&app, places);
+    shell.look_into(root.clone());
+    shell.finish_jobs();
+    let install = shell.in_use().expect("a layer").2.install;
+    assert_eq!(install, root.join("mods"), "no prefix is needed for this");
+    fs::create_dir_all(&install).expect("folders");
+    let client = install.join("sixm-client.dll");
+    fs::write(&client, common::dll("SixM", "0.1.0")).expect("a file");
+    let game = find_game(&app, &shell, &folder);
+
+    app.invoke_connect("play.example.net:7".into());
+    shell.finish_jobs();
+    let trouble = app.get_trouble();
+    assert_eq!(trouble.problem, Problem::LayerNotSetUp);
+    assert!(
+        trouble.details.contains("run linux/setup.sh"),
+        "{}",
+        trouble.details
+    );
+
+    fs::create_dir_all(prefix.join("pfx/drive_c/users/steamuser")).expect("folders");
+    app.set_trouble(Trouble::default());
+    app.invoke_connect("play.example.net:7".into());
+    wait(&shell, "the start", |app| app.get_trip().leg == Leg::Client);
+    let called = root.join("called");
+    wait(&shell, "the call", |_| {
+        fs::read_to_string(&called).is_ok_and(|it| it.ends_with('\n'))
+    });
+    let call = fs::read_to_string(&called).expect("a file");
+    assert_eq!(
+        call,
+        format!("--no-tail {} \n", game.display()),
+        "and no launch file"
+    );
+
+    let data = shell.client_data();
+    assert!(
+        data.ends_with("pfx/drive_c/users/steamuser/AppData/Local/SixM"),
+        "{data:?}"
+    );
+    assert!(data.join("launch/pending.json").is_file());
+    assert!(data.join("config.toml").is_file());
+    let request = fs::read_to_string(data.join("launch/pending.json")).expect("a file");
+    let request: serde_json::Value = serde_json::from_str(&request).expect("JSON");
+    // The client names the file as Wine does, and is another process than the script.
+    let status = serde_json::json!({
+        "schema": 1, "phase": "in_game", "loader_state": "initialised", "pid": 40,
+        "launch_nonce": request["nonce"], "written_unix_ms": 1,
+        // The script has followed the links to its folder, and so has the client.
+        "dll_path": format!("Z:{}", fs::canonicalize(&client).expect("a file").display())
+            .replace('/', "\\"),
+        "dll_version": "0.1.0",
+        "host_profile": "clancy", "protocol_version": 1, "server_state": "connected",
+    });
+    fs::create_dir_all(data.join("status")).expect("a folder");
+    fs::write(data.join("status/sixm-client.json"), status.to_string()).expect("a file");
+    wait(&shell, "the arrival", |app| {
+        app.get_trip().leg == Leg::Arrived
+    });
+
+    fs::remove_file(&called).expect("a file");
+    wait(&shell, "the end", |app| !app.get_is_travelling());
+    assert_eq!(app.get_trouble().problem, Problem::None);
+}
+
+/// A layer without a Linux version says so, and gets nothing.
+#[test]
+fn a_layer_of_windows_alone_says_so() {
+    let folder = folder("windows-only");
+    let root = folder.join("kelvaroq");
+    for name in ["kelvaroq-cli.exe", "native/kelvaroq-engine.exe"] {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().expect("a folder")).expect("folders");
+        fs::write(file, "").expect("a file");
+    }
+    let (app, _window) = open();
+    let mut places = places(&folder);
+    places.environment.local_appdata = PathBuf::new();
+    let shell = Shell::new(&app, places);
+    shell.look_into(root);
+    shell.finish_jobs();
+    app.invoke_connect("play.example.net".into());
+    assert_eq!(app.get_trouble().problem, Problem::NoLinuxVersion);
+}
+
 /// The client waits for the user to confirm the key of the server.
 #[cfg(unix)]
 #[test]
