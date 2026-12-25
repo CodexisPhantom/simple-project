@@ -384,3 +384,125 @@ fn environment_apply_without_the_native_is_not_in_build() {
     let native = "set_weather";
     assert_eq!(game.set_weather(0), Err(Error::NotInBuild { native }));
 }
+
+const WORLD: [&str; 7] = [
+    "SET_PED_DENSITY_MULTIPLIER_THIS_FRAME",
+    "SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME",
+    "SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
+    "SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
+    "SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
+    "SET_MAX_WANTED_LEVEL",
+    "CLEAR_PLAYER_WANTED_LEVEL",
+];
+
+/// A game that has every native of the slots, and a ped if `ped`.
+fn world(ped: bool) -> (Gta6Game<FakeProcess>, Arc<Mutex<Vec<Called>>>) {
+    let player: PlainNative = if ped {
+        |_, ret| ret[..2].copy_from_slice(&[PED.a, PED.b])
+    } else {
+        |_, _| {}
+    };
+    let slots = WORLD.iter().chain(&["SET_WEATHER_TYPE"]);
+    let mut natives: Vec<(&str, PlainNative)> = slots
+        .map(|&name| (name, (|_, _| {}) as PlainNative))
+        .collect();
+    natives.push(("PLAYER_PED_ID", player));
+    let game = game(&natives);
+    let calls = record(&game, &WORLD);
+    let seen = Arc::clone(&calls);
+    let weather = move |_: &_, args: &mut [Cell], _: &mut [Cell]| {
+        let mut seen = seen.lock().expect("unpoisoned");
+        seen.push(("SET_WEATHER_TYPE", args.to_vec()));
+    };
+    let state = &mut *game.shared.state();
+    let fakes = &mut state.invoker.process_mut().natives;
+    fakes.insert(native_address("SET_WEATHER_TYPE"), Box::new(weather));
+    (game, calls)
+}
+
+/// One tick of a client that asks for an empty world, and the polls of it.
+fn held_tick(game: &Gta6Game<FakeProcess>) -> Result<()> {
+    // SAFETY: the natives are the ones of the test.
+    unsafe { game.enter() };
+    let asked = game.suppress_single_player_state();
+    while game.waiting_spawns() > 0 {
+        game.step_spawn();
+    }
+    asked
+}
+
+fn taken(calls: &Mutex<Vec<Called>>) -> Vec<Called> {
+    std::mem::take(&mut *calls.lock().expect("unpoisoned"))
+}
+
+#[test]
+fn suppression_slots_pass_the_cells_of_the_build() {
+    let (game, calls) = world(true);
+    let native = "story_triggers";
+    assert_eq!(held_tick(&game), Err(Error::NotInBuild { native }));
+    let cells = [
+        vec![0],
+        vec![0],
+        vec![0],
+        vec![0],
+        vec![0],
+        vec![0],
+        vec![PED.a, PED.b],
+    ];
+    let expected: Vec<Called> = WORLD.into_iter().zip(cells).collect();
+    assert_eq!(taken(&calls), expected);
+    // What lasts a frame is made in the next one too, the rest half a second later.
+    for _ in 0..29 {
+        held_tick(&game).expect_err("still");
+        assert_eq!(taken(&calls), expected[..5]);
+    }
+    held_tick(&game).expect_err("still");
+    assert_eq!(taken(&calls), expected);
+}
+
+#[test]
+fn suppression_slots_are_held_only_while_asked_for() {
+    let (game, calls) = world(true);
+    held_tick(&game).expect_err("two to measure");
+    taken(&calls);
+    // SAFETY: the natives are the ones of the test.
+    unsafe { game.enter() };
+    assert_eq!(game.waiting_spawns(), 0);
+    assert_eq!(taken(&calls), []);
+}
+
+#[test]
+fn suppression_slots_wait_for_a_ped_where_they_need_one() {
+    let (game, calls) = world(false);
+    held_tick(&game).expect_err("two to measure");
+    let made: Vec<_> = taken(&calls).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(made, WORLD[..6]);
+}
+
+#[test]
+fn suppression_slots_give_the_weather_again() {
+    let (game, calls) = world(true);
+    // SAFETY: the natives are the ones of the test.
+    unsafe { game.enter() };
+    game.set_weather(4).expect("measured");
+    let weather = taken(&calls);
+    held_tick(&game).expect_err("two to measure");
+    assert_eq!(taken(&calls).last(), weather.first());
+    held_tick(&game).expect_err("two to measure");
+    assert!(
+        taken(&calls)
+            .iter()
+            .all(|(name, _)| *name != "SET_WEATHER_TYPE")
+    );
+}
+
+#[test]
+fn suppression_slots_without_natives_are_not_in_build() {
+    let game = game(&[]);
+    // SAFETY: the natives are the ones of the test.
+    unsafe { game.enter() };
+    let native = "ambient_peds";
+    let asked = game.suppress_single_player_state();
+    assert_eq!(asked, Err(Error::NotInBuild { native }));
+    game.step_spawn();
+}

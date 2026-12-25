@@ -10,7 +10,7 @@ use sixm_game_api::{
 
 use crate::build_data::Slot;
 use crate::camera;
-use crate::cell::int;
+use crate::cell::{Cell, int};
 use crate::entity::{Entities, PLACES, View, check_heading, check_position};
 use crate::invoker::{Invoker, SlotValues};
 use crate::raw::Process;
@@ -51,6 +51,19 @@ pub(crate) struct State<P> {
     /// How many of them were not looked at in this tick yet.
     left: usize,
     tick: u64,
+    hold: Hold,
+}
+
+/// What the game is held to. Its scripts give the game their own back now and then, and some of it
+/// lasts one frame anyway, so the calls are made again for as long as the client keeps asking.
+#[derive(Default)]
+struct Hold {
+    /// The world was asked to be empty, and this was not done yet.
+    is_due: bool,
+    /// Frames in which it was held.
+    frames: u64,
+    /// The weather the game was given last.
+    weather: Option<Cell>,
 }
 
 /// An entity that is to go.
@@ -77,6 +90,7 @@ impl<P: Process> Gta6Game<P> {
                 leaving: VecDeque::new(),
                 left: 0,
                 tick: 0,
+                hold: Hold::default(),
             }),
         });
         let view = |place| View {
@@ -125,15 +139,18 @@ impl<P: Process> Gta6Game<P> {
         id.ok_or(Error::NotReady("room for another entity"))
     }
 
-    /// How many spawns have a step to do in this tick.
+    /// How many polls this tick has to do: holding the world, and the spawns with a step.
     pub fn waiting_spawns(&self) -> usize {
-        self.shared.state().spawner.waiting()
+        let state = self.shared.state();
+        usize::from(state.hold.is_due) + state.spawner.waiting()
     }
 
-    /// The next of them does it.
+    /// The next of them does it. Holding the world goes first, so that no spawn keeps it waiting.
     pub fn step_spawn(&self) {
         let state = &mut *self.shared.state();
-        if let Some((kind, entity)) = state.spawner.step_next(&mut state.invoker) {
+        if std::mem::take(&mut state.hold.is_due) {
+            state.hold_world();
+        } else if let Some((kind, entity)) = state.spawner.step_next(&mut state.invoker) {
             state.entities.add(kind, entity);
         }
     }
@@ -180,6 +197,26 @@ impl<P: Process> Gta6Game<P> {
             return Err(Error::InvalidArgument("an entity of the other kind"));
         }
         Ok(&self.views[place])
+    }
+}
+
+impl<P: Process> State<P> {
+    fn hold_world(&mut self) {
+        let frame = self.hold.frames;
+        self.hold.frames += 1;
+        let weather = self.hold.weather;
+        let values = SlotValues {
+            weather: weather.unwrap_or_default(),
+            ..SlotValues::default()
+        };
+        let weather = weather.map(|_| Slot::SetWeather);
+        for slot in Slot::SUPPRESSION.into_iter().chain(weather) {
+            match self.invoker.fill_slot(slot, values, Some(frame)) {
+                // Whoever asked was told about the slots this build does not have.
+                Ok(()) | Err(crate::Error::NotInBuild { .. }) => {}
+                Err(error) => tracing::debug!(slot = slot.name(), %error, "not held"),
+            }
+        }
     }
 }
 
@@ -274,9 +311,17 @@ impl<P: Process> World for Gta6Game<P> {
         Ok(())
     }
 
-    /// Not measured yet (game-adapter.md §14.1).
+    /// For this frame, in its polls. What this build can do is done also when the error names a
+    /// slot it cannot.
     fn suppress_single_player_state(&self) -> Result<()> {
-        Err(not_measured(Slot::AmbientPeds))
+        let state = &mut *self.shared.state();
+        state.hold.is_due = true;
+        let natives = state.invoker.natives();
+        let mut slots = Slot::SUPPRESSION.into_iter();
+        match slots.find(|slot| natives.slot(*slot).is_err()) {
+            Some(slot) => Err(not_measured(slot)),
+            None => Ok(()),
+        }
     }
 
     /// The game's clock runs on by itself: the caller sets it again as its own clock moves.
@@ -290,12 +335,14 @@ impl<P: Process> World for Gta6Game<P> {
             ..SlotValues::default()
         };
         let invoker = &mut self.shared.state().invoker;
-        Ok(invoker.fill_slot(Slot::SetTimeOfDay, values)?)
+        Ok(invoker.fill_slot(Slot::SetTimeOfDay, values, None)?)
     }
 
-    /// The game keeps the weather it was given, until one of its scripts gives it another.
+    /// The game keeps the weather it was given until one of its scripts gives it another, so it is
+    /// given again while the world is held.
     fn set_weather(&self, weather_index: u16) -> Result<()> {
-        let invoker = &mut self.shared.state().invoker;
+        let state = &mut *self.shared.state();
+        let invoker = &mut state.invoker;
         invoker.natives().slot(Slot::SetWeather)?;
         let weather = match invoker.natives().weather.get(&weather_index) {
             Some(Some(weather)) => *weather,
@@ -306,7 +353,9 @@ impl<P: Process> World for Gta6Game<P> {
             weather,
             ..SlotValues::default()
         };
-        Ok(invoker.fill_slot(Slot::SetWeather, values)?)
+        invoker.fill_slot(Slot::SetWeather, values, None)?;
+        state.hold.weather = Some(weather);
+        Ok(())
     }
 }
 

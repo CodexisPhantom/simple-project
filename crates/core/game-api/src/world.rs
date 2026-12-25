@@ -64,7 +64,9 @@ pub trait World: Send + Sync {
     fn spawn_status(&self, id: SpawnId) -> SpawnStatus;
     /// Deletes the entity `handle` names.
     fn delete(&self, handle: EntityHandle) -> Result<()>;
-    /// Suppresses ambient population, wanted level, story triggers and autosave.
+    /// Suppresses ambient population, wanted level, story triggers and autosave, for one frame: it is
+    /// called in every frame while connected, and the game has its own world again once it is not.
+    /// What an implementation can suppress is suppressed also when it returns an error for the rest.
     ///
     /// Returns [`crate::Error::NotInBuild`] until the suppression slots are measured.
     fn suppress_single_player_state(&self) -> Result<()>;

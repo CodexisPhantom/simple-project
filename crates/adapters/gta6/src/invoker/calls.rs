@@ -38,16 +38,32 @@ impl<P: Process> Invoker<P> {
         })
     }
 
-    /// Makes the calls that `slot` stands for, in the order of the build data.
-    pub fn fill_slot(&mut self, slot: Slot, values: SlotValues) -> Result<()> {
+    /// Makes the calls that `slot` stands for, in the order of the build data: all of them when the
+    /// slot is asked for, and those that are due in the `held`th frame of holding the world.
+    pub fn fill_slot(&mut self, slot: Slot, values: SlotValues, held: Option<u64>) -> Result<()> {
         for step in self.natives.slot(slot)?.iter() {
-            let args = step.args.iter().map(|arg| match *arg {
-                SlotArg::Literal(bits) => bits,
-                SlotArg::Hour => values.hour,
-                SlotArg::Minute => values.minute,
-                SlotArg::Weather => values.weather,
-            });
-            let args: Vec<Cell> = args.collect();
+            let is_due = |frame: u64| step.every_frames > 0 && frame % step.every_frames == 0;
+            if held.is_some_and(|frame| !is_due(frame)) {
+                continue;
+            }
+            let mut ped = EntityHandle::default();
+            if step.args.contains(&SlotArg::Player) {
+                // There is nobody to do it to while the game loads.
+                let Some(player) = self.player_ped()? else {
+                    continue;
+                };
+                ped = player;
+            }
+            let mut args: Vec<Cell> = Vec::with_capacity(step.handler.args_cells);
+            for arg in &step.args {
+                match *arg {
+                    SlotArg::Literal(bits) => args.push(bits),
+                    SlotArg::Hour => args.push(values.hour),
+                    SlotArg::Minute => args.push(values.minute),
+                    SlotArg::Weather => args.push(values.weather),
+                    SlotArg::Player => args.extend([ped.a, ped.b]),
+                }
+            }
             // SAFETY: the build data has the arguments of this native, from the source it names.
             unsafe { self.call_handler(slot.name(), step.handler, &args) }?;
         }

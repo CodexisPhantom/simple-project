@@ -83,20 +83,40 @@ sultan = "to measure"
 police = "to measure"
 player_ped = "to measure"
 
-[suppression]                           # the name of a native, once it is known
-ambient_peds = "to measure"
-ambient_traffic = "to measure"
-wanted_level = "to measure"
+# What holds the single-player world off, made again every "every_frames" frames while connected.
+# "@player" is the local ped. Confidence reference, ViceHook f1c765b7: what ViceMenu does for traffic
+# and pedestrians at x0.00 (menu/menu.cpp:1586-1594) and for "Never wanted", with the 500 ms of what
+# the game's scripts set back (menu/pages/player.cpp:12-19, menu/menu.cpp:1615-1618).
+# story_triggers: no native is known to do it. SET_MISSION_FLAG had no visible effect
+# (docs/research/peds-blips-mission-flag.md), and what stops the story there is a function of a script
+# program (src/flow.cpp).
+# autosave: no native holds it. ViceHook detours the save natives the game's scripts call, and the
+# pause menu's Save (src/trace.cpp:56-70), which is not a call that we can make.
+[suppression]
+ambient_peds = [
+  { native = "SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 },
+  { native = "SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 },
+]
+ambient_traffic = [
+  { native = "SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 },
+  { native = "SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 },
+  { native = "SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 },
+]
+wanted_level = [
+  { native = "SET_MAX_WANTED_LEVEL", args = [0], every_frames = 30 },
+  { native = "CLEAR_PLAYER_WANTED_LEVEL", args = ["@player"], every_frames = 30 },
+]
 story_triggers = "to measure"
 autosave = "to measure"
 
 # The calls that set what the server says. "@hour", "@minute" and "@weather" are filled in, and a
 # number is the cell itself. Confidence reference, f1c765b7: the clock is not stopped, the client sets
 # it again as its own moves on; the weather stays as given (docs/cookbook.md:505-554), with the flags
-# ViceMenu found to take (menu/menu.cpp:1297-1299).
+# ViceMenu found to take (menu/menu.cpp:1297-1299), and is given again while connected, as ViceMenu's
+# "Keep this weather" does (menu/menu.cpp:1615-1638).
 [environment]
 set_time_of_day = [{ native = "SET_CLOCK_TIME", args = ["@hour", "@minute", 0, 0] }]
-set_weather = [{ native = "SET_WEATHER_TYPE", args = ["@weather", 1, 1, 1, 0, 1, 0] }]
+set_weather = [{ native = "SET_WEATHER_TYPE", args = ["@weather", 1, 1, 1, 0, 1, 0], every_frames = 30 }]
 
 # Index on the wire = joaat of the game's name for the weather. Confidence reference: the eleven that
 # ViceMenu offers, in its order (f1c765b7, menu/menu.cpp:304-307).
@@ -342,3 +362,52 @@ args_cells = 7
 returns_cells = 0
 confidence = "reference"
 source = "vicehook f1c765b7, sdk/inc/natives.h:2874 and data/natives-1794606036.json"
+
+[natives.SET_PED_DENSITY_MULTIPLIER_THIS_FRAME]
+id = "0x20E10293D13ADD21"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:4167 and data/natives-1794606036.json"
+
+[natives.SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME]
+id = "0x5E3FC76785AA9EBC"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:4251 and data/natives-1794606036.json"
+
+[natives.SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME]
+id = "0x03D84ECC9F9C8B14"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:8214 and data/natives-1794606036.json"
+
+[natives.SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME]
+id = "0x6F1E15F3E06E2BBB"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:8168 and data/natives-1794606036.json"
+
+[natives.SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME]
+id = "0xC729E2B501205689"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:8162 and data/natives-1794606036.json"
+
+[natives.SET_MAX_WANTED_LEVEL]
+id = "0x11DC91E6D75B42D3"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:5556 and data/natives-1794606036.json"
+
+[natives.CLEAR_PLAYER_WANTED_LEVEL]
+id = "0x6D738559B1B46693"
+args_cells = 2
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:5472 and data/natives-1794606036.json"

@@ -77,6 +77,8 @@ pub struct SlotStep {
     pub handler: Handler,
     /// Its arguments.
     pub args: Vec<SlotArg>,
+    /// While the world is held it is made every so many frames. 0: only when it is asked for.
+    pub every_frames: u64,
 }
 
 /// The handlers of one running game.
@@ -156,7 +158,12 @@ impl Natives {
                     let steps = calls.iter().map(|call| {
                         let handler = find(&call.native)?;
                         let args = call.args.clone();
-                        Some(SlotStep { handler, args })
+                        let every_frames = call.every_frames;
+                        Some(SlotStep {
+                            handler,
+                            args,
+                            every_frames,
+                        })
                     });
                     Some((*slot, Arc::new(steps.collect::<Option<_>>()?)))
                 })
@@ -269,11 +276,11 @@ mod tests {
     #[test]
     fn a_scan_that_found_too_little_is_refused() {
         let mut data = data();
-        data.scan.min_bound_natives = 33;
+        data.scan.min_bound_natives = 40;
         let error = Natives::resolve(&data, &bindings(&data, "")).expect_err("one short");
         assert_eq!(
             error.to_string(),
-            "the scan bound 32 natives, fewer than the 33 this build needs"
+            "the scan bound 39 natives, fewer than the 40 this build needs"
         );
     }
 

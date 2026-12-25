@@ -20,10 +20,10 @@ fn parses_1021_file() {
         ["PLAYER_PED_ID", "GET_FRAME_COUNT", "GET_ID_OF_THIS_THREAD"]
     );
     assert_eq!(data.native_id("PLAYER_PED_ID"), Some(0x6471_f11f_f69d_8a77));
-    assert_eq!(data.natives.len(), 32);
+    assert_eq!(data.natives.len(), 39);
     assert_eq!(
         data.unverified_natives(),
-        32,
+        39,
         "none was run in the game yet"
     );
     let player = &data.natives["PLAYER_PED_ID"];
@@ -47,12 +47,8 @@ fn to_measure_is_allowed_in_limits_models_identity() {
     let data = BuildData::parse(RAW).expect("the committed file");
     assert_eq!(data.limits.max_remote_peds, None);
     assert_eq!(data.models["sultan"], None);
-    let suppression = Slot::SUPPRESSION.iter();
-    assert!(
-        suppression
-            .clone()
-            .all(|slot| !data.slots.contains_key(slot))
-    );
+    assert!(!data.slots.contains_key(&Slot::StoryTriggers));
+    assert!(!data.slots.contains_key(&Slot::Autosave));
 
     let raw = RAW
         .replacen(
@@ -68,7 +64,7 @@ fn to_measure_is_allowed_in_limits_models_identity() {
         .replacen("0 = \"0x614A1F91\"", "0 = \"to measure\"", 1)
         .replacen(
             "autosave = \"to measure\"",
-            "autosave = [{ native = \"DELETE_ENTITY\", args = [\"0x1F\"] }]",
+            "autosave = [{ native = \"DELETE_ENTITY\", args = [\"0x1F\"], every_frames = 2 }]",
             1,
         );
     let data = BuildData::parse(&raw).expect("measured");
@@ -78,6 +74,7 @@ fn to_measure_is_allowed_in_limits_models_identity() {
     let autosave = &data.slots[&Slot::Autosave][0];
     assert_eq!(autosave.native, "DELETE_ENTITY");
     assert_eq!(autosave.args, [SlotArg::Literal(0x1f)]);
+    assert_eq!(autosave.every_frames, 2);
 
     // A slot that has a native needs all of it.
     let raw = raw.replacen("id = \"0x42E65B68B32C7387\"", "id = \"to measure\"", 1);
@@ -113,7 +110,7 @@ fn rejects_natives_that_do_not_fit() {
         ("\"0x10100\", 0,", "\"0x10100\",", "spawn.template"),
         (
             "autosave = \"to measure\"",
-            "autosave = [{ native = \"SAVE\", args = [] }]",
+            "autosave = [{ native = \"SAVE\", args = [], every_frames = 1 }]",
             "autosave",
         ),
         (
@@ -121,9 +118,16 @@ fn rejects_natives_that_do_not_fit() {
             "autosave = \"DELETE_ENTITY\"",
             "suppression.autosave",
         ),
+        // A call of a suppression slot that nothing would ever make.
+        (
+            "autosave = \"to measure\"",
+            "autosave = [{ native = \"DELETE_ENTITY\", args = [0] }]",
+            "suppression.autosave.every_frames",
+        ),
         // A value the slot does not have, and a cell too few for the native.
         ("[\"@hour\"", "[\"@weather\"", "environment.set_time_of_day"),
         ("\"@minute\", 0, 0]", "\"@minute\", 0]", "set_time_of_day"),
+        ("args = [\"@player\"]", "args = [0]", "wanted_level"),
         (
             "max_arg_cells = 32",
             "max_arg_cells = 13",
