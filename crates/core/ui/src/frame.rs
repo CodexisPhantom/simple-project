@@ -160,6 +160,9 @@ pub struct CompositeFrame {
     pub quads: [Option<FrameQuad>; MAX_QUADS],
     /// Where the tip of a cursor to draw over all quads is, in pixels.
     pub cursor: Option<(i32, i32)>,
+    /// How many times a page was unloaded so far. When it goes up, pictures of pages that are gone
+    /// may be open still.
+    pub unloads: u64,
     /// Monotonic frame epoch.
     pub epoch: u64,
 }
@@ -170,6 +173,7 @@ impl Default for CompositeFrame {
             viewport: PixelSize::default(),
             quads: [None; MAX_QUADS],
             cursor: None,
+            unloads: 0,
             epoch: 0,
         }
     }
@@ -182,6 +186,7 @@ impl CompositeFrame {
             viewport,
             quads: [None; MAX_QUADS],
             cursor: None,
+            unloads: 0,
             epoch: 0,
         }
     }

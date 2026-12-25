@@ -33,6 +33,7 @@ pub(crate) struct PresentWindow {
     composite_runs: AtomicU64,
     composite_failures: AtomicU64,
     composite_skips: AtomicU64,
+    texture_refusals: AtomicU64,
     present1_calls: AtomicU64,
     present1_dirty_nonempty: AtomicU64,
     dirty_rects: AtomicU64,
@@ -51,6 +52,7 @@ impl PresentWindow {
             composite_runs: AtomicU64::new(0),
             composite_failures: AtomicU64::new(0),
             composite_skips: AtomicU64::new(0),
+            texture_refusals: AtomicU64::new(0),
             present1_calls: AtomicU64::new(0),
             present1_dirty_nonempty: AtomicU64::new(0),
             dirty_rects: AtomicU64::new(0),
@@ -124,6 +126,7 @@ impl PresentWindow {
             composite_runs: self.composite_runs.swap(0, Ordering::Relaxed),
             composite_failures: self.composite_failures.swap(0, Ordering::Relaxed),
             composite_skips: self.composite_skips.swap(0, Ordering::Relaxed),
+            texture_refusals: self.texture_refusals.swap(0, Ordering::Relaxed),
             present1_calls: self.present1_calls.swap(0, Ordering::Relaxed),
             present1_dirty_nonempty: self.present1_dirty_nonempty.swap(0, Ordering::Relaxed),
             dirty_rects: self.dirty_rects.swap(0, Ordering::Relaxed),
@@ -179,6 +182,7 @@ impl PresentWindow {
             composite_runs: self.composite_runs.load(Ordering::Relaxed),
             composite_failures: self.composite_failures.load(Ordering::Relaxed),
             composite_skips: self.composite_skips.load(Ordering::Relaxed),
+            texture_refusals: self.texture_refusals.load(Ordering::Relaxed),
             present1_calls: self.present1_calls.load(Ordering::Relaxed),
             present1_dirty_nonempty: self.present1_dirty_nonempty.load(Ordering::Relaxed),
             dirty_rects: self.dirty_rects.load(Ordering::Relaxed),
@@ -199,6 +203,7 @@ pub(crate) struct WindowSummary {
     pub(crate) composite_runs: u64,
     pub(crate) composite_failures: u64,
     pub(crate) composite_skips: u64,
+    pub(crate) texture_refusals: u64,
     pub(crate) present1_calls: u64,
     pub(crate) present1_dirty_nonempty: u64,
     pub(crate) dirty_rects: u64,
@@ -325,6 +330,10 @@ pub(crate) fn record_composite_skip() {
     WINDOW.record_composite_skip();
 }
 
+pub(crate) fn record_texture_refusal() {
+    WINDOW.texture_refusals.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Map the layer's frame-generation environment switches to the backend label in the metrics line.
 ///
 /// XeSS takes precedence over `LARP_FG_BACKEND`: `xefg::on()` suppresses the Streamline factory
@@ -377,6 +386,8 @@ pub(crate) fn backend_label() -> &'static str {
 }
 
 fn log_window(summary: WindowSummary) {
+    #[cfg(feature = "dev-tools")]
+    crate::present::dev_tools::present_window(&summary);
     tracing::info!(
         event = "present_metrics",
         host_profile = crate::profile::active().name,
@@ -391,6 +402,7 @@ fn log_window(summary: WindowSummary) {
         composite_runs = summary.composite_runs,
         composite_failures = summary.composite_failures,
         composite_skips = summary.composite_skips,
+        texture_refusals = summary.texture_refusals,
         composite_runs_per_present_permille = summary.composite_runs_per_present_permille(),
         present1_calls = summary.present1_calls,
         present1_dirty_nonempty = summary.present1_dirty_nonempty,

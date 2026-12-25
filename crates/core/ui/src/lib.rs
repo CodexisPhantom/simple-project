@@ -41,6 +41,7 @@ pub mod lifecycle;
 pub mod page;
 mod slot;
 pub mod surface;
+pub mod texture_cache;
 
 pub use backend::{
     CefInstallInfo, CssRect, CssSize, MockBackend, PageFailure, Paint, Payload, RecordedCall,
@@ -61,3 +62,4 @@ pub use page::{
     is_valid_resource_name,
 };
 pub use surface::{FocusLoss, UiNotice, UiService};
+pub use texture_cache::{CacheCounts, MAX_PICTURES, PICTURES_PER_PAGE, TextureCache};

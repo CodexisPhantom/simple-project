@@ -1,5 +1,6 @@
-//! The single slot between the service and the present thread: the newest frame wins, and neither
-//! side ever waits for the other to be done with it.
+//! The single slot between the service and the present thread: the newest frame wins. The writer
+//! never waits. A reader that meets a publish under way tries again a bounded number of times and
+//! then has nothing, because the writer may be a thread that only runs once the reader lets it.
 //!
 //! The frame is kept in atomics, so a reader never races the writer's bytes and there is no unsafe
 //! code. The one writer publishes under an odd sequence number; a reader that saw it change copies
@@ -14,7 +15,9 @@ use crate::frame::{
 };
 use crate::page::PageId;
 
-const HEADER_WORDS: usize = 3;
+const HEADER_WORDS: usize = 4;
+/// How often a reader looks for a frame that is not being written: a few microseconds.
+const TRIES: u32 = 1_000;
 const QUAD_WORDS: usize = 7;
 const FRAME_WORDS: usize = HEADER_WORDS + MAX_QUADS * QUAD_WORDS;
 /// The word of a cursor that is not drawn. The pointer stays in the window, so no place has it.
@@ -75,7 +78,7 @@ impl FrameSource for Slot {
     }
 
     fn take_latest(&self, out: &mut CompositeFrame) -> bool {
-        loop {
+        for _ in 0..TRIES {
             let first = self.seq.load(Ordering::Acquire);
             if first == 0 {
                 return false;
@@ -93,6 +96,7 @@ impl FrameSource for Slot {
             }
             std::hint::spin_loop();
         }
+        false
     }
 
     fn resized(&self, size: PixelSize) {
@@ -121,6 +125,7 @@ fn encode(frame: &CompositeFrame, out: &mut [u64; FRAME_WORDS]) {
     out[2] = frame
         .cursor
         .map_or(NO_CURSOR, |(x, y)| pack(x as u32, y as u32));
+    out[3] = frame.unloads;
     let quads = out[HEADER_WORDS..].as_chunks_mut::<QUAD_WORDS>().0;
     for (words, quad) in quads.iter_mut().zip(&frame.quads) {
         let Some(quad) = quad else {
@@ -144,6 +149,7 @@ fn decode(words: &[u64; FRAME_WORDS], out: &mut CompositeFrame) {
     let (width, height) = unpack(words[0]);
     *out = CompositeFrame::new(PixelSize::new(width, height));
     out.epoch = words[1];
+    out.unloads = words[3];
     out.cursor = (words[2] != NO_CURSOR).then(|| {
         let (x, y) = unpack(words[2]);
         (x as i32, y as i32)
@@ -210,12 +216,17 @@ mod tests {
         let slot = Slot::new();
         let mut out = CompositeFrame::default();
         assert!(!slot.take_latest(&mut out) && !slot.has_content());
+        // A publish that never ends, as of a writer that does not get to run.
+        slot.seq.store(1, Ordering::Release);
+        assert!(!slot.take_latest(&mut out));
+        slot.seq.store(0, Ordering::Release);
         for epoch in [7, 5] {
             slot.drawn(epoch);
         }
         assert_eq!(slot.drawn_epoch(), 7, "no report takes one back");
 
         let mut frame = CompositeFrame::new(PixelSize::new(1280, 720));
+        frame.unloads = 3;
         frame.quads[2] = Some(quad(9, AlphaMode::Straight));
         frame.quads[MAX_QUADS - 1] = Some(quad(2, AlphaMode::Premultiplied));
         for epoch in 1..100 {

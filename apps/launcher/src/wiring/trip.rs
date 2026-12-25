@@ -144,6 +144,9 @@ impl Shell {
             }
             _ => return self.trouble(Problem::NoLayer, "", layer.root.to_string()),
         }
+        if self.refuses_without_prefix() {
+            return;
+        }
         if !app.get_has_game() {
             return self.trouble(Problem::NoGame, "", String::new());
         }

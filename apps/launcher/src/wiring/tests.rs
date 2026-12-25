@@ -409,6 +409,37 @@ fn a_copy_of_sixm_goes_after_the_question() {
     assert_eq!(app.get_screen(), Screen::Home);
 }
 
+/// As on Linux, where no prefix of a layer is known: the layer is found, nothing goes into it, and the
+/// user hears why.
+#[test]
+fn without_a_prefix_a_layer_is_shown_and_left_alone() {
+    let folder = folder("prefix");
+    let root = layer(&folder);
+    let (app, _window) = open();
+    let mut places = places(&folder);
+    places.environment.local_appdata = PathBuf::new();
+    let shell = Shell::new(&app, places);
+    shell.look_into(root.clone());
+    shell.finish_jobs();
+    assert_eq!(app.get_layer().root, text(&root));
+
+    app.invoke_connect("play.example.net".into());
+    let trouble = app.get_trouble();
+    assert_eq!(trouble.problem, Problem::NotLinuxRelease);
+    assert_eq!(trouble.details, text(&root));
+    assert!(!app.get_is_travelling());
+
+    fs::create_dir(root.join("linux")).expect("a folder");
+    fs::write(root.join("README-LINUX.txt"), "").expect("a file");
+    app.set_trouble(Trouble::default());
+    app.invoke_connect("play.example.net".into());
+    assert_eq!(app.get_trouble().problem, Problem::NoProton);
+    // Neither does an update put a client into it.
+    app.set_trouble(Trouble::default());
+    app.invoke_update();
+    assert_eq!(app.get_trouble().problem, Problem::NoProton);
+}
+
 /// Without a layer there are still the links and the sign-in to take away.
 #[test]
 fn removing_sixm_needs_no_layer() {
@@ -552,6 +583,36 @@ fn the_launcher_installs_and_renews_the_client() {
     shell.finish_jobs();
     assert_eq!(app.get_trouble().problem, Problem::UpdateRefused);
     assert_eq!(saved(&folder).updates.last_sequence_stable, 3);
+}
+
+/// As on Linux before a layer is set up: the launcher is renewed all the same.
+#[test]
+fn a_launcher_without_a_layer_is_renewed_too() {
+    let folder = folder("no-layer");
+    fs::create_dir_all(folder.join("AppData").join("larp")).expect("folders");
+    let (app, _window) = open();
+    let new = b"the new launcher";
+    let server = Server::default();
+    *server.launcher.lock().expect("no panic") = Some(format!(
+        "min_version = \"9.0.0\"\n[[launcher.platform]]\ntarget = \"{}\"\nfile = \"launcher\"\n\
+         sha256 = \"{}\"\nsize = {}\n",
+        update::TARGET,
+        sixm_layers::FileDigest::of(new),
+        new.len()
+    ));
+    server.offer(1, ("9.0.0", &common::dll("SixM", "9.0.0")), None);
+    server.put("launcher", new);
+    let (shell, _server) = with_server(&app, &folder, server);
+    shell.change(|it| it.layer = None);
+
+    app.invoke_look_for_updates();
+    shell.finish_jobs();
+    app.invoke_update();
+    assert_eq!(app.get_ask().question, Question::Launcher);
+    app.invoke_agreed(app.get_ask());
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::None);
+    assert!(folder.join("updates").join("began").exists());
 }
 
 #[test]

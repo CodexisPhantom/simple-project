@@ -81,6 +81,12 @@ impl fmt::Display for FingerprintDigest {
     }
 }
 
+/// Whether `root` is the release of a layer for Linux, which runs it with Proton: it has its
+/// scripts in `linux/` and a `README-LINUX.txt` (launcher.md §12).
+pub fn is_linux_release(root: &Path) -> bool {
+    root.join("linux").is_dir() && root.join("README-LINUX.txt").is_file()
+}
+
 /// Fingerprint `root` and apply the one-unique-match rule.
 pub fn detect(root: &Path, _env: &Environment) -> Detection {
     let candidates: Vec<&LayerProfile> = all_profiles()

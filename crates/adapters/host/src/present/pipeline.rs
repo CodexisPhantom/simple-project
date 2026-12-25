@@ -6,9 +6,10 @@
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use sixm_ui::{AlphaMode, CompositeFrame, PixelRect, UvRect};
+use sixm_ui::{AlphaMode, CompositeFrame, FrameQuad, PixelRect, TextureCache, UvRect};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, ID3DBlob};
@@ -23,8 +24,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_FENCE_FLAG_NONE, D3D12_FILL_MODE_SOLID, D3D12_FILTER_MIN_MAG_MIP_LINEAR,
     D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_HEAP_FLAG_NONE,
     D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD,
-    D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED, D3D12_INPUT_LAYOUT_DESC, D3D12_LOGIC_OP_NOOP,
-    D3D12_PIPELINE_STATE_FLAG_NONE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED, D3D12_INPUT_ELEMENT_DESC, D3D12_INPUT_LAYOUT_DESC,
+    D3D12_LOGIC_OP_NOOP, D3D12_PIPELINE_STATE_FLAG_NONE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, D3D12_RASTERIZER_DESC, D3D12_RENDER_TARGET_BLEND_DESC,
     D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_FLAG_NONE,
     D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -34,20 +35,26 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_ROOT_CONSTANTS, D3D12_ROOT_DESCRIPTOR_TABLE,
     D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_0, D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
     D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, D3D12_ROOT_SIGNATURE_DESC,
-    D3D12_ROOT_SIGNATURE_FLAG_NONE, D3D12_SHADER_BYTECODE, D3D12_SHADER_RESOURCE_VIEW_DESC,
-    D3D12_SHADER_VISIBILITY_ALL, D3D12_SHADER_VISIBILITY_PIXEL, D3D12_SRV_DIMENSION_TEXTURE2D,
-    D3D12_STATIC_SAMPLER_DESC, D3D12_STREAM_OUTPUT_DESC, D3D12_SUBRESOURCE_FOOTPRINT,
-    D3D12_TEX2D_SRV, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_COPY_LOCATION,
-    D3D12_TEXTURE_COPY_LOCATION_0, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-    D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-    D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_VIEWPORT, D3D12SerializeRootSignature,
-    ID3D12CommandAllocator, ID3D12CommandList, ID3D12DescriptorHeap, ID3D12Device, ID3D12Fence,
-    ID3D12GraphicsCommandList, ID3D12PipelineState, ID3D12Resource, ID3D12RootSignature,
+    D3D12_ROOT_SIGNATURE_FLAG_NONE, D3D12_ROOT_SIGNATURE_FLAGS, D3D12_SHADER_BYTECODE,
+    D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_VISIBILITY_ALL, D3D12_SHADER_VISIBILITY_PIXEL,
+    D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_STATIC_SAMPLER_DESC, D3D12_STREAM_OUTPUT_DESC,
+    D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEX2D_SRV, D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+    D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
+    D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+    D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_VIEWPORT,
+    D3D12SerializeRootSignature, ID3D12CommandAllocator, ID3D12CommandList, ID3D12DescriptorHeap,
+    ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList, ID3D12PipelineState, ID3D12Resource,
+    ID3D12RootSignature,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::core::{Interface, PCSTR};
+
+#[cfg(feature = "dev-tools")]
+use super::dev_tools;
+use super::texture;
+use crate::metrics;
 
 const SHADER: &str = r#"
 cbuffer Quad : register(b0) {
@@ -189,7 +196,7 @@ pub(crate) fn parse_bmp(bytes: &[u8]) -> Result<TextureData, String> {
     })
 }
 
-fn compile_shader(source: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>, String> {
+pub(super) fn compile_shader(source: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>, String> {
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     // SAFETY: source and names live through the call; both out pointers are
@@ -254,7 +261,10 @@ fn blend_desc(alpha: AlphaMode) -> D3D12_BLEND_DESC {
     }
 }
 
-fn create_root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> {
+pub(super) fn create_root_signature(
+    device: &ID3D12Device,
+    flags: D3D12_ROOT_SIGNATURE_FLAGS,
+) -> Result<ID3D12RootSignature, String> {
     let ranges = [D3D12_DESCRIPTOR_RANGE {
         RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
         NumDescriptors: 1,
@@ -303,7 +313,7 @@ fn create_root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, S
         pParameters: params.as_ptr(),
         NumStaticSamplers: 1,
         pStaticSamplers: &sampler,
-        Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+        Flags: flags,
     };
     // SAFETY: `desc` points at live params, range and sampler; the serialized
     // blob is consumed completely before it is dropped.
@@ -320,13 +330,14 @@ fn create_root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, S
     }
 }
 
-fn create_pipeline_state(
+pub(super) fn create_pipeline_state(
     device: &ID3D12Device,
     root: &ID3D12RootSignature,
     vs: &[u8],
     ps: &[u8],
     format: DXGI_FORMAT,
     alpha: AlphaMode,
+    layout: &[D3D12_INPUT_ELEMENT_DESC],
 ) -> Result<ID3D12PipelineState, String> {
     let mut rtv_formats = [DXGI_FORMAT_UNKNOWN; 8];
     rtv_formats[0] = format;
@@ -361,7 +372,10 @@ fn create_pipeline_state(
             BackFace: D3D12_DEPTH_STENCILOP_DESC::default(),
             ..Default::default()
         },
-        InputLayout: D3D12_INPUT_LAYOUT_DESC::default(),
+        InputLayout: D3D12_INPUT_LAYOUT_DESC {
+            pInputElementDescs: layout.as_ptr(),
+            NumElements: layout.len() as u32,
+        },
         IBStripCutValue: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
         PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
         NumRenderTargets: 1,
@@ -393,14 +407,14 @@ struct CommandSlot {
 }
 
 /// A texture of our own: uploaded with the first list that is recorded, and kept.
-struct Builtin {
+pub(super) struct Builtin {
     texture: ID3D12Resource,
     upload: ID3D12Resource,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 }
 
 impl Builtin {
-    fn new(
+    pub(super) fn new(
         device: &ID3D12Device,
         texture: &TextureData,
         descriptor: D3D12_CPU_DESCRIPTOR_HANDLE,
@@ -534,7 +548,7 @@ impl Builtin {
 
     /// # Safety
     /// `list` is open, and `self` is kept until it has run.
-    unsafe fn upload(&self, list: &ID3D12GraphicsCommandList) {
+    pub(super) unsafe fn upload(&self, list: &ID3D12GraphicsCommandList) {
         // SAFETY: bit-copying each live interface pointer into a `ManuallyDrop` lets the copy
         // locations borrow them for the call without a spurious AddRef or Release.
         let texture_ref = unsafe { std::ptr::read(&self.texture) };
@@ -610,6 +624,18 @@ fn cursor_data() -> TextureData {
     }
 }
 
+/// Counts a picture that did not open, and says why the first time.
+fn refused(device: &ID3D12Device, error: &str) {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    metrics::record_texture_refusal();
+    if !SAID.swap(true, Ordering::Relaxed) {
+        // SAFETY: the device is live.
+        let luid = unsafe { device.GetAdapterLuid() };
+        let adapter = format!("{:08x}:{:08x}", luid.HighPart, luid.LowPart);
+        tracing::warn!(%adapter, %error, "the picture of a page does not open; it is not shown");
+    }
+}
+
 /// The quad pipeline and its command list ring for one swap chain state.
 pub(crate) struct QuadPipeline {
     root: ID3D12RootSignature,
@@ -617,12 +643,20 @@ pub(crate) struct QuadPipeline {
     srv_heap: ID3D12DescriptorHeap,
     srv_gpu: D3D12_GPU_DESCRIPTOR_HANDLE,
     srv_step: u64,
+    srv_cpu: D3D12_CPU_DESCRIPTOR_HANDLE,
+    device: ID3D12Device,
+    /// What pages share and is open, with views in the places after the built-in ones.
+    pub(super) pages: TextureCache<ID3D12Resource>,
+    /// How many times a page was unloaded when the pictures were last let go.
+    unloads: u64,
     builtins: [Builtin; 2],
     needs_upload: bool,
     fence: ID3D12Fence,
     fence_value: u64,
     drawn: u64,
     slots: Vec<CommandSlot>,
+    #[cfg(feature = "dev-tools")]
+    overlay: dev_tools::Pass,
 }
 
 impl QuadPipeline {
@@ -641,10 +675,10 @@ impl QuadPipeline {
             windows::core::s!("PSMain"),
             windows::core::s!("ps_5_0"),
         )?;
-        let root = create_root_signature(device)?;
-        let premultiplied =
-            create_pipeline_state(device, &root, &vs, &ps, format, AlphaMode::Premultiplied)?;
-        let straight = create_pipeline_state(device, &root, &vs, &ps, format, AlphaMode::Straight)?;
+        let root = create_root_signature(device, D3D12_ROOT_SIGNATURE_FLAG_NONE)?;
+        let state = |alpha| create_pipeline_state(device, &root, &vs, &ps, format, alpha, &[]);
+        let premultiplied = state(AlphaMode::Premultiplied)?;
+        let straight = state(AlphaMode::Straight)?;
 
         // SAFETY: the device is live and the heap description is valid.
         let srv_heap: ID3D12DescriptorHeap = unsafe {
@@ -719,12 +753,18 @@ impl QuadPipeline {
             srv_heap,
             srv_gpu,
             srv_step: u64::from(step),
+            srv_cpu,
+            device: device.clone(),
+            pages: TextureCache::new(TEST_SLOT + 1..DESCRIPTORS),
+            unloads: 0,
             builtins,
             needs_upload: true,
             fence,
             fence_value: 0,
             drawn: 0,
             slots,
+            #[cfg(feature = "dev-tools")]
+            overlay: dev_tools::Pass::new(format),
         })
     }
 
@@ -744,6 +784,13 @@ impl QuadPipeline {
         if completed == u64::MAX {
             return Err("fence completed value is u64::MAX (D3D12 device removed)".to_owned());
         }
+        // shortcut: the pictures of pages that are gone stay open until the next draw; the gate in
+        // front of this would have to lock the state for a present with nothing to draw otherwise.
+        if self.unloads != frame.unloads {
+            self.unloads = frame.unloads;
+            self.pages.clear();
+        }
+        self.pages.recycle(completed);
         // Before a slot is used again and forgets what it drew.
         for slot in &self.slots {
             if slot.fence_value != 0 && slot.fence_value <= completed {
@@ -803,6 +850,27 @@ impl QuadPipeline {
         slot.fence_value = self.fence_value;
         self.slots.push(slot);
         Ok(true)
+    }
+
+    /// The place of the view of a page's picture, opened if it is not yet.
+    fn open_page(&mut self, quad: &FrameQuad, handle: u32) -> Option<u32> {
+        let (device, start, step) = (&self.device, self.srv_cpu.ptr, self.srv_step);
+        // What the list that is being recorded signals.
+        let fence = self.fence_value.saturating_add(1);
+        self.pages
+            .slot(quad.page, quad.paint.texture, fence, |slot| {
+                let view = D3D12_CPU_DESCRIPTOR_HANDLE {
+                    ptr: start + (u64::from(slot) * step) as usize,
+                };
+                texture::open(device, handle, view)
+                    .inspect_err(|error| refused(device, error))
+                    .ok()
+            })
+    }
+
+    /// Lets every picture go; what a page shows is opened again by the next draw.
+    pub(crate) fn drop_pictures(&mut self) {
+        self.pages.clear();
     }
 
     /// The newest frame epoch whose list the GPU is known to have run.
@@ -865,20 +933,15 @@ impl QuadPipeline {
         }
 
         for quad in frame.visible_quads() {
-            // Handle 0 is the test picture. What a page shares is opened by the texture cache (#154),
-            // and until then there is nothing to draw of it.
-            if quad.paint.handle == 0 {
+            // Handle 0 is the test picture.
+            let slot = match quad.paint.handle {
+                0 => Some(TEST_SLOT),
+                handle => self.open_page(quad, handle),
+            };
+            if let Some(slot) = slot {
+                let size = (width, height);
                 // SAFETY: the list is set up above and the slot holds a texture.
-                unsafe {
-                    self.quad(
-                        list,
-                        quad.dst,
-                        quad.src,
-                        quad.alpha,
-                        TEST_SLOT,
-                        (width, height),
-                    )
-                };
+                unsafe { self.quad(list, quad.dst, quad.src, quad.alpha, slot, size) };
             }
         }
         if let Some((x, y)) = frame.cursor {
@@ -895,6 +958,19 @@ impl QuadPipeline {
                     (width, height),
                 );
             }
+        }
+
+        // Over the pages and the pointer, so that no page hides it.
+        #[cfg(feature = "dev-tools")]
+        // SAFETY: the target and the viewport are set, this list signals the next fence value, and
+        // the pipeline keeps the overlay until it has run.
+        unsafe {
+            let fences = (
+                self.fence.GetCompletedValue(),
+                self.fence_value.saturating_add(1),
+            );
+            self.overlay
+                .record(&self.device, list, (width, height), fences);
         }
 
         let to_present = transition_barrier(

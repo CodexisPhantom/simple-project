@@ -86,6 +86,8 @@ jobs:
             cp "target/$TARGET/release/sixm-launcher.exe" "files/sixm-launcher-$version-windows-x64.exe"
           else
             cp "target/$TARGET/release/sixm-launcher" "files/sixm-launcher-$version-linux-x64"
+            # The download for a new player. The manifest names the program alone, for updates.
+            ops/linux/launcher/package.sh "files/sixm-launcher-$version-linux-x64" files
           fi
       - uses: actions/upload-artifact@v4
         with:

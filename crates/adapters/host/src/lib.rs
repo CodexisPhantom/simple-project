@@ -22,7 +22,7 @@
 //! `crash::raise_access_violation`, `detour::install`,
 //! `image::{discover, select_candidate}`,
 //! `input::{install, capture, release, captured, subscribe, producer}`,
-//! `present::set_overlay_visible`, `present::game_adapter`, `profile::{HostProfile, detect, active}` and
+//! `present::{attach_frame_source, game_adapter, set_overlay_visible}`, `profile::{HostProfile, detect, active}` and
 //! `status::{ClientStatus, Phase, LoaderState}`. The spike modules are behind the default-on
 //! `spike` cargo feature and are deleted at M1 exit (M1-013).
 

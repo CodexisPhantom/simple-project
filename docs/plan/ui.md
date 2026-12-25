@@ -160,16 +160,17 @@ creation, the back-buffer views, and the UI pipeline objects. The composite runs
 
 1. Read the latest `CompositeFrame` from the lock-free single slot. If none, or no page is visible,
    call the original `Present` immediately — the hidden-UI path costs one atomic load.
-2. For each quad whose `TextureToken` is not in the cache, open it on the game's device
-   (`ID3D12Device::OpenSharedHandle`), take a descriptor-heap slot and record the entry (LRU, at most
-   `2 * max_pages` = 8 entries, initial, tune in spike 8). A token already open is a lookup, so the
-   repeated cost is one hash lookup per quad, and the open happens once per paint at most.
-3. Synchronize with CEF's GPU process once per new paint, never per displayed frame. Initial model:
-   the handle is a keyed-mutex NT handle; the present path calls `AcquireSync(key, timeout = 0)` for
-   the new paint, and `sixm-host`'s worker thread calls `ReleaseSync(key)` once the composite fence
-   for that paint has passed. A timed-out acquire keeps the previous paint — one paint of latency —
-   instead of blocking the game thread. Spike 8 settles whether the handle is keyed and whether a
-   fence is exposed instead; the module boundary does not change either way.
+2. For each quad whose `TextureToken` is not open, open it on the game's device
+   (`ID3D12Device::OpenSharedHandle`) and check it. Its maker is another process that the game does
+   not trust, so only a 2D texture of BGRA8 or RGBA8 passes, with one mip, one layer and one sample,
+   at most 16384 a side and 7680 x 4320 pixels. What fails is counted, logged once with the adapter
+   and the error, not drawn and not tried again. Open at once are two pictures of a page and eight in
+   all; the one drawn longest ago makes room and is closed once the composite fence has passed its
+   last list. All are let go when a page is unloaded and when the back buffers are resized. The
+   browser must make its textures on the adapter of the game's device
+   (`sixm_host::present::game_adapter`).
+3. Nothing is locked and nothing is waited for; who may write a texture when is the release protocol
+   of §3. A helper that writes into one anyway can show a half-new picture, nothing worse.
 4. Build one command list: transition the back buffer `PRESENT → RENDER_TARGET`, draw one quad per
    visible page in z-order with a scissor per quad, optionally draw the cursor quad last (§7),
    transition back to `PRESENT`. Execute on the recorded queue; the original `Present` is always
@@ -599,6 +600,12 @@ mesh is uploaded into our own upload heap and drawn by a triangle pipeline next 
 pipeline; it creates no device and no window, because
 [ADR-0019](decisions/0019-present-hook.md) forbids a device created before the layer's.
 
+In a build with the feature, `SIXM_OVERLAY=1` shows a panel at the top left, over the pages and the
+pointer: the composite cost of the last second with its counters (B2), and every metric of the client
+as its metrics line last had it. Its own pass is `sixm_client_overlay_cost_us`. The font is one of
+Windows (Consolas, else Arial or Segoe UI), read when the overlay is made: none is shipped, so no font
+licence comes with the client. Nothing in it takes input.
+
 **Proton** (Q6, R6): the loader, quinn and the present hook are expected to work; whether CEF's
 sandbox starts under Wine, and whether its shared textures can be opened on vkd3d-proton's device, is
 not known. Without the sandbox there are no pages (§8). M1 spike 12 repeats spike 8's
@@ -695,12 +702,14 @@ crates/core/ui/
     bridge/route.rs     the callbacks that wait, their timeout, and reply construction
     surface.rs      UiService: the facade sixm-client-core talks to
     slot.rs         the lock-free single slot between UiService and the present thread
+    texture_cache.rs  which pictures of pages are open: two of a page, eight in all
   tests/
     lifecycle.rs    state machine against a mock backend
     bridge.rs       envelope and limit behaviour
   benches/
     bridge.rs       envelope validation and framing cost
     composite_frame.rs  building a CompositeFrame from page state
+    texture_cache.rs    bookkeeping of one picture, at most 5 us
 ```
 
 `crates/adapters/ui-cef` — package `sixm-ui-cef`, adapter layer, unsafe allowed with `// SAFETY:`:
@@ -743,7 +752,7 @@ crates/adapters/host/src/
                         ResizeBuffers/ResizeBuffers1, per-swap-chain registry, call-through
   present/swap_chain.rs PresentState: device, queue, hwnd, back buffers, retirement
   present/pipeline.rs   root signature, quad and cursor PSOs, sampler, descriptor heap
-  present/texture.rs    shared-texture cache: OpenSharedHandle, fence, LRU close
+  present/texture.rs    opens and checks what a page shares
   present/composite.rs  command list: barriers, one quad per visible page, cursor
   present/dev_tools.rs  egui mesh upload and triangle pipeline (feature `dev-tools`)
   input.rs              detours on the game's key/mouse polling, capture switch
@@ -840,15 +849,16 @@ impl UiBackend for CefBackend { /* the trait above */ }
 
 // crates/adapters/host/src/present.rs
 pub(crate) fn install_create_detour() -> Result<()>;
-pub(crate) fn attach_frame_source(source: Arc<dyn FrameSource>) -> Result<()>;
+// Once: the client attaches what `ClientScripts::show_pages_with` returns.
+pub fn attach_frame_source(source: Arc<dyn FrameSource>) -> Result<()>;
 pub(crate) fn state_for(swap_chain: *mut c_void) -> Option<Arc<PresentState>>;
 // The adapter (LUID, high part above) of the game's device, once a swap chain of its window was
 // made. The client hands it to the browser, whose textures open only if made on that adapter.
 pub fn game_adapter() -> Option<u64>;
 
 // crates/adapters/host/src/present/texture.rs
-pub(crate) fn open(&mut self, device: &ID3D12Device, token: TextureToken, size: PixelSize) -> Result<Slot>;
-pub(crate) fn recycle_completed(&mut self, fence: &ID3D12Fence, completed: u64) -> Result<usize>;
+// Opens a picture, checks it and writes its view; which are open is `sixm_ui::TextureCache`.
+pub(super) fn open(device: &ID3D12Device, handle: u32, view: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resource, String>;
 
 // crates/adapters/host/src/input/capture.rs
 pub(crate) fn set_capture(captured: bool) -> Result<()>;
@@ -1031,14 +1041,14 @@ counted in §8.
 
 ## Open questions
 
-1. Does `OnAcceleratedPaint`'s shared handle open on the game's D3D12 device when CEF's GPU process
-   and the game pick the same adapter, and what does `OpenSharedHandle` require (cross-adapter flag,
-   shared heap, format)? Spike 8.
-2. Is the handle a keyed-mutex NT handle, or does CEF expose a fence for it, and what is the lifetime
-   contract — is the handle valid until the next paint, until an explicit release, or until the
-   browser is destroyed? Spike 8. The current design assumes "one paint, one acquire with zero
-   timeout, release after our fence", which tolerates a one-paint lag but not a handle reused under
-   an open resource.
+1. Does a texture of the helper open on the game's D3D12 device with a real driver and on
+   vkd3d-proton? The helper shares its own textures (`SHARED_NTHANDLE | SHARED`, no keyed mutex), made
+   on the game's adapter. Microsoft does not say that D3D12 opens these. On WARP (Windows Server
+   2025), with D3D11 in one process and D3D12 in another, it does, and reads what was drawn; with a
+   keyed mutex it did too. WARP on both sides settles nothing for a real GPU: the first run in the
+   game does.
+2. Answered by the helper (#476): the textures are its own, so their handles live as long as it says,
+   and it writes into one again only after `release_texture` (§4).
 3. Is CEF's OSR shared texture premultiplied or straight alpha, and does it depend on the page's
    `background-color`? Spike 8; both blend states exist, so this only picks a default.
 4. Does one browser with cross-origin iframes under `--site-per-process` give one renderer per

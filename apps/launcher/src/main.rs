@@ -76,8 +76,22 @@ fn main() -> ExitCode {
     if matches!(place, Ok(None)) {
         return hand_over(&folder, &link.unwrap_or_default());
     }
+    #[cfg(unix)]
+    if let Ok(program) = std::env::current_exe() {
+        update_apply::forget_old(&program);
+    }
     match wiring::run(link.as_deref()) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            // A new launcher takes this process over, and what is not written by then is lost.
+            drop(log);
+            match update_apply::finish() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(reason) => {
+                    eprintln!("error: {reason}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Err(error) => {
             tracing::error!(%error, "the launcher ends");
             eprintln!("error: {error}");

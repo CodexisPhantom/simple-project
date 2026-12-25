@@ -14,7 +14,9 @@ use sixm_proto::ControlMessage;
 use sixm_scripting::{Config, LuaHost, TickReport};
 use sixm_security::ResourceId;
 use sixm_telemetry::Clock;
-use sixm_ui::{CallbackError, CefInstallInfo, CssRect, PageId, UiBackend, UiConfig, UiService};
+use sixm_ui::{
+    CallbackError, CefInstallInfo, CssRect, FrameSource, PageId, UiBackend, UiConfig, UiService,
+};
 
 use crate::frame::ClientFrame;
 use crate::metrics::ClientMetrics;
@@ -60,18 +62,20 @@ impl ClientScripts {
 
     /// Shows the pages of resources with `backend`, each in all of `area`. The backend starts from
     /// `install` when the first script uses its page. Without one a script is
-    /// told that there are none.
+    /// told that there are none. Returns what the present hook draws the pages from.
     pub fn show_pages_with(
         &mut self,
         backend: Box<dyn UiBackend>,
         config: &UiConfig,
         install: Option<CefInstallInfo>,
         area: CssRect,
-    ) {
+    ) -> Arc<dyn FrameSource> {
         let clock = Arc::clone(&self.clock);
         let mut service = UiService::new(backend, config.clone(), install, area);
         service.set_input_router(Box::new(pages::Hook(Arc::clone(&self.game))));
+        let frames = service.frame_source();
         *self.api.pages() = Some(Pages::new(service, clock));
+        frames
     }
 
     /// Takes what a page posted to `https://<host>/__callback/<name>`. Its script runs in the next

@@ -260,8 +260,12 @@ export enum Problem {
     launcher-too-old,
     // The bundle for the pages of servers is broken, and there is no new one.
     no-pages,
-    // The helper could not replace the launcher.
+    // The launcher could not be replaced.
     launcher-stays,
+    // On Linux, where no layer can be installed into or started yet: its release for Linux, and
+    // any other.
+    no-proton,
+    not-linux-release,
 }
 
 export struct Trouble {
