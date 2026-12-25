@@ -40,8 +40,8 @@ reports_dir = "/var/lib/sixm-services/reports"
 # argon2_iterations = 3
 # argon2_parallelism = 1
 
-# Signs sessions and join tickets. Keep two copies of it offline; it is in no backup on purpose. Start at
-# 2: 1 was a test key that servers carried, and a server keeps the key it has for a kid.
+# Signs sessions and join tickets. Keep two copies of it offline; it is in no backup on purpose. Keep the 2
+# for the first key and count up for each new one; a number is never used again.
 [[services.signing_keys]]
 kid = 2
 secret = "@SIGNING_KEY@"
