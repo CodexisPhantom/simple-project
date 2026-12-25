@@ -388,14 +388,7 @@ fn parse_ui_page(table: &toml::Table, name: &ResourceName) -> Result<Option<Utf8
 
 fn validate_ui_page_name(name: &ResourceName) -> Result<()> {
     let value = name.as_str();
-    let valid = (1..=63).contains(&value.len())
-        && !value.starts_with('-')
-        && !value.ends_with('-')
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        && value != "app";
-    if !valid {
+    if !sixm_ui::is_valid_resource_name(value) {
         return Err(invalid_key(
             "ui_page",
             format!(
