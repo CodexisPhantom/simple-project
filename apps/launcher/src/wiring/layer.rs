@@ -8,8 +8,8 @@ use sixm_layers::detect::{candidate_roots, digest, is_linux_release, revalidate}
 use sixm_layers::profile::profile;
 use sixm_layers::scan::scan;
 use sixm_layers::{
-    Detection, Environment, LayerProfile, LayerRecord, ModsFolders, Revalidation, ScanLimits,
-    find_executable, resolve_folders,
+    ClientFiles, Detection, Environment, LayerProfile, LayerRecord, ModsFolders, Revalidation,
+    ScanLimits, find_executable, resolve_folders,
 };
 
 use super::{Shell, list};
@@ -214,6 +214,10 @@ impl Shell {
         let Some(layer) = layer else {
             return false;
         };
+        // A layer that takes the Linux client is a Linux program itself.
+        if profile(layer.id).client == ClientFiles::Pengvin {
+            return false;
+        }
         let problem = if is_linux_release(&layer.root) {
             Problem::NoProton
         } else {

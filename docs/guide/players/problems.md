@@ -11,19 +11,22 @@ send it to somebody who helps you. This page lists the messages.
 | Choose a layer first | No layer is chosen. | [Set up](setup.md) the launcher. |
 | (your layer) cannot load SixM | This layer has no mods folder. | Use [a layer that works](layers.md). |
 | The game is not where it should be | The game was moved or removed. | Choose its folder again in Settings. |
-| Your settings cannot be saved | Windows does not let the launcher write its file. | Check who may write to `%LOCALAPPDATA%\SixM`. |
+| Your settings cannot be saved | The system does not let the launcher write its file. | Check who may write to `%LOCALAPPDATA%\SixM`, on Linux to `~/.local/state/sixm`. |
 
 ## Starting the game
 
 | The launcher says | Why | What to do |
 |---|---|---|
-| SixM is not installed in this layer | `sixm-client.dll` is not in the mods folder. | Press **Install** on Home, or copy the file into the folder shown. |
+| SixM is not installed in this layer | `sixm-client.dll` is not in the mods folder. With PengVIn, the mod in the folder `sixm` is not there. | Press **Install** on Home, or copy the file into the folder shown. |
 | (your layer) is still running | A second game cannot start, and files cannot be replaced, while it runs. | Close it, then try again. |
 | Another copy of SixM is in the way | The layer would load an older copy first. | Remove that copy in [Diagnostics](reports.md). |
 | Mods are switched off | A system variable tells the layer to load no mods. | Remove the variable that is named, and start the launcher again. **Start anyway** runs the game without SixM. |
-| The mods folder cannot be written | Windows does not let the launcher write there. | Check who may write to the folder. |
-| (your layer) did not start | Windows could not run the program. | Start the layer once by hand and read what it says. |
+| The mods folder cannot be written | The system does not let the launcher write there. | Check who may write to the folder. |
+| (your layer) did not start | The system could not run the program. | Start the layer once by hand and read what it says. |
 | SixM did not load | The layer ran without loading SixM. | Press **Export a report** and send it to whoever helps you. |
+| PengVIn ran without SixM | Its mod was not loaded, or could not read which server to go to. | In PengVIn, check that mods are on, that `sixm` is one of them, and that its mods folder is the one shown. Then start again from the launcher. |
+| PengVIn took too long to start | The address of a start counts for two minutes, and the mod was loaded later. | Close the game, then start again from the launcher. |
+| A file of yours cannot be read | SixM leaves the file as it is, and does not start on it. | Repair or remove the file shown, then try again. |
 | The game did not come up | SixM waited, but the layer never opened the game. | Export a report. |
 | The game closed on the way | It ended before it reached the server. | Start again. If it closes again, export a report. |
 | This version of the game is not supported | SixM only starts on versions of the game it was measured on. | Wait for an update of SixM, or use a supported version. |
@@ -48,10 +51,11 @@ send it to somebody who helps you. This page lists the messages.
 
 | The launcher says | Why | What to do |
 |---|---|---|
+| There is no SixM client for this | The update server offers none for your layer. Nothing was downloaded or changed. | Try again later, or use another [layer](layers.md). |
 | The update server does not answer | Your computer did not reach it. | Check your connection. |
 | The update was not installed | What arrived is not what SixM signed. | Try again later. If it stays, send the message to whoever helps you. |
 | This launcher is too old | The newest SixM needs a newer launcher. | Download the new launcher from where you got this one. |
 | The launcher was not updated | The new one could not take the place of the old one. | Try again. |
 | The page viewer needs a repair | The part that shows the menus of a server is broken. | Try again later. **Start anyway** plays without it; a server that needs its menus may not work. |
-| The report could not be written | Windows did not let the launcher write the file. | Free some space on the disk. |
+| The report could not be written | The system did not let the launcher write the file. | Free some space on the disk. |
 | The report was not sent | The SixM services did not take it. The file is still on your computer. | Try again later. |

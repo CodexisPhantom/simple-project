@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::error::LocateError;
-use crate::layer::{FolderKind, FolderSpec, LayerProfile};
+use crate::layer::{ClientFiles, FolderKind, FolderSpec, LayerProfile};
 
 /// The machine-specific paths folder resolution needs, injected rather than read from `std::env`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,8 +74,17 @@ pub fn prefix_path(prefix: &Path, path: &str) -> Option<PathBuf> {
 pub struct ModsFolders {
     /// Mods folders in loader order, first wins.
     pub folders: Vec<PathBuf>,
-    /// The folder `sixm-client.dll` is installed into (the documented per-user `larp\mods`).
+    /// The folder the client is installed into (for larp the documented per-user `larp\mods`).
     pub install: PathBuf,
+    /// Which client files go there.
+    pub client: ClientFiles,
+}
+
+impl ModsFolders {
+    /// The library of the client where it is installed.
+    pub fn library(&self) -> PathBuf {
+        self.install.join(self.client.library())
+    }
 }
 
 fn join_suffix(base: &Path, suffix: &str, sep: char) -> PathBuf {
@@ -192,6 +201,11 @@ pub fn resolve_folders(
         .filter(|value| !value.is_empty())
         // A relative one counts from where the layer runs, which is its root.
         .map(|value| root.join(value));
+    // PengVIn has its mods folder in a file of the player, not in a variable.
+    let named = match profile.client {
+        ClientFiles::Pengvin => pengvin_mods(env).map(|value| root.join(value)),
+        ClientFiles::Dll => named,
+    };
     let mut folders = Vec::with_capacity(profile.mods.folders.len());
     for (index, folder) in profile.mods.folders.iter().enumerate() {
         folders.push(match (&named, index) {
@@ -208,10 +222,32 @@ pub fn resolve_folders(
                 profile: profile.id.as_str(),
             })?;
     let install = match named {
+        // The package is a folder in the mods folder.
+        Some(named) if profile.client == ClientFiles::Pengvin => named.join("sixm"),
         Some(named) => named,
         None => resolve_spec(profile, install_spec, root, env)?,
     };
-    Ok(ModsFolders { folders, install })
+    Ok(ModsFolders {
+        folders,
+        install,
+        client: profile.client,
+    })
+}
+
+/// `title.mods` of the player's PengVIn config, with `~` for their home. None without one, and also
+/// for a file that PengVIn itself cannot read.
+fn pengvin_mods(env: &Environment) -> Option<PathBuf> {
+    let home = env.variables.get("HOME").map(PathBuf::from);
+    let config = env.variables.get("XDG_CONFIG_HOME").map(PathBuf::from);
+    let config = config.filter(|it| it.is_absolute());
+    let config = config.or_else(|| Some(home.as_ref()?.join(".config")))?;
+    let text = std::fs::read_to_string(config.join("PengVIn/config.toml")).ok()?;
+    let table: toml::Table = text.parse().ok()?;
+    let mods = table.get("title")?.get("mods")?.as_str()?;
+    match Path::new(mods).strip_prefix("~") {
+        Ok(rest) => Some(home?.join(rest)),
+        Err(_) => (!mods.is_empty()).then(|| PathBuf::from(mods)),
+    }
 }
 
 /// Every executable candidate for `profile` under `root`, in profile order.
