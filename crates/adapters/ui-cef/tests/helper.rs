@@ -153,6 +153,13 @@ fn collect(backend: &mut CefBackend, count: usize) -> Vec<UiEvent> {
     events
 }
 
+fn load_error(why: &str) -> UiEvent {
+    UiEvent::PageFailed {
+        page: PageId::HOST,
+        reason: PageFailure::LoadError(why.to_owned()),
+    }
+}
+
 fn failed_to_start(events: &[UiEvent]) -> bool {
     matches!(
         events,
@@ -468,7 +475,23 @@ fn a_helper_that_does_not_start_is_ended_after_ten_seconds() {
     });
     backend.start(&UiConfig::default(), None).unwrap();
     clock.advance(10_000_000);
-    assert!(failed_to_start(&next(&mut backend)));
+    assert_eq!(next(&mut backend), [load_error("it did not start in time")]);
+}
+
+#[test]
+fn without_the_adapter_of_the_game_the_reason_says_so() {
+    let launcher = Arc::new(Launcher {
+        script: Arc::new(|_, _| {}),
+        launched: AtomicUsize::new(0),
+    });
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let shared: Arc<dyn Clock> = clock.clone();
+    let mut backend = CefBackend::new(launcher.clone(), Arc::new(Package), || None, shared);
+    backend.start(&UiConfig::default(), None).unwrap();
+    clock.advance(10_000_000);
+    let unknown = load_error("the game's graphics adapter is unknown");
+    assert_eq!(next(&mut backend), [unknown]);
+    assert_eq!(launcher.launched.load(Ordering::SeqCst), 0);
 }
 
 #[test]

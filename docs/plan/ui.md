@@ -87,8 +87,9 @@ the FiveM table of [scripting.md](scripting.md).
   in the package is 404, so a page cannot read a resource's scripts or data unless declared.
 - `Content-Type` from an extension table (`.html`, `.css`, `.js`, `.mjs`, `.wasm`, `.json`, `.png`,
   `.jpg`, `.svg`, `.woff2`); unknown extensions are `application/octet-stream`.
-- Responses carry `Cache-Control: no-store` while the resource is in developer mode (hot reload,
-  D18) and `immutable` otherwise, since a package hash addresses its contents.
+- Every response carries `Cache-Control: no-store`. A URL does not name the version of its package,
+  so nothing kept under it may outlive the answer: not over a restart of the resource, not on another
+  server with a resource of the same name. The bytes are in memory anyway.
 - Every other scheme (`http`, `https` to a real host, `ftp`, …) is aborted before the socket layer.
   `data:`, `blob:` and `about:blank` are allowed. This is a default-deny policy (D7) and it is
   enforced by SixM, not by the layer: the layer's sandbox filters the *title's* imports only

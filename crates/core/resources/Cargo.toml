@@ -22,6 +22,7 @@ sixm-net = { path = "../net", version = "0.1.0" }
 sixm-proto = { path = "../proto", version = "0.1.0" }
 sixm-security = { path = "../security", version = "0.1.0" }
 sixm-telemetry = { path = "../telemetry", version = "0.1.0" }
+sixm-ui = { path = "../ui", version = "0.1.0" }
 
 [lints]
 workspace = true

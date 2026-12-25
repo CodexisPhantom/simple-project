@@ -485,7 +485,11 @@ impl UiBackend for CefBackend {
         if let Some(helper) = &self.helper {
             let now = self.clock.monotonic_us().0;
             let late = if !helper.is_loaded && now - helper.started.0 >= START_US {
-                Some("it did not start in time")
+                // No helper is started before the adapter is known.
+                Some(match (self.adapter)() {
+                    Some(_) => "it did not start in time",
+                    None => "the game's graphics adapter is unknown",
+                })
             } else if helper.is_loaded
                 // After a long frame of the game the queue is full, and the reader could not read.
                 && taken_now < QUEUE

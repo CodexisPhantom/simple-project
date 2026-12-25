@@ -41,6 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{IUnknown, Interface, w};
 
 use super::super::composite::{self, CompositeOutcome};
+use super::super::pipeline;
 use super::super::swap_chain::{PresentState, WindowFacts};
 use super::super::{
     CREATE_INSTALLED, CREATE_ORIGINAL, PRESENT_INSTALLED, REGISTRY, attach_frame_source,
@@ -543,6 +544,10 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     assert_eq!(REGISTRY.tracked(), 1);
     assert!(lock(&state).retired);
 
+    // The present above may still be running. Once the device is removed, nothing waits for it
+    // when its swap chain goes, and WARP then reads buffers that are freed.
+    gpu.flush();
+
     // A lost device: the composite fails and counts it, and the original Present runs and says so.
     let device: ID3D12Device5 = gpu.device.cast().expect("ID3D12Device5");
     // SAFETY: the device is our own.
@@ -558,6 +563,11 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
         "{result:?}"
     );
     assert!(metrics::window().counters_snapshot().composite_failures > failures);
+
+    // What we drew with is kept: a removed device's fence does not say that it was run.
+    let parked = pipeline::parked();
+    lock(&other_state).retire();
+    assert_eq!(pipeline::parked(), parked + 1);
 
     source.is_shown.store(false, Ordering::Relaxed);
     drop(other);
