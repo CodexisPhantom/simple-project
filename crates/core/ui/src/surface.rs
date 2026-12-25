@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 use sixm_telemetry::MonotonicUs;
 
-use crate::backend::{CefInstallInfo, CssRect, CssSize, PageFailure, Paint, UiBackend, UiEvent};
-use crate::bridge::{Bridge, CallbackError, Envelope, Reply};
+use crate::backend::{
+    CefInstallInfo, CssRect, CssSize, PageFailure, Paint, Payload, UiBackend, UiEvent,
+};
+use crate::bridge::{Bridge, CallbackError, ENVELOPE_VERSION, Envelope, Kind, Reply, reply};
 use crate::config::{CursorMode, UiConfig};
 use crate::error::Result;
 use crate::focus::{Focus, InputRouter};
@@ -17,7 +19,7 @@ use crate::frame::{
 };
 use crate::input::{Point, UiInput};
 use crate::lifecycle::{Lifecycle, Step, UiState};
-use crate::page::{PageDescriptor, PageId, UiPage};
+use crate::page::{CallbackName, PageDescriptor, PageId, UiPage};
 use crate::slot::Slot;
 use record::Record;
 
@@ -61,6 +63,16 @@ pub enum UiNotice {
     Unavailable(PageId, UiState),
 }
 
+/// A question that came through the backend and waits for its script.
+#[derive(Debug)]
+struct Asked {
+    page: PageId,
+    /// Its number in the bridge, which the script and the page see.
+    seq: u32,
+    /// The backend's own number, which the reply goes back under.
+    number: u32,
+}
+
 /// Far more than two textures for each of the pages that can be loaded at once.
 const MAX_RETIRED: usize = 64;
 
@@ -85,6 +97,7 @@ pub struct UiService {
     shows: u64,
     notices: Vec<UiNotice>,
     replies: Vec<Reply>,
+    asked: Vec<Asked>,
     events: Vec<UiEvent>,
     /// The frame the present hook draws.
     slot: Arc<Slot>,
@@ -117,6 +130,7 @@ impl UiService {
             shows: 0,
             notices: Vec::new(),
             replies: Vec::new(),
+            asked: Vec::new(),
             events: Vec::new(),
             slot: Arc::new(Slot::new()),
             epoch: 0,
@@ -490,12 +504,62 @@ impl UiService {
             UiEvent::Crashed { page: PageId::HOST } => self.host_crashed(now),
             UiEvent::PageFailed { page, reason } => self.fail_page(page, reason),
             UiEvent::Crashed { page } => self.page_crashed(page, now),
-            UiEvent::Callback { .. } => self.notices.push(UiNotice::Asked(event)),
+            UiEvent::Callback {
+                page,
+                seq,
+                name,
+                payload,
+            } => self.ask(page, seq, &name, &payload, now),
             UiEvent::FocusRenewed { page } => self.focus.renew(page, now),
             UiEvent::Painted { page, paint } => self.painted(page, paint),
             // The backend counts them.
             UiEvent::PageLoaded { .. } | UiEvent::CpuPaintDropped { .. } => {}
         }
+    }
+
+    /// A page asks through the backend, under the backend's `number`. The bridge decides whether
+    /// its script hears of it: what a page sends has no other way in.
+    fn ask(
+        &mut self,
+        page: PageId,
+        number: u32,
+        name: &CallbackName,
+        payload: &Payload,
+        now: MonotonicUs,
+    ) {
+        let record = self.records.iter().find(|it| it.page.id() == page);
+        // Its frame is gone, and the question with it.
+        let Some(record) = record.filter(|it| it.page.is_materialized()) else {
+            return;
+        };
+        let envelope = Envelope {
+            version: ENVELOPE_VERSION,
+            kind: Kind::Callback,
+            resource: record.page.resource(),
+            name: Some(name.as_str()),
+            payload: payload.as_bytes(),
+        };
+        match self.bridge.call(&envelope, now) {
+            Ok(event) => {
+                if let UiEvent::Callback { seq, .. } = event {
+                    self.asked.push(Asked { page, seq, number });
+                }
+                self.notices.push(UiNotice::Asked(event));
+            }
+            Err(error) => self.reply(page, number, &reply(0, Err(error))),
+        }
+    }
+
+    /// Forgets what the page of a frame that is gone has asked. Nobody reads an answer, and a new
+    /// browser may number its questions like the old one.
+    fn forget_asked(&mut self, page: PageId) {
+        let bridge = &mut self.bridge;
+        self.asked.retain(|it| {
+            if it.page == page {
+                bridge.complete(page, it.seq, Err(CallbackError::ResourceStopped));
+            }
+            it.page != page
+        });
     }
 
     /// The newest picture of a page is the one that is drawn, and every other one goes back to the
@@ -625,6 +689,7 @@ impl UiService {
         record.set_loaded(false);
         self.unloads += 1;
         let page = record.page.id();
+        self.forget_asked(page);
         self.lose_focus(page, FocusLoss::Revoked);
         if let Err(error) = self.backend.destroy_page(page) {
             tracing::warn!(%page, %error, "a page stays");
@@ -684,7 +749,9 @@ impl UiService {
         // The textures went with it, and a new browser may name its own like them.
         self.retired.clear();
         self.revoke_focus();
-        for record in &mut self.records {
+        for index in 0..self.records.len() {
+            self.forget_asked(self.records[index].page.id());
+            let record = &mut self.records[index];
             if record.page.is_materialized() {
                 record.set_loaded(false);
                 self.unloads += 1;
@@ -756,10 +823,19 @@ impl UiService {
     }
 
     fn answer(&mut self) {
-        for Reply { page, seq, body } in self.replies.drain(..) {
-            if let Err(error) = self.backend.reply(page, seq, &body) {
-                tracing::warn!(%page, seq, %error, "a page gets no answer");
-            }
+        for Reply { page, seq, body } in std::mem::take(&mut self.replies) {
+            // A question of the backend goes back under its number, one of `request` under the
+            // bridge's.
+            let mut asked = self.asked.iter();
+            let found = asked.position(|it| (it.page, it.seq) == (page, seq));
+            let number = found.map_or(seq, |index| self.asked.swap_remove(index).number);
+            self.reply(page, number, &body);
+        }
+    }
+
+    fn reply(&mut self, page: PageId, number: u32, body: &[u8]) {
+        if let Err(error) = self.backend.reply(page, number, body) {
+            tracing::warn!(%page, number, %error, "a page gets no answer");
         }
     }
 

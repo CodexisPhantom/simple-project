@@ -1,6 +1,6 @@
 //! Embedded `data/layers/*.toml` profiles, strict parsing and validation.
 //!
-//! The four files are compiled into `sixm-layers` with `include_str!` so both the launcher and the
+//! The files are compiled into `sixm-layers` with `include_str!` so both the launcher and the
 //! in-game host see the same layer facts. An optional override directory (`%LOCALAPPDATA%\SixM\layers`
 //! via [`override_dir`]) replaces individual profiles at runtime. Unknown keys are rejected by the
 //! serde schema; semantic checks then reject absolute or escaping paths and empty executable lists.
@@ -12,7 +12,19 @@ use crate::error::{Error, Result};
 use crate::layer::{FolderSpec, GAME_EXE_PLACEHOLDER, LayerId, LayerProfile, PROFILE_SCHEMA};
 
 /// The shipped profiles, in launcher order.
-pub const EMBEDDED_PROFILES: [(&str, &str); 4] = [
+pub const EMBEDDED_PROFILES: [(&str, &str); 7] = [
+    (
+        "clancy",
+        include_str!("../../../../data/layers/clancy.toml"),
+    ),
+    (
+        "victory-bogdy",
+        include_str!("../../../../data/layers/victory-bogdy.toml"),
+    ),
+    (
+        "kelvaroq",
+        include_str!("../../../../data/layers/kelvaroq.toml"),
+    ),
     ("larp", include_str!("../../../../data/layers/larp.toml")),
     (
         "larp-amd",
@@ -161,6 +173,22 @@ fn validate_profile(profile: &LayerProfile, name_hint: &str) -> Result<()> {
     if let Some(install_folder) = &mods.install_folder {
         validate_folder(id, "mods.install_folder", install_folder)?;
     }
+    if mods.folder_env.is_some() && mods.folders.first() != mods.install_folder.as_ref() {
+        return Err(invalid(
+            id,
+            "mods.folder_env stands for the first folder, which must be the install folder",
+        ));
+    }
+    let variables = [&mods.folder_env, &mods.list_env].into_iter().flatten();
+    if variables
+        .chain(profile.start.env.keys())
+        .any(|name| name.trim().is_empty() || name.contains(['=', '\0']))
+    {
+        return Err(invalid(id, "a variable needs a name"));
+    }
+    for (name, folder) in &profile.start.env {
+        validate_folder(id, &format!("start.env.{name}"), folder)?;
+    }
     if let Some(disable_env) = &mods.disable_env
         && (disable_env.name.trim().is_empty() || disable_env.value.is_empty())
     {
@@ -181,11 +209,15 @@ fn validate_profile(profile: &LayerProfile, name_hint: &str) -> Result<()> {
             .start
             .args
             .contains(&GAME_EXE_PLACEHOLDER.to_owned())
-            || !profile.start.args.iter().any(|arg| arg == "--execute")
+            || !profile
+                .start
+                .args
+                .iter()
+                .any(|arg| arg == "--execute" || arg == "play")
         {
             return Err(invalid(
                 id,
-                "a profile with mods_loader = true must start with `{game_exe}` and `--execute`",
+                "a profile with mods_loader = true must start `{game_exe}` with `--execute` or `play`",
             ));
         }
     }
@@ -284,6 +316,11 @@ mod tests {
         std::env::temp_dir().join(format!("sixm-layers-profile-{}-{id}", std::process::id()))
     }
 
+    fn shipped(name: &str) -> &'static str {
+        let found = EMBEDDED_PROFILES.iter().find(|(it, _)| *it == name);
+        found.expect("a shipped profile").1
+    }
+
     #[test]
     fn parses_every_shipped_profile() {
         let profiles = all_profiles();
@@ -301,7 +338,7 @@ mod tests {
 
     #[test]
     fn unknown_field_is_rejected() {
-        let (_, text) = EMBEDDED_PROFILES[0];
+        let text = shipped("larp");
         let with_unknown = format!("{text}\nunknown_field = true\n");
         assert!(parse_profile("larp", &with_unknown).is_err());
     }
@@ -422,7 +459,7 @@ mod tests {
     fn override_directory_wins() {
         let dir = temp_override_dir();
         std::fs::create_dir_all(&dir).expect("create override directory");
-        let (_, text) = EMBEDDED_PROFILES[0];
+        let text = shipped("larp");
         let override_text = text.replace(
             "display_name = \"larp\"",
             "display_name = \"larp override\"",
@@ -442,8 +479,9 @@ mod tests {
         assert_eq!(untouched, profile(LayerId::LarpAmd).clone());
         let all = load_profiles(Some(&dir)).expect("load all profiles");
         assert_eq!(all.len(), LayerId::ALL.len());
-        assert_eq!(all[0], loaded);
-        assert_eq!(all[1], untouched);
+        let of = |id| all.iter().find(|it| it.id == id);
+        assert_eq!(of(LayerId::Larp), Some(&loaded));
+        assert_eq!(of(LayerId::LarpAmd), Some(&untouched));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -452,7 +490,7 @@ mod tests {
     fn invalid_override_is_an_error_not_a_fallback() {
         let dir = temp_override_dir();
         std::fs::create_dir_all(&dir).expect("create override directory");
-        let (_, text) = EMBEDDED_PROFILES[0];
+        let text = shipped("larp");
         let invalid = format!("{text}\nunknown_field = true\n");
         std::fs::write(dir.join("larp.toml"), invalid).expect("write invalid override");
         let error = load_profile(LayerId::Larp, Some(&dir)).expect_err("invalid override");
@@ -469,6 +507,55 @@ mod tests {
         assert!(victory.mods.folders.is_empty());
         assert!(victory.mods.install_folder.is_none());
         assert!(victory.start.args.is_empty());
+    }
+
+    #[test]
+    fn current_layers_read_their_folders_in_their_order() {
+        let folders = |id| {
+            let folders = &profile(id).mods.folders;
+            folders
+                .iter()
+                .map(|it| (it.kind, it.suffix.as_str()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            folders(LayerId::Clancy),
+            [
+                (FolderKind::Root, "mods"),
+                (FolderKind::ExeDir, "mods"),
+                (FolderKind::LocalAppData, "clancy/mods"),
+            ]
+        );
+        assert_eq!(
+            folders(LayerId::VictoryBogdy),
+            [
+                (FolderKind::LocalAppData, "SixM/mods/victory-bogdy"),
+                (FolderKind::ExeDir, "mods"),
+            ]
+        );
+        assert_eq!(
+            folders(LayerId::Kelvaroq),
+            [(FolderKind::LocalAppData, "Kelvaroq/mods")]
+        );
+    }
+
+    #[test]
+    fn start_variables_are_checked() {
+        let text = shipped("victory-bogdy");
+        assert!(parse_profile("victory-bogdy", text).is_ok());
+        for (from, to) in [
+            // Its folder is not the one the client goes into.
+            (
+                r#"install_folder = { kind = "local_appdata", suffix = "SixM/mods/victory-bogdy" }"#,
+                r#"install_folder = { kind = "exe_dir", suffix = "mods" }"#,
+            ),
+            (r#"folder_env = "BOGDY_MODS_DIR""#, r#"folder_env = "A=B""#),
+            (r#"suffix = "VIctoryBogdy/data""#, r#"suffix = "../data""#),
+        ] {
+            let changed = text.replace(from, to);
+            assert_ne!(changed, text, "{from}");
+            assert!(parse_profile("victory-bogdy", &changed).is_err(), "{to}");
+        }
     }
 
     #[test]

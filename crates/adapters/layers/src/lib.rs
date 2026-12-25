@@ -53,6 +53,8 @@ pub mod links;
 pub mod locate;
 pub mod manifest;
 pub mod outcome;
+#[cfg(feature = "install")]
+mod own;
 pub mod pe;
 #[cfg(feature = "install")]
 mod platform;

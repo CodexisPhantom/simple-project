@@ -6,6 +6,11 @@ Accepted; confirmed by M1 spike 11 (2026-12-19): larp, larp-amd and ReVictory al
 (`victory 0.6.0` / ReVIctory v0.6.0) has no mods loader and stays unsupported. The V1.3/V1.4
 `victory-amd.exe` build was not inspected (`to measure`).
 
+Amended 2026-12-25 (#504): players have moved on, and the repositories of the four layers above are no longer
+reachable. The layers to support now are Clancy 2.1.0, VIctory Bogdy (engine 3.1.1) and Kelvaroq 0.3.1. The launcher
+lists them in that order, the older ones after them, whose profiles stay as measured. The new profiles come from the
+layers' sources; nothing was run.
+
 ## Context
 PC players run the Xbox build through community layers. larp has a documented `mods\` loader
 (`third_party/larp/apps/larp/src/mods.rs`, header doc); M1 spike 11 (2026-12-19) verified its forks'
@@ -20,6 +25,16 @@ loaded it there in the spike 11 runs. The inspected VIctory release has no mods 
 detected but unsupported; the uninspected V1.3/V1.4 build is carried to M10-004 (R12 open) rather
 than closing it.
 
+For the current layers (#504):
+
+- Clancy loads every DLL of its mods folders: install into `%LOCALAPPDATA%\clancy\mods`.
+- VIctory Bogdy has no folder of the user. The launcher installs into `%LOCALAPPDATA%\SixM\mods\victory-bogdy` and
+  names it in `BOGDY_MODS_DIR` for its own start, or installs into the folder the player has named there.
+- Kelvaroq loads only the files that `KELVAROQ_MODS` names, from `%LOCALAPPDATA%\Kelvaroq\mods`. The launcher gives
+  its start the player's list plus `sixm-client.dll`, and does not write the player's settings.
+- All three are started by their program, past their own launcher or scripts. The folders with saves and caches, and
+  the choices a start cannot do without, are taken from there; their other options are not applied.
+
 ## Consequences
 - `sixm-host` has one profile per layer (layering rule 3 as amended by [ADR-0026](0026-layer-data.md)).
 - The launcher detects layers and knows their mods folders ([launcher.md](../launcher.md)).
@@ -27,3 +42,5 @@ than closing it.
 ## Alternatives rejected
 - Install into `<larp-root>\mods`: touches the layer's install, breaks on layer updates.
 - Ship our own layer: out of scope for two developers; duplicates larp.
+- Start VIctory Bogdy through its own PowerShell script, or Kelvaroq through its launcher: the script needs
+  PowerShell 7 found first, and Kelvaroq's launcher replaces the list of mods.

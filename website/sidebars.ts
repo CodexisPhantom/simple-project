@@ -5,6 +5,7 @@ const sidebars: SidebarsConfig = {
     'guide/players/README',
     'guide/players/install',
     'guide/players/setup',
+    'guide/players/layers',
     'guide/players/account',
     'guide/players/find',
     'guide/players/join',
