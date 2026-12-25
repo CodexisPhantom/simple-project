@@ -188,6 +188,10 @@ fn initialize(program: &Path, severity: u8, sandbox_info: *mut c_void) -> Result
         4 => cef_log_severity_t::LOGSEVERITY_ERROR,
         _ => cef_log_severity_t::LOGSEVERITY_DISABLE,
     };
+    // Verbose or info.
+    if severity <= 2 {
+        requests::trace_into(&logs.join("requests.log"));
+    }
     let args = sys::main_args();
     // SAFETY: the structures have their size, the strings live until the call returns, the
     // application lives as long as the process and `sandbox_info` is CEF's own.

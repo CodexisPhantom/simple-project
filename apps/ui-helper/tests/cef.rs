@@ -14,6 +14,8 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use tracing_subscriber::filter::LevelFilter;
+
 use sixm_layers::FileDigest;
 use sixm_layers::manifest::Artifact;
 use sixm_telemetry::VirtualClock;
@@ -64,6 +66,26 @@ fn install(zip: &Path, data: &Path) {
     };
     let build = semver::Version::new(0, 1, 0);
     sixm_layers::cef::install(zip, &artifact, &build, &data.join("cef")).unwrap();
+}
+
+/// The logs of the helper, printed when the test fails: a run on CI takes long, so it says what it
+/// can.
+struct Logs(PathBuf);
+
+impl Drop for Logs {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        for name in ["requests.log", "cef.log"] {
+            let text = fs::read_to_string(self.0.join("logs").join(name)).unwrap_or_default();
+            let lines: Vec<_> = text.lines().collect();
+            println!("--- {name}, the last of {} lines", lines.len());
+            for line in &lines[lines.len().saturating_sub(300)..] {
+                println!("{line}");
+            }
+        }
+    }
 }
 
 struct NoFiles;
@@ -543,10 +565,12 @@ fn serves_the_pages_of_resources(data: &Path) {
     std::thread::sleep(Duration::from_secs(3));
     backend.drain_events(&mut seen).unwrap();
     assert_eq!(asked(&seen, "here").len(), 1, "{seen:?}");
-    assert!(
-        seen.contains(&UiEvent::PageLoaded { page: hud }),
-        "{seen:?}"
-    );
+    for page in [hud, menu] {
+        let loaded = seen
+            .iter()
+            .filter(|it| **it == UiEvent::PageLoaded { page });
+        assert_eq!(loaded.count(), 1, "{page:?} in {seen:?}");
+    }
     assert!(
         !seen.iter().any(|it| matches!(it, UiEvent::Crashed { .. })),
         "{seen:?}"
@@ -715,6 +739,12 @@ fn the_helper_runs_in_the_sandbox_or_not_at_all() {
     };
     // Below the user's own folder: a bundle is not installed where others can write.
     let data = Folder(std::env::temp_dir().join(format!("sixm-cef-{}", std::process::id())));
+    // The helper logs as much as the client does.
+    tracing_subscriber::fmt()
+        .with_max_level(LevelFilter::INFO)
+        .with_test_writer()
+        .init();
+    let _logs = Logs(data.0.clone());
     install(&zip, &data.0);
     let found = check_install(&data.0).unwrap();
     runs_in_the_sandbox(&data.0, &found.helper_path);
