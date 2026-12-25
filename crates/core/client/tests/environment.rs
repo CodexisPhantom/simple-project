@@ -84,6 +84,10 @@ impl World for Sky {
     fn suppress_single_player_state(&self) -> Result<()> {
         unimplemented!()
     }
+
+    fn restore_single_player_state(&self) {
+        unimplemented!()
+    }
 }
 
 #[test]

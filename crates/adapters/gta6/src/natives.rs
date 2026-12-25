@@ -57,6 +57,9 @@ natives! {
     RequestModel = "REQUEST_MODEL",
     HasModelLoaded = "HAS_MODEL_LOADED",
     SetModelAsNoLongerNeeded = "SET_MODEL_AS_NO_LONGER_NEEDED",
+    GetMaxWantedLevel = "GET_MAX_WANTED_LEVEL",
+    GetClockHours = "GET_CLOCK_HOURS",
+    GetClockMinutes = "GET_CLOCK_MINUTES",
 }
 
 /// The code of a native and the cells it takes and returns.
@@ -77,6 +80,10 @@ pub struct SlotStep {
     pub handler: Handler,
     /// Its arguments.
     pub args: Vec<SlotArg>,
+    /// While the world is held it is made every so many frames. 0: not for that.
+    pub every_frames: u64,
+    /// Made once when the world is not held any more, and at no other time.
+    pub at_end: bool,
 }
 
 /// The handlers of one running game.
@@ -156,7 +163,13 @@ impl Natives {
                     let steps = calls.iter().map(|call| {
                         let handler = find(&call.native)?;
                         let args = call.args.clone();
-                        Some(SlotStep { handler, args })
+                        let (every_frames, at_end) = (call.every_frames, call.at_end);
+                        Some(SlotStep {
+                            handler,
+                            args,
+                            every_frames,
+                            at_end,
+                        })
                     });
                     Some((*slot, Arc::new(steps.collect::<Option<_>>()?)))
                 })
@@ -269,11 +282,11 @@ mod tests {
     #[test]
     fn a_scan_that_found_too_little_is_refused() {
         let mut data = data();
-        data.scan.min_bound_natives = 33;
+        data.scan.min_bound_natives = 44;
         let error = Natives::resolve(&data, &bindings(&data, "")).expect_err("one short");
         assert_eq!(
             error.to_string(),
-            "the scan bound 32 natives, fewer than the 33 this build needs"
+            "the scan bound 43 natives, fewer than the 44 this build needs"
         );
     }
 

@@ -58,6 +58,17 @@ pub struct Sky {
     pub weather: Option<u16>,
 }
 
+/// What was done to the single-player world.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Suppression {
+    /// Frames in which it was held off, since it was given back last.
+    pub held: u64,
+    /// The entities there were when it was held off first.
+    pub entities_before: usize,
+    /// How often it was given back.
+    pub restored: u64,
+}
+
 /// The whole fake. Calls go through `&self`, as with a real game.
 pub struct FakeGame {
     clock: Arc<dyn Clock>,
@@ -76,6 +87,9 @@ struct State {
     events: Vec<InputEvent>,
     held: Vec<Key>,
     sky: Sky,
+    suppression: Suppression,
+    /// What this game cannot suppress.
+    missing: Option<&'static str>,
     places: Vec<Place>,
 }
 
@@ -103,6 +117,8 @@ impl FakeGame {
             events: Vec::with_capacity(PENDING_EVENTS),
             held: Vec::new(),
             sky: Sky::default(),
+            suppression: Suppression::default(),
+            missing: None,
             places,
         }));
         let view = |index| FakeEntity {
@@ -183,6 +199,16 @@ impl FakeGame {
     /// The environment as [`World::set_time_of_day`] and [`World::set_weather`] left it.
     pub fn sky(&self) -> Sky {
         FakeGame::state(self).sky
+    }
+
+    /// What [`World::suppress_single_player_state`] and [`World::restore_single_player_state`] did.
+    pub fn suppression(&self) -> Suppression {
+        FakeGame::state(self).suppression
+    }
+
+    /// From now on the game cannot suppress `native`, as a build that lacks it.
+    pub fn cannot_suppress(&self, native: &'static str) {
+        FakeGame::state(self).missing = Some(native);
     }
 
     /// How many entities there are, with the ped of the local player.
@@ -351,9 +377,16 @@ impl World for FakeGame {
         FakeGame::state(self).delete(handle)
     }
 
-    /// There is no single-player state.
+    /// There is no single-player state: it is only written down.
     fn suppress_single_player_state(&self) -> Result<()> {
-        Ok(())
+        let entities = self.entity_count();
+        let mut state = FakeGame::state(self);
+        if state.suppression.held == 0 {
+            state.suppression.entities_before = entities;
+        }
+        state.suppression.held += 1;
+        let missing = state.missing;
+        missing.map_or(Ok(()), |native| Err(Error::NotInBuild { native }))
     }
 
     fn set_time_of_day(&self, minute_of_day: u16) -> Result<()> {
@@ -367,6 +400,15 @@ impl World for FakeGame {
     fn set_weather(&self, weather_index: u16) -> Result<()> {
         FakeGame::state(self).sky.weather = Some(weather_index);
         Ok(())
+    }
+
+    fn restore_single_player_state(&self) {
+        let mut state = FakeGame::state(self);
+        state.sky = Sky::default();
+        state.suppression = Suppression {
+            restored: state.suppression.restored + 1,
+            ..Suppression::default()
+        };
     }
 }
 

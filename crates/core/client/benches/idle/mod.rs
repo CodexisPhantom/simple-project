@@ -71,6 +71,8 @@ impl World for Nothing {
         Ok(())
     }
 
+    fn restore_single_player_state(&self) {}
+
     fn suppress_single_player_state(&self) -> Result<()> {
         Ok(())
     }

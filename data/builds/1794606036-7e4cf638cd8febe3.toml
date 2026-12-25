@@ -85,20 +85,54 @@ sultan = "0x17E47FD641C94862"
 police = "to measure"                   # no model of that name is known
 player_ped = "0x6B13B6B43F959856"       # player_story000_00
 
-[suppression]                           # the name of a native, once it is known
-ambient_peds = "to measure"
-ambient_traffic = "to measure"
-wanted_level = "to measure"
+# What holds the single-player world off while connected, made again every "every_frames" frames,
+# and once "at_end" when the session is over, to set what lasts as it was. "@player" is the local ped,
+# "@max_wanted" the cap the game had before. Confidence reference, ViceHook f1c765b7: what ViceMenu
+# does for traffic and pedestrians at x0.00 (menu/menu.cpp:1586-1594), and for "Never wanted": the
+# stars are cleared every frame (menu/menu.cpp:1595-1597), the cap is set again every 500 ms, after
+# the game's scripts (menu/menu.cpp:1615-1618), and put back at the end (menu/pages/player.cpp:12-17).
+# Its switch _SET_DISABLE_PLAYER_WANTED_LEVEL is not used: it stays on a ped that may be gone at the
+# end. The densities last one frame, so nothing is put back.
+# story_triggers: no native is known to do it. SET_MISSION_FLAG had no visible effect
+# (docs/research/peds-blips-mission-flag.md), and what stops the story there is a function of a script
+# program (src/flow.cpp).
+# autosave: no native holds it. ViceHook detours the two natives the game's scripts save with,
+# _QUEUE_SAVEGAME_OPERATION (0x25B9A814D864F969) and the free-roam autosave 0xC558FB942845F764, and
+# makes the held save later (src/trace.cpp:56-70, sdk/inc/main.h:1273-1281).
+[suppression]
+ambient_peds = [
+  { native = "SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 },
+  { native = "SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 },
+]
+ambient_traffic = [
+  { native = "SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 },
+  { native = "SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 },
+  { native = "SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 },
+]
+wanted_level = [
+  { native = "SET_MAX_WANTED_LEVEL", args = [0], every_frames = 30 },
+  { native = "CLEAR_PLAYER_WANTED_LEVEL", args = ["@player"], every_frames = 1 },
+  { native = "SET_MAX_WANTED_LEVEL", args = ["@max_wanted"], at_end = true },
+]
 story_triggers = "to measure"
 autosave = "to measure"
 
 # The calls that set what the server says. "@hour", "@minute" and "@weather" are filled in, and a
 # number is the cell itself. Confidence reference, f1c765b7: the clock is not stopped, the client sets
 # it again as its own moves on; the weather stays as given (docs/cookbook.md:505-554), with the flags
-# ViceMenu found to take (menu/menu.cpp:1297-1299).
+# ViceMenu found to take (menu/menu.cpp:1297-1299), and is given again while connected, as ViceMenu's
+# "Keep this weather" does (menu/menu.cpp:1615-1638). At the end of a session the game picks its
+# weather again, as its "Back to normal weather" does (menu/pages/weather.cpp:42), and the clock is
+# set back to what it was when the session began.
 [environment]
-set_time_of_day = [{ native = "SET_CLOCK_TIME", args = ["@hour", "@minute", 0, 0] }]
-set_weather = [{ native = "SET_WEATHER_TYPE", args = ["@weather", 1, 1, 1, 0, 1, 0] }]
+set_time_of_day = [
+  { native = "SET_CLOCK_TIME", args = ["@hour", "@minute", 0, 0] },
+  { native = "SET_CLOCK_TIME", args = ["@hour", "@minute", 0, 0], at_end = true },
+]
+set_weather = [
+  { native = "SET_WEATHER_TYPE", args = ["@weather", 1, 1, 1, 0, 1, 0], every_frames = 30 },
+  { native = "CLEAR_WEATHER_TYPE_PERSIST", args = [], at_end = true },
+]
 
 # Index on the wire = joaat of the game's name for the weather. Confidence reference: the eleven that
 # ViceMenu offers, in its order (f1c765b7, menu/menu.cpp:304-307).
@@ -344,3 +378,80 @@ args_cells = 7
 returns_cells = 0
 confidence = "reference"
 source = "vicehook f1c765b7, sdk/inc/natives.h:2874 and data/natives-1794606036.json"
+
+[natives.SET_PED_DENSITY_MULTIPLIER_THIS_FRAME]
+id = "0x20E10293D13ADD21"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:4167 and data/natives-1794606036.json"
+
+[natives.SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME]
+id = "0x5E3FC76785AA9EBC"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:4251 and data/natives-1794606036.json"
+
+[natives.SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME]
+id = "0x03D84ECC9F9C8B14"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:8214 and data/natives-1794606036.json"
+
+[natives.SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME]
+id = "0x6F1E15F3E06E2BBB"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:8168 and data/natives-1794606036.json"
+
+[natives.SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME]
+id = "0xC729E2B501205689"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:8162 and data/natives-1794606036.json"
+
+[natives.SET_MAX_WANTED_LEVEL]
+id = "0x11DC91E6D75B42D3"
+args_cells = 1
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:5556 and data/natives-1794606036.json"
+
+[natives.CLEAR_PLAYER_WANTED_LEVEL]
+id = "0x6D738559B1B46693"
+args_cells = 2
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:5472 and data/natives-1794606036.json"
+
+[natives.CLEAR_WEATHER_TYPE_PERSIST]
+id = "0xECE1B51627A201A3"
+args_cells = 0
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:2784 and data/natives-1794606036.json"
+
+[natives.GET_MAX_WANTED_LEVEL]
+id = "0x1D4867B52FB3052E"
+args_cells = 0
+returns_cells = 1
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:5480 and data/natives-1794606036.json"
+
+[natives.GET_CLOCK_HOURS]
+id = "0x3D4E6E6637D30DF7"
+args_cells = 0
+returns_cells = 1
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:963 and data/natives-1794606036.json"
+
+[natives.GET_CLOCK_MINUTES]
+id = "0x47DC2440B1E9DDCE"
+args_cells = 0
+returns_cells = 1
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:965 and data/natives-1794606036.json"

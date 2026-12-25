@@ -392,16 +392,15 @@ front_right = "to measure"
 rear_left = "to measure"
 rear_right = "to measure"
 
-[suppression]                         # §14.1; capability slots, native name/id per slot is "to measure"
-ambient_peds = "to measure"
-ambient_traffic = "to measure"
-wanted_level = "to measure"
-story_triggers = "to measure"
+[suppression]                         # §14.1; each call says how often it is made
+ambient_peds = [{ native = "SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 }]
+wanted_level = [{ native = "CLEAR_PLAYER_WANTED_LEVEL", args = ["@player"], every_frames = 1 }]
+story_triggers = "to measure"         # shortened: the file has more calls per slot
 autosave = "to measure"
 
 [environment]                         # §14.1; server sets these, client applies them
 set_time_of_day = [{ native = "SET_CLOCK_TIME", args = ["@hour", "@minute", 0, 0] }]
-set_weather = [{ native = "SET_WEATHER_TYPE", args = ["@weather", 1, 1, 1, 0, 1, 0] }]
+set_weather = [{ native = "SET_WEATHER_TYPE", args = ["@weather", 1, 1, 1, 0, 1, 0], every_frames = 30 }]
 
 [weather]                             # index on the wire (networking.md §4.1) = what the native takes
 0 = "0x614A1F91"                      # sunny, and ten more
@@ -424,8 +423,12 @@ turns a wrong argument list into a logged error instead of a crash in game code
 The keys of `[suppression]` and `[environment]` are *capability slots*: each names what SixM needs to
 control. Its value is `"to measure"` until somebody knows how, and else the list of calls that do it, in
 their order. A call names a `[natives]` entry and gives every argument cell: a number (`0x` and digits for
-bits, so `0` is also `false` and `0.0`), or a value of the slot: `@hour` and `@minute` in
-`set_time_of_day`, `@weather` in `set_weather`. The cells must be as many as the native takes, and a slot
+bits, so `0` is also `false` and `0.0`), `@player` (the local ped, two cells), or a value of the slot:
+`@hour` and `@minute` in `set_time_of_day`, `@weather` in `set_weather`, `@max_wanted` (the wanted cap the
+game had before) in `wanted_level`. `every_frames` says how often the
+call is made while the world is held (§14.1), and `at_end = true` makes it once when it is let go instead,
+and at no other time. Every `[suppression]` call has one of the two; an `[environment]` call with neither is
+made only when the server asks. The cells must be as many as the native takes, and a slot
 of which one native is not in the image is not there at all. `[weather]` has 32-bit hashes of the game's
 names. `[limits]` values are ceilings
 measured in game; the server's interest N (`n_ped`/`n_vehicle`) is chosen at or below them by the
@@ -627,7 +630,8 @@ Budget: the fast path is one atomic plus one original call, target ≤ 1 µs per
 `call_budget_us` = 500 µs of the 1 ms frame budget, and the remaining ~500 µs are left to the game
 because the carrier runs *on* the game's script thread: our time is its time. Items that do not fit
 wait one frame. Order inside a frame is fixed: state reads, then spawn/delete polls, then deletes
-(critical), so a busy spawn never starves snapshot reads.
+(critical), so a busy spawn never starves snapshot reads. The first poll holds the single-player world
+off (§14.1), when it was asked for in this tick.
 
 `sixm-host::tick::Batch` keeps to this: it looks at the clock before each item, never stops one that has
 begun, and warns once when a queue was not finished for 60 ticks in a row. The items stay with
@@ -669,7 +673,7 @@ refuse, and no method takes a native id.
 | Trait | Game concept | Shape |
 |---|---|---|
 | `Game` | The running game: entry to everything else | `world()`, `player()`, `input()`, `camera()`, `tick()`, `frame()` |
-| `World` | The world around the local player: entity lookup, model availability, entity creation, single-player suppression, environment | `entity(handle)`, `ped(handle)`, `vehicle(handle)`, `request_model`, `spawn_ped`, `spawn_vehicle`, `delete`, `suppress_single_player_state`, `set_time_of_day`, `set_weather` |
+| `World` | The world around the local player: entity lookup, model availability, entity creation, single-player suppression, environment | `entity(handle)`, `ped(handle)`, `vehicle(handle)`, `request_model`, `spawn_ped`, `spawn_vehicle`, `delete`, `suppress_single_player_state`, `set_time_of_day`, `set_weather`, `restore_single_player_state` |
 | `Entity` | Anything with a position and a handle | `handle`, `exists`, `position`, `heading`, `set_position`, `set_heading`, `speed`, `velocity`, `health`, `set_health`, `is_dead` |
 | `Ped` | A character | `is_in_vehicle`, `vehicle`, `seat`, `movement`, `animation`, `put_in_vehicle` |
 | `Vehicle` | A drivable entity | `driver`, `occupant(seat)`, `seat_count` |
@@ -858,33 +862,46 @@ suppressed, and the in-game clock and weather are set from the server's `Environ
 
 | System | Required effect while connected | `[suppression]` / `[environment]` slot | Confidence |
 |---|---|---|---|
-| Ambient peds | none spawn within the streamed area; existing ones are removed | `ambient_peds` | `to measure` |
-| Ambient traffic | no ambient vehicles spawn; parked vehicles are the server's (§7.6 networking) | `ambient_traffic` | `to measure` |
-| Wanted level | level is 0 and cannot rise from local simulation | `wanted_level` | `to measure` |
+| Ambient peds | none spawn within the streamed area; existing ones are removed | `ambient_peds` | `reference`; nothing removes the existing ones |
+| Ambient traffic | no ambient vehicles spawn; parked vehicles are the server's (§7.6 networking) | `ambient_traffic` | `reference`; nothing removes the existing ones |
+| Wanted level | level is 0 and cannot rise from local simulation | `wanted_level` | `reference` |
 | Story / mission triggers | no story mission, cutscene trigger or phone mission starts from local state | `story_triggers` | `to measure` |
 | Autosave | the game writes no single-player save while connected | `autosave` | `to measure` |
 | Time of day | server `minute_of_day` applied, then local advancement by the server rate | `set_time_of_day` | `reference` |
 | Weather | server weather index applied | `set_weather` + `[weather]` | `reference` |
 
-No native name, id, argument cells or call frequency is asserted for any row. Each slot becomes a
-`[natives.<NAME>]` entry with a cited source only after measurement, exactly like §7.3's rows; until
-then the loader's `to measure` rule (§7.1) keeps every one of them out of a native call, and the
-trait methods of §11 return `Error::NotInBuild { native }` naming the *slot*.
+The calls of the slots that are not `to measure` are copied from ViceHook at f1c765b7 (§7.3's rules:
+`[natives]` entries with their source); none was run by us. The other two stay out of any native call:
+
+- `story_triggers`: no native is known to do it. ViceHook's `SET_MISSION_FLAG` had no visible effect
+  (`docs/research/peds-blips-mission-flag.md`), and its `flow stop` calls a function of a script program,
+  which the invoker cannot do.
+- `autosave`: ViceHook holds the game's saves by detouring the natives its scripts call for them, and the
+  pause menu's Save (`src/trace.cpp`). No call of ours holds a save. **So the game may write its autosave
+  while connected, with what the server set in it.** SixM writes no save and calls no save native.
 
 **Ordering and failure behaviour.**
 
-- Suppression is applied on the elected tick after admission and **before** the first remote entity
-  is spawned into the area, so ambient entities are never mistaken for (or counted with) remote ones.
-  It is re-applied after any loading-screen transition the spike shows to reset it.
+- `suppress_single_player_state` is called in every frame while connected, from admission on and
+  **before** the first remote entity is spawned into the area, so ambient entities are never mistaken
+  for (or counted with) remote ones (`ClientFrame::advance`). The calls are then made in the tick's polls.
+  A call that lasts is made again every `every_frames`, so a loading screen that resets it is caught up.
+- When a session ends, also by a lost connection, `restore_single_player_state` is called once
+  (`Play::frame`). The `at_end` calls then set what lasts as it was: the wanted cap and the clock are read
+  before they are first set, and set again with that value (a cap of 0 is taken for none and becomes 5
+  stars, as ViceMenu does it); the weather cycle is released. What cannot be read back is not set at all.
+  The densities are the game's again by themselves. The calls need a tick: a game that ends before the
+  next one keeps nothing of them, and they are not part of a save that SixM writes.
 - `set_time_of_day` is called again each time the client's clock moves to another minute, so the game's
   clock is not stopped. `set_weather` is called when the server's weather changes, and the game keeps what
-  it was given (ViceHook `docs/cookbook.md`, at f1c765b7); whether its scripts take it back is for the
-  first run in the game.
-- If a slot is still `to measure`, the call is a logged no-op per session (once, not per tick) and
-  `TickStats` carries a suppression-unavailable flag the dev overlay shows. A silent mixed world is
-  the failure this avoids: degraded is visible. Whether a session may *start* with suppression
-  unmeasured is the spike's decision to recommend (open question 14); v1 ships the no-op only behind
-  that flag until M2-022 measures the slots.
+  it was given (ViceHook `docs/cookbook.md`, at f1c765b7). Its scripts may take it back, so it is also
+  given again every `every_frames` while the world is held; whether that is needed is for the first run in
+  the game.
+- While a slot is `to measure`, the call holds the others and returns `NotInBuild` with the first such
+  slot, which the client logs once per session and keeps as `ClientFrame::suppression_unavailable`.
+  `TickStats` is to carry that flag and the dev overlay is to show it (neither does yet). A silent mixed
+  world is the failure this avoids: degraded is visible. Whether a session may *start* with suppression unmeasured is the spike's decision to
+  recommend (open question 14).
 - Cost is unmeasured by construction: the spike records native-call count and per-call cost for each
   row, and §10's frame budget (`call_budget_us` = 500 µs) is re-derived from that number.
 
@@ -1303,6 +1320,8 @@ pub trait World: Send + Sync {
     /// `Error::NotInBuild` until the [environment] slots are measured (M2-023).
     fn set_time_of_day(&self, minute_of_day: u16) -> Result<()>;
     fn set_weather(&self, weather_index: u16) -> Result<()>;
+    /// §14.1: at the end of a session, gives back what the three above took.
+    fn restore_single_player_state(&self);
 }
 
 pub trait Entity: Send + Sync {
@@ -1571,11 +1590,10 @@ Each step is one or two issues of size S or M.
     available/inspected; its loader and mods path are `to measure`. R12 is carried to M10-004, which
     records the inspected-release verdict and resolves the V1.3/V1.4 build rather than shipping a
     VIctory host profile now.
-14. Which natives suppress ambient peds/traffic, wanted level, story triggers and autosave (§14.1),
-    how often must each be called to hold the effect, and does the effect survive loading screens?
-    All five `[suppression]` slots are `to measure`; no native is asserted. Depends on
-    [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md) and M2-022. If a row cannot be held inside the frame budget, §14.1's visible-degraded
-    flag is the v1 behaviour for that row until a cheaper native is found.
+14. Suppression (§14.1): peds, traffic and the wanted level have calls from ViceHook f1c765b7, none run
+    by us. Open: whether they hold, what they cost, whether they survive a loading screen, how to remove
+    what was there before, and how to hold story triggers and the autosave, for which no native is known.
+    [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md) and M2-022.
 15. Time of day and weather: the natives are in the build data from ViceHook f1c765b7
     (`SET_CLOCK_TIME`, `SET_WEATHER_TYPE` with a hash of the weather's name, so `Environment.weather` is
     an index into `[weather]`), and none was run by us. Open: that the sky matches in the game, and
