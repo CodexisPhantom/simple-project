@@ -170,7 +170,7 @@ pub(crate) fn prepare(folder: &Path) -> Result<()> {
 }
 
 /// Writes the new file, and reads it back from the same handle.
-fn stage(plan: &InstallPlan, download: &Download) -> Result<()> {
+pub(crate) fn stage(plan: &InstallPlan, download: &Download) -> Result<()> {
     let staged = |source| failed(&plan.staged, source);
     let mut from = File::open(&download.path).map_err(|source| failed(&download.path, source))?;
     // An install that was interrupted leaves one. Of a link, this removes the link.

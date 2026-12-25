@@ -14,6 +14,7 @@ use semver::Version;
 
 use crate::digest::FileDigest;
 use crate::error::{Error, Result};
+use crate::layer::ClientFiles;
 use crate::locate::ModsFolders;
 use crate::pe::{self, Product};
 
@@ -41,6 +42,9 @@ pub struct Shadowing {
 /// A folder that does not exist holds nothing. One that cannot be read may hide a copy, so it is an
 /// error.
 pub fn scan(folders: &ModsFolders, installed: &[FileDigest]) -> Result<Vec<Shadowing>> {
+    if folders.client == ClientFiles::Pengvin {
+        return Ok(package(folders));
+    }
     let mut copies = Vec::new();
     let mut names = HashSet::new();
     let mut visited = HashSet::new();
@@ -72,9 +76,28 @@ pub fn scan(folders: &ModsFolders, installed: &[FileDigest]) -> Result<Vec<Shado
 /// other copies are only worth a warning.
 pub fn blocking<'a>(copies: &'a [Shadowing], folders: &ModsFolders) -> Option<&'a Shadowing> {
     let is_installed = |copy: &Shadowing| {
-        copy.path.parent() == Some(&folders.install) && lowercase_name(&copy.path) == CLIENT_DLL
+        copy.path.parent() == Some(&folders.install)
+            && lowercase_name(&copy.path) == folders.client.library()
     };
     copies.iter().find(|it| it.wins && !is_installed(it))
+}
+
+/// The client in PengVIn's mods folder. A package has a folder of its own, so no other copy can
+/// stand before it, and `mod.toml` says its version.
+fn package(folders: &ModsFolders) -> Vec<Shadowing> {
+    let path = folders.library();
+    if !path.is_file() {
+        return Vec::new();
+    }
+    let manifest = fs::read_to_string(folders.install.join("mod.toml")).ok();
+    let table = manifest.and_then(|it| it.parse::<toml::Table>().ok());
+    let version = table.and_then(|it| it.get("version")?.as_str()?.parse().ok());
+    vec![Shadowing {
+        path,
+        version,
+        wins: true,
+        is_ours: true,
+    }]
 }
 
 /// The version of a copy of the client, and whether it is certain to be one. `None` for the mods of

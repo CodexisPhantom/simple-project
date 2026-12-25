@@ -80,6 +80,20 @@ pub enum Error {
         /// The process.
         pid: u32,
     },
+    /// A file of a mod package that the player may have changed, and that cannot be read.
+    #[error("cannot read `{path}`, so it is left as it is: {reason}")]
+    ModFile {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        reason: String,
+    },
+    /// The client of this layer is not built for the processor.
+    #[error("the client for PengVIn is for x86-64 processors, this computer has {0}")]
+    WrongProcessor(String),
+    /// The channel offers no client for this layer.
+    #[error("this update channel has no client for the layer yet")]
+    NoClientInChannel,
     /// Whether the layer runs is not known.
     #[error("cannot tell whether the layer runs: {0}")]
     Processes(#[source] std::io::Error),

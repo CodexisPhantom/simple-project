@@ -14,6 +14,9 @@ pub const GAME_EXE_PLACEHOLDER: &str = "{game_exe}";
 /// The argument placeholder replaced by the console the player chose in the layer's own launcher.
 pub const CONSOLE_PLACEHOLDER: &str = "{console}";
 
+/// The argument placeholder replaced by the folder of the title executable.
+pub const GAME_DIR_PLACEHOLDER: &str = "{game_dir}";
+
 /// The marker used by profile fields whose value has not been measured yet.
 pub const TO_MEASURE: &str = "to measure";
 
@@ -27,6 +30,8 @@ pub enum LayerId {
     VictoryBogdy,
     /// Kelvaroq (`fablinoo/kelvaroq`).
     Kelvaroq,
+    /// PengVIn, a Linux program that runs the game itself.
+    Pengvin,
     /// Upstream larp (`larpcity/larp`).
     Larp,
     /// The larp-amd fork (`iceboerg00/larp-amd`).
@@ -39,10 +44,11 @@ pub enum LayerId {
 
 impl LayerId {
     /// Every layer profile, in the order the launcher lists them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Clancy,
         Self::VictoryBogdy,
         Self::Kelvaroq,
+        Self::Pengvin,
         Self::Larp,
         Self::LarpAmd,
         Self::Revictory,
@@ -55,6 +61,7 @@ impl LayerId {
             Self::Clancy => "clancy",
             Self::VictoryBogdy => "victory-bogdy",
             Self::Kelvaroq => "kelvaroq",
+            Self::Pengvin => "pengvin",
             Self::Larp => "larp",
             Self::LarpAmd => "larp-amd",
             Self::Revictory => "revictory",
@@ -86,6 +93,9 @@ pub struct LayerProfile {
     pub display_name: String,
     /// Upstream source URL of the layer.
     pub source: String,
+    /// Which client files the layer takes.
+    #[serde(default)]
+    pub client: ClientFiles,
     /// Executable names and where they sit under the layer root.
     pub executables: Executables,
     /// Offline file-set evidence used by [`crate::detect`].
@@ -98,6 +108,27 @@ pub struct LayerProfile {
     pub capabilities: LayerCapabilities,
     /// Whether the launcher installs into this layer.
     pub support: SupportSpec,
+}
+
+/// The files of the client that a layer takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClientFiles {
+    /// `sixm-client.dll`, which a Windows program loads, directly or under Proton.
+    #[default]
+    Dll,
+    /// The mod package of PengVIn: a Linux library, its helper program and `mod.toml`.
+    Pengvin,
+}
+
+impl ClientFiles {
+    /// The name of the library that the layer loads.
+    pub const fn library(self) -> &'static str {
+        match self {
+            Self::Dll => crate::shadow::CLIENT_DLL,
+            Self::Pengvin => "libsixm_client_pengvin.so",
+        }
+    }
 }
 
 /// Executable names of a layer and the directories they are searched in relative to the root.

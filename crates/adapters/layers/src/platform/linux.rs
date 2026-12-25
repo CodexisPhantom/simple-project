@@ -372,5 +372,41 @@ impl Keyring for SecretService {
     }
 }
 
+/// A process of this program, by the first word of its command line; Wine puts the Windows path of a
+/// program there. A second word in `exe_name` has to be its first argument. Every one of that name
+/// counts, wherever its folder is.
+pub(crate) fn running(exe_name: &str, _root: &Path) -> io::Result<Option<u32>> {
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Some(pid) = entry.file_name().to_str().and_then(|it| it.parse().ok()) else {
+            continue;
+        };
+        // One that ends while it is read, or belongs to somebody else, is not the layer.
+        let Ok(line) = fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        if is_command(&line, exe_name) {
+            return Ok(Some(pid));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `line`, a command line with zeros between its words, is of `exe_name`.
+fn is_command(line: &[u8], exe_name: &str) -> bool {
+    let mut words = line.split(|it| *it == 0);
+    let program = words.next().unwrap_or_default();
+    let name = program
+        .rsplit(|it| matches!(it, b'/' | b'\\'))
+        .next()
+        .unwrap_or_default();
+    let (wanted, argument) = match exe_name.split_once(' ') {
+        Some((wanted, argument)) => (wanted, Some(argument.as_bytes())),
+        None => (exe_name, None),
+    };
+    name.eq_ignore_ascii_case(wanted.as_bytes())
+        && argument.is_none_or(|it| words.next() == Some(it))
+}
+
 #[cfg(test)]
 mod tests;

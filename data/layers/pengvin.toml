@@ -1,0 +1,37 @@
+# PengVIn 0.3.2 (rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b), a Linux program that runs the game itself. Read
+# in its sources on 2026-12-25; nothing was run, so what only a start of the game shows is to measure.
+schema = 1
+id = "pengvin"
+display_name = "PengVIn"
+source = "rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b"
+# It loads Linux libraries, each in a folder with a `mod.toml`, so it takes another client.
+client = "pengvin"
+
+[executables]
+# `current` is a link to the build in use.
+names = ["pengvin"]
+# A second word is the first argument: the window of PengVIn is the same program and may stay open.
+process_names = ["pengvin title", "pengvin run"]
+dirs = ["current"]
+
+[fingerprint]
+version_resource = "absent"
+dirs_any = ["versions"]
+
+[mods]
+# `title.mods` of the player's config.toml takes the place of `mods`.
+folders = [{ kind = "root", suffix = "mods" }]
+# A package of its own in the mods folder.
+install_folder = { kind = "root", suffix = "mods/sixm" }
+loader_log = "to measure"
+
+[start]
+args = ["run", "--game", "{game_dir}"]
+cwd = "root"
+
+[capabilities]
+mods_loader = true
+host_name_window = false
+
+[support]
+state = "supported"
