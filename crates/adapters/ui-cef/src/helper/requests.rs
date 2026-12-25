@@ -6,6 +6,9 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{c_int, c_void};
+use std::fs::File;
+use std::io::Write as _;
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -33,6 +36,31 @@ static WAITING: Mutex<BTreeMap<u32, Waiting>> = Mutex::new(BTreeMap::new());
 static NUMBERS: AtomicU32 = AtomicU32::new(0);
 /// The browser, from when its host page is there.
 static BROWSER: OnceLock<Browser> = OnceLock::new();
+
+/// Where [`trace`] writes, when the client logs at info or finer.
+static TRACE: OnceLock<Mutex<File>> = OnceLock::new();
+
+pub(super) fn trace_into(path: &Path) {
+    if let Ok(file) = File::create(path) {
+        let _ = TRACE.set(Mutex::new(file));
+    }
+}
+
+/// What a page asked for and what became of it: never a body, and no query of a URL.
+pub(super) fn trace(line: impl FnOnce() -> String) {
+    if let Some(file) = TRACE.get() {
+        let line: String = line().chars().take(300).collect();
+        let _ = writeln!(lock(file), "{line}");
+    }
+}
+
+/// `url` as far as [`trace`] writes it.
+pub(super) fn traced(url: &str) -> &str {
+    if url.starts_with("data:") {
+        return "data:";
+    }
+    url.split(['?', '#']).next().unwrap_or_default()
+}
 
 /// A reference that is kept as long as the process lives.
 struct Browser(*mut cef_browser_t);
@@ -290,6 +318,7 @@ pub(super) fn file_arrived(number: u32, found: bool, more: bool, piece: &[u8]) {
         return;
     }
     lock(&it.answer).status = if found { 200 } else { 404 };
+    trace(|| format!("{number}: the client has the file: {found}"));
     let done = waiting.remove(&number);
     drop(waiting);
     if let Some(done) = done {
@@ -302,6 +331,7 @@ pub(super) fn reply_arrived(number: u32, body: Vec<u8>) {
     let Some(done) = lock(&WAITING).remove(&number) else {
         return;
     };
+    trace(|| format!("{number}: the client replied"));
     *lock(&done.answer) = Answer { status: 200, body };
     done.callback.go_on();
 }
@@ -324,7 +354,17 @@ pub(super) unsafe extern "C" fn for_request(
     };
     // SAFETY: CEF passes a string or nothing.
     let initiator = unsafe { borrowed(initiator) };
-    let wanted = match serve::decide(&url, &initiator, is_navigation != 0) {
+    let decided = serve::decide(&url, &initiator, is_navigation != 0);
+    trace(|| {
+        // SAFETY: CEF passes a request or nothing, and the function takes it.
+        let method = unsafe {
+            let get = request.as_ref().and_then(|it| it.get_method);
+            owned(get.map_or(std::ptr::null_mut(), |get| get(request)))
+        };
+        let url = traced(&url);
+        format!("{method} {url} navigation {is_navigation} from `{initiator}`: {decided:?}")
+    });
+    let wanted = match decided {
         // Chromium loads it itself.
         Target::Pass => None,
         Target::Abort => Some(None),
@@ -410,12 +450,17 @@ unsafe extern "C" fn open(
     let asked = unsafe { question(exchange, request) };
     // SAFETY: the reference that came with the call.
     unsafe { release(request) };
+    let number = exchange.number;
     let at_once = match asked {
         Err(answer) => {
+            let status = answer.status;
+            trace(|| format!("{number}: answered at once with {status}"));
             *lock(&exchange.answer) = answer;
             true
         }
         Ok((message, body)) => {
+            let bytes = body.len();
+            trace(|| format!("{number}: asks the client, {bytes} bytes: {message:?}"));
             let waiting = Waiting {
                 answer: Arc::clone(&exchange.answer),
                 callback,
@@ -624,5 +669,7 @@ unsafe extern "C" fn read(
 unsafe extern "C" fn cancel(this: *mut cef_resource_handler_t) {
     // SAFETY: CEF calls this on its handler.
     let exchange = unsafe { exchange(this) };
-    drop(lock(&WAITING).remove(&exchange.number));
+    let number = exchange.number;
+    trace(|| format!("{number}: cancelled"));
+    drop(lock(&WAITING).remove(&number));
 }
