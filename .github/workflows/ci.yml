@@ -56,8 +56,41 @@ jobs:
         run: cargo clippy --workspace --all-targets --profile ci --locked -- -D warnings
       - name: Build
         run: cargo build --workspace --profile ci --locked
+      # CEF for the one test that starts the real browser (data/cef.toml). The build itself downloads
+      # nothing. Only `dev` saves the cache.
+      - name: Restore CEF
+        if: runner.os == 'Windows'
+        id: cef
+        uses: actions/cache/restore@v4
+        with:
+          path: cef
+          key: cef-${{ hashFiles('data/cef.toml') }}
+      - name: Download CEF
+        if: runner.os == 'Windows' && steps.cef.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          value() { sed -n "s/^$1 = \"\(.*\)\"$/\1/p" data/cef.toml; }
+          mkdir cef
+          curl --fail --silent --show-error --location --max-time 600 --output cef.tar.bz2 "$(value url)"
+          echo "$(value sha256) *cef.tar.bz2" | sha256sum --check
+          tar -xjf cef.tar.bz2 -C cef --strip-components=1 --wildcards '*/Release/*' '*/Resources/*'
+          rm cef.tar.bz2
+      - name: Save CEF
+        if: runner.os == 'Windows' && steps.cef.outputs.cache-hit != 'true' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v4
+        with:
+          path: cef
+          key: cef-${{ hashFiles('data/cef.toml') }}
+      - name: Pack the browser bundle
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo run --package xtask --profile ci --locked -- cef-bundle cef target/ci/sixm_ui_helper.dll bundle
+          mv bundle/sixm-cef-*.zip bundle/sixm-cef.zip
       - name: Test
         run: cargo test --workspace --profile ci --locked
+        env:
+          SIXM_CEF_BUNDLE: ${{ runner.os == 'Windows' && format('{0}/bundle/sixm-cef.zip', github.workspace) || '' }}
       # The client DLL links the crate without this feature, and that is how the steps above build it.
       - name: Clippy of the launcher side of the layers
         run: cargo clippy --package sixm-layers --features install --all-targets --profile ci --locked -- -D warnings
