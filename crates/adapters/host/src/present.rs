@@ -7,6 +7,8 @@
 //! draws nothing and returns the original result unchanged.
 
 pub(crate) mod composite;
+#[cfg(feature = "dev-tools")]
+pub(crate) mod dev_tools;
 pub(crate) mod pipeline;
 pub(crate) mod swap_chain;
 mod texture;
@@ -239,9 +241,17 @@ fn frame_source() -> Option<&'static Arc<dyn FrameSource>> {
     FRAME_SOURCE.get()
 }
 
+#[cfg(feature = "dev-tools")]
+use dev_tools::enabled as dev_overlay_on;
+
+#[cfg(not(feature = "dev-tools"))]
+fn dev_overlay_on() -> bool {
+    false
+}
+
 /// Whether there is anything to draw: the whole cost of a present while there is not.
 fn has_content() -> bool {
-    frame_source().is_some_and(|source| source.has_content())
+    dev_overlay_on() || frame_source().is_some_and(|source| source.has_content())
 }
 
 /// The parameters for a `Present1` of a frame that we drew on: more has changed than the caller
@@ -513,10 +523,6 @@ fn on_swap_chain_created(
 }
 
 fn attempt_overlay(swap_chain_raw: *mut std::ffi::c_void, state: Arc<Mutex<PresentState>>) -> bool {
-    let Some(source) = frame_source() else {
-        metrics::record_composite_skip();
-        return false;
-    };
     let raw = swap_chain_raw;
     // SAFETY: the hook is called on a live swap chain interface pointer; the
     // borrow does not release it.
@@ -529,7 +535,7 @@ fn attempt_overlay(swap_chain_raw: *mut std::ffi::c_void, state: Arc<Mutex<Prese
     };
     let mut frame = CompositeFrame::default();
     let start = metrics::start_bracket();
-    match composite::attempt(&state, &swap_chain, Some(source), &mut frame) {
+    match composite::attempt(&state, &swap_chain, frame_source(), &mut frame) {
         composite::CompositeOutcome::Drew => {
             metrics::finish_composite(start);
             true

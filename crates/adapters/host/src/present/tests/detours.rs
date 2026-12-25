@@ -326,6 +326,40 @@ fn barrier(
 }
 
 /// Presents, and fails if DXGI did not get the call.
+/// The developer overlay is drawn with no page at all, and only where its panel is.
+#[cfg(feature = "dev-tools")]
+fn developer_overlay(
+    gpu: &Gpu,
+    state: &Arc<Mutex<PresentState>>,
+    chain: &IDXGISwapChain1,
+    source: &Source,
+) {
+    source.is_shown.store(false, Ordering::Relaxed);
+    super::super::dev_tools::set_enabled(true);
+    gpu.flush();
+    let before = gpu.read_back(chain);
+    let mut frame = CompositeFrame::default();
+    // Twice: the second list takes the buffer of the first.
+    for _ in 0..2 {
+        let outcome = composite::attempt(state, chain, None, &mut frame);
+        assert_eq!(outcome, CompositeOutcome::Drew);
+        gpu.flush();
+    }
+    let after = gpu.read_back(chain);
+    let has_text = (0..200).any(|x| {
+        (0..40).any(|y| {
+            let [red, green, blue, _] = after.at(x, y);
+            after.at(x, y) != before.at(x, y) && red.min(green).min(blue) >= 100
+        })
+    });
+    assert!(has_text, "no glyph on the panel");
+    assert_eq!(after.at(398, 298), before.at(398, 298));
+    present(chain);
+    gpu.flush();
+    super::super::dev_tools::set_enabled(false);
+    source.is_shown.store(true, Ordering::Relaxed);
+}
+
 fn present(chain: &IDXGISwapChain1) {
     // SAFETY: `chain` is live.
     unsafe {
@@ -489,6 +523,9 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     }
     assert_eq!((counts().opens, counts().refusals), (2, 4));
     source.handles.lock().expect("handles").clear();
+
+    #[cfg(feature = "dev-tools")]
+    developer_overlay(&gpu, &state, &chain, &source);
 
     // A composite that fails.
     let queue = lock(&state).queue.take();

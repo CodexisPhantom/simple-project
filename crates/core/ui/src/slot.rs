@@ -27,7 +27,6 @@ pub(crate) struct Slot {
     seq: AtomicU64,
     words: [AtomicU64; FRAME_WORDS],
     has_content: AtomicBool,
-    unloads: AtomicU64,
     /// The size the present thread reported last and nobody took yet; 0 is none.
     resized: AtomicU64,
     /// The last epoch that the GPU has drawn.
@@ -40,7 +39,6 @@ impl Slot {
             seq: AtomicU64::new(0),
             words: [const { AtomicU64::new(0) }; FRAME_WORDS],
             has_content: AtomicBool::new(false),
-            unloads: AtomicU64::new(0),
             resized: AtomicU64::new(0),
             drawn: AtomicU64::new(0),
         }
@@ -59,7 +57,6 @@ impl Slot {
         self.seq.store(odd.wrapping_add(1), Ordering::Release);
         let has_content = frame.quad_count() > 0 || frame.cursor.is_some();
         self.has_content.store(has_content, Ordering::Release);
-        self.unloads.store(frame.unloads, Ordering::Release);
     }
 
     pub(crate) fn drawn_epoch(&self) -> u64 {
@@ -78,10 +75,6 @@ impl Slot {
 impl FrameSource for Slot {
     fn has_content(&self) -> bool {
         self.has_content.load(Ordering::Acquire)
-    }
-
-    fn unloads(&self) -> u64 {
-        self.unloads.load(Ordering::Acquire)
     }
 
     fn take_latest(&self, out: &mut CompositeFrame) -> bool {

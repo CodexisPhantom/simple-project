@@ -54,6 +54,7 @@ Each wins over the setting of the same name in their config file.
 | `SIXM_BUILD_DATA` | a folder of build data files that the game client reads before its built-in ones |
 | `SIXM_COMMIT` | the commit named in a build |
 | `SIXM_GAME_IMAGE` | a game image for tests that need one |
+| `SIXM_OVERLAY` | `1` shows the numbers of the game client over the game, in a client built with the feature `dev-tools` |
 | `SIXM_NO_PRESENT_HOOK` | `1` keeps the game client from drawing over the game, to measure what that costs |
 | `SIXM_SHOTS` | a folder for pictures of the launcher's screens from its tests |
 | `SIXM_TARGET` | set while the launcher is built: the system it is built for |

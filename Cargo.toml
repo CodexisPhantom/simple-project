@@ -108,6 +108,8 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 tracing-appender = "0.2.5"
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v4", "serde"] }
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
+# The developer overlay only (D10), without the fonts it would bring.
+egui = { version = "0.38.1", default-features = false }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 zeroize = "1.9.2"
 # Blocking, so the launcher needs no runtime for a few downloads. Certificates are checked by the

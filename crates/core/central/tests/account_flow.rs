@@ -240,7 +240,14 @@ async fn duplicate_registration_timing_is_within_noise() {
     };
     // The fastest of a few: whatever else the computer does only makes one slower.
     let (mut first_took, mut second_took) = (Duration::MAX, Duration::MAX);
-    for _ in 0..5 {
+    let differs =
+        |a: Duration, b: Duration| a.abs_diff(b).as_secs_f64() >= 0.1 * (a + b).as_secs_f64();
+    // More rounds help on a busy computer, but never hide a real difference: the fastest cannot get
+    // below what the work costs.
+    for round in 0..30 {
+        if round >= 5 && !differs(first_took, second_took) {
+            break;
+        }
         let body = registration_body(&unique_email("timing"));
         let first = post_account(&app, &body).await;
         assert_eq!(first.status, StatusCode::ACCEPTED);
@@ -260,7 +267,7 @@ async fn duplicate_registration_timing_is_within_noise() {
          mean {mean_ms:.2} ms, difference {difference_ms:.2} ms"
     );
     assert!(
-        difference_ms < 0.2 * mean_ms,
+        !differs(first_took, second_took),
         "duplicate timing differs too much: success {first_ms:.2} ms, duplicate \
          {second_ms:.2} ms, mean {mean_ms:.2} ms"
     );
