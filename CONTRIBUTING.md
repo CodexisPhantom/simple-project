@@ -60,6 +60,12 @@ lockfile change is reviewed like a code change. An exception (a duplicate versio
 source, a license outside the allow-list) is recorded in `deny.toml` with a reason and a link to
 the decision that allowed it, and a `deny.toml` change is reviewed like code.
 
+## Review checklist
+
+- A change to the UI or to the present hook is measured in the game before a release: B2, at most
+  0.05 ms per present (`sixm_client_present_cost_us`, p99 ≤ 50), and B4, at most 250 MB for all
+  processes of the browser (`sixm_client_ui_ram_private_mb` and `…_working_set_mb`).
+
 ## Run the CI locally
 
 The toolchain comes from `rust-toolchain.toml`. From the repository root:
