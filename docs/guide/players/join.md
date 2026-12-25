@@ -32,8 +32,8 @@ again.
 On a server, SixM holds off the game's own people, traffic and police, and sets the server's time and weather. When
 you leave, the police, the clock and the weather are the game's own again.
 
-The game can still save by itself while you are on a server, and its story can still start. None of this was tried in
-the game yet.
+The game can still save by itself while you are on a server, with the server's time and weather in it, and its story
+can still start. None of this was tried in the game yet, so **make a copy of your saves before you join a server**.
 
 ## Your name as a guest
 
