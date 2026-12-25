@@ -213,6 +213,13 @@ fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// Waits until nothing of the last helper runs: the next one has the same folder of files.
+fn gone(program: &Path) {
+    wait_for("the end of all processes", || {
+        processes(program).is_empty().then_some(())
+    });
+}
+
 fn next(backend: &mut CefBackend) -> Vec<UiEvent> {
     wait_for("an event", || {
         let mut events = Vec::new();
@@ -604,7 +611,7 @@ fn reaches_no_network(data: &Path) {
 }
 
 /// What a page stores lasts as long as the helper, which ends when the player leaves a server.
-fn keeps_nothing_after_the_helper(data: &Path) {
+fn keeps_nothing_after_the_helper(data: &Path, program: &Path) {
     let found = |backend: &mut CefBackend, page: u32| {
         let page = PageId::new(page);
         backend
@@ -626,6 +633,7 @@ fn keeps_nothing_after_the_helper(data: &Path) {
         // Long enough for Chromium to have written it down, if it did.
         std::thread::sleep(Duration::from_secs(8));
         backend.shutdown().unwrap();
+        gone(program);
     }
     // Past the capture of `cargo test`, so that the CI log says what Chromium still writes.
     let mut out = io::stderr();
@@ -711,7 +719,10 @@ fn the_helper_runs_in_the_sandbox_or_not_at_all() {
     let found = check_install(&data.0).unwrap();
     runs_in_the_sandbox(&data.0, &found.helper_path);
     serves_the_pages_of_resources(&data.0);
+    gone(&found.helper_path);
     reaches_no_network(&data.0);
-    keeps_nothing_after_the_helper(&data.0);
+    gone(&found.helper_path);
+    keeps_nothing_after_the_helper(&data.0, &found.helper_path);
+    gone(&found.helper_path);
     refuses_without_the_sandbox(&found.helper_path);
 }
