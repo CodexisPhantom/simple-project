@@ -177,6 +177,29 @@ impl Gpu {
         }
     }
 
+    /// A swap chain for composition, on no window.
+    fn composition_chain(&self) -> IDXGISwapChain1 {
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: 640,
+            Height: 480,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            ..Default::default()
+        };
+        // SAFETY: a plain creation call on our own queue.
+        unsafe {
+            self.factory
+                .CreateSwapChainForComposition(&self.queue, &desc, None::<&IDXGIOutput>)
+                .expect("a composition swap chain")
+        }
+    }
+
     /// The back buffer that is presented next, as rows of RGBA.
     fn read_back(&self, chain: &IDXGISwapChain1) -> Picture {
         let chain3: IDXGISwapChain3 = chain.cast().expect("IDXGISwapChain3");
@@ -531,6 +554,16 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     let queue = lock(&state).queue.take();
     present(&chain);
     lock(&state).queue = queue;
+
+    // A composition swap chain, which a layer shows its splash screen with, is not the game's:
+    // it goes through the same Present detour and is let through.
+    let splash = gpu.composition_chain();
+    let tracked = REGISTRY.tracked();
+    present(&splash);
+    assert!(REGISTRY.state_for(splash.as_raw() as usize).is_none());
+    assert_eq!(REGISTRY.tracked(), tracked);
+    gpu.flush();
+    drop(splash);
 
     // A swap chain destroyed without a word to us goes at the next present.
     let (other_window, other) = gpu.chain();

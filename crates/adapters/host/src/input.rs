@@ -146,6 +146,7 @@ static KEY_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static KEYBOARD_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static XINPUT_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static XINPUT_DIRECT: AtomicUsize = AtomicUsize::new(0);
+static XINPUT_EX_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static RAW_REGISTER_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static RAW_DATA_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static RAW_BUFFER_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
@@ -347,6 +348,10 @@ fn game_keyboard_state(source: &impl PollSource, out: &mut [u8; KEYBOARD_STATE_L
 }
 
 fn game_xinput_state(source: &impl PollSource, index: u32, state: *mut XINPUT_STATE) -> u32 {
+    game_pad_state(state, || source.xinput_state(index, state))
+}
+
+fn game_pad_state(state: *mut XINPUT_STATE, real: impl FnOnce() -> u32) -> u32 {
     if captured() {
         if !state.is_null() {
             // SAFETY: `state` is a non-null output pointer supplied by the caller; write the
@@ -355,7 +360,7 @@ fn game_xinput_state(source: &impl PollSource, index: u32, state: *mut XINPUT_ST
         }
         ERROR_SUCCESS
     } else {
-        source.xinput_state(index, state)
+        real()
     }
 }
 
@@ -427,6 +432,24 @@ unsafe extern "system" fn hook_xinput_get_state(index: u32, state: *mut XINPUT_S
     game_xinput_state(&REAL_SOURCE, index, state)
 }
 
+/// `XInputGetStateEx`: the same state with the guide button. Kelvaroq reads pads through it when
+/// its menu opens by that button.
+unsafe extern "system" fn hook_xinput_get_state_ex(index: u32, state: *mut XINPUT_STATE) -> u32 {
+    diag::touch(diag::InputApi::XInputGetState);
+    // Its buffer ends in a reserved word that XINPUT_STATE lacks: the neutral write leaves it.
+    game_pad_state(state, || {
+        let address = XINPUT_EX_TRAMPOLINE.load(Ordering::Acquire);
+        if address == 0 {
+            return ERROR_DEVICE_NOT_CONNECTED;
+        }
+        // SAFETY: the address is the trampoline for XInputGetStateEx's signature.
+        let original: unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32 =
+            unsafe { std::mem::transmute(address) };
+        // SAFETY: the caller's arguments, forwarded unchanged.
+        unsafe { original(index, state) }
+    })
+}
+
 unsafe extern "system" fn hook_register_raw_input_devices(
     devices: *const RAWINPUTDEVICE,
     count: u32,
@@ -488,6 +511,14 @@ unsafe extern "system" fn hook_get_raw_input_buffer(
 fn export(module: HMODULE, name: &CStr) -> Option<*const ()> {
     // SAFETY: `module` is a live module handle and `name` is a NUL-terminated export name.
     let pointer = unsafe { GetProcAddress(module, name.as_ptr() as *const u8) }?;
+    Some(pointer as *const ())
+}
+
+/// `XInputGetStateEx` has no name: xinput1_4 exports it as number 100.
+fn xinput_ex_export(module: HMODULE) -> Option<*const ()> {
+    // SAFETY: `module` is a live module handle; an export is asked by number by passing the number
+    // in place of the name.
+    let pointer = unsafe { GetProcAddress(module, std::ptr::without_provenance(100)) }?;
     Some(pointer as *const ())
 }
 
@@ -587,6 +618,17 @@ fn install_inner() -> Result<()> {
     } else {
         tracing::warn!(target: LOG_TARGET, api = "XInputGetState", "input api export not found");
     }
+    if xinput != 0
+        && let Some(target) = xinput_ex_export(xinput)
+        && install_detour(
+            "XInputGetStateEx",
+            target,
+            hook_xinput_get_state_ex as *const (),
+            &XINPUT_EX_TRAMPOLINE,
+        )
+    {
+        installed += 1;
+    }
 
     if installed == 0 {
         return Err(Error::Unavailable("no input polling detour installed"));
@@ -628,7 +670,7 @@ fn install_raw_input_diagnostics(user32: HMODULE) {
     );
 }
 
-/// Install the four polling detours and, when [`INPUT_DIAG_ENV`] is set, the raw-input diagnostic
+/// Install the polling detours and, when [`INPUT_DIAG_ENV`] is set, the raw-input diagnostic
 /// detours. A second call returns [`Error::Unavailable`] rather than re-patching the process.
 pub fn install() -> Result<()> {
     if INSTALLED.swap(true, Ordering::SeqCst) {
@@ -1541,6 +1583,52 @@ mod tests {
         // on the current thread only.
         let removed = unsafe { detour::remove(detour) };
         super::XINPUT_TRAMPOLINE.store(previous_trampoline, Ordering::Release);
+        drop(subscription);
+        if let Err(payload) = outcome {
+            std::panic::resume_unwind(payload);
+        }
+        removed.expect("installed");
+    }
+
+    #[test]
+    fn captured_input_answers_neutral_for_the_pad_state_read_by_number() {
+        let _guard = lock_tests();
+        let _ = release(ReleaseTrigger::UiClose);
+        let subscription = subscribe().expect("subscribe");
+        let module = super::load_xinput_module();
+        assert_ne!(module, 0, "xinput1_4.dll");
+        let target = super::xinput_ex_export(module).expect("export 100 of xinput1_4.dll");
+        // SAFETY: the export and `hook_xinput_get_state_ex` have the signature of
+        // XInputGetStateEx.
+        let detour = unsafe {
+            detour::install(
+                target,
+                super::hook_xinput_get_state_ex as *const (),
+                &super::XINPUT_EX_TRAMPOLINE,
+            )
+        }
+        .expect("a function");
+        // SAFETY: the same signature.
+        let read: unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32 =
+            unsafe { std::mem::transmute(target) };
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // There is no fifth pad, so the real function never answers success for it.
+            // The buffer is longer than XINPUT_STATE, as the one of XInputGetStateEx is.
+            let mut state = [NEUTRAL_XINPUT_STATE; 2];
+            state[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+            capture().expect("capture");
+            // SAFETY: the buffer holds more than the function writes.
+            assert_eq!(unsafe { read(4, state.as_mut_ptr()) }, ERROR_SUCCESS);
+            assert_eq!(state[0].Gamepad.wButtons, 0);
+            release(ReleaseTrigger::UiClose).expect("release");
+            // SAFETY: the same buffer.
+            assert_ne!(unsafe { read(4, state.as_mut_ptr()) }, ERROR_SUCCESS);
+        }));
+
+        // SAFETY: only this thread has called the export since the detour went in.
+        let removed = unsafe { detour::remove(detour) };
+        super::XINPUT_EX_TRAMPOLINE.store(0, Ordering::Release);
         drop(subscription);
         if let Err(payload) = outcome {
             std::panic::resume_unwind(payload);
