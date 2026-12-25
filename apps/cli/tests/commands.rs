@@ -167,3 +167,18 @@ fn a_red_test_has_an_exit_code_and_a_place() {
     assert_eq!(code, 1);
     assert!(said.starts_with("error: no tests"), "{said}");
 }
+
+#[test]
+fn a_new_resource_has_the_folder_its_server_writes_to() {
+    let folder = Folder::new("dev");
+    folder.ok("new demo");
+    // The server of this test is `sixm` itself: it refuses the arguments and ends.
+    let exe = |name: &str| folder.path(&format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    for name in ["sixm", "sixm-server"] {
+        std::fs::copy(env!("CARGO_BIN_EXE_sixm"), exe(name)).expect("copied");
+    }
+    let mut dev = Command::new(exe("sixm"));
+    dev.args(["dev", "demo"]).current_dir(&folder.0);
+    let output = dev.output().expect("sixm runs");
+    assert!(folder.path("demo/.sixm/server").is_dir(), "{output:?}");
+}

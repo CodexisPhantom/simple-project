@@ -30,10 +30,12 @@ mkdir -p "$out/$name"
 cp "$binary" ops/services/{sixm-services.service,sixm-services-backup.service,sixm-services-backup.timer} \
     ops/services/{config.toml,secrets.env,provision.sh,README.md} ops/{backup.sh,restore.sh} \
     LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt "$out/$name/"
-# The guide is written for the repository, so its links to other pages go there.
-docs=https://github.com/CodexisPhantom/sixm/blob/dev/docs
-sed -e "s#](\.\./#]($docs/#g" -e "s#](resource-developer-guide\.md#]($docs/guide/resource-developer-guide.md#g" \
-    docs/guide/server-owner-guide.md > "$out/$name/server-owner-guide.md"
+# The page of the guide is written for the repository, so its links to other pages go there.
+repo=https://github.com/CodexisPhantom/sixm/blob/dev
+sed -e "s#](\.\./\.\./\.\./#]($repo/#g" -e "s#](\.\./\.\./#]($repo/docs/#g" \
+    -e "s#](\.\./resource-developer-guide\.md#]($repo/docs/guide/resource-developer-guide.md#g" \
+    -e "s#](\([a-z-]*\.md\)#]($repo/docs/guide/server/\1#g" \
+    docs/guide/server/central-services.md > "$out/$name/central-services.md"
 chmod 644 "$out/$name"/*
 chmod 755 "$out/$name"/{sixm-services,provision.sh,backup.sh,restore.sh}
 

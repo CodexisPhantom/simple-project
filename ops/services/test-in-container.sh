@@ -35,12 +35,12 @@ login() {
 main_pid() { systemctl show -p MainPID --value $unit; }
 
 mkdir /tmp/guide
-tar -xzf sixm-services-*-linux.tar.gz -C /tmp/guide --wildcards '*/server-owner-guide.md'
-guide=$(echo /tmp/guide/*/server-owner-guide.md)
+tar -xzf sixm-services-*-linux.tar.gz -C /tmp/guide --wildcards '*/central-services.md'
+guide=$(echo /tmp/guide/*/central-services.md)
 # Runs the commands of one section of the guide, as the package has it, for the domain of the test.
 step() {
     local commands
-    commands=$(awk -v title="### $1" \
+    commands=$(awk -v title="## $1" \
         '/^##/ { here = $0 == title } here && /^```/ { code = !code && /bash/; next } here && code' "$guide" |
         sed "s/services\.example\.net/$domain/g")
     [ -n "$commands" ] || fail "the guide has no commands for $1"

@@ -1,5 +1,5 @@
 //! The examples of the guide for people who write resources run on the real server
-//! (docs/guide/resource-developer-guide.md).
+//! (docs/guide/resource-developer-guide.md and the pages in docs/guide/resources).
 
 mod common;
 
@@ -9,8 +9,11 @@ use common::{Server, install};
 
 fn guide() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/guide");
-    let text = std::fs::read_to_string(path.join("resource-developer-guide.md"));
-    text.expect("the guide").replace("\r\n", "\n")
+    let pages = std::fs::read_dir(path.join("resources")).expect("the pages of the guide");
+    let text = |page: std::io::Result<std::fs::DirEntry>| {
+        std::fs::read_to_string(page.expect("a page").path()).expect("its text")
+    };
+    pages.map(text).collect::<String>().replace("\r\n", "\n")
 }
 
 #[test]

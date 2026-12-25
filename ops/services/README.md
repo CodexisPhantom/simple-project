@@ -2,8 +2,7 @@
 
 `sixm-services` for x86-64 with systemd and PostgreSQL. It needs glibc 2.34 or newer; it is tested on Ubuntu 24.04.
 
-How to install, check, back up, restore and upgrade it: `server-owner-guide.md` in this folder, section
-*Central services of your own*. What to do when something is wrong:
+How to install, check, back up, restore and upgrade it: `central-services.md` in this folder. What to do when something is wrong:
 <https://github.com/CodexisPhantom/sixm/blob/dev/docs/plan/services-runbook.md>.
 
 ## Settings
