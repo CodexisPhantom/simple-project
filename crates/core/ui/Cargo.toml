@@ -28,3 +28,7 @@ harness = false
 [[bench]]
 name = "composite_frame"
 harness = false
+
+[[bench]]
+name = "texture_cache"
+harness = false

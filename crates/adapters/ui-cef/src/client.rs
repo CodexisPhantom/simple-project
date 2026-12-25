@@ -10,6 +10,7 @@ use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use sixm_telemetry::{Clock, MonotonicUs};
 use sixm_ui::bridge::{CallbackError, reply};
@@ -51,6 +52,13 @@ pub struct Connection {
     pub process: Box<dyn Send>,
 }
 
+/// The LUID of the adapter the game draws with, `None` until that is known. A helper starts only
+/// once it is. It has to answer without waiting.
+pub type GameAdapter = fn() -> Option<u64>;
+
+/// How often the adapter is looked for.
+const ADAPTER_EVERY: Duration = Duration::from_millis(20);
+
 /// Where the bytes of the packages are. The client verified them; the helper never learns where they
 /// lie on disk.
 pub trait Files: Send + Sync + 'static {
@@ -73,6 +81,13 @@ enum Incoming {
     Gone(String),
 }
 
+/// A frame on its way to the writer. It was checked before it was queued.
+struct Outgoing {
+    bytes: Vec<u8>,
+    /// Whether it is a piece of a file, of which only a few may wait.
+    is_piece: bool,
+}
+
 enum Process {
     Starting,
     /// Held to be dropped: that ends the helper.
@@ -85,7 +100,7 @@ enum Process {
 /// One helper. Dropping it ends it.
 struct Helper {
     process: Arc<Mutex<Process>>,
-    to: SyncSender<(ToHelper, Vec<u8>)>,
+    to: SyncSender<Outgoing>,
     from: Receiver<Incoming>,
     /// When it was last heard of, and when it was started.
     heard: Arc<AtomicI64>,
@@ -109,6 +124,7 @@ struct Page {
 pub struct CefBackend {
     launcher: Arc<dyn Launch>,
     files: Arc<dyn Files>,
+    adapter: GameAdapter,
     clock: Arc<dyn Clock>,
     helper: Option<Helper>,
     pages: HashMap<u32, Page>,
@@ -125,11 +141,17 @@ pub struct CefBackend {
 
 impl CefBackend {
     /// Nothing runs before [`start`](UiBackend::start).
-    pub fn new(launcher: Arc<dyn Launch>, files: Arc<dyn Files>, clock: Arc<dyn Clock>) -> Self {
+    pub fn new(
+        launcher: Arc<dyn Launch>,
+        files: Arc<dyn Files>,
+        adapter: GameAdapter,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         let config = UiConfig::default();
         Self {
             launcher,
             files,
+            adapter,
             clock,
             helper: None,
             pages: HashMap::new(),
@@ -144,14 +166,23 @@ impl CefBackend {
     }
 
     /// Hands a frame to the writer. Without a helper it is dropped: its end is an event that the
-    /// service has not seen yet.
-    fn tell(&mut self, header: ToHelper, body: &[u8]) {
+    /// service has not seen yet. A frame that is too long is our mistake, so it is the error of the
+    /// call that made it, and the helper never sees it.
+    fn tell(&mut self, header: ToHelper, body: &[u8]) -> Result<()> {
+        let bytes =
+            wire::frame(&header, body).map_err(|error| Error::Backend(error.to_string()))?;
         let Some(helper) = &self.helper else {
-            return;
+            return Ok(());
         };
-        if let Err(TrySendError::Full(_)) = helper.to.try_send((header, body.to_vec())) {
+        let frame = Outgoing {
+            bytes,
+            is_piece: false,
+        };
+        // A writer that is gone has said so itself.
+        if let Err(TrySendError::Full(_)) = helper.to.try_send(frame) {
             self.broken = Some("it does not read");
         }
+        Ok(())
     }
 
     /// Ends the helper, and tells the service what it lost.
@@ -273,7 +304,9 @@ impl CefBackend {
             }
             (refusal, _) => refusal.unwrap_or(CallbackError::UnknownCallback),
         };
-        self.tell(ToHelper::Reply { page, request }, &reply(0, Err(refusal)));
+        // Short, so it cannot be refused.
+        let answer = reply(0, Err(refusal));
+        let _ = self.tell(ToHelper::Reply { page, request }, &answer);
         Ok(())
     }
 }
@@ -310,6 +343,9 @@ impl UiBackend for CefBackend {
             to,
             incoming,
             most_body: self.max_message_bytes,
+            adapter: self.adapter,
+            log_severity: log_severity(LevelFilter::current()),
+            max_fps: self.max_fps,
         };
         let launcher = self.launcher.clone();
         std::thread::Builder::new()
@@ -317,15 +353,6 @@ impl UiBackend for CefBackend {
             .spawn(move || talk.run(&*launcher, outgoing))
             .map_err(|error| Error::Backend(error.to_string()))?;
         self.helper = Some(helper);
-        let severity = log_severity(LevelFilter::current());
-        self.tell(
-            ToHelper::Start {
-                protocol: PROTOCOL,
-                log_severity: severity,
-                max_fps: self.max_fps,
-            },
-            &[],
-        );
         if let Some((size, scale)) = self.viewport {
             self.resize(size, scale)?;
         }
@@ -348,23 +375,25 @@ impl UiBackend for CefBackend {
                 questions: Vec::new(),
             },
         );
-        self.tell(
-            ToHelper::Create {
-                page: id,
-                resource: descriptor.resource.clone(),
-                path: descriptor.page.clone(),
-                dev: descriptor.dev,
-            },
-            &[],
-        );
-        Ok(())
+        let create = ToHelper::Create {
+            page: id,
+            resource: descriptor.resource.clone(),
+            path: descriptor.page.clone(),
+            dev: descriptor.dev,
+        };
+        let told = self.tell(create, &[]);
+        if told.is_err() {
+            lock(&self.packages).remove(&id);
+            self.pages.remove(&id);
+        }
+        told
     }
 
     fn destroy_page(&mut self, page: PageId) -> Result<()> {
         let id = page.get();
         lock(&self.packages).remove(&id);
         if self.pages.remove(&id).is_some() {
-            self.tell(ToHelper::Destroy { page: id }, &[]);
+            self.tell(ToHelper::Destroy { page: id }, &[])?;
         }
         Ok(())
     }
@@ -379,45 +408,40 @@ impl UiBackend for CefBackend {
             height: rect.height,
             z,
         };
-        self.tell(show, &[]);
-        Ok(())
+        self.tell(show, &[])
     }
 
     fn send_message(&mut self, page: PageId, payload: &[u8]) -> Result<u32> {
-        if payload.len() > MAX_BODY {
-            return Err(Error::Backend("the message is too long".to_owned()));
-        }
+        self.tell(ToHelper::Send { page: page.get() }, payload)?;
         self.sent = self.sent.wrapping_add(1);
-        self.tell(ToHelper::Send { page: page.get() }, payload);
         Ok(self.sent)
     }
 
     fn reply(&mut self, page: PageId, seq: u32, body: &[u8]) -> Result<()> {
         let id = page.get();
-        let Some(it) = self.pages.get_mut(&id) else {
+        if !self.pages.contains_key(&id) {
             return Ok(());
+        }
+        let answer = ToHelper::Reply {
+            page: id,
+            request: seq,
         };
-        it.questions.retain(|it| *it != seq);
-        self.tell(
-            ToHelper::Reply {
-                page: id,
-                request: seq,
-            },
-            body,
-        );
+        // Refused, the question stays open for another answer.
+        self.tell(answer, body)?;
+        if let Some(it) = self.pages.get_mut(&id) {
+            it.questions.retain(|it| *it != seq);
+        }
         Ok(())
     }
 
     fn release_texture(&mut self, token: TextureToken) -> Result<()> {
         let texture = token.get();
-        self.tell(ToHelper::Release { texture }, &[]);
-        Ok(())
+        self.tell(ToHelper::Release { texture }, &[])
     }
 
     fn set_frame_rate(&mut self, fps: u32) -> Result<()> {
         self.max_fps = fps;
-        self.tell(ToHelper::FrameRate { fps }, &[]);
-        Ok(())
+        self.tell(ToHelper::FrameRate { fps }, &[])
     }
 
     fn resize(&mut self, viewport: CssSize, scale: f32) -> Result<()> {
@@ -427,8 +451,7 @@ impl UiBackend for CefBackend {
             height: viewport.height,
             scale,
         };
-        self.tell(resize, &[]);
-        Ok(())
+        self.tell(resize, &[])
     }
 
     fn drain_events(&mut self, out: &mut Vec<UiEvent>) -> Result<usize> {
@@ -488,15 +511,19 @@ struct Talk {
     clock: Arc<dyn Clock>,
     files: Arc<dyn Files>,
     packages: Packages,
-    to: SyncSender<(ToHelper, Vec<u8>)>,
+    to: SyncSender<Outgoing>,
     incoming: SyncSender<Incoming>,
     /// The longest message of a page.
     most_body: usize,
+    /// What the first frame says, once the adapter is known.
+    adapter: GameAdapter,
+    log_severity: u8,
+    max_fps: u32,
 }
 
 impl Talk {
     /// Starts the helper, writes to it on a second thread and reads from it on this one.
-    fn run(self, launcher: &dyn Launch, outgoing: Receiver<(ToHelper, Vec<u8>)>) {
+    fn run(self, launcher: &dyn Launch, outgoing: Receiver<Outgoing>) {
         let why = match self.converse(launcher, outgoing) {
             Ok(never) => match never {},
             Err(error) => error.to_string(),
@@ -508,8 +535,17 @@ impl Talk {
     fn converse(
         &self,
         launcher: &dyn Launch,
-        outgoing: Receiver<(ToHelper, Vec<u8>)>,
+        outgoing: Receiver<Outgoing>,
     ) -> io::Result<std::convert::Infallible> {
+        let adapter = loop {
+            if let Some(adapter) = (self.adapter)() {
+                break adapter;
+            }
+            if matches!(*lock(&self.process), Process::Ended) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            std::thread::sleep(ADAPTER_EVERY);
+        };
         let Connection {
             mut from_helper,
             mut to_helper,
@@ -523,17 +559,32 @@ impl Talk {
             }
             *slot = Process::Runs { _process: process };
         }
+        let start = ToHelper::Start {
+            protocol: PROTOCOL,
+            log_severity: self.log_severity,
+            max_fps: self.max_fps,
+            adapter,
+        };
+        // Before the writer: nothing of the game comes first.
+        wire::write(&mut to_helper, &start, &[])?;
         // One token in it for each piece of a file that waits.
         let (room, written) = mpsc::sync_channel::<()>(FILE_PIECES);
+        let gone = self.incoming.clone();
         std::thread::Builder::new()
             .name("sixm-ui-helper-write".to_owned())
             .spawn(move || {
                 // Ends with the helper, or when the backend drops it and every sender is gone.
-                while let Ok((header, body)) = outgoing.recv() {
-                    if wire::write(&mut to_helper, &header, &body).is_err() {
+                while let Ok(frame) = outgoing.recv() {
+                    let written_out = to_helper
+                        .write_all(&frame.bytes)
+                        .and_then(|()| to_helper.flush());
+                    // Without a writer nothing of the game arrives: the helper has to end.
+                    if let Err(error) = written_out {
+                        let why = format!("it cannot be written to: {error}");
+                        let _ = gone.send(Incoming::Gone(why));
                         break;
                     }
-                    if matches!(header, ToHelper::File { .. }) {
+                    if frame.is_piece {
                         let _ = written.try_recv();
                     }
                 }
@@ -600,8 +651,12 @@ impl Talk {
                 found,
                 more,
             };
+            let frame = Outgoing {
+                bytes: wire::frame(&header, piece)?,
+                is_piece: true,
+            };
             // The reader may wait: it is no thread of the game.
-            if room.send(()).is_err() || self.to.send((header, piece.to_vec())).is_err() {
+            if room.send(()).is_err() || self.to.send(frame).is_err() {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
             // Nothing of the helper is read meanwhile; that it takes the pieces says it lives.

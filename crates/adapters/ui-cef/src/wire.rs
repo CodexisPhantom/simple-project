@@ -29,6 +29,10 @@ pub enum ToHelper {
         log_severity: u8,
         /// Most paints in a second.
         max_fps: u32,
+        /// The LUID of the game's graphics adapter, `HighPart` in the upper half. The browser draws
+        /// on it, or the game cannot open its textures. 0: whichever the system takes, for a test
+        /// without a game.
+        adapter: u64,
     },
     /// Loads the page of a resource.
     Create {
@@ -160,18 +164,23 @@ pub enum FromHelper {
 
 /// Writes one frame.
 pub fn write(to: &mut impl Write, header: &impl Serialize, body: &[u8]) -> io::Result<()> {
+    to.write_all(&frame(header, body)?)?;
+    to.flush()
+}
+
+/// One frame as its bytes. A header or a body that is too long is an error.
+pub fn frame(header: &impl Serialize, body: &[u8]) -> io::Result<Vec<u8>> {
     let header = serde_json::to_vec(header).map_err(io::Error::other)?;
     if header.len() > MAX_HEADER || body.len() > MAX_BODY {
         return Err(invalid("a frame is too long to send"));
     }
-    let mut start = [0; 8];
+    let mut frame = Vec::with_capacity(8 + header.len() + body.len());
     // Both fit, they were checked above.
-    start[..4].copy_from_slice(&(header.len() as u32).to_le_bytes());
-    start[4..].copy_from_slice(&(body.len() as u32).to_le_bytes());
-    to.write_all(&start)?;
-    to.write_all(&header)?;
-    to.write_all(body)?;
-    to.flush()
+    frame.extend((header.len() as u32).to_le_bytes());
+    frame.extend((body.len() as u32).to_le_bytes());
+    frame.extend(header);
+    frame.extend(body);
+    Ok(frame)
 }
 
 /// Reads one frame. Any error ends the conversation: what follows cannot be found again.

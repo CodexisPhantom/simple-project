@@ -8,8 +8,8 @@ use std::time::Duration;
 use sixm_net::handshake::{ServerSettings, accept};
 use sixm_net::record::RecordHandle;
 use sixm_net::{
-    ConnectionLike, NetConfig, NetError, QuinnTransport, Result, ServerIdentity, SessionRegistry,
-    Transport, VerifiedIdentity,
+    ConnectionLike, Listener, NetConfig, NetError, QuinnConnection, QuinnTransport, Result,
+    ServerIdentity, SessionRegistry, Transport, VerifiedIdentity,
 };
 use sixm_security::services::ServerInfo;
 use sixm_security::{Principal, ServerIdentity as KnownBy};
@@ -43,8 +43,9 @@ pub fn run(
         .enable_all()
         .build()?
         .block_on(async {
+            let listener = transport.listen(bind).await?;
             tokio::select! {
-                served = serve(&transport, bind, registry, Arc::new(settings), info, sim.handle()) => served,
+                served = serve(listener, registry, Arc::new(settings), info, sim.handle()) => served,
                 _ = sim_ended => Err(NetError::Io(std::io::Error::other("the simulation thread ended"))),
                 () = log_metrics(metrics) => Ok(()),
                 interrupted = tokio::signal::ctrl_c() => {
@@ -56,14 +57,12 @@ pub fn run(
 }
 
 async fn serve(
-    transport: &QuinnTransport,
-    bind: SocketAddr,
+    mut listener: Listener<QuinnConnection>,
     registry: Arc<Mutex<SessionRegistry>>,
     settings: Arc<ServerSettings>,
     info: Option<ServerInfo>,
     sim: SimHandle,
 ) -> Result<()> {
-    let mut listener = transport.listen(bind).await?;
     let address = listener.local_addr()?;
     tracing::info!(%address, "listening");
     if let Some(info) = info {
@@ -149,7 +148,7 @@ pub fn certificate(known_by: &KnownBy) -> Result<ServerIdentity> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+    use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -199,12 +198,12 @@ mod tests {
     }
 
     impl Server {
-        fn start() -> Self {
+        async fn start() -> Self {
             let known_by = KnownBy::generate().expect("a key");
-            Self::with(Accounts::Off, PublicKeySet::new(), &known_by)
+            Self::with(Accounts::Off, PublicKeySet::new(), &known_by).await
         }
 
-        fn with(accounts: Accounts, keys: PublicKeySet, known_by: &KnownBy) -> Self {
+        async fn with(accounts: Accounts, keys: PublicKeySet, known_by: &KnownBy) -> Self {
             let gate = Gate::new(accounts, 8, keys, *known_by.public_key().as_bytes());
             let config = NetConfig::default();
             let registry = Arc::new(Mutex::new(SessionRegistry::new(
@@ -213,11 +212,11 @@ mod tests {
                 Box::new(gate),
                 Arc::new(SystemClock),
             )));
-            let address = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-                .and_then(|socket| socket.local_addr())
-                .expect("a free port");
             let certificate = certificate(known_by).expect("certificate");
             let transport = QuinnTransport::server(config, certificate).expect("transport");
+            let listener = transport.listen((Ipv4Addr::LOCALHOST, 0).into()).await;
+            let listener = listener.expect("a port");
+            let address = listener.local_addr().expect("an address");
             let rows = Registry::new();
             let metrics = SimMetrics::register(&rows).expect("metrics");
             let game = Game {
@@ -229,12 +228,10 @@ mod tests {
             let (sim, _) = SimThread::spawn(game, metrics, None).expect("simulation");
             let (sessions, settings) = (Arc::clone(&registry), Arc::new(ServerSettings::default()));
             let handle = sim.handle();
-            let serving =
-                async move { serve(&transport, address, sessions, settings, None, handle).await };
             Self {
                 registry,
                 address,
-                task: tokio::spawn(serving),
+                task: tokio::spawn(serve(listener, sessions, settings, None, handle)),
                 _sim: sim,
             }
         }
@@ -299,7 +296,7 @@ mod tests {
     /// The wiring end to end: a slot is taken by a join and given back by a disconnect.
     #[tokio::test]
     async fn a_client_joins_and_its_slot_is_freed_when_it_leaves() {
-        let server = Server::start();
+        let server = Server::start().await;
         let client = server.join("bot-1").await;
         let registry = &server.registry;
         assert_eq!(client.joined.welcome.session, 1);
@@ -326,7 +323,7 @@ mod tests {
         let mut keys = PublicKeySet::new();
         keys.insert(RegisteredKid(1), services.public_key())
             .expect("a key");
-        let server = Server::with(Accounts::Required, keys, &known_by);
+        let server = Server::with(Accounts::Required, keys, &known_by).await;
 
         let now = crate::bans::unix_now();
         let claims = TicketClaims {
@@ -355,7 +352,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_is_told_the_environment_then_the_tick_once_per_second() {
-        let server = Server::start();
+        let server = Server::start().await;
         let mut client = server.join("bot-1").await;
         let first = client.hear().await;
         assert!(
@@ -387,7 +384,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_that_says_goodbye_has_quit() {
-        let server = Server::start();
+        let server = Server::start().await;
         let mut stays = server.join("bot-1").await;
         let leaves = server.join("bot-2").await;
         leaves.conn.close_with(0, "bye");
@@ -402,7 +399,7 @@ mod tests {
     /// The registry and the simulation agree about who comes back.
     #[tokio::test]
     async fn a_player_who_comes_back_has_the_same_number() {
-        let server = Server::start();
+        let server = Server::start().await;
         let player = |session| {
             let registry = server.registry.lock().expect("registry");
             registry.session(SessionId(session)).map(|it| it.player)
@@ -424,7 +421,7 @@ mod tests {
     /// Bytes both ways, over the real transport.
     #[tokio::test]
     async fn two_clients_are_told_about_each_other_and_a_cheat_is_closed() {
-        let server = Server::start();
+        let server = Server::start().await;
         let mut first = server.join("bot-1").await;
         let second = server.join("bot-2").await;
         let mut replica = Replica::new(&SnapshotConfig::default());

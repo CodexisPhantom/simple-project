@@ -19,6 +19,7 @@
 
 mod bench;
 mod build_diff;
+mod cef_bundle;
 mod codegen;
 mod exit_test;
 mod layering;
@@ -82,6 +83,16 @@ fn main() -> ExitCode {
         Some("soak") => {
             let remaining: Vec<String> = args.collect();
             match soak::run(&codegen::repo_root(), &remaining) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("cef-bundle") => {
+            let remaining: Vec<String> = args.collect();
+            match cef_bundle::run(&codegen::repo_root(), &remaining) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("error: {error:#}");

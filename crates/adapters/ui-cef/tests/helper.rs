@@ -2,9 +2,9 @@
 //! ones that die, hang, talk nonsense or do not listen.
 
 use std::io::{self, PipeReader, PipeWriter, Write as _};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use sixm_telemetry::{Clock, VirtualClock};
@@ -115,7 +115,7 @@ fn backend(
     };
     let clock = Arc::new(VirtualClock::new(0, 0));
     let shared: Arc<dyn Clock> = clock.clone();
-    let backend = CefBackend::new(Arc::new(launcher), Arc::new(Package), shared);
+    let backend = CefBackend::new(Arc::new(launcher), Arc::new(Package), || Some(0), shared);
     (backend, clock)
 }
 
@@ -269,6 +269,92 @@ fn a_texture_that_the_game_gives_back_is_named_to_the_helper() {
         .unwrap();
     let said = was_heard.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(said, ToHelper::Release { texture: 7 });
+}
+
+#[test]
+fn no_helper_starts_before_the_adapter_of_the_game_is_known() {
+    static ADAPTER: OnceLock<u64> = OnceLock::new();
+    let (heard, was_heard) = mpsc::channel();
+    let heard = std::sync::Mutex::new(heard);
+    let launcher = Arc::new(Launcher {
+        script: Arc::new(move |mut fake: Fake, _| {
+            heard.lock().unwrap().send(fake.hear().0).unwrap()
+        }),
+        launched: AtomicUsize::new(0),
+    });
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let adapter = || ADAPTER.get().copied();
+    let mut backend = CefBackend::new(launcher.clone(), Arc::new(Package), adapter, clock);
+    backend.start(&UiConfig::default(), None).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(launcher.launched.load(Ordering::SeqCst), 0);
+
+    let known = 0xffff_ffff_0000_0007;
+    ADAPTER.set(known).unwrap();
+    let said = was_heard.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        matches!(said, ToHelper::Start { adapter, .. } if adapter == known),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_reply_that_is_too_long_is_refused_and_the_next_message_arrives() {
+    let (heard, was_heard) = mpsc::channel();
+    let heard = std::sync::Mutex::new(heard);
+    let (mut backend, _) = started(move |mut fake, _| {
+        fake.start();
+        fake.hear();
+        let callback = FromHelper::Callback {
+            request: 7,
+            page: 1,
+            name: "close".to_owned(),
+        };
+        fake.say_with(callback, b"{}");
+        heard.lock().unwrap().send(fake.hear().0).unwrap();
+        fake.wait_to_be_killed();
+    });
+    backend.create_page(PageId::new(1), &descriptor()).unwrap();
+    next(&mut backend);
+    let too_long = vec![b' '; MAX_BODY + 1];
+    assert!(backend.reply(PageId::new(1), 7, &too_long).is_err());
+    backend.send_message(PageId::new(1), b"{}").unwrap();
+    let said = was_heard.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(said, ToHelper::Send { page: 1 });
+}
+
+#[test]
+fn a_helper_that_cannot_be_written_to_is_ended() {
+    let (mut backend, _) = started(|mut fake, _| {
+        fake.start();
+        // Nothing reads any more, and it still talks: only the writer can notice.
+        let Fake {
+            from_game,
+            to_game,
+            killed,
+        } = fake;
+        drop(from_game);
+        let _ = killed.recv_timeout(Duration::from_secs(10));
+        drop(to_game);
+    });
+    let mut events = Vec::new();
+    wait_until(|| {
+        let _ = backend.send_message(PageId::new(1), b"{}");
+        backend.drain_events(&mut events).unwrap();
+        !events.is_empty()
+    });
+    assert_eq!(events, [CRASHED]);
+}
+
+/// Looks every millisecond until `done`.
+fn wait_until(mut done: impl FnMut() -> bool) {
+    for _ in 0..5_000 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("it did not happen");
 }
 
 #[test]

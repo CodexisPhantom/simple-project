@@ -239,6 +239,10 @@ impl PresentState {
         self.rtv_start = 0;
         self.rtv_step = 0;
         self.stale = true;
+        // The pictures of pages have the old size.
+        if let Some(pipeline) = &mut self.pipeline {
+            pipeline.drop_pictures();
+        }
     }
 
     /// Permanently retire this swap chain state: let go of the pipeline and release the old

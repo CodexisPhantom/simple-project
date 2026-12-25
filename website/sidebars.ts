@@ -31,6 +31,8 @@ const sidebars: SidebarsConfig = {
     'guide/server/updates-backups',
     'guide/server/server-lists',
     'guide/server/central-services',
+    'guide/server/using-services',
+    'guide/server/services-operator',
     'guide/server/responsibilities',
     'guide/server/problems',
     'legal/acceptable-use',

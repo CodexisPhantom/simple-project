@@ -10,6 +10,8 @@ The data folder is `%LOCALAPPDATA%\SixM` on Windows. On Linux it is `$XDG_STATE_
 | `trust.toml` | beside it | `sixm-server` | [enabled resources](../server/resources.md#trust-a-resource) |
 | `bans.toml` | beside it | `sixm-server` | the ban list; the server writes it |
 | `server-identity.toml` | beside it | `sixm-server` | the [key of the server](../server/updates-backups.md#keep-the-key); the server writes it |
+| `config.toml` | `/etc/sixm-services/` with the Linux package, else the data folder | `sixm-services` | [central services](../server/central-services.md); the file of the package lists every setting |
+| `secrets.env` | beside it | the service unit of the services | the [admin token](../server/services-operator.md#get-the-admin-token) and the key of the mail provider |
 | `resource.toml` | in a resource | `sixm`, `sixm-server` | the [manifest](../../plan/scripting.md#8-the-manifest) |
 | `config.toml` | the data folder of a player | launcher and game | see below |
 

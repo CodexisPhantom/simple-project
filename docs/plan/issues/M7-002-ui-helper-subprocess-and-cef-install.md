@@ -28,6 +28,8 @@ proves the process model before any paint exists.
 - `helper/`, `apps/ui-helper`: `sixm-ui-helper.dll`, loaded by CEF's `bootstrap.exe`; CEF by full path;
   `CefSettings` as [ui.md](../ui.md#3-off-screen-rendering) lists.
 - `data/cef.toml`: the pinned CEF bundle with its hash, for CI and the launcher.
+- `cargo xtask cef-bundle`: the zip that the launcher installs, out of that bundle and our library; it
+  refuses one signed file of the two.
 
 ## Out of scope
 

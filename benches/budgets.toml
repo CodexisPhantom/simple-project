@@ -63,6 +63,10 @@ budget_ns = 1_000
 ["composite_frame/build_4_pages"]
 budget_ns = 10_000
 
+# Keeping track of a picture of a page (ui.md §6).
+["texture_cache/open_recycle"]
+budget_ns = 5_000
+
 # The game adapter (game-adapter.md §6 and §8).
 [scan_cold]
 budget_ns = 50_000_000

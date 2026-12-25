@@ -614,6 +614,10 @@ fn a_picture_does_not_outlive_the_page_that_painted_it() {
     ui.painted(page, 2);
     ui.raise(UiEvent::Crashed { page: PageId::HOST });
     assert_eq!(ui.drawn(), []);
+    // The hook hears that pictures of it may be open, also with nothing left to draw.
+    let source = ui.service.frame_source();
+    assert!(!source.has_content());
+    assert_eq!((source.unloads(), ui.frame().unloads), (2, 2));
 }
 
 #[test]

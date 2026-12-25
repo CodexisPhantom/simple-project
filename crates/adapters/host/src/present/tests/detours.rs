@@ -44,8 +44,9 @@ use super::super::composite::{self, CompositeOutcome};
 use super::super::swap_chain::{PresentState, WindowFacts};
 use super::super::{
     CREATE_INSTALLED, CREATE_ORIGINAL, PRESENT_INSTALLED, REGISTRY, attach_frame_source,
-    game_adapter, install_create_detour, install_present_detours,
+    game_adapter, init_spike_overlay, install_create_detour, install_present_detours,
 };
+use super::maker::{COLOUR, Maker, SIDE};
 use crate::metrics;
 
 const EPOCH: u64 = 9;
@@ -57,6 +58,8 @@ struct Source {
     sizes: Mutex<Vec<PixelSize>>,
     /// What the present thread reports as drawn.
     drawn: AtomicU64,
+    /// Handles of textures to draw side by side in place of the test picture.
+    handles: Mutex<Vec<u32>>,
 }
 
 impl FrameSource for Source {
@@ -80,6 +83,21 @@ impl FrameSource for Source {
         });
         out.cursor = Some((200, 100));
         out.epoch = EPOCH;
+        let handles = self.handles.lock().expect("handles");
+        for (index, &handle) in (0_u32..).zip(handles.iter()) {
+            out.quads[index as usize] = Some(FrameQuad {
+                page: PageId::new(index + 1),
+                paint: Paint {
+                    texture: TextureToken::from_u64(u64::from(index) + 2).expect("not zero"),
+                    handle,
+                    number: 1,
+                },
+                dst: PixelRect::new(32 + 96 * index as i32, 160, SIDE, SIDE),
+                src: UvRect::new(0.0, 0.0, 1.0, 1.0),
+                alpha: AlphaMode::Premultiplied,
+                z: 0,
+            });
+        }
         true
     }
 
@@ -361,6 +379,8 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     present(&chain);
     assert!(lock(&state).rtv_heap.is_none());
 
+    // After a normal start the one place for a source is free.
+    init_spike_overlay().expect("started");
     let source = Arc::new(Source::default());
     attach_frame_source(source.clone()).expect("the first source");
     // Nothing to see: the device is not called, so nothing is made and no list is recorded.
@@ -434,6 +454,41 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     for (x, y) in [(31, 32), (96, 96), (211, 100), (300, 50)] {
         assert_eq!(after.at(x, y), before.at(x, y), "({x}, {y}) is not ours");
     }
+
+    // What another process shares: its picture is drawn, what is no picture of a page is not, and
+    // neither is asked for again.
+    let maker = Maker::start();
+    let [picture, float] = maker.handles;
+    let no_handle = 0x7fff_fff0;
+    *source.handles.lock().expect("handles") = vec![picture, float, no_handle];
+    let counts = || {
+        let state = lock(&state);
+        state.pipeline.as_ref().expect("a pipeline").pages.counts()
+    };
+    let before = gpu.read_back(&chain);
+    for _ in 0..2 {
+        let outcome = composite::attempt(&state, &chain, Some(&drawn), &mut frame);
+        assert_eq!(outcome, CompositeOutcome::Drew);
+        gpu.flush();
+    }
+    let after = gpu.read_back(&chain);
+    let [blue, green, red, alpha] = COLOUR;
+    assert_eq!(after.at(40, 170), [red, green, blue, alpha]);
+    for x in [136, 232] {
+        assert_eq!(after.at(x, 170), before.at(x, 170), "nothing at {x}");
+    }
+    assert_eq!((counts().opens, counts().refusals), (1, 2));
+
+    // A resize lets the pictures go, and the next frame opens what it shows once.
+    gpu.flush();
+    // SAFETY: nothing holds a back buffer.
+    unsafe { chain.ResizeBuffers(2, 400, 300, format, DXGI_SWAP_CHAIN_FLAG(0)) }.expect("resized");
+    for _ in 0..2 {
+        present(&chain);
+        gpu.flush();
+    }
+    assert_eq!((counts().opens, counts().refusals), (2, 4));
+    source.handles.lock().expect("handles").clear();
 
     // A composite that fails.
     let queue = lock(&state).queue.take();

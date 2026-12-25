@@ -30,6 +30,8 @@ its `config.toml`:
 base_url = "https://services.example.net"
 ```
 
+[Use central services](using-services.md) says what a server owner and a player set, and what they trust you with.
+
 ## Set the domain
 
 Set `domain` to the name that leads to this computer. By that you agree to the terms of Let's Encrypt. To try it first
@@ -59,6 +61,9 @@ sudo journalctl -u sixm-services | grep certificate
 A certificate is renewed 30 days before it ends. A renewal that fails is logged as an error, and as
 `certificate_expiring` in the last 7 days; the services try again by themselves.
 
+Then [set up mail](services-operator.md#set-up-mail), because accounts do not work without it.
+[Look after your services](services-operator.md) also has reports, accounts, the signing key and monitoring.
+
 ## Back up now
 
 A timer makes a backup every day in `/var/backups/sixm-services` and keeps it for 14 days. They hold addresses and
@@ -72,7 +77,8 @@ sudo ls -l /var/backups/sixm-services
 ## Restore a backup
 
 This takes the newest backup; name another one in the first line if you want it. It ends every session, so players log
-in again. The database that was there is kept as `sixm_services_before`.
+in again. The database that was there is kept as `sixm_services_before`. In the test of this page, in a container with
+a database that was almost empty, the restore took about 0.8 seconds. A real database takes longer.
 
 ```bash
 backup=$(sudo sh -c 'ls -t /var/backups/sixm-services/*.dump | head -n 1')

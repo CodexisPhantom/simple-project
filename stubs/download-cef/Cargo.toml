@@ -1,0 +1,11 @@
+# Stands in for the `download-cef` crate, which the build script of cef-dll-sys names and, with its
+# `dox` feature, never calls. So nothing that could download CEF is ever built.
+[package]
+name = "download-cef"
+version = "3.0.1"
+edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+publish = false
+
+[lib]
+path = "src/lib.rs"

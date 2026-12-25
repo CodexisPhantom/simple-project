@@ -1,0 +1,27 @@
+[package]
+name = "sixm-ui-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+# `cdylib` is what CEF's bootstrap program loads; `rlib` makes `cargo test` build it for the test.
+[lib]
+crate-type = ["cdylib", "rlib"]
+test = false
+doctest = false
+
+[target.'cfg(windows)'.dependencies]
+sixm-ui-cef = { path = "../../crates/adapters/ui-cef", version = "0.1.0" }
+
+[target.'cfg(windows)'.dev-dependencies]
+semver = { workspace = true }
+sixm-layers = { path = "../../crates/adapters/layers", version = "0.1.0", features = ["install"] }
+sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
+sixm-ui = { path = "../../crates/core/ui", version = "0.1.0" }
+windows-sys = { workspace = true, features = ["Wdk_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
+
+[lints]
+workspace = true
