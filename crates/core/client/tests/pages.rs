@@ -11,8 +11,8 @@ use sixm_scripting::{Config, Script};
 use sixm_security::{Capability, CapabilitySet, Grant, ResourceId};
 use sixm_telemetry::VirtualClock;
 use sixm_ui::{
-    CallbackError, CefInstallInfo, CssRect, CssSize, MockBackend, PageDescriptor, PageId, Point,
-    RecordedCall, Result, UiBackend, UiConfig, UiEvent, UiInput,
+    CallbackError, CefInstallInfo, CssRect, CssSize, MockBackend, PageDescriptor, PageFailure,
+    PageId, Point, RecordedCall, Result, UiBackend, UiConfig, UiEvent, UiInput,
 };
 
 const MANIFEST: &str = r#"
@@ -520,4 +520,20 @@ fn a_player_who_holds_escape_gets_the_keyboard_back_from_a_page_that_answers() {
     };
     let taken = client.mock.taken();
     assert!(taken.contains(&RecordedCall::Input { page, input: press }));
+}
+
+#[test]
+fn a_script_hears_that_the_sandbox_is_not_enforced() {
+    let mut client = Client::new();
+    client.mock.0.lock().expect("the mock").set_stuck(true);
+    let resource = client.start(LISTEN);
+    client.frames(1);
+    let refused = UiEvent::PageFailed {
+        page: PageId::HOST,
+        reason: PageFailure::SandboxNotEnforced,
+    };
+    client.mock.0.lock().expect("the mock").push_event(refused);
+    client.frames(2);
+    let heard = client.global(resource, "heard");
+    assert_eq!(heard, "ui:unavailable sandbox_not_enforced;");
 }

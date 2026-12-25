@@ -661,8 +661,8 @@ entity id.
 **Model allowlist.** A spawn names a model by its build-data `[models]` name in config (source 1) or
 by 64-bit model id on the wire (sources 2–3, after the server resolves the name/id).
 The allowlist is the intersection of (a) the model's presence in the game build data the server was
-given (`[models]` in `data/builds/<build-id>.toml`, currently `sultan`/`police`/`player_ped`, all
-*to measure* until M2-018/M2-012) and (b) the operator's server config list when one is set.
+given (`[models]` in `data/builds/<build-id>.toml`, currently `sultan` and
+`player_ped`, with `police` *to measure*) and (b) the operator's server config list when one is set.
 A client-chosen model id outside build data is denied even when client creation is enabled: the
 client can never make the server spawn a model the server's build data does not name. On the client
 side the same rule protects the game process from a malicious server: `EntitySpawned` with a model id

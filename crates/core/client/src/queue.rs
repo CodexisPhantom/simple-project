@@ -6,7 +6,7 @@
 //! never lost, since each builds on the ones before: they take memory for as long as they wait.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering, fence};
 
 use sixm_net::queue::{Consumer, Producer, queue};
 use sixm_proto::limits::MAX_CONTROL_BACKLOG;
@@ -160,7 +160,9 @@ pub fn queues(dropped: Counter) -> (NetEnd, GameEnd) {
     let (heard_in, heard) = mpsc::channel(MAX_CONTROL_BACKLOG);
     let (said_in, said) = queue(MESSAGES, dropped);
     let (ring_bell, bell) = queue(1, dropped);
+    let lost = Arc::new(AtomicBool::new(false));
     let net = NetEnd {
+        lost: Arc::clone(&lost),
         received: received_in,
         heard: heard_in,
         updates,
@@ -168,6 +170,7 @@ pub fn queues(dropped: Counter) -> (NetEnd, GameEnd) {
         bell,
     };
     let game = GameEnd {
+        lost,
         received,
         heard,
         updates: updates_in,
@@ -194,6 +197,7 @@ pub struct NetEnd {
     updates: Reader,
     said: Consumer<ControlMessage>,
     bell: Consumer<()>,
+    lost: Arc<AtomicBool>,
 }
 
 impl NetEnd {
@@ -208,6 +212,11 @@ impl NetEnd {
     #[must_use]
     pub fn message(&mut self, at: MonotonicUs, message: ControlMessage) -> bool {
         self.heard.try_send((at, message)).is_ok()
+    }
+
+    /// Whether a message of the game for the server was lost, so the session has to end.
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
     }
 
     /// What the game wants to send, if there is something. Messages go first.
@@ -243,6 +252,14 @@ pub struct GameEnd {
     /// Full when the network thread does not know yet that there is something. That is enough.
     bell: Producer<()>,
     buffer: [u8; MAX_DATAGRAM_PAYLOAD],
+    lost: Arc<AtomicBool>,
+}
+
+impl GameEnd {
+    /// Whether the network is done with the session.
+    pub fn is_over(&self) -> bool {
+        self.heard.is_closed()
+    }
 }
 
 impl Link for GameEnd {
@@ -277,6 +294,7 @@ impl Link for GameEnd {
     fn send_message(&mut self, message: ControlMessage) {
         if self.said.try_push(message).is_err() {
             tracing::error!("a message to the server is lost");
+            self.lost.store(true, Ordering::Relaxed);
         }
         let _ = self.bell.try_push(());
     }
@@ -379,6 +397,19 @@ mod tests {
             !net.message(MonotonicUs(0), message),
             "it stood still too long"
         );
+    }
+
+    #[test]
+    fn a_message_of_the_game_that_does_not_fit_is_not_forgotten() {
+        let (net, mut game) = queues(counter());
+        for _ in 0..MESSAGES {
+            game.send_message(ControlMessage::SpawnFailed { entity: 3 });
+        }
+        assert!(!net.is_lost() && !game.is_over());
+        game.send_message(ControlMessage::SpawnFailed { entity: 4 });
+        assert!(net.is_lost());
+        drop(net);
+        assert!(game.is_over());
     }
 
     #[test]

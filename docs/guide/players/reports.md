@@ -30,3 +30,6 @@ folders. Names, addresses and tickets are taken out of the texts.
 **A crash dump is different.** It is a picture of the memory of the game, with whatever was in it, and nothing can be
 taken out of it. To leave dumps out, turn off **Put crash dumps into reports** in [Settings](settings.md) before you
 prepare the report.
+
+SixM writes a crash record and a dump when the crash happened inside SixM, or when nothing else handled it. When your
+layer or the game takes over a crash with its own reporting, SixM may have none: send theirs.
