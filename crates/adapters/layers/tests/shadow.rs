@@ -6,8 +6,9 @@ use std::path::PathBuf;
 
 use common::{Folder, dll};
 use semver::Version;
+use sixm_layers::profile::profile;
 use sixm_layers::shadow::{Shadowing, blocking, scan};
-use sixm_layers::{Error, FileDigest, ModsFolders};
+use sixm_layers::{Environment, Error, FileDigest, LayerId, ModsFolders, resolve_folders};
 
 const FOLDERS: [&str; 3] = ["root", "exe", "user"];
 
@@ -51,6 +52,40 @@ fn copies_in_three_folders_report_loader_order() {
     let copies = found(&tree);
     assert_eq!(facts(&copies), [(&installed, true, true)]);
     assert_eq!(blocking(&copies, &folders), None);
+}
+
+/// An old copy in every folder a current layer reads is found, and the one that would run instead
+/// of the installed one stops the start.
+#[test]
+fn a_stale_copy_is_found_in_the_folders_of_the_current_layers() {
+    for (id, stale, stops) in [
+        (LayerId::Clancy, "layer/mods", true),
+        (LayerId::Clancy, "layer/bin/mods", true),
+        // Ours is read first here, so what lies beside the program never runs.
+        (LayerId::VictoryBogdy, "layer/mods", false),
+        (LayerId::Kelvaroq, "local/Kelvaroq/mods", true),
+    ] {
+        let tree = Folder::new();
+        let env = Environment::new(tree.0.join("local"), std::path::MAIN_SEPARATOR);
+        let folders = resolve_folders(profile(id), &tree.0.join("layer"), &env);
+        let folders = folders.expect("folders");
+        let name = match folders.install.ends_with(stale) {
+            // In the folder ours goes into, only another name can be in its way.
+            true => "sixm-client (1).dll",
+            false => "sixm-client.dll",
+        };
+        let old = tree.file(&format!("{stale}/{name}"), &dll("SixM", "0.0.9"));
+        std::fs::create_dir_all(&folders.install).expect("folders");
+        std::fs::write(
+            folders.install.join("sixm-client.dll"),
+            dll("SixM", "0.1.0"),
+        )
+        .expect("written");
+        let copies = scan(&folders, &[]).expect("readable folders");
+        assert!(copies.iter().any(|it| it.path == old), "{id} {stale}");
+        let blocks = blocking(&copies, &folders).map(|it| &it.path);
+        assert_eq!(blocks, stops.then_some(&old), "{id} {stale}");
+    }
 }
 
 #[test]

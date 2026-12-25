@@ -1,6 +1,6 @@
 //! Host profiles: the per-layer loading contract on top of `data/layers/*.toml`.
 //!
-//! A host profile is one of the four compile-time constants in [`ALL`]. Folder and executable
+//! A host profile is one of the compile-time constants in [`ALL`]. Folder and executable
 //! facts are typed views over [`sixm_layers`]'s parsed [`LayerProfile`]; only the loading contract
 //! that cannot be data lives here: image module-name hints, the present target and the DLL name.
 //! [`detect`] is a pure matcher over a loaded module list.
@@ -54,8 +54,8 @@ pub struct HostProfile {
     pub dll_name: &'static str,
 }
 
-/// Every host profile, in launcher order.
-pub static ALL: [HostProfile; 4] = [
+/// Every host profile. The first is the one before detection, which is why `larp` stays there.
+pub static ALL: [HostProfile; 7] = [
     HostProfile {
         id: LayerId::Larp,
         name: LayerId::Larp.as_str(),
@@ -81,6 +81,27 @@ pub static ALL: [HostProfile; 4] = [
         id: LayerId::Victory,
         name: LayerId::Victory.as_str(),
         image_name_hints: &["victory-image-", "darner-image-"],
+        present: PresentTarget::Innermost,
+        dll_name: DLL_NAME,
+    },
+    HostProfile {
+        id: LayerId::Clancy,
+        name: LayerId::Clancy.as_str(),
+        image_name_hints: &["clancy-image-"],
+        present: PresentTarget::Innermost,
+        dll_name: DLL_NAME,
+    },
+    HostProfile {
+        id: LayerId::VictoryBogdy,
+        name: LayerId::VictoryBogdy.as_str(),
+        image_name_hints: &["bogdy-image-"],
+        present: PresentTarget::Innermost,
+        dll_name: DLL_NAME,
+    },
+    HostProfile {
+        id: LayerId::Kelvaroq,
+        name: LayerId::Kelvaroq.as_str(),
+        image_name_hints: &["kelvaroq-image-"],
         present: PresentTarget::Innermost,
         dll_name: DLL_NAME,
     },
