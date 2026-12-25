@@ -27,6 +27,10 @@ name it when you ask for help. Only the people who run SixM can read the report,
 The logs of SixM, its last status, your settings, and facts about your computer such as the system, the layer and its
 folders. Names, addresses and tickets are taken out of the texts.
 
+Unless you have switched it off in [Settings](settings.md), the log of your layer is in it too: what the layer printed
+during the last three starts from SixM, and the log that it writes itself. The launcher keeps what a layer prints in
+`%LOCALAPPDATA%\SixM\layer-logs`, on Linux in `~/.local/state/sixm/layer-logs`.
+
 **A crash dump is different.** It is a picture of the memory of the game, with whatever was in it, and nothing can be
 taken out of it. To leave dumps out, turn off **Put crash dumps into reports** in [Settings](settings.md) before you
 prepare the report.

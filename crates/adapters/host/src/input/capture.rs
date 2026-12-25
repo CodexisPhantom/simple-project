@@ -87,6 +87,9 @@ impl Drop for Subscription {
         let (closing, was_captured) = loop {
             let state = STATE.load(Ordering::Acquire);
             let was_captured = state & CAPTURED_BIT != 0;
+            if was_captured {
+                super::window::restore_pointer();
+            }
             let released = if was_captured {
                 released_state(state, super::ReleaseTrigger::UiClose)
             } else {
@@ -128,26 +131,37 @@ impl EventProducer {
     }
 
     fn route(&self, state: u64, event: InputEvent) -> Forwarding {
-        match decide(state) {
-            Forwarding::Game => Forwarding::Game,
-            Forwarding::Nobody => {
+        route(state, event)
+    }
+}
+
+/// The events of the game's window, from the message detour. Only the thread of that window
+/// dispatches them, and no other producer is alive: [`install`](super::install) claimed the one
+/// there is.
+pub(super) fn forward_from_window(event: InputEvent) {
+    route(STATE.load(Ordering::Acquire), event);
+}
+
+fn route(state: u64, event: InputEvent) -> Forwarding {
+    match decide(state) {
+        Forwarding::Game => Forwarding::Game,
+        Forwarding::Nobody => {
+            DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
+            Forwarding::Nobody
+        }
+        Forwarding::UiSink => {
+            let epoch = ui_epoch(state);
+            if QUEUE.push(epoch, event) {
+                DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
+            }
+            // If the UI epoch moved while this event was in flight, it is stale: the new
+            // subscription discards it by epoch, and no sink accepted it.
+            let after = STATE.load(Ordering::Acquire);
+            if ui_epoch(after) != epoch || after & SINK_ATTACHED_BIT == 0 {
                 DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
                 Forwarding::Nobody
-            }
-            Forwarding::UiSink => {
-                let epoch = ui_epoch(state);
-                if QUEUE.push(epoch, event) {
-                    DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
-                }
-                // If the UI epoch moved while this event was in flight, it is stale: the new
-                // subscription discards it by epoch, and no sink accepted it.
-                let after = STATE.load(Ordering::Acquire);
-                if ui_epoch(after) != epoch || after & SINK_ATTACHED_BIT == 0 {
-                    DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
-                    Forwarding::Nobody
-                } else {
-                    Forwarding::UiSink
-                }
+            } else {
+                Forwarding::UiSink
             }
         }
     }

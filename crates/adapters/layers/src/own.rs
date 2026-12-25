@@ -89,6 +89,20 @@ fn clancy(root: &Path) -> Result<Chosen> {
     Ok(chosen)
 }
 
+/// A log that the layer writes outside its own folder: Kelvaroq keeps `engine.log` in
+/// `KELVAROQ_LOG_DIR`, else beside the settings of its launcher.
+pub fn own_log(id: LayerId, env: &Environment) -> Option<PathBuf> {
+    if id != LayerId::Kelvaroq {
+        return None;
+    }
+    let set = |name| env.variables.get(name).filter(|it| !it.is_empty());
+    let folder = match set("KELVAROQ_LOG_DIR") {
+        Some(folder) => PathBuf::from(folder),
+        None => Path::new(set("APPDATA")?).join("Kelvaroq"),
+    };
+    Some(folder.join("engine.log"))
+}
+
 /// The `settings` of Kelvaroq's launcher, which is JSON. One it cannot be read from stops the
 /// start: without its list of mods the player's own would be off.
 fn kelvaroq(game_exe: &Path, env: &Environment) -> Result<Chosen> {
@@ -178,4 +192,24 @@ fn victory_bogdy(env: &Environment) -> Result<Chosen> {
             .collect(),
         ..Chosen::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_of_kelvaroq_is_where_it_says_or_beside_its_settings() {
+        let mut env = Environment::new("local", '/');
+        assert_eq!(own_log(LayerId::Kelvaroq, &env), None);
+        env.variables
+            .insert("APPDATA".to_owned(), "roaming".to_owned());
+        let beside = Path::new("roaming").join("Kelvaroq").join("engine.log");
+        assert_eq!(own_log(LayerId::Kelvaroq, &env), Some(beside));
+        assert_eq!(own_log(LayerId::Clancy, &env), None);
+        env.variables
+            .insert("KELVAROQ_LOG_DIR".to_owned(), "mine".to_owned());
+        let mine = Path::new("mine").join("engine.log");
+        assert_eq!(own_log(LayerId::Kelvaroq, &env), Some(mine));
+    }
 }

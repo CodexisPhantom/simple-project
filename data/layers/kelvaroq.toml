@@ -36,3 +36,6 @@ host_name_window = false
 
 [support]
 state = "supported"
+
+# No Linux version: the release has Windows programs and no script for Proton.
+[linux]

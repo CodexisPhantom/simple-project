@@ -8,12 +8,13 @@ used by hand on a Windows computer. These pages say what the launcher does, from
 
 ## What you need
 
-- A computer with Windows, or with Linux and PengVIn. On Linux, SixM starts no other layer.
+- A computer with Windows or Linux. On Linux, SixM starts PengVIn, Clancy and VIctory Bogdy, the last two through
+  Proton. [Nobody has tried any of the three with the game](layers.md#on-linux).
 - GTA VI, running on your computer through a **compatibility layer**. GTA VI is made for game consoles, and a
   layer is a program that runs the console version on a computer. SixM does not come with a layer or with the game,
   and these pages do not say where to get them.
 - A layer that SixM can use: Clancy, VIctory Bogdy or Kelvaroq, or the older larp, larp-amd or ReVictory-RDNA3.
-  On Linux: PengVIn.
+  On Linux: PengVIn, Clancy or VIctory Bogdy.
   See [which layers work](layers.md).
 
 ## Steps

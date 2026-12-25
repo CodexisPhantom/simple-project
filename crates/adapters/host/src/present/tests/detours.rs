@@ -425,6 +425,10 @@ fn lock(state: &Mutex<PresentState>) -> std::sync::MutexGuard<'_, PresentState> 
 
 #[test]
 fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
+    // Its swap chains set the game's window, which the input's tests set too.
+    let _input = crate::input::TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     // Nothing to install from: the flag stays clear.
     assert!(install_present_detours(std::ptr::null_mut()).is_err());
     assert!(!*PRESENT_INSTALLED.lock().expect("the flag"));

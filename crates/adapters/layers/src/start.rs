@@ -3,6 +3,10 @@
 //! The launcher adds the path of the launch file to the environment, and what the profile needs
 //! for a start that goes past the launcher of the layer. A variable the player has set stays, also
 //! when it keeps SixM from loading. The one exception is the list of mods, to which ours is added.
+//!
+//! On Linux the start is the script of the layer (§12), which makes its own environment. What the
+//! client reads is inside the Proton prefix there ([`crate::proton`]), and no path of this computer
+//! goes into the game.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -14,6 +18,7 @@ use crate::error::{Error, Result};
 use crate::layer::{CONSOLE_PLACEHOLDER, GAME_DIR_PLACEHOLDER, GAME_EXE_PLACEHOLDER, LayerProfile};
 use crate::locate::{Environment, exe_candidates, find_executable, resolve_folders, resolve_spec};
 use crate::own;
+use crate::process::STARTED_VARIABLE;
 use crate::shadow::CLIENT_DLL;
 
 /// Holds the path of the launch file. The client also finds the file without it.
@@ -30,6 +35,8 @@ pub struct Start {
     pub cwd: PathBuf,
     /// The variables it gets beside those of the launcher.
     pub env: Vec<(String, OsString)>,
+    /// A script under Proton, which gets no path of the launch file.
+    pub is_script: bool,
 }
 
 impl Start {
@@ -40,6 +47,9 @@ impl Start {
         game_exe: &Path,
         env: &Environment,
     ) -> Result<Self> {
+        if let Some(script) = &profile.start.script {
+            return Self::script(profile, script, root, game_exe);
+        }
         let missing = || Error::ExecutableNotFound {
             profile: profile.id.as_str(),
             path: exe_candidates(profile, root)
@@ -61,6 +71,35 @@ impl Start {
             args: profile.start.args.iter().map(argument).collect(),
             // Every profile that can start says `root`.
             cwd: root.to_owned(),
+            is_script: false,
+        })
+    }
+
+    /// `bash` runs it, so that a package that lost its execute bits starts too.
+    fn script(profile: &LayerProfile, script: &str, root: &Path, game_exe: &Path) -> Result<Self> {
+        let script = root.join(script);
+        if !script.is_file() {
+            return Err(Error::ExecutableNotFound {
+                profile: profile.id.as_str(),
+                path: script,
+            });
+        }
+        let game_dir = game_exe.parent().unwrap_or(game_exe);
+        let argument = |it: &String| match it.as_str() {
+            GAME_EXE_PLACEHOLDER => game_exe.as_os_str().to_owned(),
+            GAME_DIR_PLACEHOLDER => game_dir.as_os_str().to_owned(),
+            it => it.into(),
+        };
+        let arguments = profile.start.args.iter().map(argument);
+        Ok(Self {
+            exe: "bash".into(),
+            args: [script.into_os_string()]
+                .into_iter()
+                .chain(arguments)
+                .collect(),
+            cwd: root.to_owned(),
+            env: Vec::new(),
+            is_script: true,
         })
     }
 
@@ -79,7 +118,13 @@ impl Start {
             .args(&self.args)
             .current_dir(&self.cwd)
             .envs(self.env.iter().map(|(name, value)| (name, value)))
-            .env(LAUNCH_VARIABLE, launch);
+            // By this `process::end` knows what came of the start.
+            .env(STARTED_VARIABLE, std::process::id().to_string());
+        if self.is_script {
+            command.env_remove(LAUNCH_VARIABLE);
+        } else {
+            command.env(LAUNCH_VARIABLE, launch);
+        }
         Ok(command)
     }
 }
@@ -215,9 +260,13 @@ mod tests {
         let command = command.expect("a command");
         // What is not listed here is inherited as it is.
         let changed: Vec<_> = command.get_envs().collect();
+        let launcher = OsString::from(std::process::id().to_string());
         assert_eq!(
             changed,
-            [(LAUNCH_VARIABLE.as_ref(), Some(launch.as_os_str()))]
+            [
+                (LAUNCH_VARIABLE.as_ref(), Some(launch.as_os_str())),
+                (STARTED_VARIABLE.as_ref(), Some(launcher.as_os_str())),
+            ]
         );
     }
 
@@ -381,5 +430,34 @@ mod tests {
                 .insert("LARP_NO_MODS".to_owned(), value.to_owned());
             assert_eq!(mods_off(profile, &env).is_some(), is_off, "{value:?}");
         }
+    }
+
+    #[test]
+    fn a_script_of_linux_gets_the_game_and_no_path_of_the_launch_file() {
+        let clancy = crate::profile::linux_profile(LayerId::Clancy);
+        let root = root(clancy, "script");
+        let game = Path::new("/games/vi/the game.exe");
+        let nowhere = Start::new(clancy, &root, game, &env(&[]));
+        assert!(
+            matches!(nowhere, Err(Error::ExecutableNotFound { .. })),
+            "{nowhere:?}"
+        );
+        for script in ["linux/run.sh", "linux/play.sh"] {
+            fs::create_dir_all(root.join("linux")).expect("folders");
+            fs::write(root.join(script), "").expect("a script");
+        }
+        let start = Start::new(clancy, &root, game, &env(&[("SIXM_LAUNCH", "x")]));
+        let start = start.expect("a start");
+        assert_eq!(start.exe, Path::new("bash"));
+        let script = root.join("linux/run.sh").into_os_string();
+        assert_eq!(start.args, [script, "--no-tail".into(), game.into()]);
+        assert!(start.env.is_empty(), "the script makes its own environment");
+        let command = start.prepare(&root.join("status"), &root.join("launch"));
+        let removed = command.expect("a command");
+        let launch = removed.get_envs().find(|it| it.0 == LAUNCH_VARIABLE);
+        assert_eq!(launch.map(|it| it.1), Some(None));
+        let bogdy = crate::profile::linux_profile(LayerId::VictoryBogdy);
+        let start = Start::new(bogdy, &root, game, &env(&[])).expect("a start");
+        assert_eq!(start.args[1..], ["/games/vi"]);
     }
 }

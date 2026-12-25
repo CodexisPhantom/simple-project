@@ -5,13 +5,14 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::rc::Rc;
 
 use sixm_layers::detect::{candidate_roots, digest, is_linux_release, revalidate};
-use sixm_layers::profile::profile;
+use sixm_layers::profile::profile_for;
 use sixm_layers::scan::scan;
 use sixm_layers::{
-    ClientFiles, Detection, Environment, LayerProfile, LayerRecord, ModsFolders, Revalidation,
-    ScanLimits, find_executable, resolve_folders,
+    ClientFiles, Detection, Environment, LayerId, LayerProfile, LayerRecord, ModsFolders,
+    Revalidation, ScanLimits, find_executable, resolve_folders,
 };
 
+use super::layer_log;
 use super::{Shell, list};
 use crate::config;
 use crate::screens::setup;
@@ -149,12 +150,12 @@ impl Shell {
     fn choose(self: &Rc<Self>, row: &Candidate) {
         let root = PathBuf::from(row.root.as_str());
         let chosen = setup::chosen(&self.state().found, row);
-        let exe = chosen.and_then(|(id, _)| find_executable(profile(id), &root));
+        let exe = chosen.and_then(|(id, _)| find_executable(self.profile_of(id), &root));
         let (Some((id, chosen)), Some(exe)) = (chosen, exe) else {
             // Gone since the search.
             return self.trouble(Problem::UnknownFolder, "", row.root.to_string());
         };
-        let install = resolve_folders(profile(id), &root, &self.places.environment);
+        let install = resolve_folders(self.profile_of(id), &root, &self.places.environment);
         let layer = config::Layer {
             id,
             chosen,
@@ -166,6 +167,7 @@ impl Shell {
         self.change(|it| {
             it.layer = Some(layer);
             it.install.mods_folder = install.map(|it| it.install).unwrap_or_default();
+            it.install.data_folder = PathBuf::new();
         });
         let record = self.state().settings.layer_record();
         if let Some(record) = record {
@@ -177,7 +179,8 @@ impl Shell {
     }
 
     fn show_layer(&self, record: &LayerRecord, state: LayerState) {
-        let folders = resolve_folders(profile(record.id), &record.root, &self.places.environment);
+        let profile = self.profile_of(record.id);
+        let folders = resolve_folders(profile, &record.root, &self.places.environment);
         let layer = setup::layer(record, state, folders.as_ref().ok());
         let app = self.app();
         self.show_versions(|it| {
@@ -198,13 +201,29 @@ impl Shell {
     pub(super) fn in_use(&self) -> Option<(&'static LayerProfile, PathBuf, ModsFolders)> {
         let state = self.state();
         let layer = state.settings.layer.as_ref()?;
-        let profile = profile(layer.id);
+        let profile = self.profile_of(layer.id);
         let folders = resolve_folders(profile, &layer.root, &self.places.environment).ok()?;
         Some((profile, layer.root.clone(), folders))
     }
 
-    /// A layer on Linux lives in a Proton prefix, and which one a release uses is not known yet
-    /// (launcher.md §12): nothing is installed into it or started. Says so, and where the layer is.
+    /// The profile of a layer for this system.
+    pub(super) fn profile_of(&self, id: LayerId) -> &'static LayerProfile {
+        profile_for(id, &self.places.environment)
+    }
+
+    /// The folder of SixM that the client reads and writes: the launcher's own, and for a layer under
+    /// Proton the one in its prefix, as the last start has found it.
+    pub(super) fn client_data(&self) -> PathBuf {
+        let found = self.state().settings.install.data_folder.clone();
+        match found.as_os_str().is_empty() {
+            true => self.places.data.clone(),
+            false => found,
+        }
+    }
+
+    /// A layer on Linux runs under Proton. SixM goes there with the start script of the layer, whose
+    /// prefix it then uses; without one nothing is installed or started. Says so, and where the
+    /// layer is.
     pub(super) fn refuses_without_prefix(&self) -> bool {
         // Windows always has the folder.
         if !self.places.environment.local_appdata.as_os_str().is_empty() {
@@ -214,22 +233,32 @@ impl Shell {
         let Some(layer) = layer else {
             return false;
         };
+        let profile = self.profile_of(layer.id);
         // A layer that takes the Linux client is a Linux program itself.
-        if profile(layer.id).client == ClientFiles::Pengvin {
+        if profile.client == ClientFiles::Pengvin {
             return false;
         }
-        let problem = if is_linux_release(&layer.root) {
-            Problem::NoProton
-        } else {
-            Problem::NotLinuxRelease
+        let problem = match (&profile.start.script, &profile.linux) {
+            (Some(script), _) if layer.root.join(script).is_file() => return false,
+            (Some(_), _) => Problem::NotLinuxRelease,
+            (None, Some(_)) => Problem::NoLinuxVersion,
+            (None, None) if is_linux_release(&layer.root) => Problem::NoProton,
+            (None, None) => Problem::NotLinuxRelease,
         };
-        let name = &profile(layer.id).display_name;
+        let name = &profile.display_name;
         self.trouble(problem, name, layer.root.display().to_string());
         true
     }
 
-    /// The logs of the layer, as far as its profile knows them.
+    /// What a report takes of the layer: what the last starts printed, and the logs of its own.
     pub(super) fn layer_logs(&self) -> Vec<PathBuf> {
+        let mut logs = layer_log::files(&self.places.data);
+        logs.extend(self.own_logs());
+        logs
+    }
+
+    /// The logs that the layer writes itself, as far as they are known.
+    pub(super) fn own_logs(&self) -> Vec<PathBuf> {
         let Some((profile, root, _)) = self.in_use() else {
             return Vec::new();
         };
@@ -237,6 +266,10 @@ impl Shell {
         let is_known = |it: &&str| *it != sixm_layers::TO_MEASURE;
         let logs = [log.filter(is_known), Some("logs")].into_iter().flatten();
         let exists = |it: &PathBuf| Path::exists(it);
-        logs.map(|it| root.join(it)).filter(exists).collect()
+        let own = sixm_layers::own_log(profile.id, &self.places.environment);
+        logs.map(|it| root.join(it))
+            .chain(own)
+            .filter(exists)
+            .collect()
     }
 }

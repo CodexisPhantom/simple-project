@@ -513,6 +513,7 @@ fn on_swap_chain_created(
         tracing::warn!(%error, "the end of this swap chain goes unseen until another takes its window");
     }
     let retired = REGISTRY.register(key, window, Arc::new(Mutex::new(state)));
+    crate::input::set_game_window(key.hwnd);
     tracing::info!(
         swap_chain = key.swap_chain,
         command_queue = key.command_queue,
@@ -532,6 +533,7 @@ pub(crate) fn measure_presents(cost: Arc<FrameCost>) {
 }
 
 fn attempt_overlay(swap_chain_raw: *mut std::ffi::c_void, state: Arc<Mutex<PresentState>>) -> bool {
+    crate::input::watch_focus();
     let attempt = || attempt_composite(swap_chain_raw, state);
     match COST.get() {
         Some(cost) => cost.present(attempt),

@@ -34,5 +34,6 @@ form.addEventListener("submit", (event) => {
 `sixm new panel --template ui` makes a page that works. How pages run, what they may load and how focus works
 is in [ui.md](../../plan/ui.md). `SetNuiFocus` is a request: a player who holds Escape for 2 s always has the
 keyboard and the mouse back, and for the next 5 s every request is refused. `ui:focus_lost` says so with
-`escape`; do not ask again from its handler. A client without a browser says so once in its log and drops what the scripts do
+`escape`; do not ask again from its handler. A player who goes to another program has them back too, and
+`ui:focus_lost` says `revoked`. A client without a browser says so once in its log and drops what the scripts do
 with their page. The scripts run on.

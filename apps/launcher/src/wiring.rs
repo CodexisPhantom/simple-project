@@ -5,6 +5,7 @@ mod browse;
 mod diagnostics;
 mod jobs;
 mod layer;
+mod layer_log;
 mod links;
 mod servers;
 #[cfg(test)]
@@ -53,7 +54,10 @@ pub fn run(link: Option<&str>, program: Option<PathBuf>) -> Result<(), Error> {
     if let Some(link) = link {
         shell.follow(link);
     }
-    app.run()?;
+    let ran = app.run();
+    // What Cancel has begun to end is not to go on without the launcher.
+    trip::wait_for_end(&shell.ending);
+    ran?;
     Ok(())
 }
 
@@ -105,6 +109,8 @@ struct Shell {
     /// The services, if this launcher knows any.
     services: Option<Result<Surroundings, ServicesError>>,
     jobs: jobs::Jobs,
+    /// The start that is being ended.
+    ending: trip::Ending,
     /// Runs while a game that this launcher started does.
     look: Timer,
     /// Looks for a link that another launcher hands over.
@@ -150,6 +156,7 @@ impl Shell {
             places,
             services,
             jobs: jobs::Jobs::default(),
+            ending: trip::Ending::default(),
             look: Timer::default(),
             inbox: Timer::default(),
             state: RefCell::new(State {

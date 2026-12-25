@@ -37,6 +37,9 @@ For the current layers (#504):
   its start the player's list plus `sixm-client.dll`, and does not write the player's settings.
 - All three are started by their program, past their own launcher or scripts. The folders with saves and caches, and
   the choices a start cannot do without, are taken from there; their other options are not applied.
+- On Linux (#510), Clancy and VIctory Bogdy are started by their own scripts, which find Proton and the prefix and set
+  up the variables; a Proton command of ours would be a second copy of that. The DLL goes into `mods` in the layer's
+  folder, which needs no prefix and which both read, although it is inside the layer's install.
 
 ## Consequences
 - `sixm-host` has one profile per layer (layering rule 3 as amended by [ADR-0026](0026-layer-data.md)).

@@ -5,14 +5,16 @@
 //! [`poll_real_*`] functions still read the real state through the detour trampolines. Capture is
 //! one atomic; neither the detours nor [`capture`]/[`release`] block the game thread.
 //!
+//! What the game reads past these polls is held back by [`window`].
+//!
 //! `SIXM_SPIKE_INPUT_DIAG=1` enables the enumeration mode: every distinct caller (API, module and
-//! RVA) is logged once, and diagnostic-only detours also watch `RegisterRawInputDevices`,
-//! `GetRawInputData` and `GetRawInputBuffer` so the log shows whether the game uses `WM_INPUT`.
+//! RVA) is logged once, and a diagnostic-only detour also watches `RegisterRawInputDevices`.
 
 pub mod capture;
 mod hooked;
+mod window;
 
-use std::ffi::{CStr, c_void};
+use std::ffi::CStr;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{BOOL, ERROR_DEVICE_NOT_CONNECTED, ERROR_SUCCESS, HMODULE};
@@ -20,10 +22,8 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardState,
 };
+use windows_sys::Win32::UI::Input::RAWINPUTDEVICE;
 use windows_sys::Win32::UI::Input::XboxController::{XINPUT_GAMEPAD, XINPUT_STATE};
-use windows_sys::Win32::UI::Input::{
-    HRAWINPUT, RAW_INPUT_DATA_COMMAND_FLAGS, RAWINPUT, RAWINPUTDEVICE,
-};
 
 use crate::detour;
 use crate::error::{Error, Result};
@@ -34,6 +34,7 @@ pub use capture::{
     subscribe,
 };
 pub use hooked::HookedInput;
+pub(crate) use window::{set_game_window, watch_focus};
 
 /// Environment flag enabling the input API enumeration diagnostic.
 pub const INPUT_DIAG_ENV: &str = "SIXM_SPIKE_INPUT_DIAG";
@@ -53,15 +54,18 @@ pub enum ReleaseTrigger {
     ConnectionLoss,
     /// The process is shutting down.
     ProcessShutdown,
+    /// The player left the game's window.
+    FocusLost,
 }
 
 impl ReleaseTrigger {
     /// Every mandatory release trigger.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::UiClose,
         Self::ResourceStop,
         Self::ConnectionLoss,
         Self::ProcessShutdown,
+        Self::FocusLost,
     ];
 
     /// The name written to the log and docs.
@@ -71,6 +75,7 @@ impl ReleaseTrigger {
             Self::ResourceStop => "resource_stop",
             Self::ConnectionLoss => "connection_loss",
             Self::ProcessShutdown => "process_shutdown",
+            Self::FocusLost => "focus_lost",
         }
     }
 
@@ -80,6 +85,7 @@ impl ReleaseTrigger {
             Self::ResourceStop => 2,
             Self::ConnectionLoss => 3,
             Self::ProcessShutdown => 4,
+            Self::FocusLost => 5,
         }
     }
 
@@ -89,6 +95,7 @@ impl ReleaseTrigger {
             2 => Some(Self::ResourceStop),
             3 => Some(Self::ConnectionLoss),
             4 => Some(Self::ProcessShutdown),
+            5 => Some(Self::FocusLost),
             _ => None,
         }
     }
@@ -151,9 +158,9 @@ static XINPUT_EX_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 /// capture, found one.
 static PADS: AtomicU8 = AtomicU8::new(0);
 static RAW_REGISTER_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
-static RAW_DATA_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
-static RAW_BUFFER_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+/// Every detour that capture needs is in.
+static WHOLE: AtomicBool = AtomicBool::new(false);
 
 const NEUTRAL_XINPUT_STATE: XINPUT_STATE = XINPUT_STATE {
     dwPacketNumber: 0,
@@ -178,9 +185,9 @@ pub fn last_release_trigger() -> Option<ReleaseTrigger> {
     trigger_from_state(STATE.load(Ordering::Acquire))
 }
 
-/// Whether the input detours were installed by [`install`].
+/// Whether [`install`] put in every detour that capture needs.
 pub fn installed() -> bool {
-    INSTALLED.load(Ordering::Acquire)
+    WHOLE.load(Ordering::Acquire)
 }
 
 /// Take keyboard and mouse input away from the game.
@@ -198,11 +205,13 @@ pub fn capture() -> Result<()> {
         if state & CAPTURED_BIT != 0 {
             return Ok(());
         }
+        window::begin();
         let next = bump_capture_generation(state) | CAPTURED_BIT;
         if STATE
             .compare_exchange_weak(state, next, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
+            window::unclip();
             tracing::info!(target: LOG_TARGET, "input capture acquired");
             return Ok(());
         }
@@ -218,6 +227,7 @@ pub fn release(trigger: ReleaseTrigger) -> Result<()> {
         if state & CAPTURED_BIT == 0 {
             return Ok(());
         }
+        window::restore_pointer();
         let next = released_state(state, trigger);
         if STATE
             .compare_exchange_weak(state, next, Ordering::AcqRel, Ordering::Acquire)
@@ -482,47 +492,6 @@ unsafe extern "system" fn hook_register_raw_input_devices(
     unsafe { original(devices, count, size) }
 }
 
-unsafe extern "system" fn hook_get_raw_input_data(
-    hrawinput: HRAWINPUT,
-    command: RAW_INPUT_DATA_COMMAND_FLAGS,
-    data: *mut c_void,
-    size: *mut u32,
-    header_size: u32,
-) -> u32 {
-    diag::touch(diag::InputApi::GetRawInputData);
-    let address = RAW_DATA_TRAMPOLINE.load(Ordering::Acquire);
-    if address == 0 {
-        return 0;
-    }
-    // SAFETY: the address is the trampoline for GetRawInputData's signature.
-    let original: unsafe extern "system" fn(
-        HRAWINPUT,
-        RAW_INPUT_DATA_COMMAND_FLAGS,
-        *mut c_void,
-        *mut u32,
-        u32,
-    ) -> u32 = unsafe { std::mem::transmute(address) };
-    // SAFETY: forwards the caller's arguments unchanged to the original function.
-    unsafe { original(hrawinput, command, data, size, header_size) }
-}
-
-unsafe extern "system" fn hook_get_raw_input_buffer(
-    data: *mut RAWINPUT,
-    size: *mut u32,
-    header_size: u32,
-) -> u32 {
-    diag::touch(diag::InputApi::GetRawInputBuffer);
-    let address = RAW_BUFFER_TRAMPOLINE.load(Ordering::Acquire);
-    if address == 0 {
-        return 0;
-    }
-    // SAFETY: the address is the trampoline for GetRawInputBuffer's signature.
-    let original: unsafe extern "system" fn(*mut RAWINPUT, *mut u32, u32) -> u32 =
-        unsafe { std::mem::transmute(address) };
-    // SAFETY: forwards the caller's arguments unchanged to the original function.
-    unsafe { original(data, size, header_size) }
-}
-
 fn export(module: HMODULE, name: &CStr) -> Option<*const ()> {
     // SAFETY: `module` is a live module handle and `name` is a NUL-terminated export name.
     let pointer = unsafe { GetProcAddress(module, name.as_ptr() as *const u8) }?;
@@ -579,11 +548,16 @@ fn load_xinput_module() -> HMODULE {
     unsafe { LoadLibraryW(name.as_ptr()) }
 }
 
-fn install_inner() -> Result<()> {
-    let diag_enabled = diag::configure_from_env();
+/// The module of user32, or 0 in a process without it.
+fn user32_module() -> HMODULE {
     let name = ffi::wide("user32.dll");
     // SAFETY: `name` is NUL-terminated; user32 is always loaded in a GUI process.
-    let user32 = unsafe { GetModuleHandleW(name.as_ptr()) };
+    unsafe { GetModuleHandleW(name.as_ptr()) }
+}
+
+fn install_inner() -> Result<()> {
+    let diag_enabled = diag::configure_from_env();
+    let user32 = user32_module();
     if user32 == 0 {
         return Err(Error::Unavailable("user32.dll is not loaded"));
     }
@@ -645,12 +619,27 @@ fn install_inner() -> Result<()> {
         installed += 1;
     }
 
-    if installed == 0 {
-        return Err(Error::Unavailable("no input polling detour installed"));
-    }
+    // Every poll and every read past them, or capture would hold back only a part.
+    let polls = [
+        &ASYNC_KEY_TRAMPOLINE,
+        &KEY_TRAMPOLINE,
+        &KEYBOARD_TRAMPOLINE,
+        &XINPUT_TRAMPOLINE,
+        &XINPUT_EX_TRAMPOLINE,
+    ]
+    .iter()
+    .all(|it| it.load(Ordering::Acquire) != 0);
+    // The window's messages are the one source of events; it is claimed for good.
+    let whole = window::install(user32) && polls && producer().map(std::mem::forget).is_ok();
     if diag_enabled {
         install_raw_input_diagnostics(user32);
     }
+    if !whole {
+        return Err(Error::Unavailable(
+            "an input detour is missing, so nothing can be captured",
+        ));
+    }
+    WHOLE.store(true, Ordering::Release);
 
     tracing::info!(
         target: LOG_TARGET,
@@ -669,33 +658,16 @@ fn install_raw_input_diagnostics(user32: HMODULE) {
         hook_register_raw_input_devices as *const (),
         &RAW_REGISTER_TRAMPOLINE,
     );
-    let _ = install_user32_export(
-        "GetRawInputData",
-        user32,
-        c"GetRawInputData",
-        hook_get_raw_input_data as *const (),
-        &RAW_DATA_TRAMPOLINE,
-    );
-    let _ = install_user32_export(
-        "GetRawInputBuffer",
-        user32,
-        c"GetRawInputBuffer",
-        hook_get_raw_input_buffer as *const (),
-        &RAW_BUFFER_TRAMPOLINE,
-    );
 }
 
-/// Install the polling detours and, when [`INPUT_DIAG_ENV`] is set, the raw-input diagnostic
-/// detours. A second call returns [`Error::Unavailable`] rather than re-patching the process.
+/// Install the input detours and, when [`INPUT_DIAG_ENV`] is set, the raw-input diagnostic
+/// detour. A second call returns [`Error::Unavailable`] rather than re-patching the process, also
+/// after one that failed: it may have left detours in, which do nothing while nothing is captured.
 pub fn install() -> Result<()> {
     if INSTALLED.swap(true, Ordering::SeqCst) {
         return Err(Error::Unavailable("input hooks already installed"));
     }
-    let result = install_inner();
-    if result.is_err() {
-        INSTALLED.store(false, Ordering::SeqCst);
-    }
-    result
+    install_inner()
 }
 
 mod diag {
@@ -1322,10 +1294,11 @@ mod tests {
                 "ui_close",
                 "resource_stop",
                 "connection_loss",
-                "process_shutdown"
+                "process_shutdown",
+                "focus_lost"
             ]
         );
-        assert_eq!(ReleaseTrigger::ALL.len(), 4);
+        assert_eq!(ReleaseTrigger::ALL.len(), 5);
     }
 
     #[test]
