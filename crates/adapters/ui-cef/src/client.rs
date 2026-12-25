@@ -34,7 +34,7 @@ const FILE_PIECES: usize = 8;
 /// Questions of one page that may wait for an answer.
 const MOST_QUESTIONS: usize = 64;
 /// The longest path a helper may ask for, and the most of its words that go into the log.
-const MOST_TEXT: usize = 512;
+pub(crate) const MOST_TEXT: usize = 512;
 
 /// Starts helpers. It runs on a thread of its own, so it may take its time.
 pub trait Launch: Send + Sync + 'static {

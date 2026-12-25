@@ -14,7 +14,7 @@ use cef_dll_sys::{
     cef_task_t, cef_termination_status_t, cef_thread_id_t, cef_window_info_t,
 };
 
-use super::{api, say, sys};
+use super::{api, requests, say, sys};
 use crate::wire::FromHelper;
 
 /// The paints in a second that the client asked for.
@@ -65,7 +65,7 @@ fn base<T>() -> cef_base_ref_counted_t {
 /// # Safety
 /// `object` is null or a reference counted structure of CEF, which starts with its base, and the
 /// caller owns a reference that it does not use again.
-unsafe fn release<T>(object: *mut T) {
+pub(super) unsafe fn release<T>(object: *mut T) {
     let base = object.cast::<cef_base_ref_counted_t>();
     // SAFETY: the caller says what `object` is.
     if let Some(release) = unsafe { base.as_ref() }.and_then(|it| it.release) {
@@ -126,6 +126,7 @@ fn client() -> *mut cef_client_t {
     it.load.on_load_error = Some(on_load_error);
     it.request.base = base::<cef_request_handler_t>();
     it.request.on_render_process_terminated = Some(on_renderer_gone);
+    it.request.get_resource_request_handler = Some(requests::for_request);
     Box::into_raw(it).cast()
 }
 
@@ -155,7 +156,7 @@ unsafe extern "C" fn on_context_initialized(_: *mut cef_browser_process_handler_
     settings.size = std::mem::offset_of!(cef_browser_settings_t, ax_viewport_collapse);
     settings.windowless_frame_rate =
         c_int::try_from(MAX_FPS.load(Ordering::Relaxed)).unwrap_or(c_int::MAX);
-    let mut url: Vec<u16> = "about:blank".encode_utf16().collect();
+    let mut url: Vec<u16> = requests::HOST_URL.encode_utf16().collect();
     let url = sys::string(&mut url);
     // SAFETY: the structures have their size, the string lives until the call returns, and the
     // client lives as long as the process.
@@ -211,22 +212,48 @@ unsafe extern "C" fn view_rect(
     unsafe { release(browser) };
 }
 
+/// Whether `frame` is the host page's.
+///
+/// # Safety
+/// `frame` is a frame of CEF, or null.
+unsafe fn is_main(frame: *mut cef_frame_t) -> bool {
+    // SAFETY: the caller says what it is, and its functions take itself.
+    let is_main = unsafe { frame.as_ref().and_then(|it| it.is_main).map(|f| f(frame)) };
+    is_main == Some(1)
+}
+
 unsafe extern "C" fn on_load_end(
     _: *mut cef_load_handler_t,
     browser: *mut cef_browser_t,
     frame: *mut cef_frame_t,
-    _: c_int,
+    status: c_int,
 ) {
-    // SAFETY: CEF passes a frame or nothing, and its functions take itself.
-    let is_main = unsafe { frame.as_ref().and_then(|it| it.is_main).map(|f| f(frame)) };
-    if is_main == Some(1) {
+    // SAFETY: CEF passes a frame or nothing.
+    if unsafe { is_main(frame) } {
+        // SAFETY: the reference that came with the call, which is kept.
+        unsafe { requests::host_loaded(browser) };
         say(&FromHelper::Loaded { page: 0 });
+    } else {
+        // SAFETY: as above, and the function takes the frame.
+        let url = unsafe {
+            let get = frame.as_ref().and_then(|it| it.get_url);
+            requests::owned(get.map_or(std::ptr::null_mut(), |get| get(frame)))
+        };
+        if let Some(page) = requests::page_at(&url) {
+            say(&if status < 400 {
+                FromHelper::Loaded { page }
+            } else {
+                FromHelper::Failed {
+                    page,
+                    detail: format!("its page file does not load: status {status}"),
+                }
+            });
+        }
+        // SAFETY: the reference that came with the call.
+        unsafe { release(browser) };
     }
-    // SAFETY: the references that came with the call.
-    unsafe {
-        release(browser);
-        release(frame);
-    }
+    // SAFETY: the reference that came with the call.
+    unsafe { release(frame) };
 }
 
 unsafe extern "C" fn on_load_error(
@@ -237,10 +264,14 @@ unsafe extern "C" fn on_load_error(
     _: *const cef_string_t,
     _: *const cef_string_t,
 ) {
-    say(&FromHelper::Failed {
-        page: 0,
-        detail: format!("the host page does not load: {code:?}"),
-    });
+    // A navigation that a page tries and may not make also ends here, and is nothing.
+    // SAFETY: CEF passes a frame or nothing.
+    if unsafe { is_main(frame) } {
+        say(&FromHelper::Failed {
+            page: 0,
+            detail: format!("the host page does not load: {code:?}"),
+        });
+    }
     // SAFETY: the references that came with the call.
     unsafe {
         release(browser);

@@ -66,6 +66,49 @@ pub fn target(url: &str) -> Target<'_> {
     }
 }
 
+/// What a request of a document gets. `initiator` is the origin of the document that asks, as the
+/// browser process knows it, and empty or `null` for none.
+///
+/// A document loads from its own origin only. The one other way: the host page loads the page of a
+/// resource into a frame, which is a navigation.
+pub fn decide<'a>(url: &'a str, initiator: &str, is_navigation: bool) -> Target<'a> {
+    let target = target(url);
+    let (resource, is_file) = match &target {
+        Target::File { resource, .. } => (*resource, true),
+        Target::Callback { resource, .. } => (*resource, false),
+        Target::Pass | Target::Abort | Target::NotFound => return target,
+    };
+    let asks = initiator.trim_end_matches('/');
+    let is_own = asks
+        .strip_prefix("https://")
+        .and_then(|it| it.strip_suffix(HOST_END))
+        == Some(resource);
+    let is_frame = is_navigation && is_file && asks == "https://app.sixm" && resource != "app";
+    // The browser's own load of the host page.
+    let is_start = is_navigation && is_file && resource == "app" && matches!(asks, "" | "null");
+    if is_own || is_frame || is_start {
+        target
+    } else {
+        Target::Abort
+    }
+}
+
+/// The URL of a file of a resource: [`target`] gives back `resource` and `path`.
+pub fn url(resource: &str, path: &str) -> String {
+    let mut url = format!("https://{resource}{HOST_END}/");
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            url.push(char::from(byte));
+        } else {
+            url.push('%');
+            for digit in [byte >> 4, byte & 0xf] {
+                url.extend(char::from_digit(u32::from(digit), 16));
+            }
+        }
+    }
+    url
+}
+
 /// The path of a file from the path of a URL: percent escapes resolved, and `None` for everything
 /// that could name something outside a package or one file in two ways.
 fn decode(path: &str) -> Option<String> {
@@ -114,3 +157,11 @@ pub fn content_type(path: &str) -> &'static str {
 /// that is kept under it may outlive the answer: not over a restart of the resource, not on another
 /// server with a resource of the same name. The bytes are in memory anyway.
 pub const CACHE_CONTROL: &str = "no-store";
+
+/// The `Content-Security-Policy` of every answer to a resource (ui.md §2). Its own origin only:
+/// `connect-src 'self'` is what its callbacks need, and it opens no socket.
+pub const PAGE_POLICY: &str = "default-src 'none'; script-src 'self'; \
+     style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'";
+/// That of the host page, which holds the frames of the resources and nothing else.
+pub const HOST_POLICY: &str =
+    "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src https://*.sixm";
