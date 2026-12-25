@@ -23,6 +23,15 @@ R6 is the risk, and [answers-A](../../bootstrap/answers-A.md) Q6 fixes the fallb
 shared textures do not work under Proton, the Linux client ships without in-game UI and no CPU-copy
 path is added (D10). So this spike has a defined answer for one of its two outcomes.
 
+## Result so far
+
+The sandbox question is answered for Wine 9.0 (#476, x86-64 Linux): Chromium's sandbox starts and
+restricts nothing, and GE-Proton11-19 logs `TokenRestrictedSids` as unhandled
+([ui.md](../ui.md) §9 has the facts). So there are no pages under Proton in v1: the helper tries a
+restricted token at start, refuses, and waits for the client to end it. No other process of CEF
+starts, and no setting changes that. What is left of this spike: the same under the larp Proton
+release, and, only if its Wine enforces the restriction, the textures and the numbers below.
+
 ## Scope
 
 - Run spike 8's checks under the larp Proton release: the CEF bundle outside the mods folder,

@@ -482,7 +482,7 @@ What scripts hear of all this, each event for the resource whose page it is:
 |---|---|---|
 | `ui:page_crashed` | the page is loaded again and has lost its state | – |
 | `ui:page_failed` | the page is gone until its resource restarts | `crashed`, `not_found`, `capability_denied`, `load_error`, `unavailable` |
-| `ui:unavailable` | no page of any resource is loaded | `idle`: showing one brings them back; `failed`: nothing does |
+| `ui:unavailable` | no page of any resource is loaded | `idle`: showing one brings them back; `failed`: nothing does; `sandbox_not_enforced`: the browser's sandbox restricts nothing on this system (§9), so nothing does |
 | `ui:focus_lost` | the keyboard went back to the game without the script asking (§7) | `escape`, `unresponsive`, `revoked` |
 | `ui:bridge_overloaded` | §6 | – |
 
@@ -518,8 +518,11 @@ something only the game shows, and if it does not, the launcher starts the helpe
   declares, and sends bytes: the helper gets no path into the client's cache.
 - **Pictures:** the client duplicates the texture handle out of the helper (it holds the helper's
   process handle). The helper never gets a handle to the game.
-- **No fallback.** If the sandbox cannot start, there are no pages, and the log and `ui:unavailable`
-  say why. There is no switch that turns it off.
+- **No fallback.** Without a working sandbox there are no pages, and the log and `ui:unavailable`
+  say why. There is no switch that turns it off. Working means tried, not what a call answers: before
+  CEF starts, the helper opens a file that it made under a restricted token whose only restricting SID
+  is the Null SID, as Chromium's sandbox uses it, and pages need that open to be refused with
+  `ERROR_ACCESS_DENIED`. It does not look for Wine by name or version.
 
 Install layout, outside every mods folder (R7):
 
@@ -605,12 +608,18 @@ as its metrics line last had it. Its own pass is `sixm_client_overlay_cost_us`. 
 Windows (Consolas, else Arial or Segoe UI), read when the overlay is made: none is shipped, so no font
 licence comes with the client. Nothing in it takes input.
 
-**Proton** (Q6, R6): the loader, quinn and the present hook are expected to work; whether CEF's
-sandbox starts under Wine, and whether its shared textures can be opened on vkd3d-proton's device, is
-not known. Without the sandbox there are no pages (§8). M1 spike 12 repeats spike 8's
-checks under the larp Proton release. If shared textures fail there, the Linux client ships without
-in-game UI in v1: `ui.available = false`, pages are not materialized, `SendNUIMessage` is a logged
-no-op, and no CPU-copy fallback is added (D10). The client otherwise behaves identically.
+**Proton** (Q6, R6): the loader, quinn and the present hook are expected to work. **In v1 there are
+no pages under Wine and Proton**, because Chromium's sandbox starts there and restricts nothing.
+Measured with Wine 9.0 on x86-64 Linux (#476): `CreateRestrictedToken` succeeds and the token is not
+restricted; a thread and a child process under it write the user's files and read `/etc/passwd`
+through `Z:`; a job limited to one process takes a second one; and every process of the browser runs
+unrestricted at high integrity. A page of any server would run with all that the player can do.
+GE-Proton11-19 logs `TokenRestrictedSids` as unhandled; the rest was not shown to the end there. The
+helper tries the restriction at start and refuses (§8), so a Proton that enforces it gets pages
+without a change to SixM. Without pages `ui.available = false`: none is loaded, `SendNUIMessage` is a
+logged no-op, and the client otherwise behaves identically. Whether CEF's shared textures can be
+opened on vkd3d-proton's device is still not known (M1 spike 12 repeats spike 8's checks under the
+larp Proton release), and no CPU-copy fallback is added for it (D10).
 
 ## 10. Security properties this design keeps
 
@@ -1036,7 +1045,7 @@ counted in §8.
 | 8 | Do cross-origin iframes in one browser with OSR give one renderer per resource? | No | One browser per resource behind the same `UiBackend`; §2's one-browser statement becomes a spike result to fold into D10 |
 | 8 | Does the layer let the client start a program? | No | The launcher starts the helper; only `Launch` changes (§8) |
 | 9 | Which polling does the game read keys and mouse through, and can it be captured cleanly? | Raw input (`WM_INPUT`) must be handled too | Item 14 grows by the extra detour; §7's capture list follows the spike |
-| 12 | Do the sandbox and shared textures work under Proton (Q6)? | No | Linux client ships without in-game UI in v1 (§9), M10 note only |
+| 12 | Do the sandbox and shared textures work under Proton (Q6)? The sandbox does not with Wine 9.0 (§9); the textures are open | No | Linux client ships without in-game UI in v1 (§9), M10 note only |
 
 ## Open questions
 
@@ -1062,9 +1071,11 @@ counted in §8.
    in-game enumeration and raw-input API use, which remains `to measure` (no game run in this
    environment).
 7. Does `CefInitialize` with `multi_threaded_message_loop = 1` work under Wine/Proton, or is an
-   external message loop pumped from a SixM thread required? Spike 12 (extension of spike 8).
-8. Does Chromium's sandbox start under Wine/Proton? Without it Linux players have no pages, since
-   there is no switch that turns it off (§8). Spike 12.
+   external message loop pumped from a SixM thread required? With Wine 9.0 it works: the host page
+   loaded (#476). The GPU process then died on a computer without a GPU. Spike 12 (extension of spike
+   8) for Proton.
+8. Answered for Wine 9.0 (#476): Chromium's sandbox starts and restricts nothing, so there are no
+   pages (§9). For the Wine of another Proton release the helper's own check gives the answer.
 9. Does the layer or the game already set process DPI awareness (per-monitor v2), and is
    `GetDpiForWindow` therefore the right scale factor source for CEF? Spike 8.
 10. Does a hidden-but-loaded page keep its renderer alive in a way that breaks the 250 MB budget at
