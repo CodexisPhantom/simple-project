@@ -31,9 +31,6 @@ accounts = "optional"               # "required" lets in players with an account
 base_url = "https://services.example.net"
 ```
 
-To be on the list, also give your server a `name` of its own. The list refuses the default, `SixM server`, and
-other names that sound official.
-
 The address of the services starts with `https://`. Plain `http://` works only for services on the same computer.
 Restart the server.
 

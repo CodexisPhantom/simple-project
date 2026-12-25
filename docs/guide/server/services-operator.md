@@ -151,8 +151,7 @@ Keep two copies offline, in two places. It is not in the backups.
 3. Restart. The key with the largest `kid` signs from now on, and the old one still checks.
 4. After 25 hours or more, remove the old key from the file and restart again.
 
-A game server learns the new key with its next message to the list. A server that is not on the list asks only once an
-hour. **Until then it refuses players with an account.** Its owner can restart it to get the key at once.
+A game server learns the new key within half a minute. Until then it can refuse players with an account.
 
 ### When a key or the token leaked
 
@@ -162,8 +161,8 @@ For a signing key: add a new one and **remove the old one at once**, restart, th
 curl --header @admin.header --json '{"everybody":true}' https://services.example.net/v1/sessions/revoke-all
 ```
 
-Everybody signs in again. A game server takes tickets of the old key until it has the new list: up to an hour for a
-server that is not on your list. Tell their owners to restart.
+Everybody signs in again. A game server takes tickets of the old key until it has the new list, which takes about
+half a minute while the services answer it.
 
 For the admin token: put a new one into `secrets.env`, for example from the `od` command above, and restart. Then look
 for decisions that you did not make (`moderated_at` in `listing.server`) and for `account_exported` lines in the log.
