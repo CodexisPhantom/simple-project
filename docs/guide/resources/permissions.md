@@ -32,7 +32,7 @@ operators read this list, and `sixm lint` warns of what no script uses.
 local sent = tonumber(GetResourceKvp("sent")) or 0
 ```
 
-A resource may write 60 times a second and no more, which is why the thread above stores the number once a
+A resource may write 60 times a second and no more, which is why [the thread of `phone`](scripts.md) stores the number once a
 second instead of with each message.
 
 **Never trust a client.** Its scripts run on the machine of a player, who can change them. Decide on the
