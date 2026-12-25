@@ -233,6 +233,10 @@ unsafe extern "C" fn on_before_browse(
         (requests::url_of(request), current, is_main(frame))
     };
     let may = serve::may_navigate(&current, &url, is_top);
+    requests::trace(|| {
+        let (from, to) = (requests::traced(&current), requests::traced(&url));
+        format!("a frame at `{from}` goes to {to}: {may}")
+    });
     if !may {
         log(format!("a navigation to {} is refused", short(&url)));
     }
