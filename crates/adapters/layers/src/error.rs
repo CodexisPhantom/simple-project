@@ -80,6 +80,26 @@ pub enum Error {
         /// The process.
         pid: u32,
     },
+    /// The Linux start of a layer needs umu-launcher, which is not installed.
+    #[error("umu-run is not installed; the Linux start of the layer needs umu-launcher")]
+    NoUmu,
+    /// The script of the layer says that something is missing, or its Proton prefix is not made yet.
+    #[error("the Linux setup of the layer is not complete:\n{0}")]
+    LayerNotSetUp(String),
+    /// A file of a mod package that the player may have changed, and that cannot be read.
+    #[error("cannot read `{path}`, so it is left as it is: {reason}")]
+    ModFile {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        reason: String,
+    },
+    /// The client of this layer is not built for the processor.
+    #[error("the client for PengVIn is for x86-64 processors, this computer has {0}")]
+    WrongProcessor(String),
+    /// The channel offers no client for this layer.
+    #[error("this update channel has no client for the layer yet")]
+    NoClientInChannel,
     /// Whether the layer runs is not known.
     #[error("cannot tell whether the layer runs: {0}")]
     Processes(#[source] std::io::Error),

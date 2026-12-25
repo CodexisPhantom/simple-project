@@ -7,9 +7,10 @@ use std::sync::PoisonError;
 use std::time::SystemTime;
 use std::{env, fs, io};
 
+use sixm_layers::package;
 use sixm_layers::process::require_closed;
 use sixm_layers::report::{self, ReportRequest};
-use sixm_layers::{InstallPlan, ModsFolders, Shadowing, cef, install, shadow, status};
+use sixm_layers::{ClientFiles, InstallPlan, ModsFolders, Shadowing, cef, install, shadow, status};
 use sixm_security::services::ServicesError;
 use zeroize::Zeroizing;
 
@@ -152,7 +153,10 @@ impl Shell {
             let mut files = install::Removed::default();
             if let Some((profile, root, folders)) = layer {
                 require_closed(&*probe, profile, &root)?;
-                files = install::uninstall(&InstallPlan::new(&folders), &[])?;
+                files = match folders.client {
+                    ClientFiles::Dll => install::uninstall(&InstallPlan::new(&folders), &[])?,
+                    ClientFiles::Pengvin => package::uninstall(&folders)?,
+                };
             }
             cef::remove_others(&bundles, None);
             Ok(files)
@@ -182,10 +186,10 @@ impl Shell {
 
     /// What the client and the logs say right now.
     pub(super) fn look_at_status(self: &Rc<Self>) {
-        let folder = self.places.data.clone();
+        let (own, folder) = (self.places.data.clone(), self.client_data());
         let job = move || {
             let status = status::read(&status_file(&folder));
-            (status, newest_log(&folder).unwrap_or_default())
+            (status, newest_log(&folder, &own).unwrap_or_default())
         };
         self.work(job, |shell, (status, log)| {
             let app = shell.app();
@@ -223,7 +227,8 @@ impl Shell {
 
     fn report_request(&self) -> ReportRequest {
         let wants = self.state().settings.report.clone();
-        let launch = self.places.data.join("launch");
+        let data = self.client_data();
+        let launch = data.join("launch");
         let files = [
             sixm_layers::handoff::USED_FILE,
             sixm_layers::handoff::PENDING_FILE,
@@ -239,7 +244,8 @@ impl Shell {
             include_dumps: wants.include_dumps,
             // There is no recording that a player could want to give away yet.
             include_recording: false,
-            data_dir: self.places.data.clone(),
+            launcher_dir: self.places.data.clone(),
+            data_dir: data,
         }
     }
 
@@ -346,8 +352,15 @@ impl Shell {
             return self.ask_for_launcher("");
         }
         let (problem, subject) = match error {
-            Error::LayerRuns { exe, .. } => (Problem::LayerRuns, exe.as_str()),
+            // A name with a first argument, as Linux tells the game from the window: the program.
+            Error::LayerRuns { exe, .. } => {
+                (Problem::LayerRuns, exe.split(' ').next().unwrap_or(exe))
+            }
+            Error::ModFile { .. } => (Problem::ModFile, ""),
+            Error::WrongProcessor(_) | Error::NoClientInChannel => (Problem::NoClientOffered, ""),
             Error::Processes(_) => (Problem::Blind, ""),
+            Error::NoUmu => (Problem::NoUmu, ""),
+            Error::LayerNotSetUp(_) => (Problem::LayerNotSetUp, ""),
             Error::Report(_) => (Problem::ReportFailed, ""),
             Error::Source { .. } => (Problem::Offline, ""),
             Error::Length { .. }
@@ -377,13 +390,14 @@ pub(super) fn status_file(folder: &Path) -> PathBuf {
     folder.join("status").join("sixm-client.json")
 }
 
-/// The end of the newest log: the one of the client, and before its first run the own one.
-fn newest_log(folder: &Path) -> io::Result<String> {
-    let newest = |role: &str| {
+/// The end of the newest log: the one of the client, and before its first run the own one, in the
+/// folder of the launcher.
+fn newest_log(client: &Path, own: &Path) -> io::Result<String> {
+    let newest = |folder: &Path, role: &str| {
         let files = fs::read_dir(folder.join("logs").join(role)).ok()?.flatten();
         files.max_by_key(|it| it.metadata().and_then(|it| it.modified()).ok())
     };
-    let Some(file) = newest("client").or_else(|| newest("launcher")) else {
+    let Some(file) = newest(client, "client").or_else(|| newest(own, "launcher")) else {
         return Ok(String::new());
     };
     let text = fs::read(file.path())?;

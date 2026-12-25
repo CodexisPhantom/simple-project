@@ -25,7 +25,8 @@ See [updates](updates.md).
 
 - **Put crash dumps into reports**: a dump holds what was in the memory of the game, which can include names and
   messages.
-- **Put the log of the layer into reports**
+- **Put the log of the layer into reports**: what your layer printed during the last three starts from SixM, and the
+  log that it writes itself.
 
 See [reports](reports.md).
 

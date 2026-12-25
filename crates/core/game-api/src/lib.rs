@@ -128,6 +128,7 @@ mod tests {
             Err(Error::NotInBuild { native: "slot" })
         }
 
+        fn restore_single_player_state(&self) {}
         fn set_weather(&self, _weather_index: u16) -> Result<()> {
             Err(Error::NotInBuild { native: "slot" })
         }

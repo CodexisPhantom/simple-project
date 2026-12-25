@@ -5221,6 +5221,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sixm-client-pengvin"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "sixm-game-api",
+ "sixm-gta6",
+ "sixm-host",
+ "sixm-layers",
+]
+
+[[package]]
 name = "sixm-common"
 version = "0.1.0"
 dependencies = [
@@ -5324,6 +5335,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "toml",
+ "toml_edit",
  "tracing",
  "uuid",
  "windows-sys 0.52.0",
@@ -5540,6 +5552,7 @@ dependencies = [
  "sixm-telemetry",
  "sixm-ui",
  "sixm-ui-cef",
+ "tracing-subscriber",
  "windows-sys 0.52.0",
 ]
 

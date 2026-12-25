@@ -67,6 +67,7 @@ sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-toki
 sqlx-postgres = { version = "0.8.6", default-features = false, features = ["json", "migrate"] }
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+libloading = "0.8"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "preserve_order", "serde", "std"] }
 # Writes into the settings file without touching what the user or the client has in it.
 toml_edit = { version = "0.25.22", default-features = false, features = ["display", "parse"] }
@@ -101,6 +102,7 @@ windows-sys = { version = "0.52.0", features = [
   "Win32_UI_Input",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Input_XboxController",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 thiserror = "2.0.21"
 tracing = "0.1.44"

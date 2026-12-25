@@ -18,9 +18,10 @@ const OUTPUT: &str = "THIRD_PARTY_LICENSES.txt";
 const LINUX: &str = "x86_64-unknown-linux-gnu";
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
 /// What we give to others, and the systems it is for.
-const PROGRAMS: [(&str, &[&str]); 4] = [
+const PROGRAMS: [(&str, &[&str]); 5] = [
     ("sixm-server", &[LINUX, WINDOWS]),
     ("sixm-client", &[WINDOWS]),
+    ("sixm-client-pengvin", &[LINUX]),
     ("sixm-launcher", &[LINUX, WINDOWS]),
     ("sixm-central", &[LINUX]),
 ];
@@ -28,7 +29,7 @@ const PROGRAMS: [(&str, &[&str]); 4] = [
 /// the controls and pictures of the window.
 const CARRIED: [&str; 2] = ["luau0-src", "i-slint-compiler"];
 /// What is in a program and is no crate.
-const OTHERS: [(&str, &str); 4] = [
+const OTHERS: [(&str, &str); 5] = [
     (
         "the Rust standard library",
         "licenses/other/rust-standard-library.txt",
@@ -44,6 +45,10 @@ const OTHERS: [(&str, &str); 4] = [
     (
         "the Overpass font of the launcher",
         "apps/launcher/ui/fonts/OFL.txt",
+    ),
+    (
+        "the mod interface of PengVIn, in the client for it",
+        "licenses/other/pengvin-mod.txt",
     ),
 ];
 /// For crates that ship no text: a folder for each repository, with what the repository has.

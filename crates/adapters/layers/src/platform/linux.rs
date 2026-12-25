@@ -11,7 +11,9 @@ use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::sync::{Once, OnceLock};
+use std::thread;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -23,6 +25,8 @@ use zbus::zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Type,
 use zeroize::Zeroizing;
 
 pub(crate) use links::{register_links, unregister_links};
+
+use crate::process::STARTED_VARIABLE;
 
 /// A user and a secret.
 type Credential = (String, Zeroizing<String>);
@@ -370,6 +374,89 @@ impl Keyring for SecretService {
         }
         Ok(())
     }
+}
+
+/// A process of this program, by the first word of its command line; Wine puts the Windows path of a
+/// program there. A second word in `exe_name` has to be its first argument. Every one of that name
+/// counts, wherever its folder is.
+pub(crate) fn running(exe_name: &str, _root: &Path) -> io::Result<Option<u32>> {
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Some(pid) = entry.file_name().to_str().and_then(|it| it.parse().ok()) else {
+            continue;
+        };
+        // One that ends while it is read, or belongs to somebody else, is not the layer.
+        let Ok(line) = fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        if is_command(&line, exe_name) {
+            return Ok(Some(pid));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `line`, a command line with zeros between its words, is of `exe_name`.
+fn is_command(line: &[u8], exe_name: &str) -> bool {
+    let mut words = line.split(|it| *it == 0);
+    let program = words.next().unwrap_or_default();
+    let name = program
+        .rsplit(|it| matches!(it, b'/' | b'\\'))
+        .next()
+        .unwrap_or_default();
+    let (wanted, argument) = match exe_name.split_once(' ') {
+        Some((wanted, argument)) => (wanted, Some(argument.as_bytes())),
+        None => (exe_name, None),
+    };
+    name.eq_ignore_ascii_case(wanted.as_bytes())
+        && argument.is_none_or(|it| words.next() == Some(it))
+}
+
+/// How often to look whether what was started has ended. It gets about three seconds by itself, so
+/// that a script can put back what it changed.
+const LOOKS: u32 = 60;
+
+/// Ends `child` and every process that came of it. A script starts Proton, and Wine has processes
+/// that cut loose from their parents, so they are told by the variable that all of them inherit.
+pub(crate) fn end(child: &mut Child) -> io::Result<()> {
+    let mark = format!("{STARTED_VARIABLE}={}", std::process::id());
+    signal("TERM", &marked(&mark)?)?;
+    for _ in 0..LOOKS {
+        if marked(&mark)?.is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    signal("KILL", &marked(&mark)?)?;
+    // One that has only just started does not show the variable yet.
+    child.kill().and_then(|()| child.wait()).map(drop)
+}
+
+/// The processes of this user that have `mark` in their environment. One that has ended has none.
+fn marked(mark: &str) -> io::Result<Vec<String>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
+        let pid = entry.file_name().to_string_lossy().into_owned();
+        let has_mark = |it: Vec<u8>| it.split(|it| *it == 0).any(|it| it == mark.as_bytes());
+        if pid.parse::<u32>().is_ok() && fs::read(entry.path().join("environ")).is_ok_and(has_mark)
+        {
+            found.push(pid);
+        }
+    }
+    Ok(found)
+}
+
+/// The shell sends it, which every distribution has. One that ended meanwhile is no error.
+fn signal(name: &str, pids: &[String]) -> io::Result<()> {
+    if !pids.is_empty() {
+        let kill = r#"kill -s "$0" "$@" 2>/dev/null"#;
+        Command::new("sh")
+            .args(["-c", kill, name])
+            .args(pids)
+            .status()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

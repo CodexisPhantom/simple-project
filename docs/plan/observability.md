@@ -913,7 +913,11 @@ This document supplies the sources and the rules the launcher cannot know:
 | client status | `status\sixm-client.json` | §4 |
 | recordings | `sessions\<id>\*.sixmrec` | the newest recording of the last session, only when the user adds it (§2.6) |
 | exit test | `sessions\<id>\exit-test.json` | if one exists |
+| layer | `layer-logs\start-<ms>.log` of the launcher, and the logs the layer writes itself | the last 3 starts; only with the setting on |
 
+- The layer prints into `layer-logs\` directly: the file is its stdout and stderr, so it never waits for the launcher.
+  One past 8 MB is cut to its newest 1 MB while the launcher watches the game. Its own logs are those of the
+  profile's `loader_log` and `logs\` under its root, and Kelvaroq's `engine.log`.
 - What fits the 100 MB cap: 2 dumps (60 MB) + 2 days of client logs (14 MB) + one client recording
   (12 MB) + status and records ≈ 87 MB. Over cap, drop in this order: recordings, then the older
   dump, then yesterday's logs; `manifest.txt` lists every drop and every truncation.

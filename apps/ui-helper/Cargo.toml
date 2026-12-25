@@ -22,6 +22,7 @@ serde_json = { workspace = true }
 sixm-layers = { path = "../../crates/adapters/layers", version = "0.1.0", features = ["install"] }
 sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 sixm-ui = { path = "../../crates/core/ui", version = "0.1.0" }
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 windows-sys = { workspace = true, features = ["Wdk_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 
 [lints]

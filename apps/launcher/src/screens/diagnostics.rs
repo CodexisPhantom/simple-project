@@ -1,14 +1,13 @@
 //! Diagnostics: the copies of the client, its status file, and the files of a report.
 
 use sixm_layers::report::Report;
-use sixm_layers::shadow::CLIENT_DLL;
 use sixm_layers::status::{LoaderState, Phase, ServerState, Status};
 use sixm_layers::{ModsFolders, Shadowing};
 
 use crate::ui::{ClientStatus, ModFile, ReportFile};
 
 pub fn copies(found: &[Shadowing], folders: &ModsFolders) -> Vec<ModFile> {
-    let target = folders.install.join(CLIENT_DLL);
+    let target = folders.library();
     let row = |copy: &Shadowing| ModFile {
         path: copy.path.to_string_lossy().as_ref().into(),
         version: version(copy).into(),
@@ -117,6 +116,8 @@ pub fn tail(text: &str, count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use sixm_layers::shadow::CLIENT_DLL;
+
     use super::*;
 
     #[test]
@@ -140,6 +141,7 @@ mod tests {
         let folders = ModsFolders {
             folders: vec!["one".into(), "two".into()],
             install: "two".into(),
+            client: Default::default(),
         };
         let copy = |folder: &str, wins| Shadowing {
             path: std::path::Path::new(folder).join(CLIENT_DLL),

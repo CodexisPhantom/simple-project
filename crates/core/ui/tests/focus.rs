@@ -9,9 +9,10 @@ use sixm_ui::{
     UiConfig, UiNotice, UiService,
 };
 
-/// What the hook was told, in order, and whether the player holds Escape.
+/// What the hook was told, in order, whether the player holds Escape, and whether the hook gave the
+/// input back on its own.
 #[derive(Clone, Default)]
-struct Hook(Arc<Mutex<Vec<bool>>>, Arc<AtomicBool>);
+struct Hook(Arc<Mutex<Vec<bool>>>, Arc<AtomicBool>, Arc<AtomicBool>);
 
 impl InputRouter for Hook {
     fn set_capture(&mut self, captured: bool) -> Result<()> {
@@ -21,6 +22,10 @@ impl InputRouter for Hook {
 
     fn escape_down(&mut self) -> bool {
         self.1.load(Ordering::Relaxed)
+    }
+
+    fn is_captured(&mut self) -> bool {
+        !self.2.load(Ordering::Relaxed)
     }
 }
 
@@ -172,6 +177,23 @@ fn a_page_that_is_not_renewed_loses_the_input() {
     client.tick(LEASE_US - 1);
     assert_eq!(client.hook.taken(), [true]);
     client.tick(1);
+    assert_eq!(client.hook.taken(), [false]);
+    assert_eq!(client.lost(), [page]);
+    assert_eq!(client.service.focus(), None);
+}
+
+#[test]
+fn a_page_learns_that_the_hook_gave_the_input_back() {
+    let mut client = Client::new();
+    let page = client.shown("panel");
+    client.focus(page, true);
+    client.tick(16_000);
+    client.tick(16_000);
+    assert_eq!(client.hook.taken(), [true]);
+    assert_eq!(client.lost(), []);
+
+    client.hook.2.store(true, Ordering::Relaxed);
+    client.tick(16_000);
     assert_eq!(client.hook.taken(), [false]);
     assert_eq!(client.lost(), [page]);
     assert_eq!(client.service.focus(), None);

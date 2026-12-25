@@ -53,6 +53,7 @@ impl World for Moody<'_> {
     fn delete(&self, handle: EntityHandle) -> Result<()> {
         self.world.delete(handle)
     }
+    fn restore_single_player_state(&self) {}
     fn suppress_single_player_state(&self) -> Result<()> {
         Err(Error::NotInBuild { native: "none" })
     }

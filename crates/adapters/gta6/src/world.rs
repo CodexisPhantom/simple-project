@@ -10,12 +10,15 @@ use sixm_game_api::{
 
 use crate::build_data::Slot;
 use crate::camera;
-use crate::cell::int;
+use crate::cell::{Cell, int};
 use crate::entity::{Entities, PLACES, View, check_heading, check_position};
-use crate::invoker::{Invoker, SlotValues};
+use crate::invoker::{Invoker, SlotValues, When};
+use crate::natives::Native;
 use crate::raw::Process;
 use crate::spawn::{SpawnRequest, Spawner};
 
+/// The wanted cap of the game, where it cannot be told.
+const STARS: i32 = 5;
 /// Ticks in which a deleted entity has to be gone (initial).
 const FAREWELL: u64 = 60;
 
@@ -51,6 +54,28 @@ pub(crate) struct State<P> {
     /// How many of them were not looked at in this tick yet.
     left: usize,
     tick: u64,
+    hold: Hold,
+}
+
+/// What the game is held to, and what it had before. Its scripts give the game their own back now and
+/// then, and some of it lasts one frame anyway, so the calls are made again for as long as the client
+/// keeps asking. When the client gives the world back, what lasts is set as it was.
+#[derive(Default)]
+struct Hold {
+    /// The world was asked to be empty, and this was not done yet.
+    is_due: bool,
+    /// It is to be given back.
+    is_ending: bool,
+    /// A call that failed was written to the log.
+    is_reported: bool,
+    /// Frames in which it was held.
+    frames: u64,
+    /// The weather the game was given last.
+    weather: Option<Cell>,
+    /// The wanted cap to set again.
+    max_wanted: Option<Cell>,
+    /// Hour and minute of the clock before the server's.
+    clock: Option<(Cell, Cell)>,
 }
 
 /// An entity that is to go.
@@ -77,6 +102,7 @@ impl<P: Process> Gta6Game<P> {
                 leaving: VecDeque::new(),
                 left: 0,
                 tick: 0,
+                hold: Hold::default(),
             }),
         });
         let view = |place| View {
@@ -125,15 +151,20 @@ impl<P: Process> Gta6Game<P> {
         id.ok_or(Error::NotReady("room for another entity"))
     }
 
-    /// How many spawns have a step to do in this tick.
+    /// How many polls this tick has to do: holding the world, and the spawns with a step.
     pub fn waiting_spawns(&self) -> usize {
-        self.shared.state().spawner.waiting()
+        let state = self.shared.state();
+        usize::from(state.hold.is_due || state.hold.is_ending) + state.spawner.waiting()
     }
 
-    /// The next of them does it.
+    /// The next of them does it. Holding the world goes first, so that no spawn keeps it waiting.
     pub fn step_spawn(&self) {
         let state = &mut *self.shared.state();
-        if let Some((kind, entity)) = state.spawner.step_next(&mut state.invoker) {
+        if std::mem::take(&mut state.hold.is_ending) {
+            state.release_world();
+        } else if std::mem::take(&mut state.hold.is_due) {
+            state.hold_world();
+        } else if let Some((kind, entity)) = state.spawner.step_next(&mut state.invoker) {
             state.entities.add(kind, entity);
         }
     }
@@ -180,6 +211,75 @@ impl<P: Process> Gta6Game<P> {
             return Err(Error::InvalidArgument("an entity of the other kind"));
         }
         Ok(&self.views[place])
+    }
+}
+
+impl<P: Process> State<P> {
+    fn hold_world(&mut self) {
+        let frame = self.hold.frames;
+        self.hold.frames += 1;
+        // Read before it is first set. A cap that cannot be read is not touched, and 0 is taken for
+        // none, as ViceMenu takes it.
+        if self.hold.max_wanted.is_none() {
+            match self.invoker.max_wanted_level() {
+                Ok(cap) => self.hold.max_wanted = Some(int(if cap > 0 { cap } else { STARS })),
+                Err(error) => self.report(Slot::WantedLevel, &error),
+            }
+        }
+        let weather = self.hold.weather;
+        let values = SlotValues {
+            weather: weather.unwrap_or_default(),
+            ..SlotValues::default()
+        };
+        let weather = weather.map(|_| Slot::SetWeather);
+        for slot in Slot::SUPPRESSION.into_iter().chain(weather) {
+            if slot != Slot::WantedLevel || self.hold.max_wanted.is_some() {
+                self.fill_held(slot, values, When::Held(frame));
+            }
+        }
+    }
+
+    /// What lasts is set as it was before this session.
+    fn release_world(&mut self) {
+        let Hold {
+            weather,
+            max_wanted,
+            clock,
+            ..
+        } = std::mem::take(&mut self.hold);
+        let (hour, minute) = clock.unwrap_or_default();
+        let values = SlotValues {
+            hour,
+            minute,
+            max_wanted: max_wanted.unwrap_or_default(),
+            ..SlotValues::default()
+        };
+        for slot in Slot::SUPPRESSION {
+            if slot != Slot::WantedLevel || max_wanted.is_some() {
+                self.fill_held(slot, values, When::Released);
+            }
+        }
+        if weather.is_some() {
+            self.fill_held(Slot::SetWeather, values, When::Released);
+        }
+        if clock.is_some() {
+            self.fill_held(Slot::SetTimeOfDay, values, When::Released);
+        }
+    }
+
+    fn fill_held(&mut self, slot: Slot, values: SlotValues, when: When) {
+        if let Err(error) = self.invoker.fill_slot(slot, values, when) {
+            self.report(slot, &error);
+        }
+    }
+
+    /// One line per session, not one per frame.
+    fn report(&mut self, slot: Slot, error: &crate::Error) {
+        // Whoever asked was told about the slots this build does not have.
+        let known = matches!(error, crate::Error::NotInBuild { .. });
+        if !known && !std::mem::replace(&mut self.hold.is_reported, true) {
+            tracing::warn!(slot = slot.name(), %error, "not held");
+        }
     }
 }
 
@@ -274,9 +374,20 @@ impl<P: Process> World for Gta6Game<P> {
         Ok(())
     }
 
-    /// Not measured yet (game-adapter.md §14.1).
+    /// For this frame, in its polls. What this build can do is done also when the error names a
+    /// slot it cannot.
     fn suppress_single_player_state(&self) -> Result<()> {
-        Err(not_measured(Slot::AmbientPeds))
+        let state = &mut *self.shared.state();
+        (state.hold.is_due, state.hold.is_ending) = (true, false);
+        let natives = state.invoker.natives();
+        let mut slots = Slot::SUPPRESSION.into_iter();
+        let missing = slots.find(|&slot| {
+            // Nobody may set a cap that cannot be read back.
+            let unread =
+                slot == Slot::WantedLevel && natives.get(Native::GetMaxWantedLevel).is_err();
+            unread || natives.slot(slot).is_err()
+        });
+        missing.map_or(Ok(()), |slot| Err(not_measured(slot)))
     }
 
     /// The game's clock runs on by itself: the caller sets it again as its own clock moves.
@@ -289,13 +400,28 @@ impl<P: Process> World for Gta6Game<P> {
             minute: int((minute_of_day % 60).into()),
             ..SlotValues::default()
         };
-        let invoker = &mut self.shared.state().invoker;
-        Ok(invoker.fill_slot(Slot::SetTimeOfDay, values)?)
+        let state = &mut *self.shared.state();
+        state.invoker.natives().slot(Slot::SetTimeOfDay)?;
+        // Read before it is first set: a clock that cannot be read back is left alone.
+        let before = match state.hold.clock {
+            Some(before) => before,
+            None => {
+                let (hour, minute) = state.invoker.clock()?;
+                (int(hour), int(minute))
+            }
+        };
+        state
+            .invoker
+            .fill_slot(Slot::SetTimeOfDay, values, When::Asked)?;
+        state.hold.clock = Some(before);
+        Ok(())
     }
 
-    /// The game keeps the weather it was given, until one of its scripts gives it another.
+    /// The game keeps the weather it was given until one of its scripts gives it another, so it is
+    /// given again while the world is held.
     fn set_weather(&self, weather_index: u16) -> Result<()> {
-        let invoker = &mut self.shared.state().invoker;
+        let state = &mut *self.shared.state();
+        let invoker = &mut state.invoker;
         invoker.natives().slot(Slot::SetWeather)?;
         let weather = match invoker.natives().weather.get(&weather_index) {
             Some(Some(weather)) => *weather,
@@ -306,7 +432,15 @@ impl<P: Process> World for Gta6Game<P> {
             weather,
             ..SlotValues::default()
         };
-        Ok(invoker.fill_slot(Slot::SetWeather, values)?)
+        invoker.fill_slot(Slot::SetWeather, values, When::Asked)?;
+        state.hold.weather = Some(weather);
+        Ok(())
+    }
+
+    /// In the polls of the next tick that gets there.
+    fn restore_single_player_state(&self) {
+        let hold = &mut self.shared.state().hold;
+        (hold.is_due, hold.is_ending) = (false, true);
     }
 }
 

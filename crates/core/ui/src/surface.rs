@@ -438,6 +438,16 @@ impl UiService {
             Step::GiveUp => self.fail("the host page did not load in time"),
         }
         self.take_input(now);
+        if self.focus.is_lost()
+            && let Some(page) = self.focus.holder()
+        {
+            let resource = self.owner(page);
+            tracing::info!(
+                resource,
+                "the input went back to the game and the page loses it"
+            );
+            self.lose_focus(page, FocusLoss::Revoked);
+        }
         if self.focus.is_expired(now)
             && let Some(page) = self.focus.holder()
         {

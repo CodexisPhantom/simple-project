@@ -136,6 +136,8 @@ impl Play {
         }
         if let Some((frame, _, scripts)) = self.session.take_if(|(_, link, _)| link.is_over()) {
             self.leaving = Some((frame.end().1, scripts));
+            // Also after a lost connection.
+            self.game.world().restore_single_player_state();
         }
         // The next session waits until nothing of the last one is left.
         if self.session.is_none()
@@ -236,5 +238,37 @@ mod tests {
         let refusal = Outgoing::Message(ControlMessage::SpawnFailed { entity: 1 });
         assert_eq!(net.try_next(&mut buffer), Some(refusal));
         assert_eq!(game.entity_count(), 1, "only the ped of the player");
+    }
+
+    #[test]
+    fn the_players_own_world_comes_back_when_a_session_ends() {
+        let clock: Arc<dyn Clock> = Arc::new(VirtualClock::new(0, 0));
+        let game = FakeGame::new(Arc::clone(&clock), ModelKey(7), Vec3::default());
+        let game = Arc::new(game);
+        let (shown, root) = (Arc::clone(&game) as _, std::env::temp_dir());
+        let (joins, mut play) =
+            play(clock, &Registry::new(), shown, Vec::new(), root).expect("new metrics");
+        let (net, _packages) = joins.join(Welcome {
+            session: 1,
+            server_tick: 0,
+            tick_hz: 30,
+            snapshot_hz: 20,
+            n_ped: 64,
+            n_vehicle: 16,
+            interp_delay_ms: 100,
+            datagram_cap: MAX_DATAGRAM_PAYLOAD as u16,
+            routing_bucket: 0,
+        });
+        play.frame();
+        play.frame();
+        assert_eq!(game.suppression().held, 2);
+        // As the network thread does at a goodbye and at a lost connection.
+        drop(net);
+        play.frame();
+        play.frame();
+        assert_eq!(
+            (game.suppression().held, game.suppression().restored),
+            (0, 1)
+        );
     }
 }

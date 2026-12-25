@@ -527,7 +527,9 @@ unsafe extern "C" fn on_load_end(
             let get = frame.as_ref().and_then(|it| it.get_url);
             requests::owned(get.map_or(std::ptr::null_mut(), |get| get(frame)))
         };
-        if let Some(page) = requests::page_at(&url) {
+        requests::trace(|| format!("{} ended with status {status}", requests::traced(&url)));
+        // Without a status it is a navigation that was refused, whose URL may be of another page.
+        if let Some(page) = requests::page_at(&url).filter(|_| status != 0) {
             say(&if status < 400 {
                 FromHelper::Loaded { page }
             } else {
@@ -552,6 +554,7 @@ unsafe extern "C" fn on_load_error(
     _: *const cef_string_t,
     _: *const cef_string_t,
 ) {
+    requests::trace(|| format!("a frame does not load: {code:?}"));
     // A navigation that a page tries and may not make also ends here, and is nothing.
     // SAFETY: CEF passes a frame or nothing.
     if unsafe { is_main(frame) } {

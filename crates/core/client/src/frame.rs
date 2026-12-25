@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sixm_common::{EntityId, Tick};
-use sixm_game_api::{Game, ModelKey};
+use sixm_game_api::{Error, Game, ModelKey, World};
 use sixm_proto::control::Seat;
 use sixm_proto::state::SEAT_COUNT;
 use sixm_proto::update::InputFrame;
@@ -95,6 +95,8 @@ pub struct ClientFrame {
     datagrams: u32,
     unreadable: u32,
     meter: Option<Meter>,
+    /// The game said that it cannot hold all of the single-player world off.
+    is_unsuppressed: bool,
 }
 
 impl ClientFrame {
@@ -117,6 +119,7 @@ impl ClientFrame {
             datagrams: 0,
             unreadable: 0,
             meter: None,
+            is_unsuppressed: false,
             clock,
             stopwatch,
         }
@@ -285,6 +288,8 @@ impl ClientFrame {
         stats.unreadable = std::mem::take(&mut self.unreadable);
         let read = self.stopwatch.monotonic_us();
         if let Some(game) = game {
+            // Before anything of the others is spawned, further down.
+            self.hold_world(game.world());
             stats.corrected_m = self.local.correct(game);
             let vehicle_m = self.seats.correct(game, &self.session);
             stats.corrected_m = stats.corrected_m.or(vehicle_m);
@@ -314,6 +319,24 @@ impl ClientFrame {
         stats.remote_us = between(said, shown);
         stats.outbound_us = between(shown, done);
         stats
+    }
+
+    /// Whether part of the single-player world goes on around this session, so that the players do
+    /// not all see the same (game-adapter.md §14.1).
+    pub fn suppression_unavailable(&self) -> bool {
+        self.is_unsuppressed
+    }
+
+    fn hold_world(&mut self, world: &dyn World) {
+        match world.suppress_single_player_state() {
+            // While the game loads, the next frame tries again.
+            Ok(()) | Err(Error::NotReady(_)) => {}
+            Err(error) => {
+                if !std::mem::replace(&mut self.is_unsuppressed, true) {
+                    tracing::warn!(%error, "not all of the single-player world is held off");
+                }
+            }
+        }
     }
 
     fn advance_environment(&mut self, to: MonotonicUs) {

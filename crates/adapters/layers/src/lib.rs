@@ -13,7 +13,7 @@
 //!
 //! With the feature `install`, which only the launcher turns on: putting the client DLL into a mods
 //! folder (`install`) while the layer does not run (`process`), getting updates (`update`) and the
-//! browser bundle (`cef`), how the layer is started (`start`),
+//! browser bundle (`cef`), how the layer is started (`start`) and where its Proton prefix is (`proton`),
 //! `sixm://` links (`links`), where the token of the player is (`credentials`), and the diagnostics report (`report`) without secrets (`privacy`).
 //!
 //! # Must not
@@ -55,6 +55,8 @@ pub mod manifest;
 pub mod outcome;
 #[cfg(feature = "install")]
 mod own;
+#[cfg(feature = "install")]
+pub mod package;
 pub mod pe;
 #[cfg(feature = "install")]
 mod platform;
@@ -63,6 +65,8 @@ pub mod privacy;
 #[cfg(feature = "install")]
 pub mod process;
 pub mod profile;
+#[cfg(feature = "install")]
+pub mod proton;
 #[cfg(feature = "install")]
 pub mod report;
 pub mod revocation;
@@ -83,13 +87,15 @@ pub use handoff::{LaunchRequest, Ticket};
 #[cfg(feature = "install")]
 pub use install::{Download, InstallPlan, Installed, Removed};
 pub use layer::{
-    DisableEnv, Evidence, Executables, Fingerprint, FolderKind, FolderSpec, GAME_EXE_PLACEHOLDER,
-    LayerCapabilities, LayerId, LayerProfile, ModsSpec, PROFILE_SCHEMA, StartSpec, SupportSpec,
-    SupportState, TO_MEASURE,
+    ClientFiles, DisableEnv, Evidence, Executables, Fingerprint, FolderKind, FolderSpec,
+    GAME_EXE_PLACEHOLDER, LayerCapabilities, LayerId, LayerProfile, ModsSpec, PROFILE_SCHEMA,
+    StartSpec, SupportSpec, SupportState, TO_MEASURE,
 };
 pub use locate::{Environment, ModsFolders, exe_candidates, find_executable, resolve_folders};
 pub use manifest::Manifest;
 pub use outcome::{Launch, Outcome};
+#[cfg(feature = "install")]
+pub use own::own_log;
 pub use profile::{all_profiles, load_profile, load_profiles, override_dir, parse_profile};
 pub use scan::{Scan, ScanLimits};
 pub use shadow::Shadowing;

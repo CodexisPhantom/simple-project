@@ -16,7 +16,10 @@ use crate::channel::Channel;
 use crate::digest::FileDigest;
 use crate::error::{Error, Result};
 use crate::install::{expect, failed, prepare};
-use crate::manifest::{Accepted, Artifact, Manifest, PlatformFile, Request, TrustAnchor, verify};
+use crate::layer::ClientFiles;
+use crate::manifest::{
+    Accepted, Artifact, ClientFile, Manifest, PlatformFile, Request, TrustAnchor, verify,
+};
 use crate::revocation::Revocations;
 
 const MANIFEST: &str = "manifest.toml";
@@ -62,6 +65,16 @@ impl<'a> From<&'a Artifact> for Remote<'a> {
     }
 }
 
+impl<'a> From<&'a ClientFile> for Remote<'a> {
+    fn from(it: &'a ClientFile) -> Self {
+        Self {
+            file: &it.file,
+            sha256: it.sha256,
+            size: it.size,
+        }
+    }
+}
+
 impl<'a> From<&'a PlatformFile> for Remote<'a> {
     fn from(it: &'a PlatformFile) -> Self {
         Self {
@@ -86,6 +99,8 @@ pub enum Step {
 /// What is on this computer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Present {
+    /// Which client files the layer takes.
+    pub files: ClientFiles,
     /// The digest of the client DLL in the mods folder.
     pub client: Option<FileDigest>,
     /// The browser bundle, if it is whole.
@@ -175,7 +190,12 @@ pub fn plan_update(present: &Present, manifest: &Manifest, own: &Version) -> Vec
     if *own < manifest.launcher.min_version {
         steps.push(Step::Launcher);
     }
-    if present.client != Some(manifest.client.sha256) {
+    let offered = match present.files {
+        ClientFiles::Dll => Some(manifest.client.sha256),
+        ClientFiles::Pengvin => manifest.pengvin.as_ref().map(|it| it.library.sha256),
+    };
+    // A channel without a client for this layer has nothing to renew.
+    if offered.is_some() && present.client != offered {
         steps.push(Step::Client);
     }
     if let Some(cef) = &manifest.cef
