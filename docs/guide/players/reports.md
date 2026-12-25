@@ -1,0 +1,32 @@
+# Diagnostics and crash reports
+
+Press **Diagnostics** at the left, or Ctrl+3. You find here:
+
+- **Copies of SixM**: every `sixm-client.dll` in the mods folders, and which one the game loads. **Remove** deletes an
+  extra copy.
+- **What SixM last said**: how far the last start came, and its last error.
+- **Last lines of the log**
+
+## Make a report
+
+A report is one zip file that helps somebody find the problem.
+
+1. Press **Prepare a report**. The launcher shows every file that goes into it.
+2. Press **Write the zip**. The file is in a folder `exports` beside the launcher, or in
+   `%LOCALAPPDATA%\SixM\exports`. The launcher shows it to you.
+
+The report stays on your computer until you send it. You can give the file to the people who help you.
+
+## Send it to SixM
+
+You need an account. After the zip is written, press **Send it to SixM** and confirm. The launcher shows a number:
+name it when you ask for help. Only the people who run SixM can read the report, and it is deleted after 30 days.
+
+## What is in a report
+
+The logs of SixM, its last status, your settings, and facts about your computer such as the system, the layer and its
+folders. Names, addresses and tickets are taken out of the texts.
+
+**A crash dump is different.** It is a picture of the memory of the game, with whatever was in it, and nothing can be
+taken out of it. To leave dumps out, turn off **Put crash dumps into reports** in [Settings](settings.md) before you
+prepare the report.

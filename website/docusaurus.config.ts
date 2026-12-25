@@ -63,6 +63,7 @@ const config: Config = {
     navbar: {
       title: 'SixM',
       items: [
+        {type: 'docSidebar', sidebarId: 'play', label: 'Play', position: 'left'},
         {type: 'docSidebar', sidebarId: 'server', label: 'Run a server', position: 'left'},
         {type: 'docSidebar', sidebarId: 'resources', label: 'Make resources', position: 'left'},
         {href: 'pathname:///servers/', label: 'Server list', position: 'left', target: '_self'},
