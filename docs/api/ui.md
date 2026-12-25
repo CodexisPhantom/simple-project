@@ -32,7 +32,7 @@ Capability: `ui.page`.
 SetNuiFocus(has_focus: boolean, has_cursor: boolean): ()
 ```
 
-Takes or releases keyboard focus and the cursor. Needs ui.page.
+Takes or releases keyboard focus and the cursor. Needs ui.page. A player who holds Escape for 2 s takes both back: `ui:focus_lost` gets `escape`, and so does a request in the next 5 s.
 
 Capability: `ui.page`.
 

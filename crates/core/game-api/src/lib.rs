@@ -55,8 +55,8 @@ mod tests {
 
     use super::{
         AnimationState, Camera, Entity, EntityHandle, Error, Frame, FrameId, Game, Heading, Input,
-        InputEvent, ModelKey, MovementState, Ped, PedRequest, Player, PlayerState, Result, Seat,
-        SpawnId, SpawnStatus, Tick, Vec3, Vehicle, VehicleRequest, World,
+        InputEvent, Key, ModelKey, MovementState, Ped, PedRequest, Player, PlayerState, Result,
+        Seat, SpawnId, SpawnStatus, Tick, Vec3, Vehicle, VehicleRequest, World,
     };
 
     struct Stub;
@@ -253,6 +253,10 @@ mod tests {
         }
 
         fn captured(&self) -> bool {
+            false
+        }
+
+        fn is_down(&self, _key: Key) -> bool {
             false
         }
 

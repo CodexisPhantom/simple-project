@@ -16,9 +16,9 @@ use std::time::Duration;
 use sixm_telemetry::Clock;
 
 use crate::{
-    Camera, EntityHandle, EntityKind, Error, Frame, Game, Heading, Input, InputEvent, ModelKey,
-    MovementState, Ped, PedRequest, Player, PlayerState, Result, Seat, SpawnId, SpawnStatus, Tick,
-    Vec3, Vehicle, VehicleRequest, World,
+    Camera, EntityHandle, EntityKind, Error, Frame, Game, Heading, Input, InputEvent, Key,
+    ModelKey, MovementState, Ped, PedRequest, Player, PlayerState, Result, Seat, SpawnId,
+    SpawnStatus, Tick, Vec3, Vehicle, VehicleRequest, World,
 };
 use entity::{Body, FakeEntity, Place, lock};
 
@@ -74,6 +74,7 @@ struct State {
     velocity: Vec3,
     captured: bool,
     events: Vec<InputEvent>,
+    held: Vec<Key>,
     sky: Sky,
     places: Vec<Place>,
 }
@@ -100,6 +101,7 @@ impl FakeGame {
             velocity: Vec3::default(),
             captured: false,
             events: Vec::with_capacity(PENDING_EVENTS),
+            held: Vec::new(),
             sky: Sky::default(),
             places,
         }));
@@ -119,9 +121,16 @@ impl FakeGame {
         FakeGame::state(self).controls = controls;
     }
 
-    /// Adds an event for the next [`Input::drain`].
+    /// Adds an event for the next [`Input::drain`]. A key counts as held from its press to its
+    /// release.
     pub fn push_event(&self, event: InputEvent) {
-        let events = &mut FakeGame::state(self).events;
+        let mut state = FakeGame::state(self);
+        match event {
+            InputEvent::KeyDown(key) if !state.held.contains(&key) => state.held.push(key),
+            InputEvent::KeyUp(key) => state.held.retain(|&held| held != key),
+            _ => {}
+        }
+        let events = &mut state.events;
         if events.len() == PENDING_EVENTS {
             events.remove(0);
         }
@@ -424,6 +433,10 @@ impl Input for FakeGame {
 
     fn captured(&self) -> bool {
         FakeGame::state(self).captured
+    }
+
+    fn is_down(&self, key: Key) -> bool {
+        FakeGame::state(self).held.contains(&key)
     }
 
     fn drain(&self, out: &mut Vec<InputEvent>) -> usize {

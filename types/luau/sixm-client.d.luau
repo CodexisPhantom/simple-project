@@ -210,7 +210,8 @@ declare function Wait(milliseconds: integer): ()
 declare function RegisterNUICallback(name: string, handler: Handler | HandlerId): CallbackId
 --- Posts a message to this resource's own UI page.
 declare function SendNUIMessage(message: Payload?): ()
---- Takes or releases keyboard focus and the cursor. Needs ui.page.
+--- Takes or releases keyboard focus and the cursor. Needs ui.page. A player who holds Escape for
+--- 2 s takes both back: `ui:focus_lost` gets `escape`, and so does a request in the next 5 s.
 declare function SetNuiFocus(has_focus: boolean, has_cursor: boolean): ()
 --- Shows or hides this resource's page; showing materializes it. Needs ui.page.
 declare function SetNuiPageVisible(visible: boolean): ()

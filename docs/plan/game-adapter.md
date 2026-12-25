@@ -1313,6 +1313,7 @@ pub trait Input: Send + Sync {
     fn capture(&self) -> Result<()>;
     fn release(&self) -> Result<()>;
     fn captured(&self) -> bool;
+    fn is_down(&self, key: Key) -> bool; // read from the keyboard, also while captured
     fn drain(&self, out: &mut Vec<InputEvent>) -> usize;
 }
 

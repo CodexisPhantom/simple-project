@@ -8,8 +8,12 @@ use std::fmt;
 use std::ops::Deref;
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use crate::config::UiConfig;
 use crate::error::Result;
+use crate::frame::TextureToken;
+use crate::input::UiInput;
 use crate::page::{CallbackName, PageDescriptor, PageId};
 
 /// Where the CEF install lives on disk (ui.md §8 layout).
@@ -215,11 +219,43 @@ pub enum UiEvent {
         /// The crashed page.
         page: PageId,
     },
+    /// The page that has the focus answers. Raised for what that page itself sends from its main
+    /// thread, at least every [`RENEWAL_US`](crate::RENEWAL_US), and never by the host page in its
+    /// place: a page that hangs sends nothing, and the keyboard goes back to the game after
+    /// [`LEASE_US`](crate::LEASE_US).
+    FocusRenewed {
+        /// The focused page.
+        page: PageId,
+    },
     /// A CPU paint arrived and was dropped by the backend.
     CpuPaintDropped {
         /// The affected page.
         page: PageId,
     },
+    /// A page has a new picture. Only the newest one of a page in a frame counts.
+    Painted {
+        /// The page.
+        page: PageId,
+        /// Its picture.
+        paint: Paint,
+    },
+}
+
+/// A picture of a page, in a texture that the browser's process shares.
+///
+/// The backend duplicates `handle` out of that process and is the only one that closes it. It keeps
+/// it open while the picture is the current or the previous one of its page. The host opens it,
+/// reads size, format and flags from the texture itself, and caches it by `texture`, never by
+/// `handle`: Windows gives the value of a closed handle out again. It holds at most those two
+/// textures of a page open. A handle that is closed early costs that picture and nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paint {
+    /// Names the texture. Never used again for another one.
+    pub texture: TextureToken,
+    /// Its shared NT handle, valid in the client's process. Windows keeps 32 bits of a handle.
+    pub handle: u32,
+    /// Counts the pictures: the same texture with a new number has new content.
+    pub number: u32,
 }
 
 /// The backend contract between `sixm-ui` and `sixm-ui-cef` (ui.md §2).
@@ -238,6 +274,14 @@ pub trait UiBackend: Send {
     fn send_message(&mut self, page: PageId, payload: &[u8]) -> Result<u32>;
     /// Answers the callback `seq` of a page with the body of its response.
     fn reply(&mut self, page: PageId, seq: u32, body: &[u8]) -> Result<()>;
+    /// Gives `page` the focus in the browser, or blurs the page that had it.
+    fn set_focus(&mut self, _page: Option<PageId>) -> Result<()> {
+        Ok(())
+    }
+    /// Passes what the player did to the page that has the focus.
+    fn send_input(&mut self, _page: PageId, _input: UiInput) -> Result<()> {
+        Ok(())
+    }
     /// Sets the backend's paint frame rate.
     fn set_frame_rate(&mut self, fps: u32) -> Result<()>;
     /// Resizes the viewport in CSS pixels at device scale factor `scale`.

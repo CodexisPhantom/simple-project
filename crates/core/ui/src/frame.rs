@@ -13,7 +13,9 @@ use crate::page::PageId;
 pub const MAX_QUADS: usize = MAX_PAGES as usize * 2;
 
 /// An opaque handle to a backend texture, always non-zero.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[repr(transparent)]
 pub struct TextureToken(NonZeroU64);
 

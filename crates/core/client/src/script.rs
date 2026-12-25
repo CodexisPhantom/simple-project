@@ -69,7 +69,8 @@ impl ClientScripts {
         area: CssRect,
     ) {
         let clock = Arc::clone(&self.clock);
-        let service = UiService::new(backend, config.clone(), install, area);
+        let mut service = UiService::new(backend, config.clone(), install, area);
+        service.set_input_router(Box::new(pages::Hook(Arc::clone(&self.game))));
         *self.api.pages() = Some(Pages::new(service, clock));
     }
 
@@ -145,7 +146,7 @@ impl ClientScripts {
         self.api.advance(|resource| host.vm(resource).is_some());
         // Not held while scripts run: they reach the pages too.
         if let Some(pages) = self.api.pages().as_mut() {
-            pages.begin(&mut self.host);
+            pages.begin(&mut self.host, self.game.input());
         }
         let report = self.host.tick();
         if let Some(pages) = self.api.pages().as_mut() {
