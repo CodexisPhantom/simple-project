@@ -21,5 +21,9 @@ toml = { workspace = true, features = ["display"] }
 wit-parser = { workspace = true }
 zip = { workspace = true }
 
+[dev-dependencies]
+# The launcher side, which unpacks the browser bundle of a release.
+sixm-layers = { version = "0.1.0", path = "../crates/adapters/layers", features = ["install"] }
+
 [lints]
 workspace = true

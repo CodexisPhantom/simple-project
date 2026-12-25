@@ -18,7 +18,35 @@ certificate. The workflow stops at the first of them that is missing.
    allow only tags in it. Without required reviewers the release key is open to every workflow.
 4. **Release key.** Follow "A new release key" below.
 5. **Code signing** ([ADR-0036](decisions/0036-windows-code-signing.md)). The workflow does not do it yet.
-   It belongs between the comparison of the two builds and the hashes. `stable` waits for it.
+   It belongs between the comparison of the two builds and the hashes. `stable` waits for it. The bundle is a
+   zip, so signing means: sign `sixm-ui-helper.dll` and `bootstrap.exe` with the same certificate, and pack
+   the zip again from the signed two.
+
+## What a release is made of
+
+[`release-build.yml`](../../.github/workflows/release-build.yml) builds these, twice, and both have to be the
+same. CI builds them for every pull request with the same steps, and checks that the launcher's code takes a
+manifest over them.
+
+| File | What it is | In the manifest |
+|---|---|---|
+| `sixm-client-<version>.dll` | the client for Windows | `[client]` |
+| `sixm-cef-<CEF version>.zip` | the browser bundle for Windows: the CEF of `data/cef.toml` and our helper | `[cef]` |
+| `sixm-launcher-<version>-windows-x64.exe` | the launcher for Windows | `[launcher]` |
+| `sixm-launcher-<version>-linux-x64` | the launcher for Linux, which replaces an installed one | `[launcher]` |
+| `sixm-launcher-<version>-linux-x64.tar.gz` | the download for a new player on Linux | no |
+
+The signing job adds `manifest.toml`, `manifest.toml.sig`, `SHA256SUMS`, `dependencies.txt`, `LICENSE` and
+`THIRD_PARTY_LICENSES.txt`.
+
+Not built yet: the client for PengVIn (its helper is still missing) and the browser bundle for Linux.
+
+The browser bundle has the version of CEF alone. A release with a new helper and the same CEF has a bundle
+under the same name, which a launcher that has the old one does not fetch again.
+
+The library of the helper (`sixm-ui-helper.dll`) and CEF's `bootstrap.exe`, which is `sixm-ui-helper.exe` in
+the bundle, are both **unsigned**. CEF starts nothing when only one of the two is signed, and
+`cargo xtask cef-bundle` refuses such a pair.
 
 ## A release
 

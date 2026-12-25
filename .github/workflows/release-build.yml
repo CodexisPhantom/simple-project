@@ -1,0 +1,88 @@
+name: Release build
+
+# What a release signs, built twice. release.yml signs it and ci.yml builds it for every pull request,
+# so that nothing is built for a release that was never built before.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "What to build; empty for the commit of the run"
+        type: string
+        default: ""
+      update_url:
+        description: "Where the launcher asks for updates"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.system }}, ${{ matrix.copy }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        # Two builds of one commit have to be the same file, or nobody can check what was signed.
+        copy: [one, two]
+        system: [windows-x64, linux-x64]
+        include:
+          - system: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            # The linker writes a hash where it would write the time.
+            flags: --config target.x86_64-pc-windows-msvc.rustflags=["-Clink-arg=/Brepro"]
+          - system: linux-x64
+            # Named, not the latest: the launcher needs a glibc as new as the one it is built with may
+            # ask for, and a newer runner must not raise that unnoticed.
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            flags: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      # No cache: what is signed comes from the sources of the tag and nothing else.
+      - name: Build
+        shell: bash
+        env:
+          SIXM_UPDATE_URL: ${{ inputs.update_url }}
+          TARGET: ${{ matrix.target }}
+          SYSTEM: ${{ matrix.system }}
+          FLAGS: ${{ matrix.flags }}
+          # Git Bash would make a path out of `/Brepro`.
+          MSYS_NO_PATHCONV: "1"
+        run: |
+          set -euo pipefail
+          test -n "$SIXM_UPDATE_URL" || { echo "the variable SIXM_UPDATE_URL is not set"; exit 1; }
+          export SIXM_COMMIT=$(git rev-parse --short=12 HEAD)
+          version=$(cargo metadata --no-deps --format-version 1 --locked |
+            python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "sixm-client"))')
+          packages=(--package sixm-launcher)
+          if [ "$SYSTEM" = windows-x64 ]; then packages+=(--package sixm-client --package sixm-ui-helper); fi
+          # shellcheck disable=SC2086
+          cargo $FLAGS build --release --locked --target "$TARGET" "${packages[@]}"
+          mkdir files
+          if [ "$SYSTEM" = windows-x64 ]; then
+            cp "target/$TARGET/release/sixm_client.dll" "files/sixm-client-$version.dll"
+            cp "target/$TARGET/release/sixm-launcher.exe" "files/sixm-launcher-$version-windows-x64.exe"
+            # The browser bundle, sixm-cef-<version of CEF>.zip.
+            ops/fetch-cef.sh cef
+            cargo run --package xtask --locked -- cef-bundle cef "target/$TARGET/release/sixm_ui_helper.dll" files
+          else
+            cp "target/$TARGET/release/sixm-launcher" "files/sixm-launcher-$version-linux-x64"
+            # The download for a new player. The manifest names the program alone, for updates.
+            ops/linux/launcher/package.sh "files/sixm-launcher-$version-linux-x64" files
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files-${{ matrix.copy }}-${{ matrix.system }}
+          path: files
+          if-no-files-found: error
