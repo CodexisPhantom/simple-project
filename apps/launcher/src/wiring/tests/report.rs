@@ -132,7 +132,7 @@ fn a_listed_server_is_reported_and_every_answer_is_said() {
     shoot(&window, "report-filled", BIG);
     shoot(&window, "report-filled-small", SMALL);
     tabs(2);
-    // The services do not answer before this is let go: a picture also looks after the jobs.
+    // The services answer once this is let go, however long the picture of the wait takes.
     let held = answer.lock().expect("the answer");
     press(&window, Key::Return);
     assert!(app.get_waits().reporting_server);

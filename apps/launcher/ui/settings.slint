@@ -1,6 +1,6 @@
 import { AboutSlint, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Page, Group, Fact, Words, Quiet, Button, Weight, Choice, Switch, Line, Tone } from "parts.slint";
+import { Page, Group, Fact, Field, Words, Quiet, Button, Weight, Choice, Switch, Line, Tone } from "parts.slint";
 import { Layer } from "types.slint";
 import { Texts } from "texts.slint";
 
@@ -16,6 +16,9 @@ export component Settings inherits Page {
     in property <bool> include-dumps;
     in property <bool> include-layer-log;
     in property <string> game;
+    in-out property <string> guest-name;
+    in property <bool> is-name-wrong;
+    callback set-guest-name(string);
     // The file can be read and not written: nothing here is kept.
     in property <bool> is-read-only;
     // Where the licenses were written, once the player asked for them.
@@ -62,6 +65,25 @@ export component Settings inherits Page {
         }
         Quiet {
             text: @tr("The layer starts this program. SixM never changes or copies it.");
+            wrap: word-wrap;
+        }
+    }
+
+    Group {
+        title: @tr("Your name as a guest");
+        Field {
+            label: @tr("Your name as a guest");
+            placeholder: @tr("Player");
+            text <=> root.guest-name;
+            is-wrong: root.is-name-wrong;
+            edited => {
+                root.set-guest-name(self.text);
+            }
+        }
+        Quiet {
+            text: root.is-name-wrong ? @tr("This name is too long. 64 letters fit, fewer with accents or other alphabets.")
+                : @tr("A server that knows your account does not use this name. Empty means Player.");
+            color: root.is-name-wrong ? Theme.stop : Theme.quiet;
             wrap: word-wrap;
         }
     }

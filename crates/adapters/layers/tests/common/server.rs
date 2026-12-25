@@ -3,9 +3,9 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use std::io::{self, Cursor, Write};
-use std::sync::Mutex;
+use std::io::{self, Cursor, Read, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
 
 use sixm_layers::manifest::{ManifestSignature, ReleaseKeyCert, TrustAnchor};
 use sixm_layers::revocation::Revocations;
@@ -25,6 +25,8 @@ pub struct Server {
     pub requests: AtomicU32,
     /// What it says about the length of every file, instead of the truth.
     pub length: Mutex<Option<Option<u64>>>,
+    /// Stops the reading of the client after its first piece: the reader waits here twice.
+    pub halt: Mutex<Option<Arc<Barrier>>>,
     /// Lines for the table `launcher` of the next manifest.
     pub launcher: Mutex<Option<String>>,
 }
@@ -103,10 +105,27 @@ impl UpdateSource for Server {
         let bytes = files.get(name).ok_or(io::ErrorKind::NotFound)?.clone();
         let truth = Some(bytes.len() as u64);
         let length = *self.length.lock().expect("no panic");
+        let halt = self.halt.lock().expect("no panic").clone();
+        let halt = halt.filter(|_| name.starts_with("client-"));
         Ok(Body {
             length: length.unwrap_or(truth),
-            reader: Box::new(Cursor::new(bytes)),
+            reader: Box::new(Halted(Cursor::new(bytes), halt)),
         })
+    }
+}
+
+/// A file of the server that may stop on the way.
+struct Halted(Cursor<Vec<u8>>, Option<Arc<Barrier>>);
+
+impl Read for Halted {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.0.position() > 0
+            && let Some(halt) = self.1.take()
+        {
+            halt.wait();
+            halt.wait();
+        }
+        self.0.read(buffer)
     }
 }
 

@@ -202,6 +202,9 @@ export component App inherits Window {
     in property <string> cef-version;
     in property <bool> include-dumps;
     in property <bool> include-layer-log;
+    in-out property <string> guest-name;
+    in property <bool> is-name-wrong;
+    callback set-guest-name(string);
     in property <string> game;
     in property <bool> has-game;
     in property <bool> is-read-only;
@@ -494,6 +497,9 @@ export component App inherits Window {
                         cef-version: root.cef-version;
                         include-dumps: root.include-dumps;
                         include-layer-log: root.include-layer-log;
+                        guest-name <=> root.guest-name;
+                        is-name-wrong: root.is-name-wrong;
+                        set-guest-name(name) => { root.set-guest-name(name); }
                         game: root.game;
                         is-read-only: root.is-read-only;
                         set-channel(index) => { root.set-channel(index); }
