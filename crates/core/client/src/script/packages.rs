@@ -258,6 +258,14 @@ impl Packages {
         Backend::note(host, name, &state);
     }
 
+    /// Stops everything, as at the end of a session.
+    pub fn stop_all(&mut self, host: &mut LuaHost) {
+        self.to_start.clear();
+        while let Some(name) = self.running.keys().next().cloned() {
+            self.stop(host, &name);
+        }
+    }
+
     fn stop(&mut self, host: &mut LuaHost, name: &ResourceName) {
         let Some(id) = self.running.remove(name) else {
             return;

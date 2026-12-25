@@ -121,8 +121,11 @@ The clock and the weather when the server starts.
 | Setting | Type | Default | What it does | When to change it |
 |---|---|---|---|---|
 | `minute_of_day` | 0 to 1439 | `600` (10:00) | the time of day, in minutes after midnight | to start at another hour |
-| `weather` | number | `0` | the weather, as its number in the build data | when the build data names the weathers, which it does not yet |
+| `weather` | 0 to 10 | `0` (sunny) | the weather, as its number in the table below | to start with another sky |
 | `clock_rate` | number, 0 or more | `1.0` | minutes of the game per second of real time | `0` stops the clock |
+
+The weathers: 0 sunny, 1 clear, 2 high pressure, 3 mixed, 4 fog, 5 heavy fog, 6 heavy rain,
+7 thunderstorm, 8 lightning, 9 tropical storm, 10 hurricane. They have not been seen in the game with SixM yet.
 
 ## [[spawn]]
 
