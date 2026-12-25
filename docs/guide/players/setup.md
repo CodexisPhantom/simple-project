@@ -16,6 +16,8 @@ The launcher looks for layers in your program folders, on the desktop and in you
 - The launcher asks **Which layer is this?**: the files fit more than one layer. Choose the one you installed.
 - A line says **Cannot load SixM**: that layer cannot be used.
 
+[Which layers work](layers.md) says what a start through SixM leaves out.
+
 ## Step 2 of 2: the game
 
 Press **Find the game**. Open the folder that holds `game_scarlett_master.exe`. The launcher says **The game is in
