@@ -13,6 +13,9 @@ It needs an x86_64 desktop with X11 or XWayland, `xdg-utils`, and these librarie
 have already (the names are those of Debian and Ubuntu):
 `libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libxkbcommon-x11-0 libfontconfig1`.
 
+**Playing is not possible on Linux yet.** The launcher runs, signs you in and updates itself, but it cannot
+install SixM into a layer or start one.
+
 ## Uninstall
 
 In the launcher choose *Remove SixM* first, which takes its files out of the layer. Then run:
