@@ -43,7 +43,8 @@ pub(super) fn create(data: &Path) -> io::Result<(File, PathBuf)> {
     Ok((file, path))
 }
 
-/// Cuts a file that has grown past `max` bytes down to its newest `tail`.
+/// Cuts a file that has grown past `max` bytes down to the full lines in its newest `tail`: the clean-up
+/// of a report does not know half a secret.
 // shortcut: only while the launcher watches the game; a layer that outlives the launcher writes on
 // until the game ends, which needs a limit of the system if it ever matters.
 pub(super) fn cut(path: &Path, max: u64, tail: u64) -> io::Result<()> {
@@ -54,9 +55,11 @@ pub(super) fn cut(path: &Path, max: u64, tail: u64) -> io::Result<()> {
     let mut kept = Vec::new();
     file.seek(SeekFrom::End(-(tail as i64)))?;
     file.read_to_end(&mut kept)?;
+    let start = kept.iter().position(|it| *it == b'\n');
+    let start = start.map_or(kept.len(), |it| it + 1);
     file.set_len(0)?;
     let mut end = OpenOptions::new().append(true).open(path)?;
-    end.write_all(&kept)
+    end.write_all(&kept[start..])
 }
 
 #[cfg(test)]
@@ -85,9 +88,9 @@ mod tests {
         layer
             .write_all(b"the first lines\nthe last\n")
             .expect("written");
-        cut(&path, 100, 9).expect("small enough");
+        cut(&path, 100, 12).expect("small enough");
         assert_eq!(fs::metadata(&path).expect("a file").len(), 25);
-        cut(&path, 10, 9).expect("cut");
+        cut(&path, 20, 12).expect("cut");
         layer.write_all(b"and on\n").expect("written");
         let text = fs::read_to_string(&path).expect("a file");
         assert_eq!(text, "the last\nand on\n");
