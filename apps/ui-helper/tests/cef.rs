@@ -337,8 +337,8 @@ fn the_helper_runs_in_the_sandbox_or_not_at_all() {
         eprintln!("skipped: SIXM_CEF_BUNDLE is not set");
         return;
     };
-    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let data = Folder(tmp.join(format!("sixm-cef-{}", std::process::id())));
+    // Below the user's own folder: a bundle is not installed where others can write.
+    let data = Folder(std::env::temp_dir().join(format!("sixm-cef-{}", std::process::id())));
     install(&zip, &data.0);
     let found = check_install(&data.0).unwrap();
     runs_in_the_sandbox(&data.0, &found.helper_path);
