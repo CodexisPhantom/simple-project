@@ -1,0 +1,437 @@
+//! The game's side of the channel against a helper that is a thread of this test: one that works, and
+//! ones that die, hang, talk nonsense or do not listen.
+
+use std::io::{self, PipeReader, PipeWriter, Write as _};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+use sixm_telemetry::{Clock, VirtualClock};
+use sixm_ui::{
+    CallbackName, CssRect, PageDescriptor, PageFailure, PageId, TextureToken, UiBackend, UiConfig,
+    UiEvent, UiNotice, UiService, UiState,
+};
+use sixm_ui_cef::wire::{self, FromHelper, MAX_BODY, PROTOCOL, ToHelper};
+use sixm_ui_cef::{CefBackend, Connection, Files, Launch};
+
+/// The helper's end of the channel.
+struct Fake {
+    from_game: PipeReader,
+    to_game: PipeWriter,
+    /// Disconnects when the game ends the helper.
+    killed: Receiver<()>,
+}
+
+impl Fake {
+    fn say(&mut self, message: FromHelper) {
+        self.say_with(message, b"");
+    }
+
+    fn say_with(&mut self, message: FromHelper, body: &[u8]) {
+        wire::write(&mut self.to_game, &message, body).unwrap();
+    }
+
+    fn hear(&mut self) -> (ToHelper, Vec<u8>) {
+        wire::read(&mut self.from_game).unwrap()
+    }
+
+    /// Says what every helper says when all is well.
+    fn start(&mut self) {
+        let (start, _) = self.hear();
+        assert!(matches!(
+            start,
+            ToHelper::Start {
+                protocol: PROTOCOL,
+                ..
+            }
+        ));
+        self.say(FromHelper::Hello { protocol: PROTOCOL });
+        self.say(FromHelper::Loaded { page: 0 });
+    }
+
+    fn wait_to_be_killed(&self) {
+        // Nothing is ever sent: this returns when the other end is dropped.
+        let _ = self.killed.recv_timeout(Duration::from_secs(10));
+    }
+}
+
+type Script = dyn Fn(Fake, usize) + Send + Sync;
+
+struct Launcher {
+    script: Arc<Script>,
+    launched: AtomicUsize,
+}
+
+impl Launch for Launcher {
+    fn launch(&self) -> io::Result<Connection> {
+        let (from_game, to_helper) = io::pipe()?;
+        let (from_helper, to_game) = io::pipe()?;
+        let (alive, killed) = mpsc::channel::<()>();
+        let fake = Fake {
+            from_game,
+            to_game,
+            killed,
+        };
+        let script = self.script.clone();
+        let number = self.launched.fetch_add(1, Ordering::SeqCst);
+        std::thread::spawn(move || script(fake, number));
+        Ok(Connection {
+            from_helper: Box::new(from_helper),
+            to_helper: Box::new(to_helper),
+            process: Box::new(alive),
+        })
+    }
+}
+
+/// `big.bin` is longer than two frames take.
+struct Package;
+
+impl Files for Package {
+    fn read(&self, resource: &str, path: &str) -> Option<Vec<u8>> {
+        assert_eq!(resource, "hud");
+        match path {
+            "index.html" => Some(b"<p>hud</p>".to_vec()),
+            "big.bin" => Some((0..MAX_BODY * 2 + 5).map(|it| it as u8).collect()),
+            "huge.bin" => Some(vec![0; MAX_BODY * 64]),
+            // There, and not declared.
+            _ => Some(b"secret".to_vec()),
+        }
+    }
+}
+
+fn descriptor() -> PageDescriptor {
+    let callbacks = vec![CallbackName::new("close").unwrap()];
+    let files = vec!["big.bin".to_owned(), "huge.bin".to_owned()];
+    PageDescriptor::new("hud", "index.html", files, callbacks, false).unwrap()
+}
+
+fn backend(
+    script: impl Fn(Fake, usize) + Send + Sync + 'static,
+) -> (CefBackend, Arc<VirtualClock>) {
+    let launcher = Launcher {
+        script: Arc::new(script),
+        launched: AtomicUsize::new(0),
+    };
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let shared: Arc<dyn Clock> = clock.clone();
+    let backend = CefBackend::new(Arc::new(launcher), Arc::new(Package), shared);
+    (backend, clock)
+}
+
+/// Looks every millisecond until there is an event.
+fn next(backend: &mut CefBackend) -> Vec<UiEvent> {
+    let mut events = Vec::new();
+    for _ in 0..5_000 {
+        backend.drain_events(&mut events).unwrap();
+        if !events.is_empty() {
+            return events;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("no event");
+}
+
+const LOADED: UiEvent = UiEvent::PageLoaded { page: PageId::HOST };
+const CRASHED: UiEvent = UiEvent::Crashed { page: PageId::HOST };
+
+fn started(
+    script: impl Fn(Fake, usize) + Send + Sync + 'static,
+) -> (CefBackend, Arc<VirtualClock>) {
+    let (mut backend, clock) = backend(script);
+    backend.start(&UiConfig::default(), None).unwrap();
+    assert_eq!(next(&mut backend), [LOADED]);
+    (backend, clock)
+}
+
+/// Looks until there are `count` events: a helper that dies at once says so with its first look.
+fn collect(backend: &mut CefBackend, count: usize) -> Vec<UiEvent> {
+    let mut events = Vec::new();
+    while events.len() < count {
+        events.extend(next(backend));
+    }
+    events
+}
+
+fn failed_to_start(events: &[UiEvent]) -> bool {
+    matches!(
+        events,
+        [UiEvent::PageFailed {
+            page: PageId::HOST,
+            reason: PageFailure::LoadError(_)
+        }]
+    )
+}
+
+/// The file the helper asked for, or `None` when the game says there is none.
+fn receive(fake: &mut Fake, wanted: u32) -> Option<Vec<u8>> {
+    let mut file = Vec::new();
+    loop {
+        let (header, body) = fake.hear();
+        let ToHelper::File {
+            request,
+            found,
+            more,
+        } = header
+        else {
+            panic!("{header:?}");
+        };
+        assert_eq!(request, wanted);
+        file.extend(body);
+        if !more {
+            return found.then_some(file);
+        }
+    }
+}
+
+#[test]
+fn a_page_gets_its_declared_files_and_its_answer() {
+    let (done, finished) = mpsc::channel();
+    let done: std::sync::Mutex<Sender<()>> = std::sync::Mutex::new(done);
+    let (mut backend, _) = started(move |mut fake, _| {
+        fake.start();
+        let (create, _) = fake.hear();
+        assert!(
+            matches!(create, ToHelper::Create { page: 1, .. }),
+            "{create:?}"
+        );
+        let ask = |fake: &mut Fake, request, page, path: &str| {
+            let path = path.to_owned();
+            fake.say(FromHelper::File {
+                request,
+                page,
+                path,
+            });
+            receive(fake, request)
+        };
+        assert_eq!(ask(&mut fake, 1, 1, "index.html").unwrap(), b"<p>hud</p>");
+        let big = ask(&mut fake, 2, 1, "big.bin").unwrap();
+        assert_eq!(big.len(), MAX_BODY * 2 + 5);
+        assert_eq!(big.last(), Some(&((MAX_BODY * 2 + 4) as u8)));
+        assert_eq!(ask(&mut fake, 3, 1, "server.lua"), None);
+        assert_eq!(ask(&mut fake, 4, 1, "../index.html"), None);
+        // No page with this number.
+        assert_eq!(ask(&mut fake, 5, 2, "index.html"), None);
+        let callback = |request, name: &str| FromHelper::Callback {
+            request,
+            page: 1,
+            name: name.to_owned(),
+        };
+        // A name that is none is the page's mistake, and is answered to the page.
+        fake.say_with(callback(6, "no name"), b"{}");
+        let (header, body) = fake.hear();
+        assert_eq!(
+            header,
+            ToHelper::Reply {
+                page: 1,
+                request: 6
+            }
+        );
+        assert!(
+            String::from_utf8(body)
+                .unwrap()
+                .contains("unknown_callback")
+        );
+        fake.say_with(callback(7, "close"), b"{}");
+        let (header, body) = fake.hear();
+        assert_eq!(
+            header,
+            ToHelper::Reply {
+                page: 1,
+                request: 7
+            }
+        );
+        assert_eq!(body, b"done");
+        done.lock().unwrap().send(()).unwrap();
+        fake.wait_to_be_killed();
+    });
+    backend.create_page(PageId::new(1), &descriptor()).unwrap();
+    let events = next(&mut backend);
+    let [UiEvent::Callback { seq: 7, name, .. }] = events.as_slice() else {
+        panic!("{events:?}");
+    };
+    assert_eq!(name.as_str(), "close");
+    backend.reply(PageId::new(1), 7, b"done").unwrap();
+    finished.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn a_texture_that_the_game_gives_back_is_named_to_the_helper() {
+    let (heard, was_heard) = mpsc::channel();
+    let heard = std::sync::Mutex::new(heard);
+    let (mut backend, _) = started(move |mut fake, _| {
+        fake.start();
+        heard.lock().unwrap().send(fake.hear().0).unwrap();
+        fake.wait_to_be_killed();
+    });
+    backend
+        .release_texture(TextureToken::from_u64(7).unwrap())
+        .unwrap();
+    let said = was_heard.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(said, ToHelper::Release { texture: 7 });
+}
+
+#[test]
+fn a_helper_that_dies_is_a_crash() {
+    let (mut backend, _) = backend(|mut fake, _| fake.start());
+    backend.start(&UiConfig::default(), None).unwrap();
+    assert_eq!(collect(&mut backend, 2), [LOADED, CRASHED]);
+    // Calls on what is gone are no error: the service has not heard of it yet.
+    backend.create_page(PageId::new(1), &descriptor()).unwrap();
+    backend.send_message(PageId::new(1), b"{}").unwrap();
+}
+
+#[test]
+fn a_helper_that_dies_before_its_host_page_never_started() {
+    let (mut backend, _) = backend(|mut fake, _| {
+        fake.hear();
+    });
+    backend.start(&UiConfig::default(), None).unwrap();
+    assert!(failed_to_start(&next(&mut backend)));
+}
+
+#[test]
+fn a_helper_of_another_version_is_not_used() {
+    let (mut backend, _) = backend(|mut fake, _| {
+        fake.hear();
+        fake.say(FromHelper::Hello {
+            protocol: PROTOCOL + 1,
+        });
+        fake.say(FromHelper::Loaded { page: 0 });
+        fake.wait_to_be_killed();
+    });
+    backend.start(&UiConfig::default(), None).unwrap();
+    assert!(failed_to_start(&next(&mut backend)));
+}
+
+#[test]
+fn nonsense_ends_the_helper() {
+    let nonsense: [&[u8]; 5] = [
+        // A header of four gigabytes.
+        &[0xff; 8],
+        b"\x02\0\0\0\0\0\0\0{}",
+        b"\x07\0\0\0\0\0\0\0\"Quit!\"",
+        // A body with what takes none.
+        b"\x07\0\0\0\x01\0\0\0\"Alive\"x",
+        // Well formed, and nothing a helper may say twice.
+        b"\x18\0\0\0\0\0\0\0{\"Hello\":{\"protocol\":1}}",
+    ];
+    for bytes in nonsense {
+        // It stays open: only what it said can end it.
+        let (mut backend, _) = backend(move |mut fake, _| {
+            fake.start();
+            fake.to_game.write_all(bytes).unwrap();
+            fake.wait_to_be_killed();
+        });
+        backend.start(&UiConfig::default(), None).unwrap();
+        assert_eq!(collect(&mut backend, 2), [LOADED, CRASHED], "{bytes:?}");
+    }
+}
+
+#[test]
+fn a_helper_that_says_nothing_is_ended_after_five_seconds() {
+    let (ended, was_ended) = mpsc::channel();
+    let ended = std::sync::Mutex::new(ended);
+    let (mut backend, clock) = started(move |mut fake, _| {
+        fake.start();
+        while !matches!(
+            fake.killed.recv_timeout(Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ) {}
+        ended.lock().unwrap().send(()).unwrap();
+    });
+    let mut events = Vec::new();
+    clock.advance(4_900_000);
+    backend.drain_events(&mut events).unwrap();
+    assert_eq!(events, []);
+    clock.advance(200_000);
+    assert_eq!(next(&mut backend), [CRASHED]);
+    was_ended.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn a_helper_that_does_not_start_is_ended_after_ten_seconds() {
+    let (mut backend, clock) = backend(|mut fake, _| {
+        fake.hear();
+        fake.say(FromHelper::Hello { protocol: PROTOCOL });
+        fake.wait_to_be_killed();
+    });
+    backend.start(&UiConfig::default(), None).unwrap();
+    clock.advance(10_000_000);
+    assert!(failed_to_start(&next(&mut backend)));
+}
+
+#[test]
+fn a_helper_that_does_not_listen_never_stops_the_game() {
+    let (mut backend, _) = started(|mut fake, _| {
+        fake.start();
+        fake.wait_to_be_killed();
+    });
+    let message = vec![b' '; 64 * 1024];
+    // Far more than the queue and the pipe hold. A call that waited would never come back.
+    for _ in 0..1_000 {
+        backend.send_message(PageId::new(1), &message).unwrap();
+    }
+    assert_eq!(next(&mut backend), [CRASHED]);
+}
+
+#[test]
+fn a_large_file_leaves_room_for_what_the_game_says() {
+    let (asked, was_asked) = mpsc::channel();
+    let asked = std::sync::Mutex::new(asked);
+    let (mut backend, _) = started(move |mut fake, _| {
+        fake.start();
+        fake.hear();
+        fake.say(FromHelper::File {
+            request: 1,
+            page: 1,
+            path: "huge.bin".to_owned(),
+        });
+        // The first piece is here, so the others are on their way. Nothing more is read.
+        fake.hear();
+        asked.lock().unwrap().send(()).unwrap();
+        fake.wait_to_be_killed();
+    });
+    backend.create_page(PageId::new(1), &descriptor()).unwrap();
+    was_asked.recv_timeout(Duration::from_secs(5)).unwrap();
+    // As long as the reader takes to queue 64 pieces, if nothing stops it.
+    std::thread::sleep(Duration::from_millis(500));
+    // With the 64 pieces of the file in it, the queue of 256 would not take these.
+    for _ in 0..230 {
+        backend.send_message(PageId::new(1), b"{}").unwrap();
+    }
+    let mut events = Vec::new();
+    backend.drain_events(&mut events).unwrap();
+    assert_eq!(events, []);
+}
+
+#[test]
+fn the_scripts_hear_of_it_what_ui_md_names() {
+    let (backend, clock) = backend(|mut fake, _| {
+        fake.start();
+        // The page is created, and then the helper dies.
+        let (create, _) = fake.hear();
+        assert!(matches!(create, ToHelper::Create { .. }), "{create:?}");
+    });
+    let area = CssRect::new(0.0, 0.0, 1920.0, 1080.0);
+    let mut ui = UiService::new(Box::new(backend), UiConfig::default(), None, area);
+    let page = ui
+        .resource_started(descriptor(), clock.monotonic_us())
+        .unwrap();
+    ui.set_visible(page, true, clock.monotonic_us());
+    let mut notices = Vec::new();
+    for _ in 0..5_000 {
+        ui.tick(clock.monotonic_us(), &mut notices);
+        if ui.state() == UiState::Failed {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        notices,
+        [
+            UiNotice::Crashed(page),
+            UiNotice::Unavailable(page, UiState::Failed)
+        ]
+    );
+}
