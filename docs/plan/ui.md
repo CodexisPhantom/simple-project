@@ -197,8 +197,9 @@ Blending: two pipeline states, premultiplied (`ONE, INV_SRC_ALPHA`) and straight
   window is retired. One destroyed without another to take its place is noticed at the next present:
   it holds a fence of ours as private data, and lets go of it when it goes. We hold no reference to
   a swap chain, so the game can always make a new one.
-- `SIXM_NO_PRESENT_HOOK=1` installs no detour of DXGI at all, to measure B2 against. A swap chain whose hwnd is not
-  the game window is ignored ([ADR-0019](decisions/0019-present-hook.md)).
+- `SIXM_NO_PRESENT_HOOK=1` installs no detour of DXGI at all, to measure B2 against.
+- A swap chain whose hwnd is not the game window is ignored
+  ([ADR-0019](decisions/0019-present-hook.md)).
 
 ### Spike 7 result
 
@@ -234,9 +235,8 @@ Implemented in `sixm-host` behind the default `spike` feature (deleted at M1 exi
   table, one static linear sampler), one quad pipeline state per alpha mode (premultiplied and
   straight), a descriptor heap, one file texture (`data/spike7/overlay.bmp`, overridable with
   `SIXM_SPIKE_TEXTURE`), a four-slot command list ring with `PRESENT -> RENDER_TARGET -> PRESENT`
-  barriers and one quad, and the lock-free single-slot `FrameSlot`. An ad-hoc WARP smoke check of
-  pipeline creation, texture upload and one draw passed locally; it was not committed so the spike
-  creates no device itself. `ResizeBuffers`/`ResizeBuffers1` drop the back-buffer views before the
+  barriers, one quad per page and the cursor last; the frames come through the lock-free single slot
+  of `sixm-ui` (`slot.rs`). `ResizeBuffers`/`ResizeBuffers1` drop the back-buffer views before the
   original call and wait for nothing, keeping the pipeline unless the format changes; a pipeline
   that is replaced or retired while the GPU still uses it is parked until it is idle. Quads map their unclipped
   destination to NDC and let the scissor crop them.
@@ -685,6 +685,7 @@ crates/core/ui/
     bridge/limits.rs    rate and byte limits, who is told of a drop
     bridge/route.rs     the callbacks that wait, their timeout, and reply construction
     surface.rs      UiService: the facade sixm-client-core talks to
+    slot.rs         the lock-free single slot between UiService and the present thread
   tests/
     lifecycle.rs    state machine against a mock backend
     bridge.rs       envelope and limit behaviour
@@ -757,6 +758,7 @@ pub trait UiBackend: Send {
     fn reply(&mut self, page: PageId, seq: u32, body: &[u8]) -> Result<()>;
     fn set_focus(&mut self, page: Option<PageId>) -> Result<()>; // default: nothing
     fn send_input(&mut self, page: PageId, input: UiInput) -> Result<()>; // default: nothing
+    fn release_texture(&mut self, token: TextureToken) -> Result<()>; // default: nothing
     fn set_frame_rate(&mut self, fps: u32) -> Result<()>;
     fn resize(&mut self, viewport: CssSize, scale: f32) -> Result<()>;
     fn drain_events(&mut self, out: &mut Vec<UiEvent>) -> Result<usize>;
@@ -776,12 +778,14 @@ pub enum UiEvent {
 }
 // A shared texture: cached by `texture`, never by `handle`, whose value Windows uses again. The
 // backend closes the handle; the host keeps at most the current and the previous one of a page open.
+// The backend writes into a texture again only after `release_texture`: every paint that a newer one
+// replaces comes back, at once if no frame had it, else when the GPU is done with the last that did.
 pub struct Paint { pub texture: TextureToken, pub handle: u32, pub number: u32 }
 
 // crates/core/ui/src/frame.rs
 #[repr(transparent)] pub struct TextureToken(NonZeroU64);
-pub struct FrameQuad { pub page: PageId, pub texture: TextureToken, pub dst: PixelRect, pub src: UvRect, pub alpha: AlphaMode, pub z: u8 }
-pub struct CompositeFrame { pub viewport: PixelSize, pub quads: [Option<FrameQuad>; MAX_QUADS], pub epoch: u64 }
+pub struct FrameQuad { pub page: PageId, pub paint: Paint, pub dst: PixelRect, pub src: UvRect, pub alpha: AlphaMode, pub z: u8 }
+pub struct CompositeFrame { pub viewport: PixelSize, pub quads: [Option<FrameQuad>; MAX_QUADS], pub cursor: Option<(i32, i32)>, pub epoch: u64 }
 
 // crates/core/ui/src/surface.rs
 impl UiService {
@@ -802,13 +806,15 @@ impl UiService {
     pub fn complete_callback(&mut self, page: PageId, seq: u32, answer: Result<&[u8], CallbackError>);
     pub fn tick(&mut self, now: MonotonicUs, notices: &mut Vec<UiNotice>);
     pub fn shutdown(&mut self) -> Result<()>;
-    pub fn frame_source(&self) -> &dyn FrameSource;
+    pub fn frame_source(&self) -> Arc<dyn FrameSource>;
 }
 
 // crates/core/ui/src/frame.rs — implemented by UiService, consumed by sixm-host
 pub trait FrameSource: Send + Sync {
     fn take_latest(&self, out: &mut CompositeFrame) -> bool;
+    fn has_content(&self) -> bool { true } // asked first: without content nothing else is done
     fn resized(&self, size: PixelSize) {} // present thread, once a resize, must not wait
+    fn drawn(&self, epoch: u64) {} // present thread: the GPU has run a list with that frame
 }
 
 // crates/core/ui/src/focus.rs — implemented by sixm-client-core over `Game::input()`
@@ -827,6 +833,9 @@ impl UiBackend for CefBackend { /* the trait above */ }
 pub(crate) fn install_create_detour() -> Result<()>;
 pub(crate) fn attach_frame_source(source: Arc<dyn FrameSource>) -> Result<()>;
 pub(crate) fn state_for(swap_chain: *mut c_void) -> Option<Arc<PresentState>>;
+// The adapter (LUID, high part above) of the game's device, once a swap chain of its window was
+// made. The client hands it to the browser, whose textures open only if made on that adapter.
+pub fn game_adapter() -> Option<u64>;
 
 // crates/adapters/host/src/present/texture.rs
 pub(crate) fn open(&mut self, device: &ID3D12Device, token: TextureToken, size: PixelSize) -> Result<Slot>;

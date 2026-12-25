@@ -2,6 +2,8 @@
 
 use sixm_telemetry::MonotonicUs;
 
+use crate::backend::Paint;
+use crate::frame::TextureToken;
 use crate::lifecycle::has_passed;
 use crate::page::{Materialization, UiPage};
 
@@ -18,6 +20,10 @@ pub(super) struct Record {
     crashed: Option<MonotonicUs>,
     /// Envelopes for a page that is about to load.
     pub held: Vec<Vec<u8>>,
+    /// The newest picture of the loaded page.
+    pub paint: Option<Paint>,
+    /// The texture that the last frame with this page had.
+    pub published: Option<TextureToken>,
 }
 
 impl Record {
@@ -28,6 +34,8 @@ impl Record {
             hidden: None,
             crashed: None,
             held: Vec::new(),
+            paint: None,
+            published: None,
         }
     }
 
@@ -44,6 +52,9 @@ impl Record {
     }
 
     pub fn set_loaded(&mut self, is_loaded: bool) {
+        // Each load has its own pictures, and the backend closes those of the last one.
+        self.paint = None;
+        self.published = None;
         self.page.set_materialization(match is_loaded {
             true => Materialization::Materialized,
             false => Materialization::NotMaterialized,

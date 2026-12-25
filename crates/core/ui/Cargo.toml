@@ -24,3 +24,7 @@ workspace = true
 [[bench]]
 name = "bridge"
 harness = false
+
+[[bench]]
+name = "composite_frame"
+harness = false

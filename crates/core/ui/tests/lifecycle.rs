@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 
 use sixm_telemetry::MonotonicUs;
 use sixm_ui::{
-    CallbackError, CallbackName, CefInstallInfo, CssRect, CssSize, Error, MockBackend,
-    PageDescriptor, PageFailure, PageId, RecordedCall, Result, UiBackend, UiConfig, UiEvent,
-    UiNotice, UiService, UiState,
+    AlphaMode, CallbackError, CallbackName, CefInstallInfo, CompositeFrame, CssRect, CssSize,
+    Error, MockBackend, PageDescriptor, PageFailure, PageId, Paint, PixelRect, PixelSize,
+    RecordedCall, Result, TextureToken, UiBackend, UiConfig, UiEvent, UiNotice, UiService, UiState,
 };
 
 /// A mock that the test keeps a hand on.
@@ -43,6 +43,7 @@ impl UiBackend for Shared {
         drain_events(out: &mut Vec<UiEvent>) -> Result<usize>;
         drain() -> Result<()>;
         shutdown() -> Result<()>;
+        release_texture(token: TextureToken) -> Result<()>;
     }
 }
 
@@ -478,4 +479,173 @@ fn a_restart_begins_from_nothing() {
     // Its answer goes to the page that asked.
     ui.service.complete_callback(again, 1, Ok(b"true"));
     assert!(matches!(&ui.did()[..], [Did::Reply(to, _)] if *to == again));
+}
+
+fn paint(token: u64, number: u32) -> Paint {
+    Paint {
+        texture: TextureToken::from_u64(token).expect("not zero"),
+        handle: 0x40,
+        number,
+    }
+}
+
+impl Ui {
+    fn frame(&self) -> CompositeFrame {
+        let mut frame = CompositeFrame::default();
+        assert!(self.service.frame_source().take_latest(&mut frame));
+        frame
+    }
+
+    /// The pages in the frame, from the bottom, with the number of each picture.
+    fn drawn(&self) -> Vec<(PageId, u32)> {
+        let frame = self.frame();
+        frame
+            .visible_quads()
+            .map(|quad| (quad.page, quad.paint.number))
+            .collect()
+    }
+
+    fn painted(&mut self, page: PageId, number: u32) {
+        let paint = paint(u64::from(page.get()), number);
+        self.raise(UiEvent::Painted { page, paint });
+    }
+}
+
+#[test]
+fn a_frame_has_the_newest_picture_of_each_page_that_is_seen_the_last_shown_on_top() {
+    let (mut ui, first) = with_a_page();
+    let source = ui.service.frame_source();
+    assert!(!source.has_content(), "a page without a picture");
+
+    let mut mock = ui.backend.mock.lock().expect("the mock");
+    for number in 1..=3 {
+        let paint = paint(9, number);
+        mock.push_event(UiEvent::Painted { page: first, paint });
+    }
+    drop(mock);
+    ui.wait(1);
+    assert!(source.has_content());
+    assert_eq!(ui.drawn(), [(first, 3)]);
+    let quad = ui.frame().quads[0].expect("a quad");
+    assert_eq!(quad.dst, PixelRect::new(0, 0, 1920, 1080));
+    assert_eq!(quad.alpha, AlphaMode::Premultiplied);
+
+    let second = ui.begin("map");
+    ui.show(second);
+    ui.painted(second, 1);
+    assert_eq!(ui.drawn(), [(first, 3), (second, 1)]);
+    ui.hide(first);
+    ui.wait(1);
+    assert_eq!(ui.drawn(), [(second, 1)]);
+    // Its picture is kept for when it is seen again, and it is on top then.
+    ui.show(first);
+    ui.wait(1);
+    assert_eq!(ui.drawn(), [(second, 1), (first, 3)]);
+
+    ui.service.resource_stopped(second);
+    ui.wait(1);
+    assert_eq!(ui.drawn(), [(first, 3)]);
+    ui.service.disconnected();
+    assert!(!source.has_content());
+}
+
+/// The textures that the backend got back, by their tokens.
+fn released(ui: &Ui) -> Vec<u64> {
+    let mock = ui.backend.mock.lock().expect("the mock");
+    let calls = mock.calls().iter();
+    calls
+        .filter_map(|call| match call {
+            RecordedCall::ReleaseTexture { token } => Some(token.get()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_replaced_texture_goes_back_once_the_gpu_no_longer_reads_it() {
+    let (mut ui, page) = with_a_page();
+    let source = ui.service.frame_source();
+    let show = |ui: &mut Ui, token| {
+        let paint = paint(token, 1);
+        ui.raise(UiEvent::Painted { page, paint });
+    };
+    ui.did();
+    show(&mut ui, 1);
+    let with_one = ui.frame().epoch;
+    show(&mut ui, 2);
+    let with_two = ui.frame().epoch;
+    source.drawn(with_one);
+    ui.wait(1);
+    assert_eq!(released(&ui), [0_u64; 0], "the GPU may still read 1");
+    source.drawn(with_two);
+    ui.wait(1);
+    assert_eq!(released(&ui), [1]);
+
+    // Of two paints in one frame the first was never drawn.
+    ui.did();
+    let mut mock = ui.backend.mock.lock().expect("the mock");
+    for token in [3, 4] {
+        let paint = paint(token, 1);
+        mock.push_event(UiEvent::Painted { page, paint });
+    }
+    drop(mock);
+    ui.wait(1);
+    assert_eq!(released(&ui), [3]);
+    source.drawn(ui.frame().epoch);
+    ui.wait(1);
+    assert_eq!(released(&ui), [3, 2]);
+
+    // What is for no page is not kept at all.
+    ui.did();
+    ui.raise(UiEvent::Painted {
+        page: PageId::new(999),
+        paint: paint(5, 1),
+    });
+    assert_eq!(released(&ui), [5]);
+}
+
+#[test]
+fn a_picture_does_not_outlive_the_page_that_painted_it() {
+    let (mut ui, page) = with_a_page();
+    ui.painted(page, 1);
+    // Loaded again after a crash, it has painted nothing yet.
+    ui.raise(UiEvent::Crashed { page });
+    assert_eq!(ui.drawn(), []);
+    ui.painted(page, 2);
+    ui.raise(UiEvent::Crashed { page: PageId::HOST });
+    assert_eq!(ui.drawn(), []);
+}
+
+#[test]
+fn a_picture_without_a_handle_or_of_no_page_is_not_drawn() {
+    let (mut ui, page) = with_a_page();
+    let mut paint = paint(1, 1);
+    paint.handle = 0;
+    ui.raise(UiEvent::Painted { page, paint });
+    paint.handle = 0x40;
+    ui.raise(UiEvent::Painted {
+        page: PageId::new(999),
+        paint,
+    });
+    assert!(!ui.service.frame_source().has_content());
+}
+
+#[test]
+fn the_pages_follow_a_resize_that_the_present_hook_reports() {
+    let (mut ui, page) = with_a_page();
+    ui.service.resize(
+        CssSize {
+            width: 960.0,
+            height: 540.0,
+        },
+        2.0,
+    );
+    ui.painted(page, 1);
+    assert_eq!(ui.frame().viewport, PixelSize::new(1920, 1080));
+    ui.service.frame_source().resized(PixelSize::new(1280, 720));
+    ui.wait(1);
+    let frame = ui.frame();
+    assert_eq!(frame.viewport, PixelSize::new(1280, 720));
+    let quad = frame.quads[0].expect("a quad");
+    assert_eq!(quad.dst, PixelRect::new(0, 0, 1280, 720));
 }

@@ -3,16 +3,22 @@
 
 mod record;
 
+use std::sync::Arc;
+
 use sixm_telemetry::MonotonicUs;
 
-use crate::backend::{CefInstallInfo, CssRect, CssSize, PageFailure, UiBackend, UiEvent};
+use crate::backend::{CefInstallInfo, CssRect, CssSize, PageFailure, Paint, UiBackend, UiEvent};
 use crate::bridge::{Bridge, CallbackError, Envelope, Reply};
 use crate::config::{CursorMode, UiConfig};
 use crate::error::Result;
 use crate::focus::{Focus, InputRouter};
+use crate::frame::{
+    AlphaMode, CompositeFrame, FrameQuad, FrameSource, PixelRect, PixelSize, TextureToken, UvRect,
+};
 use crate::input::{Point, UiInput};
 use crate::lifecycle::{Lifecycle, Step, UiState};
 use crate::page::{PageDescriptor, PageId, UiPage};
+use crate::slot::Slot;
 use record::Record;
 
 /// Why a page has no focus although its script asked for it.
@@ -55,6 +61,9 @@ pub enum UiNotice {
     Unavailable(PageId, UiState),
 }
 
+/// Far more than two textures for each of the pages that can be loaded at once.
+const MAX_RETIRED: usize = 64;
+
 /// The pages of the resources that run, and the backend that shows them.
 pub struct UiService {
     backend: Box<dyn UiBackend>,
@@ -77,6 +86,11 @@ pub struct UiService {
     notices: Vec<UiNotice>,
     replies: Vec<Reply>,
     events: Vec<UiEvent>,
+    /// The frame the present hook draws.
+    slot: Arc<Slot>,
+    epoch: u64,
+    /// Textures that the GPU may still read, each with the first frame that is without it.
+    retired: Vec<(u64, TextureToken)>,
 }
 
 impl UiService {
@@ -103,7 +117,15 @@ impl UiService {
             notices: Vec::new(),
             replies: Vec::new(),
             events: Vec::new(),
+            slot: Arc::new(Slot::new()),
+            epoch: 0,
+            retired: Vec::new(),
         }
+    }
+
+    /// What the present hook draws from, on its own thread.
+    pub fn frame_source(&self) -> Arc<dyn FrameSource> {
+        self.slot.clone()
     }
 
     /// Where the UI is.
@@ -166,6 +188,7 @@ impl UiService {
         if self.lifecycle.leave() == Step::Drain {
             self.drain();
         }
+        self.publish();
     }
 
     /// Shows or hides the page of a resource. It is loaded when it is shown for the first time, or
@@ -359,6 +382,14 @@ impl UiService {
             tracing::info!(resource, "the player held Escape and has the keyboard back");
             self.lose_focus(page, FocusLoss::Escape);
         }
+        if let Some(size) = self.slot.take_resized() {
+            let css = |pixels: u32| pixels as f32 / self.scale;
+            let size = CssSize {
+                width: css(size.width),
+                height: css(size.height),
+            };
+            self.resize(size, self.scale);
+        }
         let mut events = std::mem::take(&mut self.events);
         if let Err(error) = self.backend.drain_events(&mut events) {
             tracing::warn!(%error, "no events of pages");
@@ -367,6 +398,7 @@ impl UiService {
             self.take(event, now);
         }
         self.events = events;
+        self.release_drawn();
 
         self.unload_idle(now);
         let loaded = self.loaded().count();
@@ -389,6 +421,46 @@ impl UiService {
         self.notices
             .extend(overloaded.into_iter().map(UiNotice::Overloaded));
         notices.append(&mut self.notices);
+        self.publish();
+    }
+
+    /// Hands the present hook what is to see now.
+    fn publish(&mut self) {
+        let pixels = |css: f32| (css * self.scale).round() as u32;
+        let viewport = PixelSize::new(pixels(self.area.width), pixels(self.area.height));
+        let mut frame = CompositeFrame::new(viewport);
+        self.epoch += 1;
+        frame.epoch = self.epoch;
+        frame.cursor = self.cursor().map(|at| (at.x as i32, at.y as i32));
+        // The page shown last is on top, so they go in the order they were shown in.
+        let mut below = 0;
+        for (z, quad) in (0..).zip(&mut frame.quads) {
+            let next = self
+                .records
+                .iter()
+                .filter(|it| it.shown > below && it.page.is_visible())
+                .filter_map(|it| Some((it, it.paint?)))
+                .min_by_key(|(it, _)| it.shown);
+            let Some((record, paint)) = next else {
+                break;
+            };
+            below = record.shown;
+            *quad = Some(FrameQuad {
+                page: record.page.id(),
+                paint,
+                dst: PixelRect::new(0, 0, viewport.width, viewport.height),
+                src: UvRect::new(0.0, 0.0, 1.0, 1.0),
+                // What a browser paints off screen is premultiplied; spike 8 confirms it.
+                alpha: AlphaMode::Premultiplied,
+                z,
+            });
+        }
+        for quad in frame.visible_quads() {
+            if let Some(record) = self.records.iter_mut().find(|it| it.page.id() == quad.page) {
+                record.published = Some(quad.paint.texture);
+            }
+        }
+        self.slot.publish(&frame);
     }
 
     /// Ends the backend for good, when the client stops. One that never started has nothing to end.
@@ -417,11 +489,54 @@ impl UiService {
             UiEvent::Crashed { page } => self.page_crashed(page, now),
             UiEvent::Callback { .. } => self.notices.push(UiNotice::Asked(event)),
             UiEvent::FocusRenewed { page } => self.focus.renew(page, now),
+            UiEvent::Painted { page, paint } => self.painted(page, paint),
             // The backend counts them.
-            UiEvent::PageLoaded { .. }
-            | UiEvent::CpuPaintDropped { .. }
-            // Nothing draws the pages yet (#147).
-            | UiEvent::Painted { .. } => {}
+            UiEvent::PageLoaded { .. } | UiEvent::CpuPaintDropped { .. } => {}
+        }
+    }
+
+    /// The newest picture of a page is the one that is drawn, and every other one goes back to the
+    /// backend. Handle 0 is no picture: the host keeps it for one of its own.
+    fn painted(&mut self, page: PageId, paint: Paint) {
+        let record = self.records.iter_mut().find(|it| it.page.id() == page);
+        let loaded = record.filter(|it| it.page.is_materialized() && paint.handle != 0);
+        let Some(record) = loaded else {
+            return self.release(paint.texture);
+        };
+        self.retired
+            .retain(|&(_, texture)| texture != paint.texture);
+        let old = record.paint.replace(paint).map(|old| old.texture);
+        let Some(old) = old.filter(|&old| old != paint.texture) else {
+            return;
+        };
+        if record.published != Some(old) {
+            return self.release(old);
+        }
+        // Only a backend that paints into more textures than it has got back gets this far.
+        if self.retired.len() >= MAX_RETIRED {
+            self.retired.remove(0);
+        }
+        // The next frame is the first one without it.
+        self.retired.push((self.epoch + 1, old));
+    }
+
+    /// Gives back what the GPU is done with.
+    fn release_drawn(&mut self) {
+        let drawn = self.slot.drawn_epoch();
+        // They are in the order of their frames.
+        while self
+            .retired
+            .first()
+            .is_some_and(|&(epoch, _)| epoch <= drawn)
+        {
+            let (_, texture) = self.retired.remove(0);
+            self.release(texture);
+        }
+    }
+
+    fn release(&mut self, texture: TextureToken) {
+        if let Err(error) = self.backend.release_texture(texture) {
+            tracing::debug!(%error, "the backend does not take a texture back");
         }
     }
 
@@ -515,6 +630,7 @@ impl UiService {
     /// Releases everything but the library, which a process can load only once.
     fn drain(&mut self) {
         (0..self.records.len()).for_each(|index| self.unload(index));
+        self.retired.clear();
         if let Err(error) = self.backend.drain() {
             tracing::warn!(%error, "the backend keeps what it has");
         }
@@ -561,6 +677,8 @@ impl UiService {
             return self.fail("the host page crashed");
         }
         tracing::warn!("the host page crashed and is loaded again");
+        // The textures went with it, and a new browser may name its own like them.
+        self.retired.clear();
         self.revoke_focus();
         for record in &mut self.records {
             if record.page.is_materialized() {

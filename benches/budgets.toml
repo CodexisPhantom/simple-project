@@ -59,6 +59,10 @@ budget_ns = 1_000
 ["tick_fast_path/other_thread"]
 budget_ns = 1_000
 
+# A tick of the UI with four pages, which builds the frame of the present hook (ui.md §6).
+["composite_frame/build_4_pages"]
+budget_ns = 10_000
+
 # The game adapter (game-adapter.md §6 and §8).
 [scan_cold]
 budget_ns = 50_000_000

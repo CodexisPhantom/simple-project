@@ -39,6 +39,7 @@ pub mod frame;
 pub mod input;
 pub mod lifecycle;
 pub mod page;
+mod slot;
 pub mod surface;
 
 pub use backend::{
