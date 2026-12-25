@@ -176,7 +176,7 @@ impl Translator {
                 }
             }
             // Nothing of the game composes text yet.
-            UiInput::Composition(_) => return None,
+            UiInput::Composition(_) | UiInput::Commit(_) => return None,
         })
     }
 
