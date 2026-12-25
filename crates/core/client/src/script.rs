@@ -104,6 +104,16 @@ impl ClientScripts {
         self.packages = Some(Packages::new(feed));
     }
 
+    /// Stops what the server ran and takes what the scripts made out of the game. To be called once
+    /// per frame when the session is over, until it gives `true`.
+    pub fn clear(&mut self) -> bool {
+        if let Some(packages) = &mut self.packages {
+            packages.stop_all(&mut self.host);
+        }
+        self.api.advance(|_| false);
+        self.api.is_clear()
+    }
+
     /// Takes a message of the control stream. Those that are not for scripts are left alone.
     pub fn hear(&mut self, message: &ControlMessage) {
         if let Some(packages) = &mut self.packages {

@@ -262,8 +262,13 @@ impl GameEnd {
     }
 }
 
-impl Link for GameEnd {
-    fn deliver(&mut self, frame: &mut ClientFrame) {
+impl GameEnd {
+    /// [`Link::deliver`], with every message also given to `hear`, after the frame had it.
+    pub(crate) fn deliver_to(
+        &mut self,
+        frame: &mut ClientFrame,
+        hear: &mut dyn FnMut(&ControlMessage),
+    ) {
         // First what announces entities, then the datagrams that name them.
         let waiting = self.heard.len();
         for _ in 0..waiting.min(MESSAGES_PER_FRAME) {
@@ -271,6 +276,7 @@ impl Link for GameEnd {
                 break;
             };
             frame.on_control(&message, at);
+            hear(&message);
         }
         // While messages wait, datagrams wait too: one may name an entity that one of those
         // messages announces.
@@ -284,6 +290,12 @@ impl Link for GameEnd {
             };
             frame.on_datagram(&self.buffer[..len], at);
         }
+    }
+}
+
+impl Link for GameEnd {
+    fn deliver(&mut self, frame: &mut ClientFrame) {
+        self.deliver_to(frame, &mut |_| {});
     }
 
     fn send_update(&mut self, now: MonotonicUs, update: &[u8]) {
