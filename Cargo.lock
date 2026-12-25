@@ -5201,6 +5201,7 @@ dependencies = [
  "sixm-proto",
  "sixm-security",
  "sixm-telemetry",
+ "sixm-ui",
  "thiserror 2.0.21",
  "tokio",
  "toml",
