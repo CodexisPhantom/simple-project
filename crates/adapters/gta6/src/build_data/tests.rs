@@ -23,7 +23,7 @@ fn parses_1021_file() {
     assert_eq!(data.natives.len(), 32);
     assert_eq!(
         data.unverified_natives(),
-        30,
+        32,
         "none was run in the game yet"
     );
     let player = &data.natives["PLAYER_PED_ID"];
@@ -122,7 +122,7 @@ fn rejects_natives_that_do_not_fit() {
             "suppression.autosave",
         ),
         // A value the slot does not have, and a cell too few for the native.
-        ("\"@hour\"", "\"@weather\"", "environment.set_time_of_day"),
+        ("[\"@hour\"", "[\"@weather\"", "environment.set_time_of_day"),
         ("\"@minute\", 0, 0]", "\"@minute\", 0]", "set_time_of_day"),
         (
             "max_arg_cells = 32",
