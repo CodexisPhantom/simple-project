@@ -1,0 +1,181 @@
+//! What the player chose in the launcher of a layer. A start through SixM goes past that launcher
+//! and has to keep it: the folders with their saves, the console, their mods (launcher.md §9.1).
+
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::error::{Error, Result};
+use crate::layer::LayerId;
+use crate::locate::Environment;
+
+/// The choices of the player that the start of a layer takes along.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Chosen {
+    /// The console, when the layer takes one as an argument.
+    pub console: Option<&'static str>,
+    /// Variables of the start.
+    pub variables: Vec<(&'static str, OsString)>,
+    /// The files of the mods folder the player has switched on, for a layer that loads only those.
+    pub mods: Vec<String>,
+}
+
+/// Reads the choices for a start of the game at `game_exe` with the layer at `root`. What the
+/// layer's launcher never wrote is left out.
+pub(crate) fn chosen(
+    id: LayerId,
+    root: &Path,
+    game_exe: &Path,
+    env: &Environment,
+) -> Result<Chosen> {
+    let game = game_exe
+        .parent()
+        .map(|folder| folder.as_os_str().to_owned());
+    let mut chosen = match id {
+        LayerId::Clancy => clancy(root)?,
+        LayerId::Kelvaroq => kelvaroq(game_exe, env)?,
+        LayerId::VictoryBogdy => victory_bogdy(env)?,
+        _ => return Ok(Chosen::default()),
+    };
+    match (id, game) {
+        (LayerId::Clancy, Some(game)) => chosen.variables.push(("CLANCY_GAME_DIR", game)),
+        (LayerId::VictoryBogdy, Some(game)) => chosen.variables.push(("BOGDY_GAME_DIR", game)),
+        _ => {}
+    }
+    Ok(chosen)
+}
+
+/// The text of `file`; `None` when there is none.
+fn read(file: &Path) -> Result<Option<String>> {
+    match std::fs::read(file) {
+        Ok(bytes) => Ok(Some(
+            String::from_utf8_lossy(&bytes)
+                .trim_start_matches('\u{feff}')
+                .to_owned(),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::File {
+            path: file.to_owned(),
+            source,
+        }),
+    }
+}
+
+fn console(text: &str) -> Option<&'static str> {
+    ["series-x", "series-s"].into_iter().find(|it| *it == text)
+}
+
+/// `launcher.ini` of Clancy: `key = value` lines.
+fn clancy(root: &Path) -> Result<Chosen> {
+    let mut chosen = Chosen::default();
+    let text = read(&root.join("launcher.ini"))?.unwrap_or_default();
+    for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+        let value = value.trim();
+        let variable = match key.trim() {
+            "data_dir" => "CLANCY_DATA_DIR",
+            "cache_dir" => "CLANCY_CACHE_DIR",
+            "console" => {
+                chosen.console = console(value);
+                continue;
+            }
+            _ => continue,
+        };
+        if !value.is_empty() {
+            chosen.variables.push((variable, root.join(value).into()));
+        }
+    }
+    Ok(chosen)
+}
+
+/// The `settings` of Kelvaroq's launcher, which is JSON. One it cannot be read from stops the
+/// start: without its list of mods the player's own would be off.
+fn kelvaroq(game_exe: &Path, env: &Environment) -> Result<Chosen> {
+    let file = env
+        .variables
+        .get("APPDATA")
+        .map(|folder| Path::new(folder).join("Kelvaroq").join("settings"));
+    let settings = match &file {
+        Some(file) => match read(file)? {
+            Some(text) => serde_json::from_str(&text).map_err(|error| Error::File {
+                path: file.clone(),
+                source: io::Error::new(io::ErrorKind::InvalidData, error),
+            })?,
+            None => Value::Null,
+        },
+        None => Value::Null,
+    };
+    // Its library has a console, and maybe mods of its own, for each game.
+    let is_this = |entry: &&Value| {
+        let path = entry["path"].as_str().unwrap_or_default();
+        path.to_lowercase() == game_exe.to_string_lossy().to_lowercase()
+    };
+    let entry = settings["library"]
+        .as_array()
+        .and_then(|games| games.iter().find(is_this))
+        .unwrap_or(&Value::Null);
+    let mine = match entry["ownMods"].as_bool() {
+        Some(true) => entry,
+        _ => &settings,
+    };
+    let texts = |value: &Value| -> Vec<String> {
+        let items = value.as_array().into_iter().flatten();
+        items.filter_map(Value::as_str).map(str::to_owned).collect()
+    };
+    let console = [&entry["console"], &settings["console"]]
+        .into_iter()
+        .find_map(|it| console(it.as_str()?))
+        .unwrap_or("series-x");
+
+    let own = env.local_appdata.join("Kelvaroq");
+    let folder = |value: &Value, name: &str| match value.as_str() {
+        Some(path) if !path.is_empty() => PathBuf::from(path),
+        _ => own.join(name),
+    };
+    // A player profile has its saves in a folder of its own.
+    let profile = settings["profile"].as_str().and_then(|id| {
+        let profiles = settings["profiles"].as_array()?;
+        profiles.iter().find(|it| it["id"] == id)?["folder"].as_str()
+    });
+    let data = match profile {
+        Some(folder) => Path::new(folder).join("data"),
+        None => folder(&settings["data"], "data"),
+    };
+    let cache = folder(&settings["cache"], "cache").join(console);
+
+    let mut variables = vec![
+        ("KELVAROQ_DATA_DIR", data.into()),
+        ("KELVAROQ_CACHE_DIR", cache.into()),
+    ];
+    let hooks = texts(&mine["scriptHooks"]);
+    if !hooks.is_empty() {
+        variables.push(("KELVAROQ_LOAD_DLLS", hooks.join(";").into()));
+    }
+    Ok(Chosen {
+        console: Some(console),
+        variables,
+        mods: texts(&mine["mods"]),
+    })
+}
+
+/// The cache folder chosen in the launcher of VIctory Bogdy, the way its start script takes it.
+fn victory_bogdy(env: &Environment) -> Result<Chosen> {
+    let note = env
+        .local_appdata
+        .join("VIctoryBogdy")
+        .join("launcher-cache-dir.txt");
+    let cache = read(&note)?.map(|text| PathBuf::from(text.trim()));
+    let is_one = |folder: &PathBuf| {
+        folder.file_name().is_some_and(|name| name == "bogdy-cache")
+            && folder.parent().is_some_and(Path::is_dir)
+    };
+    Ok(Chosen {
+        variables: cache
+            .filter(is_one)
+            .map(|folder| ("BOGDY_CACHE_DIR", folder.into()))
+            .into_iter()
+            .collect(),
+        ..Chosen::default()
+    })
+}
