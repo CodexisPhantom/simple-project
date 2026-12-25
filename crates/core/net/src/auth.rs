@@ -5,7 +5,7 @@
 //! and the server supplies the verifier. [`DevAuth`] takes everybody at the name
 //! they give; `sixm_security::admission` checks tickets too.
 
-use sixm_proto::Hello;
+use sixm_proto::{Hello, MAX_NAME_BYTES};
 
 /// Why the identity material of a `Hello` was refused (`0x13` auth reject).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,6 +14,8 @@ pub enum AuthRefusal {
     MissingCredentials,
     /// The name was empty.
     EmptyDevName,
+    /// The name is longer than the other players can be told (`MAX_NAME_BYTES`).
+    LongDevName,
     /// Only a name, and this server wants an account.
     AccountNeeded,
     /// The join ticket is malformed, or no key of the services signed it.
@@ -32,6 +34,7 @@ impl AuthRefusal {
         match self {
             Self::MissingCredentials => "missing credentials",
             Self::EmptyDevName => "empty name",
+            Self::LongDevName => "name too long",
             Self::AccountNeeded => "no account, and this server wants one",
             Self::BadTicket => "bad ticket",
             Self::ExpiredTicket => "expired ticket",
@@ -65,6 +68,7 @@ impl TokenVerifier for DevAuth {
         match &hello.dev_name {
             None => Err(AuthRefusal::MissingCredentials),
             Some(name) if name.is_empty() => Err(AuthRefusal::EmptyDevName),
+            Some(name) if name.len() > MAX_NAME_BYTES => Err(AuthRefusal::LongDevName),
             Some(name) => Ok(VerifiedIdentity {
                 name: Some(name.clone()),
                 account: None,

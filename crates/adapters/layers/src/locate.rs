@@ -38,6 +38,10 @@ impl Environment {
     /// This environment as a program in the Wine prefix at `prefix` sees it, with its folders as
     /// paths of this computer. `user` is the Windows user there, which depends on who made the prefix.
     pub fn in_prefix(&self, prefix: &Path, user: &str) -> Option<Self> {
+        // An empty name would drop out of the path, and leave the folder of all users.
+        if user.is_empty() {
+            return None;
+        }
         let local_appdata = format!(r"C:\users\{user}\AppData\Local");
         Some(Self {
             local_appdata: prefix_path(prefix, &local_appdata)?,
@@ -368,6 +372,7 @@ mod tests {
         assert_eq!(resolved.install, PathBuf::from(local));
         assert_eq!(resolved.folders[0], PathBuf::from("/home/ana/Larp/mods"));
         assert_eq!(linux.in_prefix(Path::new("/home/ana/pfx"), ".."), None);
+        assert_eq!(linux.in_prefix(Path::new("/home/ana/pfx"), ""), None);
     }
 
     #[test]

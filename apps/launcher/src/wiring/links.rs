@@ -1,7 +1,6 @@
 //! `sixm://` links. A page on the web wrote one, so nothing starts before the user agrees (launcher.md
 //! §9.3).
 
-use std::env;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -18,8 +17,9 @@ const LOOK: Duration = Duration::from_millis(500);
 impl Shell {
     /// From now on links open this launcher, also those of the next one that starts.
     pub(super) fn listen_to_links(self: &Rc<Self>) {
+        let program = self.places.program.clone();
         self.work(
-            || env::current_exe().and_then(|program| links::register(&program)),
+            move || program.map_or(Ok(()), |program| links::register(&program)),
             |_, done| {
                 if let Err(error) = done {
                     tracing::info!(%error, "links do not open the launcher");
@@ -65,8 +65,9 @@ impl Shell {
 
     /// Links lead nowhere once SixM is gone.
     pub(super) fn forget_links(self: &Rc<Self>) {
+        let program = self.places.program.clone();
         self.work(
-            || env::current_exe().and_then(|program| links::unregister(&program)),
+            move || program.map_or(Ok(()), |program| links::unregister(&program)),
             |_, done| {
                 if let Err(error) = done {
                     tracing::warn!(%error, "links still open the launcher");

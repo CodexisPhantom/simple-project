@@ -132,6 +132,8 @@ fn a_listed_server_is_reported_and_every_answer_is_said() {
     shoot(&window, "report-filled", BIG);
     shoot(&window, "report-filled-small", SMALL);
     tabs(2);
+    // The services answer once this is let go, however long the picture of the wait takes.
+    let held = answer.lock().expect("the answer");
     press(&window, Key::Return);
     assert!(app.get_waits().reporting_server);
     shoot(&window, "report-busy", BIG);
@@ -140,6 +142,7 @@ fn a_listed_server_is_reported_and_every_answer_is_said() {
     app.invoke_send_server_report();
     press(&window, Key::Escape);
     assert_ne!(app.get_server_report().key, "");
+    drop(held);
     shell.finish_jobs();
     assert_eq!(app.get_server_report_answer(), ReportAnswer::Sent);
     let body: serde_json::Value =

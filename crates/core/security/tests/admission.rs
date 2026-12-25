@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use sixm_net::auth::{AuthRefusal, DevAuth, TokenVerifier};
 use sixm_net::{NetConfig, Rejection, SessionRegistry};
-use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL, REJECT_AUTH};
+use sixm_proto::{Hello, MAX_NAME_BYTES, PINNED_BITCODE_WIRE, PROTOCOL, REJECT_AUTH};
 use sixm_security::redemption::{RedemptionCache, ReplayError};
 use sixm_security::{Accounts, Gate, PublicKeySet};
 use sixm_telemetry::VirtualClock;
@@ -74,6 +74,12 @@ fn a_name_has_to_be_there_and_not_empty() {
     let refused = |name| DevAuth.verify(&hello(name)).expect_err("refused");
     assert_eq!(refused(Some("")), AuthRefusal::EmptyDevName);
     assert_eq!(refused(None), AuthRefusal::MissingCredentials);
+
+    // What `PlayerJoined` can carry, in bytes and not in letters.
+    let longest = "\u{e9}".repeat(MAX_NAME_BYTES / 2);
+    assert!(DevAuth.verify(&hello(Some(&longest))).is_ok());
+    let longer = format!("{longest}n");
+    assert_eq!(refused(Some(&longer)), AuthRefusal::LongDevName);
 }
 
 #[test]
