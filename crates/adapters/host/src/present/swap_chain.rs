@@ -9,18 +9,23 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct3D12::{
-    ID3D12CommandQueue, ID3D12DescriptorHeap, ID3D12Device,
+    D3D12_FENCE_FLAG_NONE, ID3D12CommandQueue, ID3D12DescriptorHeap, ID3D12Device, ID3D12Fence,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 #[cfg(test)]
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::IDXGIObject;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetClientRect, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
+use windows::core::{GUID, IUnknown, Interface};
 
-use super::pipeline::QuadPipeline;
+use super::pipeline::{self, QuadPipeline};
+
+/// The private data of a swap chain under which it holds our fence.
+const ALIVE: GUID = GUID::from_u128(0x6f1d_6f1e_9a57_4a0e_b7d5_5158_4d50_0146);
 
 /// Smallest client area a window not known to be the title's must have.
 pub(crate) const MIN_GAME_CLIENT: (i32, i32) = (320, 200);
@@ -132,6 +137,16 @@ pub(crate) struct PresentState {
     pub(crate) pipeline_format: DXGI_FORMAT,
     pub(crate) stale: bool,
     pub(crate) retired: bool,
+    /// Held by the swap chain too, until it is destroyed.
+    alive: Option<ID3D12Fence>,
+}
+
+impl Drop for PresentState {
+    fn drop(&mut self) {
+        if let Some(pipeline) = self.pipeline.take() {
+            pipeline::release(pipeline);
+        }
+    }
 }
 
 impl PresentState {
@@ -157,6 +172,40 @@ impl PresentState {
             pipeline_format: format,
             stale: true,
             retired: false,
+            alive: None,
+        }
+    }
+
+    /// Gives the swap chain a fence of ours to hold. It lets go of it when it is destroyed, which
+    /// no detour of ours sees. We hold nothing of the chain itself, so that the game can make a
+    /// new one for its window.
+    pub(crate) fn watch(&mut self, chain: &IDXGIObject) -> Result<(), String> {
+        let device = self.ensure_device()?;
+        // SAFETY: `device` is live.
+        let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }
+            .map_err(|error| format!("CreateFence failed: {error}"))?;
+        // SAFETY: `chain` and `fence` are live, and DXGI takes its own reference.
+        unsafe { chain.SetPrivateDataInterface(&ALIVE, &fence) }
+            .map_err(|error| format!("SetPrivateDataInterface failed: {error}"))?;
+        self.alive = Some(fence);
+        Ok(())
+    }
+
+    /// Whether the swap chain is destroyed: ours is the last reference to the fence.
+    pub(crate) fn is_gone(&self) -> bool {
+        let Some(fence) = &self.alive else {
+            return false;
+        };
+        let raw = fence.as_raw();
+        // SAFETY: `raw` is the live fence, borrowed as its `IUnknown` base.
+        let Some(unknown) = (unsafe { IUnknown::from_raw_borrowed(&raw) }) else {
+            return false;
+        };
+        let count = Interface::vtable(unknown);
+        // SAFETY: a reference is added and released again, so the count is read and left as it is.
+        unsafe {
+            (count.AddRef)(raw);
+            (count.Release)(raw) == 1
         }
     }
 
@@ -182,26 +231,26 @@ impl PresentState {
         Ok(device)
     }
 
-    /// Wait for our in-flight GPU work and drop the back-buffer views after a
-    /// resize; only `rtv_heap` holds back-buffer views, so the pipeline stays
-    /// for the next present unless the format changed.
+    /// Drop the back-buffer views before or after a resize; only `rtv_heap` holds them, and a
+    /// CPU descriptor heap may go while the GPU works. The pipeline stays for the next present
+    /// unless the format changed.
     pub(crate) fn mark_stale(&mut self) {
-        if let Some(pipeline) = self.pipeline.as_mut() {
-            pipeline.drain();
-        }
         self.rtv_heap = None;
         self.rtv_start = 0;
         self.rtv_step = 0;
         self.stale = true;
     }
 
-    /// Permanently retire this swap chain state: drain our GPU work, drop the
-    /// pipeline and release the old device/queue interfaces.
+    /// Permanently retire this swap chain state: let go of the pipeline and release the old
+    /// device and queue interfaces.
     pub(crate) fn retire(&mut self) {
         self.mark_stale();
-        self.pipeline = None;
+        if let Some(pipeline) = self.pipeline.take() {
+            pipeline::release(pipeline);
+        }
         self.queue = None;
         self.device = None;
+        self.alive = None;
         self.retired = true;
     }
 
@@ -227,6 +276,7 @@ impl PresentState {
             pipeline_format: DXGI_FORMAT_R8G8B8A8_UNORM,
             stale: true,
             retired: false,
+            alive: None,
         }
     }
 }
@@ -291,6 +341,7 @@ impl Registry {
                     entry.retired = true;
                 }
             }
+            inner.entries.retain(|entry| !entry.retired);
             inner.entries.push(Entry {
                 key,
                 window,
@@ -303,6 +354,31 @@ impl Registry {
             old.lock().unwrap_or_else(PoisonError::into_inner).retire();
         }
         retired
+    }
+
+    /// Retires the states whose swap chain is destroyed.
+    pub(crate) fn reap(&self) {
+        let is_gone = |entry: &mut Entry| {
+            let state = entry.state.as_ref();
+            // One that is being drawn on is not gone.
+            state.is_some_and(|state| state.try_lock().is_ok_and(|state| state.is_gone()))
+        };
+        let gone: Vec<Entry> = self.lock().entries.extract_if(.., is_gone).collect();
+        for state in gone.iter().filter_map(|entry| entry.state.as_ref()) {
+            let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+            tracing::info!(
+                swap_chain = state.key.swap_chain,
+                "a swap chain was destroyed"
+            );
+            state.retire();
+        }
+    }
+
+    /// The swap chains whose state is held.
+    #[cfg(test)]
+    pub(crate) fn tracked(&self) -> usize {
+        let inner = self.lock();
+        inner.entries.iter().filter(|it| it.state.is_some()).count()
     }
 
     /// The active state for `swap_chain`, if it is a game swap chain.
@@ -348,7 +424,7 @@ impl Registry {
         self.apply_window(swap_chain, unconfirmed_hwnd, window)
     }
 
-    fn apply_window(
+    pub(super) fn apply_window(
         &self,
         swap_chain: usize,
         hwnd: usize,

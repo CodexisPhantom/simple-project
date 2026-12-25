@@ -159,10 +159,15 @@ Blending: two pipeline states, premultiplied (`ONE, INV_SRC_ALPHA`) and straight
   place.
 - On `ResizeBuffers`/`ResizeBuffers1`
   (`third_party/larp/crates/larp-gpu/src/host.rs:17046-17086`) the hook drops the back-buffer views
-  and every cached texture handle (they belong to the old size), calls `WasResized(px / scale)` on
-  the UI thread, and rebuilds on the next present. Nothing waits for the UI thread inside `Present`.
-- A new swap chain from `CreateSwapChainForHwnd` gets a fresh `PresentState`; the old one is retired
-  when the detour sees it destroyed or when its last reference drops. A swap chain whose hwnd is not
+  and every cached texture handle (they belong to the old size), and once DXGI has resized, reports
+  the new size through `FrameSource::resized`; the client's thread then calls `WasResized(px /
+  scale)`, and the next present rebuilds. Nothing waits inside these calls, neither for the UI
+  thread nor for the GPU: a pipeline still in use is parked until it is idle.
+- A new swap chain from `CreateSwapChainForHwnd` gets a fresh `PresentState`, and the old one of its
+  window is retired. One destroyed without another to take its place is noticed at the next present:
+  it holds a fence of ours as private data, and lets go of it when it goes. We hold no reference to
+  a swap chain, so the game can always make a new one.
+- `SIXM_NO_PRESENT_HOOK=1` installs no detour of DXGI at all, to measure B2 against. A swap chain whose hwnd is not
   the game window is ignored ([ADR-0019](decisions/0019-present-hook.md)).
 
 ### Spike 7 result
@@ -201,9 +206,9 @@ Implemented in `sixm-host` behind the default `spike` feature (deleted at M1 exi
   `SIXM_SPIKE_TEXTURE`), a four-slot command list ring with `PRESENT -> RENDER_TARGET -> PRESENT`
   barriers and one quad, and the lock-free single-slot `FrameSlot`. An ad-hoc WARP smoke check of
   pipeline creation, texture upload and one draw passed locally; it was not committed so the spike
-  creates no device itself. `ResizeBuffers`/`ResizeBuffers1` drain our in-flight GPU work and drop
-  the back-buffer views before the original call, keeping the pipeline unless the format changes;
-  replacing or retiring a pipeline waits for its fence first. Quads map their unclipped
+  creates no device itself. `ResizeBuffers`/`ResizeBuffers1` drop the back-buffer views before the
+  original call and wait for nothing, keeping the pipeline unless the format changes; a pipeline
+  that is replaced or retired while the GPU still uses it is parked until it is idle. Quads map their unclipped
   destination to NDC and let the scissor crop them.
 - `metrics.rs`: the QPC bracket around our draw, reported as p50/p99/max per 1 s window in the
   `event="present_metrics"` log line with `host_profile`, `backend` (`ngx`, `streamline`,
@@ -744,6 +749,7 @@ impl UiService {
 // crates/core/ui/src/frame.rs — implemented by UiService, consumed by sixm-host
 pub trait FrameSource: Send + Sync {
     fn take_latest(&self, out: &mut CompositeFrame) -> bool;
+    fn resized(&self, size: PixelSize) {} // present thread, once a resize, must not wait
 }
 
 // crates/core/ui/src/focus.rs — implemented by sixm-client-core over `Game::input()`
