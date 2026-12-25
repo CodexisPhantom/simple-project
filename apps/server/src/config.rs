@@ -322,7 +322,8 @@ mod tests {
     /// The page of the settings has every one of them, and its defaults are the ones used.
     #[test]
     fn the_settings_page_has_every_setting_with_its_default() {
-        let page = include_str!("../../../docs/guide/server/settings.md");
+        // Git gives the lines another end on Windows.
+        let page = include_str!("../../../docs/guide/server/settings.md").replace("\r\n", "\n");
         let (_, block) = page.split_once("```toml\n").expect("the block of defaults");
         let (block, _) = block.split_once("```").expect("its end");
         let file = temp_file("page", block);
