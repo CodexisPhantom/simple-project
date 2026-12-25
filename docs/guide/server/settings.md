@@ -13,7 +13,7 @@ This file says the same as an empty one. Lines that start with `#` show settings
 
 ```toml
 [server]
-name = "SixM server"
+name = "My server"
 description = ""
 region = "other"
 tags = []
@@ -68,7 +68,7 @@ What the server says of itself, and who may join.
 
 | Setting | Type | Default | What it does | When to change it |
 |---|---|---|---|---|
-| `name` | text, up to 64 characters | `"SixM server"` | the name players see | always |
+| `name` | text, up to 64 characters | `"My server"` | the name players see | always |
 | `description` | one line, up to 500 bytes | empty | a sentence about your server | to say what players find there |
 | `region` | text, up to 16 characters | `"other"` | where the server is, such as `eu-west` | when you are on a list |
 | `tags` | up to 8 texts of up to 16 characters | none | words such as `rp` or `english` | when you are on a list |

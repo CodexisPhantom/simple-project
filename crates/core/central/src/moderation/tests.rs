@@ -355,3 +355,12 @@ fn the_reserved_names_are_written_the_way_they_are_compared() {
         assert_eq!(folded(name), name);
     }
 }
+
+/// The config of the Linux package has the defaults of the server, which a test there makes sure of.
+#[test]
+fn a_server_that_was_given_no_name_is_not_refused_for_it() {
+    let config = include_str!("../../../../../ops/linux/config.toml");
+    let config: toml::Table = toml::from_str(config).expect("the config");
+    let name = config["server"]["name"].as_str().expect("a name");
+    assert!(!RESERVED_NAMES.contains(&folded(name).as_str()), "{name}");
+}

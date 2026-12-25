@@ -39,7 +39,7 @@ In a second terminal on the same computer:
 curl http://127.0.0.1:30210/info.json
 ```
 
-You see the name `SixM server`, `"players_online":0` and `"max_players":32`.
+You see the name `My server`, `"players_online":0` and `"max_players":32`.
 
 Press Ctrl+C in the first terminal to stop the server.
 

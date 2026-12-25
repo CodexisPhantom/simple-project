@@ -2,7 +2,7 @@
 # The server keeps what is its own in the folder of this file.
 
 [server]
-name = "SixM server"
+name = "My server"
 description = ""
 region = "other"
 tags = []
