@@ -1295,7 +1295,8 @@ mod tests {
             ..CrashPolicy::default()
         };
         let earlier = Some(earlier_filter as unsafe extern "system" fn(_) -> _);
-        let address = |filter: LPTOP_LEVEL_EXCEPTION_FILTER| filter.map(|f| f as *const () as usize);
+        let address =
+            |filter: LPTOP_LEVEL_EXCEPTION_FILTER| filter.map(|f| f as *const () as usize);
         // SAFETY: nothing in this process faults on purpose outside a child.
         unsafe {
             let original = SetUnhandledExceptionFilter(earlier);
@@ -1326,9 +1327,7 @@ mod tests {
             "second_thread" => {
                 "crash::tests::child_second_thread_fault_waits_for_dump_then_terminates"
             }
-            "recovered_instruction" => {
-                "crash::tests::child_recovered_foreign_instruction_goes_on"
-            }
+            "recovered_instruction" => "crash::tests::child_recovered_foreign_instruction_goes_on",
             "recovered_read" => "crash::tests::child_recovered_foreign_read_goes_on",
             "unhandled" => "crash::tests::child_unhandled_foreign_fault_is_recorded_by_the_filter",
             "earlier_filter" => "crash::tests::child_the_earlier_filter_is_called_after_the_record",
