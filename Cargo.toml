@@ -108,6 +108,9 @@ rustls = { version = "0.23.48", default-features = false, features = ["ring"] }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 wit-parser = { version = "0.205.0", default-features = false }
+# The Secret Service of a Linux desktop (M10-009), in the version and with the runtime that the window
+# of the launcher has already.
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 # The services stack is declared up front by M8-001; later M8 issues consume bitcode, time and uuid.
 [workspace.lints.rust]

@@ -5028,6 +5028,7 @@ dependencies = [
  "tracing",
  "uuid",
  "windows-sys 0.52.0",
+ "zbus",
  "zeroize",
  "zip",
 ]

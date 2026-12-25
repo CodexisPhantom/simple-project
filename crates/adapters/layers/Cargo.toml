@@ -10,7 +10,7 @@ publish = false
 [features]
 default = []
 # The launcher side: it writes files. The client DLL links this crate without it.
-install = ["dep:windows-sys", "dep:zeroize", "dep:zip"]
+install = ["dep:windows-sys", "dep:zbus", "dep:zeroize", "dep:zip"]
 
 [dependencies]
 base64 = { workspace = true }
@@ -28,6 +28,10 @@ zip = { workspace = true, optional = true }
 
 sixm-proto = { path = "../../core/proto", version = "0.1.0" }
 sixm-security = { path = "../../core/security", version = "0.1.0" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Secret Service. The window of the launcher brings it along already.
+zbus = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, optional = true, features = [

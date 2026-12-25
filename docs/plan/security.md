@@ -331,8 +331,9 @@ defeating revocation-within-a-minute). Hosts are NTP-synced and a resumed VM dri
 
 The refresh token is separate: 32 random bytes, 30 days, **rotated on every use with reuse
 detection** — a rotated token presented again revokes the whole session chain, which is the theft
-signal. It lives in the launcher's OS credential store (DPAPI on Windows; on Linux the storage choice
-is M10-009, open question 5) and never reaches the game process.
+signal. It lives in the launcher's OS credential store (DPAPI on Windows; on Linux the Secret
+Service, else a `0600` file that only the user can read, else memory only, M10-009) and never reaches
+the game process.
 
 ### 7.2 Join ticket — launcher to server, 60 seconds, single use
 
@@ -1083,9 +1084,9 @@ cargo-fuzz needs nightly and the project toolchain is pinned stable.
 4. **How long a layer start actually takes**, from the launcher's Play to the first QUIC connect —
    the interval the 60 s ticket lifetime must cover, and the one number that decides open question 3.
    Unmeasured. M5.
-5. **Refresh-token storage on Linux: M10-009.** Secret Service through a new dependency, or a `0600`
-   file under the config dir. Windows uses DPAPI. Owned by M10-009 (depends on M8-008, M10-002);
-   until it lands, Linux has no second storage story to invent here.
+5. **Refresh-token storage on Linux: resolved (M10-009).** The Secret Service where one answers,
+   chosen at each start; else a `0600` file under `$XDG_CONFIG_HOME/sixm`; else the launcher keeps
+   the session until it is closed. Windows uses DPAPI.
 6. **Event schema versioning.** A client and a server can run different versions of the same resource,
    so two schemas for one event name can be live at once. Is a version field in the envelope enough,
    or must the handshake exchange a schema digest per resource and refuse a mismatch? M6.

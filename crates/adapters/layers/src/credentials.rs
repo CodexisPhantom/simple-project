@@ -1,7 +1,9 @@
-//! The refresh token of a player, in the credential store of Windows (services.md §3).
+//! The refresh token of a player, where the system keeps secrets (services.md §3).
 //!
-//! Only programs of the same user can read it there, and it does not go to other computers. On
-//! other systems there is no store yet, and the player logs in again after each start (M10-009).
+//! That is the credential store of Windows, and on Linux the Secret Service or else a file that
+//! only the user can read (M10-009). Only programs of the same user get it from there, and it does
+//! not go to other computers. Where nothing can keep it safely, and on macOS, which is only for
+//! development, the player logs in again after each start.
 
 use std::io;
 
@@ -49,7 +51,7 @@ mod tests {
 
     /// In the real store of whoever runs the test, below an address that nobody has.
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn a_token_is_there_until_it_is_cleared() {
         let services =
             |name| SystemStore::new(&format!("https://{name}-{}.invalid", std::process::id()));
@@ -70,7 +72,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn without_a_store_nothing_is_kept() {
         let store = SystemStore::new("https://services.example.test");
         let kept = Kept {
