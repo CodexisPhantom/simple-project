@@ -32,6 +32,19 @@ use crate::digest::FileDigest;
 /// The schema of the manifest that this launcher reads.
 pub const MANIFEST_SCHEMA: u32 = 1;
 const LAYOUT: u8 = 1;
+/// The keys at the top of a manifest.
+const KEYS: [&str; 10] = [
+    "schema",
+    "channel",
+    "sequence",
+    "published",
+    "expires_at",
+    "notes_url",
+    "client",
+    "cef",
+    "pengvin",
+    "launcher",
+];
 
 /// The root keys of SixM.
 ///
@@ -273,6 +286,39 @@ pub struct Artifact {
     pub tested_layers: Vec<String>,
 }
 
+/// The client for PengVIn: three files that move together, so a channel has all of them or none.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PengvinClient {
+    /// Their version.
+    pub version: Version,
+    /// The oldest PengVIn that loads them.
+    #[serde(default)]
+    pub min_layer: Option<String>,
+    /// The layers they were tested with.
+    #[serde(default)]
+    pub tested_layers: Vec<String>,
+    /// The library that PengVIn loads.
+    pub library: ClientFile,
+    /// The program beside it.
+    pub helper: ClientFile,
+    /// The `mod.toml` of the package.
+    #[serde(rename = "mod")]
+    pub manifest: ClientFile,
+}
+
+/// One file of a client.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientFile {
+    /// Its name beside the manifest, without a folder.
+    pub file: String,
+    /// What it must hash to.
+    pub sha256: FileDigest,
+    /// Its length in bytes.
+    pub size: u64,
+}
+
 /// The launcher for one system.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -299,8 +345,10 @@ pub struct LauncherRelease {
 }
 
 /// What a channel offers.
+///
+/// A key at the top that a launcher does not know is skipped, so that a channel can offer more later.
+/// What an old launcher must not skip gets another `schema` (launcher.md §7.1).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Manifest {
     /// Version of the schema.
     pub schema: u32,
@@ -322,6 +370,9 @@ pub struct Manifest {
     /// The browser for the pages of resources.
     #[serde(default)]
     pub cef: Option<Artifact>,
+    /// The client for PengVIn.
+    #[serde(default)]
+    pub pengvin: Option<PengvinClient>,
     /// The launchers.
     pub launcher: LauncherRelease,
 }
@@ -345,9 +396,18 @@ impl Manifest {
         if schema != Some(MANIFEST_SCHEMA.into()) {
             return Err(ManifestError::Schema(schema));
         }
+        for key in table.keys().filter(|it| !KEYS.contains(&it.as_str())) {
+            tracing::warn!(
+                key,
+                "a part of the manifest that this launcher does not know"
+            );
+        }
         let manifest: Self = table.try_into()?;
         let artifacts = [Some(&manifest.client), manifest.cef.as_ref()];
         let files = artifacts.into_iter().flatten().map(|it| &it.file);
+        let pengvin = manifest.pengvin.iter();
+        let pengvin = pengvin.flat_map(|it| [&it.library, &it.helper, &it.manifest]);
+        let files = files.chain(pengvin.map(|it| &it.file));
         let launchers = manifest.launcher.platform.iter().map(|it| &it.file);
         let bad = files.chain(launchers).find(|it| !is_file_name(it)).cloned();
         match bad {

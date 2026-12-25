@@ -39,6 +39,10 @@ sudo systemctl start sixm-server
 The file holds your key, so only `root` can read it. Copy it to another computer and keep it where nobody else can
 read it.
 
+To restore it on a new computer, first follow [Install on Linux](install-linux.md#install) up to its firewall step, so
+that the user `sixm` is there to own the files. After the restore, [start](install-linux.md#start) the server as that
+page says, so that it also starts at boot.
+
 To restore it, stop the server and unpack:
 
 ```bash

@@ -5,12 +5,25 @@ use sixm_game_api::{EntityHandle, Heading, ModelKey, Vec3};
 
 use super::Invoker;
 use crate::build_data::{Slot, SlotArg};
-use crate::cell::{Cell, as_bool, as_entity, as_float, as_int, as_vector, float, int, vector};
+use crate::cell::{
+    Cell, MAX_CELLS, as_bool, as_entity, as_float, as_int, as_vector, float, int, vector,
+};
 use crate::error::{Error, Result};
 use crate::natives::Native;
 use crate::raw::Process;
 
 const FALSE: Cell = 0;
+
+/// Which calls of a slot are made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// The slot is asked for.
+    Asked,
+    /// This frame of holding the world, counted from 0.
+    Held(u64),
+    /// The world is not held any more.
+    Released,
+}
 
 /// What the names in the arguments of a slot stand for.
 #[derive(Clone, Copy, Debug, Default)]
@@ -21,6 +34,8 @@ pub struct SlotValues {
     pub minute: Cell,
     /// `@weather`.
     pub weather: Cell,
+    /// `@max_wanted`.
+    pub max_wanted: Cell,
 }
 
 impl<P: Process> Invoker<P> {
@@ -38,18 +53,58 @@ impl<P: Process> Invoker<P> {
         })
     }
 
-    /// Makes the calls that `slot` stands for, in the order of the build data.
-    pub fn fill_slot(&mut self, slot: Slot, values: SlotValues) -> Result<()> {
+    /// The most stars the police give at the moment.
+    pub fn max_wanted_level(&mut self) -> Result<i32> {
+        // SAFETY: it takes nothing.
+        unsafe { self.cells(Native::GetMaxWantedLevel, &[]) }.map(|[ret]| as_int(ret))
+    }
+
+    /// Hour and minute of the game's clock.
+    pub fn clock(&mut self) -> Result<(i32, i32)> {
+        // SAFETY: they take nothing.
+        let [hour] = unsafe { self.cells(Native::GetClockHours, &[]) }?;
+        // SAFETY: as above.
+        let [minute] = unsafe { self.cells(Native::GetClockMinutes, &[]) }?;
+        Ok((as_int(hour), as_int(minute)))
+    }
+
+    /// Makes the calls of `slot` that are due `when`, in the order of the build data.
+    pub fn fill_slot(&mut self, slot: Slot, values: SlotValues, when: When) -> Result<()> {
         for step in self.natives.slot(slot)?.iter() {
-            let args = step.args.iter().map(|arg| match *arg {
-                SlotArg::Literal(bits) => bits,
-                SlotArg::Hour => values.hour,
-                SlotArg::Minute => values.minute,
-                SlotArg::Weather => values.weather,
-            });
-            let args: Vec<Cell> = args.collect();
+            let is_due = match when {
+                When::Asked => !step.at_end,
+                When::Held(frame) => {
+                    step.every_frames > 0 && frame.is_multiple_of(step.every_frames)
+                }
+                When::Released => step.at_end,
+            };
+            if !is_due {
+                continue;
+            }
+            let mut ped = EntityHandle::default();
+            if step.args.contains(&SlotArg::Player) {
+                // There is nobody to do it to while the game loads.
+                let Some(player) = self.player_ped()? else {
+                    continue;
+                };
+                ped = player;
+            }
+            // Made in every frame, so nothing is allocated. The loader counted the cells.
+            let (mut args, mut len) = ([0; MAX_CELLS], 0);
+            for arg in &step.args {
+                let (cells, count) = match *arg {
+                    SlotArg::Literal(bits) => ([bits, 0], 1),
+                    SlotArg::Hour => ([values.hour, 0], 1),
+                    SlotArg::Minute => ([values.minute, 0], 1),
+                    SlotArg::Weather => ([values.weather, 0], 1),
+                    SlotArg::MaxWanted => ([values.max_wanted, 0], 1),
+                    SlotArg::Player => ([ped.a, ped.b], 2),
+                };
+                args[len..len + count].copy_from_slice(&cells[..count]);
+                len += count;
+            }
             // SAFETY: the build data has the arguments of this native, from the source it names.
-            unsafe { self.call_handler(slot.name(), step.handler, &args) }?;
+            unsafe { self.call_handler(slot.name(), step.handler, &args[..len]) }?;
         }
         Ok(())
     }

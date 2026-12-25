@@ -44,6 +44,10 @@ impl InputRouter for Hook {
     fn escape_down(&mut self) -> bool {
         self.0.input().is_down(Key::ESCAPE)
     }
+
+    fn is_captured(&mut self) -> bool {
+        self.0.input().captured()
+    }
 }
 
 /// The pages of the resources that run.

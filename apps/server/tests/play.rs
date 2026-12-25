@@ -188,6 +188,11 @@ fn players_see_each_other_move_and_leave() {
             .all(|it| it.play.session().is_none() && it.game.entity_count() == 1)
     });
     assert!(bob.is_over() && cat.is_over());
+    // Their own world is back.
+    for player in [&bob, &cat] {
+        let world = player.game.suppression();
+        assert_eq!((world.held, world.restored), (0, 1));
+    }
 }
 
 /// Says that it is there, and puts a ped beside the player.

@@ -14,7 +14,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use sixm_common::{Config, Role, logging, paths};
-use sixm_game_api::{Game, ModelKey, Player};
 use sixm_gta6::raw::Running;
 use sixm_gta6::{Gta6Game, Host, Invoker, SpawnMetrics, Spawner};
 use sixm_telemetry::metrics::Registry;
@@ -27,17 +26,17 @@ use crate::config::{self, HostConfig};
 use crate::crash;
 use crate::error::{Result, last_error};
 use crate::ffi;
+use crate::game;
 use crate::image;
 use crate::input::HookedInput;
 use crate::launch::{self, Launch, Pass, Report};
 use crate::present;
 use crate::profile;
 use crate::sampler;
-use crate::status::{ClientStatus, GameBuild, LoaderState, Phase};
-use crate::tick::{
-    self, Batch, ElectionConfig, FrameCost, Queue, TickReader, TickStats, Ticker, Watch, Work,
-};
-use crate::tour::{self, Tour};
+use crate::status::{ClientStatus, LoaderState, Phase};
+use crate::tick::{self, Batch, ElectionConfig, FrameCost, TickReader, TickStats, Ticker, Watch};
+use crate::work::GameWork;
+pub use crate::work::{FrameHook, MakeFrameHook, set_frame_hook};
 
 /// The single-instance mutex name (answers-A Q15, Kerosene's lesson).
 pub const INSTANCE_MUTEX: &str = "Local\\SixM.client";
@@ -47,14 +46,6 @@ pub const FAULT_ENV: &str = "SIXM_SPIKE_FAULT";
 static INSTANCE: AtomicIsize = AtomicIsize::new(0);
 static MUTEX_HANDLE: OnceLock<usize> = OnceLock::new();
 static AFTER_LOAD_HOOK: OnceLock<fn(&dyn Fn())> = OnceLock::new();
-static FRAME_HOOK: OnceLock<MakeFrameHook> = OnceLock::new();
-
-/// What the app does in every frame of the game, on its script thread.
-pub type FrameHook = Box<dyn FnMut() + Send>;
-
-/// Makes the [`FrameHook`] for a game, in which scripts may ask for the models given and no other.
-pub type MakeFrameHook = fn(&Registry, Arc<dyn Game>, Vec<ModelKey>) -> Option<FrameHook>;
-
 const FAULT_MODE_UNSET: u8 = 0;
 const FAULT_MODE_GAME: u8 = 1;
 const FAULT_MODE_DLLMAIN: u8 = 2;
@@ -89,12 +80,6 @@ const FAULT_ENV_WIDE: [u16; 17] = ascii_wide::<17>("SIXM_SPIKE_FAULT");
 /// Store the DLL's `HINSTANCE` for the worker (DllMain calls this before `CreateThread`).
 pub fn store_instance(module: windows_sys::Win32::Foundation::HMODULE) {
     INSTANCE.store(module, Ordering::Release);
-}
-
-/// Makes the [`FrameHook`] with `make`, once the game is ready. The app sets it before the worker
-/// starts.
-pub fn set_frame_hook(make: MakeFrameHook) {
-    let _ = FRAME_HOOK.set(make);
 }
 
 /// Register the spike hook the worker calls after the client reaches `in_game`.
@@ -314,106 +299,21 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
             return Ok(());
         }
     };
-    let build_id = match sixm_gta6::BuildId::compute(&parsed_image) {
-        Ok(build_id) => build_id,
-        Err(error) => {
-            tracing::error!(%error, "game build identity failed");
-            status.refuse_build(&error);
-            status.write()?;
-            guard.flush();
-            return Ok(());
-        }
-    };
-    let build_id_stem = build_id.stem();
-    tracing::info!(
-        module = %discovered.module_name,
-        size = discovered.size,
-        build_id = %build_id_stem,
-        timestamp = build_id.timestamp,
-        headers_sha256 = %build_id.headers_hex(),
-        codeview_guid = %build_id.guid_hex(),
-        codeview_age = build_id.age,
-        "game image found"
-    );
-    status.game_build = Some(GameBuild {
-        pe_timestamp: u64::from(build_id.timestamp),
-        image_hash: build_id.image_hash(),
-    });
-    status.set_phase(Phase::ImageFound);
-    status.write()?;
-
-    let adapter_config = sixm_gta6::Gta6Config {
-        build_data_dir: host_config.build_data_dir.clone(),
-    };
-    let build_data = match sixm_gta6::BuildData::load(&build_id, &adapter_config) {
-        Ok(build_data) => build_data,
-        Err(error) => {
-            tracing::error!(
-                build_id = %build_id_stem,
-                %error,
-                "game build is not supported; refusing to start"
-            );
-            status.refuse_build(&error);
-            status.write()?;
-            guard.flush();
-            return Ok(());
-        }
-    };
-
-    tracing::info!(
-        label = %build_data.label,
-        natives = build_data.natives.len(),
-        not_verified = build_data.unverified_natives(),
-        "build data loaded"
-    );
-
-    let scan_started = SystemClock.monotonic_us();
-    let bindings = match sixm_gta6::scan::scan(&parsed_image, &build_data.scan_params()) {
-        Ok(bindings) => bindings,
-        Err(error) => {
-            tracing::error!(%error, "native scan failed; refusing to start");
-            status.refuse_build(&error);
-            status.write()?;
-            guard.flush();
-            return Ok(());
-        }
-    };
-    let scan_elapsed_us = SystemClock
-        .monotonic_us()
-        .0
-        .saturating_sub(scan_started.0)
-        .max(0);
-    tracing::info!(
-        pdata_entries = parsed_image.pdata_entries(),
-        bound = bindings.len(),
-        expected = build_data.scan.expected_natives,
-        scan_ms = scan_elapsed_us as f64 / 1000.0,
-        "native scan complete"
-    );
-    // Whoever keeps build data is the one who compares builds.
-    if let Some(dir) = &host_config.build_data_dir {
-        let path = dir.join(sixm_gta6::natives::dump_name(&build_id_stem));
-        let dump = sixm_gta6::natives::dump(&build_data, &bindings, discovered.base as usize);
-        match std::fs::write(&path, dump) {
-            Ok(()) => tracing::info!(path = %path.display(), "natives written"),
-            Err(error) => tracing::warn!(path = %path.display(), %error, "natives not written"),
-        }
-    }
-    let natives = match sixm_gta6::Natives::resolve(&build_data, &bindings) {
-        Ok(natives) => {
-            let missing: Vec<_> = natives.missing().collect();
-            if !missing.is_empty() {
-                tracing::warn!(?missing, "natives this build does not have");
-            }
-            natives
-        }
-        Err(error) => {
-            tracing::error!(%error, "refusing to start");
-            status.refuse_build(&error);
-            status.write()?;
-            guard.flush();
-            return Ok(());
-        }
+    let found = game::recognise(
+        &parsed_image,
+        discovered.base as usize,
+        host_config.build_data_dir.as_deref(),
+        &mut status,
+    )?;
+    let Some(game::Game {
+        data: build_data,
+        stem: build_id_stem,
+        natives,
+    }) = found
+    else {
+        status.write()?;
+        guard.flush();
+        return Ok(());
     };
     guard.flush();
 
@@ -513,28 +413,12 @@ fn start_tick(
         frame: cost.clone(),
     };
     let spawner = Spawner::new(build, image, metrics, Arc::new(SystemClock));
-    let game = Arc::new(Gta6Game::new(
+    let game = Gta6Game::new(
         Invoker::new(Running, natives, &build.invoker),
         spawner,
         host,
-    ));
-    let models = build.models.values().flatten().copied().map(ModelKey);
-    let frame = FRAME_HOOK
-        .get()
-        .and_then(|make| make(registry, Arc::clone(&game) as _, models.collect()));
-    let work = GameWork {
-        game,
-        tour: std::env::var(tour::ENV).ok().and_then(|value| {
-            let models = tour::parse(&value);
-            if models.is_none() {
-                tracing::warn!(value, "{} is not two model keys", tour::ENV);
-            }
-            models.map(Tour::new)
-        }),
-        read_us: i64::MIN,
-        is_read_due: false,
-        frame,
-    };
+    );
+    let work = GameWork::new(game, registry, build);
     let budget = Duration::from_micros(build.invoker.call_budget_us);
     let ticker = Ticker::new(
         Box::new(carrier),
@@ -567,62 +451,6 @@ impl tick::Carrier for Carrier {
     unsafe fn thread(&self) -> i64 {
         // SAFETY: as above.
         unsafe { self.0.thread() }
-    }
-}
-
-/// What the client does in a tick: the frame of the app, and the state of the player in the log, as
-/// often as the server wants it.
-struct GameWork {
-    game: Arc<Gta6Game<Running>>,
-    /// The round through the world a developer asked for.
-    tour: Option<Tour>,
-    /// When the state was read last.
-    read_us: i64,
-    is_read_due: bool,
-    frame: Option<FrameHook>,
-}
-
-impl Work for GameWork {
-    unsafe fn begin(&mut self, _: TickStats) {
-        /// 30 Hz.
-        const READ_EVERY_US: i64 = 33_333;
-        // SAFETY: the caller is in the detour of the carrier, on the elected thread.
-        unsafe { self.game.enter() };
-        // Outside the budget of the queues: it is the client, and what it asks for waits in them.
-        if let Some(frame) = &mut self.frame {
-            frame();
-        }
-        let now = SystemClock.monotonic_us().0;
-        self.is_read_due |= now.saturating_sub(self.read_us) >= READ_EVERY_US;
-    }
-
-    fn waiting(&self, queue: Queue) -> usize {
-        match queue {
-            Queue::StateReads => usize::from(self.is_read_due),
-            Queue::Polls => self.game.waiting_spawns(),
-            Queue::Deletes => self.game.waiting_deletes(),
-        }
-    }
-
-    fn run_next(&mut self, queue: Queue) {
-        match queue {
-            Queue::StateReads => {}
-            Queue::Polls => return self.game.step_spawn(),
-            Queue::Deletes => return self.game.step_delete(),
-        }
-        self.is_read_due = false;
-        self.read_us = SystemClock.monotonic_us().0;
-        match Player::state(&*self.game) {
-            Ok(state) => tracing::debug!(?state, "local player"),
-            Err(error) => tracing::debug!(%error, "no local player"),
-        }
-        if let Some(tour) = &mut self.tour {
-            tour.step(&*self.game, &*self.game, self.read_us);
-        }
-    }
-
-    fn end(&mut self) {
-        self.game.leave();
     }
 }
 

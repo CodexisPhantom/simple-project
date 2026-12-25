@@ -44,6 +44,7 @@ operator names explicitly in config; a resource can never name a path outside it
 | Package | Layer | Owns | Milestone |
 |---|---|---|---|
 | `sixm-client` | app | DLL entry; wires host + gta6 + client-core | M1/M2 |
+| `sixm-client-pengvin` | app | the same as a mod of PengVIn, a native Linux library ([ADR-0042](decisions/0042-native-client-for-pengvin.md)) | #505 |
 | `sixm-server` | app | server binary, no game code | M3 |
 | `sixm-bot` | app | headless client with a fake game | M3 |
 | `sixm-launcher` | app | layer detection, install, connect | M5 |

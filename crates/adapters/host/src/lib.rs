@@ -1,4 +1,5 @@
-//! The adapter that enters the game process through a compatibility layer.
+//! The adapter that enters the game process through a compatibility layer, or is loaded by PengVIn,
+//! which runs the game natively on Linux.
 //!
 //! # Owns
 //! `DllMain` plumbing, the worker thread, host profiles per layer, image discovery, the detour
@@ -13,14 +14,15 @@
 //! `sixm-common` (logging setup), `sixm-telemetry` (paths and the crash-record formatter),
 //! `sixm-layers` (layer data for the host profiles), `sixm-ui` (composite frame and frame-source
 //! types for the present hook), `retour` for the detours, `windows-sys` for the Win32
-//! calls and `windows` for the D3D12/DXGI COM interfaces in the present hook. Only `tick`
-//! and `tour` work without Windows, so that their tests run everywhere.
+//! calls and `windows` for the D3D12/DXGI COM interfaces in the present hook. `tick`, `tour`,
+//! `status` and `launch` work without Windows, so that their tests run everywhere; `pengvin` is for
+//! Linux.
 //!
 //! # Entry points
 //! `attach::worker_thread` (spawned by `sixm-client`'s `DllMain`), `attach::fault_mode`,
 //! `crash::arm_crash_handling`, `crash::loader_window::{enter, exit, is_inside}`,
 //! `crash::raise_access_violation`, `detour::install`,
-//! `image::{discover, select_candidate}`,
+//! `image::{discover, select_candidate}`, `pengvin::entry` (from `sixm-client-pengvin`),
 //! `input::{install, capture, release, captured, subscribe, producer}`,
 //! `present::{attach_frame_source, game_adapter, set_overlay_visible}`, `profile::{HostProfile, detect, active}` and
 //! `status::{ClientStatus, Phase, LoaderState}`. The spike modules are behind the default-on
@@ -40,6 +42,11 @@ pub mod error;
 mod event_queue;
 #[cfg(all(windows, feature = "spike"))]
 mod ffi;
+#[cfg(all(
+    any(windows, all(target_os = "linux", target_arch = "x86_64")),
+    feature = "spike"
+))]
+mod game;
 #[cfg(feature = "spike")]
 pub mod image;
 #[cfg(all(windows, feature = "spike"))]
@@ -48,6 +55,8 @@ pub mod input;
 pub mod launch;
 #[cfg(all(windows, feature = "spike"))]
 pub mod metrics;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "spike"))]
+pub mod pengvin;
 #[cfg(all(windows, feature = "spike"))]
 pub mod present;
 #[cfg(windows)]
@@ -60,6 +69,11 @@ pub mod status;
 pub mod tick;
 #[cfg(feature = "spike")]
 pub mod tour;
+#[cfg(all(
+    any(windows, all(target_os = "linux", target_arch = "x86_64")),
+    feature = "spike"
+))]
+mod work;
 
 #[cfg(feature = "spike")]
 pub use error::{Error, Result};

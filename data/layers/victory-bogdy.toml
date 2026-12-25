@@ -40,3 +40,11 @@ host_name_window = false
 
 [support]
 state = "supported"
+
+# On Linux linux/play.sh takes the folder of the game. Its env_amd.sh drops BOGDY_ variables that
+# scripts/engine-switches.txt does not name; BOGDY_MODS_DIR and BOGDY_NO_MODS are in it.
+[linux]
+script = "linux/play.sh"
+args = ["{game_dir}"]
+folders = [{ kind = "exe_dir", suffix = "mods" }]
+install_folder = { kind = "exe_dir", suffix = "mods" }

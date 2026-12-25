@@ -1,0 +1,26 @@
+[package]
+name = "sixm-client-pengvin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+# `rlib` too, so that `cargo test` builds the library that the test loads.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+sixm-host = { path = "../../crates/adapters/host", version = "0.1.0", default-features = false, features = ["spike"] }
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
+libloading = { workspace = true }
+sixm-game-api = { path = "../../crates/core/game-api", version = "0.1.0" }
+sixm-gta6 = { path = "../../crates/adapters/gta6", version = "0.1.0" }
+sixm-layers = { path = "../../crates/adapters/layers", version = "0.1.0" }
+
+[lints]
+workspace = true

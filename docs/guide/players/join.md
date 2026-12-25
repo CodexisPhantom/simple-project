@@ -27,6 +27,14 @@ The launcher shows the way, step by step:
 **Cancel** stops it. When you are on a server and choose another, the launcher asks to close the game and start it
 again.
 
+## The world on a server
+
+On a server, SixM holds off the game's own people, traffic and police, and sets the server's time and weather. When
+you leave, the police, the clock and the weather are the game's own again.
+
+The game can still save by itself while you are on a server, with the server's time and weather in it, and its story
+can still start. None of this was tried in the game yet, so **make a copy of your saves before you join a server**.
+
 ## Your name as a guest
 
 Without a name you are called "Player". To choose one, open [Settings](settings.md) and write it under **Your name as
@@ -35,8 +43,8 @@ a guest**. A server that knows your account does not use this name.
 ## When a menu keeps your keyboard
 
 A server can show menus over the game, and a menu can take your keyboard and mouse. Hold Escape for 2 seconds to
-give them back to the game. A short press of Escape goes to the menu. Menus of servers were not tried in the game
-yet.
+give them back to the game. A short press of Escape goes to the menu. Going to another program gives them back too.
+Menus of servers were not tried in the game yet.
 
 ## When it does not work
 

@@ -5,7 +5,7 @@
 
 mod calls;
 
-pub use calls::SlotValues;
+pub use calls::{SlotValues, When};
 
 use crate::build_data::InvokerData;
 use crate::cell::{Cell, MAX_CELLS};

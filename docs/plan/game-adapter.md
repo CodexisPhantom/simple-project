@@ -392,16 +392,15 @@ front_right = "to measure"
 rear_left = "to measure"
 rear_right = "to measure"
 
-[suppression]                         # §14.1; capability slots, native name/id per slot is "to measure"
-ambient_peds = "to measure"
-ambient_traffic = "to measure"
-wanted_level = "to measure"
-story_triggers = "to measure"
+[suppression]                         # §14.1; each call says how often it is made
+ambient_peds = [{ native = "SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 }]
+wanted_level = [{ native = "CLEAR_PLAYER_WANTED_LEVEL", args = ["@player"], every_frames = 1 }]
+story_triggers = "to measure"         # shortened: the file has more calls per slot
 autosave = "to measure"
 
 [environment]                         # §14.1; server sets these, client applies them
 set_time_of_day = [{ native = "SET_CLOCK_TIME", args = ["@hour", "@minute", 0, 0] }]
-set_weather = [{ native = "SET_WEATHER_TYPE", args = ["@weather", 1, 1, 1, 0, 1, 0] }]
+set_weather = [{ native = "SET_WEATHER_TYPE", args = ["@weather", 1, 1, 1, 0, 1, 0], every_frames = 30 }]
 
 [weather]                             # index on the wire (networking.md §4.1) = what the native takes
 0 = "0x614A1F91"                      # sunny, and ten more
@@ -424,8 +423,12 @@ turns a wrong argument list into a logged error instead of a crash in game code
 The keys of `[suppression]` and `[environment]` are *capability slots*: each names what SixM needs to
 control. Its value is `"to measure"` until somebody knows how, and else the list of calls that do it, in
 their order. A call names a `[natives]` entry and gives every argument cell: a number (`0x` and digits for
-bits, so `0` is also `false` and `0.0`), or a value of the slot: `@hour` and `@minute` in
-`set_time_of_day`, `@weather` in `set_weather`. The cells must be as many as the native takes, and a slot
+bits, so `0` is also `false` and `0.0`), `@player` (the local ped, two cells), or a value of the slot:
+`@hour` and `@minute` in `set_time_of_day`, `@weather` in `set_weather`, `@max_wanted` (the wanted cap the
+game had before) in `wanted_level`. `every_frames` says how often the
+call is made while the world is held (§14.1), and `at_end = true` makes it once when it is let go instead,
+and at no other time. Every `[suppression]` call has one of the two; an `[environment]` call with neither is
+made only when the server asks. The cells must be as many as the native takes, and a slot
 of which one native is not in the image is not there at all. `[weather]` has 32-bit hashes of the game's
 names. `[limits]` values are ceilings
 measured in game; the server's interest N (`n_ped`/`n_vehicle`) is chosen at or below them by the
@@ -627,7 +630,8 @@ Budget: the fast path is one atomic plus one original call, target ≤ 1 µs per
 `call_budget_us` = 500 µs of the 1 ms frame budget, and the remaining ~500 µs are left to the game
 because the carrier runs *on* the game's script thread: our time is its time. Items that do not fit
 wait one frame. Order inside a frame is fixed: state reads, then spawn/delete polls, then deletes
-(critical), so a busy spawn never starves snapshot reads.
+(critical), so a busy spawn never starves snapshot reads. The first poll holds the single-player world
+off (§14.1), when it was asked for in this tick.
 
 `sixm-host::tick::Batch` keeps to this: it looks at the clock before each item, never stops one that has
 begun, and warns once when a queue was not finished for 60 ticks in a row. The items stay with
@@ -669,7 +673,7 @@ refuse, and no method takes a native id.
 | Trait | Game concept | Shape |
 |---|---|---|
 | `Game` | The running game: entry to everything else | `world()`, `player()`, `input()`, `camera()`, `tick()`, `frame()` |
-| `World` | The world around the local player: entity lookup, model availability, entity creation, single-player suppression, environment | `entity(handle)`, `ped(handle)`, `vehicle(handle)`, `request_model`, `spawn_ped`, `spawn_vehicle`, `delete`, `suppress_single_player_state`, `set_time_of_day`, `set_weather` |
+| `World` | The world around the local player: entity lookup, model availability, entity creation, single-player suppression, environment | `entity(handle)`, `ped(handle)`, `vehicle(handle)`, `request_model`, `spawn_ped`, `spawn_vehicle`, `delete`, `suppress_single_player_state`, `set_time_of_day`, `set_weather`, `restore_single_player_state` |
 | `Entity` | Anything with a position and a handle | `handle`, `exists`, `position`, `heading`, `set_position`, `set_heading`, `speed`, `velocity`, `health`, `set_health`, `is_dead` |
 | `Ped` | A character | `is_in_vehicle`, `vehicle`, `seat`, `movement`, `animation`, `put_in_vehicle` |
 | `Vehicle` | A drivable entity | `driver`, `occupant(seat)`, `seat_count` |
@@ -858,33 +862,46 @@ suppressed, and the in-game clock and weather are set from the server's `Environ
 
 | System | Required effect while connected | `[suppression]` / `[environment]` slot | Confidence |
 |---|---|---|---|
-| Ambient peds | none spawn within the streamed area; existing ones are removed | `ambient_peds` | `to measure` |
-| Ambient traffic | no ambient vehicles spawn; parked vehicles are the server's (§7.6 networking) | `ambient_traffic` | `to measure` |
-| Wanted level | level is 0 and cannot rise from local simulation | `wanted_level` | `to measure` |
+| Ambient peds | none spawn within the streamed area; existing ones are removed | `ambient_peds` | `reference`; nothing removes the existing ones |
+| Ambient traffic | no ambient vehicles spawn; parked vehicles are the server's (§7.6 networking) | `ambient_traffic` | `reference`; nothing removes the existing ones |
+| Wanted level | level is 0 and cannot rise from local simulation | `wanted_level` | `reference` |
 | Story / mission triggers | no story mission, cutscene trigger or phone mission starts from local state | `story_triggers` | `to measure` |
 | Autosave | the game writes no single-player save while connected | `autosave` | `to measure` |
 | Time of day | server `minute_of_day` applied, then local advancement by the server rate | `set_time_of_day` | `reference` |
 | Weather | server weather index applied | `set_weather` + `[weather]` | `reference` |
 
-No native name, id, argument cells or call frequency is asserted for any row. Each slot becomes a
-`[natives.<NAME>]` entry with a cited source only after measurement, exactly like §7.3's rows; until
-then the loader's `to measure` rule (§7.1) keeps every one of them out of a native call, and the
-trait methods of §11 return `Error::NotInBuild { native }` naming the *slot*.
+The calls of the slots that are not `to measure` are copied from ViceHook at f1c765b7 (§7.3's rules:
+`[natives]` entries with their source); none was run by us. The other two stay out of any native call:
+
+- `story_triggers`: no native is known to do it. ViceHook's `SET_MISSION_FLAG` had no visible effect
+  (`docs/research/peds-blips-mission-flag.md`), and its `flow stop` calls a function of a script program,
+  which the invoker cannot do.
+- `autosave`: ViceHook holds the game's saves by detouring the natives its scripts call for them, and the
+  pause menu's Save (`src/trace.cpp`). No call of ours holds a save. **So the game may write its autosave
+  while connected, with what the server set in it.** SixM writes no save and calls no save native.
 
 **Ordering and failure behaviour.**
 
-- Suppression is applied on the elected tick after admission and **before** the first remote entity
-  is spawned into the area, so ambient entities are never mistaken for (or counted with) remote ones.
-  It is re-applied after any loading-screen transition the spike shows to reset it.
+- `suppress_single_player_state` is called in every frame while connected, from admission on and
+  **before** the first remote entity is spawned into the area, so ambient entities are never mistaken
+  for (or counted with) remote ones (`ClientFrame::advance`). The calls are then made in the tick's polls.
+  A call that lasts is made again every `every_frames`, so a loading screen that resets it is caught up.
+- When a session ends, also by a lost connection, `restore_single_player_state` is called once
+  (`Play::frame`). The `at_end` calls then set what lasts as it was: the wanted cap and the clock are read
+  before they are first set, and set again with that value (a cap of 0 is taken for none and becomes 5
+  stars, as ViceMenu does it); the weather cycle is released. What cannot be read back is not set at all.
+  The densities are the game's again by themselves. The calls need a tick: a game that ends before the
+  next one keeps nothing of them, and they are not part of a save that SixM writes.
 - `set_time_of_day` is called again each time the client's clock moves to another minute, so the game's
   clock is not stopped. `set_weather` is called when the server's weather changes, and the game keeps what
-  it was given (ViceHook `docs/cookbook.md`, at f1c765b7); whether its scripts take it back is for the
-  first run in the game.
-- If a slot is still `to measure`, the call is a logged no-op per session (once, not per tick) and
-  `TickStats` carries a suppression-unavailable flag the dev overlay shows. A silent mixed world is
-  the failure this avoids: degraded is visible. Whether a session may *start* with suppression
-  unmeasured is the spike's decision to recommend (open question 14); v1 ships the no-op only behind
-  that flag until M2-022 measures the slots.
+  it was given (ViceHook `docs/cookbook.md`, at f1c765b7). Its scripts may take it back, so it is also
+  given again every `every_frames` while the world is held; whether that is needed is for the first run in
+  the game.
+- While a slot is `to measure`, the call holds the others and returns `NotInBuild` with the first such
+  slot, which the client logs once per session and keeps as `ClientFrame::suppression_unavailable`.
+  `TickStats` is to carry that flag and the dev overlay is to show it (neither does yet). A silent mixed
+  world is the failure this avoids: degraded is visible. Whether a session may *start* with suppression unmeasured is the spike's decision to
+  recommend (open question 14).
 - Cost is unmeasured by construction: the spike records native-call count and per-call cost for each
   row, and §10's frame budget (`call_budget_us` = 500 µs) is re-derived from that number.
 
@@ -912,9 +929,8 @@ spike 9). Placement: `sixm-host::input`, function detours through the same detou
   the only owner of that queue (routing detail in [ui.md](ui.md)).
   A full queue drops its oldest event and counts it, so that a key that was let go still arrives.
 - `sixm-host::input::HookedInput` is the `Input` of the core. It is the UI sink from `capture()` to
-  `release()`, and refuses to capture when the detours are not in. Nobody puts events into the queue
-  yet: whether they come from the window messages or from our own polling follows from the raw-input
-  verdict below.
+  `release()`, and refuses to capture when the detours are not in. The events come from the messages
+  of the game's window (below).
 - On release, keys we swallowed are not replayed: the game reads current hardware state, so nothing
   has to be un-swallowed. Releasing on UI close, on resource stop, and on connection loss is
   mandatory; a captured input with no UI is a bug we assert against in the in-game checks.
@@ -931,24 +947,46 @@ Implemented in `sixm-host::input` (`crates/adapters/host/src/input.rs`) and
 - **Capture list (API detours):** `GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState`
   (`user32.dll`) and `XInputGetState` (`xinput1_4.dll`), with `XInputGetStateEx` (export number 100
   of that DLL, added for Kelvaroq, #504). While captured they return "up" to the
-  game: `0` for the key-state calls, a zeroed 256-byte array for `GetKeyboardState`, and
-  `ERROR_SUCCESS` with a neutral `XINPUT_STATE` for `XInputGetState`; the game sees no input and the
-  captured path never calls the original or takes a lock. Our own polling uses
+  game: `0` for the key-state calls, a zeroed 256-byte array for `GetKeyboardState`, and for the pads
+  `ERROR_SUCCESS` with a neutral `XINPUT_STATE` where the game's last uncaptured read of that index
+  found one, else `ERROR_DEVICE_NOT_CONNECTED`, so that no pad appears or vanishes with a page. The
+  game sees no input and the captured path never calls the original or takes a lock. Our own polling uses
   `poll_real_async_key_state`, `poll_real_key_state`, `poll_real_keyboard_state` and
   `poll_real_xinput_state`, which call the trampolines and return the real state. Detours go
   through `detour::Detour` (ADR-0023).
-- **Raw-input verdict:** `to measure` in-game. Diagnostic mode `SIXM_SPIKE_INPUT_DIAG=1` logs every
+- **Past the polls** (`sixm-host::input::window`, #504). By their sources Clancy, VIctory Bogdy and
+  Kelvaroq take the movement of the mouse from raw input, its buttons and wheel from the messages of
+  their window, and lock the system's pointer. While captured:
+  - `GetRawInputData` and `GetRawInputBuffer`: movement, wheel and presses are taken out of the record
+    that was read. Releases, other devices, size queries and errors stay.
+  - `DispatchMessageW`, only for the window of the game's swap chain: button downs, double clicks, both
+    wheels, `WM_KEYDOWN`, `WM_CHAR` and `WM_MOUSEMOVE` are dropped. What the UI needs is read first.
+    Releases, system keys (Alt+F4, Alt+Tab), focus, size, close and `WM_INPUT` pass, and so does
+    everything of other windows, such as a message box of the layer.
+  - `ClipCursor` with a rectangle and `SetCursorPos` answer success and do nothing; `GetCursorPos`
+    answers the held place, which a `SetCursorPos` moves. This goes to every caller in the process but
+    us, a window of the layer included. The pointer is unlocked at the capture and put back at the held
+    place before the capture ends, unless the player is in another program. VIctory Bogdy reads its
+    look from the pointer when its raw look hook is not in (`bogdy-hle` `modules/gameinput/mnk.rs`,
+    `recenter`); it then sees no movement. Kelvaroq uses `GetCursorInfo` only for whether the pointer
+    shows, and none of the three uses `GetPhysicalCursorPos`, so neither is detoured.
+  - The UI's pointer moves by the differences of `WM_MOUSEMOVE`. It starts in the middle, as the
+    system's pointer does in a game that holds it there, and stops where that one meets the edge of the
+    screen. Raw input is not fed to the UI.
+  - If one of these detours, or one of the polls', cannot be put in, capture is unavailable as a whole.
+- **Lost focus:** the present hook gives the input back once the game's window is not the one in front,
+  and the page loses its focus (`ui:focus_lost`, `revoked`). The messages that tell of a lost focus are
+  sent, not dispatched, so a game that presents no frame while in the background keeps the capture until
+  its next one.
+- **Raw-input verdict** (spike 9, before the above): `to measure` in-game. Diagnostic mode `SIXM_SPIKE_INPUT_DIAG=1` logs every
   distinct `(api, caller module, caller RVA)` once, using fixed-size lock-free seen sets, for the
-  four poll APIs and for diagnostic-only detours on `RegisterRawInputDevices`, `GetRawInputData`
-  and `GetRawInputBuffer`. Release logs `input api enumeration summary` with `apis_seen`,
-  `raw_input_sites` and `raw_input_seen`. The local harness installed all seven detours and logged
-  the calling exe and RVAs (for example `GetAsyncKeyState caller_rva=0x15af`), and a null
-  `RegisterRawInputDevices` probe logged `raw_input=true`; no game process was run, so whether the
-  game reads `WM_INPUT` stays `to measure`. If the in-game run shows any of the three raw-input
-  APIs, the recommendation is a low-level hook plus `RIDEV` removal on capture (M2 work, not built
-  here).
+  poll APIs, the two raw-input reads and a diagnostic-only detour on `RegisterRawInputDevices`.
+  Release logs `input api enumeration summary` with `apis_seen`, `raw_input_sites` and
+  `raw_input_seen`. The local harness logged the calling exe and RVAs (for example
+  `GetAsyncKeyState caller_rva=0x15af`), and a null `RegisterRawInputDevices` probe logged
+  `raw_input=true`; no game process was run.
 - **Release triggers:** `ui_close` (including a dropped UI `Subscription`, the killed-UI fault
-  path), `resource_stop`, `connection_loss` and `process_shutdown`
+  path), `resource_stop`, `connection_loss`, `focus_lost` and `process_shutdown`
   (`DllMain(DLL_PROCESS_DETACH)` clears the capture atomic lock-free). `release(trigger)` is
   idempotent and logs `input capture released trigger="<name>"`; the `DllMain` detach path cannot
   log under the loader lock. Releasing does not replay swallowed keys; the game reads current
@@ -965,7 +1003,8 @@ Implemented in `sixm-host::input` (`crates/adapters/host/src/input.rs`) and
   diagnostic seen-set/module lookup tests.
 - **Pending in-game checks:** 100 capture/release iterations with no key left swallowed, the in-game
   enumeration (`SIXM_SPIKE_INPUT_DIAG=1`) with caller module/RVA and the `WM_INPUT` verdict, and
-  the forced UI-kill log on the game process. The local fault-path check exercised the same state
+  the forced UI-kill log on the game process; with no pad plugged in, no pad prompt and no pause when a
+  page opens or closes. The local fault-path check exercised the same state
   transition and `ui_close` log line without the game.
 
 ## 16. Present hook placement
@@ -1283,6 +1322,8 @@ pub trait World: Send + Sync {
     /// `Error::NotInBuild` until the [environment] slots are measured (M2-023).
     fn set_time_of_day(&self, minute_of_day: u16) -> Result<()>;
     fn set_weather(&self, weather_index: u16) -> Result<()>;
+    /// §14.1: at the end of a session, gives back what the three above took.
+    fn restore_single_player_state(&self);
 }
 
 pub trait Entity: Send + Sync {
@@ -1551,11 +1592,10 @@ Each step is one or two issues of size S or M.
     available/inspected; its loader and mods path are `to measure`. R12 is carried to M10-004, which
     records the inspected-release verdict and resolves the V1.3/V1.4 build rather than shipping a
     VIctory host profile now.
-14. Which natives suppress ambient peds/traffic, wanted level, story triggers and autosave (§14.1),
-    how often must each be called to hold the effect, and does the effect survive loading screens?
-    All five `[suppression]` slots are `to measure`; no native is asserted. Depends on
-    [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md) and M2-022. If a row cannot be held inside the frame budget, §14.1's visible-degraded
-    flag is the v1 behaviour for that row until a cheaper native is found.
+14. Suppression (§14.1): peds, traffic and the wanted level have calls from ViceHook f1c765b7, none run
+    by us. Open: whether they hold, what they cost, whether they survive a loading screen, how to remove
+    what was there before, and how to hold story triggers and the autosave, for which no native is known.
+    [M1-014](issues/M1-014-suppression-and-environment-natives-discovery.md) and M2-022.
 15. Time of day and weather: the natives are in the build data from ViceHook f1c765b7
     (`SET_CLOCK_TIME`, `SET_WEATHER_TYPE` with a hash of the weather's name, so `Environment.weather` is
     an index into `[weather]`), and none was run by us. Open: that the sky matches in the game, and

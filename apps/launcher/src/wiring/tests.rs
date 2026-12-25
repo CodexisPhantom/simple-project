@@ -504,17 +504,31 @@ fn with_server_as(
     server: Server,
     program: Option<PathBuf>,
 ) -> (Rc<Shell>, Arc<Server>) {
+    let places = Places {
+        program,
+        ..places(folder)
+    };
+    let (shell, server) = served(app, places, server);
+    shell.look_into(layer(folder));
+    shell.finish_jobs();
+    find_game(app, &shell, folder);
+    (shell, server)
+}
+
+/// The window of a launcher at these places that asks this server.
+fn served(app: &App, places: Places, server: Server) -> (Rc<Shell>, Arc<Server>) {
     struct Shared(Arc<Server>);
     impl UpdateSource for Shared {
         fn open(&self, channel: Channel, name: &str) -> std::io::Result<Body> {
             self.0.open(channel, name)
         }
     }
-    let root = layer(folder);
     let server = Arc::new(server);
     let updates = Updates {
         source: Box::new(Shared(Arc::clone(&server))),
         anchors: vec![server::anchor()],
+        // PengVIn's client is for this one, whatever runs the test.
+        processor: "x86_64",
         turn: Mutex::default(),
         begin: |swap| {
             let folder = swap.staged.parent().expect("a folder");
@@ -522,15 +536,10 @@ fn with_server_as(
         },
     };
     let places = Places {
-        program,
         updates: Some(Arc::new(updates)),
-        ..places(folder)
+        ..places
     };
-    let shell = Shell::new(app, places);
-    shell.look_into(root);
-    shell.finish_jobs();
-    find_game(app, &shell, folder);
-    (shell, server)
+    (Shell::new(app, places), server)
 }
 
 fn client(shell: &Shell) -> PathBuf {
@@ -924,6 +933,330 @@ fn a_trip_from_the_button_to_the_server_and_back() {
     assert_eq!(app.get_screen(), Screen::Home);
 }
 
+/// As on Linux: the layer starts through its script, and what the client reads and writes is in the
+/// Proton prefix that the script names. The script and `umu-run` are stand-ins.
+#[cfg(unix)]
+#[test]
+fn a_trip_under_proton_goes_through_the_script_and_the_prefix() {
+    let _turn = TURN.lock();
+    let folder = folder("proton");
+    let root = folder.join("clancy");
+    for name in [
+        "bin/clancy.exe",
+        "linux/run.sh",
+        "../tools/umu-run",
+        "../proton/proton",
+    ] {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().expect("a folder")).expect("folders");
+        fs::write(file, "").expect("a file");
+    }
+    let prefix = folder.join("prefix");
+    let script = r#"prefix="$PWD/../prefix"
+if [ "$1" = --print-env ]; then
+  [ -d "$prefix" ] || { echo 'error: run linux/setup.sh first' >&2; exit 1; }
+  echo "PROTONPATH:   $PWD/../proton"; echo "WINEPREFIX:   $prefix"; exit 0
+fi
+echo "$@ ${SIXM_LAUNCH-}" > called; while [ -e called ]; do sleep 0.02; done"#;
+    fs::write(root.join("linux/run.sh"), script).expect("a script");
+
+    let (app, _window) = open();
+    let mut places = places(&folder);
+    places.environment.local_appdata = PathBuf::new();
+    let tools = format!("{}:/usr/bin:/bin", folder.join("tools").display());
+    places
+        .environment
+        .variables
+        .insert("PATH".to_owned(), tools);
+    let shell = Shell::new(&app, places);
+    shell.look_into(root.clone());
+    shell.finish_jobs();
+    let install = shell.in_use().expect("a layer").2.install;
+    assert_eq!(install, root.join("mods"), "no prefix is needed for this");
+    fs::create_dir_all(&install).expect("folders");
+    let client = install.join("sixm-client.dll");
+    fs::write(&client, common::dll("SixM", "0.1.0")).expect("a file");
+    let game = find_game(&app, &shell, &folder);
+
+    app.invoke_connect("play.example.net:7".into());
+    shell.finish_jobs();
+    let trouble = app.get_trouble();
+    assert_eq!(trouble.problem, Problem::LayerNotSetUp);
+    assert!(
+        trouble.details.contains("run linux/setup.sh"),
+        "{}",
+        trouble.details
+    );
+
+    fs::create_dir_all(prefix.join("pfx/drive_c/users/steamuser")).expect("folders");
+    app.set_trouble(Trouble::default());
+    app.invoke_connect("play.example.net:7".into());
+    wait(&shell, "the start", |app| app.get_trip().leg == Leg::Client);
+    let called = root.join("called");
+    wait(&shell, "the call", |_| {
+        fs::read_to_string(&called).is_ok_and(|it| it.ends_with('\n'))
+    });
+    let call = fs::read_to_string(&called).expect("a file");
+    assert_eq!(
+        call,
+        format!("--no-tail {} \n", game.display()),
+        "and no launch file"
+    );
+
+    let data = shell.client_data();
+    assert!(
+        data.ends_with("pfx/drive_c/users/steamuser/AppData/Local/SixM"),
+        "{data:?}"
+    );
+    assert!(data.join("launch/pending.json").is_file());
+    assert!(data.join("config.toml").is_file());
+    let request = fs::read_to_string(data.join("launch/pending.json")).expect("a file");
+    let request: serde_json::Value = serde_json::from_str(&request).expect("JSON");
+    // The client names the file as Wine does, and is another process than the script.
+    let status = serde_json::json!({
+        "schema": 1, "phase": "in_game", "loader_state": "initialised", "pid": 40,
+        "launch_nonce": request["nonce"], "written_unix_ms": 1,
+        // The script has followed the links to its folder, and so has the client.
+        "dll_path": format!("Z:{}", fs::canonicalize(&client).expect("a file").display())
+            .replace('/', "\\"),
+        "dll_version": "0.1.0",
+        "host_profile": "clancy", "protocol_version": 1, "server_state": "connected",
+    });
+    fs::create_dir_all(data.join("status")).expect("a folder");
+    fs::write(data.join("status/sixm-client.json"), status.to_string()).expect("a file");
+    wait(&shell, "the arrival", |app| {
+        app.get_trip().leg == Leg::Arrived
+    });
+
+    fs::remove_file(&called).expect("a file");
+    wait(&shell, "the end", |app| !app.get_is_travelling());
+    assert_eq!(app.get_trouble().problem, Problem::None);
+}
+
+/// A layer without a Linux version says so, and gets nothing.
+#[test]
+fn a_layer_of_windows_alone_says_so() {
+    let folder = folder("windows-only");
+    let root = folder.join("kelvaroq");
+    for name in ["kelvaroq-cli.exe", "native/kelvaroq-engine.exe"] {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().expect("a folder")).expect("folders");
+        fs::write(file, "").expect("a file");
+    }
+    let (app, _window) = open();
+    let mut places = places(&folder);
+    places.environment.local_appdata = PathBuf::new();
+    let shell = Shell::new(&app, places);
+    shell.look_into(root);
+    shell.finish_jobs();
+    app.invoke_connect("play.example.net".into());
+    assert_eq!(app.get_trouble().problem, Problem::NoLinuxVersion);
+}
+
+/// A launcher on Linux with PengVIn in the home folder, whose program is `script`, and a server that
+/// offers its mod package.
+#[cfg(unix)]
+fn with_pengvin(app: &App, folder: &Path, script: &str, manifest: &str) -> (Rc<Shell>, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = folder.join("home/.local/share/PengVIn");
+    fs::create_dir_all(root.join("current")).expect("folders");
+    fs::create_dir_all(root.join("versions")).expect("folders");
+    let program = root.join("current/pengvin");
+    fs::write(&program, script).expect("a script");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("may run");
+
+    let mut places = places(folder);
+    places.environment.local_appdata = PathBuf::new();
+    let home = folder.join("home").to_string_lossy().into_owned();
+    places.environment.variables.insert("HOME".to_owned(), home);
+    let files = [b"a library".to_vec(), b"a helper".to_vec(), manifest.into()];
+    let server = Server::default();
+    *server.pengvin.lock().expect("no panic") = Some(("0.3.0", files));
+    server.offer(1, ("0.1.0", b"the client of Windows"), None);
+    let (shell, _server) = served(app, places, server);
+    shell.look_into(root.clone());
+    shell.finish_jobs();
+    (shell, root)
+}
+
+/// PengVIn takes the mod package, three files, and is started as it starts itself. Its program is a
+/// stand-in script.
+#[cfg(unix)]
+#[test]
+fn pengvin_gets_its_mod_and_a_start_brings_the_player_there() {
+    let _turn = TURN.lock();
+    let folder = folder("pengvin");
+    let script = "#!/bin/sh\necho \"$@\" > called; echo \"$SIXM_LAUNCH\" >> called\n\
+                  while [ -e called ]; do sleep 0.02; done\n";
+    let (app, _window) = open();
+    let manifest = "name = \"SixM\"\nversion = \"0.3.0\"\nenabled = true\n";
+    let (shell, root) = with_pengvin(&app, &folder, script, manifest);
+    let folders = shell.in_use().expect("a layer").2;
+    assert_eq!(folders.install, root.join("mods/sixm"));
+    let game = find_game(&app, &shell, &folder);
+
+    let called = root.join("called");
+    let pending = folder.join("launch/pending.json");
+    let go = || {
+        app.set_trouble(Trouble::default());
+        app.invoke_connect("play.example.net:7".into());
+        wait(&shell, "the start", |app| app.get_trip().leg == Leg::Client);
+        wait(&shell, "the call", |_| {
+            fs::read_to_string(&called).is_ok_and(|it| it.lines().count() == 2)
+        });
+    };
+    let report = |server_state: &str, error: Option<&str>| {
+        let request = fs::read_to_string(&pending).expect("a file");
+        let request: serde_json::Value = serde_json::from_str(&request).expect("JSON");
+        let error = error.map(|code| serde_json::json!({ "code": code, "message": code }));
+        // The process of the game is not the one that the launcher started.
+        let status = serde_json::json!({
+            "schema": 1, "phase": "in_game", "loader_state": "initialised", "pid": 40,
+            "launch_nonce": request["nonce"], "written_unix_ms": 1,
+            "dll_path": folders.library(), "dll_version": "0.3.0", "host_profile": "pengvin",
+            "protocol_version": 1, "server_state": server_state, "last_error": error,
+        });
+        fs::create_dir_all(folder.join("status")).expect("a folder");
+        fs::write(folder.join("status/sixm-client.json"), status.to_string()).expect("a file");
+    };
+
+    go();
+    assert_eq!(app.get_versions().client.value, "0.3.0");
+    assert!(folders.library().is_file() && folders.install.join("sixm-net-helper").is_file());
+    let call = fs::read_to_string(&called).expect("a file");
+    let games = game.parent().expect("a folder").display();
+    assert_eq!(call, format!("run --game {games}\n{}\n", pending.display()));
+    report("connected", None);
+    wait(&shell, "the arrival", |app| {
+        app.get_trip().leg == Leg::Arrived
+    });
+    fs::remove_file(&called).expect("a file");
+    wait(&shell, "the end", |app| !app.get_is_travelling());
+    assert_eq!(app.get_trouble().problem, Problem::None);
+
+    // Switched off by the player: a start through SixM switches it on, and says so.
+    let theirs = folders.install.join("mod.toml");
+    fs::write(&theirs, manifest.replace("true", "false")).expect("a file");
+    go();
+    assert_eq!(app.get_notice(), Notice::ModSwitchedOn);
+    assert!(
+        fs::read_to_string(&theirs)
+            .expect("a file")
+            .contains("enabled = true")
+    );
+    report("none", Some("launch-too-old"));
+    wait(&shell, "the word", |app| {
+        app.get_trouble().problem != Problem::None
+    });
+    assert_eq!(app.get_trouble().problem, Problem::LaunchTooOld);
+    fs::remove_file(&called).expect("a file");
+
+    // It ends, and its word has no number of this start, as from a mod that could not read where to
+    // go: what to check, where, and that word.
+    go();
+    fs::remove_file(&called).expect("a file");
+    report("none", Some("launch-unreadable"));
+    let told = folder.join("status/sixm-client.json");
+    let mut status: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&told).expect("a file")).expect("JSON");
+    status
+        .as_object_mut()
+        .expect("a table")
+        .remove("launch_nonce");
+    fs::write(&told, status.to_string()).expect("a file");
+    wait(&shell, "the end", |app| {
+        app.get_trouble().problem != Problem::None
+    });
+    let trouble = app.get_trouble();
+    assert_eq!(trouble.problem, Problem::ModNotLoaded);
+    assert!(
+        trouble
+            .details
+            .contains(&*root.join("mods").to_string_lossy())
+    );
+    assert!(
+        trouble
+            .details
+            .contains(&*folder.join("launch").to_string_lossy())
+    );
+    assert!(trouble.details.contains("launch-unreadable"));
+
+    app.set_trouble(Trouble::default());
+    app.invoke_take_away();
+    app.invoke_agreed(app.get_ask());
+    shell.finish_jobs();
+    assert!(!folders.install.exists());
+}
+
+/// `pengvin run` starts the game in a group of its own, and here the game does not end when asked.
+#[cfg(target_os = "linux")]
+#[test]
+fn cancel_ends_the_game_of_pengvin_while_the_window_answers() {
+    let _turn = TURN.lock();
+    let folder = folder("pengvin-cancel");
+    let script = "#!/bin/sh\n\
+                  setsid sh -c 'trap \"\" TERM; echo $$ >> games; while :; do sleep 0.02; done' &\n\
+                  wait\n";
+    let (app, _window) = open();
+    let (shell, root) = with_pengvin(&app, &folder, script, "enabled = true\n");
+    find_game(&app, &shell, &folder);
+    let games = || {
+        let text = fs::read_to_string(root.join("games")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let runs = |pid: &str| Path::new("/proc").join(pid).join("exe").exists();
+    let start = |count: usize| {
+        app.invoke_connect("play.example.net:7".into());
+        wait(&shell, "the game", |_| games().len() == count);
+        games()[count - 1].clone()
+    };
+
+    let first = start(1);
+    app.invoke_cancel_trip();
+    assert!(!app.get_is_travelling());
+    assert!(runs(&first), "the window did not wait for the end");
+    // The next start does.
+    let second = start(2);
+    assert!(!runs(&first), "it was gone before the next one started");
+
+    // Somewhere else while the game runs: the same, through the question.
+    app.invoke_connect("other.example.net:7".into());
+    assert_eq!(app.get_ask().question, Question::Restart);
+    app.invoke_agreed(app.get_ask());
+    wait(&shell, "the third game", |_| games().len() == 3);
+    assert!(!runs(&second));
+
+    // What closing the launcher waits for.
+    app.invoke_cancel_trip();
+    trip::wait_for_end(&shell.ending);
+    assert!(!runs(&games()[2]));
+}
+
+/// A channel without a client for PengVIn says so, and nothing is downloaded.
+#[test]
+fn a_channel_without_a_client_for_pengvin_says_so() {
+    let folder = folder("pengvin-none");
+    let root = folder.join("PengVIn");
+    fs::create_dir_all(root.join("current")).expect("folders");
+    fs::create_dir_all(root.join("versions")).expect("folders");
+    fs::write(root.join("current/pengvin"), "").expect("a file");
+    let (app, _window) = open();
+    let mut places = places(&folder);
+    places.environment.local_appdata = PathBuf::new();
+    let server = Server::offering(1, ("0.1.0", b"the client of Windows"), None);
+    let (shell, server) = served(&app, places, server);
+    shell.look_into(root.clone());
+    shell.finish_jobs();
+    app.invoke_update();
+    shell.finish_jobs();
+    let trouble = app.get_trouble();
+    assert_eq!(trouble.problem, Problem::NoClientOffered);
+    assert!(trouble.details.contains("no client"), "{}", trouble.details);
+    assert!(!root.join("mods").exists() && !folder.join("updates/client-0.1.0.bin").exists());
+    assert!(server.requests() > 0, "the manifest says so");
+}
+
 /// The client waits for the user to confirm the key of the server.
 #[cfg(unix)]
 #[test]
@@ -977,6 +1310,40 @@ fn a_new_server_is_trusted_only_after_the_question() {
     assert_eq!(app.get_ask().question, Question::None);
     assert!(shell.state().journey.is_some());
     app.invoke_cancel_trip();
+}
+
+#[cfg(unix)]
+#[test]
+fn what_the_layer_prints_is_shown_and_goes_into_the_report() {
+    let _turn = TURN.lock();
+    let folder = folder("printed");
+    let (app, _window) = open();
+    let (shell, root) = with_client(&app, &folder);
+    plays(&root, "echo 'token=abc'; echo 'no such option' >&2");
+    app.invoke_connect("play.example.net".into());
+    wait(&shell, "the end", |app| {
+        app.get_trouble().problem != Problem::None
+    });
+    let details = app.get_trouble().details;
+    assert!(details.ends_with("token=abc\nno such option"), "{details}");
+
+    app.set_trouble(Trouble::default());
+    app.invoke_prepare_report();
+    shell.finish_jobs();
+    app.invoke_write_report();
+    shell.finish_jobs();
+    let zip = fs::File::open(app.get_report_written().as_str()).expect("a report");
+    let mut zip = zip::ZipArchive::new(zip).expect("a zip");
+    let name = zip
+        .file_names()
+        .filter_map(Result::ok)
+        .find(|it| it.starts_with("layer/start-"))
+        .expect("the output of the start")
+        .into_owned();
+    let mut text = String::new();
+    let mut entry = zip.by_name(&name).expect("listed");
+    std::io::Read::read_to_string(&mut entry, &mut text).expect("text");
+    assert_eq!(text, "token=<redacted>\nno such option\n");
 }
 
 #[cfg(unix)]

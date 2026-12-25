@@ -398,8 +398,8 @@ function, taking the same two booleans.
   `SendMouseWheelEvent` and `ImeSetComposition`/`ImeCommitText`. Mouse coordinates are window client
   pixels → CSS pixels of the focused page: divide by the device scale factor, subtract the page rect.
 - **Release.** Release happens on: the page calling `SetNuiFocus(false, false)`, the resource stopping,
-  disconnection, the dev console opening, focus moving to another page, and the page being hidden or
-  unloaded. `ui:focus_lost` tells a resource of each that its script did not ask for.
+  disconnection, the dev console opening, focus moving to another page, the page being hidden or
+  unloaded, and the player leaving the game's window. `ui:focus_lost` tells a resource of each that its script did not ask for.
 - **The input is taken only for a page that is there.** `SetNuiFocus` before the page is shown and
   loaded leaves the game its input until it is.
 - **Anti-lockout.** A page can hang, and a captured keyboard would then trap the player. Only the
@@ -428,11 +428,11 @@ function, taking the same two booleans.
 **Spike 9 result (local Windows harness, 2026-12-20; in-game run pending):** capture list:
 `GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState`, `XInputGetState` (and `XInputGetStateEx`, added
 for Kelvaroq, #504). Raw-input verdict:
-`to measure` in-game; `SIXM_SPIKE_INPUT_DIAG=1` logs every distinct api/caller-module/RVA and also
-watches `RegisterRawInputDevices`, `GetRawInputData` and `GetRawInputBuffer`, and the release log
-states `raw_input_seen`. If any raw-input API is seen, the recommendation is a low-level hook plus
-`RIDEV` removal on capture (M2 work, not built here). Release triggers: `ui_close` (including a
-dropped UI `Subscription` / killed UI side), `resource_stop`, `connection_loss`,
+by their sources the three current layers read the mouse from raw input and window messages (#504), which
+are now held back too, with the system's pointer
+([game-adapter.md §15](game-adapter.md#15-input-hook)). No low-level hook: it would act on the whole
+computer, and Windows drops one that answers too slowly. Release triggers: `ui_close` (including a
+dropped UI `Subscription` / killed UI side), `resource_stop`, `connection_loss`, `focus_lost`,
 `process_shutdown`; `release(trigger)` is idempotent and logs the trigger name. The local fault-path
 check releases within one game poll and logs `ui_close`; the in-game forced-kill check is pending.
 

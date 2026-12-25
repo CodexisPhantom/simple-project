@@ -9,10 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::error::{Error, Result};
-use crate::layer::{FolderSpec, GAME_EXE_PLACEHOLDER, LayerId, LayerProfile, PROFILE_SCHEMA};
+use crate::layer::{
+    ClientFiles, FolderKind, FolderSpec, GAME_DIR_PLACEHOLDER, GAME_EXE_PLACEHOLDER, LayerId,
+    LayerProfile, PROFILE_SCHEMA,
+};
+use crate::locate::Environment;
 
 /// The shipped profiles, in launcher order.
-pub const EMBEDDED_PROFILES: [(&str, &str); 7] = [
+pub const EMBEDDED_PROFILES: [(&str, &str); 8] = [
     (
         "clancy",
         include_str!("../../../../data/layers/clancy.toml"),
@@ -24,6 +28,10 @@ pub const EMBEDDED_PROFILES: [(&str, &str); 7] = [
     (
         "kelvaroq",
         include_str!("../../../../data/layers/kelvaroq.toml"),
+    ),
+    (
+        "pengvin",
+        include_str!("../../../../data/layers/pengvin.toml"),
     ),
     ("larp", include_str!("../../../../data/layers/larp.toml")),
     (
@@ -205,20 +213,37 @@ fn validate_profile(profile: &LayerProfile, name_hint: &str) -> Result<()> {
                 "a profile with mods_loader = true must declare mods.install_folder",
             ));
         }
-        if !profile
-            .start
-            .args
-            .contains(&GAME_EXE_PLACEHOLDER.to_owned())
-            || !profile
-                .start
-                .args
-                .iter()
-                .any(|arg| arg == "--execute" || arg == "play")
+        let has = |word: &str| profile.start.args.iter().any(|arg| arg == word);
+        let runs_game = match profile.client {
+            ClientFiles::Dll => has(GAME_EXE_PLACEHOLDER) && (has("--execute") || has("play")),
+            ClientFiles::Pengvin => has(GAME_DIR_PLACEHOLDER) && has("run"),
+        };
+        if !runs_game {
+            return Err(invalid(
+                id,
+                "a profile with mods_loader = true must run the game: `{game_exe}` with `--execute` or `play`, for PengVIn `run` with `{game_dir}`",
+            ));
+        }
+    }
+    if let Some(linux) = &profile.linux
+        && let Some(script) = &linux.script
+    {
+        validate_relative_path(id, "linux.script", script, false)?;
+        for folder in &linux.folders {
+            validate_folder(id, "linux.folders", folder)?;
+        }
+        let in_layer = |it: &FolderSpec| it.kind != FolderKind::LocalAppData;
+        if linux.folders.first() != linux.install_folder.as_ref()
+            || !linux.folders.first().is_some_and(in_layer)
         {
             return Err(invalid(
                 id,
-                "a profile with mods_loader = true must start `{game_exe}` with `--execute` or `play`",
+                "linux.install_folder must be the first of linux.folders, and need no prefix",
             ));
+        }
+        let names_game = |it: &String| it == GAME_EXE_PLACEHOLDER || it == GAME_DIR_PLACEHOLDER;
+        if !linux.args.iter().any(names_game) {
+            return Err(invalid(id, "linux.args must name the game"));
         }
     }
     if profile.support.state == crate::layer::SupportState::Unsupported
@@ -252,6 +277,42 @@ fn embedded_blocking() -> &'static [LayerProfile] {
 /// Every shipped layer profile, in launcher order.
 pub fn all_profiles() -> &'static [LayerProfile] {
     embedded_blocking()
+}
+
+/// The profile of one layer as a launcher on Linux uses it: with the folders and the start of
+/// `[linux]` in the place of the Windows ones. A layer without a script there stays as it is.
+pub fn linux_profile(id: LayerId) -> &'static LayerProfile {
+    static PROFILES: OnceLock<Vec<LayerProfile>> = OnceLock::new();
+    let profiles = PROFILES.get_or_init(|| {
+        let adapt = |mut it: LayerProfile| {
+            if let Some(linux) = &it.linux
+                && linux.script.is_some()
+            {
+                it.mods.folders = linux.folders.clone();
+                it.mods.install_folder = linux.install_folder.clone();
+                // The script chooses the folders and the console itself, and takes no list.
+                it.mods.list_env = None;
+                it.start.script = linux.script.clone();
+                it.start.args = linux.args.clone();
+                it.start.env.clear();
+            }
+            it
+        };
+        all_profiles().iter().cloned().map(adapt).collect()
+    });
+    profiles
+        .iter()
+        .find(|it| it.id == id)
+        .expect("every layer has a profile")
+}
+
+/// The profile of one layer for the system that `env` is of. Only Windows has a folder for the data
+/// of programs; without one it is [`linux_profile`].
+pub fn profile_for(id: LayerId, env: &Environment) -> &'static LayerProfile {
+    match env.local_appdata.as_os_str().is_empty() {
+        true => linux_profile(id),
+        false => profile(id),
+    }
 }
 
 /// The shipped profile for one layer.
@@ -300,8 +361,8 @@ pub fn load_profiles(override_dir: Option<&Path>) -> Result<Vec<LayerProfile>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        EMBEDDED_PROFILES, all_profiles, load_profile, load_profiles, override_dir, parse_profile,
-        profile,
+        EMBEDDED_PROFILES, all_profiles, linux_profile, load_profile, load_profiles, override_dir,
+        parse_profile, profile,
     };
     use crate::layer::{
         Evidence, FolderKind, FolderSpec, GAME_EXE_PLACEHOLDER, LayerId, SupportState, TO_MEASURE,
@@ -564,5 +625,24 @@ mod tests {
         assert_eq!(revictory.mods.loader_log.as_deref(), Some(TO_MEASURE));
         let larp = profile(LayerId::Larp);
         assert_eq!(larp.mods.loader_log.as_deref(), Some("play.log"));
+    }
+
+    #[test]
+    fn on_linux_the_layers_start_with_their_scripts() {
+        let script = |id| linux_profile(id).start.script.as_deref();
+        assert_eq!(script(LayerId::Clancy), Some("linux/run.sh"));
+        assert_eq!(script(LayerId::VictoryBogdy), Some("linux/play.sh"));
+        let clancy = linux_profile(LayerId::Clancy);
+        assert_eq!(
+            clancy.mods.install_folder.as_ref().map(|it| it.kind),
+            Some(FolderKind::Root)
+        );
+        assert!(clancy.start.env.is_empty(), "the script sets the folders");
+        // No script: the launcher says there is no Linux version, or goes on as before.
+        for id in [LayerId::Kelvaroq, LayerId::Larp] {
+            assert_eq!(linux_profile(id), profile(id), "{id}");
+        }
+        assert!(profile(LayerId::Kelvaroq).linux.is_some());
+        assert!(profile(LayerId::Larp).linux.is_none());
     }
 }

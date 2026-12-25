@@ -14,8 +14,7 @@ use crate::crash::CrashPolicy;
 /// Environment switch that disables minidumps when set to `0`/`false`/`no`/`off`.
 pub const DUMP_ENV: &str = "SIXM_DUMP";
 
-/// Folder with build data files of a developer. Whoever sets it wants them before the embedded ones.
-pub const BUILD_DATA_ENV: &str = "SIXM_BUILD_DATA";
+pub use crate::game::BUILD_DATA_ENV;
 
 /// Host configuration resolved from the environment.
 #[derive(Clone, Debug, PartialEq, Eq)]

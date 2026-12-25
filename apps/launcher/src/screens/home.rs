@@ -3,7 +3,6 @@
 //! Each row says where its version stands next to the one it should be, and no row ever keeps the user
 //! from playing: the start itself finds out whether it works.
 
-use sixm_layers::shadow::CLIENT_DLL;
 use sixm_layers::status::{LoaderState, ServerState, Status};
 use sixm_layers::{ModsFolders, Shadowing};
 
@@ -59,7 +58,7 @@ pub fn versions(known: &Known) -> Versions {
 
 /// The version of the client that the launcher is responsible for, among all copies of it.
 pub fn installed(found: &[Shadowing], folders: &ModsFolders) -> Option<String> {
-    let target = folders.install.join(CLIENT_DLL);
+    let target = folders.library();
     found.iter().find(|it| it.path == target).map(version)
 }
 
