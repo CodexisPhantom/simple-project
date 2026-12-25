@@ -486,14 +486,11 @@ mod tests {
 
     fn mouse(flags: u16, buttons: u32, at: (i32, i32)) -> RAWINPUT {
         let mut record = record(RIM_TYPEMOUSE);
-        // SAFETY: the mouse is the variant of this record.
-        unsafe {
-            record.data.mouse.usFlags = flags;
-            record.data.mouse.ulRawButtons = 1;
-            record.data.mouse.Anonymous.Anonymous.usButtonFlags = buttons as u16;
-            record.data.mouse.Anonymous.Anonymous.usButtonData = 120;
-            (record.data.mouse.lLastX, record.data.mouse.lLastY) = at;
-        }
+        record.data.mouse.usFlags = flags;
+        record.data.mouse.ulRawButtons = 1;
+        record.data.mouse.Anonymous.Anonymous.usButtonFlags = buttons as u16;
+        record.data.mouse.Anonymous.Anonymous.usButtonData = 120;
+        (record.data.mouse.lLastX, record.data.mouse.lLastY) = at;
         record
     }
 
@@ -504,12 +501,9 @@ mod tests {
 
     fn key(flags: u32) -> RAWINPUT {
         let mut record = record(RIM_TYPEKEYBOARD);
-        // SAFETY: the keyboard is the variant of this record.
-        unsafe {
-            record.data.keyboard.Flags = flags as u16;
-            record.data.keyboard.MakeCode = 30;
-            record.data.keyboard.VKey = 0x41;
-        }
+        record.data.keyboard.Flags = flags as u16;
+        record.data.keyboard.MakeCode = 30;
+        record.data.keyboard.VKey = 0x41;
         record
     }
 

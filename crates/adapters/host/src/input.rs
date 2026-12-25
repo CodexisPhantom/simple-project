@@ -14,7 +14,7 @@ pub mod capture;
 mod hooked;
 mod window;
 
-use std::ffi::{CStr, c_void};
+use std::ffi::CStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{BOOL, ERROR_DEVICE_NOT_CONNECTED, ERROR_SUCCESS, HMODULE};
