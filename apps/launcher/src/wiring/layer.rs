@@ -8,9 +8,8 @@ use sixm_layers::detect::{candidate_roots, digest, is_linux_release, revalidate}
 use sixm_layers::profile::profile_for;
 use sixm_layers::scan::scan;
 use sixm_layers::{
-    ClientFiles, Detection, Environment, LayerId, LayerProfile, LayerRecord, ModsFolders, Revalidation,
-    ScanLimits, find_executable, resolve_folders,
-    ScanLimits, find_executable, resolve_folders,
+    ClientFiles, Detection, Environment, LayerId, LayerProfile, LayerRecord, ModsFolders,
+    Revalidation, ScanLimits, find_executable, resolve_folders,
 };
 
 use super::{Shell, list};
