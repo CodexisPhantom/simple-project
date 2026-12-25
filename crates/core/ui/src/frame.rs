@@ -214,12 +214,6 @@ pub trait FrameSource: Send + Sync {
         true
     }
 
-    /// [`CompositeFrame::unloads`] of the latest frame: with nothing to draw, a change of it is the
-    /// one thing left to do.
-    fn unloads(&self) -> u64 {
-        0
-    }
-
     /// The window's back buffers have this size now. Called on the present thread, once for each
     /// resize: it must not wait.
     fn resized(&self, _size: PixelSize) {}

@@ -386,6 +386,8 @@ pub(crate) fn backend_label() -> &'static str {
 }
 
 fn log_window(summary: WindowSummary) {
+    #[cfg(feature = "dev-tools")]
+    crate::present::dev_tools::present_window(&summary);
     tracing::info!(
         event = "present_metrics",
         host_profile = crate::profile::active().name,

@@ -11,6 +11,8 @@ publish = false
 default = ["spike"]
 # Throwaway M1 spike code; deleted at M1 exit (M1-013).
 spike = ["dep:sixm-gta6"]
+# The developer overlay over the game (ui.md §9). Never in a release build.
+dev-tools = ["dep:egui"]
 
 [dependencies]
 serde = { workspace = true }
@@ -25,6 +27,7 @@ sixm-proto = { path = "../../core/proto", version = "0.1.0" }
 sixm-telemetry = { path = "../../core/telemetry", version = "0.1.0" }
 
 [target.'cfg(windows)'.dependencies]
+egui = { workspace = true, optional = true }
 retour = { workspace = true }
 sixm-common = { path = "../../core/common", version = "0.1.0" }
 sixm-ui = { path = "../../core/ui", version = "0.1.0" }

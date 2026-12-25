@@ -96,6 +96,14 @@ jobs:
         run: cargo clippy --package sixm-layers --features install --all-targets --profile ci --locked -- -D warnings
       - name: Tests of the launcher side of the layers
         run: cargo test --package sixm-layers --features install --profile ci --locked
+      # The developer overlay is in no release build, so the steps above do not build it. Only
+      # Windows has a present to draw on.
+      - name: Clippy of the developer overlay
+        if: runner.os == 'Windows'
+        run: cargo clippy --package sixm-host --features dev-tools --all-targets --profile ci --locked -- -D warnings
+      - name: Tests of the developer overlay
+        if: runner.os == 'Windows'
+        run: cargo test --package sixm-host --features dev-tools --profile ci --locked
       # As an author runs it. A red test of an example turns the job red.
       - name: Tests of the example resource phone
         run: cargo run --package sixm-cli --profile ci --locked -- test docs/guide/examples/phone
