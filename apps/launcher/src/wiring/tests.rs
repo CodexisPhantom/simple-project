@@ -1142,6 +1142,40 @@ fn a_new_server_is_trusted_only_after_the_question() {
 
 #[cfg(unix)]
 #[test]
+fn what_the_layer_prints_is_shown_and_goes_into_the_report() {
+    let _turn = TURN.lock();
+    let folder = folder("printed");
+    let (app, _window) = open();
+    let (shell, root) = with_client(&app, &folder);
+    plays(&root, "echo 'token=abc'; echo 'no such option' >&2");
+    app.invoke_connect("play.example.net".into());
+    wait(&shell, "the end", |app| {
+        app.get_trouble().problem != Problem::None
+    });
+    let details = app.get_trouble().details;
+    assert!(details.ends_with("token=abc\nno such option"), "{details}");
+
+    app.set_trouble(Trouble::default());
+    app.invoke_prepare_report();
+    shell.finish_jobs();
+    app.invoke_write_report();
+    shell.finish_jobs();
+    let zip = fs::File::open(app.get_report_written().as_str()).expect("a report");
+    let mut zip = zip::ZipArchive::new(zip).expect("a zip");
+    let name = zip
+        .file_names()
+        .filter_map(Result::ok)
+        .find(|it| it.starts_with("layer/start-"))
+        .expect("the output of the start")
+        .into_owned();
+    let mut text = String::new();
+    let mut entry = zip.by_name(&name).expect("listed");
+    std::io::Read::read_to_string(&mut entry, &mut text).expect("text");
+    assert_eq!(text, "token=<redacted>\nno such option\n");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_layer_that_ends_without_a_word_is_explained() {
     let _turn = TURN.lock();
     let folder = folder("silent");

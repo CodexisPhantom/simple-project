@@ -29,6 +29,7 @@ use sixm_security::services::{ServerInfo, ServicesError, Session};
 use slint::TimerMode;
 
 use super::diagnostics::status_file;
+use super::layer_log;
 use super::update::{Done, Heard};
 use super::{Shell, connect, error_text};
 use crate::screens::{diagnostics, progress};
@@ -78,6 +79,8 @@ pub(super) struct Journey {
     ticket_key: Option<Key>,
     reports: Receiver<Status>,
     last: Option<Status>,
+    /// The file that takes what the layer prints.
+    log: Option<PathBuf>,
     is_measured: bool,
     /// Whether the user has confirmed the key of the server.
     is_trusted: bool,
@@ -335,10 +338,18 @@ impl Shell {
             self.app().set_notice(ready.notice);
         }
         let command = &mut ready.command;
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        command.stdin(Stdio::null());
+        let log = layer_log::create(&self.places.data).and_then(|(file, path)| {
+            command.stdout(file.try_clone()?).stderr(file);
+            Ok(path)
+        });
+        // Never a reason not to play.
+        let log = log
+            .inspect_err(|error| {
+                tracing::warn!(%error, "no file for what the layer says");
+                command.stdout(Stdio::null()).stderr(Stdio::null());
+            })
+            .ok();
         hide_console(command);
         let (send, reports) = mpsc::channel();
         let sink = move |status| {
@@ -369,6 +380,7 @@ impl Shell {
             ticket_key: ready.ticket_key,
             reports,
             last: None,
+            log,
             is_measured: false,
             is_trusted: false,
             expired: None,
@@ -399,6 +411,10 @@ impl Shell {
                 journey.last = Some(status);
             }
             journey.measure();
+            if let Some(log) = &journey.log {
+                // It may not have been opened; the next look tries again.
+                let _ = layer_log::cut(log, layer_log::MAX_BYTES, layer_log::TAIL);
+            }
             let status = journey.last.clone();
             (
                 journey.outcome(is_running),
@@ -571,7 +587,10 @@ impl Shell {
                 lines.push(format!("{}={value}", switch.name));
             }
         }
-        let log = self.layer_logs().into_iter().find(|it| it.is_file());
+        // What this start printed, or what the layer wrote by itself.
+        let printed = self.state().journey.as_ref().and_then(|it| it.log.clone());
+        let has_text = |it: &PathBuf| fs::metadata(it).is_ok_and(|it| it.is_file() && it.len() > 0);
+        let log = printed.into_iter().chain(self.own_logs()).find(has_text);
         if let Some(text) = log.and_then(|it| fs::read(it).ok()) {
             lines.push(String::new());
             lines.push(diagnostics::tail(&String::from_utf8_lossy(&text), LINES));
@@ -772,7 +791,7 @@ impl Journey {
 }
 
 /// The layers are console programs, and an empty black window next to the game helps nobody. What
-/// they say is in their log.
+/// they say goes into a file ([`layer_log`]).
 #[cfg(windows)]
 fn hide_console(command: &mut Command) {
     use std::os::windows::process::CommandExt;

@@ -765,8 +765,7 @@ owns the artifact: its contents, the 100 MB cap and its derivation, the drop ord
 and `--no-dumps`. This document owns only the launcher's share of it.
 
 - The launcher contributes the entries observability §8 does not produce: the launcher's own log,
-  the layer's `play.log` when the profile declares one, ReVictory's `logs\` folder when that profile
-  is active, the used launch file, and the machine summary (OS build, GPU and driver, layer id and
+  what the layer printed in the last starts and the logs it writes itself (observability §8), the used launch file, and the machine summary (OS build, GPU and driver, layer id and
   version, launcher version, client DLL version and its hash, game build as reported in the status
   file, and the resolved mods folders with any shadowing copy marked).
 - Written into the `exports\` folder next to the launcher binary, falling back to
