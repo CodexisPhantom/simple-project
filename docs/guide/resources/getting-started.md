@@ -23,6 +23,9 @@ only this resource. Its log says:
 demo 0.1.0 started, sha256:14a7d1ddccc2, not signed: only developer mode starts it
 ```
 
+Keep `.sixm/` out of git, with a line in `.gitignore`: `sixm dev` keeps the key of its local server in that folder
+of your resource.
+
 Leave it running and save a file: the resource starts again within a second. When what you saved is no
 valid script, the version that runs goes on, and the log says why
 ([hot reload](../../plan/scripting.md#73-hot-reload)):
