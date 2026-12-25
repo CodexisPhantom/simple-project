@@ -1,6 +1,6 @@
 //! The real CEF, without a window: the bundle is installed as the launcher does it, the game's side
 //! starts the helper, and what runs is looked at. It needs `SIXM_CEF_BUNDLE`, the zip that
-//! `cargo xtask cef-bundle` made, and is skipped without it.
+//! `cargo xtask cef-bundle` made, and is skipped without it, except on CI.
 #![cfg(windows)]
 
 use std::fs;
@@ -334,6 +334,11 @@ fn refuses_without_the_sandbox(program: &Path) {
 fn the_helper_runs_in_the_sandbox_or_not_at_all() {
     let zip = std::env::var_os("SIXM_CEF_BUNDLE").filter(|it| !it.is_empty());
     let Some(zip) = zip.map(PathBuf::from) else {
+        // `cargo test` hides what a passed test prints: on CI a missing bundle must not pass.
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI has to set SIXM_CEF_BUNDLE"
+        );
         eprintln!("skipped: SIXM_CEF_BUNDLE is not set");
         return;
     };
