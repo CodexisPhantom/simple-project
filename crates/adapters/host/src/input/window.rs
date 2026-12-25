@@ -1,6 +1,7 @@
 //! What reaches the game past the polls, held back while a page has the input (game-adapter.md §15):
-//! raw input, and the messages of the game's window. A release always gets through, or a key or
-//! button would stay down in the game.
+//! raw input, the messages of the game's window, and the system's pointer, which the layers lock to
+//! the middle of the window and put back there. A release always gets through, or a key or button
+//! would stay down in the game.
 //!
 //! What is held back from the window's messages goes to the UI from there.
 //!
@@ -13,16 +14,16 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use sixm_game_api::{InputEvent, Key, MouseButton};
 
-use windows_sys::Win32::Foundation::{HMODULE, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{BOOL, HMODULE, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::UI::Input::{
     HRAWINPUT, RAW_INPUT_DATA_COMMAND_FLAGS, RAWINPUT, RAWINPUTHEADER, RID_INPUT, RIM_TYPEKEYBOARD,
     RIM_TYPEMOUSE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GetAncestor, GetForegroundWindow, MSG, WHEEL_DELTA, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    ClipCursor, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, MSG, SetCursorPos,
+    WHEEL_DELTA, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     RI_KEY_BREAK, RI_MOUSE_BUTTON_1_UP, RI_MOUSE_BUTTON_2_UP, RI_MOUSE_BUTTON_3_UP,
@@ -45,6 +46,11 @@ const NO_KEY: u16 = 0xFF;
 static DATA_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static BUFFER_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static DISPATCH_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static CLIP_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static SET_POINTER_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static GET_POINTER_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+/// Where the game is told its pointer is while captured: see [`pack`].
+static HELD: AtomicU64 = AtomicU64::new(0);
 /// The window the game is shown in, 0 until a swap chain tells.
 static GAME_WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// Where the system's pointer was in it at the last movement, [`NOWHERE`] before the first.
@@ -77,9 +83,77 @@ fn has_focus() -> bool {
     game != 0 && unsafe { GetForegroundWindow() == GetAncestor(game, GA_ROOT) }
 }
 
-/// Forgets what belongs to the last capture. Before the next one is taken.
+/// One word for both, so that nothing reads half of each. A screen left of or above the first one
+/// has negative places.
+fn pack(x: i32, y: i32) -> u64 {
+    u64::from(x.cast_unsigned()) | u64::from(y.cast_unsigned()) << 32
+}
+
+fn unpack(at: u64) -> (i32, i32) {
+    ((at as u32).cast_signed(), ((at >> 32) as u32).cast_signed())
+}
+
+/// Forgets what belongs to the last capture and holds the pointer where it is. Before the next
+/// capture is taken, so that nothing reads an empty place.
 pub(super) fn begin() {
     LAST_MOVE.store(NOWHERE, Ordering::Release);
+    let mut at = POINT { x: 0, y: 0 };
+    let address = GET_POINTER_TRAMPOLINE.load(Ordering::Acquire);
+    // SAFETY: the trampoline for GetCursorPos's signature, or the function itself, with a place to
+    // write to.
+    let read = unsafe {
+        if address == 0 {
+            GetCursorPos(&mut at)
+        } else {
+            let original: unsafe extern "system" fn(*mut POINT) -> BOOL =
+                std::mem::transmute(address);
+            original(&mut at)
+        }
+    };
+    if read != 0 {
+        HELD.store(pack(at.x, at.y), Ordering::Release);
+    }
+}
+
+/// Lets the pointer out of the layer's lock, so that it moves over a page. After the capture is
+/// taken, so that the layer cannot lock it again.
+pub(super) fn unclip() {
+    let address = CLIP_TRAMPOLINE.load(Ordering::Acquire);
+    // SAFETY: the trampoline for ClipCursor's signature, or the function itself; null unclips.
+    unsafe {
+        if address == 0 {
+            ClipCursor(std::ptr::null());
+        } else {
+            let original: unsafe extern "system" fn(*const RECT) -> BOOL =
+                std::mem::transmute(address);
+            original(std::ptr::null());
+        }
+    }
+}
+
+/// Puts the pointer back where the game was told it is. Before a capture ends: the layer reads its
+/// movement from the place it left the pointer at, and would else see the whole way over the page.
+/// Not when the player is in another program.
+pub(super) fn restore_pointer() {
+    restore(has_focus());
+}
+
+fn restore(has_focus: bool) {
+    if !has_focus {
+        return;
+    }
+    let (x, y) = unpack(HELD.load(Ordering::Acquire));
+    let address = SET_POINTER_TRAMPOLINE.load(Ordering::Acquire);
+    // SAFETY: the trampoline for SetCursorPos's signature, or the function itself.
+    unsafe {
+        if address == 0 {
+            SetCursorPos(x, y);
+        } else {
+            let original: unsafe extern "system" fn(i32, i32) -> BOOL =
+                std::mem::transmute(address);
+            original(x, y);
+        }
+    }
 }
 
 /// Whether the game must not get this message of its window. Releases, the system keys (Alt+F4,
@@ -287,6 +361,56 @@ unsafe extern "system" fn hook_get_raw_input_buffer(
     count
 }
 
+unsafe extern "system" fn hook_clip_cursor(rect: *const RECT) -> BOOL {
+    // A lock is answered and not done. Unlocking always passes.
+    if captured() && !rect.is_null() {
+        return 1;
+    }
+    let address = CLIP_TRAMPOLINE.load(Ordering::Acquire);
+    if address == 0 {
+        return 0;
+    }
+    // SAFETY: the address is the trampoline for ClipCursor's signature.
+    let original: unsafe extern "system" fn(*const RECT) -> BOOL =
+        unsafe { std::mem::transmute(address) };
+    // SAFETY: the caller's argument, forwarded unchanged.
+    unsafe { original(rect) }
+}
+
+unsafe extern "system" fn hook_set_cursor_pos(x: i32, y: i32) -> BOOL {
+    if captured() {
+        HELD.store(pack(x, y), Ordering::Release);
+        return 1;
+    }
+    let address = SET_POINTER_TRAMPOLINE.load(Ordering::Acquire);
+    if address == 0 {
+        return 0;
+    }
+    // SAFETY: the address is the trampoline for SetCursorPos's signature.
+    let original: unsafe extern "system" fn(i32, i32) -> BOOL =
+        unsafe { std::mem::transmute(address) };
+    // SAFETY: the caller's arguments, forwarded unchanged.
+    unsafe { original(x, y) }
+}
+
+unsafe extern "system" fn hook_get_cursor_pos(point: *mut POINT) -> BOOL {
+    if captured() && !point.is_null() {
+        let (x, y) = unpack(HELD.load(Ordering::Acquire));
+        // SAFETY: the caller's place for the answer.
+        unsafe { point.write(POINT { x, y }) };
+        return 1;
+    }
+    let address = GET_POINTER_TRAMPOLINE.load(Ordering::Acquire);
+    if address == 0 {
+        return 0;
+    }
+    // SAFETY: the address is the trampoline for GetCursorPos's signature.
+    let original: unsafe extern "system" fn(*mut POINT) -> BOOL =
+        unsafe { std::mem::transmute(address) };
+    // SAFETY: the caller's argument, forwarded unchanged.
+    unsafe { original(point) }
+}
+
 /// Puts the detours in. Whether all of them are.
 pub(super) fn install(user32: HMODULE) -> bool {
     let data = install_user32_export(
@@ -310,7 +434,28 @@ pub(super) fn install(user32: HMODULE) -> bool {
         hook_dispatch_message as *const (),
         &DISPATCH_TRAMPOLINE,
     );
-    data && buffer && dispatch
+    let clip = install_user32_export(
+        "ClipCursor",
+        user32,
+        c"ClipCursor",
+        hook_clip_cursor as *const (),
+        &CLIP_TRAMPOLINE,
+    );
+    let set = install_user32_export(
+        "SetCursorPos",
+        user32,
+        c"SetCursorPos",
+        hook_set_cursor_pos as *const (),
+        &SET_POINTER_TRAMPOLINE,
+    );
+    let get = install_user32_export(
+        "GetCursorPos",
+        user32,
+        c"GetCursorPos",
+        hook_get_cursor_pos as *const (),
+        &GET_POINTER_TRAMPOLINE,
+    );
+    data && buffer && dispatch && clip && set && get
 }
 
 #[cfg(test)]
@@ -320,11 +465,11 @@ mod tests {
         GetRawInputBuffer, GetRawInputData, RAWKEYBOARD, RAWMOUSE, RIM_TYPEHID,
     };
 
-    use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_WNDPROC,
-        RI_MOUSE_BUTTON_1_DOWN, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, SetWindowLongPtrW, WM_INPUT,
-        WM_KEYFIRST, WM_MOUSELAST, WM_SYSKEYDOWN, WS_POPUP,
+        GetClipCursor, RI_MOUSE_BUTTON_1_DOWN, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, SetWindowLongPtrW,
+        WM_INPUT, WM_KEYFIRST, WM_MOUSELAST, WM_SYSKEYDOWN, WS_POPUP,
     };
 
     use super::*;
@@ -494,6 +639,59 @@ mod tests {
     }
 
     #[test]
+    fn a_held_place_keeps_its_sign() {
+        for place in [(0, 0), (-1920, 540), (10, -1080), (i32::MIN, i32::MAX)] {
+            assert_eq!(unpack(pack(place.0, place.1)), place);
+        }
+    }
+
+    /// Where the pointer was put by [`restore`].
+    static PUT: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
+
+    unsafe extern "system" fn put(x: i32, y: i32) -> BOOL {
+        PUT.lock().expect("put").push((x, y));
+        1
+    }
+
+    /// The pointer is held, moved where the game puts it, and put back there at the release, but
+    /// not for a player who is in another program.
+    fn the_pointer_is_held() {
+        let rect = RECT {
+            left: 1,
+            top: 1,
+            right: 2,
+            bottom: 2,
+        };
+        let clipped = || {
+            let mut now = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            // SAFETY: a place for the answer.
+            unsafe { GetClipCursor(&mut now) };
+            (now.left, now.top, now.right, now.bottom)
+        };
+        let before = clipped();
+        let mut at = POINT { x: 0, y: 0 };
+        // SAFETY: plain calls, with a place for the answer. None of them reaches the system.
+        unsafe {
+            assert_ne!(SetCursorPos(-100, 55), 0);
+            assert_ne!(GetCursorPos(&mut at), 0);
+            assert_eq!((at.x, at.y), (-100, 55));
+            assert_ne!(ClipCursor(&rect), 0);
+        }
+        assert_eq!(clipped(), before, "the lock was answered and not done");
+
+        let real = SET_POINTER_TRAMPOLINE.swap(put as *const () as usize, Ordering::AcqRel);
+        restore(false);
+        restore(true);
+        SET_POINTER_TRAMPOLINE.store(real, Ordering::Release);
+        assert_eq!(*PUT.lock().expect("put"), [(-100, 55)]);
+    }
+
+    #[test]
     fn the_detours_hold_back_only_while_captured() {
         use InputEvent::{KeyDown, KeyUp, MouseButtonDown, MouseButtonUp, MouseMove, MouseWheel};
 
@@ -571,6 +769,8 @@ mod tests {
             );
         }
         assert_eq!(mouse_of(&record).lLastX, 3);
+
+        the_pointer_is_held();
 
         focus_seen(true);
         assert!(captured());

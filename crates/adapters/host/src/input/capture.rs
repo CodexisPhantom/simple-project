@@ -87,6 +87,9 @@ impl Drop for Subscription {
         let (closing, was_captured) = loop {
             let state = STATE.load(Ordering::Acquire);
             let was_captured = state & CAPTURED_BIT != 0;
+            if was_captured {
+                super::window::restore_pointer();
+            }
             let released = if was_captured {
                 released_state(state, super::ReleaseTrigger::UiClose)
             } else {

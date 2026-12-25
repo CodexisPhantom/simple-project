@@ -208,6 +208,7 @@ pub fn capture() -> Result<()> {
             .compare_exchange_weak(state, next, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
+            window::unclip();
             tracing::info!(target: LOG_TARGET, "input capture acquired");
             return Ok(());
         }
@@ -223,6 +224,7 @@ pub fn release(trigger: ReleaseTrigger) -> Result<()> {
         if state & CAPTURED_BIT == 0 {
             return Ok(());
         }
+        window::restore_pointer();
         let next = released_state(state, trigger);
         if STATE
             .compare_exchange_weak(state, next, Ordering::AcqRel, Ordering::Acquire)
