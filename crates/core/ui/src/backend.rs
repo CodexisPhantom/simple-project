@@ -87,6 +87,8 @@ pub enum PageFailure {
     LoadError(String),
     /// The page crashed again inside `page_crash_window_secs`.
     Crashed,
+    /// The browser's sandbox restricts nothing on this system, so there are no pages at all.
+    SandboxNotEnforced,
 }
 
 impl PageFailure {
@@ -98,6 +100,7 @@ impl PageFailure {
             Self::Unavailable => "unavailable",
             Self::LoadError(_) => "load_error",
             Self::Crashed => "crashed",
+            Self::SandboxNotEnforced => "sandbox_not_enforced",
         }
     }
 }
@@ -110,6 +113,9 @@ impl fmt::Display for PageFailure {
             Self::Unavailable => f.write_str("unavailable"),
             Self::LoadError(detail) => write!(f, "load_error: {detail}"),
             Self::Crashed => f.write_str("crashed"),
+            Self::SandboxNotEnforced => {
+                f.write_str("sandbox_not_enforced: the sandbox restricts nothing on this system")
+            }
         }
     }
 }

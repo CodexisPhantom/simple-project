@@ -230,6 +230,17 @@ impl CefBackend {
                     page: PageId::new(page),
                 });
             }
+            // The client goes on without pages, and the service says why, once.
+            FromHelper::Failed { page: 0, detail }
+                if !helper.is_loaded && detail == wire::NO_SANDBOX =>
+            {
+                self.helper = None;
+                self.forget();
+                events.push(UiEvent::PageFailed {
+                    page: PageId::HOST,
+                    reason: PageFailure::SandboxNotEnforced,
+                });
+            }
             FromHelper::Failed { page: 0, detail } => {
                 tracing::warn!(detail = ?clipped(&detail), "the browser cannot run");
                 return Err("the browser says it cannot run");

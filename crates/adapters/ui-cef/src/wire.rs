@@ -18,6 +18,10 @@ pub const MAX_HEADER: usize = 16 * 1024;
 /// The most bytes after a header. A larger file goes in pieces.
 pub const MAX_BODY: usize = 1024 * 1024;
 
+/// The `detail` of [`FromHelper::Failed`] for page 0 when a restricted token restricts nothing, so
+/// that there are no pages ([`sandbox`](crate::sandbox)).
+pub const NO_SANDBOX: &str = "sandbox_not_enforced";
+
 /// What the client says.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToHelper {
