@@ -12,6 +12,7 @@ use sixm_layers::{
     ScanLimits, find_executable, resolve_folders,
 };
 
+use super::layer_log;
 use super::{Shell, list};
 use crate::config;
 use crate::screens::setup;
@@ -228,8 +229,15 @@ impl Shell {
         true
     }
 
-    /// The logs of the layer, as far as its profile knows them.
+    /// What a report takes of the layer: what the last starts printed, and the logs of its own.
     pub(super) fn layer_logs(&self) -> Vec<PathBuf> {
+        let mut logs = layer_log::files(&self.places.data);
+        logs.extend(self.own_logs());
+        logs
+    }
+
+    /// The logs that the layer writes itself, as far as they are known.
+    pub(super) fn own_logs(&self) -> Vec<PathBuf> {
         let Some((profile, root, _)) = self.in_use() else {
             return Vec::new();
         };
@@ -237,6 +245,10 @@ impl Shell {
         let is_known = |it: &&str| *it != sixm_layers::TO_MEASURE;
         let logs = [log.filter(is_known), Some("logs")].into_iter().flatten();
         let exists = |it: &PathBuf| Path::exists(it);
-        logs.map(|it| root.join(it)).filter(exists).collect()
+        let own = sixm_layers::own_log(profile.id, &self.places.environment);
+        logs.map(|it| root.join(it))
+            .chain(own)
+            .filter(exists)
+            .collect()
     }
 }

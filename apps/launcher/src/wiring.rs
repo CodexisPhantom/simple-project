@@ -5,6 +5,7 @@ mod browse;
 mod diagnostics;
 mod jobs;
 mod layer;
+mod layer_log;
 mod links;
 mod servers;
 #[cfg(test)]

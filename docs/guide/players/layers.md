@@ -37,14 +37,14 @@ before: SixM changes none of its settings.
 - **Kept:** your saves and shader cache, also when you have moved them in Clancy's window, the console (Series X or
   Series S) you chose there, and your mods.
 - **Left out:** the other options you set in Clancy's window, for example for the picture and for memory. Clancy's
-  window writes a log of each start; a start through SixM writes none.
+  window writes a log of each start; a start from SixM keeps what Clancy prints, for a [report](reports.md).
 
 ### VIctory Bogdy
 
 - **Kept:** your saves and the settings saved beside them, your shader cache, your mods, and a `BOGDY_MODS_DIR` you have
   set yourself.
 - **Left out:** everything its start scripts do before the game: their checks, their downloads of missing files, and
-  their tuning. The first start may prepare the shaders again. The console is always Series X. No log is written.
+  their tuning. The first start may prepare the shaders again. The console is always Series X.
 - SixM puts its own file in `%LOCALAPPDATA%\SixM\mods\victory-bogdy`, or in your `BOGDY_MODS_DIR` when you have one.
   Nothing is written into the folder of VIctory Bogdy.
 

@@ -92,6 +92,8 @@ pub use layer::{
 pub use locate::{Environment, ModsFolders, exe_candidates, find_executable, resolve_folders};
 pub use manifest::Manifest;
 pub use outcome::{Launch, Outcome};
+#[cfg(feature = "install")]
+pub use own::own_log;
 pub use profile::{all_profiles, load_profile, load_profiles, override_dir, parse_profile};
 pub use scan::{Scan, ScanLimits};
 pub use shadow::Shadowing;
