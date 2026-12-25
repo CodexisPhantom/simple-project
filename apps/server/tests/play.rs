@@ -46,7 +46,10 @@ impl Player {
             ticket: None,
         };
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        let (joins, play) = play(Arc::clone(&clock), &Registry::new()).expect("new metrics");
+        // A server without build data names model 0 for every ped.
+        let models = vec![ModelKey(0)];
+        let (joins, play) =
+            play(Arc::clone(&clock), &Registry::new(), models).expect("new metrics");
         let (tell, news) = channel();
         std::thread::spawn(move || {
             let told = |it: News| {

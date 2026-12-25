@@ -28,6 +28,7 @@ use std::sync::{Arc, OnceLock};
 
 use sixm_client_core::visit::{News, visit_blocking};
 use sixm_client_core::{Joins, play};
+use sixm_game_api::ModelKey;
 use sixm_host::attach;
 use sixm_host::crash;
 use sixm_host::crash::loader_window;
@@ -50,8 +51,8 @@ const DLL_PROCESS_DETACH: u32 = 0;
 static JOINS: OnceLock<Joins> = OnceLock::new();
 
 /// Plays the sessions with the server in the frames of the game.
-fn client_frame(registry: &Registry) -> Option<attach::FrameHook> {
-    let (joins, mut play) = play(Arc::new(SystemClock), registry)
+fn client_frame(registry: &Registry, models: Vec<ModelKey>) -> Option<attach::FrameHook> {
+    let (joins, mut play) = play(Arc::new(SystemClock), registry, models)
         .inspect_err(|error| tracing::error!(%error, "the client does not play"))
         .ok()?;
     JOINS.set(joins).ok()?;

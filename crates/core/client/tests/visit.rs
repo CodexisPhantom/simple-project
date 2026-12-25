@@ -63,7 +63,7 @@ async fn listen() -> (Listener<QuinnConnection>, ServerAddress, Fingerprint) {
 /// The two sides of a game that runs no frame. The session lasts while the second one is there.
 fn still_game() -> (Joins, Play) {
     let clock = Arc::new(VirtualClock::new(0, 0));
-    play(clock, &Registry::new()).expect("new metrics")
+    play(clock, &Registry::new(), Vec::new()).expect("new metrics")
 }
 
 /// Admits the next client that trusts the server, and sends it away again.
