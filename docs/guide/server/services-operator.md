@@ -60,6 +60,9 @@ curl --header @admin.header https://services.example.net/v1/server-reports
 You can copy `admin.header` to your own computer and ask from there. Whoever has it can do everything on this page
 that has a `curl` command.
 
+The commands with `--json` need curl 7.82 or newer. Ubuntu 22.04 has an older one: write
+`--header 'Content-Type: application/json' --data` there instead of `--json`.
+
 ## Reported servers
 
 Players with an account can report a server of your list. When 5 different accounts report a server within 7 days, the
