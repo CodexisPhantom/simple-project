@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::error::{Error, Result};
-use crate::layer::{CONSOLE_PLACEHOLDER, GAME_EXE_PLACEHOLDER, LayerProfile};
+use crate::layer::{CONSOLE_PLACEHOLDER, GAME_DIR_PLACEHOLDER, GAME_EXE_PLACEHOLDER, LayerProfile};
 use crate::locate::{Environment, exe_candidates, find_executable, resolve_folders, resolve_spec};
 use crate::own;
 use crate::shadow::CLIENT_DLL;
@@ -51,6 +51,7 @@ impl Start {
         let chosen = own::chosen(profile.id, root, game_exe, env)?;
         let argument = |it: &String| match it.as_str() {
             GAME_EXE_PLACEHOLDER => game_exe.as_os_str().to_owned(),
+            GAME_DIR_PLACEHOLDER => game_exe.parent().unwrap_or(game_exe).as_os_str().to_owned(),
             CONSOLE_PLACEHOLDER => chosen.console.unwrap_or("series-x").into(),
             it => it.into(),
         };

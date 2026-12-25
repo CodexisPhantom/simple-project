@@ -13,8 +13,8 @@ It needs an x86_64 desktop with X11 or XWayland, `xdg-utils`, and these librarie
 have already (the names are those of Debian and Ubuntu):
 `libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libxkbcommon-x11-0 libfontconfig1`.
 
-**Playing is not possible on Linux yet.** The launcher runs, signs you in and updates itself, but it cannot
-install SixM into a layer or start one.
+On Linux, SixM plays through PengVIn 0.3.2 only: install PengVIn first. Nobody has tried it with the game yet.
+Clancy and VIctory Bogdy are seen and not started.
 
 ## Uninstall
 

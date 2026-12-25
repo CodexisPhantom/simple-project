@@ -110,6 +110,19 @@ To measure for all three: that each loads the client from its folder, their load
 each writes on such a start, what a start without their own launcher or scripts costs, and whether a cancel of a
 Kelvaroq start ends the engine too: `kelvaroq-cli.exe` puts it in no job object.
 
+**On Linux: PengVIn 0.3.2** (`data/layers/pengvin.toml`, #510), read in its sources on 2026-12-25; nothing was run.
+It is a Linux program, so it loads another client: a package in a folder of its own, not a DLL.
+
+| | |
+|---|---|
+| Program | `$XDG_DATA_HOME/PengVIn/current/pengvin` (else `~/.local/share/…`) |
+| Mods folder | `title.mods` of `$XDG_CONFIG_HOME/PengVIn/config.toml`, else `$XDG_DATA_HOME/PengVIn/mods` |
+| Install folder | `<mods folder>/sixm/`: `mod.toml`, `libsixm_client_pengvin.so`, `sixm-net-helper` |
+| Start | `run --game <game folder>` |
+| Switched on | `[enabled] sixm` of `<mods folder>/.pengvin/state.toml` wins over `enabled` of `mod.toml` |
+
+To measure: that it loads the mod on such a start, and whether a cancel ends the game too.
+
 **Older layers**, measured in spike 11:
 
 | Layer | Executable | Mods folders (loader order) | Install folder (D2) | Loader evidence |
@@ -257,6 +270,14 @@ flowchart TD
 The shipped file name is fixed: `sixm-client.dll` (answers-A Q15). One DLL, one version per
 channel, installed into the profile's install folder.
 
+**PengVIn takes a package** of three files (§3). All are downloaded and checked before any is written. Each is written
+beside its target and renamed, so nothing writes into a library or program that a running game has mapped, and nothing
+is replaced while the game runs. `sixm-net-helper` gets its execute bit. A link at one of our names is replaced, never
+followed. In `mod.toml` the launcher owns `name`, `version`, `library`, `abi` and `network`; the player's other keys
+stay, and a file that cannot be parsed is not overwritten and stops the install. An update leaves `enabled` alone; a
+start through SixM sets it, and the `sixm` key of `state.toml`, back to true and says so. A `state.toml` that cannot be
+parsed is not written. x86-64 only, said before anything is downloaded.
+
 **Atomic replace.** The sequence, on Windows:
 
 1. `create_new` the target's temp name `sixm-client.dll.part` in the same folder (same volume, so
@@ -360,6 +381,7 @@ Five versions matter and each has one source:
 |---|---|---|
 | Launcher | its own build, `--version` | self-update (§7.4) |
 | SixM client DLL | manifest `[client].version` | update or reinstall the DLL |
+| SixM client for PengVIn | manifest `[pengvin].version` | update or reinstall the package |
 | Layer | fingerprint / version resource, advisory | warn only: the layer is the user's install |
 | Game build | the DLL, D12 | the DLL refuses to start and reports `loader_state = unsupported_build` |
 | Protocol | `sixm-proto`, checked at handshake | server rejects; the launcher shows the server's reason |
@@ -426,6 +448,14 @@ in step 3 of §7.3:
 The one-step `.old` rollback (§5) is a local file restore, not a manifest: it is offered only when
 the `.old` file's hash equals the hash recorded when that version was installed, and it never
 lowers the recorded `sequence`.
+
+**Parts a launcher does not know.** A key or table at the top of a manifest that the launcher does not know is
+skipped, and its name is logged. Inside a table an unknown key still refuses the manifest, so a typo does not pass.
+**Something that an old launcher must not ignore gets a new `schema` number.**
+
+**`[pengvin]`** is the client for PengVIn: `version`, `min_layer`, `tested_layers`, and the tables `library`, `helper`
+and `mod`, each with `file`, `sha256` and `size`. It is complete or absent. The release files are
+`sixm-pengvin-<version>.so`, `.helper` and `.toml`; `cargo xtask release manifest` takes all three or none.
 
 Verification lives in `sixm-security` (crypto is game-agnostic and the resource signing in M6 needs
 the same primitive); the pinned root keys and the certificate and manifest schemas live in
@@ -597,7 +627,8 @@ requires it; the layer's own configuration stays the user's business.
 
 Two mechanisms, one payload:
 
-- **Launch file** at `%LOCALAPPDATA%\SixM\launch\pending.json`, written by the launcher before the
+- **Launch file** at `%LOCALAPPDATA%\SixM\launch\pending.json` (with PengVIn
+  `$XDG_STATE_HOME/sixm/launch/pending.json`, else `~/.local/state/sixm/…`), written by the launcher before the
   spawn: a nonce, the target address, the join ticket, the launcher version, the channel, and where
   the address came from. The game process consumes it through `sixm-layers::handoff`, which renames
   it to `pending.used.json` (single use, and the record survives for a report); the client writes the
@@ -734,8 +765,7 @@ owns the artifact: its contents, the 100 MB cap and its derivation, the drop ord
 and `--no-dumps`. This document owns only the launcher's share of it.
 
 - The launcher contributes the entries observability §8 does not produce: the launcher's own log,
-  the layer's `play.log` when the profile declares one, ReVictory's `logs\` folder when that profile
-  is active, the used launch file, and the machine summary (OS build, GPU and driver, layer id and
+  what the layer printed in the last starts and the logs it writes itself (observability §8), the used launch file, and the machine summary (OS build, GPU and driver, layer id and
   version, launcher version, client DLL version and its hash, game build as reported in the status
   file, and the resolved mods folders with any shadowing copy marked).
 - Written into the `exports\` folder next to the launcher binary, falling back to
@@ -822,8 +852,9 @@ rule in `00-context.md` §5.3 rule 6.
 
 ## 12. Linux (M10)
 
-The launcher is native on Linux and starts the layer's **Proton release**, not a Windows process of
-its own ([ADR-0013](decisions/0013-platforms.md), R6). What is known and what is not:
+The launcher is native on Linux. PengVIn is a Linux program, and the launcher installs into it and starts it (§3).
+The other layers have a **Proton release**, which the launcher is to start, not a Windows process of
+its own ([ADR-0013](decisions/0013-platforms.md), R6). What is known of those and what is not:
 
 - Known: a Proton release exists with `linux/` scripts and `README-LINUX.txt`, which the vendored
   checkout does not contain (`third_party/larp/docs/releases.md:9-11`, `:23-27`,
@@ -835,7 +866,8 @@ its own ([ADR-0013](decisions/0013-platforms.md), R6). What is known and what is
   (R7/R6). All four are spike 12, and M10 consumes the answers. Until then the Linux build detects
   the release folder, shows the Proton path, and refuses to install rather than guessing a prefix.
 - What the launcher does on Linux today: it finds the layer and tells its Linux release (a `linux/` folder and
-  a `README-LINUX.txt` or `.md`, or VIctory Bogdy's `linux/play.sh`) from any other, and installs and starts nothing. The paths of a given prefix come from
+  a `README-LINUX.txt` or `.md`, or VIctory Bogdy's `linux/play.sh`) from any other, and installs and starts none of
+  these. The paths of a given prefix come from
   `Environment::in_prefix`, which nothing calls until spike 12 says which prefix that is, and which Windows user.
   Whether a running layer can be found by name is open too.
 - Design consequence that holds either way: the profile resolver takes an `Environment` value
@@ -1157,6 +1189,14 @@ version = "133.0.0-sixm.1"
 file = "sixm-cef-133.0.0-sixm.1.zip"
 sha256 = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
 size = 121634816
+
+[pengvin]
+version = "0.1.0"
+min_layer = "pengvin/0.3.2"
+tested_layers = ["pengvin/0.3.2"]
+library = { file = "sixm-pengvin-0.1.0.so", sha256 = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809", size = 4915200 }
+helper = { file = "sixm-pengvin-0.1.0.helper", sha256 = "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a", size = 2097152 }
+mod = { file = "sixm-pengvin-0.1.0.toml", sha256 = "3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b", size = 128 }
 
 [launcher]
 min_version = "0.1.0"

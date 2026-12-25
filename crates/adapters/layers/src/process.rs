@@ -22,7 +22,7 @@ pub trait ProcessProbe {
     fn running(&self, exe_name: &str, root: &Path) -> io::Result<Option<u32>>;
 }
 
-/// The processes that really run. Only Windows has them so far.
+/// The processes that really run. Windows and Linux tell which.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemProbe;
 

@@ -50,7 +50,8 @@ pub(crate) fn others_can_write(folder: &Path) -> io::Result<bool> {
     Ok(fs::metadata(folder)?.mode() & OTHERS_WRITE != 0)
 }
 
-/// Which process runs a layer. Proton starts it, and how to tell is for M10 to find out.
+/// Which process runs a layer: Linux has its own, in `linux.rs`.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn running(_exe_name: &str, _root: &Path) -> io::Result<Option<u32>> {
     Err(io::ErrorKind::Unsupported.into())
 }
