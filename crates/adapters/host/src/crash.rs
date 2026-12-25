@@ -3,8 +3,9 @@
 //!
 //! `arm_crash_handling` prepares every resource before a fault exists: the crash-record file
 //! handle, the pre-opened dump file handle, the `MiniDumpWriteDump` function pointer, the crash
-//! thread and the vectored exception handler. The handler then only reads atomics and
-//! preallocated buffers and calls the Win32 functions whitelisted in §3.2.
+//! thread, the vectored exception handler and the unhandled-exception filter. Both then only read
+//! atomics and preallocated buffers and call the Win32 functions whitelisted in §3.2. The handler
+//! takes faults in our own module, the filter those elsewhere that nobody handled (ADR-0020).
 
 pub mod dump;
 pub mod loader_window;
@@ -109,6 +110,13 @@ pub(crate) struct CrashState {
     pub(crate) log_guard: Option<Arc<LoggingGuard>>,
 }
 
+impl CrashState {
+    /// Whether `address` is code or data of the module this crate is linked into.
+    pub(crate) fn owns(&self, address: u64) -> bool {
+        address >= self.module_base && address - self.module_base < self.module_size
+    }
+}
+
 /// Keeps the crash handler and crash thread alive until dropped.
 pub struct ArmGuard {
     veh_handle: *mut c_void,
@@ -117,6 +125,7 @@ pub struct ArmGuard {
 impl Drop for ArmGuard {
     fn drop(&mut self) {
         ARMED.store(false, Ordering::Release);
+        vectored::restore_filter();
         // SAFETY: veh_handle is the non-null handle returned by AddVectoredExceptionHandler.
         unsafe {
             RemoveVectoredExceptionHandler(self.veh_handle);
@@ -264,7 +273,7 @@ fn release_resources(
     }
 }
 
-/// Arm the vectored exception handler, crash thread and pre-opened crash record and dump.
+/// Arm the vectored exception handler, the unhandled-exception filter, crash thread and pre-opened crash record and dump.
 pub fn arm_crash_handling(policy: CrashPolicy) -> Result<ArmGuard> {
     arm_crash_handling_with_log(policy, None)
 }
@@ -383,6 +392,7 @@ pub(crate) fn arm_crash_handling_with_log(
         return Err(error);
     }
     cleanup.disarm();
+    vectored::install_filter();
     Ok(ArmGuard { veh_handle: veh })
 }
 
@@ -412,9 +422,7 @@ pub(crate) fn write_state_record(
     dump_value: Option<&str>,
     rewind: bool,
 ) -> usize {
-    let (module, rva) = if data.address >= state.module_base
-        && data.address < state.module_base.saturating_add(state.module_size)
-    {
+    let (module, rva) = if state.owns(data.address) {
         (
             Some(state.module_name.as_str()),
             Some(data.address - state.module_base),
@@ -658,21 +666,29 @@ pub(crate) fn finish_crash_outcome(state: &CrashState, data: &CrashData, result:
 #[cfg(test)]
 mod tests {
     use super::{
-        CrashData, CrashPolicy, CrashState, arm_crash_handling, arm_crash_handling_with_log,
-        close_handle, dump, finish_crash_outcome, loader_window, raise_access_violation,
+        ArmGuard, CrashData, CrashPolicy, CrashState, arm_crash_handling,
+        arm_crash_handling_with_log, close_handle, dump, finish_crash_outcome, loader_window,
+        raise_access_violation, vectored,
     };
     use crate::config::{DUMP_ENV, HostConfig};
     use crate::ffi;
     use sixm_common::{LogSettings, Role, logging};
     use sixm_telemetry::crash::record::RECORD_CAP;
     use std::cell::Cell;
+    use std::ffi::c_void;
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitStatus};
     use std::ptr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS;
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        AddVectoredExceptionHandler, EXCEPTION_POINTERS, LPTOP_LEVEL_EXCEPTION_FILTER,
+        SEM_NOGPFAULTERRORBOX, SetErrorMode, SetUnhandledExceptionFilter,
+    };
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc,
+    };
 
     /// A busy test machine took more than the 5 s a player waits for a dump.
     const SLOW_DUMP_MS: u32 = 60_000;
@@ -973,7 +989,7 @@ mod tests {
             let _keep = (&guard, &arm);
             raise_access_violation();
         }
-        run_crash_child("dump", |dir| {
+        run_crash_child("dump", ACCESS_VIOLATION, |dir| {
             let record_path = only_file_with_extension(dir, "txt");
             let text = std::fs::read_to_string(&record_path).expect("read crash record");
             assert!(text.contains("role=client"), "{text}");
@@ -1022,7 +1038,7 @@ mod tests {
             loader_window::enter();
             raise_access_violation();
         }
-        run_crash_child("loader_window", |dir| {
+        run_crash_child("loader_window", ACCESS_VIOLATION, |dir| {
             let record_path = only_file_with_extension(dir, "txt");
             let text = std::fs::read_to_string(&record_path).expect("read crash record");
             assert!(text.contains("loader_lock_window=1"), "{text}");
@@ -1064,7 +1080,7 @@ mod tests {
             let _keep = (&guard, &arm);
             raise_access_violation();
         }
-        run_crash_child("dump_disabled", |dir| {
+        run_crash_child("dump_disabled", ACCESS_VIOLATION, |dir| {
             let record_path = only_file_with_extension(dir, "txt");
             let text = std::fs::read_to_string(&record_path).expect("read crash record");
             assert!(text.contains("dump=skipped_disabled"), "{text}");
@@ -1121,7 +1137,7 @@ mod tests {
             }
             raise_access_violation();
         }
-        run_crash_child("second_thread", |dir| {
+        run_crash_child("second_thread", ACCESS_VIOLATION, |dir| {
             let record_path = only_file_with_extension(dir, "txt");
             let text = std::fs::read_to_string(&record_path).expect("read crash record");
             assert!(text.contains("exception=0xC0000005"), "{text}");
@@ -1136,7 +1152,168 @@ mod tests {
         });
     }
 
-    fn run_crash_child(mode: &str, verify: impl FnOnce(&Path)) {
+    const ACCESS_VIOLATION: u32 = 0xC000_0005;
+    const ILLEGAL_INSTRUCTION: u32 = 0xC000_001D;
+
+    /// `ud2; ret`
+    const UD2: [u8; 3] = [0x0F, 0x0B, 0xC3];
+    /// `xor eax, eax; mov al, [rax]; ret`
+    const READ_NULL: [u8; 5] = [0x31, 0xC0, 0x8A, 0x00, 0xC3];
+    static FOREIGN_PAGE: AtomicUsize = AtomicUsize::new(0);
+
+    /// Code outside our module, which in a test is the test executable.
+    fn foreign(code: &[u8]) -> extern "system" fn() {
+        // SAFETY: a new readable, writable and executable page, never freed.
+        let page = unsafe {
+            VirtualAlloc(
+                ptr::null(),
+                4096,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_EXECUTE_READWRITE,
+            )
+        };
+        assert!(!page.is_null());
+        FOREIGN_PAGE.store(page as usize, Ordering::Release);
+        // SAFETY: the page holds more than `code` and ends every path of it with `ret`.
+        unsafe {
+            ptr::copy_nonoverlapping(code.as_ptr(), page.cast::<u8>(), code.len());
+            std::mem::transmute::<*mut c_void, extern "system" fn()>(page)
+        }
+    }
+
+    /// What a layer does for its own faults: skip the two bytes that faulted and go on.
+    unsafe extern "system" fn recover(info: *mut EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: the dispatcher's live pointers.
+        unsafe {
+            let at = (*(*info).ExceptionRecord).ExceptionAddress as usize;
+            let page = FOREIGN_PAGE.load(Ordering::Acquire);
+            if at.wrapping_sub(page) >= 4096 {
+                return vectored::EXCEPTION_CONTINUE_SEARCH;
+            }
+            (*(*info).ContextRecord).Rip += 2;
+        }
+        -1 // EXCEPTION_CONTINUE_EXECUTION
+    }
+
+    /// A child that dies of a fault must not leave Windows Error Reporting waiting for somebody.
+    fn arm_child(dir: String) -> ArmGuard {
+        // SAFETY: changes only how this test child reports its own death.
+        unsafe { SetErrorMode(SEM_NOGPFAULTERRORBOX) };
+        arm_crash_handling(CrashPolicy {
+            dump_dir: PathBuf::from(dir),
+            wait_ms: SLOW_DUMP_MS,
+            ..CrashPolicy::default()
+        })
+        .expect("child arm crash handling")
+    }
+
+    /// The layer's handler comes after ours, at the end of the list, and still gets its fault.
+    fn recovered_in_child(code: &[u8]) {
+        let dir = std::env::var("SIXM_SPIKE_CHILD_CRASH_DIR").expect("child folder");
+        let _arm = arm_child(dir.clone());
+        // SAFETY: `recover` is a valid handler; position 0 puts it last.
+        assert!(!unsafe { AddVectoredExceptionHandler(0, Some(recover)) }.is_null());
+        foreign(code)();
+        assert!(!super::CRASHED.load(Ordering::SeqCst));
+        let record = only_file_with_extension(Path::new(&dir), "txt");
+        assert_eq!(std::fs::metadata(record).expect("record").len(), 0);
+        std::fs::write(Path::new(&dir).join("went-on"), b"").expect("marker");
+    }
+
+    #[test]
+    fn child_recovered_foreign_instruction_goes_on() {
+        if std::env::var_os("SIXM_SPIKE_CHILD_CRASH_DIR").is_some() {
+            return recovered_in_child(&UD2);
+        }
+        run_crash_child("recovered_instruction", 0, |dir| {
+            assert!(dir.join("went-on").exists(), "the child never got there");
+        });
+    }
+
+    #[test]
+    fn child_recovered_foreign_read_goes_on() {
+        if std::env::var_os("SIXM_SPIKE_CHILD_CRASH_DIR").is_some() {
+            return recovered_in_child(&READ_NULL);
+        }
+        run_crash_child("recovered_read", 0, |dir| {
+            assert!(dir.join("went-on").exists(), "the child never got there");
+        });
+    }
+
+    #[test]
+    fn child_unhandled_foreign_fault_is_recorded_by_the_filter() {
+        if let Ok(dir) = std::env::var("SIXM_SPIKE_CHILD_CRASH_DIR") {
+            let _arm = arm_child(dir);
+            foreign(&UD2)();
+            std::process::exit(1);
+        }
+        run_crash_child("unhandled", ILLEGAL_INSTRUCTION, |dir| {
+            let text = std::fs::read_to_string(only_file_with_extension(dir, "txt"))
+                .expect("read crash record");
+            assert!(text.contains("exception=0xC000001D"), "{text}");
+            assert!(text.contains("dump=written path="), "{text}");
+            assert!(!text.contains("rva=0x"), "not our module: {text}");
+            let dump = only_file_with_extension(dir, "dmp");
+            assert!(std::fs::metadata(dump).expect("dump").len() > 0);
+        });
+    }
+
+    /// Writes a mark and ends the process quietly (`EXCEPTION_EXECUTE_HANDLER`).
+    unsafe extern "system" fn earlier_filter(_: *const EXCEPTION_POINTERS) -> i32 {
+        let dir = std::env::var("SIXM_SPIKE_CHILD_CRASH_DIR").expect("child folder");
+        std::fs::write(Path::new(&dir).join("earlier-filter"), b"").expect("marker");
+        1
+    }
+
+    #[test]
+    fn child_the_earlier_filter_is_called_after_the_record() {
+        if let Ok(dir) = std::env::var("SIXM_SPIKE_CHILD_CRASH_DIR") {
+            // SAFETY: a valid filter for the life of this child.
+            unsafe { SetUnhandledExceptionFilter(Some(earlier_filter)) };
+            let _arm = arm_child(dir);
+            foreign(&READ_NULL)();
+            std::process::exit(1);
+        }
+        run_crash_child("earlier_filter", ACCESS_VIOLATION, |dir| {
+            assert!(
+                dir.join("earlier-filter").exists(),
+                "the filter was not called"
+            );
+            let text = std::fs::read_to_string(only_file_with_extension(dir, "txt"))
+                .expect("read crash record");
+            assert!(text.contains("exception=0xC0000005"), "{text}");
+        });
+    }
+
+    #[test]
+    fn disarming_puts_the_old_filter_back_only_when_ours_is_current() {
+        let _alone = ARMED.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = temp_dir("filter");
+        let policy = CrashPolicy {
+            dump_dir: dir.clone(),
+            dump_enabled: false,
+            ..CrashPolicy::default()
+        };
+        let earlier = Some(earlier_filter as unsafe extern "system" fn(_) -> _);
+        let address = |filter: LPTOP_LEVEL_EXCEPTION_FILTER| filter.map(|f| f as *const () as usize);
+        // SAFETY: nothing in this process faults on purpose outside a child.
+        unsafe {
+            let original = SetUnhandledExceptionFilter(earlier);
+
+            drop(arm_crash_handling(policy.clone()).expect("arm"));
+            let restored = SetUnhandledExceptionFilter(earlier);
+            assert_eq!(address(restored), address(earlier));
+
+            let arm = arm_crash_handling(policy).expect("arm");
+            SetUnhandledExceptionFilter(None);
+            drop(arm);
+            let left = SetUnhandledExceptionFilter(original);
+            assert_eq!(address(left), None, "a filter set after ours stays");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn run_crash_child(mode: &str, exit_code: u32, verify: impl FnOnce(&Path)) {
         let dir = temp_dir(&format!("child-{mode}"));
         std::fs::create_dir_all(&dir).expect("create child dir");
         let exe = std::env::current_exe().expect("current test exe");
@@ -1149,6 +1326,12 @@ mod tests {
             "second_thread" => {
                 "crash::tests::child_second_thread_fault_waits_for_dump_then_terminates"
             }
+            "recovered_instruction" => {
+                "crash::tests::child_recovered_foreign_instruction_goes_on"
+            }
+            "recovered_read" => "crash::tests::child_recovered_foreign_read_goes_on",
+            "unhandled" => "crash::tests::child_unhandled_foreign_fault_is_recorded_by_the_filter",
+            "earlier_filter" => "crash::tests::child_the_earlier_filter_is_called_after_the_record",
             _ => panic!("unknown mode"),
         };
         let status = Command::new(exe)
@@ -1159,14 +1342,10 @@ mod tests {
             .env("SIXM_SPIKE_FAULT", "none")
             .status()
             .expect("spawn crash child");
-        assert!(
-            !status.success(),
-            "child must die with the exception: {status:?}"
-        );
         assert_eq!(
             status_code(status),
-            Some(0xC000_0005),
-            "child exit code should be EXCEPTION_ACCESS_VIOLATION"
+            Some(exit_code),
+            "child must end as expected"
         );
         verify(&dir);
         let _ = std::fs::remove_dir_all(&dir);

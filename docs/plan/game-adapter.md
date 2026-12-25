@@ -743,8 +743,10 @@ the token of a type as the last of 4,096 takes 14 µs, once per spawn.
 
 A native call is guarded by argument cell counts from build data and by `DOES_ENTITY_EXIST` before
 any entity-native call. A vectored exception handler in `sixm-host` writes a minidump plus one
-`tracing` error and then lets the process die; SixM never resumes execution after an access
-violation in game code. There is no SEH shim, no `IsBadReadPtr`, and no `catch_unwind` around game
+`tracing` error for a fault in SixM's own module and then lets the process die; faults elsewhere it
+passes on, and an unhandled-exception filter records those that nobody handled
+([observability.md §3.2](observability.md#32-the-vectored-handler)). SixM never resumes execution
+after an access violation in game code. There is no SEH shim, no `IsBadReadPtr`, and no `catch_unwind` around game
 calls pretending to be a fault barrier (unwinding through foreign frames is undefined behaviour).
 
 ## 14. Spawn, delete and move: polled state machines
@@ -1036,7 +1038,7 @@ src/
   present.rs      DXGI creation and Present detours, swap-chain registry (ADR-0019)
   input.rs        keyboard and mouse capture detours, event queue (spike 9)
   crash.rs        arm policy: arm() -> ArmGuard, crash thread wiring (ADR-0020)
-  crash/vectored.rs  VEH: extern "system" handler, minidump and log, then crash (ADR-0020)
+  crash/vectored.rs  VEH for faults in our module, unhandled filter for the rest; minidump and log (ADR-0020)
   crash/dump.rs      MiniDumpWriteDump binding, dump type, free-space guard
   crash/loader_window.rs  enter()/exit() around DllMain; the atomic the handler reads
   ffi/mod.rs      raw Win32 declarations and thin safe wrappers
