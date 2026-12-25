@@ -36,6 +36,8 @@ pub struct ClientScripts {
     game: Arc<dyn Game>,
     /// The frame of the last tick.
     last: Option<u64>,
+    /// The session of the last tick.
+    session: Option<u64>,
     metrics: Option<ClientMetrics>,
     packages: Option<Packages>,
 }
@@ -50,6 +52,7 @@ impl ClientScripts {
             api,
             game,
             last: None,
+            session: None,
             metrics: None,
             packages: None,
         }
@@ -142,6 +145,10 @@ impl ClientScripts {
         if self.last.replace(frame) == Some(frame) {
             return TickReport::default();
         }
+        let number = session.map(ClientFrame::number);
+        if std::mem::replace(&mut self.session, number).is_some_and(|last| number != Some(last)) {
+            self.leave();
+        }
         self.api.follow(session.into_iter().flat_map(known));
         if let Some(packages) = &mut self.packages {
             packages.take_ready(&mut self.host, &*self.clock);
@@ -160,6 +167,19 @@ impl ClientScripts {
             metrics.script_cpu(report.cpu);
         }
         report
+    }
+}
+
+impl ClientScripts {
+    /// The session is over, however it ended. The resources of that server stop, and the browser
+    /// ends with what their pages stored: the next server gets a new one (ui.md §8).
+    fn leave(&mut self) {
+        if let Some(packages) = &mut self.packages {
+            packages.leave(&mut self.host);
+        }
+        if let Some(pages) = self.api.pages().as_mut() {
+            pages.leave();
+        }
     }
 }
 

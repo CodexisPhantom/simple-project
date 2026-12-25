@@ -3,9 +3,10 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use sixm_client_core::ClientScripts;
+use sixm_client_core::{ClientFrame, ClientScripts};
 use sixm_game_api::fake::FakeGame;
 use sixm_game_api::{Game, InputEvent, Key, ModelKey, Vec3};
+use sixm_proto::Welcome;
 use sixm_resources::Manifest;
 use sixm_scripting::{Config, Script};
 use sixm_security::{Capability, CapabilitySet, Grant, ResourceId};
@@ -536,4 +537,46 @@ fn a_script_hears_that_the_sandbox_is_not_enforced() {
     client.frames(2);
     let heard = client.global(resource, "heard");
     assert_eq!(heard, "ui:unavailable sandbox_not_enforced;");
+}
+
+/// Two servers never share a browser: what a page stored is in its memory (ui.md §8).
+#[test]
+fn a_session_that_ends_ends_the_browser() {
+    let welcome = Welcome {
+        session: 1,
+        server_tick: 0,
+        tick_hz: 30,
+        snapshot_hz: 20,
+        n_ped: 64,
+        n_vehicle: 16,
+        interp_delay_ms: 100,
+        datagram_cap: 1200,
+        routing_bucket: 0,
+    };
+    let clock: Arc<VirtualClock> = Arc::new(VirtualClock::new(0, 0));
+    let session = || ClientFrame::new(&welcome, clock.clone(), clock.clone());
+    // Left, or lost: then the next, or straight to the next one.
+    for next in [None, Some(session())] {
+        let mut client = Client::new();
+        client.start("SetNuiPageVisible(true)");
+        client.frames(2);
+        client
+            .mock
+            .0
+            .lock()
+            .expect("the mock")
+            .raise(UiEvent::PageLoaded { page: PageId::HOST });
+        let first = session();
+        for on in [Some(&first), Some(&first), next.as_ref()] {
+            assert!(!client.mock.taken().contains(&RecordedCall::Drain));
+            client.clock.advance(16_667);
+            client.game.advance();
+            client.scripts.tick(on);
+        }
+        assert!(
+            client.mock.taken().contains(&RecordedCall::Drain),
+            "{}",
+            next.is_some()
+        );
+    }
 }

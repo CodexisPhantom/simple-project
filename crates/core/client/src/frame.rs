@@ -2,6 +2,7 @@
 //! frame").
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use sixm_common::{EntityId, Tick};
@@ -78,6 +79,9 @@ impl FrameStats {
 
 /// One session, from its `Welcome` on, a frame at a time.
 pub struct ClientFrame {
+    /// Tells one session of this process from the next. The server's own number does not: every
+    /// server counts its own.
+    number: u64,
     clock: Arc<dyn Clock>,
     /// Measures the steps, and decides nothing.
     stopwatch: Arc<dyn Clock>,
@@ -103,7 +107,9 @@ impl ClientFrame {
     pub fn new(welcome: &Welcome, clock: Arc<dyn Clock>, stopwatch: Arc<dyn Clock>) -> Self {
         let mut session = Session::new(welcome, clock.monotonic_us());
         session.time_with(Arc::clone(&stopwatch));
+        static SESSIONS: AtomicU64 = AtomicU64::new(0);
         Self {
+            number: SESSIONS.fetch_add(1, Ordering::Relaxed),
             session,
             pace: Pace::new(welcome.tick_hz),
             // No message says the rate of the server: a heartbeat corrects another one.
@@ -120,6 +126,10 @@ impl ClientFrame {
             clock,
             stopwatch,
         }
+    }
+
+    pub(crate) fn number(&self) -> u64 {
+        self.number
     }
 
     /// Writes down where entities are, from now on.

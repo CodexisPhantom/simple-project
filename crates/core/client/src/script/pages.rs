@@ -234,6 +234,14 @@ impl Pages {
         }
     }
 
+    /// The player left the server: no page stays, and what draws them ends.
+    pub fn leave(&mut self) {
+        self.service.disconnected();
+        self.pages.clear();
+        self.asked.clear();
+        self.notices.clear();
+    }
+
     /// Takes what happened to the pages since the last frame.
     pub fn begin(&mut self, host: &mut LuaHost, input: &dyn Input) {
         self.pass_input(input);
