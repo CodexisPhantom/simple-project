@@ -66,26 +66,26 @@ pub fn target(url: &str) -> Target<'_> {
     }
 }
 
-/// What a request of a document gets. `initiator` is the origin of the document that asks, as the
-/// browser process knows it, and empty or `null` for none.
+/// What a request of a document gets. `asker` is the origin or a URL of the document that asks, as
+/// the browser process knows it, and empty or `null` for none.
 ///
 /// A document loads from its own origin only. The one other way: the host page loads the page of a
 /// resource into a frame, which is a navigation.
-pub fn decide<'a>(url: &'a str, initiator: &str, is_navigation: bool) -> Target<'a> {
+pub fn decide<'a>(url: &'a str, asker: &str, is_navigation: bool) -> Target<'a> {
     let target = target(url);
     let (resource, is_file) = match &target {
         Target::File { resource, .. } => (*resource, true),
         Target::Callback { resource, .. } => (*resource, false),
         Target::Pass | Target::Abort | Target::NotFound => return target,
     };
-    let asks = initiator.trim_end_matches('/');
-    let is_own = asks
+    let host = asker
         .strip_prefix("https://")
-        .and_then(|it| it.strip_suffix(HOST_END))
-        == Some(resource);
-    let is_frame = is_navigation && is_file && asks == "https://app.sixm" && resource != "app";
+        .and_then(|it| it.split('/').next());
+    let asks = host.and_then(|it| it.strip_suffix(HOST_END));
+    let is_own = asks == Some(resource);
+    let is_frame = is_navigation && is_file && asks == Some("app") && resource != "app";
     // The browser's own load of the host page.
-    let is_start = is_navigation && is_file && resource == "app" && matches!(asks, "" | "null");
+    let is_start = is_navigation && is_file && resource == "app" && matches!(asker, "" | "null");
     if is_own || is_frame || is_start {
         target
     } else {

@@ -352,9 +352,18 @@ pub(super) unsafe extern "C" fn for_request(
         let get = request.as_ref().and_then(|it| it.get_url);
         owned(get.map_or(std::ptr::null_mut(), |get| get(request)))
     };
-    // SAFETY: CEF passes a string or nothing.
-    let initiator = unsafe { borrowed(initiator) };
-    let decided = serve::decide(&url, &initiator, is_navigation != 0);
+    // Chromium names no initiator for any navigation (`WillCreateURLLoaderFactory`). The referrer says
+    // who asks: a document can leave it out, but cannot name another.
+    // SAFETY: CEF passes a string and a request or nothing, and the function takes the request.
+    let asker = unsafe {
+        if is_navigation != 0 {
+            let get = request.as_ref().and_then(|it| it.get_referrer_url);
+            owned(get.map_or(std::ptr::null_mut(), |get| get(request)))
+        } else {
+            borrowed(initiator)
+        }
+    };
+    let decided = serve::decide(&url, &asker, is_navigation != 0);
     trace(|| {
         // SAFETY: CEF passes a request or nothing, and the function takes it.
         let method = unsafe {
@@ -362,7 +371,8 @@ pub(super) unsafe extern "C" fn for_request(
             owned(get.map_or(std::ptr::null_mut(), |get| get(request)))
         };
         let url = traced(&url);
-        format!("{method} {url} navigation {is_navigation} from `{initiator}`: {decided:?}")
+        let asker = traced(&asker);
+        format!("{method} {url} navigation {is_navigation} from `{asker}`: {decided:?}")
     });
     let wanted = match decided {
         // Chromium loads it itself.

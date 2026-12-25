@@ -453,10 +453,12 @@ fn serves_the_pages_of_resources(data: &Path) {
     std::thread::sleep(Duration::from_secs(3));
     backend.drain_events(&mut seen).unwrap();
     assert_eq!(asked(&seen, "here").len(), 1, "{seen:?}");
-    assert!(
-        seen.contains(&UiEvent::PageLoaded { page: hud }),
-        "{seen:?}"
-    );
+    for page in [hud, menu] {
+        let loaded = seen
+            .iter()
+            .filter(|it| **it == UiEvent::PageLoaded { page });
+        assert_eq!(loaded.count(), 1, "{page:?} in {seen:?}");
+    }
     assert!(
         !seen.iter().any(|it| matches!(it, UiEvent::Crashed { .. })),
         "{seen:?}"

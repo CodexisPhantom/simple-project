@@ -240,7 +240,8 @@ unsafe extern "C" fn on_load_end(
             requests::owned(get.map_or(std::ptr::null_mut(), |get| get(frame)))
         };
         requests::trace(|| format!("{} ended with status {status}", requests::traced(&url)));
-        if let Some(page) = requests::page_at(&url) {
+        // Without a status it is a navigation that was refused, whose URL may be of another page.
+        if let Some(page) = requests::page_at(&url).filter(|_| status != 0) {
             say(&if status < 400 {
                 FromHelper::Loaded { page }
             } else {

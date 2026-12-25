@@ -142,6 +142,9 @@ fn a_document_loads_from_its_own_origin_only() {
         ("https://app.sixm/host.html", "", true),
         ("https://app.sixm/host.html", "null", true),
         ("https://app.sixm/host.js", "https://app.sixm", false),
+        // A navigation says who asks with a referrer, which may be a whole URL.
+        (own, "https://app.sixm/", true),
+        (own, "https://hud.sixm/index.html?a=/b", true),
     ] {
         assert_eq!(
             decide(address, initiator, is_navigation),
@@ -162,6 +165,9 @@ fn a_document_loads_from_its_own_origin_only() {
         (own, "", true),
         (call, "null", true),
         (own, "https://hud.sixm.example.com", false),
+        (own, "https://menu.sixm/https://app.sixm/", true),
+        (own, "https://example.com/.sixm", true),
+        ("https://app.sixm/host.html", "https://hud.sixm/", true),
         (own, "http://hud.sixm", false),
         ("https://app.sixm/host.js", "https://hud.sixm", false),
     ] {
