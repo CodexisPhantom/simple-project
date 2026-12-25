@@ -279,6 +279,8 @@ fn the_names_in_the_metrics_line() {
             "sixm_client_write_batch_us_count",
             "sixm_client_write_calls_total",
             "sixm_client_position_log_errors_total",
+            "sixm_client_ui_paints_total",
+            "sixm_client_ui_paints_dropped_total",
         ]
     );
 }
