@@ -426,7 +426,8 @@ function, taking the same two booleans.
   focused page receives mouse events.
 
 **Spike 9 result (local Windows harness, 2026-12-20; in-game run pending):** capture list:
-`GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState`, `XInputGetState`. Raw-input verdict:
+`GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState`, `XInputGetState` (and `XInputGetStateEx`, added
+for Kelvaroq, #504). Raw-input verdict:
 `to measure` in-game; `SIXM_SPIKE_INPUT_DIAG=1` logs every distinct api/caller-module/RVA and also
 watches `RegisterRawInputDevices`, `GetRawInputData` and `GetRawInputBuffer`, and the release log
 states `raw_input_seen`. If any raw-input API is seen, the recommendation is a low-level hook plus
