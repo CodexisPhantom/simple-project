@@ -468,7 +468,9 @@ struct Packages {
 impl Files for Packages {
     fn read(&self, resource: &str, path: &str) -> Option<Vec<u8>> {
         let file = match (resource, path) {
-            (_, "index.html") => "<!doctype html><meta charset=utf-8><script src=app.js></script>",
+            (_, "index.html") => {
+                "<!doctype html><meta charset=utf-8><body><script src=app.js></script>"
+            }
             ("hud", "app.js") => PROBE,
             ("reach", "app.js") => &self.reach,
             (_, "worker.js") => WORKER,
