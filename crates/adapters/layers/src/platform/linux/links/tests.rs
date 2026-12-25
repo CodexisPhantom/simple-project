@@ -115,8 +115,8 @@ fn registering_twice_leaves_one_entry_and_unregistering_nothing() {
 #[ignore = "needs a desktop, and changes its settings"]
 fn a_real_desktop_opens_the_program_with_the_link() {
     let scratch = Scratch::new("real");
-    // What the quoting is for.
-    let folder = scratch.0.join(r#"a b$c`d"e\f%g'h(i)"#);
+    // What the quoting is for. No `%`: see the note on `exec`.
+    let folder = scratch.0.join(r#"a b$c`d"e\f'g(h)"#);
     fs::create_dir(&folder).expect("a folder");
     let program = folder.join("sixm-launcher");
     let got = scratch.0.join("got");

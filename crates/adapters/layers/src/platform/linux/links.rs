@@ -107,6 +107,10 @@ impl Desktop<'_> {
 /// The `Exec` value that starts `program` with a link, quoted as the Desktop Entry Specification
 /// wants it. Quotes only where they are needed: the plain `xdg-open` of desktops without their own
 /// does not know them.
+///
+/// shortcut: two tools fall short of the specification, and nothing written here helps. That
+/// `xdg-open` starts no quoted program, and GLib (GNOME) looks for the program before it takes `%%`
+/// as `%`. An install in `~/.local/bin` needs neither; revisit if somebody's home folder does.
 fn exec(program: &Path) -> io::Result<String> {
     const RESERVED: &str = " \t\n\r\"'\\><~|&;$*?#()`";
     let path = program.to_str().filter(|it| !it.contains('='));
