@@ -8,16 +8,21 @@ use std::time::Duration;
 
 use sixm_net::handshake::Joined;
 use sixm_net::identity::{Fingerprint, IdentityError, PinStore, PinnedServer, ServerAddress};
-use sixm_net::{Closed, ConnectionLike, NetConfig, QuinnConnection, QuinnTransport};
-use sixm_proto::Hello;
+use sixm_net::{Closed, ConnectionLike, NetConfig, QuinnConnection, QuinnTransport, StreamReader};
 use sixm_proto::limits::MAX_CONTROL_FRAME;
+use sixm_proto::{ControlMessage, Hello, MAX_DATAGRAM_PAYLOAD, read_control};
 use tokio::net::lookup_host;
 use tokio::time::sleep;
 
 use crate::connect::connect;
+use crate::play::Joins;
+use crate::queue::Outgoing;
 
 /// How often to look whether the user has confirmed the key of a new server, or another ticket is there.
 const POLL: Duration = Duration::from_millis(500);
+/// Time for the goodbye to leave: nothing says when it did, and the thread of the network may end
+/// right after.
+const CLOSE_FLUSH: Duration = Duration::from_millis(100);
 
 /// What happens on the way, for whoever shows it to the player.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,11 +62,12 @@ impl Trouble {
 /// Joins `server` and stays until the connection ends. `pins` is the file with the servers the user
 /// trusts ([`PinStore`]): the server must have the key that it names. For a server that is not in it
 /// this waits until it is. `hello` gives the greeting for each attempt, and `None` as long as its
-/// ticket is too old.
+/// ticket is too old. The session is played through `joins`, on the thread that has its other side.
 pub async fn visit(
     server: &ServerAddress,
     mut hello: impl FnMut() -> Option<Hello>,
     pins: &Path,
+    joins: &Joins,
     mut tell: impl FnMut(News),
 ) {
     loop {
@@ -82,7 +88,7 @@ pub async fn visit(
         match join(server, &hello, pins).await {
             Ok((conn, joined)) => {
                 tell(News::Connected);
-                return tell(News::Ended(stay(&conn, joined).await));
+                return tell(News::Ended(stay(&conn, joined, joins).await));
             }
             Err(trouble) => {
                 let is_new = trouble.key.is_some();
@@ -103,12 +109,13 @@ pub fn visit_blocking(
     server: &ServerAddress,
     hello: impl FnMut() -> Option<Hello>,
     pins: &Path,
+    joins: &Joins,
     tell: impl FnMut(News),
 ) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(visit(server, hello, pins, tell));
+    runtime.block_on(visit(server, hello, pins, joins, tell));
     Ok(())
 }
 
@@ -163,27 +170,73 @@ fn read_pins(file: &Path) -> io::Result<PinStore> {
     }
 }
 
-/// Waits for the end of the session.
-///
-/// shortcut: what the server sends is read and dropped, until the tick of the game has a `ClientFrame`
-/// that takes it.
-async fn stay(conn: &QuinnConnection, joined: Joined) -> Trouble {
+/// Carries the session between the connection and the thread of the game, until one of them ends
+/// it.
+async fn stay(conn: &QuinnConnection, joined: Joined, joins: &Joins) -> Trouble {
+    let welcome = joined.welcome;
     // The server ends the session when this side of the stream closes.
-    let (mut reader, _writer) = joined.stream.split();
-    let messages = async {
-        let mut frame = vec![0; MAX_CONTROL_FRAME];
-        while reader.read_frame(&mut frame).await.is_ok() {}
-        pending().await
+    let (reader, mut writer) = joined.stream.split();
+    let mut net = joins.join(welcome);
+    // Reading a message cannot be cancelled, so it goes on from one round to the next.
+    let reading = read(reader);
+    tokio::pin!(reading);
+    let mut buffer = [0; MAX_DATAGRAM_PAYLOAD];
+    let trouble = loop {
+        tokio::select! {
+            // A message first: a datagram may name what it announces.
+            biased;
+            (reader, message) = &mut reading => {
+                let Some(message) = message else {
+                    break Trouble::new("connection-lost", "a message of the server cannot be read");
+                };
+                if !net.message(joins.clock().monotonic_us(), message) {
+                    let why = "the game stood still too long for what the server sends";
+                    break Trouble::new("connection-lost", why);
+                }
+                reading.set(read(reader));
+            }
+            Ok(datagram) = conn.recv_datagram() => {
+                net.datagram(joins.clock().monotonic_us(), datagram.as_slice());
+            }
+            closed = conn.closed() => break over(closed),
+            outgoing = net.next(&mut buffer) => match outgoing {
+                Some(Outgoing::Update(len)) => {
+                    if let Err(error) = conn.send_datagram(&buffer[..len]) {
+                        tracing::debug!(%error, "datagram not sent");
+                    }
+                }
+                Some(Outgoing::Message(message)) => {
+                    // What became of the connection is told by its end.
+                    if let Err(error) = writer.write_control(&message).await {
+                        tracing::debug!(%error, ?message, "message not sent");
+                    }
+                }
+                None => break Trouble::new("ended", "the game is over"),
+            },
+        }
+        if net.is_lost() {
+            let why = "the server did not take what the game sends";
+            break Trouble::new("connection-lost", why);
+        }
     };
-    let datagrams = async {
-        while conn.recv_datagram().await.is_ok() {}
-        pending().await
+    conn.close_with(0, "bye");
+    sleep(CLOSE_FLUSH).await;
+    trouble
+}
+
+/// The next message of the server, or `None` for one that cannot be read. Waits for ever once the
+/// stream has ended: what then happened to the connection is told by its end.
+async fn read(mut reader: StreamReader) -> (StreamReader, Option<ControlMessage>) {
+    let mut frame = [0; MAX_CONTROL_FRAME];
+    let Ok(len) = reader.read_frame(&mut frame).await else {
+        return pending().await;
     };
-    let closed = tokio::select! {
-        closed = conn.closed() => closed,
-        closed = messages => closed,
-        closed = datagrams => closed,
-    };
+    let message = read_control(&frame[..len]);
+    let message = message.inspect_err(|error| tracing::error!(%error, "malformed control message"));
+    (reader, message.ok())
+}
+
+fn over(closed: Closed) -> Trouble {
     match closed {
         Closed::ByPeer { reason, .. } => Trouble::new("ended", reason),
         Closed::Locally => Trouble::new("ended", "the client left"),
