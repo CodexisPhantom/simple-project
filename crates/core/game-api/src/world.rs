@@ -65,7 +65,8 @@ pub trait World: Send + Sync {
     /// Deletes the entity `handle` names.
     fn delete(&self, handle: EntityHandle) -> Result<()>;
     /// Suppresses ambient population, wanted level, story triggers and autosave, for one frame: it is
-    /// called in every frame while connected, and the game has its own world again once it is not.
+    /// called in every frame while connected, before anything is spawned, and
+    /// [`Self::restore_single_player_state`] ends it.
     /// What an implementation can suppress is suppressed also when it returns an error for the rest.
     ///
     /// Returns [`crate::Error::NotInBuild`] until the suppression slots are measured.
@@ -78,4 +79,7 @@ pub trait World: Send + Sync {
     ///
     /// Returns [`crate::Error::NotInBuild`] until the environment slot is measured.
     fn set_weather(&self, weather_index: u16) -> Result<()>;
+    /// Gives the player's own world back what the three calls above took from it, as far as it lasts.
+    /// Called once when a session ends, however it ends.
+    fn restore_single_player_state(&self);
 }

@@ -345,9 +345,12 @@ fn record(game: &Gta6Game<FakeProcess>, names: &[&'static str]) -> Arc<Mutex<Vec
 
 type Called = (&'static str, Vec<Cell>);
 
-const ENVIRONMENT: [(&str, PlainNative); 2] = [
+const ENVIRONMENT: [(&str, PlainNative); 5] = [
+    ("GET_CLOCK_HOURS", |_, ret| ret[0] = 21),
+    ("GET_CLOCK_MINUTES", |_, ret| ret[0] = 45),
     ("SET_CLOCK_TIME", |_, _| {}),
     ("SET_WEATHER_TYPE", |_, _| {}),
+    ("CLEAR_WEATHER_TYPE_PERSIST", |_, _| {}),
 ];
 
 #[test]
@@ -385,6 +388,13 @@ fn environment_apply_without_the_native_is_not_in_build() {
     assert_eq!(game.set_weather(0), Err(Error::NotInBuild { native }));
 }
 
+/// What gives the game back what lasts.
+const BACK: [&str; 3] = [
+    "SET_MAX_WANTED_LEVEL",
+    "CLEAR_WEATHER_TYPE_PERSIST",
+    "SET_CLOCK_TIME",
+];
+
 const WORLD: [&str; 7] = [
     "SET_PED_DENSITY_MULTIPLIER_THIS_FRAME",
     "SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME",
@@ -395,28 +405,25 @@ const WORLD: [&str; 7] = [
     "CLEAR_PLAYER_WANTED_LEVEL",
 ];
 
-/// A game that has every native of the slots, and a ped if `ped`.
+/// A game that has every native of the slots, with a cap of 3 stars at 21:45, and a ped if `ped`.
 fn world(ped: bool) -> (Gta6Game<FakeProcess>, Arc<Mutex<Vec<Called>>>) {
     let player: PlainNative = if ped {
         |_, ret| ret[..2].copy_from_slice(&[PED.a, PED.b])
     } else {
         |_, _| {}
     };
-    let slots = WORLD.iter().chain(&["SET_WEATHER_TYPE"]);
-    let mut natives: Vec<(&str, PlainNative)> = slots
+    let mut names = WORLD.to_vec();
+    names.extend(["SET_WEATHER_TYPE", BACK[1], BACK[2]]);
+    let mut natives: Vec<(&str, PlainNative)> = names
+        .iter()
         .map(|&name| (name, (|_, _| {}) as PlainNative))
         .collect();
     natives.push(("PLAYER_PED_ID", player));
+    natives.push(("GET_MAX_WANTED_LEVEL", |_, ret| ret[0] = 3));
+    natives.push(("GET_CLOCK_HOURS", |_, ret| ret[0] = 21));
+    natives.push(("GET_CLOCK_MINUTES", |_, ret| ret[0] = 45));
     let game = game(&natives);
-    let calls = record(&game, &WORLD);
-    let seen = Arc::clone(&calls);
-    let weather = move |_: &_, args: &mut [Cell], _: &mut [Cell]| {
-        let mut seen = seen.lock().expect("unpoisoned");
-        seen.push(("SET_WEATHER_TYPE", args.to_vec()));
-    };
-    let state = &mut *game.shared.state();
-    let fakes = &mut state.invoker.process_mut().natives;
-    fakes.insert(native_address("SET_WEATHER_TYPE"), Box::new(weather));
+    let calls = record(&game, &names);
     (game, calls)
 }
 
@@ -429,6 +436,15 @@ fn held_tick(game: &Gta6Game<FakeProcess>) -> Result<()> {
         game.step_spawn();
     }
     asked
+}
+
+/// One tick in which nobody asks, and the polls of it.
+fn free_tick(game: &Gta6Game<FakeProcess>) {
+    // SAFETY: the natives are the ones of the test.
+    unsafe { game.enter() };
+    while game.waiting_spawns() > 0 {
+        game.step_spawn();
+    }
 }
 
 fn taken(calls: &Mutex<Vec<Called>>) -> Vec<Called> {
@@ -451,13 +467,46 @@ fn suppression_slots_pass_the_cells_of_the_build() {
     ];
     let expected: Vec<Called> = WORLD.into_iter().zip(cells).collect();
     assert_eq!(taken(&calls), expected);
-    // What lasts a frame is made in the next one too, the rest half a second later.
+    // All but the cap is made in every frame, the cap half a second later.
+    let every_frame = [&expected[..5], &expected[6..]].concat();
     for _ in 0..29 {
         held_tick(&game).expect_err("still");
-        assert_eq!(taken(&calls), expected[..5]);
+        assert_eq!(taken(&calls), every_frame);
     }
     held_tick(&game).expect_err("still");
     assert_eq!(taken(&calls), expected);
+}
+
+#[test]
+fn suppression_slots_give_back_what_lasts_as_it_was() {
+    let (game, calls) = world(true);
+    // SAFETY: the natives are the ones of the test.
+    unsafe { game.enter() };
+    game.set_time_of_day(10 * 60).expect("measured");
+    game.set_weather(4).expect("measured");
+    held_tick(&game).expect_err("two to measure");
+    taken(&calls);
+    game.restore_single_player_state();
+    free_tick(&game);
+    let back = [
+        (BACK[0], vec![3]),
+        (BACK[1], vec![]),
+        (BACK[2], vec![21, 45, 0, 0]),
+    ];
+    assert_eq!(taken(&calls), back);
+    free_tick(&game);
+    assert_eq!(taken(&calls), []);
+    // Held again, everything is made at once.
+    held_tick(&game).expect_err("two to measure");
+    assert_eq!(taken(&calls).len(), WORLD.len());
+}
+
+#[test]
+fn suppression_slots_give_back_nothing_that_was_not_taken() {
+    let (game, calls) = world(true);
+    game.restore_single_player_state();
+    free_tick(&game);
+    assert_eq!(taken(&calls), []);
 }
 
 #[test]
@@ -465,9 +514,7 @@ fn suppression_slots_are_held_only_while_asked_for() {
     let (game, calls) = world(true);
     held_tick(&game).expect_err("two to measure");
     taken(&calls);
-    // SAFETY: the natives are the ones of the test.
-    unsafe { game.enter() };
-    assert_eq!(game.waiting_spawns(), 0);
+    free_tick(&game);
     assert_eq!(taken(&calls), []);
 }
 
@@ -489,11 +536,8 @@ fn suppression_slots_give_the_weather_again() {
     held_tick(&game).expect_err("two to measure");
     assert_eq!(taken(&calls).last(), weather.first());
     held_tick(&game).expect_err("two to measure");
-    assert!(
-        taken(&calls)
-            .iter()
-            .all(|(name, _)| *name != "SET_WEATHER_TYPE")
-    );
+    let again = taken(&calls);
+    assert!(again.iter().all(|(name, _)| *name != "SET_WEATHER_TYPE"));
 }
 
 #[test]

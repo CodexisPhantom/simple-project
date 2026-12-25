@@ -388,7 +388,7 @@ rear_right = "to measure"
 
 [suppression]                         # §14.1; each call says how often it is made
 ambient_peds = [{ native = "SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 }]
-wanted_level = [{ native = "CLEAR_PLAYER_WANTED_LEVEL", args = ["@player"], every_frames = 30 }]
+wanted_level = [{ native = "CLEAR_PLAYER_WANTED_LEVEL", args = ["@player"], every_frames = 1 }]
 story_triggers = "to measure"         # shortened: the file has more calls per slot
 autosave = "to measure"
 
@@ -418,9 +418,11 @@ The keys of `[suppression]` and `[environment]` are *capability slots*: each nam
 control. Its value is `"to measure"` until somebody knows how, and else the list of calls that do it, in
 their order. A call names a `[natives]` entry and gives every argument cell: a number (`0x` and digits for
 bits, so `0` is also `false` and `0.0`), `@player` (the local ped, two cells), or a value of the slot:
-`@hour` and `@minute` in `set_time_of_day`, `@weather` in `set_weather`. `every_frames` says how often the
-call is made while the world is held (§14.1): every `[suppression]` call has it, and an `[environment]` call
-without it is made only when the server asks. The cells must be as many as the native takes, and a slot
+`@hour` and `@minute` in `set_time_of_day`, `@weather` in `set_weather`, `@max_wanted` (the wanted cap the
+game had before) in `wanted_level`. `every_frames` says how often the
+call is made while the world is held (§14.1), and `at_end = true` makes it once when it is let go instead,
+and at no other time. Every `[suppression]` call has one of the two; an `[environment]` call with neither is
+made only when the server asks. The cells must be as many as the native takes, and a slot
 of which one native is not in the image is not there at all. `[weather]` has 32-bit hashes of the game's
 names. `[limits]` values are ceilings
 measured in game; the server's interest N (`n_ped`/`n_vehicle`) is chosen at or below them by the
@@ -665,7 +667,7 @@ refuse, and no method takes a native id.
 | Trait | Game concept | Shape |
 |---|---|---|
 | `Game` | The running game: entry to everything else | `world()`, `player()`, `input()`, `camera()`, `tick()`, `frame()` |
-| `World` | The world around the local player: entity lookup, model availability, entity creation, single-player suppression, environment | `entity(handle)`, `ped(handle)`, `vehicle(handle)`, `request_model`, `spawn_ped`, `spawn_vehicle`, `delete`, `suppress_single_player_state`, `set_time_of_day`, `set_weather` |
+| `World` | The world around the local player: entity lookup, model availability, entity creation, single-player suppression, environment | `entity(handle)`, `ped(handle)`, `vehicle(handle)`, `request_model`, `spawn_ped`, `spawn_vehicle`, `delete`, `suppress_single_player_state`, `set_time_of_day`, `set_weather`, `restore_single_player_state` |
 | `Entity` | Anything with a position and a handle | `handle`, `exists`, `position`, `heading`, `set_position`, `set_heading`, `speed`, `velocity`, `health`, `set_health`, `is_dead` |
 | `Ped` | A character | `is_in_vehicle`, `vehicle`, `seat`, `movement`, `animation`, `put_in_vehicle` |
 | `Vehicle` | A drivable entity | `driver`, `occupant(seat)`, `seat_count` |
@@ -876,18 +878,23 @@ The calls of the slots that are not `to measure` are copied from ViceHook at f1c
 
 - `suppress_single_player_state` is called in every frame while connected, from admission on and
   **before** the first remote entity is spawned into the area, so ambient entities are never mistaken
-  for (or counted with) remote ones. The calls are then made in the tick's polls. Once nobody asks, they
-  stop: the densities are the game's again with the next frame, and its scripts take back the rest. A
-  call that lasts is made again every `every_frames`, so a loading screen that resets it is caught up.
+  for (or counted with) remote ones (`ClientFrame::advance`). The calls are then made in the tick's polls.
+  A call that lasts is made again every `every_frames`, so a loading screen that resets it is caught up.
+- When a session ends, also by a lost connection, `restore_single_player_state` is called once
+  (`Play::frame`). The `at_end` calls then set what lasts as it was: the wanted cap and the clock are read
+  before they are first set, and set again with that value (a cap of 0 is taken for none and becomes 5
+  stars, as ViceMenu does it); the weather cycle is released. What cannot be read back is not set at all.
+  The densities are the game's again by themselves. The calls need a tick: a game that ends before the
+  next one keeps nothing of them, and they are not part of a save that SixM writes.
 - `set_time_of_day` is called again each time the client's clock moves to another minute, so the game's
   clock is not stopped. `set_weather` is called when the server's weather changes, and the game keeps what
   it was given (ViceHook `docs/cookbook.md`, at f1c765b7). Its scripts may take it back, so it is also
   given again every `every_frames` while the world is held; whether that is needed is for the first run in
   the game.
 - While a slot is `to measure`, the call holds the others and returns `NotInBuild` with the first such
-  slot, which the caller logs once per session. `TickStats` is to carry a suppression-unavailable flag
-  the dev overlay shows (not there yet). A silent mixed world is the failure this avoids: degraded is
-  visible. Whether a session may *start* with suppression unmeasured is the spike's decision to
+  slot, which the client logs once per session and keeps as `ClientFrame::suppression_unavailable`.
+  `TickStats` is to carry that flag and the dev overlay is to show it (neither does yet). A silent mixed
+  world is the failure this avoids: degraded is visible. Whether a session may *start* with suppression unmeasured is the spike's decision to
   recommend (open question 14).
 - Cost is unmeasured by construction: the spike records native-call count and per-call cost for each
   row, and §10's frame budget (`call_budget_us` = 500 µs) is re-derived from that number.
@@ -1284,6 +1291,8 @@ pub trait World: Send + Sync {
     /// `Error::NotInBuild` until the [environment] slots are measured (M2-023).
     fn set_time_of_day(&self, minute_of_day: u16) -> Result<()>;
     fn set_weather(&self, weather_index: u16) -> Result<()>;
+    /// §14.1: at the end of a session, gives back what the three above took.
+    fn restore_single_player_state(&self);
 }
 
 pub trait Entity: Send + Sync {

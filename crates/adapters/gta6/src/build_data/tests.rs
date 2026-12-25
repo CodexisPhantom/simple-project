@@ -20,10 +20,10 @@ fn parses_1021_file() {
         ["PLAYER_PED_ID", "GET_FRAME_COUNT", "GET_ID_OF_THIS_THREAD"]
     );
     assert_eq!(data.native_id("PLAYER_PED_ID"), Some(0x6471_f11f_f69d_8a77));
-    assert_eq!(data.natives.len(), 39);
+    assert_eq!(data.natives.len(), 43);
     assert_eq!(
         data.unverified_natives(),
-        39,
+        43,
         "none was run in the game yet"
     );
     let player = &data.natives["PLAYER_PED_ID"];
@@ -122,7 +122,12 @@ fn rejects_natives_that_do_not_fit() {
         (
             "autosave = \"to measure\"",
             "autosave = [{ native = \"DELETE_ENTITY\", args = [0] }]",
-            "suppression.autosave.every_frames",
+            "suppression.autosave",
+        ),
+        (
+            "\"@max_wanted\"], at_end = true",
+            "\"@max_wanted\"], at_end = true, every_frames = 1",
+            "suppression.wanted_level",
         ),
         // A value the slot does not have, and a cell too few for the native.
         ("[\"@hour\"", "[\"@weather\"", "environment.set_time_of_day"),

@@ -241,8 +241,11 @@ pub struct SlotCall {
     pub native: String,
     /// Its arguments.
     pub args: Vec<SlotArg>,
-    /// While the world is held it is made every so many frames. 0: only when it is asked for.
+    /// While the world is held it is made every so many frames. 0: not for that.
     pub every_frames: u64,
+    /// It is made once when the world is not held any more, and at no other time: it gives the game
+    /// back what the other calls took.
+    pub at_end: bool,
 }
 
 /// One argument of a slot's call: one cell, except where it says more.
@@ -258,6 +261,8 @@ pub enum SlotArg {
     Weather,
     /// `@player`: the local player's ped, two cells.
     Player,
+    /// `@max_wanted`: the wanted cap the game had before it was held.
+    MaxWanted,
 }
 
 impl SlotArg {
@@ -706,9 +711,9 @@ fn parse_slots(root: &toml::Table) -> Result<BTreeMap<Slot, Vec<SlotCall>>> {
     Ok(slots)
 }
 
-/// `{ native = "<NAME>", args = [...], every_frames = 1 }`. An argument is a cell as in a spawn
-/// template, `@player`, or a name of a value that this slot has. A suppression call says how often it
-/// is made, because nothing else asks for it.
+/// `{ native = "<NAME>", args = [...], every_frames = 1 }`, or `at_end = true`. An argument is a
+/// cell as in a spawn template, `@player`, or a name of a value that this slot has. A suppression call
+/// says when it is made, because nothing else asks for it.
 fn parse_slot_call(call: &toml::Value, slot: Slot, field: &str) -> Result<SlotCall> {
     let toml::Value::Table(call) = call else {
         return Err(invalid_field(field, "a call is a table"));
@@ -722,6 +727,7 @@ fn parse_slot_call(call: &toml::Value, slot: Slot, field: &str) -> Result<SlotCa
             (Some("@hour"), Slot::SetTimeOfDay) => SlotArg::Hour,
             (Some("@minute"), Slot::SetTimeOfDay) => SlotArg::Minute,
             (Some("@weather"), Slot::SetWeather) => SlotArg::Weather,
+            (Some("@max_wanted"), Slot::WantedLevel) => SlotArg::MaxWanted,
             _ => match parse_cell(arg, field)? {
                 TemplateCell::Literal(bits) => SlotArg::Literal(bits),
                 _ => return Err(invalid_field(field, "a value of a spawn template")),
@@ -729,16 +735,23 @@ fn parse_slot_call(call: &toml::Value, slot: Slot, field: &str) -> Result<SlotCa
         })
     };
     let every_frames = match call.get("every_frames") {
-        None if !Slot::SUPPRESSION.contains(&slot) => 0,
-        _ => match required_u64(call, &format!("{field}.every_frames"))? {
-            0 if Slot::SUPPRESSION.contains(&slot) => {
-                return Err(invalid_field(field, "a call that is never made"));
-            }
-            every_frames => every_frames,
-        },
+        None => 0,
+        Some(_) => required_u64(call, &format!("{field}.every_frames"))?,
     };
+    let at_end = match call.get("at_end") {
+        None => false,
+        Some(toml::Value::Boolean(at_end)) => *at_end,
+        Some(_) => return Err(invalid_field(field, "`at_end` is true or false")),
+    };
+    if at_end && every_frames > 0 {
+        return Err(invalid_field(field, "a call at the end is made once"));
+    }
+    if !at_end && every_frames == 0 && Slot::SUPPRESSION.contains(&slot) {
+        return Err(invalid_field(field, "a call that is never made"));
+    }
     Ok(SlotCall {
         every_frames,
+        at_end,
         native: required_nonempty_string(call, &format!("{field}.native"))?,
         args: args.iter().map(arg).collect::<Result<_>>()?,
     })
