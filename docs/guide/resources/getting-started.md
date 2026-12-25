@@ -6,6 +6,8 @@ Build the two programs once. They have to be in the same folder:
 cargo build --release -p sixm-cli -p sixm-server
 ```
 
+The two programs are then in `target/release`. Add that folder to your `PATH`, or type the path in place of `sixm`.
+
 Then make a resource and run it:
 
 ```sh
