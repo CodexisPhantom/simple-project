@@ -19,6 +19,7 @@ sixm-telemetry = { version = "0.1.0", path = "../crates/core/telemetry" }
 time = { workspace = true, features = ["formatting"] }
 toml = { workspace = true, features = ["display"] }
 wit-parser = { workspace = true }
+zip = { workspace = true }
 
 [lints]
 workspace = true

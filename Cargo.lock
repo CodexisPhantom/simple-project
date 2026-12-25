@@ -796,6 +796,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cef-dll-sys"
+version = "158.1.1+158.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d2ef22ff483efebbb5eba85d75c56a5854d0ee75e58a68a37af94afc6a05f33"
+dependencies = [
+ "anyhow",
+ "cc",
+ "cmake",
+ "download-cef",
+ "serde_json",
+]
+
+[[package]]
 name = "cexpr"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -928,6 +941,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "197fd99cb113a8d5d9b6376f3aa817f32c1078f2343b714fff7d2ca44fdf67d5"
 dependencies = [
  "hashbrown 0.16.1",
+]
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -1345,6 +1367,10 @@ name = "dotenvy"
 version = "0.15.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
+
+[[package]]
+name = "download-cef"
+version = "3.0.1"
 
 [[package]]
 name = "dpi"
@@ -5312,6 +5338,7 @@ dependencies = [
 name = "sixm-ui-cef"
 version = "0.1.0"
 dependencies = [
+ "cef-dll-sys",
  "semver",
  "serde",
  "serde_json",
@@ -5321,7 +5348,20 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "tracing",
+ "windows-sys 0.52.0",
  "zip",
+]
+
+[[package]]
+name = "sixm-ui-helper"
+version = "0.1.0"
+dependencies = [
+ "semver",
+ "sixm-layers",
+ "sixm-telemetry",
+ "sixm-ui",
+ "sixm-ui-cef",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7217,6 +7257,7 @@ dependencies = [
  "time",
  "toml",
  "wit-parser",
+ "zip",
 ]
 
 [[package]]

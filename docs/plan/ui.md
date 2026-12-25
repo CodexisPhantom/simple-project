@@ -142,6 +142,12 @@ and the client reads those across the two processes:
   third texture.
 - The number in a release is not trusted: one the helper does not know, or that is free, is ignored.
 
+CEF's GPU process has to draw on the game's adapter, or the game cannot open the textures: the client
+starts the helper only once it knows that adapter, names its LUID in the first message, and the helper
+adds `--use-adapter-luid=<high>,<low>` to the command line of CEF's processes (Chromium does not hand
+the switch on by itself). Whether the GPU process took it shows in the textures themselves: they open on
+a device of that adapter.
+
 Neither side waits in the present hook. Opening, caching and fencing on the client's side are in §4.
 
 ## 4. Composite in the present hook
@@ -534,6 +540,8 @@ Install layout, outside every mods folder (R7):
   logs\
 ```
 
+- `cargo xtask cef-bundle` makes `sixm-cef-<cef-version>.zip` from the CEF distribution that
+  `data/cef.toml` names and our library; CI installs that zip for its test, and a release ships it.
 - `<cef-version>` names the bundle. `data/cef.toml` has the oldest one the client runs with, and the
   client takes the newest folder that is at least that: CEF keeps the API of an older version in its
   newer libraries, so a newer CEF reaches players without a new client. The folder is per version so an
