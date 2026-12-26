@@ -26,6 +26,9 @@ use entity::{Body, FakeEntity, Place, lock};
 pub const POOL: usize = 1_024;
 /// Speed of the local ped at full sprint, in m/s.
 pub const SPRINT_SPEED: f32 = 7.0;
+/// How a ped falls, in m/s² and m/s.
+const GRAVITY: f32 = 9.81;
+const FASTEST_FALL: f32 = 50.0;
 /// Speed of the vehicle the local player drives, with the stick all the way, in m/s.
 pub const DRIVE_SPEED: f32 = 15.0;
 /// Input events kept for a reader. Beyond that the oldest are lost.
@@ -90,6 +93,8 @@ struct State {
     suppression: Suppression,
     /// Whether no ground reads as loaded.
     is_ground_missing: bool,
+    /// How fast the local ped falls, in m/s, while there is nothing below it.
+    fall_speed: Option<f32>,
     /// Where the ground was last asked for.
     ground_asked: Option<Vec3>,
     /// What this game cannot suppress.
@@ -124,6 +129,7 @@ impl FakeGame {
             sky: Sky::default(),
             suppression: Suppression::default(),
             is_ground_missing: false,
+            fall_speed: None,
             ground_asked: None,
             missing: None,
             places,
@@ -205,6 +211,19 @@ impl FakeGame {
         body.position.x += velocity.x * elapsed;
         body.position.y += velocity.y * elapsed;
         state.velocity = velocity;
+        if let Some(speed) = state.fall_speed {
+            let speed = (speed + GRAVITY * elapsed).min(FASTEST_FALL);
+            state.fall_speed = Some(speed);
+            state.velocity.z = -speed;
+            if let Some(body) = &mut state.places[LOCAL].body {
+                body.position.z -= speed * elapsed;
+            }
+        }
+    }
+
+    /// Takes the ground from under the local ped, or puts it back. A move does not slow a fall.
+    pub fn fall(&self, is_falling: bool) {
+        FakeGame::state(self).fall_speed = is_falling.then_some(0.0);
     }
 
     /// The environment as [`World::set_time_of_day`] and [`World::set_weather`] left it.

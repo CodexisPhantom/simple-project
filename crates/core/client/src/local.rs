@@ -15,6 +15,9 @@ use crate::session::Echoed;
 /// (networking.md §7.3).
 const WALK_SPEED: f32 = 2.0;
 const RUN_SPEED: f32 = 5.0;
+/// Fastest on its own feet, in m/s: the sprint of networking.md §7.3. Above it the ped falls, or
+/// something else moves it.
+const SPRINT_SPEED: f32 = 8.0;
 /// How far the server may have the ped from where it was, in metres. The wire rounds to 1 cm.
 const TOLERANCE: f32 = 0.1;
 /// Updates until the server must have heard that the ped left its seat: a second.
@@ -350,7 +353,8 @@ fn ped_state(player: &PlayerState, known: &PedState) -> PedState {
             0.0 => MovementState::Idle,
             speed if speed <= WALK_SPEED => MovementState::Walk,
             speed if speed <= RUN_SPEED => MovementState::Run,
-            _ => MovementState::Sprint,
+            speed if speed <= SPRINT_SPEED => MovementState::Sprint,
+            _ => MovementState::Fall,
         },
         speed,
         ..*known
