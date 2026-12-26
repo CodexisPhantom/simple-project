@@ -34,6 +34,10 @@ getrandom = "0.4.4"
 http-body = { version = "1.1.0", default-features = false }
 # The pictures behind the window of the launcher, in the version that Slint has.
 image = { version = "0.25.10", default-features = false, features = ["webp"] }
+# What the browser helper needs of Linux that the standard library has not: the sandbox check and the
+# pictures that go through memory (crates/adapters/ui-cef). Both are in the lock file already.
+libc = "0.2.191"
+rustix = { version = "1.1.6", features = ["event", "fs", "mm", "net", "process", "stdio"] }
 # The Luau of the scripting host, built from its vendored C++ source (ADR-0038). `send` lets the
 # host live on the simulation thread.
 mlua = { version = "0.12.3", default-features = false, features = ["luau", "send", "vendored"] }
@@ -127,6 +131,8 @@ hyper = { version = "1.8.1", default-features = false, features = ["http1", "ser
 hyper-util = { version = "0.1.19", default-features = false, features = ["server-graceful", "tokio"] }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# What zip unpacks xz with, for the browser bundle: it takes a limit of memory, which zip does not pass on.
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz"] }
 wit-parser = { version = "0.205.0", default-features = false }
 # The Secret Service of a Linux desktop (M10-009), in the version and with the runtime that the window
 # of the launcher has already.
@@ -155,6 +161,8 @@ undocumented_unsafe_blocks = "deny"
 opt-level = 3
 # Packs and unpacks those 300 MB.
 [profile.dev.package.zlib-rs]
+opt-level = 3
+[profile.dev.package.lzma-rust2]
 opt-level = 3
 
 # The launcher draws with the CPU. Without these a frame takes 50 ms and more in a build for development.

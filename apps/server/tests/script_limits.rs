@@ -14,8 +14,8 @@ fn sv_max_threads_reaches_the_scripts() {
             end
             print('made ' .. made)";
         write(folder, "races", "", script);
-        let cfg = folder.join("server.cfg");
-        std::fs::write(cfg, "sv_max_threads 8\nensure races\n").expect("server.cfg");
+        let cfg = "[resources]\nmax_threads = 8\nstart = [\"races\"]\n";
+        std::fs::write(folder.join(common::CONFIG), cfg).expect("server.toml");
     });
     // The file itself is one of the eight while it runs.
     server.logs("made 7");

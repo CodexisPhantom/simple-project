@@ -4,7 +4,7 @@
 //! The declarative `resource.toml` model and its validation ([`manifest`]), the package digest and
 //! canonical path rules ([`package::digest`]), loading a package from a directory and resolving its
 //! file list ([`package::loader`]), the store roots, size caps and trust policy path ([`config`]),
-//! `server.cfg` with the convars it sets, package signatures ([`signature`]) and the operator's
+//! `server.toml` with the convars it sets, package signatures ([`signature`]) and the operator's
 //! trust policy ([`trust`]), what is installed ([`store`]), what starts before what ([`order`]) and
 //! which resources run ([`lifecycle`]), what resources keep across restarts ([`kvp`]), the `.sixm`
 //! archive ([`bundle`]), and what the CLI does with a resource in the making ([`mod@lint`],
@@ -16,15 +16,15 @@
 //! unknown manifest key. Depend on `crates/adapters/` or `apps/` (layering rule 1). Use `unsafe`.
 //!
 //! # Depends on
-//! `base64`, `camino`, `semver`, `serde_json` for the settings of an editor, `sha2`, `thiserror`, `toml` and `tracing`, `sixm-telemetry` for its clock, and
+//! `base64`, `camino`, `semver`, `serde` for `server.toml`, `serde_json` for the settings of an editor, `sha2`, `thiserror`, `toml` and `tracing`, `sixm-telemetry` for its clock, and
 //! `sixm-security` for the event
 //! schemas a manifest's declarations turn into ([`EventDecl::declaration`]), the grants of
-//! `server.cfg`, and the keys and signatures of publishers.
+//! `server.toml`, and the keys and signatures of publishers.
 //!
 //! # Entry points
 //! [`Config`], [`Error`]/[`Result`], [`Manifest`], [`ResourceName`], [`Capability`], [`SchemaType`],
 //! [`ResourcePackage`], [`PackageRoot`], [`PackageFile`], [`load_dir`], [`load_dir_with_config`],
-//! [`package::digest`], [`package::loader`], [`parse_server_cfg`], [`ServerConfig`],
+//! [`package::digest`], [`package::loader`], [`parse_server_toml`], [`ServerConfig`],
 //! [`ConvarSet`], [`PackageSignature`], [`TrustPolicy`], [`Store`], [`Lifecycle`], [`KvpStore`],
 //! [`pack`], [`read_archive`], [`lint()`], [`scaffold()`] and [`install_types`].
 #![forbid(unsafe_code)]
@@ -49,7 +49,7 @@ pub mod watch;
 pub use bundle::{archive_of, load_archive, pack, read_archive, sign};
 pub use config::Config;
 pub use config::convar::{ConvarError, ConvarSet};
-pub use config::server_cfg::{ConfigError, ServerConfig, parse_server_cfg};
+pub use config::server_toml::{ConfigError, ServerConfig, parse_server_toml};
 pub use error::{Error, Result};
 pub use fetch::{ClientPackage, Fetched, Session, fetch};
 pub use kvp::{KvpError, KvpLimits, KvpStore};

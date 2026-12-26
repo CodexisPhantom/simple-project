@@ -81,24 +81,28 @@ fn every_environment_variable_is_on_its_page() {
 }
 
 #[test]
-fn every_line_of_server_cfg_is_on_the_settings_page() {
+fn every_table_of_server_toml_about_resources_is_on_the_settings_page() {
     let page = read("docs/guide/server/settings.md");
-    let source = read("crates/core/resources/src/config/server_cfg.rs");
-    let (_, parser) = source.split_once("fn apply(").expect("the parser");
-    let (parser, _) = parser.split_once("\nfn act(").expect("its end");
-    let arms = parser.lines().filter_map(|line| {
-        let (words, _) = line.trim().split_once(" => ")?;
-        words.starts_with('"').then_some(words)
-    });
-    let words = arms.flat_map(|words| words.split(" | "));
+    let source = read("crates/core/resources/src/config/server_toml.rs");
+    let (_, tables) = source.split_once("struct File {").expect("the file");
+    let (tables, _) = tables.split_once("macro_rules!").expect("its end");
     let mut count = 0;
-    for word in words.map(|it| it.trim_matches('"')) {
-        if ["allow", "deny", "0", "1"].contains(&word) {
+    for line in tables.lines() {
+        let Some((name, _)) = line.trim().split_once(": ") else {
+            continue;
+        };
+        // What the server reads itself has a test of its own, beside its defaults.
+        if name.starts_with('_') {
             continue;
         }
         count += 1;
-        let listed = page.contains(&format!("| `{word} ")) || page.contains(&format!("| `{word}`"));
-        assert!(listed, "`{word}` is not on the page");
+        let places = [
+            format!("| `{name}` |"),
+            format!("## [{name}"),
+            format!("[convars.{name}]"),
+        ];
+        let listed = places.iter().any(|it| page.contains(it));
+        assert!(listed, "`{name}` is not on the page");
     }
     assert!(count > 10, "{count}");
 }

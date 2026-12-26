@@ -65,13 +65,22 @@ const ASKS_CLIENT: &str = r#"function Type(line)
     TriggerServerEvent("asks:typed", { line = line })
 end"#;
 
-const CFG: &str = "grant tour game.spawn
-grant tour command.tour_reset
-grant asks command.tour_reset
-ensure asks
-add_principal identifier:dev:ann group.guides
-add_ace group.guides command.tour_reset allow
-";
+const CFG: &str = r#"
+[resources]
+start = ["asks"]
+
+[capabilities.tour]
+grant = ["game.spawn", "command.tour_reset"]
+
+[capabilities.asks]
+grant = ["command.tour_reset"]
+
+[groups]
+guides = ["identifier:dev:ann"]
+
+[rights."group.guides"]
+allow = ["command.tour_reset"]
+"#;
 
 /// A client as the game has one, with the game that is not there.
 struct Player {
@@ -284,7 +293,7 @@ async fn the_sample_resource_does_what_a_resource_can() {
         write(folder, "asks", ASKS, ASKS_SCRIPT);
         let client = folder.join("resources/asks/client.lua");
         std::fs::write(client, ASKS_CLIENT).expect("written");
-        std::fs::write(folder.join("server.cfg"), CFG).expect("server.cfg");
+        std::fs::write(folder.join(common::CONFIG), CFG).expect("server.toml");
     });
     server.logs("asks 1.0.0 started");
     let mut ann = Player::join(&server, "ann").await;
@@ -415,7 +424,7 @@ async fn the_number_outlives(mut server: Server) {
     server.process.kill().expect("it runs");
     server.process.wait().expect("it ends");
     let mut second = Server::with("exit-sample-again", |folder| {
-        for name in ["resources", "kvp", "server.cfg"] {
+        for name in ["resources", "kvp", common::CONFIG] {
             std::fs::rename(server.folder.join(name), folder.join(name)).expect("moved");
         }
     });

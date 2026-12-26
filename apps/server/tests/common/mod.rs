@@ -15,6 +15,21 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// something else, and a script that never ends is still ended.
 const SCRIPT_MS: u32 = 200;
 
+/// The file of a server, as `sixm-server` names it.
+pub const CONFIG: &str = "server.toml";
+
+/// Adds what `more` says to `into`, table by table.
+fn merge(into: &mut toml::Table, more: toml::Table) {
+    for (key, value) in more {
+        match (into.get_mut(&key), value) {
+            (Some(toml::Value::Table(into)), toml::Value::Table(more)) => merge(into, more),
+            (_, value) => {
+                into.insert(key, value);
+            }
+        }
+    }
+}
+
 /// A running server, stopped at the end of the test.
 pub struct Server {
     pub process: Child,
@@ -55,16 +70,15 @@ impl Server {
         let folder = std::env::temp_dir().join(format!("sixm-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         prepare(&folder);
-        let cfg = folder.join("server.cfg");
-        let lines = std::fs::read_to_string(&cfg).unwrap_or_default();
-        std::fs::write(
-            cfg,
-            format!("{lines}\nsv_max_cpu_ms_per_tick {SCRIPT_MS}\n"),
-        )
-        .expect("server.cfg");
-        let config = folder.join("config.toml");
-        let settings = format!("[net]\nbind = \"127.0.0.1:0\"\n{settings}");
-        std::fs::write(&config, settings).expect("config.toml");
+        let config = folder.join(CONFIG);
+        let prepared = std::fs::read_to_string(&config).unwrap_or_default();
+        let mut file: toml::Table = toml::from_str(&prepared).expect("the prepared file");
+        let harness = format!(
+            "[net]\nbind = \"127.0.0.1:0\"\n{settings}\n\
+             [resources]\nmax_cpu_ms_per_tick = {SCRIPT_MS}\n"
+        );
+        merge(&mut file, toml::from_str(&harness).expect("the settings"));
+        std::fs::write(&config, file.to_string()).expect("server.toml");
         let mut process = Command::new(env!("CARGO_BIN_EXE_sixm-server"))
             .arg("--config")
             .arg(config)

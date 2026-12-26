@@ -21,9 +21,10 @@ fn the_examples_run_as_the_guide_says() {
     let mut server = Server::with("guide", |folder| {
         install(folder, "phone");
         install(folder, "helpdesk");
-        let lines = "grant phone command.broadcast\nensure helpdesk\n";
-        assert!(guide().contains(&format!("```cfg\n{lines}```")), "{lines}");
-        std::fs::write(folder.join("server.cfg"), lines).expect("server.cfg");
+        let lines = "# server.toml\n[resources]\nstart = [\"helpdesk\"]\n\n\
+                     [capabilities.phone]\ngrant = [\"command.broadcast\"]\n";
+        assert!(guide().contains(&format!("```toml\n{lines}```")), "{lines}");
+        std::fs::write(folder.join(common::CONFIG), lines).expect("server.toml");
     });
     server.logs("helpdesk 0.1.0 started");
     server.type_line("broadcast 1 hello there");
@@ -37,9 +38,10 @@ fn the_examples_run_as_the_guide_says() {
 fn what_is_not_granted_is_said_as_in_the_guide() {
     let server = Server::with("guide-denied", |folder| {
         install(folder, "phone");
-        std::fs::write(folder.join("server.cfg"), "ensure phone\n").expect("server.cfg");
+        let lines = "[resources]\nstart = [\"phone\"]\n";
+        std::fs::write(folder.join(common::CONFIG), lines).expect("server.toml");
     });
-    let line = "grant phone command.broadcast";
+    let line = "grant = [\"command.broadcast\"]";
     let log = server.logs(line);
     let start = log.find("`phone` may not start").expect("the reason");
     let end = log[start..].find(line).expect("the line") + line.len();

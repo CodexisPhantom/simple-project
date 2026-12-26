@@ -17,7 +17,7 @@ dependencies = ["core@^0.3", "sixm-db@>=1.0,<2"]
 capabilities = ["game.read", "game.write", "statebag.read"]
 
 [limits]
-# At or below the §4 defaults; a raise needs an operator grant in server.cfg.
+# At or below the §4 defaults; a raise needs an operator grant in server.toml.
 memory_mb       = 4
 cpu_ms_per_tick = 0.5
 threads         = 32

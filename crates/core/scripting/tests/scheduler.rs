@@ -320,7 +320,7 @@ fn what_finds_no_coroutine_is_told_once_with_its_number_and_the_script_goes_on()
     let told = errors(&mut server);
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("92 runs of handlers"), "{told:?}");
-    assert!(told[0].contains("sv_max_threads"), "{told:?}");
+    assert!(told[0].contains("[resources] max_threads"), "{told:?}");
 
     // Nothing has ended: the timeout that would fire more finds no room itself.
     assert_eq!(server.tick(200), NOTHING);

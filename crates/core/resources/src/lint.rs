@@ -265,7 +265,8 @@ fn unused(manifest: &Manifest, seen: &Seen<'_>, findings: &mut Vec<Finding>) {
     }
     for field in manifest.limits.above_defaults() {
         warn(format!(
-            "[limits] {field} is above the default: a server needs `sv_max_{field}` for it"
+            "[limits] {field} is above the default: a server needs `[resources] max_{field}` in \
+             server.toml for it"
         ));
     }
 }

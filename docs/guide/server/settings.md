@@ -1,15 +1,16 @@
 # Settings
 
-The server reads two files. `config.toml` is for the server itself and is described here. `server.cfg`, in the same
-folder, is for resources and rights: see [its lines](#servercfg) below.
+The server reads one file, `server.toml`: everything about the server, its resources and the rights of players.
 
-Start the server with `sixm-server --config <path>`. It reads the files when it starts, so restart it after a
-change. A setting you leave out has its default. A value of the wrong kind stops the start, and the message names
-the file and the section.
+Start the server with `sixm-server --config <path>`. It reads the file when it starts, so restart it after a
+change. A setting you leave out has its default. A name the server does not know, or a value of the wrong kind,
+stops the start, and the message names the file, the line and the name. It never repeats a value. A server without
+the file runs with the defaults and without resources.
 
 ## All defaults
 
 This file says the same as an empty one. Lines that start with `#` show settings that have no value by default.
+There are no resources, settings of resources or rights by default: [their tables](#resources) are below.
 
 ```toml
 [server]
@@ -167,30 +168,114 @@ They win over the file.
 | `SIXM_LOG_CONSOLE` | `1` or `0`, like `[log] console` |
 | `SIXM_METRICS_INTERVAL_MS` | how often the server writes its numbers to the log, `5000` by default |
 
-## server.cfg
+## [resources]
 
-One line is one instruction. Words with spaces go in `"quotes"`. A line that starts with `#` is a comment. A line
-the server does not know stops the start, and the message has its number. A server without this file runs no
-resources.
+Which resources run, and how far they may go. They are in `resources`, in the folder of this file.
 
-| Line | What it does |
-|---|---|
-| `ensure <resource>` | start it, if it does not run |
-| `start <resource>` | start it, or start it again |
-| `stop <resource>` | stop it |
-| `restart <resource>` | stop it and start it again |
-| `set <name> <value>` | a setting that resources on the server can read |
-| `setr <name> <value>` | the same, and players' games can read it too |
-| `secret <name>` | mark a setting as secret |
-| `grant <resource> <capability>` | allow a resource to do something: see [resources](resources.md#rights-of-a-resource) |
-| `revoke <resource> <capability>` | take it away |
-| `add_ace <principal> <right> allow\|deny` | a right for players: see [admin](admin.md#rights-for-players) |
-| `add_principal <principal> group.<name>` | put a player or group into a group |
-| `sv_trusted_key <key-id> <key>` | trust the signatures of a publisher |
-| `sv_dev_mode 0\|1` | `0` starts only signed and enabled resources; without the line it is `1` |
-| `sv_max_memory_mb <number>` | the most memory one resource may ask for, `16` by default |
-| `sv_max_threads <number>` | the most coroutines one resource may ask for, `4096` by default |
-| `sv_max_cpu_ms_per_tick <number>` | the most script time per tick one resource may ask for, `0.5` by default |
+```toml
+[resources]
+start = ["helpdesk"]
+dev_mode = false
+```
+
+| Setting | Type | Default | What it does |
+|---|---|---|---|
+| `start` | list of resource names | none | the resources to start, in this order |
+| `dev_mode` | `true` or `false` | `true` | `false` starts only signed and enabled resources: see [developer mode](resources.md#developer-mode) |
+| `max_memory_mb` | number above 0 | `16` | the most memory one resource may ask for |
+| `max_threads` | number above 0 | `4096` | the most coroutines one resource may ask for |
+| `max_cpu_ms_per_tick` | number above 0 | `0.5` | the most script time per tick one resource may ask for |
 
 A coroutine is a script task that can wait, with `Wait` or for an answer. A waiting one holds about 2 KiB of the
-resource's memory, so `sv_max_memory_mb` is the real limit, and the server warns when the two do not fit.
+resource's memory, so `max_memory_mb` is the real limit, and the server warns when the two do not fit.
+
+## [capabilities.<resource>]
+
+What one resource may do beyond what every resource may: see [rights of a resource](resources.md#rights-of-a-resource).
+
+```toml
+[capabilities.phone]
+grant = ["command.broadcast"]
+```
+
+| Setting | Type | What it does |
+|---|---|---|
+| `grant` | list of capabilities | what the resource may do |
+| `revoke` | list of capabilities | what it may not do; this wins over `grant` |
+
+## [convars]
+
+Settings of your own for resources; [scripts cannot read them yet](../about/status.md#what-there-is-not). There are
+three tables, and a name is in one of them only.
+
+```toml
+[convars.server]
+motd = "welcome"
+[convars.shared]
+locale = "en"
+[convars.secret]
+database_url = "postgres://..."
+```
+
+| Table | Who reads it |
+|---|---|
+| `[convars.server]` | resources on the server |
+| `[convars.shared]` | resources on the server, and the games of the players |
+| `[convars.secret]` | resources on the server with the right to; never sent anywhere, never printed |
+
+A value is a text; a number or a boolean is taken as its text. A name with a dot goes in quotes:
+`"voice.range" = 25`. A name that ends in `_secret` is secret in any table.
+
+## [groups]
+
+Who is in which group. A member is `identifier:account:<id>`, `identifier:dev:<name>` or `group:<name>`.
+
+```toml
+[groups]
+mod = ["identifier:account:123456"]
+```
+
+## [rights."<principal>"]
+
+What a player or a group may do: see [rights for players](admin.md#rights-for-players). The name of the table is
+`group.<name>` or an identifier, in quotes.
+
+```toml
+[rights."group.mod"]
+allow = ["command.broadcast"]
+```
+
+| Setting | Type | What it does |
+|---|---|---|
+| `allow` | list of rights | what they may do |
+| `deny` | list of rights | what they may not do; this wins over every `allow` |
+
+## [trusted_keys]
+
+The publishers whose signatures you trust: `<key-id> = "<public key in base64>"`. See
+[trust a resource](resources.md#trust-a-resource).
+
+## From server.cfg
+
+Servers used to read `server.cfg`. A file of that name beside `server.toml` stops the start, so that no right or
+limit is left out without a word. Move its lines like this and take it away.
+
+| Line in `server.cfg` | In `server.toml` |
+|---|---|
+| `ensure <resource>`, `start <resource>` | the name in `start` of `[resources]` |
+| `stop <resource>`, `restart <resource>` | nothing: leave the name out. The [console](admin.md#console-commands) still has the commands |
+| `set <name> <value>` | `<name> = "<value>"` in `[convars.server]` |
+| `setr <name> <value>` | the same in `[convars.shared]` |
+| `secret <name>` | move the setting to `[convars.secret]` |
+| `grant <resource> <capability>` | `grant` of `[capabilities.<resource>]` |
+| `revoke <resource> <capability>` | `revoke` of `[capabilities.<resource>]` |
+| `add_ace <principal> <right> allow` | `allow` of `[rights."<principal>"]` |
+| `add_ace <principal> <right> deny` | `deny` of `[rights."<principal>"]` |
+| `add_principal <principal> group.<name>` | the principal in the list `<name>` of `[groups]` |
+| `sv_trusted_key <key-id> <key>` | `<key-id> = "<key>"` in `[trusted_keys]` |
+| `sv_dev_mode 0\|1` | `dev_mode = false` or `true` in `[resources]` |
+| `sv_max_memory_mb <number>` | `max_memory_mb` in `[resources]` |
+| `sv_max_threads <number>` | `max_threads` in `[resources]` |
+| `sv_max_cpu_ms_per_tick <number>` | `max_cpu_ms_per_tick` in `[resources]` |
+
+The settings that were in `config.toml` of the server keep their names: put them into the same `server.toml`.

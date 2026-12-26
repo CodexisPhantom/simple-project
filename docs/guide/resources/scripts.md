@@ -5,7 +5,7 @@ Scripts are [Luau](https://luau.org), which runs most Lua 5.4 code
 client. They share no variables, not even those of a shared script: it runs on both sides, once on each.
 All scripts of one side of a resource share their globals:
 
-```lua
+```lua title="phone/shared/config.lua"
 Config = {
     -- Seconds between two messages of a broadcast.
     pause = 5,
@@ -15,7 +15,7 @@ Config = {
 A file runs once, from top to bottom, when the resource starts. What goes on longer is a thread. It runs until
 it waits, and everything else has its turn meanwhile:
 
-```lua
+```lua title="phone/server/main.lua"
 CreateThread(function()
     while true do
         Wait(1000)
@@ -37,7 +37,7 @@ resource that does it five times within a second is stopped as a whole. Do littl
 column `over` of `resmon`.
 
 **Coroutines.** A resource has at most 4,096 of them alive on a server, unless its operator says otherwise
-with `sv_max_threads`, and 64 on a client. Each thread and each handler that waits is one. `CreateThread` raises an
+with `max_threads`, and 64 on a client. Each thread and each handler that waits is one. `CreateThread` raises an
 error when there is no room. A run of a handler or a timeout that finds none is dropped, and the log of the host
 says how many.
 

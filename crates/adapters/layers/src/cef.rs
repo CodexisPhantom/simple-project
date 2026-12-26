@@ -18,9 +18,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 
+use lzma_rust2::XzReader;
 use semver::Version;
 use serde::Deserialize;
-use zip::ZipArchive;
+use zip::{CompressionMethod, ZipArchive};
 
 use crate::digest::FileDigest;
 use crate::error::{Error, Result};
@@ -32,6 +33,9 @@ const STATUS: &str = "cef-status.toml";
 /// How many times its own size an archive may unpack to. The libraries and tables of a browser get to
 /// about three.
 const MOST_GROWTH: u64 = 10;
+/// The most that unpacking an xz entry may take, in KiB. The size of its dictionary is written in the
+/// file: `xz -9` takes 64 MiB.
+const XZ_MEMORY_KIB: u32 = 128 * 1024;
 
 /// What the client found wrong with the bundle (ui.md §8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -199,13 +203,47 @@ fn unpack(
         let path = folder.join(name);
         let parent = path.parent().unwrap_or(folder);
         fs::create_dir_all(parent).map_err(|source| failed(parent, source))?;
-        let entry = zip.by_index(*at).map_err(|error| broken(archive, error))?;
+        let damaged = |error| broken(archive, error);
+        let (size, method, is_program) = {
+            let entry = zip.by_index_raw(*at).map_err(damaged)?;
+            let is_program = entry.unix_mode().is_some_and(|mode| mode & 0o111 != 0);
+            (entry.size(), entry.compression(), is_program)
+        };
+        // An xz stream checks itself, and only here does its decoder get a limit.
+        let mut from: Box<dyn Read + '_> = if method == CompressionMethod::XZ {
+            let packed = zip.by_index_raw(*at).map_err(damaged)?;
+            Box::new(XzReader::new_mem_limit(packed, false, XZ_MEMORY_KIB))
+        } else {
+            Box::new(zip.by_index(*at).map_err(damaged)?)
+        };
         // The size was counted, so the entry may not grow past it.
-        let size = entry.size();
-        let digest = write_new(&path, &mut entry.take(size))?;
+        let digest = write_new(&path, &mut (&mut from).take(size))?;
+        // The checksum at the end is looked at only when a read gets there.
+        if from.read(&mut [0]).map_err(|error| damaged(error.into()))? != 0 {
+            return Err(Error::ArchiveEntry {
+                entry: name.clone(),
+                why: "which is longer than it says",
+            });
+        }
+        if is_program {
+            make_runnable(&path)?;
+        }
         let _ = writeln!(lines, "sha256:{digest} {name}");
     }
     Ok(lines)
+}
+
+/// Lets the system run the file: the bundle of Linux has a program.
+#[cfg(unix)]
+fn make_runnable(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .map_err(|source| failed(path, source))
+}
+
+#[cfg(not(unix))]
+fn make_runnable(_: &Path) -> Result<()> {
+    Ok(())
 }
 
 /// Writes a file that is not there yet, and returns the digest of what is in it.

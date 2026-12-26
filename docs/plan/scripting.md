@@ -18,7 +18,7 @@ In scope, all of it M6 unless marked:
 - the mlua host: one Lua state per resource per side, sandbox, memory cap, CPU budget (§4);
 - the capability model (§5);
 - the FiveM concepts of D17: resources and their lifecycle, `resource.toml`, net events, exports,
-  commands, state bags, routing buckets, convars and `server.cfg`, `CreateThread`/`Wait`, the server
+  commands, state bags, routing buckets, convars and `server.toml`, `CreateThread`/`Wait`, the server
   console, and the typed game API on the client (§6);
 - sending verified client packages from server to client at join (§4.6, [ADR-0032](decisions/0032-resource-transfer-and-client-cache.md));
 - server-side per-resource persistence (KVP, §10.7) and who may run a restricted command (§10.8, [ADR-0033](decisions/0033-player-permissions-ace.md));
@@ -376,7 +376,7 @@ Per resource, per state:
 | all resources, client | 32 MiB, warned about | 8 × 4 MiB ≈ 21% of 150 MB, leaving 118 MB for sync, net, world state and the rest; about 50 empty resources fill it | initial, tune in M6 |
 | baseline of one empty resource | 0.6 MiB | 59.4 MiB for 100 of them, with the generated globals, after the collection that follows a start | measured |
 
-A resource asks for a different cap in `[limits] memory_mb` (§8); the operator's `server.cfg` bounds
+A resource asks for a different cap in `[limits] memory_mb` (§8); the operator's `server.toml` bounds
 that of each resource, and a request above it fails at start rather than at the first allocation. The
 totals refuse nothing: when the states together hold more, the log says so once, and what runs stays
 for the operator to decide. A state is collected once after its scripts ran, which gives back about a
@@ -399,7 +399,7 @@ operation costs far more than one of them, and Luau does not count them.
 | scripting slice, all resources | 4 ms | 0.4 ms | 25% of B5 (16.6 ms of CPU per tick, [performance.md](performance.md)), the other 75% covering netcode, world and I/O. Client: 40% of B1 (1 ms of added frame cost), the rest covering sync, interpolation and net decode | server: kept, five resources take 0.26 ms with 1 024 players ([scaling.md](scaling.md)). Client: initial, measured in [#553](https://github.com/CodexisPhantom/simple-project/issues/553) |
 | default per resource | 0.5 ms | 0.05 ms | server: 4 ms ÷ 8 default resources. Client: 0.4 ms ÷ 8 concurrent resources | initial |
 | clock check | every 8 interrupts | every 8 | 1,000,000 turns of a loop take 5 ms without an interrupt, 12 ms with this one and 24 ms with a check each time | measured, tune on Windows |
-| threads per resource | 4,096 (`sv_max_threads`) | 64 | server: a waiting handler holds about 1.9 KiB, so 4,096 fill half of the 16 MiB a state may hold, and the one look through them in a tick at the limit takes about 1 ms; client: 64 × the 2 µs resume cost is 128 µs, 3% of the 4 ms slice | measured, initial |
+| threads per resource | 4,096 (`[resources] max_threads`) | 64 | server: a waiting handler holds about 1.9 KiB, so 4,096 fill half of the 16 MiB a state may hold, and the one look through them in a tick at the limit takes about 1 ms; client: 64 × the 2 µs resume cost is 128 µs, 3% of the 4 ms slice | measured, initial |
 | host call round trip | ≤ 1 µs | ≤ 1 µs | the client has 1 ms per frame; 100 host calls would take 100 µs, 10% of it. Measured: 44 ns on an Apple silicon machine | measured; Windows in M1 spike 10 |
 
 Overrun handling, in order:
@@ -423,7 +423,7 @@ a long file could never start. A file that runs for the first time has the whole
 eight `CreateThread` calls and an `AddEventHandler` take more than the 0.05 ms of a client tick.
 
 A script cannot raise its own budget. `[limits] cpu_ms_per_tick` may lower it; raising it needs a
-`server.cfg` grant (`sv_max_cpu_ms_per_tick`), so a resource author cannot smuggle a spin loop past the
+`server.toml` grant (`[resources] max_cpu_ms_per_tick`), so a resource author cannot smuggle a spin loop past the
 operator. On a server a granted time may be longer than the slice: that resource then has it, and what
 else was due waits for the next tick.
 
@@ -612,11 +612,11 @@ cannot be skipped by adding a function.
 | `resources.manage` | `Ensure`, `Start`, `Stop`, `Restart` from a script | denied | denied |
 | `kvp.read`, `kvp.write` | read / set or delete the resource's own server-side KVP store (§10.7) | granted when declared | not applicable: no client KVP in v1 |
 | `ui.page` | implied by `ui_page` in the manifest | not applicable | granted |
-| `command.<name>` | run one restricted command | per command in `server.cfg` | per command |
+| `command.<name>` | run one restricted command | per command in `server.toml` | per command |
 | `net.trigger` | emit this resource's own declared net events | not requested: it follows from declaring the event | not requested |
 
-Grant sources, in priority order: `server.cfg` (`grant <resource> <capability>`,
-`revoke <resource> <capability>`), a developer-mode auto-grant of the capabilities a manifest
+Grant sources, in priority order: `server.toml` (`grant` and `revoke` of
+`[capabilities.<resource>]`; `revoke` wins), a developer-mode auto-grant of the capabilities a manifest
 declares (D9 dev mode, logged loudly at start), then the built-in defaults above. On the client
 the effective set is what the server advertised for that resource at join (§4.6) intersected with
 what the manifest declares: a client script never self-grants a capability the server did not
@@ -651,8 +651,8 @@ shape and the semantics are identical.
 | `Entity(id).state`, `Player(id).state`, `GlobalState` | same | Same access syntax; a replicated bag is capped at 8 KiB per entity (§10.4), so one resource cannot push a megabyte through a delta |
 | `SetPlayerRoutingBucket` | same | Same meaning, `u32` bucket id; buckets are enforced in interest management, so two buckets never see each other |
 | `GetConvar`, `SetConvar`, `SetConvarReplicated` | same | Reads are limited to public convars plus the resource's own `setr` values unless `convar.read` is granted; a convar marked secret is never replicated |
-| `server.cfg` with `ensure`, `start`, `stop`, `restart`, `set`, `setr` | same file name and directives | Plus `grant`, `revoke` and `sv_` settings; an unknown directive fails the boot instead of being ignored |
-| `ensure`, `restart`, `start`, `stop` console commands | same | The same words in the console, in `server.cfg` and in the `sixm` CLI |
+| `server.cfg` with `ensure`, `set`, `setr`, `add_ace` | tables of `server.toml` (§10.6, ADR-0043) | Plus grants and limits of resources; an unknown name fails the boot instead of being ignored |
+| `ensure`, `restart`, `start`, `stop` console commands | same | The same words in the console and in the `sixm` CLI; `server.toml` lists what starts in `[resources] start` |
 | server console | same, plus an in-game dev console (D18) | Same console on the server; the client gets a developer overlay showing its resources, errors and profiler |
 | `resmon` | `sixm resmon`, and `resmon` in either console | Runs on the server and on the client, per resource, exportable as NDJSON (§7.5) |
 | `SendNUIMessage(table)` | `SendNUIMessage(value)` | Same name and shape; `value` is typed, and must match the page's message schema in the manifest, generated from WIT ([ui.md](ui.md) §6) |
@@ -703,7 +703,7 @@ undeclared event is a start error, not a runtime surprise.
 
 ### 7.3 Hot reload
 
-Developer mode only (`sv_dev_mode 1`, which is the default until `server.cfg` says `0`). A thread
+Developer mode only (the default until `server.toml` says `[resources] dev_mode = false`). A thread
 (`sixm_resources::Watcher`) looks at the folder of each started resource twice a second. It compares
 names, sizes and times instead of asking the system for events, which get lost on network folders and in
 containers, and it needs no dependency. A change debounces 200 ms (a save that writes three files restarts
@@ -717,7 +717,7 @@ second. Then that resource restarts, at most once in 500 ms. The log says `phone
   ones already, so in developer mode a package keeps its contents in memory (`Config::keep_contents`);
 - a restart takes along what depends on the resource, and gives it a new id, like `restart` does;
 - state bags the resource set are dropped on reload, so no stale schema survives a reload;
-- the watcher watches resource packages only, never the server's own config; a `server.cfg` change
+- the watcher watches resource packages only, never the server's own config; a `server.toml` change
   needs a restart and says so.
 
 ### 7.4 Errors with `resource:file:line` and a trace
@@ -837,7 +837,7 @@ runs the program `sixm-server` that is beside it.
 | Command | Does | Logic in |
 |---|---|---|
 | `sixm new <name> [--template basic\|server\|ui]` | writes a resource skeleton: `resource.toml`, two scripts, the types of §7.1 with the settings of the editor, tests | `sixm_resources::scaffold` |
-| `sixm dev [path] [--resmon <address>]` | runs a developer-mode server for one resource (`sixm-server --resource`), or for a folder with a `server.cfg`; it hot reloads and says what a resource costs after each reload | `sixm-server` |
+| `sixm dev [path] [--resmon <address>]` | runs a developer-mode server for one resource (`sixm-server --resource`), or for a folder with a `server.toml`; it hot reloads and says what a resource costs after each reload | `sixm-server` |
 | `sixm lint [path]` | manifest validation, script syntax, and the scripts against the manifest: events, exports, commands and files it does not declare, capabilities that are missing, and what is declared and unused | `sixm_resources::lint`, `sixm_scripting::syntax` |
 | `sixm pack [path] [-o out.sixm]` | canonical archive plus digest | `sixm_resources::bundle` |
 | `sixm sign <path> -k key` | ed25519 signature over the digest, written into the folder or archive, and the lines an operator needs for it | `sixm_resources::signature` |
@@ -901,7 +901,7 @@ dependencies = ["core@^0.3", "sixm-db@>=1.0,<2"]
 capabilities = ["game.read", "game.write", "statebag.read"]
 
 [limits]
-# At or below the §4 defaults; a raise needs an operator grant in server.cfg.
+# At or below the §4 defaults; a raise needs an operator grant in server.toml.
 memory_mb       = 4
 cpu_ms_per_tick = 0.5
 threads         = 32
@@ -1073,7 +1073,7 @@ otherwise. A slow export therefore stops its own resource and not those that cal
 
 `RegisterCommand(name, handler)`. A command can be registered on the server, on the
 client, or both; the console sends the server form. `restricted = true` requires the grant
-`command.<name>`, given in `server.cfg` with `grant <resource> command.kick`. That grant is the
+`command.<name>`, given in `server.toml` with `grant = ["command.kick"]` under `[capabilities.<resource>]`. That grant is the
 *resource's* permission to handle a restricted command. Whether the *player* who typed it may run
 it is a separate, per-player decision: the ACE check of §10.8. For a player source both must pass;
 for the console source the ACE check is bypassed (§10.8). Arguments are declared,
@@ -1149,22 +1149,26 @@ and who is not, and the player gets the time and the weather of its new bucket. 
 that client, so it is not a per-frame operation, and `sixm_server_bucket_moves_total` counts it. A player
 who comes back within the rejoin window is in the bucket it left.
 
-### 10.6 Convars and `server.cfg`
+### 10.6 Convars and `server.toml`
 
-`server.cfg` is line-oriented and parsed by `sixm-resources::config`: `ensure`, `start`, `stop`,
-`restart`, `set <k> <v>`, `setr <k> <v>`, `grant`, `revoke`, `sv_*` settings, `#` comments. An unknown
-directive fails the boot with a line number, because a typo in an operator's cfg is a startup error,
-not a silently ignored line. Convars: `set` is server-only and never leaves the process; `setr` is
-replicated and needs `convar.write`; a convar whose name matches `*_secret`, or that `server.cfg`
-lists with `secret`, is readable by no client script. The file is next to the config file of the
-server. A value with a blank or a `#` in it is quoted; `\"` and `\\` are the only escapes. Every
-convar that is not secret is public: any server script reads it without a grant.
+The server reads one file, `server.toml`, at boot ([ADR-0043](decisions/0043-one-server-toml.md)). What is said of
+resources and players is parsed by `sixm-resources::config`: `[resources]`, `[capabilities.<resource>]`,
+`[convars.*]`, `[groups]`, `[rights."<principal>"]` and `[trusted_keys]`. An unknown name in any table fails the boot
+with its line, because a typo in an operator's file is a startup error, not a silently ignored setting. An error never
+quotes a value.
 
-| Setting | Meaning |
+Convars: those of `[convars.server]` never leave the process; those of `[convars.shared]` are replicated, and
+replicating one from a script needs `convar.write`; a convar of `[convars.secret]`, or whose name ends in `_secret`, is
+readable by no client script and never printed. A number or a boolean is taken as its text. A name with a dot goes in
+quotes. Every convar that is not secret is public: any server script reads it without a grant.
+
+| Key of `[resources]` | Meaning |
 |---|---|
-| `sv_trusted_key <key-id> <base64>` | a publisher whose signatures are accepted |
-| `sv_dev_mode 0\|1` | developer mode for resources; `1` if the line is missing |
-| `sv_max_memory_mb`, `sv_max_cpu_ms_per_tick`, `sv_max_threads` | how far the `[limits]` of a resource may go; the §4 defaults without such a line. A resource that names no `threads` gets `sv_max_threads` |
+| `start` | the resources to start, in order |
+| `dev_mode` | developer mode for resources; `true` if the key is missing |
+| `max_memory_mb`, `max_cpu_ms_per_tick`, `max_threads` | how far the `[limits]` of a resource may go; the §4 defaults without such a key. A resource that names no `threads` gets `max_threads` |
+
+`[trusted_keys]` holds `<key-id> = "<base64>"`: a publisher whose signatures are accepted.
 
 ### 10.7 Per-resource persistence: KVP (server side only)
 
@@ -1215,31 +1219,38 @@ DeleteResourceKvp("owner")
 Capabilities (§5) are per *resource*. Nothing in §5 decides which *player* may run a restricted
 command (§10.3). That decision is an ACE check, in FiveM's shape and deliberately smaller:
 
-```text
-# server.cfg
-add_principal identifier:account:123456789012345678901234567890 group.admin
-add_principal identifier:account:123456789012345678901234567890 group.mod
-add_ace group.mod command.kick allow
-add_ace group.admin command.kick allow
-add_ace identifier:account:999999999999999999999999999999 command.kick deny
+```toml
+# server.toml
+[groups]
+admin = ["identifier:account:123456789012345678901234567890"]
+mod = ["identifier:account:123456789012345678901234567890"]
+
+[rights."group.mod"]
+allow = ["command.kick"]
+
+[rights."group.admin"]
+allow = ["command.kick"]
+
+[rights."identifier:account:999999999999999999999999999999"]
+deny = ["command.kick"]
 ```
 
 - **Principals** are `identifier:<type>:<value>` strings and `group:<name>` strings. An
-  `add_principal <subject> <group>` line makes the subject a member of the group, transitively
-  (a group may be a principal of another group). `add_ace <principal> <ace> allow|deny` grants or
-  refuses one ACE string. ACE strings are opaque (`command.kick`, or a resource's own
+  name in a list of `[groups]` makes it a member of that group, transitively (a group may be a
+  member of another group). `allow` and `deny` of `[rights."<principal>"]` grant or refuse ACE
+  strings. ACE strings are opaque (`command.kick`, or a resource's own
   `bank.withdraw`); the one namespace the platform reserves is `command.<name>`, read by §10.3.
 - **Evaluation.** Default deny. A `deny` line for any principal the player holds wins over every
   `allow`, regardless of order (pinned before allowed, so a later broad allow cannot resurrect a
   refused player). Group membership is resolved once, at admission, into the session's effective
-  ACE set; `server.cfg` is read at boot, so changing ACE lines needs a restart in v1.
+  ACE set; `server.toml` is read at boot, so changing them needs a restart in v1.
 - **Identifiers.** In a licensed session the identifier is `identifier:account:<u128>` from the
   verified session token (security.md §3), so it cannot be forged by the client. In developer
   mode (D9) there is no account: the identifier is `identifier:dev:<name>` from dev auth, which
   any local client can claim — ACE lines for dev identifiers are a convenience for a local server,
   never a security boundary, and the boot log says so once. Offline mode uses `identifier:dev:`
   the same way. No automatic group membership exists in any mode: an operator who wants a dev-mode
-  admin adds the `add_principal` line above.
+  admin puts it into a group as above.
 - **The check.** `IsPlayerAceAllowed(player, ace)` (server only, `players.read`) answers for any
   connected player from that player's effective set. A restricted command typed by a player runs
   only when the resource holds `command.<name>` (§10.3) **and** `IsPlayerAceAllowed(source, "command.<name>")`
@@ -1356,7 +1367,7 @@ src/
   order.rs                    dependency graph, topological order, cycle detection
   lifecycle.rs                ensure/start/stop/restart state machine and its events
   watch.rs                    which folders of running resources changed (§7.3)
-  config.rs                   server.cfg parsing: directives, convars, grants, secrets, add_ace/add_principal (§10.8)
+  config.rs                   server.toml parsing: convars, grants, secrets, groups and rights (§10.8)
   kvp.rs                      server-side KVP store: per-resource dir, tmp+rename writes, quotas (§10.7)
   transfer.rs                 what both sides of §4.6 share: why a package fails
   transfer/advert.rs          the advertisement: its pages, and what a client accepts
@@ -2087,7 +2098,7 @@ it is SHA-256 over the SHA-256 of each entry, sorted. Somebody who has only the 
 against it with the hashes of the other entries (§4.6). `sixm sign` signs that digest with ed25519 and
 writes `resource.sig` (`version`, `key_id`, `signature`, TOML) beside the manifest, in the folder or in
 the archive. The server verifies
-against a trust store from `server.cfg` (`sv_trusted_key <key-id> <base64>`); an unsigned resource
+against a trust store from `server.toml` (`[trusted_keys]`); an unsigned resource
 starts only in developer mode, with a warning. Reference archive layout:
 
 ```
@@ -2113,7 +2124,7 @@ which forces a domain to be split rather than a file to grow.
 
 **4.1 Start a resource (`ensure phone`)**
 
-1. The console, a `server.cfg` `ensure` line, or `resources.manage` from another script calls
+1. The console, a name in `[resources] start`, or `resources.manage` from another script calls
    `Lifecycle::ensure("phone")`.
 2. `Store::get` resolves the package: local directory in development, installed archive on a server.
    Missing gives `Failed(not-found)`. (The client side is §4.6: a client resource starts only from
@@ -2252,7 +2263,7 @@ never as a missing file.
 | # | Step | Size | Milestone | Depends on |
 |---|---|---|---|---|
 | 1 | `wit/api` package skeleton (every interface with docs, `lua-names.toml`, `capabilities.toml`) and `cargo xtask codegen` v1: parse, validate, emit `version.rs` and `api.rs`, `--check` in CI | M | M6 | — |
-| 2 | `sixm-security::capability`: `Capability`, `CapabilitySet::effective`, `grant`/`revoke` parsing in `server.cfg` | S | M6 (M3 creates the crate) | — |
+| 2 | `sixm-security::capability`: `Capability`, `CapabilitySet::effective`, `grant`/`revoke` parsing in `server.toml` | S | M6 (M3 creates the crate) | — |
 | 3 | `sixm-resources::manifest`: model, `deny_unknown_fields`, validation with field-named errors, fixtures | S | M6 | 1 |
 | 4 | `sixm-scripting::vm` + `sandbox` + `budget`: state creation, library list, guards, memory cap, interrupt, deadline, `ScriptError` mapping | M | M6 | 1, M1 spike 10 |
 | 5 | codegen: Lua glue and `globals.rs` for `types`, `log`, `resources`, `timers`, plus the Luau definitions and `docs/api/*.md`; a hello-world resource runs on both sides | M | M6 | 4 |
@@ -2276,7 +2287,7 @@ never as a missing file.
 | 23 | Fuzz targets for the host boundary, as the R9 mitigation: Lua argument conversion, state-bag keys and values, event payload decode, `load` refusal | S | M6 | 4, 8 |
 | 24 | Resource transfer at join (§4.6): advertisement, want list, reliable-stream fetch, per-file verify, content-addressed cache with LRU eviction; `fetch.rs` in `sixm-resources` | M | M6 (M6-027) | 3, 12; M3 transport |
 | 25 | Server-side KVP store (§10.7): `kvp.rs` in `sixm-resources`, `kvp.wit` glue, `kvp.read`/`kvp.write`, quotas, tmp+rename writes | M | M6 (M6-028) | 2, 5, 12 |
-| 26 | Player ACE (§10.8): `add_ace`/`add_principal` grammar, `sixm-security::ace`, `IsPlayerAceAllowed`, restricted-command player check | M | M6 (M6-029) | 2, 11, 12 |
+| 26 | Player ACE (§10.8): the `[groups]` and `[rights]` tables, `sixm-security::ace`, `IsPlayerAceAllowed`, restricted-command player check | M | M6 (M6-029) | 2, 11, 12 |
 | 27 | Resource developer guide in `docs/guide/` (§7.8 commands as the spine; generated `docs/api/` linked, not copied) | M | M6 (M6-030) | 18, 24, 25, 26 |
 
 ### 6. Tests and benchmarks
@@ -2313,7 +2324,7 @@ a regression fails a test instead of sitting unread in a report
 | 23 | the fuzz targets run clean for 4 minutes per PR and 20 minutes per week in CI | a fuzzed payload never produces a Lua call, and a fuzzed chunk name never escapes the resource prefix | — | — |
 | 24 | caps checked on the advertisement before any byte; hash mismatch deletes staging and starts nothing; tampered cache rehashes and refetches once | server advertises, bot client fetches only missing files, promotes, starts its client script; second join fetches nothing | bot joins twice: first join transfers, second transfers zero bytes | fetch of a 1 MiB package over loopback inside the join timeout; no allocation on the tick thread (transfer runs off-tick) |
 | 25 | quota boundaries per key, per resource and total; write survives a simulated crash (tmp+rename); another resource cannot name this store | script sets a key, server restarts, script reads it back | — | — |
-| 26 | deny wins over allow regardless of order; transitive groups; cycle in `add_principal` resolves without hanging; console source bypasses ACE, player source does not | bot with `identifier:dev:` principal + `command.kick` allow runs the restricted command; without it, refused and counted | bot scenario for both halves | `ace/check` is set membership over the resolved set; asserted ≤ 1 µs alongside `lua/host_call` |
+| 26 | deny wins over allow regardless of order; transitive groups; cycle in `[groups]` resolves without hanging; console source bypasses ACE, player source does not | bot with `identifier:dev:` principal + `command.kick` allow runs the restricted command; without it, refused and counted | bot scenario for both halves | `ace/check` is set membership over the resolved set; asserted ≤ 1 µs alongside `lua/host_call` |
 
 **In-game checks.** Four steps cannot be closed without a real game session, and each is recorded in
 the M6 exit report with the build id and the layer:

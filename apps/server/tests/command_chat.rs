@@ -52,14 +52,22 @@ const GATE_SCRIPT: &str = "RegisterCommand('gate', function(source, args)
     end)";
 
 /// Ann is in a group that may move the gate.
-const CFG: &str = "
-grant gate command.gate
-grant chat command.gate
-add_principal identifier:dev:ann group.keepers
-add_ace group.keepers command.gate allow
-ensure gate
-ensure chat
-";
+const CFG: &str = r#"
+[resources]
+start = ["gate", "chat"]
+
+[capabilities.gate]
+grant = ["command.gate"]
+
+[capabilities.chat]
+grant = ["command.gate"]
+
+[groups]
+keepers = ["identifier:dev:ann"]
+
+[rights."group.keepers"]
+allow = ["command.gate"]
+"#;
 
 fn typed(chat: u32, from: &str, line: &str) -> ControlMessage {
     let text = |name| Field::required(name, FieldType::Text(TextBounds { min: 0, max: 256 }));
@@ -79,7 +87,7 @@ async fn a_restricted_command_needs_a_player_that_may_run_it() {
     let mut server = Server::with("chat", |folder| {
         write(folder, "chat", CHAT, CHAT_SCRIPT);
         write(folder, "gate", GATE, GATE_SCRIPT);
-        std::fs::write(folder.join("server.cfg"), CFG).expect("server.cfg");
+        std::fs::write(folder.join(common::CONFIG), CFG).expect("server.toml");
     });
     let address = server.address();
     server.logs("keeps nobody out who takes that name");
