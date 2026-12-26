@@ -46,6 +46,11 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
 - **Goal:** retire R1, R2, R3, R6, R7, R10, R11, R12 or change the plan.
 - **Exit:** every spike has a written result answering the open questions it owns
   ([../bootstrap/answers-A.md](../bootstrap/answers-A.md)); ADR-0019 to ADR-0023 confirmed or amended.
+- **Closed on 2026-12-26** with the directions below. Spikes 1, 2, 6, 7, 9 and 11 have their results in the named
+  documents. Spikes 3, 4, 5, 8, 10, 12 and 14 lack the numbers that only the game gives: they are one list,
+  [#553](https://github.com/CodexisPhantom/simple-project/issues/553). Where a document still names one of these
+  spikes as open, that list is meant. Nothing in the later milestones is provisional any more: what changed
+  since is in the ADRs.
 - **Directions of the owner (2026-12-26)** for what only a run in the game can measure:
   - *Testers:* no computer with the game is at hand. Testers are looked for in public, with the
     [guide of the first test](../guide/test-in-game.md); nothing is published before the owner has read it.
@@ -177,7 +182,6 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   address, and exports logs and dumps as a zip.
 - **Depends on:** M4 (a client worth installing), M1 spike 11.
 - **Issues:** (detail in [launcher.md](launcher.md))
-  Provisional (`status/provisional`) until M1-013 re-plans them from the spike results.
   - [M5-001](issues/M5-001-launcher-app-skeleton-slint-shell.md) Launcher app skeleton and Slint shell (M)
   - [M5-002](issues/M5-002-layer-detection-fingerprint.md) Layer detection: fingerprint scoring and the ambiguity rule (M)
   - [M5-003](issues/M5-003-atomic-dll-install-update.md) Atomic DLL install, update and uninstall (M)
@@ -212,7 +216,6 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   (M6-030).
 - **Depends on:** M4, M1 spike 10.
 - **Issues:** (detail in [scripting.md](scripting.md))
-  Provisional (`status/provisional`) until M1-013 re-plans them from the spike results.
   Former items 16 (headless tests) and 17 (DAP debugger) moved to M7-011 and Later (ADR-0018).
   M6-016 and M6-017 are an intentional gap: no issue files carry those numbers, by design, so that
   links written against the numbering stay stable.
@@ -253,7 +256,6 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   B4; present hook within B2 with FG on and off.
 - **Depends on:** M6, M1 spikes 7-9.
 - **Issues:** (detail in [ui.md](ui.md))
-  Provisional (`status/provisional`) until M1-013 re-plans them from the spike results.
   - [M7-001](issues/M7-001-sixm-ui-skeleton-and-trait.md) `sixm-ui` skeleton: config, page and frame types, `UiBackend` trait (S)
   - [M7-002](issues/M7-002-ui-helper-subprocess-and-cef-install.md) `sixm-ui-helper` subprocess and CEF install layout (M)
   - [M7-003](issues/M7-003-cef-accelerated-paint-shared-textures.md) `sixm-ui-cef`: accelerated paint and shared texture tokens (M)
@@ -281,7 +283,6 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   server that is taken off the list disappears from the browser at once and goes on for who knows its address.
 - **Depends on:** M3, M5.
 - **Issues:** (detail in [services.md](services.md))
-  Provisional (`status/provisional`) until M1-013 re-plans them from the spike results.
   - [M8-001](issues/M8-001-sixm-services-skeleton-database-migrations.md) `sixm-services` skeleton, database and migrations (S)
   - [M8-002](issues/M8-002-account-registration-and-argon2id-credentials.md) Account registration, argon2id credentials and lockout (M)
   - [M8-003](issues/M8-003-session-tokens-and-refresh.md) Session tokens and refresh (M)
@@ -314,7 +315,6 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
 - **Published:** [scaling.md](scaling.md), 1 024 players on an Apple M3.
 - **Depends on:** M4, M6.
 - **Issues:**
-  Provisional (`status/provisional`) until M1-013 re-plans them from the spike results.
   - [M9-001](issues/M9-001-spatial-index-for-interest-management.md) Spatial index for interest management (M)
   - [M9-002](issues/M9-002-bandwidth-budget-per-client.md) Bandwidth budget per client: accounting and ceiling enforcement (S)
   - [M9-003](issues/M9-003-step-up-load-test-driver.md) Step-up load test driver in `sixm-bot` (M)
@@ -335,7 +335,6 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
   larp Proton (UI only if spike 12 allows); VIctory profile works or is documented as unsupported.
 - **Depends on:** M5, M1 spikes 11 and 12.
 - **Issues:**
-  Provisional (`status/provisional`) until M1-013 re-plans them from the spike results.
   - [M10-001](issues/M10-001-linux-server-packaging.md) Linux server packaging (tarball, systemd unit) (M)
   - [M10-002](issues/M10-002-linux-launcher-larp-proton.md) Launcher on Linux: detect and start larp Proton (M)
   - [M10-003](issues/M10-003-proton-client-fixes.md) Client fixes under Proton from spike 12 (M)

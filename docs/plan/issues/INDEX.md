@@ -1,7 +1,7 @@
 # Issue index
 
-Generated in session C from the issue files in this folder. M0-M4 are final; M5-M10 carry
-`status/provisional` until [M1-013](M1-013-re-plan-after-spikes.md) re-plans them from the spike results.
+Generated in session C from the issue files in this folder. The files are the plan as it was
+written: some of M5-M10 still say `status/provisional`, which ended with M1 on 2026-12-26 ([milestones.md](../milestones.md)).
 Sizes: S = 1 day or less, M = 2-3 days (counted as 3 for critical paths). Owners follow
 [risks.md](../risks.md): dev A game side, dev B server side.
 
