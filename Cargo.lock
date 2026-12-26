@@ -5367,6 +5367,7 @@ dependencies = [
 name = "sixm-launcher"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "base64 0.22.1",
  "fontique",
  "image",
@@ -5374,6 +5375,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sixm-central",
  "sixm-common",
  "sixm-layers",
  "sixm-net",
@@ -5382,8 +5384,11 @@ dependencies = [
  "sixm-telemetry",
  "slint",
  "slint-build",
+ "sqlx-core",
+ "sqlx-postgres",
  "thiserror 2.0.21",
  "time",
+ "tokio",
  "toml",
  "toml_edit",
  "tracing",
