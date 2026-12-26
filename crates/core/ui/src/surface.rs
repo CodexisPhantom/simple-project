@@ -86,6 +86,26 @@ pub struct PaintCounts {
     pub dropped: u64,
 }
 
+/// What the present hook draws from, for as long as the process lives: the services of one session
+/// after another draw on it, one at a time.
+pub struct Screen(Arc<Slot>);
+
+impl Screen {
+    pub fn new() -> Self {
+        Self(Arc::new(Slot::new()))
+    }
+
+    pub fn frame_source(&self) -> Arc<dyn FrameSource> {
+        self.0.clone()
+    }
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The pages of the resources that run, and the backend that shows them.
 pub struct UiService {
     backend: Box<dyn UiBackend>,
@@ -168,6 +188,15 @@ impl UiService {
     /// What the present hook draws from, on its own thread.
     pub fn frame_source(&self) -> Arc<dyn FrameSource> {
         self.slot.clone()
+    }
+
+    /// Draws on `screen` from now on, in the size that its window has. To be called before the
+    /// first tick.
+    pub fn draw_on(&mut self, screen: &Screen) {
+        self.slot = Arc::clone(&screen.0);
+        // Its epochs go on: a late report of a frame that was drawn is then of none of ours.
+        self.epoch = self.slot.epoch();
+        self.slot.report_size_again();
     }
 
     /// Where the UI is.
