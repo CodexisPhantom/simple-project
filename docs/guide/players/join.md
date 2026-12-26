@@ -36,8 +36,8 @@ the weather are the game's own again.
 When a server puts you far from where you are, as at the join, SixM holds you in place until the ground there is
 loaded, 30 seconds at most. This was not tried in the game yet.
 
-The game can still save by itself while you are on a server, with the server's time and weather in it, and its story
-can still start. None of this was tried in the game yet, so **make a copy of your saves before you join a server**.
+SixM blocks the game's saves while you are connected, but not with PengVIn yet, and the game's story can still start.
+None of this was tried in the game yet, so **make a copy of your saves before you join a server**.
 
 ## Your name as a guest
 
