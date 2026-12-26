@@ -550,7 +550,6 @@ fn a_frame_has_the_newest_picture_of_each_page_that_is_seen_the_last_shown_on_to
     assert!(!source.has_content());
 }
 
-/// The textures that the backend got back, by their tokens.
 #[test]
 fn every_picture_of_the_browser_is_counted_and_every_one_it_could_not_share() {
     let (mut ui, page) = with_a_page();
@@ -571,6 +570,7 @@ fn every_picture_of_the_browser_is_counted_and_every_one_it_could_not_share() {
     assert_eq!(ui.service.paint_counts(), expected);
 }
 
+/// The textures that the backend got back, by their tokens.
 fn released(ui: &Ui) -> Vec<u64> {
     let mock = ui.backend.mock.lock().expect("the mock");
     let calls = mock.calls().iter();
