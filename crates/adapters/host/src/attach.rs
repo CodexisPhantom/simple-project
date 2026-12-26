@@ -22,14 +22,14 @@ use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastE
 use windows_sys::Win32::System::Environment::GetEnvironmentVariableW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 
-use crate::config::{self, HostConfig};
+use crate::config::HostConfig;
 use crate::crash;
 use crate::error::{Result, last_error};
 use crate::ffi;
 use crate::game;
 use crate::image;
 use crate::input::HookedInput;
-use crate::launch::{self, Launch, Pass, Report};
+use crate::launch::{self, Launch, Report};
 use crate::present;
 use crate::profile;
 use crate::sampler;
@@ -358,14 +358,8 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
         "client reached in_game phase"
     );
     if let Some((taken, connect)) = taken.zip(launch::connector()) {
-        connect(Launch {
-            host: taken.target.host(),
-            port: taken.target.port(),
-            pass: Pass::new(taken, launch::folder()),
-            player: config::player_name(&Config::default_path(Role::Client)),
-            build: build_id_stem,
-            report: Report::new(status, paths::status_dir()),
-        });
+        let report = Report::new(status, paths::status_dir());
+        connect(Launch::new(taken, build_id_stem, report));
     }
     guard.flush();
 

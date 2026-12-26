@@ -192,7 +192,10 @@ pub fn consume(dir: &Path, now: SystemTime) -> Result<Option<LaunchRequest>> {
         Err(ahead) => ahead.duration(),
     };
     if age > FRESHNESS {
-        return Err(Error::StaleLaunch { age });
+        return Err(Error::StaleLaunch {
+            age,
+            nonce: request.nonce,
+        });
     }
     match fs::rename(&pending, dir.join(USED_FILE)) {
         Ok(()) => Ok(Some(request)),
