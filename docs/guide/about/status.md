@@ -24,6 +24,7 @@ SixM is not finished. This page says what you can use now and what you cannot.
 | Launcher | nobody has used it by hand on a Windows computer |
 | Client in the game | an early version was loaded into the game to read its version; nobody has joined a server with it |
 | Pages of resources in the game | never seen in the game |
+| Vehicles and people made by the server | it knows them [by name](../server/settings.md#net); nobody has seen one made in the game |
 | Linux for players | nobody has tried a layer with the game this way |
 | Central services | never run on a public computer; no mail provider tried |
 
@@ -31,7 +32,6 @@ SixM is not finished. This page says what you can use now and what you cannot.
 
 - A public download of the launcher or the server.
 - Public central services. So there are no SixM accounts for everybody, and no server list in the launcher.
-- A way to create vehicles or people from the server: the build data in the sources has no model numbers yet.
 - Combat between players.
 - The pages of servers inside the game on Linux.
 
