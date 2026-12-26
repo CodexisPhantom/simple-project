@@ -24,6 +24,11 @@ pub trait Clock: Send + Sync {
     }
     /// Wall-clock Unix time in milliseconds.
     fn unix_ms(&self) -> i64;
+    /// Microseconds of processor time the calling thread has used. `None` where that cannot be
+    /// told, and then only the time that passed can be gone by.
+    fn thread_cpu_us(&self) -> Option<i64> {
+        None
+    }
 }
 
 /// The production clock, backed by `std` only (portable, no Windows API).
@@ -63,6 +68,10 @@ impl Clock for SystemClock {
 
     fn monotonic_ns(&self) -> i64 {
         i64::try_from(process_start().elapsed().as_nanos()).unwrap_or(i64::MAX)
+    }
+
+    fn thread_cpu_us(&self) -> Option<i64> {
+        sixm_thread_time::cpu_us()
     }
 
     fn unix_ms(&self) -> i64 {

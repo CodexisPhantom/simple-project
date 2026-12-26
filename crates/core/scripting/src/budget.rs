@@ -123,6 +123,11 @@ pub(crate) struct Meter {
 #[derive(Debug, Default)]
 struct Run {
     deadline: MonotonicUs,
+    /// Processor time of the thread when the run began, and what the run may use of it.
+    used_before: Option<i64>,
+    most: i64,
+    /// How often the deadline moved.
+    moved: i64,
     /// Where the budget ended.
     spent: Option<Place>,
     /// Whether an export of another resource used it up.
@@ -173,9 +178,14 @@ impl Meter {
         &self.counts
     }
 
-    /// When the current run has to be over.
+    /// When the current run has to be over, as far as is known now.
     pub fn deadline(&self) -> MonotonicUs {
-        self.run().deadline
+        let now = self.now();
+        let mut run = self.run();
+        if now > run.deadline {
+            self.make_up(&mut run, now);
+        }
+        run.deadline
     }
 
     /// Notes that the time of the current run went to another resource.
@@ -189,8 +199,11 @@ impl Meter {
 
     /// Starts a run that has to be over at `deadline`.
     pub fn begin_until(&self, deadline: MonotonicUs) {
+        let most = deadline.0.saturating_sub(self.now().0);
         let mut run = self.run();
         run.deadline = deadline;
+        (run.most, run.moved) = (most, 0);
+        run.used_before = self.clock.thread_cpu_us();
         run.is_excused = false;
         (run.spent, run.filling, run.refusal) = (None, None, None);
         self.steps.store(0, Ordering::Relaxed);
@@ -232,12 +245,30 @@ impl Meter {
         if used > known + self.memory / 32 {
             run.filling = Some((place(lua), used));
         }
-        if self.now() <= run.deadline {
+        let now = self.now();
+        if now <= run.deadline || self.make_up(&mut run, now) {
             return Ok(());
         }
         run.spent = Some(place(lua));
         self.state.store(SPENT, Ordering::Relaxed);
         Err(mlua::Error::external(Spent))
+    }
+
+    /// The clock also runs while the thread has no processor, and that is not the time of the
+    /// script. Moves a deadline that has passed by what the run did not use, and says whether that
+    /// was anything.
+    fn make_up(&self, run: &mut Run, now: MonotonicUs) -> bool {
+        let (Some(before), Some(used)) = (run.used_before, self.clock.thread_cpu_us()) else {
+            return false;
+        };
+        // Each move counts as a microsecond at least, so a run ends where that time stands still.
+        run.moved += 1;
+        let left = run.most.saturating_sub((used - before).max(run.moved));
+        if left <= 0 {
+            return false;
+        }
+        run.deadline = MonotonicUs(now.0.saturating_add(left));
+        true
     }
 
     /// Counts a call that the sandbox refuses, and notes where it was.

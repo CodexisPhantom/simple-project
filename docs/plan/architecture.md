@@ -53,6 +53,7 @@ operator names explicitly in config; a resource can never name a path outside it
 | `sixm-services` | app | accounts, master list | M8 |
 | `sixm-common` | core | logging setup, config loading, shared ids | M0 |
 | `sixm-telemetry` | core | metrics registry, crash record, position log, log paths ([ADR-0025](decisions/0025-telemetry-crate.md)) | M0 |
+| `sixm-thread-time` | core | the processor time of a thread, the one system call under the clock | M6 |
 | `sixm-proto` | core | wire messages, protocol version, bit-packing | M3 |
 | `sixm-net` | core | transport (quinn), sessions, handshake | M3 |
 | `sixm-sync` | core | ownership, interest, snapshots, deltas, interpolation | M4 |
@@ -78,7 +79,7 @@ Subsystem detail: [game-adapter.md](game-adapter.md), [networking.md](networking
 
 ```mermaid
 flowchart BT
-  telemetry[sixm-telemetry]
+  telemetry[sixm-telemetry] --> threadtime[sixm-thread-time]
   common[sixm-common] --> telemetry
   proto[sixm-proto] --> common
   net[sixm-net] --> proto
