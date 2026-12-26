@@ -288,14 +288,13 @@ impl World {
         self.frame += 1;
         let others = self.entities.iter().skip(1);
         if others.map(|(_, it)| it).any(|it| !it.is_vehicle) {
-            self.walked += SPEED * took.as_secs_f32();
+            let step = SPEED * took.as_secs_f32();
+            self.walked += step;
             let angle = self.walked / RADIUS;
             let player = self.entities.get_mut(&1).expect("the player");
-            player.position = [
-                SPAWN[0] - RADIUS + RADIUS * angle.cos(),
-                SPAWN[1] + RADIUS * angle.sin(),
-                SPAWN[2],
-            ];
+            // On from where it is: the client may have put it elsewhere.
+            player.position[0] -= step * angle.sin();
+            player.position[1] += step * angle.cos();
             player.heading = (angle % TAU).to_degrees();
             player.path.push(player.position);
         }

@@ -1,6 +1,6 @@
 //! Wires the QUIC listener to the handshake and the session registry.
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -47,7 +47,7 @@ pub fn run(
         .enable_all()
         .build()?
         .block_on(async {
-            let listener = transport.listen(bind).await?;
+            let listener = transport.listen(with_port(bind)).await?;
             tokio::select! {
                 served = serve(listener, registry, Arc::new(settings), info, sim.handle()) => served,
                 _ = sim_ended => Err(NetError::Io(std::io::Error::other("the simulation thread ended"))),
@@ -58,6 +58,16 @@ pub fn run(
                 }
             }
         })
+}
+
+/// Port 0 asks for any port. TCP is asked for it, because `/info.json` is answered there and Windows
+/// keeps ranges of TCP ports from programs: one that UDP gives may be in them.
+fn with_port(bind: SocketAddr) -> SocketAddr {
+    if bind.port() != 0 {
+        return bind;
+    }
+    let free = TcpListener::bind(bind).and_then(|it| it.local_addr());
+    free.unwrap_or(bind)
 }
 
 async fn serve(
@@ -153,7 +163,7 @@ pub fn certificate(known_by: &KnownBy) -> Result<ServerIdentity> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, SocketAddr};
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -178,7 +188,7 @@ mod tests {
     use sixm_world::World;
     use tokio::task::JoinHandle;
 
-    use super::{certificate, serve};
+    use super::{certificate, serve, with_port};
     use crate::sim::tests::{no_resources, players};
     use crate::sim::{Game, SimMetrics, SimThread};
 
@@ -299,6 +309,14 @@ mod tests {
     }
 
     /// The wiring end to end: a slot is taken by a join and given back by a disconnect.
+    #[test]
+    fn any_port_becomes_one_that_tcp_can_have() {
+        let any = with_port("127.0.0.1:0".parse().expect("an address"));
+        assert_ne!(any.port(), 0);
+        assert_eq!(with_port(any), any);
+        TcpListener::bind(any).expect("it is free again");
+    }
+
     #[tokio::test]
     async fn a_client_joins_and_its_slot_is_freed_when_it_leaves() {
         let server = Server::start().await;
