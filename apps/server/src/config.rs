@@ -440,15 +440,11 @@ mod tests {
         let mut count = 0;
         for block in blocks {
             let (info, text) = block.split_once('\n').expect("a block");
-            if info.starts_with("toml") {
-                let file = temp_file("common", text);
-                ServerSections::load(&file).expect(text);
-                sixm_common::Config::load(&file).expect(text);
-                std::fs::remove_file(&file).ok();
-            } else {
-                assert!(info.starts_with("cfg"), "nothing checks a block of {info}");
-                sixm_resources::parse_server_cfg(text).expect(text);
-            }
+            assert!(info.starts_with("toml"), "nothing checks a block of {info}");
+            let file = temp_file("common", text);
+            load(&file).expect(text);
+            sixm_common::Config::load(&file).expect(text);
+            std::fs::remove_file(&file).ok();
             count += 1;
         }
         assert!(count > 10, "{count}");
