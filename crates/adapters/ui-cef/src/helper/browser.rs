@@ -5,7 +5,7 @@
 
 use std::ffi::{c_int, c_void};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cef_dll_sys::{
     cef_accelerated_paint_info_t, cef_app_t, cef_base_ref_counted_t, cef_browser_process_handler_t,
@@ -30,6 +30,8 @@ const HOST_SCRIPT: &str = "https://app.sixm/host.js";
 pub(super) static MAX_FPS: AtomicU32 = AtomicU32::new(60);
 /// The adapter of the game, if there is a game.
 pub(super) static ADAPTER: OnceLock<u64> = OnceLock::new();
+/// Whether the paints are asked for as shared textures: not on an adapter that draws on the CPU.
+pub(super) static SHARES_TEXTURES: AtomicBool = AtomicBool::new(true);
 /// Nothing of the browser reaches a network (ui.md §10). The request handler answers what a page
 /// asks for, but WebRTC, DNS prefetch, preconnect and Chromium's own services do not ask it.
 const SWITCHES: [(&str, &str); 6] = [
@@ -435,7 +437,7 @@ unsafe extern "C" fn on_context_initialized(_: *mut cef_browser_process_handler_
     let mut window: cef_window_info_t = unsafe { std::mem::zeroed() };
     window.size = size_of::<cef_window_info_t>();
     window.windowless_rendering_enabled = 1;
-    window.shared_texture_enabled = 1;
+    window.shared_texture_enabled = c_int::from(SHARES_TEXTURES.load(Ordering::Relaxed));
     // SAFETY: see above.
     let mut settings: cef_browser_settings_t = unsafe { std::mem::zeroed() };
     // The types have the experimental fields of CEF at their end, and the library does not: it

@@ -21,8 +21,8 @@ use cef_dll_sys::{cef_log_severity_t, cef_settings_t};
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
-use crate::sandbox;
 use crate::wire::{self, FromHelper, NO_SANDBOX, PROTOCOL, ToHelper};
+use crate::{paint, sandbox};
 use sys::Api;
 
 /// The arguments that name the pipes, each followed by the number of a handle.
@@ -101,6 +101,15 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
     browser::MAX_FPS.store(max_fps, std::sync::atomic::Ordering::Relaxed);
     if adapter != 0 {
         let _ = browser::ADAPTER.set(adapter);
+    }
+    // On a software adapter Chromium makes no shared picture, and ends its GPU process until it
+    // gives up on the whole browser (ui.md §3). Without them it paints on the CPU.
+    if paint::is_software(adapter).unwrap_or(false) {
+        browser::SHARES_TEXTURES.store(false, std::sync::atomic::Ordering::Relaxed);
+        let text = "the adapter draws on the CPU: the pages run, and nothing of them is shown";
+        say(&FromHelper::Log {
+            text: text.to_owned(),
+        });
     }
     if let Err(code) = initialize(program, log_severity, sandbox_info) {
         return refuse(format!("cef_initialize failed with code {code}"));

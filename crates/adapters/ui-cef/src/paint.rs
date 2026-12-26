@@ -22,7 +22,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_SHARED_RESOURCE_READ, IDXGIAdapter, IDXGIFactory4, IDXGIResource1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_SHARED_RESOURCE_READ, IDXGIAdapter,
+    IDXGIAdapter1, IDXGIFactory4, IDXGIResource1,
 };
 use windows::core::{BOOL, Interface as _, PCWSTR};
 
@@ -31,6 +32,32 @@ use crate::wire::FromHelper;
 /// How long a copy on the GPU may take.
 const WAIT_US: i64 = 100_000;
 
+/// The vendor of Windows' own renderer.
+const MICROSOFT: u32 = 0x1414;
+
+/// Whether the adapter with this LUID, or the usual one for 0, draws on the CPU: Windows' own
+/// renderer, on a PC without a card or without its driver.
+pub fn is_software(adapter: u64) -> windows::core::Result<bool> {
+    // SAFETY: makes a factory and asks it for an adapter and what that is.
+    let found = unsafe {
+        let factory = CreateDXGIFactory1::<IDXGIFactory4>()?;
+        let found: IDXGIAdapter1 = match adapter {
+            0 => factory.EnumAdapters1(0)?,
+            _ => factory.EnumAdapterByLuid(luid_of(adapter))?,
+        };
+        found.GetDesc1()?
+    };
+    let flags = found.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32;
+    Ok(flags != 0 || found.VendorId == MICROSOFT)
+}
+
+fn luid_of(adapter: u64) -> LUID {
+    LUID {
+        LowPart: adapter as u32,
+        HighPart: (adapter >> 32) as i32,
+    }
+}
+
 /// A D3D11 device on the adapter with this LUID, `HighPart` in the upper half. 0: the usual one, and
 /// WARP where there is no other.
 pub fn device(adapter: u64) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
@@ -38,13 +65,9 @@ pub fn device(adapter: u64) -> windows::core::Result<(ID3D11Device, ID3D11Device
         return create(None, D3D_DRIVER_TYPE_HARDWARE)
             .or_else(|_| create(None, D3D_DRIVER_TYPE_WARP));
     }
-    let luid = LUID {
-        LowPart: adapter as u32,
-        HighPart: (adapter >> 32) as i32,
-    };
     // SAFETY: makes a factory and asks it for an adapter.
     let found: IDXGIAdapter =
-        unsafe { CreateDXGIFactory1::<IDXGIFactory4>()?.EnumAdapterByLuid(luid)? };
+        unsafe { CreateDXGIFactory1::<IDXGIFactory4>()?.EnumAdapterByLuid(luid_of(adapter))? };
     create(Some(&found), D3D_DRIVER_TYPE_UNKNOWN)
 }
 

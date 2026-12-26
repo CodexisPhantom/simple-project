@@ -249,10 +249,17 @@ fn gone(program: &Path) {
     });
 }
 
+/// The next events, without those of a picture that was painted on the CPU: a machine without a
+/// graphics card has them at any time. They are printed.
 fn next(backend: &mut CefBackend) -> Vec<UiEvent> {
     wait_for("an event", || {
         let mut events = Vec::new();
         backend.drain_events(&mut events).unwrap();
+        let all = events.len();
+        events.retain(|it| !matches!(it, UiEvent::CpuPaintDropped { .. }));
+        if events.len() < all {
+            println!("{} pictures painted on the CPU", all - events.len());
+        }
         (!events.is_empty()).then_some(events)
     })
 }

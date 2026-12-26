@@ -133,6 +133,15 @@ records a counter and logs once per second, and the pixels are dropped. If spike
 resource needs and only CPU paint provides it, the decision returns to
 [ADR-0010](decisions/0010-in-game-ui.md) rather than a CPU path being added quietly.
 
+On an adapter that draws on the CPU (DXGI's software flag, or Microsoft's vendor id) the helper asks
+for no shared textures, so CEF paints into memory (`libcef/browser/osr/video_consumer_osr.cc`): the
+pages run and nothing of them is shown. With them asked for, CI saw no backing for the capturer's
+BGRA picture there, and CEF ended its GPU process until it gave up on the whole browser. On a
+hardware adapter with ANGLE on Direct3D 11, Chromium's default on Windows,
+`D3DImageBackingFactory::IsSupported` accepts that request: its usages, and BGRA behind a DXGI shared
+handle (`gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc`). That is read from
+the source; no run has had a real card yet (#553).
+
 CEF's texture is valid only during the callback, so the helper copies it into textures of its own,
 and the client reads those across the two processes:
 

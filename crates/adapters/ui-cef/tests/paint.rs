@@ -6,11 +6,12 @@ mod d3d;
 
 use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
 
-use sixm_ui_cef::paint::Painter;
+use sixm_ui_cef::paint::{Painter, is_software};
 use sixm_ui_cef::wire::FromHelper;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
 };
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
 
 const RED: [u8; 4] = [0, 0, 255, 255];
 const BLUE: [u8; 4] = [255, 0, 0, 255];
@@ -83,4 +84,17 @@ fn another_size_makes_other_textures_and_keeps_each_handle_until_the_game_has_it
     let mut said = Vec::new();
     assert!(painter.paint(wrong.as_raw_handle(), 3, &mut said).is_err());
     assert_eq!(said, []);
+}
+
+#[test]
+fn windows_own_renderer_is_told_from_a_card() {
+    // SAFETY: asks a new factory for the software adapter that every Windows has.
+    let warp = unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory1().unwrap();
+        let warp: IDXGIAdapter = factory.EnumWarpAdapter().unwrap();
+        warp.GetDesc().unwrap().AdapterLuid
+    };
+    let warp = (u64::from(warp.HighPart as u32) << 32) | u64::from(warp.LowPart);
+    assert!(is_software(warp).unwrap());
+    assert!(is_software(u64::MAX).is_err(), "no such adapter");
 }
