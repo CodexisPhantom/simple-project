@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context as _, Result, ensure};
-use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
+use zip::{System, ZipWriter};
 
 const USAGE: &str = "usage: cargo xtask cef-bundle <CEF folder> <sixm_ui_helper.dll or sixm-ui-helper-linux> <output folder>";
 
@@ -96,7 +96,10 @@ fn pack(distribution: &Path, helper: &Path, to: &Path) -> Result<PathBuf> {
         let mode = if is_program { 0o755 } else { 0o644 };
         zip.start_file(
             name.as_str(),
-            SimpleFileOptions::default().unix_permissions(mode),
+            // Packed on Windows too, the mode is one of Unix.
+            SimpleFileOptions::default()
+                .system(System::Unix)
+                .unix_permissions(mode),
         )?;
         io::copy(&mut file, &mut zip).with_context(|| name.clone())?;
     }

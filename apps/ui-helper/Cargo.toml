@@ -19,6 +19,8 @@ doctest = false
 name = "sixm-ui-helper-linux"
 path = "src/main.rs"
 test = false
+# `cargo bench` would run it with `--bench`, which starts a helper that has no client.
+bench = false
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 sixm-ui-cef = { path = "../../crates/adapters/ui-cef", version = "0.1.0" }
