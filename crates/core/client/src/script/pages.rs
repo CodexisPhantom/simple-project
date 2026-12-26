@@ -12,8 +12,8 @@ use sixm_scripting::{LuaHost, ScriptBackend, Ticket};
 use sixm_security::ResourceId;
 use sixm_telemetry::Clock;
 use sixm_ui::{
-    CallbackError, CallbackName, InputRouter, PageDescriptor, PageId, UiEvent, UiInput, UiNotice,
-    UiService, UiState,
+    CallbackError, CallbackName, InputRouter, PageDescriptor, PageId, PaintCounts, UiEvent,
+    UiInput, UiNotice, UiService, UiState,
 };
 
 use super::game::GameApi;
@@ -58,6 +58,7 @@ pub(super) struct Pages {
     asked: Vec<Asked>,
     notices: Vec<UiNotice>,
     input: Vec<InputEvent>,
+    counted: PaintCounts,
 }
 
 struct Open {
@@ -125,6 +126,17 @@ impl Pages {
             asked: Vec::new(),
             notices: Vec::new(),
             input: Vec::with_capacity(MAX_INPUT),
+            counted: PaintCounts::default(),
+        }
+    }
+
+    /// What was painted since the last call.
+    pub fn painted(&mut self) -> PaintCounts {
+        let now = self.service.paint_counts();
+        let before = std::mem::replace(&mut self.counted, now);
+        PaintCounts {
+            paints: now.paints - before.paints,
+            dropped: now.dropped - before.dropped,
         }
     }
 

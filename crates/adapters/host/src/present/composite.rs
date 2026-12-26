@@ -14,9 +14,9 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use windows::Win32::Graphics::Dxgi::{IDXGISwapChain1, IDXGISwapChain3};
 use windows::core::Interface;
 
-use super::dev_overlay_on;
 use super::pipeline::{self, QuadPipeline};
 use super::swap_chain::PresentState;
+use super::{count_textures, dev_overlay_on};
 
 /// What one visible present attempt did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +49,13 @@ pub(crate) fn attempt(
     if !state.is_active() {
         return CompositeOutcome::Nothing;
     }
+    let textures = |state: &PresentState| {
+        let pipeline = state.pipeline.as_ref();
+        pipeline.map_or_else(Default::default, |it| it.pages.counts())
+    };
+    let before = textures(&state);
     let drawn = draw_frame(&mut state, swap_chain, frame);
+    count_textures(before, textures(&state));
     if let (Some(source), Some(pipeline)) = (source, &state.pipeline) {
         source.drawn(pipeline.drawn_epoch());
     }

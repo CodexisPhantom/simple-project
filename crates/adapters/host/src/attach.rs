@@ -406,6 +406,7 @@ fn start_tick(
     let metrics = SpawnMetrics::register(registry)?;
     let cost = Arc::new(FrameCost::register(registry, Arc::new(SystemClock))?);
     present::measure_presents(cost.clone());
+    present::count_composites(registry)?;
     let ticks = TickReader::default();
     let host = Host {
         input: Arc::new(HookedInput::default()),

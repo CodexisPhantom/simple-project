@@ -78,6 +78,14 @@ struct Asked {
 /// Far more than two textures for each of the pages that can be loaded at once.
 const MAX_RETIRED: usize = 64;
 
+/// What the browser has painted since the service was made. It gives one picture for all pages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaintCounts {
+    pub paints: u64,
+    /// Painted on the CPU, which is not drawn.
+    pub dropped: u64,
+}
+
 /// The pages of the resources that run, and the backend that shows them.
 pub struct UiService {
     backend: Box<dyn UiBackend>,
@@ -109,6 +117,7 @@ pub struct UiService {
     /// Textures that the GPU may still read, each with the first frame that is without it.
     retired: Vec<(u64, TextureToken)>,
     unloads: u64,
+    painted: PaintCounts,
 }
 
 impl UiService {
@@ -141,7 +150,12 @@ impl UiService {
             epoch: 0,
             retired: Vec::new(),
             unloads: 0,
+            painted: PaintCounts::default(),
         }
+    }
+
+    pub fn paint_counts(&self) -> PaintCounts {
+        self.painted
     }
 
     /// What the present hook draws from, on its own thread.
@@ -538,9 +552,12 @@ impl UiService {
                 payload,
             } => self.ask(page, seq, &name, &payload, now),
             UiEvent::FocusRenewed { page } => self.focus.renew(page, now),
-            UiEvent::Painted { page, paint } => self.painted(page, paint),
-            // The backend counts them.
-            UiEvent::PageLoaded { .. } | UiEvent::CpuPaintDropped { .. } => {}
+            UiEvent::Painted { page, paint } => {
+                self.painted.paints += 1;
+                self.painted(page, paint);
+            }
+            UiEvent::CpuPaintDropped { .. } => self.painted.dropped += 1,
+            UiEvent::PageLoaded { .. } => {}
         }
     }
 

@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 use sixm_telemetry::MonotonicUs;
 use sixm_ui::{
     AlphaMode, CallbackError, CallbackName, CefInstallInfo, CompositeFrame, CssRect, CssSize,
-    Error, MockBackend, PageDescriptor, PageFailure, PageId, Paint, Payload, PixelRect, PixelSize,
-    RecordedCall, Result, TextureToken, UiBackend, UiConfig, UiEvent, UiNotice, UiService, UiState,
+    Error, MockBackend, PageDescriptor, PageFailure, PageId, Paint, PaintCounts, Payload,
+    PixelRect, PixelSize, RecordedCall, Result, TextureToken, UiBackend, UiConfig, UiEvent,
+    UiNotice, UiService, UiState,
 };
 
 /// A mock that the test keeps a hand on.
@@ -547,6 +548,26 @@ fn a_frame_has_the_newest_picture_of_each_page_that_is_seen_the_last_shown_on_to
     assert_eq!(ui.drawn(), [(first, 3)]);
     ui.service.disconnected();
     assert!(!source.has_content());
+}
+
+#[test]
+fn every_picture_of_the_browser_is_counted_and_every_one_it_could_not_share() {
+    let (mut ui, page) = with_a_page();
+    assert_eq!(ui.service.paint_counts(), PaintCounts::default());
+    for number in 1..=3 {
+        let paint = paint(u64::from(number), number);
+        ui.raise(UiEvent::Painted { page, paint });
+    }
+    // Also one of a page that is not there: the browser did paint it.
+    let gone = PageId::new(99);
+    let paint = paint(9, 9);
+    ui.raise(UiEvent::Painted { page: gone, paint });
+    ui.raise(UiEvent::CpuPaintDropped { page });
+    let expected = PaintCounts {
+        paints: 4,
+        dropped: 1,
+    };
+    assert_eq!(ui.service.paint_counts(), expected);
 }
 
 /// The textures that the backend got back, by their tokens.

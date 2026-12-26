@@ -1,6 +1,9 @@
 {
+  "bridge/envelope_validate": 2522.0,
+  "composite_frame/build_4_pages": 292.53,
   "log_hot_path/disabled_callsite": 0.57,
   "log_hot_path/enabled_info": 357.48,
   "metrics_record/counter/add": 9.67,
-  "metrics_record/histogram/record": 25.98
+  "metrics_record/histogram/record": 25.98,
+  "texture_cache/open_recycle": 24.77
 }
