@@ -18,7 +18,42 @@ certificate. The workflow stops at the first of them that is missing.
    allow only tags in it. Without required reviewers the release key is open to every workflow.
 4. **Release key.** Follow "A new release key" below.
 5. **Code signing** ([ADR-0036](decisions/0036-windows-code-signing.md)). The workflow does not do it yet.
-   It belongs between the comparison of the two builds and the hashes. `stable` waits for it.
+   It belongs between the comparison of the two builds and the hashes. `stable` waits for it. The bundle is a
+   zip, so signing means: sign `sixm-ui-helper.dll` and `bootstrap.exe` with the same certificate, and pack
+   the zip again from the signed two.
+
+## What a release is made of
+
+[`release-build.yml`](../../.github/workflows/release-build.yml) builds these, twice, and both have to be the
+same. CI builds them for every pull request with the same steps, and checks that the launcher's code takes a
+manifest over them.
+
+The linker for Windows takes the ID that joins a program to its PDB from the PDB, and that one is not the
+same twice (a temporary folder of the compiler is named in it). So the build makes the ID from the program
+and writes it into both (`cargo xtask debug-id`), before anything is packed or signed.
+
+| File | What it is | In the manifest |
+|---|---|---|
+| `sixm-client-<version>.dll` | the client for Windows | `[client]` |
+| `sixm-cef-<CEF version>+<protocol>.zip` | the browser bundle for Windows: the CEF of `data/cef.toml` and our helper, each file packed with xz (about 140 MB; packing it takes two minutes) | `[cef]` |
+| `sixm-launcher-<version>-windows-x64.exe` | the launcher for Windows | `[launcher]` |
+| `sixm-launcher-<version>-linux-x64` | the launcher for Linux, which replaces an installed one | `[launcher]` |
+| `sixm-launcher-<version>-linux-x64.tar.gz` | the download for a new player on Linux | no |
+
+The signing job adds `manifest.toml`, `manifest.toml.sig`, `SHA256SUMS`, `dependencies.txt`, `LICENSE` and
+`THIRD_PARTY_LICENSES.txt`.
+
+Not built yet: the client for PengVIn (its helper is still missing) and the browser bundle for Linux.
+
+A player who has the browser bundle keeps it until its version changes: a new CEF, or a new `PROTOCOL` in
+`crates/adapters/ui-cef/src/wire.rs`. A helper that changed for another reason, such as a security fix, reaches
+them only if that number was raised.
+
+The update server has to serve a `+` in a file name as it is written.
+
+The library of the helper (`sixm-ui-helper.dll`) and CEF's `bootstrap.exe`, which is `sixm-ui-helper.exe` in
+the bundle, are both **unsigned**. CEF starts nothing when only one of the two is signed, and
+`cargo xtask cef-bundle` refuses such a pair.
 
 ## A release
 
@@ -27,7 +62,9 @@ certificate. The workflow stops at the first of them that is missing.
    two builds differ, then waits for the approval of a maintainer. For the very first manifest of a channel
    tick "The channel has no manifest yet". Never tick it because the server does not answer: the numbers
    would begin again, and every launcher would refuse them.
-3. Download the artifact `release-beta`. Compare `SHA256SUMS` with the log of the build jobs.
+3. Download the artifact `release-beta`. Compare `SHA256SUMS` with the log of the build jobs. Download
+   `symbols-one` of the same run too and keep it with the release: only with these PDBs does WinDbg read a
+   crash dump of it, and GitHub deletes the artifact after 90 days.
 4. Copy the files to `channels/beta/`: first everything else, `manifest.toml.sig` and `manifest.toml` last.
    Between those two a launcher sees a wrong signature, says so and changes nothing. If `revoked.sig` is
    there, it stays.

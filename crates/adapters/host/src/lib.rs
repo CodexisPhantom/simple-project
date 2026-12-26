@@ -63,6 +63,8 @@ pub mod present;
 pub mod profile;
 #[cfg(all(windows, feature = "spike"))]
 mod sampler;
+#[cfg(all(windows, feature = "spike"))]
+mod saves;
 #[cfg(all(
     any(windows, all(target_os = "linux", target_arch = "x86_64")),
     feature = "spike"

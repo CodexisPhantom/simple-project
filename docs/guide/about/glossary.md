@@ -11,7 +11,7 @@ The words of SixM, in the order of the alphabet.
 | Client | the part of SixM that runs inside the game, `sixm-client.dll`; also the player's side of a resource |
 | Command | a word typed in a console or chat, which a resource handles |
 | Compatibility layer, layer | a program that runs the console version of the game on a computer |
-| Convar | a setting in `server.cfg` that resources can read |
+| Convar | a setting in `server.cfg` for resources. Scripts cannot read it yet |
 | Developer mode | the server starts unsigned resources and reloads them when you save. It is for your own tests |
 | Digest | a fingerprint of the files of a resource. Another file, another digest |
 | Event | a message between the server and a client, or inside one resource |

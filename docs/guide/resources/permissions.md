@@ -28,7 +28,7 @@ operators read this list, and `sixm lint` warns of what no script uses.
 
 `phone` stores how many messages it has sent, and reads that when it starts:
 
-```lua
+```lua title="phone/server/main.lua"
 local sent = tonumber(GetResourceKvp("sent")) or 0
 ```
 
@@ -40,4 +40,4 @@ server.
 
 **Three things somebody from FiveM meets first:** events have to be declared, capabilities have to be granted,
 and a client has neither stored values nor HTTP. The
-[whole table](../../plan/scripting.md#6-fivem-concepts-kept) has every difference.
+page [Coming from FiveM](coming-from-fivem.md) lists more.

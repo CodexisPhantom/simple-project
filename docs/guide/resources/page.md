@@ -3,7 +3,7 @@
 A resource can have one page of HTML over the game, its `ui_page`. The messages between the page and the scripts
 are declared like events:
 
-```toml
+```toml title="phone/resource.toml"
 [[ui_callbacks]]
 name = "send"
 direction = "page_to_script"
@@ -13,7 +13,7 @@ returns = "bool"
 
 A client script answers the page:
 
-```lua
+```lua title="phone/client/main.lua"
 RegisterNUICallback("send", function(message: Callback_send): boolean
     SetNuiFocus(false, false)
     TriggerServerEvent("phone:send", { to = message.to, text = message.text })
@@ -23,7 +23,7 @@ end)
 
 The page calls it with `fetch`:
 
-```js
+```js title="phone/ui/app.js"
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   const message = { to: Number(form.elements.to.value), text: form.elements.text.value };
