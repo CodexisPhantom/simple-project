@@ -165,8 +165,9 @@ fn the_client_in_a_stand_in_game_joins_and_sees_another_player() {
     let folder = Folder(folder);
     let dir = &folder.0;
 
-    let port = UdpSocket::bind("127.0.0.1:0").expect("a port");
-    let port = port.local_addr().expect("an address").port();
+    // The socket has to be gone before the server takes its port.
+    let free = UdpSocket::bind("127.0.0.1:0").and_then(|it| it.local_addr());
+    let port = free.expect("a port").port();
     let _server = start_server(dir, &server, port);
 
     // As the launcher does.
