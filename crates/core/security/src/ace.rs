@@ -1,4 +1,4 @@
-//! Which player may do what: the access control entries of `server.cfg` (scripting.md §10.8,
+//! Which player may do what: the access control entries of `server.toml` (scripting.md §10.8,
 //! ADR-0033).
 //!
 //! A [`Capability`](crate::Capability) is about a resource. An entry is about a player, and a
@@ -101,7 +101,7 @@ fn dotted(word: &str, what: &'static str) -> Result<String, AceError> {
     }
 }
 
-/// One `add_ace` line.
+/// One right of `[rights]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AceRule {
     /// Whom it is about.
@@ -123,7 +123,7 @@ impl AceRule {
     }
 }
 
-/// One `add_principal` line.
+/// One member of one group of `[groups]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Membership {
     /// The new member: a player, or a whole group.
@@ -132,12 +132,12 @@ pub struct Membership {
     pub group: String,
 }
 
-/// All that `server.cfg` says about players.
+/// All that `server.toml` says about players.
 #[derive(Clone, Debug, Default)]
 pub struct AcePolicy {
-    /// `add_ace`.
+    /// `[rights]`.
     pub rules: Vec<AceRule>,
-    /// `add_principal`.
+    /// `[groups]`.
     pub memberships: Vec<Membership>,
 }
 

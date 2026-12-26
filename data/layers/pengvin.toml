@@ -6,6 +6,8 @@ display_name = "PengVIn"
 source = "rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b"
 # It loads Linux libraries, each in a folder with a `mod.toml`, so it takes another client.
 client = "pengvin"
+# The saves are in <data folder>/<title id>/saves.
+saves = "pengvin_config"
 
 [executables]
 # `current` is a link to the build in use.

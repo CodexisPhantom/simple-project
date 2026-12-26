@@ -5,7 +5,7 @@
 //! disables minidumps for a bisect while the crash record is still written
 //! (observability.md §3.4, P3).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use sixm_telemetry::paths::{self, Role};
 
@@ -63,22 +63,6 @@ impl HostConfig {
     }
 }
 
-/// What the player is called on a server without accounts: `[client] name` in the config file.
-pub fn player_name(config_file: &Path) -> String {
-    #[derive(Default, serde::Deserialize)]
-    #[serde(default)]
-    struct Client {
-        name: String,
-    }
-    let client: Client = sixm_common::config::load_section(config_file, "client")
-        .inspect_err(|error| tracing::debug!(%error, "no name in the config file"))
-        .unwrap_or_default();
-    match client.name.trim() {
-        "" => "Player".to_owned(),
-        name => name.to_owned(),
-    }
-}
-
 fn is_disabled(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),
@@ -88,25 +72,9 @@ fn is_disabled(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUILD_DATA_ENV, DUMP_ENV, HostConfig, player_name};
+    use super::{BUILD_DATA_ENV, DUMP_ENV, HostConfig};
     use sixm_telemetry::paths::{self, Role};
     use std::path::PathBuf;
-
-    #[test]
-    fn the_name_of_the_player_comes_from_the_config_file() {
-        let name = format!("sixm-host-config-{}.toml", std::process::id());
-        let file = std::env::temp_dir().join(name);
-        assert_eq!(player_name(&file), "Player");
-        for (text, name) in [
-            ("[client]\nname = \" Ann \"", "Ann"),
-            ("[client]\nname = \"\"", "Player"),
-            ("[log]\nconsole = true", "Player"),
-        ] {
-            std::fs::write(&file, text).expect("config");
-            assert_eq!(player_name(&file), name, "{text}");
-        }
-        let _ = std::fs::remove_file(&file);
-    }
 
     #[test]
     fn sixm_dump_zero_turns_the_dump_off() {

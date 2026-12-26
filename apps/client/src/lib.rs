@@ -10,10 +10,10 @@
 //! Know native ids, offsets or the loading rules of a layer; those stay in the adapters.
 //!
 //! # Depends on
-//! `sixm-host` for the worker, the crash handling and the status file, `sixm-client-core` for the
-//! connection to the server, `sixm-proto` for its `Hello`, `sixm-telemetry` for the file of the known
-//! servers, `sixm-ui-cef` for the browser of the pages, and `sixm-net` for the id of the build and
-//! the outbound QUIC spike 6 probe (behind the `spike` feature, default on until M1 exit).
+//! `sixm-host` for the worker, the crash handling, the status file and the sessions with the server,
+//! `sixm-client-core` for the connection to it, `sixm-telemetry` for the file of the known servers,
+//! `sixm-ui-cef` for the browser of the pages, and `sixm-net` for the outbound QUIC spike 6 probe
+//! (behind the `spike` feature, default on until M1 exit).
 //!
 //! # Entry points
 //! `DllMain`: stores `HINSTANCE`, brackets the loader-lock window and spawns the worker thread
@@ -22,28 +22,23 @@
 //! thread-attach notification after crash handling is armed.
 #![cfg(all(windows, feature = "spike"))]
 
-use std::error::Error;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::null_mut;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use sixm_client_core::visit::{News, visit_blocking};
-use sixm_client_core::{Joins, PageFiles, Play, play};
-use sixm_common::Role;
+use sixm_client_core::visit::visit_blocking;
+use sixm_client_core::{PageFiles, Play};
 use sixm_game_api::{Game, ModelKey};
 use sixm_host::attach;
 use sixm_host::crash;
 use sixm_host::crash::loader_window;
 use sixm_host::launch::{self, Launch};
 use sixm_host::present;
-use sixm_host::status::{ClientError, ServerState};
-use sixm_net::BuildId;
-use sixm_net::identity::ServerAddress;
-use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL};
+use sixm_host::session;
 use sixm_telemetry::SystemClock;
 use sixm_telemetry::metrics::Registry;
-use sixm_telemetry::paths::{data_dir, known_servers_file};
+use sixm_telemetry::paths::known_servers_file;
 use sixm_ui_cef::launch::BundleLauncher;
 use sixm_ui_cef::{CefBackend, Files};
 use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HMODULE};
@@ -53,22 +48,13 @@ const DLL_PROCESS_ATTACH: u32 = 1;
 const DLL_THREAD_ATTACH: u32 = 2;
 const DLL_PROCESS_DETACH: u32 = 0;
 
-/// The network's side of the frames of the game, once there are some.
-static JOINS: OnceLock<Joins> = OnceLock::new();
-
-/// Plays the sessions with the server in the frames of the game.
+/// Plays the sessions with the server in the frames of the game, with the pages of the resources.
 fn client_frame(
     registry: &Registry,
     game: Arc<dyn Game>,
     models: Vec<ModelKey>,
 ) -> Option<attach::FrameHook> {
-    let root = data_dir(Role::Client);
-    let (joins, mut play) = play(Arc::new(SystemClock), registry, game, models, root.clone())
-        .inspect_err(|error| tracing::error!(%error, "the client does not play"))
-        .ok()?;
-    JOINS.set(joins).ok()?;
-    show_pages(&mut play, root);
-    Some(Box::new(move || play.frame()))
+    session::client_frame_with(registry, game, models, show_pages)
 }
 
 /// The files of the pages of the resources that run, for the browser.
@@ -139,64 +125,9 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_v
 
 /// Joins the server of the launch file, on a thread of its own.
 fn join_server(launch: Launch) {
-    let report = launch.report.clone();
-    let joining = move || {
-        let report = launch.report.clone();
-        if let Err(error) = visit_server(launch) {
-            tracing::error!(%error, "cannot join the server");
-            let error = ClientError::new("not-connected", &error);
-            report.server(ServerState::Refused, Some(error));
-        }
-    };
-    let thread = std::thread::Builder::new().name("sixm-net".to_owned());
-    if let Err(error) = thread.spawn(joining) {
-        let error = ClientError::new("not-connected", &error);
-        report.server(ServerState::Refused, Some(error));
-    }
-}
-
-fn visit_server(launch: Launch) -> Result<(), Box<dyn Error>> {
-    let server = ServerAddress::new(&launch.host, launch.port).ok_or("not the name of a server")?;
-    let build: BuildId = launch.build.parse()?;
-    let Launch {
-        mut pass,
-        player,
-        report,
-        ..
-    } = launch;
-    let hello = Hello {
-        protocol: PROTOCOL,
-        bitcode: PINNED_BITCODE_WIRE,
-        client_version: 0,
-        game_build_timestamp: build.timestamp,
-        game_build_hash: build.hash,
-        dev_name: Some(player),
-        ticket: None,
-    };
-    // A server reads the ticket if it looks at accounts, and the name of a guest.
-    let next = || {
-        let ticket = pass.ticket(launch::now())?;
-        Some(Hello {
-            ticket,
-            ..hello.clone()
-        })
-    };
-    let joins = JOINS.get().ok_or("the client has no tick of the game")?;
-    visit_blocking(&server, next, &known_servers_file(), joins, |news| {
-        tracing::info!(?news, %server, "server");
-        let (state, trouble) = match news {
-            News::Connecting => (ServerState::Connecting, None),
-            News::Connected => (ServerState::Connected, None),
-            News::Refused(trouble) => (ServerState::Refused, Some(trouble)),
-            News::Ended(trouble) => (ServerState::None, Some(trouble)),
-        };
-        let error = trouble.map(|trouble| ClientError {
-            fingerprint: trouble.key.map(|key| key.to_string()),
-            ..ClientError::new(trouble.code, &trouble.message)
-        });
-        report.server(state, error);
-    })?;
-    Ok(())
+    session::join(launch, |server, hello, joins, tell| {
+        visit_blocking(server, hello, &known_servers_file(), joins, tell)
+    });
 }
 
 /// Spike 6 hook: run the outbound QUIC probe after the worker reaches `in_game` when

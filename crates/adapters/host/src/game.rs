@@ -15,10 +15,6 @@ pub const BUILD_DATA_ENV: &str = "SIXM_BUILD_DATA";
 pub(crate) struct Game {
     pub data: BuildData,
     /// The build, as the name of its build data file.
-    #[cfg_attr(
-        not(windows),
-        expect(dead_code, reason = "read on Linux once it joins servers")
-    )]
     pub stem: String,
     pub natives: Natives,
 }

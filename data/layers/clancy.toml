@@ -4,6 +4,8 @@ schema = 1
 id = "clancy"
 display_name = "Clancy"
 source = "https://github.com/ka1qux/clancy-larp"
+# The saves are in <data folder>/<title id>/saves.
+saves = { variable = "CLANCY_DATA_DIR" }
 
 [executables]
 names = ["clancy.exe"]

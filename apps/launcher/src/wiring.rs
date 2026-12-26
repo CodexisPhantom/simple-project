@@ -7,6 +7,7 @@ mod jobs;
 mod layer;
 mod layer_log;
 mod links;
+mod saves;
 mod servers;
 #[cfg(test)]
 mod tests;
@@ -135,6 +136,8 @@ struct State {
     way: browse::Way,
     goal: Option<Goal>,
     journey: Option<Journey>,
+    /// The copy of the saves that the open question is about.
+    asked_copy: Option<sixm_layers::saves::Copied>,
 }
 
 impl Shell {
@@ -172,6 +175,7 @@ impl Shell {
                 way: browse::Way::default(),
                 goal: None,
                 journey: None,
+                asked_copy: None,
             }),
         });
         app.set_usual_port(sixm_proto::DEFAULT_PORT.to_string().into());
@@ -192,6 +196,7 @@ impl Shell {
         shell.listen_to_account(app);
         shell.listen_to_diagnostics(app);
         shell.listen_to_updates(app);
+        shell.listen_to_saves(app);
         shell
     }
 
@@ -284,6 +289,7 @@ impl Shell {
         match screen {
             Screen::Browser => self.list_servers(),
             Screen::Setup if !self.state().has_searched => self.search(),
+            Screen::Settings => self.show_saves(),
             Screen::Diagnostics => {
                 self.look_at_copies();
                 self.look_at_status();
@@ -421,6 +427,7 @@ impl Shell {
             Question::Trust => self.trust(),
             Question::SendReport | Question::SendDump => self.send_report(),
             Question::Launcher => self.renew_launcher(&ask.subject),
+            Question::PutBack | Question::PutBackElsewhere => self.put_back(),
         }
     }
 }

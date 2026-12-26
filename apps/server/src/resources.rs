@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use sixm_common::{EntityId, SessionId};
 use sixm_proto::{BagScope, BagValue, ControlMessage};
-use sixm_resources::config::server_cfg::Action;
+use sixm_resources::config::server_toml::Action;
 use sixm_resources::{
     Change, Config, Installed, KvpLimits, KvpStore, Lifecycle, LifecycleError, Offer, Policy,
     Reload, ResourceName, ServerConfig, Store, TrustPolicy, Unusable,
@@ -69,7 +69,7 @@ struct Request {
 pub struct Resources {
     lifecycle: Lifecycle<LuaHost>,
     api: Api,
-    /// What `server.cfg` says to do first, in order.
+    /// What `server.toml` says to start, in order.
     boot: Vec<(Action, ResourceName)>,
     requests: Receiver<Request>,
     /// Where those that run are, for the watcher.
@@ -102,11 +102,11 @@ fn installed(config: &Config) -> (Store, String) {
     (store, texts.collect())
 }
 
-/// The resources of the server whose config is in `folder`. It is developer mode unless `server.cfg`
+/// The resources of the server whose config is in `folder`. It is developer mode unless `server.toml`
 /// says otherwise. `more` is a package that is elsewhere, and starts last.
 pub fn resources(
     folder: &Path,
-    mut server_cfg: ServerConfig,
+    mut server_config: ServerConfig,
     more: Option<&Path>,
     bans: Bans,
 ) -> Result<(Resources, Operator), String> {
@@ -115,7 +115,7 @@ pub fn resources(
         let failed = |error| format!("--resource {}: {error}", more.display());
         let installed = Installed::read(more, &config).map_err(failed)?;
         let start = (Action::Ensure, installed.name().clone());
-        server_cfg.resources.push(start);
+        server_config.resources.push(start);
         config.more_packages.push(more.to_owned());
     }
     let path = &config.trust_policy_path;
@@ -125,11 +125,11 @@ pub fn resources(
         Err(error) if error.kind() == io::ErrorKind::NotFound => TrustPolicy::default(),
         Err(error) => return Err(failed(&error)),
     };
-    for key in &server_cfg.trusted_keys {
+    for key in &server_config.trusted_keys {
         let trusted = trust.trust(key);
-        trusted.map_err(|error| format!("server.cfg: sv_trusted_key: {error}"))?;
+        trusted.map_err(|error| format!("server.toml: [trusted_keys]: {error}"))?;
     }
-    let mode = match server_cfg.dev_mode {
+    let mode = match server_config.dev_mode {
         Some(false) => ResourceMode::Strict,
         Some(true) | None => ResourceMode::Developer,
     };
@@ -138,24 +138,24 @@ pub fn resources(
             "developer mode: resources need no signature, and get most of what they declare"
         );
     }
-    if server_cfg.aces.is_spoofable() {
+    if server_config.aces.is_spoofable() {
         tracing::warn!(
-            "server.cfg: players choose their name on a server without accounts, so a line about \
+            "server.toml: players choose their name on a server without accounts, so a right for \
              identifier:dev:<name> keeps nobody out who takes that name"
         );
     }
     config.keep_contents = mode == ResourceMode::Developer;
     let policy = Policy {
         mode,
-        grants: server_cfg.grants,
+        grants: server_config.grants,
         trust,
-        limit_caps: server_cfg.limit_caps,
+        limit_caps: server_config.limit_caps,
     };
-    let caps = server_cfg.limit_caps;
+    let caps = server_config.limit_caps;
     // A warning and no refusal: how many coroutines a resource may have is the operator's choice.
     if u64::from(caps.threads) * WAITING_COROUTINE_BYTES > u64::from(caps.memory_mb) << 20 {
         tracing::warn!(
-            "server.cfg: sv_max_threads {}: a waiting coroutine takes about 2 KB, so a resource \
+            "server.toml: [resources] max_threads = {}: a waiting coroutine takes about 2 KB, so a resource \
              with {} MB runs out of memory before it has that many",
             caps.threads,
             caps.memory_mb
@@ -173,7 +173,7 @@ pub fn resources(
     );
     let api = Api::new(
         kvp.map_err(|error| error.to_string())?,
-        server_cfg.aces,
+        server_config.aces,
         bans,
     );
     let host = LuaHost::server(scripts, Arc::new(SystemClock), Arc::new(api.clone()));
@@ -190,7 +190,7 @@ pub fn resources(
     let resources = Resources {
         lifecycle,
         api,
-        boot: server_cfg.resources,
+        boot: server_config.resources,
         requests,
         folders,
         config,
@@ -228,7 +228,7 @@ impl Resources {
         self.offers.subscribe()
     }
 
-    /// Does what `server.cfg` says. A resource that fails does not keep the others from starting.
+    /// Does what `server.toml` says. A resource that fails does not keep the others from starting.
     pub fn boot(&mut self) {
         for (action, resource) in std::mem::take(&mut self.boot) {
             let result = self.lifecycle.act(action, &resource);

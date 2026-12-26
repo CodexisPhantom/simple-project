@@ -97,6 +97,31 @@ impl FetchEnd {
     }
 }
 
+#[cfg(unix)]
+impl FetchEnd {
+    /// For transfers that another program runs: gives the pages of advertisements to hand to it, and
+    /// compiles the packages that come back through `ready`, as [`fetch`](Self::fetch) does.
+    pub(crate) fn relay(
+        self,
+        mut ready: mpsc::Receiver<ClientPackage>,
+    ) -> mpsc::Receiver<AdvertisedResource> {
+        let Self { adverts, fetched } = self;
+        tokio::spawn(async move {
+            while let Some(package) = ready.recv().await {
+                let prepare = move || Arrived::prepare(Fetched::Ready(package));
+                let Ok(arrived) = tokio::task::spawn_blocking(prepare).await else {
+                    tracing::error!("a package was not compiled");
+                    continue;
+                };
+                if fetched.send(arrived).await.is_err() {
+                    break;
+                }
+            }
+        });
+        adverts
+    }
+}
+
 /// The channels between the scripts and the transfers of one session.
 pub fn package_feed() -> (PackageFeed, FetchEnd) {
     let (to_fetch, adverts) = mpsc::channel(PAGES);
@@ -199,9 +224,14 @@ impl Packages {
     }
 
     /// Keeps `message` for later while a resource is still to start: what it sends to one would
-    /// find nobody. `false` when the host can hear it now.
+    /// find nobody. `false` when the host can hear it now. Which resources the server runs it hears
+    /// at once: a script that starts asks for that already, also when its package was there first.
     pub fn holds(&mut self, message: &ControlMessage) -> bool {
-        let is_waiting = !self.to_start.is_empty();
+        let is_news_of_resources = matches!(
+            message,
+            ControlMessage::ResourceStarted { .. } | ControlMessage::ResourceStopped { .. }
+        );
+        let is_waiting = !self.to_start.is_empty() && !is_news_of_resources;
         if is_waiting {
             self.held.push(message.clone());
         }
@@ -314,7 +344,7 @@ mod tests {
     use sixm_game_api::{ModelKey, Vec3};
     use sixm_resources::{Config as ResourceConfig, Installed, Tier};
     use sixm_scripting::Config;
-    use sixm_security::CapabilitySet;
+    use sixm_security::capability::Grant;
     use sixm_telemetry::MonotonicUs;
 
     use super::*;
@@ -371,7 +401,10 @@ mod tests {
             let manifest = format!(
                 "manifest_version = 1\nname = \"{name}\"\nversion = \"1.0.0\"\n\
                  client_scripts = [\"main.lua\"]\n\
+                 capabilities = [\"net.trigger\"]\n\
                  [[events]]\nname = \"{name}:ring\"\ndirection = \"server_to_client\"\nrate = 4\n\
+                 fields = {{}}\n\
+                 [[events]]\nname = \"{name}:answer\"\ndirection = \"client_to_server\"\n\
                  fields = {{}}\n"
             );
             std::fs::write(folder.join("resource.toml"), manifest).expect("written");
@@ -380,7 +413,9 @@ mod tests {
             let package = installed.expect("a package").package;
             let ready = Fetched::Ready(ClientPackage {
                 package,
-                capabilities: CapabilitySet::default(),
+                capabilities: [Grant::parse("net.trigger").expect("a right")]
+                    .into_iter()
+                    .collect(),
                 tier: Tier::Server,
             });
             let sent = self.network.fetched.try_send(Arrived::prepare(ready));
@@ -436,6 +471,19 @@ mod tests {
         }
         assert!(frames >= names.len() / most, "all in {frames} frames");
         assert_eq!(client.said("r49"), "started");
+    }
+
+    #[test]
+    fn a_script_whose_package_was_there_first_reaches_the_server_at_once() {
+        let mut client = Client::new("early");
+        client.arrives(
+            "phone",
+            "TriggerServerEvent('phone:answer', {}) said = 'sent'",
+        );
+        client.frame();
+        client.server_started(0, "phone");
+        client.frame();
+        assert_eq!(client.said("phone"), "sent");
     }
 
     #[test]

@@ -11,7 +11,7 @@
 //! Know GTA VI natives, ids or offsets; that is `sixm-gta6` (layering rule 2).
 //!
 //! # Depends on
-//! `sixm-common` (logging setup), `sixm-telemetry` (paths and the crash-record formatter),
+//! `sixm-client-core` for the sessions with the server, `sixm-common` (logging setup), `sixm-telemetry` (paths and the crash-record formatter),
 //! `sixm-layers` (layer data for the host profiles), `sixm-ui` (composite frame and frame-source
 //! types for the present hook), `retour` for the detours, `windows-sys` for the Win32
 //! calls and `windows` for the D3D12/DXGI COM interfaces in the present hook. `tick`, `tour`,
@@ -25,7 +25,7 @@
 //! `image::{discover, select_candidate}`, `pengvin::entry` (from `sixm-client-pengvin`),
 //! `input::{install, capture, release, captured, subscribe, producer}`,
 //! `present::{attach_frame_source, game_adapter, set_overlay_visible}`, `profile::{HostProfile, detect, active}` and
-//! `status::{ClientStatus, Phase, LoaderState}`. The spike modules are behind the default-on
+//! `session::{client_frame, join}` and `status::{ClientStatus, Phase, LoaderState}`. The spike modules are behind the default-on
 //! `spike` cargo feature and are deleted at M1 exit (M1-013).
 
 #[cfg(all(windows, feature = "spike"))]
@@ -65,6 +65,11 @@ pub mod profile;
 mod sampler;
 #[cfg(all(windows, feature = "spike"))]
 mod saves;
+#[cfg(all(
+    any(windows, all(target_os = "linux", target_arch = "x86_64")),
+    feature = "spike"
+))]
+pub mod session;
 #[cfg(feature = "spike")]
 pub mod status;
 #[cfg(feature = "spike")]

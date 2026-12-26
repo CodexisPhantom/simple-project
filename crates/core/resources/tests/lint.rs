@@ -96,7 +96,7 @@ fn what_nobody_uses_is_a_warning() {
             "resource.toml: warning: no script uses the capability `net.trigger`",
             "resource.toml: warning: no script uses the capability `players.read`",
             "resource.toml: warning: [limits] memory_mb is above the default: a server needs \
-             `sv_max_memory_mb` for it",
+             `[resources] max_memory_mb` in server.toml for it",
         ]
     );
 }

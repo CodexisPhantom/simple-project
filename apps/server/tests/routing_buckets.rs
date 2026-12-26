@@ -90,8 +90,9 @@ fn sum_up(heard: &[ControlMessage]) -> (Vec<(u32, bool)>, [usize; 3]) {
 async fn players_in_two_buckets_share_neither_entities_nor_state() {
     let mut server = Server::with("buckets", |folder| {
         write(folder, "arena", MANIFEST, SCRIPT);
-        let cfg = "grant arena routing.bucket\nensure arena\n";
-        std::fs::write(folder.join("server.cfg"), cfg).expect("server.cfg");
+        let cfg = "[resources]\nstart = [\"arena\"]\n\n\
+                   [capabilities.arena]\ngrant = [\"routing.bucket\"]\n";
+        std::fs::write(folder.join(common::CONFIG), cfg).expect("server.toml");
     });
     let address = server.address();
     let mut ann = Client::join(&address, "ann").await;

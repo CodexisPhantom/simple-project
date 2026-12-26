@@ -39,7 +39,7 @@ threads = 16
 ```
 
 Less than the defaults, which is a promise to the operator. More than the defaults needs a line in the
-`server.cfg` of each server that runs it.
+`server.toml` of each server that runs it.
 
 The rest declares what goes in and out: [events, exports and commands](events.md), and the
 messages of the [page](page.md). The types of the fields, such as `"string:1..280"` or `"enum(dial,hangup)"`,

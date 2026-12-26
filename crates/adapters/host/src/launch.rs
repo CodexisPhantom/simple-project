@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use sixm_common::{Config, Role};
 use sixm_layers::handoff::TICKET_FRESHNESS;
 use sixm_layers::{Error, LaunchRequest, handoff};
 use sixm_telemetry::{Clock, SystemClock, paths};
@@ -12,6 +13,9 @@ use crate::status::{ClientError, ClientStatus, ServerState};
 
 /// Holds the path of the launch file, for a user who starts the layer by hand.
 pub const LAUNCH_ENV: &str = "SIXM_LAUNCH";
+
+/// The code of a launch file that was taken too late.
+pub const STALE: &str = "stale-launch";
 
 static CONNECTOR: OnceLock<Connector> = OnceLock::new();
 
@@ -32,6 +36,20 @@ pub struct Launch {
     pub build: String,
     /// Where to tell how it goes.
     pub report: Report,
+}
+
+impl Launch {
+    /// The server of the launch file that was `taken`, for a game of `build`.
+    pub fn new(taken: LaunchRequest, build: String, report: Report) -> Self {
+        Self {
+            host: taken.target.host(),
+            port: taken.target.port(),
+            pass: Pass::new(taken, folder()),
+            player: player_name(&Config::default_path(Role::Client)),
+            build,
+            report,
+        }
+    }
 }
 
 /// The time, as the launch file has it.
@@ -87,10 +105,15 @@ impl Report {
 
     /// The connection is now `state`, because of `error` if there is one.
     pub fn server(&self, state: ServerState, error: Option<ClientError>) {
+        self.update(|status| (status.server_state, status.last_error) = (state, error));
+    }
+
+    /// Changes the status and writes the file.
+    pub fn update(&self, change: impl FnOnce(&mut ClientStatus)) {
         let (status, dir) = &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        (status.server_state, status.last_error) = (state, error);
+        change(status);
         if let Err(error) = status.write_in(dir) {
-            tracing::warn!(%error, "the launcher does not hear of the connection");
+            tracing::warn!(%error, "no status file: the launcher hears nothing");
         }
     }
 }
@@ -103,6 +126,22 @@ pub fn set_connector(connector: Connector) {
 /// The connector of the app, if it has one.
 pub fn connector() -> Option<Connector> {
     CONNECTOR.get().copied()
+}
+
+/// What the player is called on a server without accounts: `[client] name` in the config file.
+pub fn player_name(config_file: &Path) -> String {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Client {
+        name: String,
+    }
+    let client: Client = sixm_common::config::load_section(config_file, "client")
+        .inspect_err(|error| tracing::debug!(%error, "no name in the config file"))
+        .unwrap_or_default();
+    match client.name.trim() {
+        "" => "Player".to_owned(),
+        name => name.to_owned(),
+    }
 }
 
 /// The folder with the launch file.
@@ -134,7 +173,11 @@ pub fn take(dir: &Path, now: SystemTime, status: &mut ClientStatus) -> Option<La
         Err(error) => {
             tracing::warn!(%error, "the launch file is refused: this client joins no server");
             let code = match error {
-                Error::StaleLaunch { .. } => "stale-launch",
+                Error::StaleLaunch { nonce, .. } => {
+                    // The launcher takes only a status that answers its launch.
+                    status.launch_nonce = Some(nonce.to_string());
+                    STALE
+                }
                 _ => "bad-launch-file",
             };
             status.last_error = Some(ClientError::new(code, &error));
@@ -169,6 +212,22 @@ mod tests {
         let request = LaunchRequest::new(target, origin, Channel::Stable, version, now);
         handoff::write_pending(&request, dir).expect("launch file");
         request
+    }
+
+    #[test]
+    fn the_name_of_the_player_comes_from_the_config_file() {
+        let name = format!("sixm-host-config-{}.toml", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        assert_eq!(player_name(&file), "Player");
+        for (text, name) in [
+            ("[client]\nname = \" Ann \"", "Ann"),
+            ("[client]\nname = \"\"", "Player"),
+            ("[log]\nconsole = true", "Player"),
+        ] {
+            std::fs::write(&file, text).expect("config");
+            assert_eq!(player_name(&file), name, "{text}");
+        }
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

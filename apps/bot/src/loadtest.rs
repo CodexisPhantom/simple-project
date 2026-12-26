@@ -202,7 +202,6 @@ fn prepare(test: &LoadTest, folder: &Path) -> io::Result<()> {
             y + 10
         ));
     }
-    let mut cfg = String::new();
     for (name, manifest, script) in RESOURCES {
         let resource = folder.join("resources").join(name);
         fs::create_dir_all(&resource)?;
@@ -210,11 +209,13 @@ fn prepare(test: &LoadTest, folder: &Path) -> io::Result<()> {
         let manifest = format!("{manifest}\n[limits]\ncpu_ms_per_tick = {SCRIPT_MS}\n");
         fs::write(resource.join("resource.toml"), manifest)?;
         fs::write(resource.join("main.lua"), script)?;
-        cfg.push_str(&format!("ensure {name}\n"));
     }
-    cfg.push_str(&format!("sv_max_cpu_ms_per_tick {SCRIPT_MS}\n"));
-    fs::write(folder.join("config.toml"), config)?;
-    fs::write(folder.join("server.cfg"), cfg)?;
+    let names = RESOURCES.map(|(name, ..)| format!("\"{name}\""));
+    config.push_str(&format!(
+        "\n[resources]\nstart = [{}]\nmax_cpu_ms_per_tick = {SCRIPT_MS}\n",
+        names.join(", ")
+    ));
+    fs::write(folder.join("server.toml"), config)?;
     fs::write(folder.join("build.toml"), "[models]\nsultan = \"0x1\"\n")
 }
 
@@ -231,7 +232,7 @@ impl Server {
     fn start(program: &Path, folder: &Path) -> io::Result<Self> {
         let mut process = Command::new(program)
             .arg("--config")
-            .arg(folder.join("config.toml"))
+            .arg(folder.join("server.toml"))
             .env("SIXM_LOG_DIR", folder.join("logs"))
             .env("SIXM_LOG_CONSOLE", "0")
             .stdin(Stdio::piped())
