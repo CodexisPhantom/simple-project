@@ -98,7 +98,11 @@ impl ListedServer {
     pub fn beat(&mut self, status: &ServerStatus) -> Beat {
         let sent = match self.server_id {
             Some(server_id) => self.heartbeat(server_id, status),
-            None => self.register(status).map(|()| None),
+            // The answer to a registration has no keys, and the first heartbeat is half a minute away:
+            // until then nobody could join with an account. Without an answer, that one brings them.
+            None => self
+                .register(status)
+                .map(|()| self.client.signing_keys().ok()),
         };
         match sent {
             Ok(keys) => {
