@@ -104,14 +104,14 @@ fn a_player_goes_from_the_list_of_the_launcher_onto_a_server() {
     let name = format!("Together {}", std::process::id());
     let settings = format!(
         "[server]\nname = \"{name}\"\naccounts = \"optional\"\naddress = \"{address}\"\n\
-         [net]\nbind = \"{address}\"\n[services]\nbase_url = \"{services}\"\n"
+         [net]\nbind = \"{address}\"\n[services]\nbase_url = \"{services}\"\n\
+         [resources]\nstart = [\"phone\"]\n\
+         [capabilities.phone]\ngrant = [\"command.broadcast\"]\n"
     );
-    fs::write(hosted.join("config.toml"), settings).expect("config.toml");
-    let cfg = "grant phone command.broadcast\nensure phone\n";
-    fs::write(hosted.join("server.cfg"), cfg).expect("server.cfg");
+    fs::write(hosted.join("server.toml"), settings).expect("server.toml");
     let process = Command::new(server_program)
         .arg("--config")
-        .arg(hosted.join("config.toml"))
+        .arg(hosted.join("server.toml"))
         .env("SIXM_LOG_DIR", hosted.join("logs"))
         .env("SIXM_LOG_CONSOLE", "0")
         // Its console ends the server when its input does.
