@@ -241,14 +241,20 @@ pub fn resolve_folders(
     })
 }
 
+/// Where the player's PengVIn config is.
+pub(crate) fn pengvin_config(env: &Environment) -> Option<PathBuf> {
+    let home = env.variables.get("HOME").filter(|it| !it.is_empty());
+    let named = env.variables.get("XDG_CONFIG_HOME").map(PathBuf::from);
+    let folder = named.filter(|it| it.is_absolute());
+    let folder = folder.or_else(|| Some(Path::new(home?).join(".config")))?;
+    Some(folder.join("PengVIn/config.toml"))
+}
+
 /// `title.mods` of the player's PengVIn config, with `~` for their home. None without one, and also
 /// for a file that PengVIn itself cannot read.
 fn pengvin_mods(env: &Environment) -> Option<PathBuf> {
     let home = env.variables.get("HOME").map(PathBuf::from);
-    let config = env.variables.get("XDG_CONFIG_HOME").map(PathBuf::from);
-    let config = config.filter(|it| it.is_absolute());
-    let config = config.or_else(|| Some(home.as_ref()?.join(".config")))?;
-    let text = std::fs::read_to_string(config.join("PengVIn/config.toml")).ok()?;
+    let text = std::fs::read_to_string(pengvin_config(env)?).ok()?;
     let table: toml::Table = text.parse().ok()?;
     let mods = table.get("title")?.get("mods")?.as_str()?;
     match Path::new(mods).strip_prefix("~") {

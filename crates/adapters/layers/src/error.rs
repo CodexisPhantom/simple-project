@@ -86,7 +86,8 @@ pub enum Error {
     /// The script of the layer says that something is missing, or its Proton prefix is not made yet.
     #[error("the Linux setup of the layer is not complete:\n{0}")]
     LayerNotSetUp(String),
-    /// A file of a mod package that the player may have changed, and that cannot be read.
+    /// A file that the player may have changed, of a mod package or of PengVIn, and that cannot be
+    /// read.
     #[error("cannot read `{path}`, so it is left as it is: {reason}")]
     ModFile {
         /// The file.
@@ -94,6 +95,15 @@ pub enum Error {
         /// Why.
         reason: String,
     },
+    /// Without it nobody can say which saves are the ones of this game.
+    #[error("no MicrosoftGame.config with a title id in {0}")]
+    NoTitleId(PathBuf),
+    /// Something writes them right now.
+    #[error("the saves in {0} changed while they were copied, twice")]
+    SavesChanged(PathBuf),
+    /// A copy holds no links, so putting it back would lose this one.
+    #[error("{0} holds a link, so nothing was changed")]
+    SavesLink(PathBuf),
     /// The client of this layer is not built for the processor.
     #[error("the client for PengVIn is for x86-64 processors, this computer has {0}")]
     WrongProcessor(String),
