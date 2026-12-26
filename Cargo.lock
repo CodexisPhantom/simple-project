@@ -5540,6 +5540,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "tracing",
+ "windows",
  "windows-sys 0.52.0",
  "zip",
 ]
@@ -5555,6 +5556,7 @@ dependencies = [
  "sixm-ui",
  "sixm-ui-cef",
  "tracing-subscriber",
+ "windows",
  "windows-sys 0.52.0",
 ]
 

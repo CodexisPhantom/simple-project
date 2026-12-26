@@ -13,7 +13,7 @@ use sixm_ui::UiInput;
 
 /// The version of this conversation. The helper comes with the browser bundle and the client does
 /// not, so the two can differ: then the bundle has to be repaired.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 /// The most bytes of a header.
 pub const MAX_HEADER: usize = 16 * 1024;
 /// The most bytes after a header. A larger file goes in pieces.
@@ -84,8 +84,10 @@ pub enum ToHelper {
         /// The number of its question.
         request: u32,
     },
-    /// The game no longer reads a texture: the helper may paint into it again. The helper takes a
-    /// number it does not know, or one that is free already, for nothing (ui.md §3).
+    /// The client is done with a texture: the game no longer reads it, so the helper may paint
+    /// into it again, or, for one that it named with [`FromHelper::Dropped`], the client has its
+    /// copy of the handle and the helper may close its own. A number the helper does not know, or
+    /// one that is free already, is nothing (ui.md §3).
     Release {
         /// The number of the texture.
         texture: u64,
@@ -182,6 +184,23 @@ pub enum FromHelper {
         page: u32,
         /// The callback it names.
         name: String,
+    },
+    /// The whole view is in a texture of the helper's, and the GPU is done writing it.
+    Painted {
+        /// The helper's number of the texture. It keeps it as long as it keeps the texture.
+        texture: u64,
+        /// Its shared NT handle in the helper's process.
+        handle: u32,
+        /// Counts the pictures.
+        number: u32,
+        /// How many [`ToHelper::Show`] and [`ToHelper::Resize`] the helper had handled when it
+        /// painted this.
+        after: u32,
+    },
+    /// The helper paints into this texture no more: the view has another size.
+    Dropped {
+        /// Its number.
+        texture: u64,
     },
     /// CEF painted on the CPU, which is not shown (ui.md §3).
     CpuPaint {
