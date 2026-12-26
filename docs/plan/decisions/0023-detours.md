@@ -1,7 +1,8 @@
 # ADR-0023: Function detours with retour RawDetour
 
 ## Status
-Accepted (spike 1 confirmed `RawDetour` builds and fires on the pinned stable toolchain; spikes 3 and 12 pending)
+Accepted (spike 1 confirmed `RawDetour` builds and fires on the pinned stable toolchain; the detours in the game and
+under Proton: [#553](https://github.com/CodexisPhantom/simple-project/issues/553))
 
 ## Context
 D3 requires a pure-Rust detour crate on stable; `retour` is the candidate. Answers Q14.

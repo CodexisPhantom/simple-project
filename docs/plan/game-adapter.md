@@ -601,7 +601,7 @@ Rules, all enforced by `sixm-gta6::invoker`:
 earlier games want it; whether that is right shows in the first delete in the game.
 
 Cost of our side of a call: 8 ns on an Apple M3 (`single_call`, with a handler that copies two cells).
-What the game needs for its own side: *to measure in M1 spike 4*; the D15 budget assumes ≤ 20 µs per call including
+What the game needs for its own side: *to measure in [#553](https://github.com/CodexisPhantom/simple-project/issues/553)*; the D15 budget assumes ≤ 20 µs per call including
 argument staging, which budgets 25 calls per frame inside the 500 µs batch (*initial, tune in M2*).
 
 ## 10. Script thread and tick
@@ -626,7 +626,7 @@ After installing the detour the native map entry for the carrier is **re-pointed
 so SixM's own calls to that native skip the detour (`core.cpp:635`).
 
 Budget: the fast path is one atomic plus one original call, target ≤ 1 µs per call
-([ADR-0021](decisions/0021-tick-without-fibers.md), *initial, tune in M1 spike 3*). The batch gets
+([ADR-0021](decisions/0021-tick-without-fibers.md), *initial, measured in [#553](https://github.com/CodexisPhantom/simple-project/issues/553)*). The batch gets
 `call_budget_us` = 500 µs of the 1 ms frame budget, and the remaining ~500 µs are left to the game
 because the carrier runs *on* the game's script thread: our time is its time. Items that do not fit
 wait one frame. Order inside a frame is fixed: state reads, then spawn/delete polls, then deletes
@@ -879,6 +879,16 @@ The calls of the slots that are not `to measure` are copied from ViceHook at f1c
 - `autosave`: ViceHook holds the game's saves by detouring the natives its scripts call for them, and the
   pause menu's Save (`src/trace.cpp`). No call of ours holds a save. **So the game may write its autosave
   while connected, with what the server set in it.** SixM writes no save and calls no save native.
+
+**Directions of the owner (2026-12-26).**
+
+- *People and traffic:* the streets stay empty, with no setting to turn the game's own ones on: every player
+  would see different ones. Later the server makes them, so that everybody sees the same.
+- *Autosave:* two protections. The client holds the game's saves while connected, and the launcher copies the
+  saves before each start, in case the hold misses one. Neither exists yet.
+- *Story missions:* if one starts and cannot be held back, the client ends it, puts the player back where they
+  were and says why. The player stays on the server. How to notice and end one is not known yet (open
+  question 14).
 
 **Ordering and failure behaviour.**
 
