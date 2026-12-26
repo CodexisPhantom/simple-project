@@ -374,6 +374,11 @@ impl<P: Process> World for Gta6Game<P> {
         Ok(())
     }
 
+    fn request_collision(&self, at: Vec3) -> Result<()> {
+        check_position(at)?;
+        Ok(self.shared.state().invoker.request_collision(at)?)
+    }
+
     /// For this frame, in its polls. What this build can do is done also when the error names a
     /// slot it cannot.
     fn suppress_single_player_state(&self) -> Result<()> {

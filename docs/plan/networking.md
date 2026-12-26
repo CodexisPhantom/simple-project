@@ -600,6 +600,15 @@ the 2 m teleport allowance are slack for quantization, tick jitter and simulatio
 cheating: a speed hack has to exceed the limit every tick to be useful, so it is caught on the third
 tick.
 
+**Arriving far away.** A new player's ped appears at `[net] spawn_position` (default: a street by
+ViceHook's first landmark), and a correction can move it anywhere. After a move of more than 50 m the
+game may not have the ground there, so the client holds the ped (`FREEZE_ENTITY_POSITION`,
+`REQUEST_COLLISION_AT_COORD`) until `HAS_COLLISION_LOADED_AROUND_ENTITY` has said yes for 2 s, 30 s at
+most, and tells the server it is where it was put. Whatever else moves it meanwhile is undone, and
+every end of a session lets it go. 50 m: ViceHook had the ground loaded when it waited 150 m above a
+place and never from 800 m, and a correction for walking or running is a few metres. A vehicle that is
+moved far is not held. None of this was tried in the game.
+
 ### 7.4 Take-back
 
 A take-back sets `Ownership::Frozen { until: tick + 60, wronged: true }`, broadcasts the server's last
@@ -1518,7 +1527,7 @@ interest_hz = 5            # §8
 require_same_build = true  # §11
 game_build = "1794606036-7e4cf638cd8febe3"  # the server's build, §11; unset = not checked, with a warning
 budget_bytes_per_s = 20480 # §10.4
-spawn_position = [0.0, 0.0, 0.0]  # where new players appear, in metres
+spawn_position = [655.6, 369.7, 5.5]  # where new players appear, in metres
 allow_client_create = false       # §7.6: client entity creation, default deny
 max_vehicles_per_bucket = 256     # §7.6, initial
 max_server_peds_per_bucket = 128  # §7.6, initial

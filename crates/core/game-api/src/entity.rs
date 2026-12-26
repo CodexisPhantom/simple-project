@@ -38,6 +38,10 @@ pub trait Entity: Send + Sync {
     fn set_position(&self, position: crate::Vec3) -> Result<()>;
     /// Sets the entity's yaw heading.
     fn set_heading(&self, heading: crate::Heading) -> Result<()>;
+    /// Holds the entity where it is, against gravity too, or lets it go.
+    fn set_frozen(&self, frozen: bool) -> Result<()>;
+    /// Whether the game has the ground around the entity loaded.
+    fn is_collision_loaded(&self) -> Result<bool>;
     /// The entity's speed in metres per second.
     fn speed(&self) -> Result<f32>;
     /// The entity's velocity in metres per second.

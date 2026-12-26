@@ -9,7 +9,9 @@ use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle, RawHandle};
 use std::path::PathBuf;
 
-use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::Foundation::{
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -17,12 +19,12 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread, STARTUPINFOEXW,
     TerminateProcess, UpdateProcThreadAttribute,
 };
 
-use crate::client::{Connection, Launch};
+use crate::client::{Connection, HelperProcess, Launch, SharedHandle};
 use crate::helper::{IN_ARGUMENT, OUT_ARGUMENT};
 use crate::install::check_install;
 
@@ -63,6 +65,39 @@ impl BundleLauncher {
 struct Running {
     _job: OwnedHandle,
     _process: OwnedHandle,
+}
+
+struct Shared(OwnedHandle);
+
+impl SharedHandle for Shared {
+    fn value(&self) -> u32 {
+        // Windows keeps 32 bits of a handle.
+        self.0.as_raw_handle() as usize as u32
+    }
+}
+
+impl HelperProcess for Running {
+    fn duplicate(&self, handle: u32) -> io::Result<Box<dyn SharedHandle>> {
+        // A handle keeps its sign when it is widened.
+        let theirs = handle as i32 as isize as HANDLE;
+        let mut ours: HANDLE = 0;
+        // SAFETY: the process is the helper that this started, and `ours` is a place for one handle.
+        // What `theirs` names there is the helper's choice, and only its copy comes here.
+        check(unsafe {
+            DuplicateHandle(
+                self._process.as_raw_handle() as HANDLE,
+                theirs,
+                GetCurrentProcess(),
+                &mut ours,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        })?;
+        // SAFETY: a new handle of this process that nothing else closes.
+        let ours = unsafe { OwnedHandle::from_raw_handle(ours as RawHandle) };
+        Ok(Box::new(Shared(ours)))
+    }
 }
 
 impl Launch for BundleLauncher {

@@ -128,6 +128,10 @@ mod tests {
             Err(Error::NotInBuild { native: "slot" })
         }
 
+        fn request_collision(&self, _at: Vec3) -> Result<()> {
+            Ok(())
+        }
+
         fn restore_single_player_state(&self) {}
         fn set_weather(&self, _weather_index: u16) -> Result<()> {
             Err(Error::NotInBuild { native: "slot" })
@@ -157,6 +161,14 @@ mod tests {
 
         fn set_heading(&self, _heading: Heading) -> Result<()> {
             Ok(())
+        }
+
+        fn set_frozen(&self, _frozen: bool) -> Result<()> {
+            Ok(())
+        }
+
+        fn is_collision_loaded(&self) -> Result<bool> {
+            Ok(true)
         }
 
         fn speed(&self) -> Result<f32> {

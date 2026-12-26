@@ -10,7 +10,7 @@ use sixm_client_core::Change;
 use sixm_common::EntityId;
 use sixm_game_api::{
     EntityHandle, EntityKind as GameKind, Error, Game, ModelKey, Ped, PedRequest, Result, SpawnId,
-    SpawnStatus, Vehicle, VehicleRequest, World,
+    SpawnStatus, Vec3, Vehicle, VehicleRequest, World,
 };
 use sixm_proto::ControlMessage;
 use sixm_proto::control::EntityKind;
@@ -53,6 +53,10 @@ impl World for Moody<'_> {
     fn delete(&self, handle: EntityHandle) -> Result<()> {
         self.world.delete(handle)
     }
+    fn request_collision(&self, _: Vec3) -> Result<()> {
+        Ok(())
+    }
+
     fn restore_single_player_state(&self) {}
     fn suppress_single_player_state(&self) -> Result<()> {
         Err(Error::NotInBuild { native: "none" })
