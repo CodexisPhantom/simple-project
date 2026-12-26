@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 
 // The files stay where they are, so that addresses keep working; only here are they grouped.
@@ -8,8 +6,6 @@ const group = (label: string, items: any[], collapsed = false) => ({type: 'categ
 const overview = (id: string) => ({type: 'doc' as const, id, label: 'Overview'});
 // A page that belongs to another sidebar, named here too.
 const see = (id: string, label?: string) => ({type: 'ref' as const, id, label});
-// A page that may not be there yet.
-const optional = (id: string) => (fs.existsSync(path.join(__dirname, '..', 'docs', `${id}.md`)) ? [id] : []);
 
 const sidebars: SidebarsConfig = {
   about: [
@@ -31,7 +27,8 @@ const sidebars: SidebarsConfig = {
     group('Change and remove', ['guide/players/settings', 'guide/players/updates']),
     group('When something is wrong', ['guide/players/problems', 'guide/players/reports']),
     group('Privacy and rules', ['guide/players/privacy', 'legal/privacy', 'legal/acceptable-use']),
-    ...optional('guide/test-in-game'),
+    // For testers who were asked to: at the end, not on a player's way.
+    group('Help test SixM', ['guide/test-in-game']),
   ],
   server: [
     overview('guide/server-owner-guide'),

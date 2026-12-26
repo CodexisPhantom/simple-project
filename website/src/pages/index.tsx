@@ -50,7 +50,7 @@ export default function Home() {
           <section className="front-not">
             <h2>What does not</h2>
             <ul>
-              <li>Nothing of SixM has run in the real game yet.</li>
+              <li>Nobody has joined a server in the real game yet.</li>
               <li>There is no public download. You build it from the sources.</li>
               <li>There are no public accounts and no server list in the launcher.</li>
             </ul>

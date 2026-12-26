@@ -14,8 +14,8 @@ starts your game with SixM in it and takes you to a server.
 - GTA VI, running on your computer through a **compatibility layer**. GTA VI is made for game consoles, and a
   layer is a program that runs the console version on a computer. SixM does not come with a layer or with the game,
   and these pages do not say where to get them.
-- A layer that SixM can use: Clancy, VIctory Bogdy or Kelvaroq, or the older larp, larp-amd or ReVictory-RDNA3.
-  On Linux: PengVIn, Clancy or VIctory Bogdy.
+- A layer that SixM can use: Clancy, Kelvaroq, larp, larp-amd, ReVictory-RDNA3 or VIctory Bogdy. On Linux:
+  Clancy, PengVIn or VIctory Bogdy. SixM recommends none of them: take the one you want.
   See [which layers work](layers.md).
 
 ## What do you want to do?

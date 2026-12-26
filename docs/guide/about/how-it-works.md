@@ -41,6 +41,8 @@ On Linux, one layer is a Linux program, PengVIn, and SixM is a mod in it instead
 - The **server** decides about the world. What a client sends is checked, because the player can change their own
   computer.
 - A **resource** may only do what its manifest asks for and the server owner grants.
+- **Nobody** turns the game's own people and traffic on: the streets of a server are empty, and no setting changes
+  that. Who is on them comes from players and resources.
 - A **player** decides which servers to trust. A server sends scripts that run in their game.
 
 ## What people often get wrong

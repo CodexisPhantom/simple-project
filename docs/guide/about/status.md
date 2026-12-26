@@ -3,8 +3,8 @@
 SixM is not finished. This page says what you can use now and what you cannot.
 
 > [!WARNING]
-> **Not tried in the game.** Nothing of SixM has run in the real game yet. What the pages say about the game comes
-> from the programs and their automatic tests.
+> **Not tried in the game.** Nobody has joined a server in the real game yet. What the pages say about the game
+> comes from the programs and their automatic tests.
 
 ## What you can use
 
@@ -22,7 +22,7 @@ SixM is not finished. This page says what you can use now and what you cannot.
 | Part | What is missing |
 |---|---|
 | Launcher | nobody has used it by hand on a Windows computer |
-| Client in the game | it has never run in the game |
+| Client in the game | an early version was loaded into the game to read its version; nobody has joined a server with it |
 | Pages of resources in the game | never seen in the game |
 | Linux for players | nobody has tried a layer with the game this way |
 | Central services | never run on a public computer; no mail provider tried |
@@ -33,8 +33,10 @@ SixM is not finished. This page says what you can use now and what you cannot.
 - Public central services. So there are no SixM accounts for everybody, and no server list in the launcher.
 - A way to create vehicles or people from the server: the build data in the sources has no model numbers yet.
 - Combat between players.
+- The pages of servers inside the game on Linux.
 
 ## Next
 
+- [Help with the first test in the game](../test-in-game.md)
 - [Start your first server](../server/first-server.md)
 - [Getting started with resources](../resources/getting-started.md)

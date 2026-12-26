@@ -22,5 +22,5 @@ for reading, not for following: for steps, choose what you want to do.
 | look up a setting, a command or a function | [Reference](../reference/README.md) |
 
 > [!WARNING]
-> **Not tried in the game.** The server, the tools and their tests work. Nothing of SixM has run in the real game
+> **Not tried in the game.** The server, the tools and their tests work. Nobody has joined a server in the real game
 > yet. [What works today](status.md) says this part by part.
