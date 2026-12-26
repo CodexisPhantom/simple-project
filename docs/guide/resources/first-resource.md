@@ -162,6 +162,9 @@ sequenceDiagram
   C->>S: hello:answer
 ```
 
+`greet` is not restricted, so on a real server every player could send any text to everybody with it: before you use
+it there, [make it a restricted command](events.md) and give the right only to those you trust.
+
 ## Next
 
 - [How resources work](how-resources-work.md): the two sides, and what keeps them apart.
