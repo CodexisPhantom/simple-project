@@ -101,7 +101,7 @@ fn each_block_is_a_part_of_an_example() {
 fn the_examples_are_linted_and_packed() {
     let folder = std::env::temp_dir().join(format!("sixm-guide-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("a folder");
-    for name in ["phone", "helpdesk", "hello", "cookbook"] {
+    for name in ["phone", "helpdesk", "hello", "cookbook", "garage"] {
         let example = docs().join("guide/examples").join(name);
         let example = example.to_str().expect("UTF-8");
         let (code, said) = sixm(&folder, &["lint", example]);

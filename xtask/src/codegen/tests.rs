@@ -65,7 +65,7 @@ fn every_function_checks_its_capability_before_anything_else() {
         }
     }
     assert_eq!(
-        checked, 65,
+        checked, 67,
         "count the new function in, or find the lost one"
     );
 }
@@ -77,24 +77,21 @@ fn a_member_has_the_name_the_table_gives_it() {
     let wit = "wit/api/server-entities.wit";
     let with_field = read(root, wit).replace("heading: f32,", "heading: f32,\n    ped-type: u8,");
     write(root, wit, &with_field);
-    let same = read(root, "wit/api/entities.wit");
-    let same = same.replace("heading: f32,", "heading: f32,\n    ped-type: u8,");
-    write(root, "wit/api/entities.wit", &same);
 
     let found = findings(root);
     assert_eq!(found.len(), 1, "{found:?}");
-    let message = "member `spawn-request.ped-type` has no name in a [type.spawn-request] table";
+    let message = "member `create-request.ped-type` has no name in a [type.create-request] table";
     assert!(found[0].contains(message), "{found:?}");
 
     let names = read(root, "wit/lua-names.toml");
-    let named = format!("{names}\n[type.spawn-request]\nped-type = \"pedType\"\n");
+    let named = format!("{names}\n[type.create-request]\nped-type = \"pedType\"\n");
     write(root, "wit/lua-names.toml", &named);
     validate_root(root).expect("now it has one");
     let files = render_root(root);
     let types = contents(&files, "/generated/types.rs");
     assert!(types.contains("ped_type: u8 = \"pedType\","), "{types}");
     let stub = contents(&files, "sixm-server.d.luau");
-    assert!(stub.contains("heading: number, pedType: integer }"));
+    assert!(stub.contains("heading: number, pedType: integer,"));
 }
 
 #[test]
@@ -152,13 +149,15 @@ fn a_side_has_the_functions_of_its_world() {
     let files = render_root(&repo_root());
     let server = contents(&files, "sixm-server.d.luau");
     let client = contents(&files, "sixm-client.d.luau");
-    // The glue waits for the game of a player, so both sides get the entity itself.
-    for stub in [server, client] {
+    // The glue waits for the game of a player, so both sides get the entity itself. A server names
+    // the model and may say a bucket.
+    for (stub, request) in [(server, "CreateRequest"), (client, "SpawnRequest")] {
         for name in ["CreatePed", "CreateVehicle"] {
-            let line = format!("declare function {name}(request: SpawnRequest): EntityId");
+            let line = format!("declare function {name}(request: {request}): EntityId");
             assert_eq!(stub.matches(&line).count(), 1, "{name}");
         }
-        assert!(stub.contains("export type SpawnRequest = { kind: EntityKind?, "));
+        let kind = format!("export type {request} = {{ kind: EntityKind?, ");
+        assert!(stub.contains(&kind), "{kind}");
     }
     for (stub, name) in [(server, "GetResourceKvp"), (client, "SendNUIMessage")] {
         let line = format!("declare function {name}(");

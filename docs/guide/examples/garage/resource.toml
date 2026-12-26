@@ -1,0 +1,14 @@
+manifest_version = 1
+name = "garage"
+version = "1.0.0"
+author = "Example"
+description = "Puts a car beside a player"
+license = "MIT"
+
+server_scripts = ["server/main.lua"]
+
+capabilities = ["game.spawn", "game.read", "players.read"]
+
+[[commands]]
+name = "car"
+args = { player = "player" }

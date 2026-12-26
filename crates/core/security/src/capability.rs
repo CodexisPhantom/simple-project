@@ -113,7 +113,8 @@ impl Capability {
     const fn default_grant(self, side: Side) -> DefaultGrant {
         use DefaultGrant::{Developer, Explicit, Granted, Unused};
         let (server, client) = match self {
-            Self::GameRead | Self::GameWrite => (Unused, Developer),
+            Self::GameRead => (Granted, Developer),
+            Self::GameWrite => (Unused, Developer),
             Self::GameSpawn => (Explicit, Developer),
             Self::GameNative => (Unused, Explicit),
             Self::StateBagRead | Self::StateBagWrite | Self::NetTrigger => (Granted, Granted),

@@ -5,19 +5,21 @@ use std::sync::Arc;
 use sixm_security::Capability;
 
 use super::api::ServerEntities;
-use super::types::{EntityId, SpawnRequest};
+use super::types::{CreateRequest, EntityId, PlayerId};
 use crate::call::{Answer, Call, Functions};
 
 /// Adds the functions of `server-entities`.
 pub(super) fn install(to: &mut Functions, api: Arc<dyn ServerEntities>) {
     to.add("CreatePed", &api, create);
     to.add("DeleteEntity", &api, delete);
+    to.add("GetPlayerPed", &api, player_ped);
+    to.add("GetPlayerVehicle", &api, player_vehicle);
 }
 
 /// `CreatePed` is `server-entities.create` and needs `game.spawn`.
 fn create(api: &dyn ServerEntities, call: &mut Call<'_>) -> Answer {
     call.needs(Capability::GameSpawn)?;
-    let request: SpawnRequest = call.argument("request")?;
+    let request: CreateRequest = call.argument("request")?;
     let answer = api.create(call.caller()?, request)?;
     call.reply(answer)
 }
@@ -28,4 +30,20 @@ fn delete(api: &dyn ServerEntities, call: &mut Call<'_>) -> Answer {
     let entity: EntityId = call.argument("entity")?;
     api.delete(call.caller()?, entity)?;
     call.done()
+}
+
+/// `GetPlayerPed` is `server-entities.player-ped` and needs `game.read`.
+fn player_ped(api: &dyn ServerEntities, call: &mut Call<'_>) -> Answer {
+    call.needs(Capability::GameRead)?;
+    let player: PlayerId = call.argument("player")?;
+    let answer = api.player_ped(call.caller()?, player)?;
+    call.reply(answer)
+}
+
+/// `GetPlayerVehicle` is `server-entities.player-vehicle` and needs `game.read`.
+fn player_vehicle(api: &dyn ServerEntities, call: &mut Call<'_>) -> Answer {
+    call.needs(Capability::GameRead)?;
+    let player: PlayerId = call.argument("player")?;
+    let answer = api.player_vehicle(call.caller()?, player)?;
+    call.reply(answer)
 }

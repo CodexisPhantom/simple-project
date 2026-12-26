@@ -199,7 +199,7 @@ fn an_order_waits_for_the_end_of_the_tick() {
 /// A grant and a `revoke` of the same, for a function that needs it.
 #[test]
 fn server_toml_decides_what_a_script_may_call() {
-    let spawns = "local ok, why = pcall(CreatePed, { kind = 'ped', model = 1,
+    let spawns = "local ok, why = pcall(CreatePed, { kind = 'ped', model = 'a',
             at = vector.create(0, 0, 0), heading = 0 })
         assert(string.find(why, 'does not serve', 1, true), why)";
     let declared = "capabilities = [\"game.spawn\"]";

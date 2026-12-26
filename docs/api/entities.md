@@ -92,6 +92,8 @@ The ped the local player controls.
 
 Capability: `game.read`.
 
+On a server this name is the one of [server-entities](server-entities.md).
+
 ## GetPlayerPosition
 
 ```luau
@@ -111,6 +113,8 @@ GetPlayerVehicle(): EntityId?
 The vehicle the local player is in, if any.
 
 Capability: `game.read`.
+
+On a server this name is the one of [server-entities](server-entities.md).
 
 ## GetSpawnStatus
 

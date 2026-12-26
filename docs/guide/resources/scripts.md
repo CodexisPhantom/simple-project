@@ -50,6 +50,44 @@ says how many.
   server/main.lua:12  in main chunk
 ```
 
+## Vehicles and people
+
+Only the server makes what every player sees. The example [garage](../examples/garage/resource.toml) asks for it
+and declares a command:
+
+```toml
+capabilities = ["game.spawn", "game.read", "players.read"]
+
+[[commands]]
+name = "car"
+args = { player = "player" }
+```
+
+Its server script puts a car beside that player:
+
+```lua
+RegisterCommand("car", function(_, args)
+    local beside = GetEntityCoords(GetPlayerPed(args.player)) + vector.create(3, 0, 0)
+    local car = CreateVehicle({ model = "sultan", at = beside, heading = 0 })
+    print(`{GetPlayerName(args.player)} has a car at {GetEntityCoords(car)}`)
+end)
+```
+
+The operator has to allow `game.spawn`, or the resource does not start:
+
+```toml
+# server.toml
+[capabilities.garage]
+grant = ["game.spawn"]
+```
+
+`model` is a name the server knows ([settings](../server/settings.md#net)), and `bucket` puts it in another
+[routing bucket](../../plan/scripting.md#105-routing-buckets) than the first. The car stays until `DeleteEntity`, or
+until the resource stops; a resource removes only what it made. The limits of the server hold: what is over one is an
+error that says which. Nothing moves or heals it afterwards, because the game of a player who sits in it does
+that ([what the server decides](../../plan/networking.md#77-replication-rule-for-script-spawned-entities)).
+`sixm test` takes any model name, and has one player.
+
 ## Next
 
 - [Events, exports and commands](events.md)

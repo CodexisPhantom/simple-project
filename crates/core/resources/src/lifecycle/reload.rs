@@ -1,5 +1,7 @@
 //! Starting a resource again from what its author just saved (scripting.md §7.3).
 
+use sixm_security::ResourceId;
+
 use super::{Backend, Lifecycle, LifecycleError, Started};
 use crate::manifest::ResourceName;
 use crate::store::{Installed, Store};
@@ -59,6 +61,11 @@ impl<B: Backend> Lifecycle<B> {
         let _ = self.policy.admit(installed)?;
         let checked = self.backend.check(&installed.package);
         checked.map_err(LifecycleError::Scripts)
+    }
+
+    /// Whether `id` names one that runs.
+    pub fn runs(&self, id: ResourceId) -> bool {
+        self.running.iter().any(|it| it.id == id)
     }
 
     /// The packages that run, in the order they started.

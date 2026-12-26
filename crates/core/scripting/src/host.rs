@@ -194,6 +194,8 @@ impl LuaHost {
         package: Option<Arc<ResourcePackage>>,
     ) -> Result<ResourceId> {
         let id = ResourceId(self.last + 1);
+        // Never twice, also after a start that fails: the server keeps things under it.
+        self.last = id.0;
         let resource = &manifest.name;
         let declared = Declared::of(manifest, self.side)?;
         let config = self.config.with(&manifest.limits, self.side);
@@ -231,7 +233,6 @@ impl LuaHost {
         let _ = vm.lua().gc_collect();
         // What a start took is not what a tick costs.
         vm.meter().counts().take_cpu();
-        self.last = id.0;
         self.announce(STARTED, resource);
         let vm = Arc::new(vm);
         self.running.add(Resource { vm, caller });
@@ -506,16 +507,14 @@ impl LuaHost {
     /// Warns, once each time, when the states of all resources hold more together than planned.
     /// Nothing is refused: what runs is for the operator to decide.
     fn tell_memory(&mut self) {
-        let resources = self.running.all();
-        let used: usize = resources.iter().map(|it| it.vm.used_memory()).sum();
+        let (resources, used) = self.running.memory();
         let used = u64::try_from(used).unwrap_or(u64::MAX);
         let planned = self.config.planned_memory(self.side);
         let is_over = used > planned;
         if is_over && !self.is_over_memory {
             tracing::warn!(
-                "the scripts of {} resources hold {} MiB together, more than the {} MiB that \
-                 are planned for",
-                resources.len(),
+                "the scripts of {resources} resources hold {} MiB together, more than the {} MiB \
+                 that are planned for",
                 used >> 20,
                 planned >> 20
             );

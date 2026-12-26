@@ -121,7 +121,7 @@ impl Players for World {
 }
 
 impl ServerEntities for World {
-    fn create(&self, _: &Caller, _: SpawnRequest) -> HostResult<EntityId> {
+    fn create(&self, _: &Caller, _: CreateRequest) -> HostResult<EntityId> {
         Ok(EntityId(7))
     }
     fn delete(&self, _: &Caller, _: EntityId) -> HostResult<()> {

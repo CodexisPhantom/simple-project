@@ -14,6 +14,8 @@ export type BanDuration = "hour" | "day" | "week" | "month" | "permanent"
 export type CallbackId = integer
 --- An opaque command identifier.
 export type CommandId = integer
+--- What to make. The heading is in degrees; without a bucket it is bucket 0.
+export type CreateRequest = { kind: EntityKind?, model: string, at: vector, heading: number, bucket: integer? }
 --- A generational entity handle owned by the server.
 export type EntityId = long
 --- What kind of thing an entity is. No `object` arm in v1: replicated

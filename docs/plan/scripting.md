@@ -144,7 +144,7 @@ bodies are in the Implementation plan, part 2.
 | `commands` | `RegisterCommand`, `ExecuteCommand`, `AddCommandSuggestion` | both; a restricted command needs the resource grant `command.<name>` and, for a player source, the player ACE of §10.8 | none unrestricted; `command.<name>` restricted |
 | `players` | `GetPlayers`, `GetPlayerName`, `GetPlayerPing`, `GetPlayerRoutingBucket`, `SetPlayerRoutingBucket`, `KickPlayer`, `IsPlayerAceAllowed`, `BanPlayer`, `UnbanPlayer` (M8) | server | `players.read`, `routing.bucket`, `players.admin`, `players.ban` |
 | `entities` | `GetPlayerPosition`, `GetPlayerPed`, `GetEntityCoords`, `SetEntityCoords`, `GetEntityHeading`, `SetEntityHeading`, `GetEntityVelocity`, `GetEntityHealth`, `SetEntityHealth`, `GetPlayerVehicle`, `SetPedIntoVehicle`, `CreatePed`, `CreateVehicle`, `DeleteEntity`, `InvokeNative` (15 WIT functions: `CreatePed`/`CreateVehicle` are Lua wrappers over the one client `spawn`, §4.5 — **local-only**: a game-local entity, no `EntityId`, never replicated, [networking.md §7.7](networking.md#77-replication-rule-for-script-spawned-entities), [ADR-0031](decisions/0031-server-authoritative-entity-creation.md); client `SetEntityHealth` is local cosmetic only, no combat sync in v1, [ADR-0030](decisions/0030-no-combat-sync-v1.md)) | client | `game.read`, `game.write`, `game.spawn`, `game.native` |
-| `server-entities` | `CreatePed`, `CreateVehicle`, `DeleteEntity` (server-side names; generated server function `create`/`delete` returning the server `EntityId`, no spawn ticket, no yield) | server only | `game.spawn` |
+| `server-entities` | `CreatePed`, `CreateVehicle`, `DeleteEntity`, `GetPlayerPed(player)`, `GetPlayerVehicle(player)` (server-side names; `create` takes the name of a model and answers with the server `EntityId`, no ticket, no yield; a resource removes only what it made, and that goes when the resource stops). A server also serves `GetEntityCoords`, `GetEntityHeading`, `GetEntityVelocity` and `GetEntityHealth` of `entities`, for every entity; nothing moves or heals one (networking.md §7.7) | server only | `game.spawn`, `game.read` |
 | `timers` | `CreateThread`, `Wait`, `SetTimeout`, `ClearTimeout`, `GetGameTimer` | both | none |
 | `state-bags` | `Entity(id).state`, `Player(id).state`, `GlobalState`, `GetStateBagValue`, `SetStateBagValue` | both | `statebag.read`, `statebag.write` |
 | `kvp` | `GetResourceKvp`, `SetResourceKvp`, `DeleteResourceKvp` | server only (§10.7) | `kvp.read` get; `kvp.write` set/delete |
@@ -285,6 +285,8 @@ invoke-native = "game.native"
 [interface.server-entities]
 create = "game.spawn"   # server-only, distinct generated function; returns EntityId (networking.md §7.6/§7.7)
 delete = "game.spawn"
+player-ped = "game.read"
+player-vehicle = "game.read"
 ```
 
 ## 4. The Lua host
@@ -607,7 +609,7 @@ cannot be skipped by adding a function.
 
 | Capability | Grants | Server default | Client default |
 |---|---|---|---|
-| `game.read` | position, heading, velocity, health, vehicle, input through the typed API | not applicable | dev-mode grant when declared |
+| `game.read` | position, heading, velocity, health, vehicle, input through the typed API | granted | dev-mode grant when declared |
 | `game.write` | move entities, set health, put a ped in a vehicle | not applicable | dev-mode grant when declared |
 | `game.spawn` | client `CreatePed`, `CreateVehicle`, `DeleteEntity` (local-only, R2); **server** `server-entities.create`/`delete` (replicated, returns `EntityId`) | **denied**; explicit grant needed | dev-mode grant when declared |
 | `game.native` | `InvokeNative(id, cells)`; the id must exist in build data | not applicable | **denied**, needs an explicit grant |
@@ -1968,21 +1970,26 @@ interface entities {
 }
 
 // wit/api/server-entities.wit
-/// Server-only replicated entity creation (networking.md §7.6/§7.7, ADR-0031).
-/// A distinct generated server function, not the client `spawn` above: needs
-/// `game.spawn`, returns the server entity-id synchronously, no ticket.
+/// Vehicles and people of the server, which every player near them sees (networking.md §7.6/§7.7,
+/// ADR-0031). Not the client `spawn`: needs no ticket, the answer is there at once.
 interface server-entities {
-    use types.{entity-id, entity-kind, vector3, host-error};
-    /// Creates a replicated ped or vehicle in the server world. Needs game.spawn.
-    create: func(request: spawn-request) -> result<entity-id, host-error>;
-    /// Despawns a replicated entity. Needs game.spawn; server action only.
-    delete: func(entity: entity-id) -> result<(), host-error>;
-    /// What to create. Same shape as the client spawn request; kind is ped or vehicle only.
-    record spawn-request {
+    use types.{entity-id, entity-kind, player-id, vector3, host-error};
+    /// Makes a vehicle or a person, named as the build data names its model. It goes when the
+    /// resource stops. Needs game.spawn.
+    create: func(request: create-request) -> result<entity-id, host-error>;
+    /// Removes one that this resource made. Needs game.spawn.
+    delete: func(entity: entity-id) -> result<_, host-error>;
+    /// The ped of a player.
+    player-ped: func(player: player-id) -> result<entity-id, host-error>;
+    /// The vehicle a player sits in, if any.
+    player-vehicle: func(player: player-id) -> result<option<entity-id>, host-error>;
+    /// What to make. The heading is in degrees; without a bucket it is bucket 0.
+    record create-request {
         kind: entity-kind,
-        model: u64,
+        model: string,
         at: vector3,
         heading: f32,
+        bucket: option<u32>,
     }
 }
 

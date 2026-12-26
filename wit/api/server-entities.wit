@@ -1,17 +1,22 @@
-/// Server-only replicated entity creation (networking.md §7.6/§7.7, ADR-0031).
-/// A distinct generated server function, not the client `spawn` above: needs
-/// `game.spawn`, returns the server entity-id synchronously, no ticket.
+/// Vehicles and people of the server, which every player near them sees (networking.md §7.6/§7.7,
+/// ADR-0031). Not the client `spawn`: needs no ticket, the answer is there at once.
 interface server-entities {
-    use types.{entity-id, entity-kind, vector3, host-error};
-    /// Creates a replicated ped or vehicle in the server world. Needs game.spawn.
-    create: func(request: spawn-request) -> result<entity-id, host-error>;
-    /// Despawns a replicated entity. Needs game.spawn; server action only.
+    use types.{entity-id, entity-kind, player-id, vector3, host-error};
+    /// Makes a vehicle or a person, named as the build data names its model. It goes when the
+    /// resource stops. Needs game.spawn.
+    create: func(request: create-request) -> result<entity-id, host-error>;
+    /// Removes one that this resource made. Needs game.spawn.
     delete: func(entity: entity-id) -> result<_, host-error>;
-    /// What to create. Same shape as the client spawn request; kind is ped or vehicle only.
-    record spawn-request {
+    /// The ped of a player.
+    player-ped: func(player: player-id) -> result<entity-id, host-error>;
+    /// The vehicle a player sits in, if any.
+    player-vehicle: func(player: player-id) -> result<option<entity-id>, host-error>;
+    /// What to make. The heading is in degrees; without a bucket it is bucket 0.
+    record create-request {
         kind: entity-kind,
-        model: u64,
+        model: string,
         at: vector3,
         heading: f32,
+        bucket: option<u32>,
     }
 }

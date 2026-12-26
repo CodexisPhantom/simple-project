@@ -168,6 +168,11 @@ impl Players {
         Some(client)
     }
 
+    /// What `client` is in the world, while it has a ped.
+    pub fn ped(&self, client: ClientId) -> Option<EntityId> {
+        self.players[self.index(client)?].record.ped
+    }
+
     /// The routing bucket a player is in.
     pub fn bucket(&self, client: ClientId) -> Option<u16> {
         self.index(client)

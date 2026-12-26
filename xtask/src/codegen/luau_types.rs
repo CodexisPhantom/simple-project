@@ -45,7 +45,10 @@ fn shape(source: &Source<'_>, definition: &TypeDef) -> String {
             let fields = fields.iter().map(|it| {
                 let ty = it.ty.as_ref().map(luau_type).unwrap_or_default();
                 // `CreatePed` and `CreateVehicle` say it themselves.
-                let is_known = (of, it.name.as_str()) == ("spawn-request", "kind");
+                let is_known = matches!(
+                    (of, it.name.as_str()),
+                    ("spawn-request" | "create-request", "kind")
+                );
                 let ty = if is_known { format!("{ty}?") } else { ty };
                 format!("{}: {ty}", named(&it.name))
             });
