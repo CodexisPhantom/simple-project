@@ -179,7 +179,6 @@ end)
 - The two sides talk only through what the manifest declares.
 - `sixm lint` and `sixm test` check both without the game, and `sixm dev` starts again when you save.
 
-
 ```mermaid
 sequenceDiagram
   accTitle: The two messages of hello
