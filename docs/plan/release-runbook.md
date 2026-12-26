@@ -28,6 +28,10 @@ certificate. The workflow stops at the first of them that is missing.
 same. CI builds them for every pull request with the same steps, and checks that the launcher's code takes a
 manifest over them.
 
+The linker for Windows takes the ID that joins a program to its PDB from the PDB, and that one is not the
+same twice (a temporary folder of the compiler is named in it). So the build makes the ID from the program
+and writes it into both (`cargo xtask debug-id`), before anything is packed or signed.
+
 | File | What it is | In the manifest |
 |---|---|---|
 | `sixm-client-<version>.dll` | the client for Windows | `[client]` |
@@ -58,7 +62,9 @@ the bundle, are both **unsigned**. CEF starts nothing when only one of the two i
    two builds differ, then waits for the approval of a maintainer. For the very first manifest of a channel
    tick "The channel has no manifest yet". Never tick it because the server does not answer: the numbers
    would begin again, and every launcher would refuse them.
-3. Download the artifact `release-beta`. Compare `SHA256SUMS` with the log of the build jobs.
+3. Download the artifact `release-beta`. Compare `SHA256SUMS` with the log of the build jobs. Download
+   `symbols-one` of the same run too and keep it with the release: only with these PDBs does WinDbg read a
+   crash dump of it, and GitHub deletes the artifact after 90 days.
 4. Copy the files to `channels/beta/`: first everything else, `manifest.toml.sig` and `manifest.toml` last.
    Between those two a launcher sees a wrong signature, says so and changes nothing. If `revoked.sig` is
    there, it stays.

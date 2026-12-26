@@ -71,6 +71,14 @@ jobs:
           cargo $FLAGS build --release --locked --target "$TARGET" "${packages[@]}"
           mkdir files
           if [ "$SYSTEM" = windows-x64 ]; then
+            # The linker takes the ID of a program and its PDB from the PDB, which is not the same twice.
+            mkdir symbols
+            for program in sixm_client.dll sixm-launcher.exe sixm_ui_helper.dll; do
+              pdb=${program%.*}
+              pdb=${pdb//-/_}.pdb
+              cargo run --package xtask --locked -- debug-id "target/$TARGET/release/$program" "target/$TARGET/release/$pdb"
+              cp "target/$TARGET/release/$pdb" symbols/
+            done
             cp "target/$TARGET/release/sixm_client.dll" "files/sixm-client-$version.dll"
             cp "target/$TARGET/release/sixm-launcher.exe" "files/sixm-launcher-$version-windows-x64.exe"
             # The browser bundle, sixm-cef-<version of CEF>.zip.
@@ -85,4 +93,11 @@ jobs:
         with:
           name: files-${{ matrix.copy }}-${{ matrix.system }}
           path: files
+          if-no-files-found: error
+      # A crash dump of a release can be read only with these (observability.md §3).
+      - uses: actions/upload-artifact@v4
+        if: matrix.system == 'windows-x64'
+        with:
+          name: symbols-${{ matrix.copy }}
+          path: symbols
           if-no-files-found: error

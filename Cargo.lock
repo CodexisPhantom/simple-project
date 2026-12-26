@@ -7557,6 +7557,7 @@ dependencies = [
  "anyhow",
  "semver",
  "serde_json",
+ "sha2 0.10.9",
  "sixm-gta6",
  "sixm-layers",
  "sixm-resources",
