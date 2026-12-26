@@ -99,6 +99,7 @@ fn victory_is_identified_and_marked_unsupported() {
 const CLANCY: [&str; 2] = ["bin/clancy.exe", "Clancy Launcher.exe"];
 const BOGDY: [&str; 2] = ["victory-amd.exe", "scripts/settings.schema.json"];
 const KELVAROQ: [&str; 2] = ["kelvaroq-cli.exe", "native/kelvaroq-engine.exe"];
+const MORE_BETTER: [&str; 2] = ["larp.exe", "larp-manifest.json"];
 
 #[test]
 fn the_current_layers_are_told_from_each_other_and_from_the_older_ones() {
@@ -106,6 +107,7 @@ fn the_current_layers_are_told_from_each_other_and_from_the_older_ones() {
         (CLANCY, LayerId::Clancy),
         (BOGDY, LayerId::VictoryBogdy),
         (KELVAROQ, LayerId::Kelvaroq),
+        (MORE_BETTER, LayerId::LarpMoreBetter),
     ] {
         assert_eq!(identified(&Tree::with(&files).0), id);
 
@@ -129,7 +131,7 @@ fn the_current_layers_are_told_from_each_other_and_from_the_older_ones() {
 
     // The program alone is not enough where an older release has one of the same name, or where
     // the start needs a second one.
-    for alone in ["victory-amd.exe", "kelvaroq-cli.exe"] {
+    for alone in ["victory-amd.exe", "kelvaroq-cli.exe", "larp.exe"] {
         assert_eq!(
             unknown(&Tree::with(&[alone]).0),
             UnknownReason::NoFingerprintMatch

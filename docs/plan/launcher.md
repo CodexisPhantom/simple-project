@@ -106,7 +106,14 @@ profiles are `data/layers/{clancy,victory-bogdy,kelvaroq}.toml`.
 | VIctory Bogdy 3.1.1 | `victory-amd.exe` | `BOGDY_MODS_DIR`, `<exe-dir>\mods` | `BOGDY_MODS_DIR`, the player's or `%LOCALAPPDATA%\SixM\mods\victory-bogdy` | `run <game> --execute --console series-x` |
 | Kelvaroq 0.3.1 | `kelvaroq-cli.exe` (starts `native\kelvaroq-engine.exe`) | `%LOCALAPPDATA%\Kelvaroq\mods`, only what `KELVAROQ_MODS` names | the same | `play --console <theirs> -- <game>` |
 
-To measure for all three: that each loads the client from its folder, their load order relative to the game, the log
+**Larp More Better 0.9.0** (`data/layers/larp-more-better.toml`, #584), read in its sources on 2026-12-26; nothing was
+run. It is GPL-3.0: facts only, no code. Its setup makes `larp.exe` out of the game, in the root of the install folder,
+with `larp-manifest.json` beside it. That program is the game: it takes no arguments, and finds the original through
+`larp-game-dir.txt`. Mods folders: `<root>\..\mods`, `<root>\mods`, `%LOCALAPPDATA%\larp\mods`; ours goes into the
+last. Saves in `<root>\data`, settings in `<root>\lmb.toml`, which the program reads when `LARP_CONFIG` names it.
+Releases before 0.9.0 (`bin\larp.exe`, `run <game> --execute`) are not supported.
+
+To measure for all of them: that each loads the client from its folder, their load order relative to the game, the log
 each writes on such a start, what a start without their own launcher or scripts costs, and whether a cancel of a
 Kelvaroq start ends the engine too: `kelvaroq-cli.exe` puts it in no job object.
 

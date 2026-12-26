@@ -65,6 +65,9 @@ fn a_stale_copy_is_found_in_the_folders_of_the_current_layers() {
         // Ours is read first here, so what lies beside the program never runs.
         (LayerId::VictoryBogdy, "layer/mods", false),
         (LayerId::Kelvaroq, "local/Kelvaroq/mods", true),
+        // Its program is in the root, so it reads a folder beside its own as well.
+        (LayerId::LarpMoreBetter, "mods", true),
+        (LayerId::LarpMoreBetter, "layer/mods", true),
     ] {
         let tree = Folder::new();
         let env = Environment::new(tree.0.join("local"), std::path::MAIN_SEPARATOR);

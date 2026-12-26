@@ -16,7 +16,7 @@ use crate::layer::{
 use crate::locate::Environment;
 
 /// The shipped profiles, in launcher order.
-pub const EMBEDDED_PROFILES: [(&str, &str); 8] = [
+pub const EMBEDDED_PROFILES: [(&str, &str); 9] = [
     (
         "clancy",
         include_str!("../../../../data/layers/clancy.toml"),
@@ -32,6 +32,10 @@ pub const EMBEDDED_PROFILES: [(&str, &str); 8] = [
     (
         "pengvin",
         include_str!("../../../../data/layers/pengvin.toml"),
+    ),
+    (
+        "larp-more-better",
+        include_str!("../../../../data/layers/larp-more-better.toml"),
     ),
     ("larp", include_str!("../../../../data/layers/larp.toml")),
     (
@@ -215,6 +219,8 @@ fn validate_profile(profile: &LayerProfile, name_hint: &str) -> Result<()> {
         }
         let has = |word: &str| profile.start.args.iter().any(|arg| arg == word);
         let runs_game = match profile.client {
+            // Its program is the game, and an argument would be one for the game.
+            _ if profile.id == LayerId::LarpMoreBetter => profile.start.args.is_empty(),
             ClientFiles::Dll => has(GAME_EXE_PLACEHOLDER) && (has("--execute") || has("play")),
             ClientFiles::Pengvin => has(GAME_DIR_PLACEHOLDER) && has("run"),
         };
@@ -407,6 +413,10 @@ mod tests {
     #[test]
     fn every_shipped_fingerprint_fact_is_measured() {
         for profile in all_profiles() {
+            // Its program is made on the computer of the player: only the game can tell.
+            if profile.id == LayerId::LarpMoreBetter {
+                continue;
+            }
             assert_ne!(
                 profile.fingerprint.version_resource,
                 Evidence::ToMeasure,
@@ -597,6 +607,14 @@ mod tests {
         assert_eq!(
             folders(LayerId::Kelvaroq),
             [(FolderKind::LocalAppData, "Kelvaroq/mods")]
+        );
+        assert_eq!(
+            folders(LayerId::LarpMoreBetter),
+            [
+                (FolderKind::ExeDirParent, "mods"),
+                (FolderKind::ExeDir, "mods"),
+                (FolderKind::LocalAppData, "larp/mods"),
+            ]
         );
     }
 

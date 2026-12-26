@@ -14,8 +14,8 @@ into `%LOCALAPPDATA%\SixM\saves`, on Linux `~/.local/state/sixm/saves`. It copie
 those of other games that you run with the same layer. It does this when they have changed since the last copy, and
 keeps the last ten.
 
-It knows where the saves are for Clancy, VIctory Bogdy, Kelvaroq and PengVIn, also when you have moved them in the
-layer. For another layer the launcher copies none, and says so where you choose the layer, during a start and in
+It knows where the saves are for Clancy, VIctory Bogdy, Kelvaroq, Larp More Better and PengVIn, also when you have
+moved them in the layer. For another layer the launcher copies none, and says so where you choose the layer, during a start and in
 **Settings**: copy your saves yourself.
 
 To go back to a copy, close the game, open **Settings** and press **Put back** next to it. The launcher asks first, and

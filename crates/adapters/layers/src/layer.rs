@@ -32,6 +32,8 @@ pub enum LayerId {
     Kelvaroq,
     /// PengVIn, a Linux program that runs the game itself.
     Pengvin,
+    /// Larp More Better from 0.9.0 on, which makes a program out of the game.
+    LarpMoreBetter,
     /// Upstream larp (`larpcity/larp`).
     Larp,
     /// The larp-amd fork (`iceboerg00/larp-amd`).
@@ -44,11 +46,12 @@ pub enum LayerId {
 
 impl LayerId {
     /// Every layer profile, in the order the launcher lists them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Clancy,
         Self::VictoryBogdy,
         Self::Kelvaroq,
         Self::Pengvin,
+        Self::LarpMoreBetter,
         Self::Larp,
         Self::LarpAmd,
         Self::Revictory,
@@ -62,6 +65,7 @@ impl LayerId {
             Self::VictoryBogdy => "victory-bogdy",
             Self::Kelvaroq => "kelvaroq",
             Self::Pengvin => "pengvin",
+            Self::LarpMoreBetter => "larp-more-better",
             Self::Larp => "larp",
             Self::LarpAmd => "larp-amd",
             Self::Revictory => "revictory",

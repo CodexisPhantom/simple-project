@@ -56,7 +56,7 @@ pub struct HostProfile {
 
 /// Every host profile. PengVIn has none: it is a Linux program and loads a client of its own, not this
 /// DLL. The first is the one before detection, which is why `larp` stays there.
-pub static ALL: [HostProfile; 7] = [
+pub static ALL: [HostProfile; 8] = [
     HostProfile {
         id: LayerId::Larp,
         name: LayerId::Larp.as_str(),
@@ -104,6 +104,14 @@ pub static ALL: [HostProfile; 7] = [
         name: LayerId::Kelvaroq.as_str(),
         image_name_hints: &["kelvaroq-image-"],
         present: PresentTarget::Innermost,
+        dll_name: DLL_NAME,
+    },
+    HostProfile {
+        id: LayerId::LarpMoreBetter,
+        name: LayerId::LarpMoreBetter.as_str(),
+        // The game is the program itself, and is known by what it says of its symbols.
+        image_name_hints: &[],
+        present: PresentTarget::InnermostWithOutermostFallback,
         dll_name: DLL_NAME,
     },
 ];
@@ -453,6 +461,11 @@ mod tests {
                 "kelvaroq",
                 &["native/kelvaroq-engine.exe", "kelvaroq-cli.exe"][..],
                 "kelvaroq",
+            ),
+            (
+                "larp-more-better",
+                &["larp.exe", "larp-manifest.json"][..],
+                "larp-more-better",
             ),
         ];
         for (tag, files, expected) in cases {

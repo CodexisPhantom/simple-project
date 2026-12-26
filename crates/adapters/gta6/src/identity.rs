@@ -36,7 +36,9 @@ impl BuildId {
             });
         }
         let mapped = image.bytes_at(range.start, range.end - range.start)?;
-        let normalized = normalize_headers(mapped)?;
+        let mut original = mapped.to_vec();
+        undo_conversion(&mut original);
+        let normalized = normalize_headers(&original)?;
         let headers_sha256: [u8; 32] = Sha256::digest(&normalized).into();
         Ok(Self {
             timestamp: image.timestamp(),
@@ -107,6 +109,62 @@ fn normalize_headers(headers: &[u8]) -> Result<Vec<u8>> {
         field.fill(0);
     }
     Ok(normalized)
+}
+
+/// Takes back what the setup of Larp More Better does to the headers when it makes a program of the
+/// game: sections with names in `.nv` behind those of the game, a larger `SizeOfImage`, and the
+/// exception directory in one of those sections (game-adapter.md §6). The original values follow from
+/// the sections of the game, so any other change still gives another hash. Headers without such a
+/// section stay as they are.
+fn undo_conversion(headers: &mut [u8]) {
+    const SECTION: usize = 40;
+    const OPTIONAL_HEADER: usize = 4 + 20;
+    const SIZE_OF_IMAGE: usize = OPTIONAL_HEADER + 56;
+    const EXCEPTIONS: usize = OPTIONAL_HEADER + 112 + 3 * 8;
+
+    fn value(bytes: &[u8], at: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
+    }
+    let undone = || {
+        let mut out = headers.to_vec();
+        let count = usize::from(u16::from_le_bytes(*out.get(6..)?.first_chunk()?));
+        let optional = usize::from(u16::from_le_bytes(*out.get(20..)?.first_chunk()?));
+        let table = OPTIONAL_HEADER + optional;
+        let sections = out.get_mut(table..table + count * SECTION)?;
+        let added = sections.rchunks_exact_mut(SECTION);
+        let added = added.take_while(|it| it.starts_with(b".nv"));
+        let added = added.map(|it| it.fill(0)).count();
+        if added == 0 {
+            return None;
+        }
+        let game = out.get(table..table + (count - added) * SECTION)?;
+        let game: Vec<_> = game
+            .as_chunks::<SECTION>()
+            .0
+            .iter()
+            .map(|it| Some((it.starts_with(b".pdata\0"), value(it, 8)?, value(it, 12)?)))
+            .collect::<Option<_>>()?;
+        let &(_, size, start) = game.last()?;
+        let alignment = value(&out, OPTIONAL_HEADER + 32)?;
+        let end = start
+            .checked_add(size)?
+            .checked_next_multiple_of(alignment)?;
+        let &(_, size, start) = game.iter().find(|(is_exceptions, ..)| *is_exceptions)?;
+
+        out[6..8].copy_from_slice(&u16::try_from(count - added).ok()?.to_le_bytes());
+        for (at, value) in [
+            (SIZE_OF_IMAGE, end),
+            (EXCEPTIONS, start),
+            (EXCEPTIONS + 4, size),
+        ] {
+            out.get_mut(at..at + 4)?
+                .copy_from_slice(&value.to_le_bytes());
+        }
+        Some(out)
+    };
+    if let Some(undone) = undone() {
+        headers.copy_from_slice(&undone);
+    }
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -182,5 +240,40 @@ mod tests {
         pe.bytes[section_byte] ^= 0x01;
         let after = BuildId::compute(&pe.image()).expect("identity");
         assert_ne!(before, after);
+    }
+
+    /// The game as `scarlett-gut` of Larp More Better 0.9.0 leaves its headers.
+    #[test]
+    fn a_game_that_was_made_a_program_is_the_same_build() {
+        const OPTIONAL: usize = 0x80 + 24;
+        let put = |pe: &mut TestPe, at: usize, value: u32| {
+            pe.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        let mut pe = TestPe::new(0x10000);
+        pe.set_timestamp(1_794_606_036);
+        pe.set_code_view(GUID, 1, "X:/build/game_scarlett_master.pdb");
+        pe.bytes[0x86] = 3;
+        pe.write_section(2, ".pdata", 0x8000, 0x0ff4);
+        pe.set_exception_directory(0x8000, 0x0ff4);
+        put(&mut pe, OPTIONAL + 32, 0x1000);
+        put(&mut pe, OPTIONAL + 56, 0x9000);
+        let before = BuildId::compute(&pe.image()).expect("identity");
+
+        pe.bytes[0x86] = 6;
+        pe.write_section(3, ".nvid", 0x9000, 0x20);
+        pe.write_section(4, ".nvi", 0xa000, 0x1800);
+        pe.write_section(5, ".nvpd", 0xc000, 0x100c);
+        pe.set_exception_directory(0xc000, 0x100c);
+        put(&mut pe, OPTIONAL + 56, 0xe000);
+        assert_eq!(BuildId::compute(&pe.image()).expect("identity"), before);
+
+        // Only that is taken back: a change to a section of the game stays one.
+        let mut other = TestPe::new(0x10000);
+        other.bytes.copy_from_slice(&pe.bytes);
+        other.write_section(1, ".rdata", 0x5000, 0x2fff);
+        assert_ne!(BuildId::compute(&other.image()).expect("identity"), before);
+        // Neither is a section that somebody else has added.
+        pe.write_section(5, ".mine", 0xc000, 0x100c);
+        assert_ne!(BuildId::compute(&pe.image()).expect("identity"), before);
     }
 }

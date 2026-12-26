@@ -259,6 +259,11 @@ fn the_folder_is_the_one_the_start_hands_over() {
     let data = root.join("local/Kelvaroq/data");
     assert_eq!(found(id, &kelvaroq, &game, &env), saves(&data));
 
+    let id = LayerId::LarpMoreBetter;
+    let (more_better, game) = layer(id, &root);
+    let data = more_better.join("data");
+    assert_eq!(found(id, &more_better, &game, &env), saves(&data));
+
     let id = LayerId::VictoryBogdy;
     let (bogdy, game) = layer(id, &root);
     let data = root.join("local/VIctoryBogdy/data");
