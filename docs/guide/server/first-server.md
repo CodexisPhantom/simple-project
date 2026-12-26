@@ -1,6 +1,9 @@
 # Your first server
 
-This takes about five minutes once you have the program. Building it the first time takes longer.
+## You will have
+
+A server with a name of your choice that runs on your computer and answers when you ask it. You need no
+account, no key and nobody's permission.
 
 ## Get the program
 
@@ -74,6 +77,12 @@ max_players = 16
 
 `/info.json` now shows your name. Players outside your network cannot reach you yet: see
 [network and ports](network.md).
+
+## Recap
+
+- `sixm-server` starts with an empty config file, because every setting has a default.
+- `/info.json` shows that it answers, and what it says about itself.
+- Your settings are in `config.toml`. Players outside your network cannot reach the server yet.
 
 ## Next
 

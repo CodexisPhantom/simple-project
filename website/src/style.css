@@ -126,8 +126,8 @@ h1#_top { font-size: 2.25rem; font-weight: 700; line-height: 1.15; text-wrap: ba
 /* A lesson: what you will have, then the steps with their numbers, then what you did. */
 .lesson-at { margin: 0; color: var(--sl-color-gray-3); font-size: 0.9375rem; }
 .lesson:has(#you-will-have) { counter-reset: step; }
-.lesson:has(#you-will-have) > .level-h2:has(> h2:not(#you-will-have, #recap)) { counter-increment: step; position: relative; }
-.lesson:has(#you-will-have) > .level-h2:has(> h2:not(#you-will-have, #recap))::before {
+.lesson:has(#you-will-have) > .level-h2:has(> h2:not(#you-will-have, #recap, #next)) { counter-increment: step; position: relative; }
+.lesson:has(#you-will-have) > .level-h2:has(> h2:not(#you-will-have, #recap, #next))::before {
   content: counter(step);
   display: inline-grid; place-items: center; vertical-align: top;
   width: 2rem; height: 2rem; margin-inline-end: 0.75rem;
@@ -139,7 +139,7 @@ h1#_top { font-size: 2.25rem; font-weight: 700; line-height: 1.15; text-wrap: ba
 }
 @media (min-width: 72rem) {
   /* The numbers stand beside the text, like markers beside a road. */
-  .lesson:has(#you-will-have) > .level-h2:has(> h2:not(#you-will-have, #recap))::before { position: absolute; inset-inline-start: -2.75rem; inset-block-start: 0; margin: 0; }
+  .lesson:has(#you-will-have) > .level-h2:has(> h2:not(#you-will-have, #recap, #next))::before { position: absolute; inset-inline-start: -2.75rem; inset-block-start: 0; margin: 0; }
 }
 .lesson:has(#you-will-have) > .level-h2:has(> #you-will-have) { margin-top: 0; }
 .lesson-end { margin-top: 1rem; }
