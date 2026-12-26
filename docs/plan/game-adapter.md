@@ -132,6 +132,7 @@ hints, and which swap chain the present hook targets.
 | `clancy` | `<clancy-root>\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\clancy\mods`; argv `run <game_exe> --execute --console <c>` | Mods load before the image is mapped. With `CLANCY_HOST_NAME` the main module goes by another file name, in the same folder, while they do; detection goes by the folder. Swap chain from `CreateSwapChainForHwnd` on the graphics queue, possibly a Streamline, XeSS or FSR proxy (`clancy-larp/crates/clancy-gpu/src/host.rs:18983-19004`) | innermost | Supported; game not run |
 | `victory-bogdy` | `BOGDY_MODS_DIR` or `%LOCALAPPDATA%\SixM\mods\victory-bogdy`, `<exe-dir>\mods`; argv `run <game_exe> --execute --console series-x` | Mods load before the image is mapped (`victory-bogdy-engine/apps/bogdy/src/main.rs:459-464`). Swap chain from `CreateSwapChainForHwnd` on the graphics queue, possibly XeSS or an FSR proxy (`victory-bogdy-engine/crates/bogdy-gpu/src/host.rs:19575-19595`) | innermost | Supported; game not run |
 | `kelvaroq` | `%LOCALAPPDATA%\Kelvaroq\mods`, only the files `KELVAROQ_MODS` names; argv `play --console <c> -- <game_exe>` | Mods load after the image is mapped, bound and hooked (`kelvaroq/engine/apps/kelvaroq-engine/src/run.rs:164-260`). Swap chain from `CreateSwapChainForHwnd` on a present queue of its own (`kelvaroq/engine/crates/kelvaroq-gpu/src/host/present_queue/mod.rs:43`); the splash screen has a composition swap chain, which is not ours. Pads may be read with `XInputGetStateEx` | innermost | Supported; game not run |
+| `larp-more-better` | `<exe-dir>\..\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\larp\mods`; no argv | Since 0.9.0 the game is the main program, converted on the computer of the player (§6). Mods load on the main thread, right before the code of the game runs. The swap chain may be the XeSS-FG or FSR-FG proxy, or be on a present queue of its own | innermost, fallback outermost per backend | Supported; game not run |
 | `victory` | none in the inspected release (`victory.exe`, `victory 0.6.0` / ReVIctory v0.6.0): no mods loader and no `mods` path; V1.3/V1.4 (`victory-amd.exe`) not inspected (`to measure`); source also refuses host DLLs outside System32 (`victory-hle/src/host.rs:103`, `:133`) | Not on the MVP path; detected, unsupported for the inspected release | innermost | Unsupported for the inspected release (spike 11: no loader in `victory 0.6.0`; V1.3/V1.4 `to measure`; R12 carried to M10-004) |
 
 Rules the profile encodes:
@@ -256,6 +257,15 @@ on-disk original's hash on every layer and across ASLR, and `cargo xtask build-i
 reproduce it from the `.exe` file. `identity::tests::headers_hash_ignores_loader_and_prepare_patches` covers the masked fields and
 `identity::tests::headers_hash_covers_the_section_table` keeps the rest of the header block
 covered.
+
+**A game made into a program (Larp More Better 0.9.0, #584; read in its sources, not run).** Its converter
+(`tools/scarlett-gut/src/patcher.rs`, `pe.rs`) appends up to five sections with names in `.nv` behind those of the game,
+adds them to `NumberOfSections` and `SizeOfImage`, and points the exception directory at a copy with more entries in
+`.nvpd`. The other fields it changes are among the seven above. `undo_conversion` takes exactly that back before the
+hash: the added section headers go, `SizeOfImage` is the end of the last section of the game, and the exception directory
+is its `.pdata` section. So the rule stands: the hash is that of the original or the build is refused. To measure: that
+the size of the original directory is the `VirtualSize` of `.pdata`. If it is not, the client refuses the build and does
+nothing.
 
 `cargo xtask build-id <path to game_scarlett_master.exe>` computes the same id offline on a
 developer machine, so a new build file can be prepared before the game runs under a layer.

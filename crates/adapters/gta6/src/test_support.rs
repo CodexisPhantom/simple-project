@@ -69,7 +69,8 @@ impl TestPe {
         pe
     }
 
-    fn write_section(&mut self, index: usize, name: &str, va: u32, size: u32) {
+    /// Write a section header; the count of them stays as it is.
+    pub fn write_section(&mut self, index: usize, name: &str, va: u32, size: u32) {
         let offset = SECTION_TABLE_OFFSET + index * 40;
         let name_bytes = name.as_bytes();
         self.bytes[offset..offset + name_bytes.len()].copy_from_slice(name_bytes);
