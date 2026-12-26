@@ -5185,14 +5185,17 @@ name = "sixm-client"
 version = "0.1.0"
 dependencies = [
  "semver",
+ "serde_json",
  "sixm-client-core",
  "sixm-common",
  "sixm-game-api",
+ "sixm-gta6",
  "sixm-host",
  "sixm-layers",
  "sixm-net",
  "sixm-proto",
  "sixm-telemetry",
+ "toml",
  "tracing",
  "windows-sys 0.52.0",
 ]
