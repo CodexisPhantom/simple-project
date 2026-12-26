@@ -131,7 +131,8 @@ async fn serve(
     }
 }
 
-/// Logs every metric at a fixed period, forever.
+/// Logs every metric at a fixed period, forever. Only for who asks for it: it is a very long line, and
+/// the console shows the same with `metrics`.
 async fn log_metrics(registry: &Registry) {
     let mut samples = Vec::new();
     let mut period = tokio::time::interval(METRICS_PERIOD);
@@ -140,7 +141,7 @@ async fn log_metrics(registry: &Registry) {
     loop {
         period.tick().await;
         registry.snapshot(&mut samples);
-        tracing::info!("{}", export::log_line(&samples));
+        tracing::debug!("{}", export::log_line(&samples));
     }
 }
 

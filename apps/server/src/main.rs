@@ -112,7 +112,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    tracing::info!(
+    tracing::debug!(
         path = %path.display(),
         convars = server_config.convars.len(),
         resources = server_config.resources.len(),

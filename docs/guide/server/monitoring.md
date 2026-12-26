@@ -18,7 +18,8 @@ In the [console](admin.md#console-commands):
 - `perf` shows what each part of a tick cost since the last look.
 - `resmon` shows what each resource costs.
 
-The server also writes its numbers to the log every 5 seconds, in lines with `event="metrics"`.
+The log has only what matters: who joins and leaves, warnings and errors. To have the numbers in it too, every
+5 seconds in a long line with `event="metrics"`, set `SIXM_LOG=info,sixm_server::listen=debug`.
 
 There is no web page or network port for these numbers on a game server.
 

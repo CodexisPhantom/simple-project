@@ -567,7 +567,8 @@ One snapshot type, five writers:
    the bot read. Off the game thread (the host's sampler thread). The window over which the
    histograms' p50/p99 are computed is the same interval, which is the mechanism
    [performance.md](performance.md) B1 calls "logged every 10 s": one knob, set it to 10 000 for
-   that window. The client does so with `metrics::Window`; the line of the server still has its
+   that window. The server logs it at `debug`, so an operator does not see it unless asked; the soak
+   test asks for it. The client does so with `metrics::Window`; the line of the server still has its
    histograms since the start, which the soak test reads.
 2. **Dev overlay.** `SIXM_OVERLAY=1`, developer builds only. `egui` in `sixm-host`, drawn in our
    present-hook composite pass after frame generation

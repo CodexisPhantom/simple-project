@@ -166,6 +166,8 @@ fn play(options: &Options, server: &Path, bot: &Path) -> Result<Evidence> {
         .arg("--config")
         .arg(&config)
         .env("SIXM_LOG_DIR", out.join("logs"))
+        // The judge reads the metrics line, which is not in the log by default.
+        .env("SIXM_LOG", "info,sixm_net=warn,sixm_server::listen=debug")
         // The console stays open as long as this process has the other end.
         .stdin(Stdio::piped());
     let mut server = Process::start(out, "server", &mut server)?;
