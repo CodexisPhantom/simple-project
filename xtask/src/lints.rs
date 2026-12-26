@@ -21,10 +21,14 @@ struct Allowed {
     reason: &'static str,
 }
 
-const ALLOWED: [Allowed; 7] = [
+const ALLOWED: [Allowed; 8] = [
     Allowed {
         path: "crates/core/telemetry",
         reason: "it has the clock that everything else uses",
+    },
+    Allowed {
+        path: "crates/core/thread-time",
+        reason: "below the clock: it measures the rate that turns cycles into microseconds",
     },
     Allowed {
         path: "crates/core/common/src/logging",
