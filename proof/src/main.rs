@@ -22,6 +22,7 @@ const PIXELS: u32 = WIDTH * HEIGHT;
 const COUNTER_AT: usize = 1024;
 const STOP_AT: usize = 2048;
 const ADDS: u64 = 20_000_000;
+#[cfg(target_os = "linux")]
 const RUN: Duration = Duration::from_secs(10);
 
 /// Maps the whole file for reading and writing. It stays mapped to the end of the process.
@@ -70,7 +71,16 @@ fn map(file: &File, length: usize) -> NonNull<u8> {
     use rustix::mm::{MapFlags, ProtFlags, mmap};
     let prot = ProtFlags::READ | ProtFlags::WRITE;
     // SAFETY: a new mapping, where the system chooses, of a file of this length.
-    let start = unsafe { mmap(std::ptr::null_mut(), length, prot, MapFlags::SHARED, file, 0) };
+    let start = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            length,
+            prot,
+            MapFlags::SHARED,
+            file,
+            0,
+        )
+    };
     NonNull::new(start.expect("mmap").cast()).expect("an address")
 }
 
@@ -106,7 +116,7 @@ fn is_whole(rgba: &[u8], generation: u64) -> bool {
     rgba.as_chunks::<4>().0.iter().all(|it| *it == [r, g, b, a])
 }
 
-fn lines(stream: &TcpStream) -> impl FnMut() -> String {
+fn lines(stream: &TcpStream) -> impl FnMut() -> String + use<> {
     let mut reader = BufReader::new(stream.try_clone().expect("a second handle"));
     move || {
         let mut line = String::new();
@@ -121,6 +131,12 @@ fn client(path: &str, port: u16) {
     stream.set_nodelay(true).expect("no delay");
     let mut line = lines(&stream);
     println!("loopback: connected to 127.0.0.1:{port}");
+    // What says in the log where this side ran: in Steam's container, or plainly under Wine.
+    #[cfg(windows)]
+    println!(
+        "pressure-vessel: {}",
+        std::path::Path::new(r"Z:\run\pressure-vessel").exists()
+    );
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -137,7 +153,8 @@ fn client(path: &str, port: u16) {
     println!("atomics: added {ADDS} in {took:?}");
     writeln!(stream, "added").expect("send");
 
-    let (mut bytes, mut last, mut seen, mut torn, mut backwards) = (Vec::new(), 0, 0u32, 0u32, 0u32);
+    let (mut bytes, mut last, mut seen, mut torn, mut backwards) =
+        (Vec::new(), 0, 0u32, 0u32, 0u32);
     let mut copies = Duration::ZERO;
     while stop(start).load(Ordering::Acquire) == 0 {
         let Some(picture) = reader.latest() else {
@@ -158,7 +175,9 @@ fn client(path: &str, port: u16) {
         torn += u32::from(!is_whole(&bytes, last));
     }
     let mean = copies / seen.max(1);
-    println!("pictures: {seen} read, the last is number {last}, {torn} torn, {backwards} older than the one before, copy {mean:?} each");
+    println!(
+        "pictures: {seen} read, the last is number {last}, {torn} torn, {backwards} older than the one before, copy {mean:?} each"
+    );
     writeln!(stream, "read {seen} {torn} {backwards}").expect("send");
 }
 
@@ -196,7 +215,10 @@ fn host(command: &[String]) {
             break stream;
         }
         let ended = child.try_wait().expect("the child");
-        assert!(ended.is_none() && Instant::now() < end, "no connection: {ended:?}");
+        assert!(
+            ended.is_none() && Instant::now() < end,
+            "no connection: {ended:?}"
+        );
         std::thread::sleep(Duration::from_millis(20));
     };
     stream.set_nonblocking(false).expect("blocking");
@@ -240,7 +262,11 @@ fn host(command: &[String]) {
         .collect();
     println!("pictures: {made} written");
     assert!(status.success(), "{status}");
-    assert_eq!(sum, 2 * ADDS, "adds were lost: the two do not see one memory");
+    assert_eq!(
+        sum,
+        2 * ADDS,
+        "adds were lost: the two do not see one memory"
+    );
     assert!(numbers[0] > 100, "too few pictures to say anything");
     assert_eq!(numbers[1..], [0, 0], "torn or old pictures");
     println!("PASS");

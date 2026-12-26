@@ -1,0 +1,69 @@
+# Throwaway proofs for #538 part 5, never merged: does the Windows client under Wine or Proton reach a
+# native process over the host's loopback, and do both see one file of /dev/shm as the same memory?
+name: proof 538
+on:
+  push:
+    branches: [proof-538-proton]
+  pull_request:
+    paths: ["proof/**", ".github/workflows/proof-538.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: proof (${{ matrix.under }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        under: [wine, proton]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Toolchain
+        run: |
+          rustup show
+          rustup target add x86_64-pc-windows-gnu
+          sudo apt-get update -qq
+          sudo apt-get install -yqq gcc-mingw-w64-x86-64
+      - name: Both programs
+        working-directory: proof
+        run: |
+          cargo build --release --target x86_64-unknown-linux-gnu
+          cargo build --release --target x86_64-pc-windows-gnu
+          cp target/x86_64-unknown-linux-gnu/release/proof target/x86_64-pc-windows-gnu/release/proof.exe ..
+      - name: Both sides native
+        run: ./proof host "$PWD/proof"
+
+      - name: Wine
+        if: matrix.under == 'wine'
+        run: |
+          sudo apt-get install -yqq wine wine64
+          wine --version
+          export WINEDEBUG=-all
+          timeout 300 wineboot --init
+          timeout 600 ./proof host wine "$PWD/proof.exe"
+
+      # Steam's container makes user namespaces, which this runner keeps from programs without an
+      # AppArmor profile. Lifted for this throwaway machine only.
+      - name: Proton, through umu
+        if: matrix.under == 'proton'
+        env:
+          GAMEID: umu-default
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          curl --fail --silent --show-error --location --max-time 300 --output umu.tar \
+            https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/umu-launcher-1.4.4-zipapp.tar
+          echo "eb590691841f7fad3fc3ad8fd5db4ccb87849fe7948e62b28ece7a4ee48cc851 *umu.tar" | sha256sum --check
+          mkdir umu && tar -xf umu.tar -C umu
+          umu=$(find "$PWD/umu" -type f -name umu-run)
+          echo "== first start: umu fetches Proton and Steam's runtime"
+          timeout 1500 "$umu" cmd /c exit > first.log 2>&1 || { tail -50 first.log; exit 1; }
+          grep -i 'proton\|steamrt\|runtime' first.log | head -20 || true
+          cat ~/.local/share/Steam/compatibilitytools.d/*/version || true
+          echo "== the proof"
+          timeout 600 ./proof host "$umu" "$PWD/proof.exe" 2>&1 | tee proof.log
+          grep -q '^pressure-vessel: true' proof.log
