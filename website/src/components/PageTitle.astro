@@ -1,0 +1,38 @@
+---
+import {base} from '../site.mjs';
+
+const {entry, course} = Astro.locals.starlightRoute;
+// Only a page made from a file of docs/ has its text to give.
+const file = entry.filePath?.startsWith('../docs/') ? entry.filePath.slice('../docs/'.length) : undefined;
+---
+
+{course && <p class="lesson-at">Lesson {course.at + 1} of {course.lessons.length}: {course.title}</p>}
+<h1 id="_top">{entry.data.title}</h1>
+{file && (
+  <p class="copy-page print:hidden">
+    <a href={`${base}${file}`} data-copy>View this page as Markdown</a>
+    <span role="status"></span>
+  </p>
+)}
+
+<script>
+  // With scripts the link copies the page; without them it shows the text.
+  for (const link of document.querySelectorAll<HTMLAnchorElement>('a[data-copy]')) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Copy page';
+    const status = link.nextElementSibling!;
+    button.addEventListener('click', async () => {
+      try {
+        const answer = await fetch(link.href);
+        if (!answer.ok) throw new Error(String(answer.status));
+        await navigator.clipboard.writeText(await answer.text());
+        status.textContent = 'Copied as Markdown.';
+      } catch {
+        status.textContent = 'Could not copy. Open the Markdown instead.';
+        button.before(link);
+      }
+    });
+    link.replaceWith(button);
+  }
+</script>

@@ -1,0 +1,15 @@
+---
+import Search from 'virtual:starlight/components/Search';
+import SiteTitle from 'virtual:starlight/components/SiteTitle';
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+import Parts from './Parts.astro';
+---
+
+<div class="top">
+  <SiteTitle />
+  <div class="top-parts"><Parts /></div>
+  <div class="top-end print:hidden">
+    <Search />
+    <div class="top-theme"><ThemeSelect /></div>
+  </div>
+</div>

@@ -1,0 +1,29 @@
+---
+import Pagination from 'virtual:starlight/components/Pagination';
+import {base, repository} from '../site.mjs';
+import Parts from './Parts.astro';
+
+const {course, hasSidebar} = Astro.locals.starlightRoute;
+const lesson = course?.lessons[course.at];
+---
+
+<footer>
+  {lesson && (
+    <div class="lesson-end print:hidden">
+      <button type="button" data-mark={lesson.href} hidden></button>
+    </div>
+  )}
+  <Pagination />
+  <div class="legal">
+    {!hasSidebar && <Parts />}
+    <ul>
+      <li><a href={`${base}legal/acceptable-use/`}>Acceptable use</a></li>
+      <li><a href={`${base}legal/privacy/`}>Privacy</a></li>
+      <li><a href={`${repository}/blob/dev/LICENSE`}>License</a></li>
+    </ul>
+    <p>
+      SixM is source-available under the PolyForm Noncommercial License 1.0.0. Commercial use needs an agreement
+      with the owners.
+    </p>
+  </div>
+</footer>

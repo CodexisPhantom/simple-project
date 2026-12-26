@@ -1,0 +1,32 @@
+---
+import Default from '@astrojs/starlight/components/Sidebar.astro';
+import MobileMenuFooter from 'virtual:starlight/components/MobileMenuFooter';
+import {parts} from '../nav.mjs';
+import {base} from '../site.mjs';
+import Parts from './Parts.astro';
+
+const {course, part} = Astro.locals.starlightRoute;
+---
+
+<div class="side-parts"><Parts /></div>
+
+{course ? (
+  <nav class="course" aria-labelledby="course-title">
+    <p id="course-title" class="course-title">{course.title}: the course</p>
+    <p class="course-progress" data-progress hidden></p>
+    <ol>
+      {course.lessons.map((lesson) => (
+        <li data-lesson={lesson.href}>
+          <a href={lesson.href} aria-current={lesson.isCurrent ? 'page' : undefined}>{lesson.label}</a>
+          <span class="sr-only" data-done hidden>, done</span>
+        </li>
+      ))}
+    </ol>
+    <p class="course-all"><a href={`${base}${parts.find((it) => it.label === part).slug}/`}>Every page of {part}</a></p>
+  </nav>
+  <div class="md:sl-hidden"><MobileMenuFooter /></div>
+) : (
+  <Default><slot /></Default>
+)}
+
+<script src="../progress.js"></script>

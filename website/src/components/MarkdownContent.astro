@@ -1,0 +1,10 @@
+---
+import '@astrojs/starlight/style/markdown.css';
+
+const {course, id} = Astro.locals.starlightRoute;
+const kind = course ? 'lesson' : id.startsWith('api/') ? 'reference' : 'guide';
+---
+
+<div class:list={['sl-markdown-content', kind]}><slot /></div>
+
+<script src="../systems.js"></script>

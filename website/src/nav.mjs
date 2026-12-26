@@ -25,6 +25,7 @@ export const sidebar = [
   ]),
   group('Play', [
     overview('guide/players'),
+    page('guide/players/quick-start'),
     group('Get set up', [
       page('guide/players/install'),
       page('guide/players/setup'),
@@ -50,6 +51,7 @@ export const sidebar = [
       page('guide/server/network'),
     ]),
     group('Set it up', [
+      page('guide/server/common-changes'),
       page('guide/server/accounts'),
       page('guide/server/resources'),
       page('guide/server/admin'),
@@ -74,13 +76,19 @@ export const sidebar = [
   ]),
   group('Make resources', [
     overview('guide/resource-developer-guide'),
-    group('Learn', [page('guide/resources/getting-started')]),
+    group('Learn', [
+      page('guide/resources/getting-started'),
+      page('guide/resources/first-resource'),
+      page('guide/resources/how-resources-work'),
+      page('guide/resources/coming-from-fivem'),
+    ]),
     group('Write', [
       page('guide/resources/manifest'),
       page('guide/resources/scripts'),
       page('guide/resources/events'),
       page('guide/resources/permissions'),
       page('guide/resources/page'),
+      page('guide/resources/cookbook'),
     ]),
     group('Check and ship', [page('guide/resources/testing'), page('guide/resources/shipping')]),
     see('api', 'Script API'),
