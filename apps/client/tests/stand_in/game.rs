@@ -188,7 +188,7 @@ impl World {
             }
             "GET_PED_DESIRED_MOVE_BLEND_RATIO" => back(&[number(1.0)]),
             "GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS" => back(&[3]),
-            "HAS_MODEL_LOADED" => back(&[1]),
+            "HAS_MODEL_LOADED" | "HAS_COLLISION_LOADED_AROUND_ENTITY" => back(&[1]),
             "SET_ENTITY_COORDS_NO_OFFSET" => {
                 if let Some(entity) = entity {
                     entity.position = floats(arg(2), arg(3));
