@@ -528,6 +528,7 @@ fn every_screen_can_be_drawn() {
     app.set_waits(Waits {
         folder: true,
         copies: true,
+        saves: true,
         report: true,
         sending: true,
         writing: false,

@@ -1165,11 +1165,13 @@ echo "$@ ${SIXM_LAUNCH-}" > called; while [ -e called ]; do sleep 0.02; done"#;
 /// saves is there all the same, because it comes before the start.
 #[test]
 fn the_saves_are_copied_before_a_start_and_put_back_after_the_question() {
+    use crate::screens::tests::{BIG, scroll, shoot};
+
     let folder = folder("saves");
     let root = folder.join("clancy");
     fs::create_dir_all(root.join("bin")).expect("folders");
     fs::write(root.join("bin/clancy.exe"), "").expect("a file");
-    let (app, _window) = open();
+    let (app, window) = open();
     let shell = Shell::new(&app, places(&folder));
     shell.look_into(root.clone());
     shell.finish_jobs();
@@ -1202,9 +1204,16 @@ fn the_saves_are_copied_before_a_start_and_put_back_after_the_question() {
     app.invoke_visited(Screen::Settings);
     let copy = app.get_saves().copies.row_data(0).expect("a copy");
 
+    app.set_screen(Screen::Settings);
+    // The dialog that says that this program did not start.
+    app.set_trouble(Trouble::default());
+    scroll(&window, 600.0, 400.0, -300.0);
+    shoot(&window, "saves-settings", BIG);
+
     fs::write(&save, "ruined").expect("a file");
     let asked = ask(copy.name.clone());
     assert_eq!(asked.question, Question::PutBack);
+    shoot(&window, "saves-question", BIG);
     assert_eq!(fs::read_to_string(&save).expect("a file"), "ruined");
     app.invoke_agreed(asked);
     shell.finish_jobs();
@@ -1217,10 +1226,13 @@ fn the_saves_are_copied_before_a_start_and_put_back_after_the_question() {
     let asked = ask(copy.name);
     assert_eq!(asked.question, Question::PutBackElsewhere);
     assert!(asked.subject.contains("7952987A"), "{}", asked.subject);
+    shoot(&window, "saves-question-elsewhere", BIG);
+    app.set_ask(Ask::default());
 
     // Not found: the player is told before the start, and decides.
     fs::remove_file(folder.join("Games/MicrosoftGame.config")).expect("gone");
     assert_eq!(go(), Problem::NoSaves);
+    shoot(&window, "saves-not-copied", BIG);
     app.invoke_retry();
     shell.finish_jobs();
     assert_eq!(app.get_trouble().problem, Problem::NotStarted);

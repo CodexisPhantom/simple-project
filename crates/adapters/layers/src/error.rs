@@ -96,13 +96,13 @@ pub enum Error {
         reason: String,
     },
     /// Without it nobody can say which saves are the ones of this game.
-    #[error("no `MicrosoftGame.config` with a title id in `{0}`")]
+    #[error("no MicrosoftGame.config with a title id in {0}")]
     NoTitleId(PathBuf),
     /// Something writes them right now.
-    #[error("the saves in `{0}` changed while they were copied, twice")]
+    #[error("the saves in {0} changed while they were copied, twice")]
     SavesChanged(PathBuf),
     /// A copy holds no links, so putting it back would lose this one.
-    #[error("`{0}` holds a link, so nothing was changed")]
+    #[error("{0} holds a link, so nothing was changed")]
     SavesLink(PathBuf),
     /// The client of this layer is not built for the processor.
     #[error("the client for PengVIn is for x86-64 processors, this computer has {0}")]

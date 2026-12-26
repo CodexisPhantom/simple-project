@@ -346,7 +346,7 @@ impl Shell {
         let (own, data) = (self.places.data.clone(), self.client_data());
         let session = self.state().session.clone();
         let (ask, has_services) = (self.places.ask, self.services.is_some());
-        let copies = self.copies_folder();
+        let store = self.copies_folder();
         let wanted = goal.clone();
         let job = move || -> Result<Ready, Stop> {
             if !goal.warned.contains(&Problem::ModsOff)
@@ -399,7 +399,7 @@ impl Shell {
             // While nothing runs: what the game may change is copied first.
             let found = saves::find(profile, &root, &game, &environment);
             let kept = found.and_then(|found| {
-                let kept = found.map(|it| saves::copy(&it, &copies, SystemTime::now()));
+                let kept = found.map(|it| saves::copy(&it, &store, SystemTime::now()));
                 kept.transpose().map(drop)
             });
             if let Err(error) = kept {
