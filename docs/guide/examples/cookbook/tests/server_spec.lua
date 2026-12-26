@@ -18,7 +18,7 @@ Test("the message of the day is shared", function()
 end)
 
 Test("the announcement comes after its time", function()
-    Wait(5 * 60 * 1000)
+    Wait(50 * 1000)
 end)
 
 -- Last, because the one player of the test is gone afterwards.

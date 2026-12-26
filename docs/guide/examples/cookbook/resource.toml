@@ -16,7 +16,7 @@ server_scripts = [
 ]
 
 capabilities = [
-    "convar.read", "kvp.read", "kvp.write", "net.trigger", "players.admin", "players.read",
+    "kvp.read", "kvp.write", "net.trigger", "players.admin", "players.read",
     "statebag.read", "statebag.write",
 ]
 

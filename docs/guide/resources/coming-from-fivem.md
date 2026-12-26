@@ -56,16 +56,23 @@ Scripts are [Luau](https://luau.org), not Lua 5.4. Most code runs as it is. Thes
 ## The game
 
 Client scripts reach the game through [typed functions](../../api/entities.md), such as `GetEntityCoords`, not through
-natives. `InvokeNative` exists behind the capability `game.native`. A vehicle or person that a client script makes is
-seen by that player only. One that everybody sees is made by a server script. There are no objects or props.
+natives. A vehicle or person that a client script makes is seen by that player only. There are no objects or props.
 
 Stored values (`SetResourceKvp`) and state bags keep their names. A resource reads only its own stored values, and only
 on the server.
 
+## Not there yet
+
+The [script API](../../api/README.md) lists some functions that answer `this host does not serve` today:
+
+- every convar function, such as `GetConvar`,
+- on a server, every function that reads or makes a vehicle or person,
+- in a client script, `GetPlayers` and the other player functions, and `InvokeNative`.
+
 ## The server
 
 `server.cfg` keeps `ensure`, `start`, `stop`, `restart`, `set`, `setr`, `add_ace` and `add_principal`, and adds `grant`
-and `revoke`. A line that the server does not know stops the start. [All lines](../server/settings.md#servercfg).
+and `revoke`. Scripts cannot read what `set` and `setr` say yet. A line that the server does not know stops the start. [All lines](../server/settings.md#servercfg).
 
 There is no license key and no list you have to be on.
 

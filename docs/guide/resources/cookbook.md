@@ -3,7 +3,8 @@
 Short scripts for common jobs. They are one resource, [examples/cookbook](../examples/cookbook/): take the folder, or
 only the file you need. Its tests run each recipe.
 
-Two recipes use restricted commands, and one removes players. On a real server its owner grants that in `server.cfg`:
+Two recipes use restricted commands, and one removes players, so `sixm dev cookbook` alone does not start it. Make a
+folder for a server, put the resource into its `resources/` folder, and write this `server.cfg` beside that:
 
 ```cfg
 grant cookbook command.motd
@@ -11,6 +12,8 @@ grant cookbook command.boot
 grant cookbook players.admin
 ensure cookbook
 ```
+
+`sixm dev <folder>` then runs it. Type `online` in its console.
 
 ## The manifest
 
@@ -35,7 +38,7 @@ server_scripts = [
 ]
 
 capabilities = [
-    "convar.read", "kvp.read", "kvp.write", "net.trigger", "players.admin", "players.read",
+    "kvp.read", "kvp.write", "net.trigger", "players.admin", "players.read",
     "statebag.read", "statebag.write",
 ]
 
@@ -124,16 +127,16 @@ end)
 
 ## Say something every few minutes
 
-The owner of the server chooses how often, with `set cookbook_minutes 10`.
+Change the number in the file to say it more or less often: `300` is every five minutes. A test cannot wait
+more than a minute, so the example uses 45 seconds.
 
 ```lua title="cookbook/server/announce.lua"
--- Tells everybody something every few minutes. The server owner sets the number in server.cfg:
--- `set cookbook_minutes 10`.
-local minutes = GetConvarInt("cookbook_minutes", 5)
+-- Tells everybody something again and again.
+local seconds = 45
 
 CreateThread(function()
     while true do
-        Wait(minutes * 60 * 1000)
+        Wait(seconds * 1000)
         TriggerClientEvent("cookbook:notice", nil, { text = "Read the rules: example.net/rules" })
     end
 end)
