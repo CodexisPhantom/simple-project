@@ -25,7 +25,8 @@ name it when you ask for help. Only the people who run SixM can read the report,
 ## What is in a report
 
 The logs of SixM, its last status, your settings, and facts about your computer such as the system, the layer and its
-folders. Names, addresses and tickets are taken out of the texts.
+folders, the graphics card, its driver and when that driver last stopped responding. When you run a server on the same
+computer, its log is in it too. Names, addresses and tickets are taken out of the texts.
 
 Unless you have switched it off in [Settings](settings.md), the log of your layer is in it too: what the layer printed
 during the last three starts from SixM, and the log that it writes itself. The launcher keeps what a layer prints in

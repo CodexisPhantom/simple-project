@@ -24,12 +24,13 @@ use sixm_ui::{
     PixelSize, TextureToken, UvRect,
 };
 use windows::Win32::Foundation::{E_FAIL, HWND};
-use windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue;
+use windows::Win32::Graphics::Direct3D12::{ID3D12CommandQueue, ID3D12Device};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS,
-    DXGI_PRESENT_TEST, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FULLSCREEN_DESC, IDXGIFactory2,
-    IDXGIObject, IDXGISwapChain1, IDXGISwapChain3,
+    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_ERROR_DEVICE_REMOVED,
+    DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS, DXGI_PRESENT_TEST,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FULLSCREEN_DESC, IDXGIFactory2, IDXGIObject,
+    IDXGISwapChain1, IDXGISwapChain3,
 };
 use windows::core::{HRESULT, IUnknown, Interface};
 
@@ -619,6 +620,29 @@ fn attempt_composite(
     }
 }
 
+/// Says once that the game lost the graphics card, and passes the result of its present on. The driver
+/// resets a card that hangs, and the game ends without a crash that SixM could record.
+fn presented(swap_chain: *mut std::ffi::c_void, result: HRESULT) -> HRESULT {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let is_lost = result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET;
+    if is_lost && !SAID.swap(true, Ordering::Relaxed) {
+        // SAFETY: the hook is called on a live swap chain; the borrow does not release it.
+        let chain = unsafe { IUnknown::from_raw_borrowed(&swap_chain) }
+            .and_then(|it| it.cast::<IDXGISwapChain1>().ok());
+        // SAFETY: the swap chain is live.
+        let device = chain.and_then(|it| unsafe { it.GetDevice::<ID3D12Device>() }.ok());
+        // SAFETY: the device is live, also when it is removed.
+        let reason = device.and_then(|it| unsafe { it.GetDeviceRemovedReason() }.err());
+        tracing::error!(
+            ?result,
+            ?reason,
+            sixm_was_drawing = has_content(),
+            "the game lost the graphics card"
+        );
+    }
+    result
+}
+
 unsafe extern "system" fn present_hook(
     this: *mut std::ffi::c_void,
     sync_interval: u32,
@@ -646,12 +670,12 @@ unsafe extern "system" fn present_hook(
         // SAFETY: forwarding the original ABI arguments unchanged; a probe,
         // hidden overlay, auxiliary or unknown swap chain draws nothing and
         // is not counted.
-        return unsafe { original(this, sync_interval, flags) };
+        return presented(this, unsafe { original(this, sync_interval, flags) });
     };
     metrics::schedule_flush();
     let _ = attempt_overlay(this, state);
     // SAFETY: forwarding the original ABI arguments unchanged.
-    unsafe { original(this, sync_interval, flags) }
+    presented(this, unsafe { original(this, sync_interval, flags) })
 }
 
 unsafe extern "system" fn present1_hook(
@@ -682,7 +706,9 @@ unsafe extern "system" fn present1_hook(
         // SAFETY: forwarding the original ABI arguments unchanged; a probe,
         // hidden overlay, auxiliary or unknown swap chain draws nothing and
         // is not counted.
-        return unsafe { original(this, sync_interval, flags, parameters) };
+        return presented(this, unsafe {
+            original(this, sync_interval, flags, parameters)
+        });
     };
     metrics::schedule_flush();
     let drew = attempt_overlay(this, state);
@@ -690,7 +716,9 @@ unsafe extern "system" fn present1_hook(
     let own = whole_frame(drew, unsafe { parameters.as_ref() });
     let parameters = own.as_ref().map_or(parameters, std::ptr::from_ref);
     // SAFETY: the caller's arguments, or parameters that live until the call returns.
-    unsafe { original(this, sync_interval, flags, parameters) }
+    presented(this, unsafe {
+        original(this, sync_interval, flags, parameters)
+    })
 }
 
 fn buffer_size(swap_chain: *mut std::ffi::c_void) -> Option<PixelSize> {

@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(windows)]
+use std::process::Stdio;
 use std::rc::Rc;
 use std::sync::PoisonError;
 use std::time::SystemTime;
@@ -210,10 +212,13 @@ impl Shell {
     }
 
     fn prepare_report(self: &Rc<Self>) {
-        let request = self.report_request();
+        let mut request = self.report_request();
         self.app().set_report_written("".into());
         self.app().set_report_sent("".into());
-        let job = move || report::collect(&request, SystemTime::now(), report::CAPS);
+        let job = move || {
+            request.machine += &graphics();
+            report::collect(&request, SystemTime::now(), report::CAPS)
+        };
         self.wait(|it| it.report = true);
         self.work(job, |shell, report| {
             shell.wait(|it| it.report = false);
@@ -404,4 +409,35 @@ fn newest_log(client: &Path, own: &Path) -> io::Result<String> {
     // The last lines are in the last few kilobytes, whatever the size of the file.
     let end = &text[text.len().saturating_sub(16 * 1024)..];
     Ok(diagnostics::tail(&String::from_utf8_lossy(end), LINES))
+}
+
+/// The version of Windows, the graphics cards with their drivers, and when a driver last stopped
+/// responding: a game that loses the card this way leaves no crash of its own.
+#[cfg(windows)]
+fn graphics() -> String {
+    const ASK: &str = "\
+        Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 5 | \
+            ForEach-Object { \"windows: $($_.Version)\" }; \
+        Get-CimInstance Win32_VideoController -OperationTimeoutSec 5 | \
+            ForEach-Object { \"graphics: $($_.Name), driver $($_.DriverVersion)\" }; \
+        Get-WinEvent -MaxEvents 5 -FilterHashtable @{ LogName = 'System'; ProviderName = 'Display'; \
+            Id = 4101; StartTime = (Get-Date).AddDays(-7) } | \
+            ForEach-Object { \"driver stopped responding: $($_.TimeCreated.ToUniversalTime().ToString('u'))\" }";
+    // By its full path, as every program that the launcher starts (launcher.md §5).
+    let root = env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let shell = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut command = Command::new(shell);
+    command.args(["-NoProfile", "-NonInteractive", "-Command", ASK]);
+    command.stdin(Stdio::null());
+    super::trip::hide_console(&mut command);
+    match command.output() {
+        // What it could not find out is not in there; the rest is worth having.
+        Ok(said) => String::from_utf8_lossy(&said.stdout).into_owned(),
+        Err(error) => format!("graphics: unknown, {error}\n"),
+    }
+}
+
+#[cfg(not(windows))]
+fn graphics() -> String {
+    String::new()
 }
