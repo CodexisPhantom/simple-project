@@ -7,8 +7,8 @@ use std::net::TcpStream;
 use std::process::Command;
 use std::time::Duration;
 
-use common::Server;
 use common::client::Client;
+use common::{Server, write};
 use sixm_security::services::info;
 use sixm_security::{Accounts, ServerIdentity};
 
@@ -69,6 +69,29 @@ async fn anybody_may_ask_what_the_server_is() {
         let page = answer(&address, request);
         assert!(page.starts_with(&format!("HTTP/1.1 {status} ")), "{page}");
     }
+}
+
+#[test]
+fn it_says_whether_anything_installed_has_a_page() {
+    let mut server = Server::with("info-pages", |folder| write(folder, "db", "", ""));
+    let address: std::net::SocketAddr = server.address().parse().expect("an address");
+    server.logs("says what this server is");
+    let address = sixm_security::ServerAddress::new(&address.ip().to_string(), address.port());
+    let address = address.expect("a server");
+    let pages = || {
+        let said = info::ask(&address, Duration::from_secs(10));
+        said.expect("an answer").pages
+    };
+    assert_eq!(pages(), Some(false));
+
+    // Added while the server runs, and not started: the next command reads it.
+    let page = "ui_page = \"ui/index.html\"";
+    write(&server.folder, "hud", page, "");
+    let ui = server.folder.join("resources/hud/ui");
+    std::fs::create_dir_all(&ui).expect("a folder");
+    std::fs::write(ui.join("index.html"), "<p>hud</p>").expect("a page");
+    server.answers("stop hud", "`hud` does not run");
+    assert_eq!(pages(), Some(true));
 }
 
 #[test]

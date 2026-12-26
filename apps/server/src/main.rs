@@ -274,6 +274,7 @@ fn main() -> ExitCode {
     let fingerprint = identity.public_key().fingerprint();
     println!("server fingerprint: sha256:{fingerprint}");
 
+    let has_pages = resources.has_pages();
     let game = Game {
         world,
         environment,
@@ -291,7 +292,7 @@ fn main() -> ExitCode {
             Arc::clone(&registry),
         )
     });
-    let info = sections.server.public_info.then_some(info);
+    let info = sections.server.public_info.then_some((info, has_pages));
     let served = SimThread::spawn(game, sim_metrics, recorder.clone())
         .map_err(NetError::from)
         .and_then(|sim| {
@@ -337,6 +338,8 @@ fn describe(sections: &ServerSections, identity: &ServerIdentity) -> ServerInfo 
         protocol: encode_version(PROTOCOL),
         game_build: sections.net.game_build.clone().filter(|_| checked),
         server_key: URL_SAFE_NO_PAD.encode(identity.public_key().as_bytes()),
+        // Filled in when somebody asks: it changes while the server runs.
+        pages: None,
     }
 }
 

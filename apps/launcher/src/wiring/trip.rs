@@ -32,7 +32,7 @@ use slint::TimerMode;
 
 use super::diagnostics::status_file;
 use super::layer_log;
-use super::update::{Done, Heard};
+use super::update::{Done, Heard, PAGES, Update};
 use super::{Shell, connect, error_text};
 use crate::screens::{diagnostics, progress};
 use crate::ui::{Ask, LayerState, Leg, Notice, Problem, Question, Screen, Trip};
@@ -55,6 +55,8 @@ pub(super) struct Goal {
     accounts: Option<Accounts>,
     /// What the user knows of and wants to start with anyway.
     pub warned: Vec<Problem>,
+    /// What the server said on the way, once it was asked: it is not asked again.
+    said: Option<Option<ServerInfo>>,
     /// When the button was pressed.
     pressed: Instant,
 }
@@ -128,6 +130,7 @@ impl Shell {
             target,
             origin,
             warned: Vec::new(),
+            said: None,
             pressed: Instant::now(),
         });
     }
@@ -240,19 +243,51 @@ impl Shell {
             && (self.state().goal.as_ref()).is_some_and(|it| it.pressed == goal.pressed)
     }
 
-    /// Gets a client if there is none, and what is newer, before the start.
+    /// Gets a client if there is none, and what is newer, before the start. And the browser bundle,
+    /// unless the server says that it has no pages (launcher.md §8).
     fn renew(self: &Rc<Self>, goal: Goal) {
+        let Some(mut update) = self.next_update() else {
+            return self.prepare(goal);
+        };
         // Pages are for later when the user wants to start without them.
-        let is_broken = !goal.warned.contains(&Problem::NoPages)
-            && CefStatus::read(&self.places.data).is_some();
+        if goal.warned.contains(&Problem::NoPages) {
+            update.pages = Some(false);
+        } else if update.takes_bundle() && !update.has_bundle() {
+            return self.ask_for_pages(goal, update);
+        }
+        self.get_files(goal, update);
+    }
+
+    /// Only a clear "no pages" keeps the bundle from being fetched. What is fetched comes from the
+    /// signed manifest, whatever the server says.
+    fn ask_for_pages(self: &Rc<Self>, mut goal: Goal, mut update: Update) {
+        let ask = self.places.ask;
+        let wanted = goal.clone();
+        self.work(
+            move || {
+                let said = ask(&goal.target);
+                update.pages = Some(said.as_ref().and_then(|it| it.pages) != Some(false));
+                goal.said = Some(said);
+                (goal, update)
+            },
+            move |shell, (goal, update)| {
+                if shell.is_wanted(&wanted) {
+                    shell.get_files(goal, update);
+                }
+            },
+        );
+    }
+
+    fn get_files(self: &Rc<Self>, goal: Goal, update: Update) {
+        let wants_pages = update.pages == Some(true);
         let is_old = {
             let known = &self.state().known;
             known.client.is_none() || known.offered.is_some() && known.offered != known.client
         };
-        let update = (is_broken || is_old).then(|| self.next_update()).flatten();
-        let Some(update) = update else {
+        if !(wants_pages || is_old) {
             return self.prepare(goal);
-        };
+        }
+        let is_broken = CefStatus::read(&self.places.data).is_some();
         let wanted = goal.clone();
         let mut done = Done::default();
         self.work_reporting(
@@ -268,6 +303,7 @@ impl Shell {
                 is_wanted
             },
             move |shell, (result, done, channel)| {
+                let is_without_pages = (is_broken || done.pages_due) && done.cef.is_none();
                 shell.updated(channel, done);
                 if !shell.is_wanted(&goal) {
                     return;
@@ -279,7 +315,7 @@ impl Shell {
                 let has_client = shell.state().known.client.is_some();
                 match result {
                     Err(error) if !has_client => shell.stop(Stop::Failed(error)),
-                    Err(error) if is_broken => {
+                    Err(error) if wants_pages && is_without_pages => {
                         let why = error.to_string();
                         shell.stop(Stop::Said(Problem::NoPages, String::new(), why));
                     }
@@ -722,6 +758,11 @@ impl Shell {
     /// already cannot be cancelled any more.
     pub(super) fn turn_back(&self) {
         self.end_journey();
+        // Whoever does not want the browser bundle can still play, without the pages.
+        let app = self.app();
+        if app.get_is_travelling() && app.get_trip().file.starts_with(PAGES) {
+            return self.stop(Stop::Said(Problem::NoPages, String::new(), String::new()));
+        }
         self.arrive_home();
     }
 
@@ -795,7 +836,7 @@ fn way_in(
 ) -> Result<Option<(Key, Ticket)>, Stop> {
     let said = match goal.accounts {
         Some(_) => None,
-        None => ask(&goal.target),
+        None => goal.said.clone().unwrap_or_else(|| ask(&goal.target)),
     };
     let accounts = goal.accounts.or(said.as_ref().map(|it| it.accounts));
     if accounts == Some(Accounts::Off) {

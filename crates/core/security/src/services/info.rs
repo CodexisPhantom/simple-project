@@ -45,6 +45,10 @@ pub struct ServerInfo {
     /// The identity key, in unpadded base64url. Nothing vouches for it here: it only says which
     /// server a join ticket is for, and the connection shows whether that server has the key.
     pub server_key: String,
+    /// Whether anything installed on it has a page. A launcher gets the browser before it joins,
+    /// unless this says no. `None` from a server that does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<bool>,
 }
 
 /// Whether `text` is something to read on one line, of at most `most` characters.
@@ -121,6 +125,15 @@ mod tests {
     use crate::Accounts;
 
     #[test]
+    fn a_server_that_does_not_speak_of_pages_is_understood() {
+        let old = r#"{"name":"n","description":"","region":"eu","tags":[],"players_online":0,
+            "max_players":1,"accounts":"off","version":"0.1.0","protocol":1,"game_build":null,
+            "server_key":"AAAA"}"#;
+        let info: ServerInfo = serde_json::from_str(old).expect("an old answer");
+        assert_eq!(info.pages, None);
+    }
+
+    #[test]
     fn texts_that_nobody_could_show_are_named() {
         let good = ServerInfo {
             name: "Los Santos Nights".to_owned(),
@@ -134,6 +147,7 @@ mod tests {
             protocol: 1,
             game_build: None,
             server_key: "AAAA".to_owned(),
+            pages: None,
         };
         assert_eq!((good.problem(), good.key()), (None, None));
         type Change = fn(&mut ServerInfo);

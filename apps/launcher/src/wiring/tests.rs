@@ -778,6 +778,10 @@ fn a_user_who_turns_back_stops_the_download() {
     let halt = Arc::new(Barrier::new(2));
     *server.halt.lock().expect("no panic") = Some(Arc::clone(&halt));
     app.invoke_connect("play.example.net".into());
+    while server.requests() == 0 {
+        shell.look_at_jobs();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     app.invoke_cancel_trip();
     // The first piece is there and the launcher is told of it: it hears, and stops listening.
     halt.wait();
@@ -789,38 +793,149 @@ fn a_user_who_turns_back_stops_the_download() {
     assert!(!app.get_is_travelling());
 }
 
-#[test]
-fn a_broken_bundle_is_repaired_or_left_out() {
-    let folder = folder("pages");
-    let (app, _window) = open();
+/// For where there is no bundle to ask about.
+#[cfg(unix)]
+fn no_question(_: &ConnectTarget) -> Option<ServerInfo> {
+    panic!("a server is asked about its pages")
+}
+
+/// `none.example` says that it has no pages, `pages.example` that it has some. The others say
+/// nothing, as an old server does.
+fn says_pages(target: &ConnectTarget) -> Option<ServerInfo> {
+    let pages = match &*target.host() {
+        "none.example" => false,
+        "pages.example" => true,
+        _ => return None,
+    };
+    let said = serde_json::json!({
+        "name": "Nights", "description": "", "region": "eu", "tags": [], "players_online": 0,
+        "max_players": 1, "accounts": "off", "version": "0.1.0", "protocol": 1,
+        "game_build": null, "server_key": "AAAA", "pages": pages,
+    });
+    serde_json::from_value(said).ok()
+}
+
+/// A launcher with its client and the game, whose channel has a browser bundle.
+fn with_bundle(app: &App, folder: &Path) -> (Rc<Shell>, Arc<Server>) {
     let dll = common::dll("SixM", "0.1.0");
     let bundle = server::archive(&[("libcef.dll", b"the browser")]);
     let server = Server::offering(1, ("0.1.0", &dll), Some(("133.0.0", &bundle)));
-    let (shell, server) = with_server(&app, &folder, server);
+    let places = Places {
+        ask: says_pages,
+        ..places(folder)
+    };
+    let (shell, server) = served(app, places, server);
+    shell.look_into(layer(folder));
+    shell.finish_jobs();
+    find_game(app, &shell, folder);
     let file = client(&shell);
     fs::create_dir_all(file.parent().expect("a folder")).expect("folders");
     fs::write(&file, &dll).expect("a file");
     shell.look_at_copies();
     shell.finish_jobs();
-    // Nobody needs the bundle.
-    app.invoke_connect("play.example.net".into());
+    (shell, server)
+}
+
+fn join(app: &App, shell: &Rc<Shell>, address: &str) -> Problem {
+    app.set_trouble(Trouble::default());
+    app.invoke_connect(address.into());
     shell.finish_jobs();
-    assert_eq!(app.get_trouble().problem, STARTED);
+    app.get_trouble().problem
+}
+
+#[test]
+fn the_browser_comes_before_the_first_join_unless_there_are_no_pages() {
+    let folder = folder("pages-first");
+    let (app, _window) = open();
+    let (shell, server) = with_bundle(&app, &folder);
+    let receipt = folder.join("cef/133.0.0/version.txt");
+    assert_eq!(join(&app, &shell, "none.example"), STARTED);
     assert!(!folder.join("cef").exists());
 
+    assert_eq!(join(&app, &shell, "play.example.net"), STARTED);
+    assert!(receipt.is_file());
+    assert_eq!(app.get_cef_version(), "133.0.0");
+    assert!(saved(&folder).cef.installed);
+
+    // Turning back once it is there has nothing to do with pages.
+    app.set_trouble(Trouble::default());
+    app.set_is_travelling(true);
+    app.invoke_cancel_trip();
+    assert_eq!(app.get_trouble().problem, Problem::None);
+
+    // It is whole: not fetched again.
+    let requests = server.requests();
+    assert_eq!(join(&app, &shell, "pages.example"), STARTED);
+    assert_eq!(server.requests(), requests);
+}
+
+#[test]
+fn a_bundle_that_does_not_come_keeps_nobody_out() {
+    let folder = folder("pages-lost");
+    let (app, _window) = open();
+    let (shell, server) = with_bundle(&app, &folder);
+    server.remove("cef-133.0.0.bin");
+    assert_eq!(join(&app, &shell, "pages.example"), Problem::NoPages);
+    app.invoke_retry();
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, STARTED, "without pages");
+    // The next join tries again.
+    assert_eq!(join(&app, &shell, "pages.example"), Problem::NoPages);
+
+    // A channel without a bundle stops no join.
+    server.offer(2, ("0.1.0", &common::dll("SixM", "0.1.0")), None);
+    assert_eq!(join(&app, &shell, "pages.example"), STARTED);
+    assert!(!folder.join("cef").exists());
+}
+
+#[test]
+fn turning_back_from_the_browser_download_offers_to_start_without_it() {
+    let folder = folder("pages-declined");
+    let (app, _window) = open();
+    let (shell, server) = with_bundle(&app, &folder);
+    // More than one piece: it stops on the way, before anything is unpacked.
+    let dll = common::dll("SixM", "0.1.0");
+    server.offer(2, ("0.1.0", &dll), Some(("133.0.0", &vec![7; 4 << 20])));
+    let halt = Arc::new(Barrier::new(2));
+    *server.halt.lock().expect("no panic") = Some(Arc::clone(&halt));
+    app.invoke_connect("play.example.net".into());
+    let started = std::time::Instant::now();
+    while app.get_trip().file != "SixM pages 133.0.0" {
+        assert!(started.elapsed().as_secs() < 20, "never seen: the download");
+        shell.look_at_jobs();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(app.get_trip().can_cancel);
+    app.invoke_cancel_trip();
+    assert!(!app.get_is_travelling());
+    assert_eq!(app.get_trouble().problem, Problem::NoPages);
+    halt.wait();
+    halt.wait();
+    shell.finish_jobs();
+    app.invoke_retry();
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, STARTED, "without pages");
+    assert!(!folder.join("cef").exists());
+}
+
+#[test]
+fn a_broken_bundle_is_repaired_or_left_out() {
+    let folder = folder("pages");
+    let (app, _window) = open();
+    let (shell, server) = with_bundle(&app, &folder);
     let status = folder.join("cef-status.toml");
     fs::write(&status, "state = \"missing\"\nexpected = \"133.0.0\"\n").expect("a file");
+    // A server without pages needs no repair.
+    assert_eq!(join(&app, &shell, "none.example"), STARTED);
+    assert!(status.exists());
+
     server.fail(2);
-    app.invoke_connect("play.example.net".into());
-    shell.finish_jobs();
-    assert_eq!(app.get_trouble().problem, Problem::NoPages);
+    assert_eq!(join(&app, &shell, "play.example.net"), Problem::NoPages);
     app.invoke_retry();
     shell.finish_jobs();
     assert_eq!(app.get_trouble().problem, STARTED, "without pages");
 
-    app.invoke_connect("play.example.net".into());
-    shell.finish_jobs();
-    assert_eq!(app.get_trouble().problem, STARTED);
+    assert_eq!(join(&app, &shell, "play.example.net"), STARTED);
     assert!(folder.join("cef/133.0.0/version.txt").is_file());
     assert!(!status.exists());
     assert_eq!(app.get_cef_version(), "133.0.0");
@@ -968,7 +1083,10 @@ echo "$@ ${SIXM_LAUNCH-}" > called; while [ -e called ]; do sleep 0.02; done"#;
         .environment
         .variables
         .insert("PATH".to_owned(), tools);
-    let shell = Shell::new(&app, places);
+    places.ask = no_question;
+    let dll = common::dll("SixM", "0.1.0");
+    let offered = Server::offering(1, ("0.1.0", &dll), Some(("133.0.0", b"a bundle")));
+    let (shell, _server) = served(&app, places, offered);
     shell.look_into(root.clone());
     shell.finish_jobs();
     let install = shell.in_use().expect("a layer").2.install;
@@ -1031,6 +1149,7 @@ echo "$@ ${SIXM_LAUNCH-}" > called; while [ -e called ]; do sleep 0.02; done"#;
     fs::remove_file(&called).expect("a file");
     wait(&shell, "the end", |app| !app.get_is_travelling());
     assert_eq!(app.get_trouble().problem, Problem::None);
+    assert!(!folder.join("cef").exists() && !data.join("cef").exists());
 }
 
 /// A layer without a Linux version says so, and gets nothing.
@@ -1070,6 +1189,7 @@ fn with_pengvin(app: &App, folder: &Path, script: &str, manifest: &str) -> (Rc<S
     places.environment.local_appdata = PathBuf::new();
     let home = folder.join("home").to_string_lossy().into_owned();
     places.environment.variables.insert("HOME".to_owned(), home);
+    places.ask = no_question;
     let files = [b"a library".to_vec(), b"a helper".to_vec(), manifest.into()];
     let server = Server::default();
     *server.pengvin.lock().expect("no panic") = Some(("0.3.0", files));
