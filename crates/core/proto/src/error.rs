@@ -77,6 +77,14 @@ pub enum Error {
         /// Maximum accepted payload length.
         max: usize,
     },
+    /// The value of a replicated convar exceeded [`crate::limits::MAX_REPLICATED_CONVAR_BYTES`].
+    #[error("convar value is {len} bytes, over the {max}-byte cap")]
+    ConvarValueTooLarge {
+        /// Actual size in bytes.
+        len: usize,
+        /// Maximum accepted size.
+        max: usize,
+    },
     /// A value of a state bag exceeded [`crate::limits::MAX_BAG_VALUE`].
     #[error("state bag value is {len} bytes, over the {max}-byte cap")]
     BagValueTooLarge {

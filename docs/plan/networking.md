@@ -24,7 +24,7 @@ Terms follow `docs/bootstrap/00-context.md` §6: *owner*, *snapshot*, *delta*, *
 
 ## 2. Transport
 
-One QUIC connection per client, `quinn`, ALPN `sixm/0.2` (D16,
+One QUIC connection per client, `quinn`, ALPN `sixm/0.3` (D16,
 [ADR-0016](decisions/0016-base-stack.md)). Everything sits behind `sixm-net`'s `Transport` trait so a
 different transport can replace it. The M9 measurement says it need not:
 
@@ -54,7 +54,7 @@ the limits that M9-010 proposed before there were numbers:
 | State update (client to server, owner upload) | unreliable datagram | 30 Hz | A position is valid for one tick; reliable delivery would queue stale states |
 | Ack | piggybacked on the state update | 30 Hz | Free |
 | Handshake (`Hello`, `Welcome`, `Reject`) | reliable bidirectional stream 0 | once | Must not be lost; the only place a version can be reported readably |
-| Control (`PlayerJoined`, `PlayerLeft`, `EntitySpawned`, `EntityExit`, `SeatRequest`, `SeatRelease`, `SeatGranted`, `SeatDenied`, `OwnershipRevoked`, `TimeSync`, `Environment`, `SpawnFailed`, `EntityCreateRequest`, `EntityCreateDenied`, `ResourceAdvertisement`, `ResourceWantList`, `ResourceTransferFailed`, `ResourceStarted`, `ResourceStopped`, `NetEvent`, `StateBag`) | reliable stream, length-prefixed `bitcode` | event driven | Rare, small, must arrive exactly once. Direction allowlist: §7.8 |
+| Control (`PlayerJoined`, `PlayerLeft`, `EntitySpawned`, `EntityExit`, `SeatRequest`, `SeatRelease`, `SeatGranted`, `SeatDenied`, `OwnershipRevoked`, `TimeSync`, `Environment`, `SpawnFailed`, `EntityCreateRequest`, `EntityCreateDenied`, `ResourceAdvertisement`, `ResourceWantList`, `ResourceTransferFailed`, `ResourceStarted`, `ResourceStopped`, `NetEvent`, `StateBag`, `Convar`) | reliable stream, length-prefixed `bitcode` | event driven | Rare, small, must arrive exactly once. Direction allowlist: §7.8 |
 | Resource files (§4.2) | reliable stream, one per file, ≤ 4 concurrent | join only | Client packages transfer at join ([ADR-0032](decisions/0032-resource-transfer-and-client-cache.md)); banks of bytes with a header, never executed from the stream |
 | Scripting net events (`NetEvent`) | the same reliable stream | ≤ 64/s per client and direction | They must arrive once and in order ([scripting.md](scripting.md) §10.1). The ids they name come with `ResourceStarted` |
 | State bags (`StateBag`) | the same reliable stream | on change, each key at most once per tick; from a client within the 64/s of its net events | The last value counts, and it must arrive ([scripting.md](scripting.md) §10.4) |
@@ -188,7 +188,7 @@ second host, run `--spike-probe <lan-ip>:<port>` as the control, then start a la
 sequenceDiagram
     participant C as Client
     participant S as Server
-    C->>S: QUIC connect, ALPN sixm/0.2
+    C->>S: QUIC connect, ALPN sixm/0.3
     Note over C,S: TLS 1.3 from quinn, server identity owned by security.md
     C->>S: stream 0 Hello, fixed-layout header, no bitcode
     alt protocol, bitcode and build match, capacity free
@@ -756,7 +756,7 @@ a violation, never acted on. Fail closed, no reply.
   entity the client simulates ([scripting.md](scripting.md) §10.4). Everything else
   (`PlayerJoined`, `Welcome`, `Reject`, `SeatGranted`, `SeatDenied`, `OwnershipRevoked`,
   `EntitySpawned`, `EntityExit`, `Environment`, `TimeSync`, `ResourceAdvertisement`,
-  `ResourceStarted`, `ResourceStopped`) is
+  `ResourceStarted`, `ResourceStopped`, `Convar`) is
   server → client only. Resource file streams (§4.2 class 3) are server → client only; a
   client-opened transfer stream is closed without a reply.
 - Server → client: the complement. A server never accepts `SeatRequest` semantics from itself.
@@ -982,8 +982,8 @@ its 16 vehicles carries passengers as well: that is 136 B more per snapshot.
 
 | Constant | Value | Lives in |
 |---|---|---|
-| `PROTOCOL` | `0.2` (#418) | `sixm-proto/src/version.rs` |
-| ALPN | `sixm/0.2` | same |
+| `PROTOCOL` | `0.3` (#559) | `sixm-proto/src/version.rs` |
+| ALPN | `sixm/0.3` | same |
 | `DEFAULT_PORT` | `30210` UDP (initial; avoids a FiveM server on 30120 on the same host) | `sixm-proto/src/version.rs` |
 | `PINNED_BITCODE` | major.minor of the pinned `=` dependency | workspace `Cargo.toml`, mirrored as a const |
 | `BUILD_DATA_SCHEMA` | `1` | `sixm-gta6` build data loader |
@@ -1008,7 +1008,7 @@ applied to the wire).
 The rejection text is shown by the launcher and written to the client log:
 
 ```
-SixM protocol mismatch: server speaks 0.2 (bitcode 0.6), this client speaks 0.1 (bitcode 0.6).
+SixM protocol mismatch: server speaks 0.3 (bitcode 0.6), this client speaks 0.2 (bitcode 0.6).
 Update the client with the SixM Launcher. Server limit: none.
 ```
 
@@ -1268,6 +1268,7 @@ pub enum ControlMessage {
     ResourceStopped { resource: u32 },                                  // server -> client only
     NetEvent { resource: u32, event: u32, payload: Vec<u8> },            // both; payload <= MAX_EVENT_PAYLOAD
     StateBag { bag: BagScope, key: String, value: Option<BagValue> },    // both; value <= MAX_BAG_VALUE, None clears
+    Convar { name: String, value: Option<String> },                     // scripting.md §10.6, server -> client only
 }
 
 /// Whose state a bag holds.
@@ -1541,7 +1542,7 @@ allowed_models = ["sultan", "brigade"]            # §7.6: operator list; unset 
 
 1. `sixm-client-core::connect` builds `Hello` from build data
    ([ADR-0022](decisions/0022-build-identity.md)) plus the join ticket of an account or the name of a guest.
-2. `sixm-net` opens the QUIC connection with ALPN `sixm/0.2`, opens stream 0, writes `Hello`.
+2. `sixm-net` opens the QUIC connection with ALPN `sixm/0.3`, opens stream 0, writes `Hello`.
 3. `SessionRegistry::try_admit` checks in order: protocol and bitcode (`check_compatible`), build id
    when `require_same_build`, join ticket or dev name, capacity.
 4. On `Admission` the server writes `Welcome`, allocates the session, asks `WorldTick` to spawn the
@@ -1560,7 +1561,7 @@ sequenceDiagram
     participant R as sixm-net server
     participant W as WorldTick
     C->>N: connect with address and Hello
-    N->>R: QUIC connect ALPN sixm/0.2, stream 0 Hello
+    N->>R: QUIC connect ALPN sixm/0.3, stream 0 Hello
     R->>R: check_compatible, build, token, capacity
     alt admitted
         R->>W: spawn the player ped

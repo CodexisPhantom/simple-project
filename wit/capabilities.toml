@@ -8,8 +8,10 @@ execute = "none"
 suggest = "none"
 
 [interface.convars]
-get = "convar.read"
-get-int = "convar.read"
+# Every convar that is not secret is public (scripting.md §10.6): the host asks for `convar.read`
+# only for a secret one.
+get = "none"
+get-int = "none"
 set = "convar.write"
 set-replicated = "convar.write"
 

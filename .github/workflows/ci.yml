@@ -477,6 +477,11 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: nightly
         run: cargo fuzz run bitbuf --target x86_64-unknown-linux-gnu -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1
+      - name: Fuzz the control stream (60 s on pull requests, 300 s weekly)
+        working-directory: crates/core/proto
+        env:
+          RUSTUP_TOOLCHAIN: nightly
+        run: cargo fuzz run control --target x86_64-unknown-linux-gnu -- -max_total_time=${{ github.event_name == 'schedule' && 300 || 60 }} -rss_limit_mb=2048 -print_final_stats=1
 
   fuzz-security:
     name: fuzz (${{ matrix.target }})

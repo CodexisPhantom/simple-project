@@ -115,12 +115,17 @@ impl ClientScripts {
         if let Some(pages) = self.api.pages().take() {
             pages.leave();
         }
+        self.api.forget_convars();
         self.api.advance(|_| false);
         self.api.is_clear()
     }
 
     /// Takes a message of the control stream. Those that are not for scripts are left alone.
     pub fn hear(&mut self, message: &ControlMessage) {
+        // Never held back: a resource that is still to start reads the newest value.
+        if let ControlMessage::Convar { name, value } = message {
+            return self.api.hear_convar(name, value.as_deref());
+        }
         if let Some(packages) = &mut self.packages {
             packages.hear(&mut self.host, message);
             if packages.holds(message) {

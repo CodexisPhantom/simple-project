@@ -214,6 +214,10 @@ impl Simulation {
             }
         }
         self.resources.sweep_state(|entity| world.is_live(entity));
+        // Before the events of the scripts: whoever handles one reads the value it goes with.
+        for convar in self.resources.take_convars() {
+            tell_all(&mut self.clients, &convar);
+        }
         // After the entities they may be about.
         for Outgoing { to, message } in self.resources.take_outgoing() {
             tell(&mut self.clients, &self.places, to.clients(), message);
@@ -268,6 +272,10 @@ impl Simulation {
             // One who comes back is where it was.
             let bucket = self.players.bucket(client).unwrap_or_default();
             link.tell(self.environment.enter(bucket, tick));
+            // Before the join, so that they are there when a script of the client starts.
+            for convar in self.resources.api().replicated_convars() {
+                link.tell(convar);
+            }
             self.resources.join(&link, bucket);
             // Said last: whoever reads it may name the player on the console.
             let account = link.principal.account_id();
@@ -473,6 +481,20 @@ impl Simulation {
                 number = now;
             }
         }
+    }
+}
+
+/// Tells every client the same.
+fn tell_all(clients: &mut [(ClientId, ClientLink)], message: &ControlMessage) {
+    let packed: Arc<[u8]> = match encode_control(message) {
+        Ok(packed) => packed.into(),
+        Err(error) => {
+            tracing::error!(%error, "a message for all clients cannot be sent");
+            return;
+        }
+    };
+    for (_, link) in clients {
+        link.tell_packed(Arc::clone(&packed));
     }
 }
 

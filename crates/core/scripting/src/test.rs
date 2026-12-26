@@ -31,6 +31,8 @@ pub enum Said {
     Fields(Payload),
     /// The body of a page as it is, valid or not.
     Body(Vec<u8>),
+    /// The value the convar `name` has from now on, as if the operator had set it.
+    Convar(String),
 }
 
 /// One `MockEvent` of a test, which waits for the answer.
@@ -105,11 +107,21 @@ impl Shared {
                 Payload::from_script(said, caller).map_err(|fault| fault.at("payload"))?,
             ),
         };
+        Ok(self.mock(name, said))
+    }
+
+    fn ask_convar(&self, caller: &Caller, name: Value, value: Value) -> HostResult<u32> {
+        let name = String::from_script(name, caller).map_err(|fault| fault.at("name"))?;
+        let value = String::from_script(value, caller).map_err(|fault| fault.at("value"))?;
+        Ok(self.mock(name, Said::Convar(value)))
+    }
+
+    fn mock(&self, name: String, said: Said) -> u32 {
         let mut mocks = lock(&self.mocks);
         mocks.last += 1;
         let id = mocks.last;
         mocks.new.push(Mock { id, name, said });
-        Ok(id)
+        id
     }
 
     /// Makes the functions of a spec globals of the state.
@@ -123,6 +135,13 @@ impl Shared {
         let count = lua.create_function(move |_, ()| {
             of.checks.fetch_add(1, Ordering::Relaxed);
             Ok(())
+        })?;
+        let (of, by) = (Arc::clone(self), Arc::clone(&caller));
+        let convar = lua.create_function(move |lua, (name, value): (Value, Value)| {
+            Ok(match of.ask_convar(&by, name, value) {
+                Ok(id) => (true, id.into_script(lua)?),
+                Err(error) => (false, error.to_string().into_script(lua)?),
+            })
         })?;
         let of = Arc::clone(self);
         let ask = lua.create_function(move |lua, (name, said): (Value, Value)| {
@@ -141,7 +160,7 @@ impl Shared {
             })
         })?;
         let functions = lua.load(include_str!("test.lua")).set_name("=[sixm.test]");
-        functions.call((note, count, ask, answer))
+        functions.call((note, count, ask, answer, convar))
     }
 }
 

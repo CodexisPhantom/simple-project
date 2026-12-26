@@ -6,6 +6,8 @@ use serde_json::Value;
 use sixm_client_core::ClientScripts;
 use sixm_game_api::fake::FakeGame;
 use sixm_game_api::{ModelKey, Vec3};
+use sixm_proto::ControlMessage;
+use sixm_resources::ConvarSet;
 use sixm_scripting::LuaHost;
 use sixm_scripting::api::Scalar;
 use sixm_scripting::test::{Answer, Mock, Said};
@@ -140,10 +142,22 @@ impl World for Client {
         mock.clear_calls();
     }
 
+    /// A client only has the replicated ones.
+    fn set_convar(&mut self, name: &str, value: &str) -> Result<(), String> {
+        // The client leaves a bad one out with a word in the log, and a test has to hear of it.
+        let checked = ConvarSet::default().set(name, value, true, None);
+        checked.map_err(|error| error.to_string())?;
+        let (name, value) = (name.to_owned(), Some(value.to_owned()));
+        self.scripts.hear(&ControlMessage::Convar { name, value });
+        Ok(())
+    }
+
     fn ask_for_page(&mut self, resource: &str, mock: &Mock) -> Option<Result<u32, String>> {
         let body = match &mock.said {
             Said::Body(body) => body.clone(),
             Said::Fields(fields) => fields.to_json().to_string().into_bytes(),
+            // `set_convar` takes those.
+            Said::Convar(_) => return None,
         };
         let host = format!("{resource}.sixm");
         let asked = self.scripts.page_request(&host, &mock.name, &body);

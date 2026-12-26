@@ -1,7 +1,10 @@
 //! Handshake header, reject codes and control-stream framing.
 
 use crate::error::{Error, Result};
-use crate::limits::{MAX_BAG_VALUE, MAX_CONTROL_FRAME, MAX_EVENT_PAYLOAD, MAX_NAME_BYTES};
+use crate::limits::{
+    MAX_BAG_VALUE, MAX_CONTROL_FRAME, MAX_EVENT_PAYLOAD, MAX_NAME_BYTES,
+    MAX_REPLICATED_CONVAR_BYTES,
+};
 use crate::version::{ProtocolVersion, decode_version, encode_version};
 
 pub use crate::generated::control::{
@@ -244,6 +247,7 @@ trait ControlNameFields {
     fn only_name(&self) -> Option<&str>;
     fn event_payload(&self) -> Option<&[u8]>;
     fn bag_value(&self) -> Option<&BagValue>;
+    fn convar_value(&self) -> Option<&str>;
     fn advertised_resource(&self) -> Option<&Self::Advertised<'_>>;
     fn failed_resource(&self) -> Option<&str>;
 }
@@ -258,6 +262,7 @@ impl ControlNameFields for ControlMessage {
         match self {
             Self::PlayerJoined { name, .. }
             | Self::ResourceStarted { name, .. }
+            | Self::Convar { name, .. }
             | Self::StateBag { key: name, .. } => Some(name),
             _ => None,
         }
@@ -266,6 +271,13 @@ impl ControlNameFields for ControlMessage {
     fn bag_value(&self) -> Option<&BagValue> {
         match self {
             Self::StateBag { value, .. } => value.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn convar_value(&self) -> Option<&str> {
+        match self {
+            Self::Convar { value, .. } => value.as_deref(),
             _ => None,
         }
     }
@@ -302,6 +314,7 @@ impl<'wire> ControlNameFields for ControlMessageWire<'wire> {
         match self {
             Self::PlayerJoined { name, .. }
             | Self::ResourceStarted { name, .. }
+            | Self::Convar { name, .. }
             | Self::StateBag { key: name, .. } => Some(name),
             _ => None,
         }
@@ -310,6 +323,13 @@ impl<'wire> ControlNameFields for ControlMessageWire<'wire> {
     fn bag_value(&self) -> Option<&BagValue> {
         match self {
             Self::StateBag { value, .. } => value.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn convar_value(&self) -> Option<&str> {
+        match self {
+            Self::Convar { value, .. } => value.as_deref(),
             _ => None,
         }
     }
@@ -374,6 +394,12 @@ fn validate_lengths<M: ControlNameFields>(message: &M) -> Result<()> {
     {
         let max = MAX_BAG_VALUE;
         return Err(Error::BagValueTooLarge { len, max });
+    }
+    if let Some(len) = message.convar_value().map(str::len)
+        && len > MAX_REPLICATED_CONVAR_BYTES
+    {
+        let max = MAX_REPLICATED_CONVAR_BYTES;
+        return Err(Error::ConvarValueTooLarge { len, max });
     }
     if let Some(resource) = message.advertised_resource() {
         check_name(resource.name())?;
@@ -511,6 +537,10 @@ impl ControlMessageWire<'_> {
             } => ControlMessage::TimeSync {
                 server_tick,
                 client_tick,
+            },
+            Self::Convar { name, value } => ControlMessage::Convar {
+                name: name.to_owned(),
+                value: value.map(str::to_owned),
             },
             Self::EntitySpawned {
                 entity,

@@ -311,3 +311,36 @@ end)
     let text = resource.failing(0);
     assert!(text.contains("1..4\n"), "{text}");
 }
+
+#[test]
+fn a_test_sets_the_convars_that_both_sides_read() {
+    let resource = Resource::new("convars", "capabilities = [\"convar.write\"]\n")
+        .with(
+            "exam/tests/server_spec.lua",
+            r#"
+Test("the server reads and writes them", function()
+    Expect(GetConvar("greeting")):toBe(nil)
+    Expect(GetConvarInt("cars", 3)):toBe(3)
+    MockConvar("greeting", "hello")
+    MockConvar("cars", "12")
+    Expect(GetConvar("greeting")):toBe("hello")
+    Expect(GetConvarInt("cars", 3)):toBe(12)
+    SetConvar("greeting", "bye")
+    Expect(GetConvar("greeting")):toBe("bye")
+end)
+"#,
+        )
+        .with(
+            "exam/tests/client_spec.lua",
+            r#"
+Test("the client reads what the server replicates", function()
+    Expect(GetConvar("greeting")):toBe(nil)
+    MockConvar("greeting", "hello")
+    Expect(GetConvar("greeting")):toBe("hello")
+    Expect(pcall(MockConvar, "a name", "x")):toBe(false)
+end)
+"#,
+        );
+    let text = resource.failing(0);
+    assert!(text.contains("1..2\n"), "{text}");
+}

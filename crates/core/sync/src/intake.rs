@@ -98,6 +98,7 @@ impl Intake {
             | ControlMessage::ResourceAdvertisement(_)
             | ControlMessage::ResourceStarted { .. }
             | ControlMessage::ResourceStopped { .. }
+            | ControlMessage::Convar { .. }
             // Have their own checks, before they would get here.
             | ControlMessage::NetEvent { .. }
             | ControlMessage::StateBag { .. } => {

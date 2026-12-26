@@ -6,10 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 
 use sixm_common::EntityId;
 use sixm_game_api::{self as game_api, Entity, EntityHandle, Game, Heading, ModelKey, Vec3, World};
+use sixm_resources::ConvarSet;
 use sixm_scripting::api::{
     self, Caller, Convars, Entities, EntityKind, ErrorKind, HostError, HostResult, Players,
     SpawnRequest, SpawnStatus, SpawnTicket, Vector3,
 };
+use sixm_scripting::convar::ConvarView;
 use sixm_security::ResourceId;
 
 use super::pages::Pages;
@@ -44,6 +46,8 @@ struct State {
     /// How many local ids there were.
     made: u32,
     spawns: Spawns,
+    /// Those the server replicates.
+    convars: ConvarSet,
 }
 
 /// Something only this game has.
@@ -164,6 +168,23 @@ impl GameApi {
 
     pub fn allow_only(&self, models: impl IntoIterator<Item = ModelKey>) {
         self.state().models = Some(models.into_iter().collect());
+    }
+
+    /// Takes a replicated convar as the server has it now.
+    pub fn hear_convar(&self, name: &str, value: Option<&str>) {
+        let convars = &mut self.state().convars;
+        let Some(value) = value else {
+            return convars.remove(name);
+        };
+        // The same store as on the server, so that its bounds hold here too.
+        if let Err(error) = convars.set(name, value, true, None) {
+            tracing::warn!(%error, "a convar of the server is left out");
+        }
+    }
+
+    /// The session is over, and what its server said goes with it.
+    pub fn forget_convars(&self) {
+        self.state().convars = ConvarSet::default();
     }
 
     /// Takes which entities of the server are in the game now. `None` is the ped of the player.
@@ -354,5 +375,15 @@ impl Entities for GameApi {
     }
 }
 
-impl Convars for GameApi {}
+impl Convars for GameApi {
+    fn get(&self, caller: &Caller, name: &str) -> HostResult<Option<String>> {
+        let state = self.state();
+        let value = ConvarView::of(caller).get(&state.convars, name);
+        Ok(value.map(str::to_owned))
+    }
+
+    fn get_int(&self, caller: &Caller, name: &str, default: i64) -> HostResult<i64> {
+        Ok(ConvarView::of(caller).get_int(&self.state().convars, name, default))
+    }
+}
 impl Players for GameApi {}

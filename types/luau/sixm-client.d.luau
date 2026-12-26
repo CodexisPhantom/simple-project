@@ -61,7 +61,8 @@ declare function ExecuteCommand(source: PlayerId?, line: string): ()
 declare function RegisterCommand(name: string, handler: Handler | HandlerId): CommandId
 
 -- convars
---- Reads a convar the resource may see.
+--- Reads a convar. On a server every one that is not secret and the ones the resource
+--- wrote, and with convar.read every one. On a client the replicated ones.
 declare function GetConvar(name: string): string?
 --- Reads a convar as an integer, or the default when absent.
 declare function GetConvarInt(name: string, default: long): long

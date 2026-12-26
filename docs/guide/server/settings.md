@@ -226,6 +226,10 @@ database_url = "postgres://..."
 A value is a text; a number or a boolean is taken as its text. A name with a dot goes in quotes:
 `"voice.range" = 25`. A name that ends in `_secret` is secret in any table.
 
+Scripts read them with [`GetConvar`](../../api/convars.md#getconvar) and `GetConvarInt`. A game gets those of
+`[convars.shared]` when its player joins and each time one changes: 256 at most, each 1 KiB at most. What a script
+writes is gone at the next start.
+
 ## [groups]
 
 Who is in which group. A member is `identifier:account:<id>`, `identifier:dev:<name>` or `group:<name>`.

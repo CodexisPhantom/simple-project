@@ -424,6 +424,13 @@ pub enum ControlMessage {
         /// Its value, or nothing any more. At most `MAX_BAG_VALUE` bytes.
         value: Option<BagValue>,
     },
+    /// A replicated convar has this value now (scripting.md §10.6). Only the server sends it.
+    Convar {
+        /// At most `MAX_NAME_BYTES` on the wire.
+        name: String,
+        /// Nothing when clients do not get it any more. At most `MAX_REPLICATED_CONVAR_BYTES`.
+        value: Option<String>,
+    },
 }
 
 /// Whose state a bag holds.
@@ -555,6 +562,10 @@ pub(crate) enum ControlMessageWire<'a> {
         bag: BagScope,
         key: &'a str,
         value: Option<BagValue>,
+    },
+    Convar {
+        name: &'a str,
+        value: Option<&'a str>,
     },
 }
 

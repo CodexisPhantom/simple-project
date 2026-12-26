@@ -44,6 +44,12 @@ pub const MAX_EVENT_DEPTH: usize = 4;
 /// [`BagValue::size`](crate::BagValue::size) counts it (scripting.md §10.4).
 pub const MAX_BAG_VALUE: usize = 1024;
 
+/// Replicated convars of a server. A join says each of them (scripting.md §10.6).
+pub const MAX_REPLICATED_CONVARS: usize = 256;
+
+/// Longest value of a replicated convar in bytes. One goes to every player at each change.
+pub const MAX_REPLICATED_CONVAR_BYTES: usize = 1024;
+
 /// Control messages that may wait for one client, on either end. A join says that many at once: a
 /// name and a spawn for each of the 2048 entities a world holds, and three times as much again for
 /// what scripts keep about them.

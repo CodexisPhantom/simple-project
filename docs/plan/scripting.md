@@ -1162,6 +1162,12 @@ replicating one from a script needs `convar.write`; a convar of `[convars.secret
 readable by no client script and never printed. A number or a boolean is taken as its text. A name with a dot goes in
 quotes. Every convar that is not secret is public: any server script reads it without a grant.
 
+`GetConvar` and `GetConvarInt` read them on both sides; `SetConvar` and `SetConvarReplicated` are of the server, need
+`convar.write`, and what they write lasts until the server stops. A client is told every replicated convar before the
+first line of a script, and each change while it plays ([networking.md](networking.md)). It reads those and no other,
+and writes none. There are at most 256 replicated convars, each value at most 1 KiB: the server refuses more, and a
+client checks the same.
+
 | Key of `[resources]` | Meaning |
 |---|---|
 | `start` | the resources to start, in order |

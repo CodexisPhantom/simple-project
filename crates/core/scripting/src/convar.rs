@@ -4,6 +4,9 @@ use sixm_resources::{ConvarError, ConvarSet};
 use sixm_security::capability::{Capability, CapabilitySet, Side};
 use thiserror::Error;
 
+use crate::call::Caller;
+use crate::generated::types::{ErrorKind as HostErrorKind, HostError};
+
 /// Why a script could not write a convar.
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum Error {
@@ -29,7 +32,30 @@ pub struct ConvarView<'a> {
     pub capabilities: &'a CapabilitySet,
 }
 
-impl ConvarView<'_> {
+/// What a script is told.
+impl From<Error> for HostError {
+    fn from(error: Error) -> Self {
+        let kind = match &error {
+            Error::Denied(_) => HostErrorKind::CapabilityDenied,
+            Error::Convar(ConvarError::TooMany | ConvarError::TooManyReplicated) => {
+                HostErrorKind::BudgetExceeded
+            }
+            Error::Convar(_) => HostErrorKind::InvalidArgument,
+        };
+        Self::new(kind, error.to_string())
+    }
+}
+
+impl<'a> ConvarView<'a> {
+    /// The view of who calls a function of the host.
+    pub fn of(caller: &'a Caller) -> Self {
+        Self {
+            resource: caller.resource().as_str(),
+            side: caller.side(),
+            capabilities: caller.capabilities(),
+        }
+    }
+
     /// `GetConvar`. A convar the script may not see looks like one that is not set: saying more
     /// would tell which secrets there are.
     pub fn get<'c>(&self, convars: &'c ConvarSet, name: &str) -> Option<&'c str> {

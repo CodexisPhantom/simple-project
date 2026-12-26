@@ -1,5 +1,5 @@
 -- The functions of a spec (scripting.md §7.7), for the state of a resource whose tests run.
-local note, count, ask, answer = ...
+local note, count, ask, answer, convar = ...
 
 local globals, error, type, typeof = _G, error, type, typeof
 local pairs, next, tostring, format = pairs, next, tostring, string.format
@@ -75,6 +75,17 @@ function globals.After(milliseconds, run)
         run()
         own.open -= 1
     end)
+end
+
+function globals.MockConvar(name, value)
+    local is_asked, ticket = convar(name, value)
+    if not is_asked then error(ticket, 2) end
+    while true do
+        Wait(0)
+        local is_done, _, why = answer(ticket)
+        if why then error(why, 2) end
+        if is_done then return end
+    end
 end
 
 function globals.MockEvent(name, payload)
