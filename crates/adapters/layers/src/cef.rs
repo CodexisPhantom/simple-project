@@ -202,10 +202,27 @@ fn unpack(
         let entry = zip.by_index(*at).map_err(|error| broken(archive, error))?;
         // The size was counted, so the entry may not grow past it.
         let size = entry.size();
+        let is_program = entry.unix_mode().is_some_and(|mode| mode & 0o111 != 0);
         let digest = write_new(&path, &mut entry.take(size))?;
+        if is_program {
+            make_runnable(&path)?;
+        }
         let _ = writeln!(lines, "sha256:{digest} {name}");
     }
     Ok(lines)
+}
+
+/// Lets the system run the file: the bundle of Linux has a program.
+#[cfg(unix)]
+fn make_runnable(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .map_err(|source| failed(path, source))
+}
+
+#[cfg(not(unix))]
+fn make_runnable(_: &Path) -> Result<()> {
+    Ok(())
 }
 
 /// Writes a file that is not there yet, and returns the digest of what is in it.

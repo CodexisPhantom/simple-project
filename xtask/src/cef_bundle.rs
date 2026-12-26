@@ -1,18 +1,19 @@
 //! `cargo xtask cef-bundle`: the zip of the browser bundle, `sixm-cef-<version>.zip` (ui.md §8), out
-//! of the CEF distribution that `data/cef.toml` names and our helper library.
+//! of the CEF distribution that `data/cef.toml` names and our helper: on Windows its library, on
+//! Linux its program. Which system the zip is for, the distribution says.
 //!
 //! The launcher installs that zip, and the release describes it in its manifest.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context as _, Result, ensure};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
-const USAGE: &str =
-    "usage: cargo xtask cef-bundle <CEF folder> <sixm_ui_helper.dll> <output folder>";
+const USAGE: &str = "usage: cargo xtask cef-bundle <CEF folder> <sixm_ui_helper.dll or sixm-ui-helper-linux> <output folder>";
 
 /// What of `Resources` of a distribution goes in, and where.
 const RESOURCES: [(&str, &str); 5] = [
@@ -45,23 +46,34 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<()> {
 /// Writes the zip at `to`, which is what comes back.
 fn pack(distribution: &Path, helper: &Path, to: &Path) -> Result<PathBuf> {
     let release = distribution.join("Release");
-    let bootstrap = release.join("bootstrap.exe");
-    // CEF starts neither when only one of the two is signed.
-    ensure!(
-        is_signed(&bootstrap)? == is_signed(helper)?,
-        "bootstrap.exe and the helper library have to be both signed, with one certificate, or both unsigned"
-    );
+    let is_linux = release.join("libcef.so").is_file();
+    let folder = to.parent().context("the zip has no folder")?;
+    fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
 
-    let mut files = vec![
-        ("sixm-ui-helper.exe".to_owned(), bootstrap),
-        ("sixm-ui-helper.dll".to_owned(), helper.to_owned()),
-    ];
+    let mut files = if is_linux {
+        vec![("sixm-ui-helper".to_owned(), helper.to_owned())]
+    } else {
+        let bootstrap = release.join("bootstrap.exe");
+        // CEF starts neither when only one of the two is signed.
+        ensure!(
+            is_signed(&bootstrap)? == is_signed(helper)?,
+            "bootstrap.exe and the helper library have to be both signed, with one certificate, or both unsigned"
+        );
+        vec![
+            ("sixm-ui-helper.exe".to_owned(), bootstrap),
+            ("sixm-ui-helper.dll".to_owned(), helper.to_owned()),
+        ]
+    };
     for entry in fs::read_dir(&release).with_context(|| release.display().to_string())? {
         let path = entry?.path();
         let name = path.file_name().and_then(|it| it.to_str());
         let name = name.context("a file name that is not a text")?;
         // The console program and what programs are linked with are of no use to a player.
-        let is_left_out = name.starts_with("bootstrap") || name.ends_with(".lib") || path.is_dir();
+        // `chrome-sandbox` is a program that runs as root: SixM installs none (ui.md §9).
+        let is_left_out = name.starts_with("bootstrap")
+            || name.ends_with(".lib")
+            || name == "chrome-sandbox"
+            || path.is_dir();
         if !is_left_out {
             files.push((name.to_owned(), path.clone()));
         }
@@ -72,16 +84,50 @@ fn pack(distribution: &Path, helper: &Path, to: &Path) -> Result<PathBuf> {
     }
     files.sort();
 
-    let folder = to.parent().context("the zip has no folder")?;
-    fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
+    // Beside the zip, so a distribution that is kept for the next build stays as it is.
+    let stripped = folder.join("stripped");
     let mut zip = ZipWriter::new(File::create(to).with_context(|| to.display().to_string())?);
-    for (name, path) in files {
+    for (name, mut path) in files {
+        let is_program = is_linux && name == "sixm-ui-helper";
+        if is_linux && is_binary(&path)? {
+            path = strip(&path, &stripped)?;
+        }
         let mut file = File::open(&path).with_context(|| path.display().to_string())?;
-        zip.start_file(name.as_str(), SimpleFileOptions::default())?;
+        let mode = if is_program { 0o755 } else { 0o644 };
+        zip.start_file(
+            name.as_str(),
+            SimpleFileOptions::default().unix_permissions(mode),
+        )?;
         io::copy(&mut file, &mut zip).with_context(|| name.clone())?;
     }
     zip.finish()?;
+    if stripped.exists() {
+        fs::remove_dir_all(&stripped).with_context(|| stripped.display().to_string())?;
+    }
     Ok(to.to_owned())
+}
+
+/// Whether the file at `path` is a program or library of Linux.
+fn is_binary(path: &Path) -> Result<bool> {
+    let mut start = [0; 4];
+    let read = File::open(path).and_then(|mut file| file.read(&mut start));
+    let read = read.with_context(|| path.display().to_string())?;
+    Ok(start[..read] == *b"\x7fELF")
+}
+
+/// A copy of `path` in `folder` without its symbols, which CEF's library is mostly made of. The same
+/// file gives the same bytes.
+fn strip(path: &Path, folder: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
+    let to = folder.join(path.file_name().context("no file name")?);
+    let status = Command::new("strip")
+        .arg("-o")
+        .arg(&to)
+        .arg(path)
+        .status()
+        .context("`strip` of binutils cannot be run")?;
+    ensure!(status.success(), "`strip` of {} failed", path.display());
+    Ok(to)
 }
 
 /// Whether the 64 bit program or library at `path` carries a signature.
@@ -175,6 +221,44 @@ mod tests {
                 "sixm-ui-helper.exe",
             ]
         );
+    }
+
+    #[test]
+    fn the_zip_of_linux_has_the_program_to_run_and_no_setuid_program() {
+        let root = distribution("linux");
+        for file in ["Release/libcef.so", "Release/chrome-sandbox", "helper"] {
+            fs::write(root.0.join(file), file).unwrap();
+        }
+        for file in [
+            "Release/bootstrap.exe",
+            "Release/bootstrapc.exe",
+            "Release/libcef.dll",
+        ] {
+            fs::remove_file(root.0.join(file)).unwrap();
+        }
+        fs::remove_file(root.0.join("Release/libcef.lib")).unwrap();
+        let zip = root.0.join("out/sixm-cef-1.0.0.zip");
+        pack(&root.0, &root.0.join("helper"), &zip).unwrap();
+        let mut zip = ZipArchive::new(fs::File::open(zip).unwrap()).unwrap();
+        let mut names: Vec<String> = zip
+            .file_names()
+            .map(|it| it.unwrap().into_owned())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "icudtl.dat",
+                "libcef.so",
+                "locales/en-US.pak",
+                "resources/chrome_100_percent.pak",
+                "resources/chrome_200_percent.pak",
+                "resources/resources.pak",
+                "sixm-ui-helper",
+            ]
+        );
+        let mode = zip.by_name("sixm-ui-helper").unwrap().unix_mode().unwrap();
+        assert_eq!(mode & 0o777, 0o755);
     }
 
     #[test]
