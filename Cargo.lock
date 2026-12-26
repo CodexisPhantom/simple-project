@@ -5193,6 +5193,7 @@ dependencies = [
  "sixm-net",
  "sixm-proto",
  "sixm-telemetry",
+ "sixm-ui-cef",
  "tracing",
  "windows-sys 0.52.0",
 ]
