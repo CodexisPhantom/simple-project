@@ -40,6 +40,7 @@ pub fn layer(record: &LayerRecord, state: LayerState, folders: Option<&ModsFolde
         root: text(&record.root),
         mods_folder: folders.map(|it| text(&it.install)).unwrap_or_default(),
         source: profile.source.as_str().into(),
+        keeps_no_copies: profile.saves.is_none(),
     }
 }
 

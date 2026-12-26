@@ -303,6 +303,8 @@ fn find_game(app: &App, shell: &Rc<Shell>, folder: &Path) -> PathBuf {
     let game = folder.join("Games").join(browse::GAME);
     fs::create_dir_all(folder.join("Games")).expect("a folder");
     fs::write(&game, "").expect("a file");
+    let manifest = "<Game><TitleId>7952987A</TitleId></Game>";
+    fs::write(folder.join("Games/MicrosoftGame.config"), manifest).expect("a file");
     app.invoke_browse(Wanted::Game);
     app.invoke_browse_to(text(&folder.join("Games")));
     shell.finish_jobs();
@@ -387,6 +389,7 @@ fn with_layer(app: &App, folder: &Path) -> (Rc<Shell>, PathBuf) {
     shell.look_into(root.clone());
     shell.finish_jobs();
     assert_eq!(app.get_layer().state, LayerState::Ready);
+    assert!(app.get_layer().keeps_no_copies, "nobody has read larp-amd");
     (shell, root)
 }
 
@@ -1070,7 +1073,7 @@ fn a_trip_under_proton_goes_through_the_script_and_the_prefix() {
     let script = r#"prefix="$PWD/../prefix"
 if [ "$1" = --print-env ]; then
   [ -d "$prefix" ] || { echo 'error: run linux/setup.sh first' >&2; exit 1; }
-  echo "PROTONPATH:   $PWD/../proton"; echo "WINEPREFIX:   $prefix"; exit 0
+  echo "PROTONPATH:   $PWD/../proton"; echo "WINEPREFIX:   $prefix"; echo "CLANCY_DATA_DIR:   Z:$PWD/../data"; exit 0
 fi
 echo "$@ ${SIXM_LAUNCH-}" > called; while [ -e called ]; do sleep 0.02; done"#;
     fs::write(root.join("linux/run.sh"), script).expect("a script");
@@ -1095,6 +1098,9 @@ echo "$@ ${SIXM_LAUNCH-}" > called; while [ -e called ]; do sleep 0.02; done"#;
     let client = install.join("sixm-client.dll");
     fs::write(&client, common::dll("SixM", "0.1.0")).expect("a file");
     let game = find_game(&app, &shell, &folder);
+    let save = folder.join("data/7952987A/saves/slot");
+    fs::create_dir_all(save.parent().expect("a folder")).expect("folders");
+    fs::write(&save, "a save").expect("a file");
 
     app.invoke_connect("play.example.net:7".into());
     shell.finish_jobs();
@@ -1120,6 +1126,9 @@ echo "$@ ${SIXM_LAUNCH-}" > called; while [ -e called ]; do sleep 0.02; done"#;
         format!("--no-tail {} \n", game.display()),
         "and no launch file"
     );
+
+    app.invoke_visited(Screen::Settings);
+    assert_eq!(app.get_saves().copies.row_count(), 1, "copied before");
 
     let data = shell.client_data();
     assert!(
@@ -1150,6 +1159,71 @@ echo "$@ ${SIXM_LAUNCH-}" > called; while [ -e called ]; do sleep 0.02; done"#;
     wait(&shell, "the end", |app| !app.get_is_travelling());
     assert_eq!(app.get_trouble().problem, Problem::None);
     assert!(!folder.join("cef").exists() && !data.join("cef").exists());
+}
+
+/// On Windows and Linux alike: the program of the layer is nothing that runs, and the copy of the
+/// saves is there all the same, because it comes before the start.
+#[test]
+fn the_saves_are_copied_before_a_start_and_put_back_after_the_question() {
+    let folder = folder("saves");
+    let root = folder.join("clancy");
+    fs::create_dir_all(root.join("bin")).expect("folders");
+    fs::write(root.join("bin/clancy.exe"), "").expect("a file");
+    let (app, _window) = open();
+    let shell = Shell::new(&app, places(&folder));
+    shell.look_into(root.clone());
+    shell.finish_jobs();
+    let install = shell.in_use().expect("a layer").2.install;
+    fs::create_dir_all(&install).expect("folders");
+    let client = common::dll("SixM", "0.1.0");
+    fs::write(install.join("sixm-client.dll"), client).expect("a file");
+    find_game(&app, &shell, &folder);
+    let save = root.join("data/7952987A/saves/slot");
+    fs::create_dir_all(save.parent().expect("a folder")).expect("folders");
+    fs::write(&save, "first").expect("a file");
+    assert!(!app.get_layer().keeps_no_copies);
+    app.invoke_visited(Screen::Settings);
+    assert!(app.get_saves().is_known);
+    assert_eq!(app.get_saves().copies.row_count(), 0);
+
+    let go = || {
+        app.set_trouble(Trouble::default());
+        app.invoke_connect("play.example.net:7".into());
+        shell.finish_jobs();
+        app.get_trouble().problem
+    };
+    let ask = |name| {
+        app.set_ask(Ask::default());
+        app.invoke_put_back(name);
+        shell.finish_jobs();
+        app.get_ask()
+    };
+    assert_eq!(go(), Problem::NotStarted);
+    app.invoke_visited(Screen::Settings);
+    let copy = app.get_saves().copies.row_data(0).expect("a copy");
+
+    fs::write(&save, "ruined").expect("a file");
+    let asked = ask(copy.name.clone());
+    assert_eq!(asked.question, Question::PutBack);
+    assert_eq!(fs::read_to_string(&save).expect("a file"), "ruined");
+    app.invoke_agreed(asked);
+    shell.finish_jobs();
+    assert_eq!(app.get_notice(), Notice::SavesPutBack);
+    assert_eq!(fs::read_to_string(&save).expect("a file"), "first");
+    assert_eq!(app.get_saves().copies.row_count(), 2, "what was there too");
+
+    // The layer keeps them somewhere else now.
+    fs::write(root.join("launcher.ini"), "data_dir = elsewhere\n").expect("a file");
+    let asked = ask(copy.name);
+    assert_eq!(asked.question, Question::PutBackElsewhere);
+    assert!(asked.subject.contains("7952987A"), "{}", asked.subject);
+
+    // Not found: the player is told before the start, and decides.
+    fs::remove_file(folder.join("Games/MicrosoftGame.config")).expect("gone");
+    assert_eq!(go(), Problem::NoSaves);
+    app.invoke_retry();
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::NotStarted);
 }
 
 /// A layer without a Linux version says so, and gets nothing.
@@ -1215,6 +1289,9 @@ fn pengvin_gets_its_mod_and_a_start_brings_the_player_there() {
     let folders = shell.in_use().expect("a layer").2;
     assert_eq!(folders.install, root.join("mods/sixm"));
     let game = find_game(&app, &shell, &folder);
+    let save = root.join("saves/7952987A/saves/slot");
+    fs::create_dir_all(save.parent().expect("a folder")).expect("folders");
+    fs::write(&save, "first").expect("a file");
 
     let called = root.join("called");
     let pending = folder.join("launch/pending.json");
@@ -1254,6 +1331,18 @@ fn pengvin_gets_its_mod_and_a_start_brings_the_player_there() {
     fs::remove_file(&called).expect("a file");
     wait(&shell, "the end", |app| !app.get_is_travelling());
     assert_eq!(app.get_trouble().problem, Problem::None);
+    // The client holds no saves on PengVIn: this copy is all there is.
+    fs::write(&save, "ruined").expect("a file");
+    app.invoke_visited(Screen::Settings);
+    let copy = app.get_saves().copies.row_data(0).expect("a copy");
+    app.invoke_put_back(copy.name);
+    shell.finish_jobs();
+    assert_eq!(app.get_ask().question, Question::PutBack);
+    app.invoke_agreed(app.get_ask());
+    app.set_ask(Ask::default());
+    shell.finish_jobs();
+    assert_eq!(app.get_notice(), Notice::SavesPutBack);
+    assert_eq!(fs::read_to_string(&save).expect("a file"), "first");
 
     // Switched off by the player: a start through SixM switches it on, and says so.
     let theirs = folders.install.join("mod.toml");
@@ -1301,6 +1390,21 @@ fn pengvin_gets_its_mod_and_a_start_brings_the_player_there() {
             .contains(&*folder.join("launch").to_string_lossy())
     );
     assert!(trouble.details.contains("launch-unreadable"));
+
+    // A config that cannot be read: nobody knows where the saves are, and the player decides.
+    let config = folder.join("home/.config/PengVIn/config.toml");
+    fs::create_dir_all(config.parent().expect("a folder")).expect("folders");
+    fs::write(&config, "paths = [").expect("a file");
+    app.set_trouble(Trouble::default());
+    app.invoke_connect("play.example.net:7".into());
+    shell.finish_jobs();
+    assert_eq!(app.get_trouble().problem, Problem::NoSaves);
+    assert!(!called.exists(), "nothing has started");
+    app.invoke_retry();
+    wait(&shell, "the call", |_| called.exists());
+    fs::remove_file(&called).expect("a file");
+    wait(&shell, "the end", |app| !app.get_is_travelling());
+    fs::remove_file(&config).expect("gone");
 
     app.set_trouble(Trouble::default());
     app.invoke_take_away();
