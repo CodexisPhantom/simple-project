@@ -5,7 +5,7 @@ all about a resource before a line of it runs. An unknown key is an error. The w
 [section 8 of scripting.md](../../plan/scripting.md#8-the-manifest); this is the manifest of
 [phone](../examples/phone/resource.toml), piece by piece.
 
-```toml
+```toml title="phone/resource.toml"
 manifest_version = 1
 name = "phone"
 version = "1.2.0"
@@ -13,7 +13,7 @@ version = "1.2.0"
 
 These three are required. The name is what other resources, the console and the operator call it.
 
-```toml
+```toml title="phone/resource.toml"
 shared_scripts = ["shared/config.lua"]
 client_scripts = ["client/main.lua"]
 server_scripts = ["server/main.lua"]
@@ -26,13 +26,13 @@ Scripts run in the order of the list, the shared ones first. `files` are all the
 and pages can load. What is in no list is not part of the package. Players get everything but the content of
 the server scripts. They do get this manifest, so keep secrets out of it.
 
-```toml
+```toml title="phone/resource.toml"
 capabilities = ["kvp.read", "kvp.write", "net.trigger", "players.read", "statebag.write", "ui.page"]
 ```
 
 What the scripts may do. [What a resource may do](permissions.md) is about these.
 
-```toml
+```toml title="phone/resource.toml"
 [limits]
 memory_mb = 4
 threads = 16
@@ -49,6 +49,6 @@ your script sees it.
 A resource that needs another one says so, with the versions it works with
 ([helpdesk](../examples/helpdesk/resource.toml)):
 
-```toml
+```toml title="helpdesk/resource.toml"
 dependencies = ["phone@^1.2"]
 ```

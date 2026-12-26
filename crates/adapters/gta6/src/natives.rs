@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::build_data::{BuildData, NativeData, Slot, SlotArg};
 use crate::error::{Error, Result};
+use crate::saves::SaveWay;
 use crate::scan::Bindings;
 
 macro_rules! natives {
@@ -63,6 +64,8 @@ natives! {
     FreezeEntityPosition = "FREEZE_ENTITY_POSITION",
     HasCollisionLoadedAroundEntity = "HAS_COLLISION_LOADED_AROUND_ENTITY",
     RequestCollisionAtCoord = "REQUEST_COLLISION_AT_COORD",
+    QueueSavegameOperation = "_QUEUE_SAVEGAME_OPERATION",
+    FreeRoamAutosave = "_0xC558FB942845F764",
 }
 
 /// The code of a native and the cells it takes and returns.
@@ -216,6 +219,15 @@ impl Natives {
         self.carrier.address = trampoline;
     }
 
+    /// The code of the natives the game's scripts save with, where this build has them.
+    pub fn save_natives(&self) -> [(SaveWay, Option<usize>); 2] {
+        let code = |native| self.get(native).ok().map(|handler| handler.address);
+        [
+            (SaveWay::Queue, code(Native::QueueSavegameOperation)),
+            (SaveWay::Autosave, code(Native::FreeRoamAutosave)),
+        ]
+    }
+
     /// The names of the natives this build does not have.
     pub fn missing(&self) -> impl Iterator<Item = &'static str> {
         let natives = Native::ALL.iter().zip(&self.handlers);
@@ -285,11 +297,11 @@ mod tests {
     #[test]
     fn a_scan_that_found_too_little_is_refused() {
         let mut data = data();
-        data.scan.min_bound_natives = 47;
+        data.scan.min_bound_natives = 49;
         let error = Natives::resolve(&data, &bindings(&data, "")).expect_err("one short");
         assert_eq!(
             error.to_string(),
-            "the scan bound 46 natives, fewer than the 47 this build needs"
+            "the scan bound 48 natives, fewer than the 49 this build needs"
         );
     }
 

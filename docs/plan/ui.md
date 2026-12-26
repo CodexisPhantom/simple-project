@@ -581,7 +581,7 @@ Install layout, outside every mods folder (R7):
 %LOCALAPPDATA%\SixM\
   config.toml
   cache\cef\<cef-version>\          Chromium's files of the installation; nothing of a page
-  cef\<cef-version>\
+  cef\<bundle-version>\
     version.txt                     cef-version, sha256 of each file, SixM build id
     libcef.dll
     chrome_elf.dll, the other libraries of CEF, v8_context_snapshot.bin
@@ -595,12 +595,17 @@ Install layout, outside every mods folder (R7):
   logs\
 ```
 
-- `cargo xtask cef-bundle` makes `sixm-cef-<cef-version>.zip` from the CEF distribution that
-  `data/cef.toml` names and our library; CI installs that zip for its test, and a release ships it.
-- `<cef-version>` names the bundle. `data/cef.toml` has the oldest one the client runs with, and the
-  client takes the newest folder that is at least that: CEF keeps the API of an older version in its
-  newer libraries, so a newer CEF reaches players without a new client. The folder is per version so an
-  update never breaks a process that already loaded the old files, and so a rollback is deleting one.
+- `cargo xtask cef-bundle` makes `sixm-cef-<bundle-version>.zip` from the CEF distribution that
+  `data/cef.toml` names and our library, each file in it packed with xz. CI installs that zip for its test,
+  and a release ships it.
+- `<bundle-version>` names the bundle: `<cef-version>+<protocol>`, such as `158.0.7+3`, the second number
+  being `PROTOCOL` of `sixm-ui-cef`'s `wire.rs`, which the client and the helper speak. So a player gets a
+  new bundle when CEF or the conversation changes, and not with every release. A changed helper that has to
+  reach players with the same CEF, such as a security fix, raises that number too. `data/cef.toml` has the
+  oldest CEF the client runs with, and the client takes the newest folder that is at least that: CEF keeps
+  the API of an older version in its newer libraries, so a newer CEF reaches players without a new client.
+  The folder is per version so an update never breaks a process that already loaded the old files, and so a
+  rollback is deleting one.
 - The helper loads `libcef.dll` by full path (`LoadLibraryExW` with
   `LOAD_WITH_ALTERED_SEARCH_PATH`), never through the default search order. Nothing is written into `%LOCALAPPDATA%\larp\mods` except `sixm-client.dll` itself,
   because the layer loads every `.dll` it finds there
@@ -617,7 +622,7 @@ Install layout, outside every mods folder (R7):
   `state = "missing" | "mismatch" | "corrupt"`, `expected`, `found`, and for `corrupt` the one
   `bad_file` whose hash differed. The launcher reads that file at startup, before Play is enabled
   for a session that needs UI; it downloads the bundle to a staging directory, verifies it against
-  the signed manifest, renames it into `cef\<cef-version>\`, and writes `version.txt` last. The
+  the signed manifest, renames it into `cef\<bundle-version>\`, and writes `version.txt` last. The
   client re-checks on the next UI start — there is no polling and no in-process IPC; a session
   already running keeps UI **Failed** until rejoin. The client DLL itself never downloads CEF
   (D11); M7 owns this layout and the `version.txt`/`cef-status.toml` contracts, the launcher

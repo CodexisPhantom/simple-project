@@ -15,6 +15,7 @@ use crate::entity::{Entities, PLACES, View, check_heading, check_position};
 use crate::invoker::{Invoker, SlotValues, When};
 use crate::natives::Native;
 use crate::raw::Process;
+use crate::saves::SaveHold;
 use crate::spawn::{SpawnRequest, Spawner};
 
 /// The wanted cap of the game, where it cannot be told.
@@ -55,6 +56,7 @@ pub(crate) struct State<P> {
     left: usize,
     tick: u64,
     hold: Hold,
+    saves: Arc<SaveHold>,
 }
 
 /// What the game is held to, and what it had before. Its scripts give the game their own back now and
@@ -103,6 +105,7 @@ impl<P: Process> Gta6Game<P> {
                 left: 0,
                 tick: 0,
                 hold: Hold::default(),
+                saves: Arc::default(),
             }),
         });
         let view = |place| View {
@@ -114,6 +117,13 @@ impl<P: Process> Gta6Game<P> {
             shared,
             host,
         }
+    }
+
+    /// The same, in a game whose saves `saves` holds while the world is held.
+    #[must_use]
+    pub fn with_saves(self, saves: Arc<SaveHold>) -> Self {
+        self.shared.state().saves = saves;
+        self
     }
 
     /// The tick begins on this thread.
@@ -265,6 +275,8 @@ impl<P: Process> State<P> {
         if clock.is_some() {
             self.fill_held(Slot::SetTimeOfDay, values, When::Released);
         }
+        // Only now: a save made before would keep what the server set.
+        self.saves.let_go();
     }
 
     fn fill_held(&mut self, slot: Slot, values: SlotValues, when: When) {
@@ -384,13 +396,18 @@ impl<P: Process> World for Gta6Game<P> {
     fn suppress_single_player_state(&self) -> Result<()> {
         let state = &mut *self.shared.state();
         (state.hold.is_due, state.hold.is_ending) = (true, false);
+        // At once, not in the next poll: the game may ask before that.
+        state.saves.hold();
+        let is_saving_held = state.saves.is_complete();
         let natives = state.invoker.natives();
         let mut slots = Slot::SUPPRESSION.into_iter();
         let missing = slots.find(|&slot| {
             // Nobody may set a cap that cannot be read back.
             let unread =
                 slot == Slot::WantedLevel && natives.get(Native::GetMaxWantedLevel).is_err();
-            unread || natives.slot(slot).is_err()
+            // Saves are held by detours, not by calls of a slot.
+            let is_detoured = slot == Slot::Autosave && is_saving_held;
+            unread || (!is_detoured && natives.slot(slot).is_err())
         });
         missing.map_or(Ok(()), |slot| Err(not_measured(slot)))
     }

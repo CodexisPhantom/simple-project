@@ -333,6 +333,9 @@ pub struct BuildData {
     pub weather: BTreeMap<u16, Option<u64>>,
     /// Every native the client may call.
     pub natives: BTreeMap<String, NativeData>,
+    /// The first bytes of the function behind the pause menu's Save and Load, `None` for a byte
+    /// that may be any. `None` as a whole until it is measured.
+    pub pause_menu_save: Option<Vec<Option<u8>>>,
     /// Where the driver, the front right, the rear left and the rear right seat are from the origin
     /// of a vehicle: right, forward and up in metres. `None` until they are measured.
     pub seats: Option<[[f32; 3]; 4]>,
@@ -436,6 +439,7 @@ impl BuildData {
             slots: parse_slots(&root)?,
             weather: parse_weather(require_table(&root, "weather")?)?,
             natives: parse_natives(require_table(&root, "natives")?)?,
+            pause_menu_save: parse_pattern(&root, "patterns.pause_menu_save")?,
             seats: parse_seats(&root)?,
         };
         data.check_natives()?;
@@ -769,6 +773,29 @@ fn parse_weather(table: &toml::Table) -> Result<BTreeMap<u16, Option<u64>>> {
         Ok((index, measured(value)?))
     };
     table.keys().map(weather).collect()
+}
+
+/// The bytes of `[patterns.<name>]`, two hex digits each, or `?` for one that may be any.
+fn parse_pattern(root: &toml::Table, field: &str) -> Result<Option<Vec<Option<u8>>>> {
+    let (section, name) = field.split_once('.').unwrap_or_default();
+    let entry = require_table(require_table(root, section)?, name)?;
+    let text = required_string(entry, &format!("{field}.bytes"));
+    let Some(text) = measured(text)? else {
+        return Ok(None);
+    };
+    required_string(entry, &format!("{field}.source"))?;
+    let byte = |word: &str| match word {
+        "?" => Ok(None),
+        _ => u8::from_str_radix(word, 16)
+            .map(Some)
+            .map_err(|_| invalid_field(field, format!("`{word}` is no byte"))),
+    };
+    let bytes = text.split_whitespace().map(byte);
+    let bytes = bytes.collect::<Result<Vec<_>>>()?;
+    if !matches!(bytes.first(), Some(Some(_))) {
+        return Err(invalid_field(field, "it has to begin with a byte"));
+    }
+    Ok(Some(bytes))
 }
 
 fn parse_natives(table: &toml::Table) -> Result<BTreeMap<String, NativeData>> {

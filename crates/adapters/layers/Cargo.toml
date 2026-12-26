@@ -10,7 +10,7 @@ publish = false
 [features]
 default = []
 # The launcher side: it writes files. The client DLL links this crate without it.
-install = ["dep:toml_edit", "dep:windows-sys", "dep:zbus", "dep:zeroize", "dep:zip"]
+install = ["dep:lzma-rust2", "dep:toml_edit", "dep:windows-sys", "dep:zbus", "dep:zeroize", "dep:zip"]
 
 [dependencies]
 base64 = { workspace = true }
@@ -22,10 +22,11 @@ thiserror = { workspace = true }
 time = { workspace = true, features = ["formatting", "parsing", "serde"] }
 toml = { workspace = true }
 toml_edit = { workspace = true, optional = true }
+lzma-rust2 = { workspace = true, optional = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true, optional = true }
-zip = { workspace = true, optional = true }
+zip = { workspace = true, optional = true, features = ["xz"] }
 
 sixm-proto = { path = "../../core/proto", version = "0.1.0" }
 sixm-security = { path = "../../core/security", version = "0.1.0" }

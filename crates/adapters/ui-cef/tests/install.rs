@@ -8,6 +8,7 @@ use semver::Version;
 use sixm_layers::FileDigest;
 use sixm_layers::cef::{self, CefState, CefStatus};
 use sixm_layers::manifest::Artifact;
+use sixm_ui_cef::wire::PROTOCOL;
 use sixm_ui_cef::{Error, check_install, oldest_version, report_mismatch};
 
 const FILES: [(&str, &str); 4] = [
@@ -107,19 +108,16 @@ fn what_the_launcher_installed_is_used_by_its_full_path() {
 }
 
 #[test]
-fn a_version_may_say_more_than_the_version_of_cef() {
-    let folder = Folder::empty("build-metadata");
-    let version = format!("{}+4", oldest());
-    folder.install(&version);
-    assert_eq!(check_install(&folder.0).unwrap().version, version);
-}
-
-#[test]
 fn a_helper_of_another_protocol_asks_for_a_repair() {
-    let folder = Folder::installed("protocol");
-    report_mismatch(&folder.0, &oldest());
+    let folder = Folder::empty("repair");
+    let installed = format!("{}+{}", oldest(), PROTOCOL - 1);
+    report_mismatch(&folder.0, &installed);
     let told = CefStatus::read(&folder.0).expect("a status the launcher understands");
-    assert_eq!(told, status(CefState::Mismatch, &oldest(), None));
+    let expected = CefStatus {
+        expected: format!("{}+{PROTOCOL}", oldest()),
+        ..status(CefState::Mismatch, &installed, None)
+    };
+    assert_eq!(told, expected);
 }
 
 /// The client starts all the same: only a page finds out, and fails.
@@ -235,6 +233,16 @@ fn a_newer_bundle_is_taken_without_a_new_client() {
     // What the launcher was in the middle of.
     fs::create_dir_all(folder.0.join("cef/999.0.0.part")).unwrap();
     assert_eq!(check_install(&folder.0).unwrap().version, newer);
+}
+
+/// `+3` is what the client and the helper say to each other (ui.md §8).
+#[test]
+fn of_two_bundles_of_one_cef_the_later_protocol_is_taken() {
+    let folder = Folder::empty("protocol");
+    let later = format!("{}+10", oldest_version());
+    folder.install(&later);
+    folder.install(&format!("{}+9", oldest_version()));
+    assert_eq!(check_install(&folder.0).unwrap().version, later);
 }
 
 #[test]

@@ -6,7 +6,7 @@ All three are declared in the manifest first. A script that uses one that is not
 **Events** go between a server and its clients. The direction is part of the declaration, so a client cannot
 send what only the server may ([rules and limits](../../plan/scripting.md#101-net-events)):
 
-```toml
+```toml title="phone/resource.toml"
 [[events]]
 name = "phone:send"
 direction = "client_to_server"
@@ -18,7 +18,7 @@ fields = { to = "player", text = "string:1..280" }
 The receiving side registers the event and handles it. On the server the second argument is the player it came
 from. The server knows that itself, a client cannot claim to be somebody else:
 
-```lua
+```lua title="phone/server/main.lua"
 RegisterNetEvent("phone:send")
 
 AddEventHandler("phone:send", function(message: Event_send, player: PlayerId)
@@ -32,14 +32,14 @@ The host has checked the types and the rate. Whether *this* player may do *this*
 **Exports** are functions for other resources on the same side. They return at once
 ([rules](../../plan/scripting.md#102-exports)). `phone` declares and registers one:
 
-```toml
+```toml title="phone/resource.toml"
 [[exports]]
 name = "sent"
 side = "server"
 returns = "u32"
 ```
 
-```lua
+```lua title="phone/server/main.lua"
 exports("sent", function(): number
     return sent
 end)
@@ -47,7 +47,7 @@ end)
 
 `helpdesk` calls it:
 
-```lua
+```lua title="helpdesk/server/main.lua"
 RegisterCommand("calls", function()
     print(`{exports["phone"]:sent()} messages so far`)
 end)
@@ -57,14 +57,14 @@ end)
 the right type, and somebody who types something else reads how to use it
 ([rules](../../plan/scripting.md#103-commands)):
 
-```toml
+```toml title="phone/resource.toml"
 [[commands]]
 name = "broadcast"
 restricted = true
 args = { repeats = "u8:1..3", text = "string:1..280" }
 ```
 
-```lua
+```lua title="phone/server/main.lua"
 RegisterCommand("broadcast", function(_, args: Command_broadcast)
     for _ = 1, args.repeats do
         deliver("server", nil, args.text)

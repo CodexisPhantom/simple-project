@@ -15,6 +15,7 @@ use sixm_layers::FileDigest;
 use sixm_ui::CefInstallInfo;
 
 use crate::error::{Error, Result};
+use crate::wire::PROTOCOL;
 
 /// The oldest CEF that the client runs with, from `data/cef.toml`. Spike #20 has the last word on it.
 pub fn oldest_version() -> Version {
@@ -89,7 +90,7 @@ pub fn check_install(data_dir: &Path) -> Result<CefInstallInfo> {
                 folder = %bundles.display(), state = refusal.state, file = %refusal.file,
                 found = %refusal.found, "the browser bundle is not used"
             );
-            tell(&status, &refusal);
+            tell(&status, &oldest_version().to_string(), &refusal);
             Err(Error::Install(refusal))
         }
     }
@@ -103,11 +104,13 @@ pub fn report_mismatch(data_dir: &Path, version: &str) {
         found: version.to_owned(),
         file: HELPER.to_owned(),
     };
-    tell(&data_dir.join(STATUS), &refusal);
+    // The bundle that fits is the one of this protocol (ui.md §8).
+    let expected = format!("{}+{PROTOCOL}", oldest_version());
+    tell(&data_dir.join(STATUS), &expected, &refusal);
 }
 
-fn tell(status: &Path, refusal: &Refusal) {
-    if let Err(error) = write_status(status, refusal) {
+fn tell(status: &Path, expected: &str, refusal: &Refusal) {
+    if let Err(error) = write_status(status, expected, refusal) {
         tracing::warn!(%error, file = %status.display(), "the launcher cannot be told");
     }
 }
@@ -209,11 +212,11 @@ fn is_below(name: &str) -> bool {
 }
 
 /// Writes the file in one step, so the launcher never reads half of it.
-fn write_status(path: &Path, refusal: &Refusal) -> io::Result<()> {
+fn write_status(path: &Path, expected: &str, refusal: &Refusal) -> io::Result<()> {
     let mut table = toml::Table::new();
     let mut put = |key: &str, value: &str| table.insert(key.to_owned(), value.into());
     put("state", refusal.state);
-    put("expected", &oldest_version().to_string());
+    put("expected", expected);
     put("found", &refusal.found);
     if refusal.state == "corrupt" {
         put("bad_file", &refusal.file);
