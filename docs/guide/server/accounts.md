@@ -11,7 +11,7 @@ A name is easily changed. So without central services, **bans and rights for one
 
 ## The setting
 
-```toml
+```toml title="config.toml"
 [server]
 accounts = "optional"
 
@@ -51,3 +51,8 @@ The player is told which of these it is.
 
 There is no password for a server and no list of allowed players. A resource can turn players away with
 [`KickPlayer`](../../api/players.md#kickplayer).
+
+## Next
+
+- [Use central services](using-services.md)
+- [Bans and administration](admin.md)

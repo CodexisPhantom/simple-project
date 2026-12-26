@@ -56,3 +56,8 @@ ensure helpdesk
 A third example, [tour](../examples/tour/resource.toml), is a whole resource without a page: `tour 5` sends every
 player a ped that walks ahead, and the steps are counted and kept. It needs `grant tour game.spawn` and
 `grant tour command.tour_reset`.
+
+## Next
+
+- [Your first resource](first-resource.md)
+- [The manifest](manifest.md)

@@ -52,3 +52,8 @@ A resource that needs another one says so, with the versions it works with
 ```toml title="helpdesk/resource.toml"
 dependencies = ["phone@^1.2"]
 ```
+
+## Next
+
+- [Scripts](scripts.md)
+- [Events, exports and commands](events.md)

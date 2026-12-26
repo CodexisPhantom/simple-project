@@ -100,3 +100,7 @@ The script does what it does when you run it yourself, so your settings and vari
 **Cancel** ends the script and every program that came of it, Proton and Wine included. A Wine program that was
 already running before is left alone.
 
+## Next
+
+- [Set up the launcher](setup.md)
+- [Quick start](quick-start.md)

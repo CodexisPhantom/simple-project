@@ -53,3 +53,8 @@ Menus of servers were not tried in the game yet.
 ## When it does not work
 
 See [the list of problems](problems.md#connecting).
+
+## Next
+
+- [Before you connect](trust.md)
+- [Settings](settings.md)

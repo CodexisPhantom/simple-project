@@ -330,7 +330,7 @@ mod tests {
     fn the_settings_page_has_every_setting_with_its_default() {
         // Git gives the lines another end on Windows.
         let page = include_str!("../../../docs/guide/server/settings.md").replace("\r\n", "\n");
-        let (_, block) = page.split_once("```toml\n").expect("the block of defaults");
+        let (_, block) = page.split_once("```toml title=\"config.toml\"\n").expect("the block of defaults");
         let (block, _) = block.split_once("```").expect("its end");
         let file = temp_file("page", block);
         let read = ServerSections::load(&file).expect("the block loads");
@@ -354,6 +354,28 @@ mod tests {
                 assert!(page.contains(&row), "{name} is not on the page");
             }
         }
+    }
+
+    /// What the page tells an owner to copy is read by the server.
+    #[test]
+    fn the_server_reads_every_block_of_the_page_of_common_changes() {
+        let page = include_str!("../../../docs/guide/server/common-changes.md").replace("\r\n", "\n");
+        let blocks = page.split("```").skip(1).step_by(2);
+        let mut count = 0;
+        for block in blocks {
+            let (info, text) = block.split_once('\n').expect("a block");
+            if info.starts_with("toml") {
+                let file = temp_file("common", text);
+                ServerSections::load(&file).expect(text);
+                sixm_common::Config::load(&file).expect(text);
+                std::fs::remove_file(&file).ok();
+            } else {
+                assert!(info.starts_with("cfg"), "nothing checks a block of {info}");
+                sixm_resources::parse_server_cfg(text).expect(text);
+            }
+            count += 1;
+        }
+        assert!(count > 10, "{count}");
     }
 
     #[test]

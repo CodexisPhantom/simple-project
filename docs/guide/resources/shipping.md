@@ -37,3 +37,8 @@ client and shared scripts, the files and the page. It compares every file with i
 the signed digest. A downloaded package that fails its hash does not run, nor does what depends on it. The
 other resources do. What was checked stays in a cache, so the next join loads only what changed
 ([the whole way](../../plan/scripting.md#46-sending-client-packages-to-the-client-at-join)).
+
+## Next
+
+- [Run resources on a server](../server/resources.md)
+- [Tests](testing.md)

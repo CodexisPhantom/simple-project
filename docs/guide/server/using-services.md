@@ -22,7 +22,7 @@ Bans and rights are tied to the accounts of these services. If you change to oth
 
 Add this to the config of your server, with the address of the services:
 
-```toml
+```toml title="config.toml"
 [server]
 address = "play.example.net:30210"  # where players connect; only needed to be on the list
 accounts = "optional"               # "required" lets in players with an account only
@@ -50,7 +50,7 @@ See [accounts and who may join](accounts.md) and [server lists](server-lists.md)
 Each player's launcher needs the address too. The launcher has no field for it. The player closes the launcher, opens
 `%LOCALAPPDATA%\SixM\config.toml` with Notepad, adds these two lines at the end, and saves:
 
-```toml
+```toml title="config.toml"
 [services]
 base_url = "https://services.example.net"
 ```

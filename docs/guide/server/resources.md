@@ -11,7 +11,7 @@ server, and often also on each player's computer. Who writes one reads the
 
 2. Add a line to `server.cfg`:
 
-```cfg
+```cfg title="server.cfg"
 ensure phone
 ```
 
@@ -33,13 +33,13 @@ With `sv_dev_mode 0`, a resource starts only when both of these are true:
 
 The publisher gives you two pieces. A line for `server.cfg`:
 
-```cfg
+```cfg title="server.cfg"
 sv_trusted_key <key-id> <key>
 ```
 
 and an entry for `trust.toml`, a file beside `server.cfg`:
 
-```toml
+```toml title="trust.toml"
 [[enabled]]
 name = "phone"
 version = "1.2.0"
@@ -47,12 +47,22 @@ key_id = "<key-id>"
 digest = "sha256:<64 characters>"
 ```
 
+```mermaid
+flowchart TB
+  accTitle: When a signed resource starts
+  accDescr: The publisher signs the resource and gives you two pieces. A resource starts only if a key you trust signed it and you enabled its exact digest. Otherwise it does not start and the log says why.
+  signed["The publisher signs<br/>the resource"] --> yours["You add their key to server.cfg<br/>and this version to trust.toml"]
+  yours --> check{"Both there,<br/>and they match?"}
+  check -->|yes| starts["It starts"]
+  check -->|no| stays["It does not start,<br/>the log says why"]
+```
+
 A signature says who made a resource. It does not say that the resource is safe. Only trust publishers you know, and
 read the code if you can: it is plain text.
 
 To take a publisher's trust away, remove their `sv_trusted_key` line. You can also write them into `trust.toml`:
 
-```toml
+```toml title="trust.toml"
 [[publisher]]
 key_id = "<key-id>"
 public_key = "<key>"
@@ -88,3 +98,8 @@ Then restart the server, or type `restart <resource>` in the [console](admin.md#
 
 Players download the client part of each resource when they join. Their computer keeps it, so the next join loads
 only what changed.
+
+## Next
+
+- [Bans and administration](admin.md)
+- [Make resources of your own](../resource-developer-guide.md)

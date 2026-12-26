@@ -17,6 +17,7 @@ const sidebars: SidebarsConfig = {
   ],
   play: [
     overview('guide/players/README'),
+    'guide/players/quick-start',
     group('Get set up', [
       'guide/players/install',
       'guide/players/setup',
@@ -42,6 +43,7 @@ const sidebars: SidebarsConfig = {
       'guide/server/network',
     ]),
     group('Set it up', [
+      'guide/server/common-changes',
       'guide/server/accounts',
       'guide/server/resources',
       'guide/server/admin',

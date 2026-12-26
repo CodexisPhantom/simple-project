@@ -127,3 +127,9 @@ sudo systemctl daemon-reload
 ```
 
 `/var/lib/sixm` stays, with your key, config, bans and data. The user `sixm`, which owns it, stays too.
+
+## Next
+
+- [Network and ports](network.md)
+- [Common changes](common-changes.md)
+- [Updates and backups](updates-backups.md)

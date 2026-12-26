@@ -47,7 +47,7 @@ If the file is damaged, the server does not start, so that no ban is lost withou
 
 A resource can have commands that only some players may use. You give the right in `server.cfg`:
 
-```cfg
+```cfg title="server.cfg"
 # These players may type the command of the resource.
 add_ace group.mod command.broadcast allow
 # This account is in the group.

@@ -29,3 +29,8 @@ is 1 when one failed:
 ```text
 ok 1 - tests/client_spec.lua: the page sends a message
 ```
+
+## Next
+
+- [Shipping](shipping.md)
+- [Cookbook](cookbook.md)

@@ -44,3 +44,8 @@ What this does not tell you:
 
 Start with a small `max_players`, watch `perf` and raise it step by step. The
 [whole report](../../plan/scaling.md) has every run.
+
+## Next
+
+- [Problems and solutions](problems.md)
+- [Updates and backups](updates-backups.md)

@@ -9,16 +9,26 @@ There is no public download yet. Build it as [install on Linux](install-linux.md
 
 ## Start it
 
-Make an empty folder, go into it and start the server with a config file that does not exist yet:
+Make an empty folder, go into it, make an empty config file and start the server with it. Put the program into the
+folder, or add the folder of the program to your `PATH`.
+
+**Linux**
 
 ```bash
 mkdir my-server
 cd my-server
-touch server.toml
-sixm-server --config server.toml
+touch config.toml
+sixm-server --config config.toml
 ```
 
-On Windows, write `New-Item server.toml` instead of `touch server.toml`.
+**Windows**
+
+```powershell
+mkdir my-server
+cd my-server
+New-Item config.toml
+sixm-server --config config.toml
+```
 
 An empty file is a valid config, because [every setting](settings.md) has a default. The server prints a warning
 that the game build of clients is not checked, and then lines like these:
@@ -35,8 +45,16 @@ The fingerprint names your server's key. It stays the same as long as you keep t
 
 In a second terminal on the same computer:
 
+**Linux**
+
 ```bash
 curl http://127.0.0.1:30210/info.json
+```
+
+**Windows**
+
+```powershell
+curl.exe http://127.0.0.1:30210/info.json
 ```
 
 You see the name `My server`, `"players_online":0` and `"max_players":32`.
@@ -45,9 +63,9 @@ Press Ctrl+C in the first terminal to stop the server.
 
 ## Make it yours
 
-Write this into `server.toml` and start the server again:
+Write this into `config.toml` and start the server again:
 
-```toml
+```toml title="config.toml"
 [server]
 name = "Vice Beach Roleplay"
 description = "Serious roleplay."
@@ -56,3 +74,9 @@ max_players = 16
 
 `/info.json` now shows your name. Players outside your network cannot reach you yet: see
 [network and ports](network.md).
+
+## Next
+
+- [Common changes](common-changes.md): the lines for what most owners change.
+- [Resources](resources.md): add a chat or a game mode.
+- [Network and ports](network.md)

@@ -41,3 +41,8 @@ SixM itself is a file that your layer loads, `sixm-client.dll`. It goes into the
 ## When it does not work
 
 See [the list of problems](problems.md#setting-up).
+
+## Next
+
+- [Join a server by its address](join.md)
+- [Find a server](find.md)

@@ -22,6 +22,7 @@ starts your game with SixM in it and takes you to a server.
 
 | You want to | Read |
 |---|---|
+| get from nothing onto a server | [Quick start](quick-start.md) |
 | get the launcher | [Get the launcher](install.md) |
 | set it up the first time | [Set up the launcher](setup.md) |
 | know whether your layer works | [Which layers work](layers.md) |

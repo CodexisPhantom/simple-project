@@ -42,3 +42,8 @@ the email address of the account.
 | This code is wrong, too old or used up. | Ask for a new code. |
 | That was too often. Try again later. | Wait, then try again. |
 | The services do not answer. Try again in a minute. | Check your internet connection. |
+
+## Next
+
+- [Find a server](find.md)
+- [What leaves your computer](privacy.md)

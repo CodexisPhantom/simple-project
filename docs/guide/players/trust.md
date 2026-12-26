@@ -31,3 +31,8 @@ before.
   `%LOCALAPPDATA%\SixM\servers.txt`, delete the line of this server, and connect again.
 - **... is not the server on the list**: another server answers at this address. Choose another server, or tell the
   people who run this one.
+
+## Next
+
+- [Join a server by its address](join.md)
+- [What leaves your computer](privacy.md)

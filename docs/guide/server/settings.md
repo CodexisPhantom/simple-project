@@ -11,7 +11,7 @@ the file and the section.
 
 This file says the same as an empty one. Lines that start with `#` show settings that have no value by default.
 
-```toml
+```toml title="config.toml"
 [server]
 name = "My server"
 description = ""

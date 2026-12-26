@@ -89,3 +89,8 @@ add_ace group.mod command.broadcast allow
 The first is for [the resource](../../plan/scripting.md#103-commands), the second for
 [the player](../../plan/scripting.md#108-player-permissions-a-minimal-ace-model). The console of the server needs
 only the first.
+
+## Next
+
+- [What a resource may do](permissions.md)
+- [Tests](testing.md)

@@ -59,3 +59,8 @@ copy target\release\sixm-server.exe C:\sixm-server\
 ```
 
 Start it again. [Updates and backups](updates-backups.md) says what to copy first.
+
+## Next
+
+- [Network and ports](network.md)
+- [Common changes](common-changes.md)
