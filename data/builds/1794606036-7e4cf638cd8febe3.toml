@@ -450,3 +450,24 @@ args_cells = 0
 returns_cells = 1
 confidence = "reference"
 source = "vicehook f1c765b7, sdk/inc/natives.h:965 and data/natives-1794606036.json"
+
+[natives.FREEZE_ENTITY_POSITION]
+id = "0x294E68AB82610485"
+args_cells = 3
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:1146 and data/natives-1794606036.json"
+
+[natives.HAS_COLLISION_LOADED_AROUND_ENTITY]
+id = "0xAD4630A3414E9FF6"
+args_cells = 2
+returns_cells = 1
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:1216 and data/natives-1794606036.json"
+
+[natives.REQUEST_COLLISION_AT_COORD]
+id = "0x9D5FCC36F5C8DF0E"
+args_cells = 2
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:6830 and data/natives-1794606036.json"

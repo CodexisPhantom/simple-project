@@ -5,9 +5,9 @@
 //! nonsense is ended, which costs the pages and never the game. No call of the backend waits for the
 //! helper: starting, reading and writing have threads of their own.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use sixm_telemetry::{Clock, MonotonicUs};
 use sixm_ui::bridge::{CallbackError, reply};
 use sixm_ui::{
     CallbackName, CefInstallInfo, CssRect, CssSize, Error, PageDescriptor, PageFailure, PageId,
-    Payload, Result, TextureToken, UiBackend, UiConfig, UiEvent, UiInput,
+    Paint, Payload, Result, TextureToken, UiBackend, UiConfig, UiEvent, UiInput,
 };
 use tracing::level_filters::LevelFilter;
 
@@ -86,7 +86,19 @@ pub struct Connection {
     /// What it hears.
     pub to_helper: Box<dyn Write + Send>,
     /// Dropping it ends the helper and every process it started. Both streams then end.
-    pub process: Box<dyn Send>,
+    pub process: Box<dyn HelperProcess>,
+}
+
+/// A handle of this process. Dropping it closes it.
+pub trait SharedHandle: Send {
+    /// Its value.
+    fn value(&self) -> u32;
+}
+
+/// A helper that runs. Dropping it ends it.
+pub trait HelperProcess: Send {
+    /// A handle of this process for what `handle` of the helper's names.
+    fn duplicate(&self, handle: u32) -> io::Result<Box<dyn SharedHandle>>;
 }
 
 /// The LUID of the adapter the game draws with, `None` until that is known. A helper starts only
@@ -111,6 +123,22 @@ struct Package {
 
 type Packages = Arc<Mutex<HashMap<u32, Package>>>;
 
+/// Numbers of textures in this process. None is used again, also not by another helper.
+static TOKENS: AtomicU64 = AtomicU64::new(1);
+/// Textures of the view that a helper has at once: it paints one while the game reads the other.
+const MOST_TEXTURES: usize = 2;
+
+/// A texture of the helper's, with this process's handle of it.
+struct Texture {
+    /// The helper's number of it.
+    number: u64,
+    shared: Box<dyn SharedHandle>,
+    /// The service was told of a picture in it and has not given it back.
+    out: bool,
+    /// The helper still has it.
+    live: bool,
+}
+
 /// What the reader of a helper hands to the game.
 enum Incoming {
     Said(FromHelper, Vec<u8>),
@@ -127,9 +155,9 @@ struct Outgoing {
 
 enum Process {
     Starting,
-    /// Held to be dropped: that ends the helper.
+    /// Dropping it ends the helper.
     Runs {
-        _process: Box<dyn Send>,
+        process: Box<dyn HelperProcess>,
     },
     Ended,
 }
@@ -168,6 +196,17 @@ pub struct CefBackend {
     /// The page that has the keyboard and the mouse.
     focused: Option<u32>,
     packages: Packages,
+    /// Those of the helper, and those of one that is gone until the service gives them back, by
+    /// their tokens.
+    textures: BTreeMap<u64, Texture>,
+    /// The pages that are shown.
+    shown: BTreeSet<u32>,
+    /// How many `Show` and `Resize` the helper was sent.
+    changes: u32,
+    /// A picture painted before the helper had handled this many is of something that is gone.
+    stale_before: u32,
+    /// When a picture painted on the CPU was last logged.
+    cpu_paint: Option<MonotonicUs>,
     /// The size and scale of the picture, for a helper that starts.
     viewport: Option<(CssSize, f32)>,
     max_fps: u32,
@@ -196,6 +235,11 @@ impl CefBackend {
             pages: HashMap::new(),
             focused: None,
             packages: Packages::default(),
+            textures: BTreeMap::new(),
+            shown: BTreeSet::new(),
+            changes: 0,
+            stale_before: 0,
+            cpu_paint: None,
             viewport: None,
             max_fps: config.max_fps,
             max_message_bytes: config.max_message_bytes,
@@ -245,6 +289,13 @@ impl CefBackend {
     fn forget(&mut self) {
         self.pages.clear();
         self.focused = None;
+        self.shown.clear();
+        (self.changes, self.stale_before) = (0, 0);
+        // The service gives back what it has, and the handle goes then: the game may still read it.
+        self.textures.retain(|_, it| {
+            it.live = false;
+            it.out
+        });
         lock(&self.packages).clear();
         self.broken = None;
     }
@@ -304,10 +355,36 @@ impl CefBackend {
                     page: PageId::new(page),
                 });
             }
-            FromHelper::CpuPaint { page } if self.pages.contains_key(&page) => {
+            FromHelper::CpuPaint { page } if page == 0 || self.pages.contains_key(&page) => {
+                let now = self.clock.monotonic_us();
+                if self
+                    .cpu_paint
+                    .is_none_or(|last| now.0 - last.0 >= 1_000_000)
+                {
+                    self.cpu_paint = Some(now);
+                    tracing::warn!("the browser paints on the CPU, which is not shown");
+                }
+                // Each one is counted.
                 events.push(UiEvent::CpuPaintDropped {
                     page: PageId::new(page),
                 });
+            }
+            FromHelper::Painted {
+                texture,
+                handle,
+                number,
+                after,
+            } => return self.painted(texture, handle, number, after, events),
+            FromHelper::Dropped { texture } => {
+                self.textures.retain(|_, it| {
+                    if it.live && it.number == texture {
+                        it.live = false;
+                        return it.out;
+                    }
+                    true
+                });
+                // The copy of the handle is made: the helper may close its own.
+                let _ = self.tell(ToHelper::Release { texture }, &[]);
             }
             // Only of the page that has the focus now: an answer of the last one comes too late.
             FromHelper::Renewed { page }
@@ -336,6 +413,76 @@ impl CefBackend {
             | FromHelper::Renewed { .. } => {}
         }
         Ok(())
+    }
+
+    /// The view is in a texture of the helper's. Nothing but its number is believed: what the
+    /// handle opens is checked by whoever opens it.
+    fn painted(
+        &mut self,
+        texture: u64,
+        handle: u32,
+        number: u32,
+        after: u32,
+        events: &mut Vec<UiEvent>,
+    ) -> std::result::Result<(), &'static str> {
+        let mut live = self.textures.iter().filter(|(_, it)| it.live);
+        let known = live.find_map(|(token, it)| (it.number == texture).then_some(*token));
+        let token = match known {
+            Some(token) => token,
+            None => self.take_texture(texture, handle)?,
+        };
+        let Some(it) = self.textures.get_mut(&token) else {
+            return Ok(());
+        };
+        if it.out {
+            return Err("it paints into a texture that the game has");
+        }
+        if after < self.stale_before {
+            let _ = self.tell(ToHelper::Release { texture }, &[]);
+            return Ok(());
+        }
+        it.out = true;
+        let handle = it.shared.value();
+        if let Some(texture) = TextureToken::from_u64(token) {
+            events.push(UiEvent::Painted {
+                page: PageId::HOST,
+                paint: Paint {
+                    texture,
+                    handle,
+                    number,
+                },
+            });
+        }
+        Ok(())
+    }
+
+    /// Makes this process's handle of a texture that the helper names for the first time, and gives
+    /// it a token.
+    fn take_texture(&mut self, number: u64, handle: u32) -> std::result::Result<u64, &'static str> {
+        if self.textures.values().filter(|it| it.live).count() >= MOST_TEXTURES {
+            return Err("it keeps more than two textures");
+        }
+        // The host takes 0 for its own test picture.
+        if handle == 0 {
+            return Err("it shares a texture without a handle");
+        }
+        let shared = self
+            .helper
+            .as_ref()
+            .and_then(|helper| match &*lock(&helper.process) {
+                Process::Runs { process } => process.duplicate(handle).ok(),
+                _ => None,
+            });
+        let shared = shared.ok_or("its texture cannot be taken")?;
+        let token = TOKENS.fetch_add(1, Ordering::Relaxed);
+        let texture = Texture {
+            number,
+            shared,
+            out: false,
+            live: true,
+        };
+        self.textures.insert(token, texture);
+        Ok(token)
     }
 
     /// A page asks its script. What the page chose is refused to the page; a number that the helper
@@ -462,6 +609,7 @@ impl UiBackend for CefBackend {
     fn destroy_page(&mut self, page: PageId) -> Result<()> {
         let id = page.get();
         lock(&self.packages).remove(&id);
+        self.shown.remove(&id);
         if self.focused == Some(id) {
             self.focused = None;
         }
@@ -481,6 +629,17 @@ impl UiBackend for CefBackend {
             height: rect.height,
             z,
         };
+        let is_first = visible && self.shown.is_empty();
+        if visible {
+            self.shown.insert(page.get());
+        } else {
+            self.shown.remove(&page.get());
+        }
+        self.changes = self.changes.wrapping_add(1);
+        // What was painted while nothing was shown is not what is shown now.
+        if is_first {
+            self.stale_before = self.changes;
+        }
         self.tell(show, &[])
     }
 
@@ -536,7 +695,16 @@ impl UiBackend for CefBackend {
     }
 
     fn release_texture(&mut self, token: TextureToken) -> Result<()> {
-        let texture = token.get();
+        let Some(it) = self.textures.get_mut(&token.get()) else {
+            return Ok(());
+        };
+        it.out = false;
+        if !it.live {
+            // Gone for good, and no frame has it: the handle is closed.
+            self.textures.remove(&token.get());
+            return Ok(());
+        }
+        let texture = it.number;
         self.tell(ToHelper::Release { texture }, &[])
     }
 
@@ -552,6 +720,8 @@ impl UiBackend for CefBackend {
             height: viewport.height,
             scale,
         };
+        self.changes = self.changes.wrapping_add(1);
+        self.stale_before = self.changes;
         self.tell(resize, &[])
     }
 
@@ -662,7 +832,7 @@ impl Talk {
             if matches!(*slot, Process::Ended) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            *slot = Process::Runs { _process: process };
+            *slot = Process::Runs { process };
         }
         let start = ToHelper::Start {
             protocol: PROTOCOL,

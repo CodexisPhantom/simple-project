@@ -5,6 +5,12 @@ use std::os::windows::ffi::OsStringExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::Arc;
+
+use sixm_telemetry::VirtualClock;
+use sixm_ui::{CssRect, PageId, UiBackend as _, UiConfig, UiEvent};
+use sixm_ui_cef::CefBackend;
+use sixm_ui_cef::launch::BundleLauncher;
 
 use sixm_ui_cef::wire::{self, ToHelper};
 use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
@@ -20,6 +26,11 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess,
 };
+
+use crate::{Packages, Part, next, page_of, wait_for};
+
+#[path = "../../../../crates/adapters/ui-cef/tests/d3d/mod.rs"]
+mod d3d;
 
 /// The integrity levels of Windows: nothing, low, and that of the programs of a user.
 const UNTRUSTED: u32 = 0;
@@ -176,9 +187,76 @@ pub(crate) fn check_sandbox(seen: &[Seen]) {
     }
 }
 
+/// What the browser paints reaches a texture that the game's side can open, or the helper says that
+/// it paints on the CPU. Which of the two a runner does, the log says.
+fn paints_into_a_shared_texture(data: &Path) {
+    let launcher = BundleLauncher::new(data.to_owned());
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let files = Arc::new(Packages::default());
+    let mut backend = CefBackend::new(Arc::new(launcher), files, || Some(0), clock);
+    backend.start(&UiConfig::default(), None).unwrap();
+    next(&mut backend);
+    let page = PageId::new(1);
+    backend.create_page(page, &page_of("paint", &[])).unwrap();
+    wait_for("the page", || {
+        let mut events = Vec::new();
+        backend.drain_events(&mut events).unwrap();
+        events.contains(&UiEvent::PageLoaded { page }).then_some(())
+    });
+    let full = CssRect::new(0.0, 0.0, 1280.0, 720.0);
+    backend.set_visible(page, true, full, 0).unwrap();
+
+    // Past the capture of `cargo test`: a passed run says on what it ran, too.
+    let mut out = io::stderr();
+    for adapter in d3d::adapters() {
+        writeln!(out, "adapter: {adapter}").unwrap();
+    }
+    // The same adapter as the helper takes for 0.
+    let gpu = d3d::Gpu::new(0);
+    // Looks at each picture until the middle one has this colour. `false`: painted on the CPU.
+    let mut until = |backend: &mut CefBackend, what: &str, is_it: fn([u8; 4]) -> bool| {
+        wait_for(what, || {
+            let mut events = Vec::new();
+            backend.drain_events(&mut events).unwrap();
+            for event in events {
+                match event {
+                    UiEvent::Painted { paint, .. } => {
+                        let (width, height, pixel) = gpu.look(paint.handle);
+                        let number = paint.number;
+                        writeln!(out, "paint {number}: {width}x{height}, BGRA {pixel:?}").unwrap();
+                        backend.release_texture(paint.texture).unwrap();
+                        assert_eq!((width, height), (1280, 720));
+                        if is_it(pixel) {
+                            return Some(true);
+                        }
+                    }
+                    UiEvent::CpuPaintDropped { .. } => {
+                        writeln!(out, "the browser paints on the CPU here").unwrap();
+                        return Some(false);
+                    }
+                    _ => {}
+                }
+            }
+            None
+        })
+    };
+    if until(&mut backend, "a red picture", |[b, _, r, _]| {
+        r > 200 && b < 50
+    }) {
+        backend.send_message(page, b"{}").unwrap();
+        until(&mut backend, "a blue picture", |[b, _, r, _]| {
+            b > 200 && r < 50
+        });
+    }
+    backend.shutdown().unwrap();
+}
+
 /// The parts that only Windows has.
-pub(crate) fn more_parts<'a>(_: &'a Path, _: &'a Path) -> Vec<crate::Part<'a>> {
-    Vec::new()
+pub(crate) fn more_parts<'a>(data: &'a Path, _: &'a Path) -> Vec<Part<'a>> {
+    vec![(
+        "paint",
+        Box::new(move || paints_into_a_shared_texture(data)),
+    )]
 }
 
 /// Lets a child of this process have the handle, as far as it is up to the handle.

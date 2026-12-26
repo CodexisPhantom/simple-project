@@ -71,6 +71,8 @@ pub trait World: Send + Sync {
     ///
     /// Returns [`crate::Error::NotInBuild`] until the suppression slots are measured.
     fn suppress_single_player_state(&self) -> Result<()>;
+    /// Asks the game to load the ground at `at`. It loads it over the next frames.
+    fn request_collision(&self, at: Vec3) -> Result<()>;
     /// Applies the server's time of day, in minutes since midnight.
     ///
     /// Returns [`crate::Error::NotInBuild`] until the environment slot is measured.

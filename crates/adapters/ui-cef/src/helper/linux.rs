@@ -254,6 +254,17 @@ pub(super) fn typed(code: u16, modifiers: u32) -> Vec<u16> {
     vec![u16::from(if is_shifted { shifted } else { plain })]
 }
 
+/// The pictures go through memory, whatever the game draws on.
+pub(super) fn use_adapter(_: u64) {}
+
+/// Only Windows has textures that another process can open. Without them CEF paints on the CPU.
+pub(super) fn shares_textures() -> bool {
+    false
+}
+
+/// No texture is ever named to the client.
+pub(super) fn released(_: u64) {}
+
 /// Takes the pictures from CEF, which paints on the CPU.
 pub(super) fn set_painting(render: &mut cef_render_handler_t) {
     render.on_paint = Some(on_paint);

@@ -38,6 +38,8 @@ sixm-ui = { path = "../../crates/core/ui", version = "0.1.0" }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [target.'cfg(windows)'.dev-dependencies]
+# The real test opens what the helper shares, as the game does.
+windows = { workspace = true, features = ["Win32_Graphics_Direct3D11"] }
 windows-sys = { workspace = true, features = ["Wdk_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 
 [lints]

@@ -113,10 +113,17 @@ fn gone(program: &Path) {
     });
 }
 
+/// The next events, without those of a picture that was painted on the CPU: a machine without a
+/// graphics card has them at any time. They are printed.
 fn next(backend: &mut CefBackend) -> Vec<UiEvent> {
     wait_for("an event", || {
         let mut events = Vec::new();
         backend.drain_events(&mut events).unwrap();
+        let all = events.len();
+        events.retain(|it| !matches!(it, UiEvent::CpuPaintDropped { .. }));
+        if events.len() < all {
+            println!("{} pictures painted on the CPU", all - events.len());
+        }
         (!events.is_empty()).then_some(events)
     })
 }
@@ -331,6 +338,12 @@ field.addEventListener('keydown', event => {
 addEventListener('resize', () => say('resized', { w: innerWidth, h: innerHeight, s: devicePixelRatio }));
 "#;
 
+/// A red page that turns blue at the first message.
+const PAINT: &str = r#"'use strict';
+document.body.style.background = 'rgb(255, 0, 0)';
+addEventListener('message', () => (document.body.style.background = 'rgb(0, 0, 255)'));
+"#;
+
 /// The files of the resources.
 #[derive(Default)]
 struct Packages {
@@ -352,10 +365,11 @@ impl Files for Packages {
                 "window.name = 'p1'; fetch('/__callback/named', { method: 'POST', body: '1' });"
             }
             ("form", "app.js") => FORM,
+            ("paint", "app.js") => PAINT,
             // Says so each time it is loaded.
             ("menu", "app.js") => "fetch('/__callback/here', { method: 'POST', body: '1' });",
             // A ground, and a box on it when its script asks.
-            ("paint", "app.js") => {
+            ("memory", "app.js") => {
                 "document.body.style.background = 'rgb(10, 20, 30)';
                  addEventListener('message', () => {
                      const box = document.createElement('div');
@@ -774,15 +788,28 @@ fn the_helper_runs_in_the_sandbox_or_not_at_all() {
         ),
     ];
     parts.extend(os::more_parts(data, program));
+    // Past the capture of `cargo test`.
+    let mut out = io::stderr();
+    let log = data.join("logs").join("cef.log");
     // Each part runs whatever became of the others: a run on CI should say all it can.
     let mut failed = Vec::new();
     for (name, part) in parts {
         println!("=== {name}");
+        let _ = fs::remove_file(&log);
         let ran = catch_unwind(AssertUnwindSafe(|| {
             let _logs = Logs(data.clone());
             part();
         }));
         let ended = catch_unwind(|| gone(program));
+        let said = fs::read_to_string(&log).unwrap_or_default();
+        let count = |what: &str| said.lines().filter(|it| it.contains(what)).count();
+        let ends = count("GPU process exited unexpectedly");
+        let images = count("Could not find SharedImageBackingFactory");
+        writeln!(
+            out,
+            "{name}: GPU process ends {ends}, images not made {images}"
+        )
+        .unwrap();
         if ran.and(ended).is_err() {
             failed.push(name);
         }

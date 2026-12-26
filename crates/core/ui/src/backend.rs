@@ -246,7 +246,8 @@ pub enum UiEvent {
         /// The affected page.
         page: PageId,
     },
-    /// A page has a new picture. Only the newest one of a page in a frame counts.
+    /// A page has a new picture. Only the newest one of a page in a frame counts. Of
+    /// [`PageId::HOST`] it is the whole view with all pages that are seen.
     Painted {
         /// The page.
         page: PageId,
@@ -258,9 +259,10 @@ pub enum UiEvent {
 /// A picture of a page, in a texture that the browser's process shares.
 ///
 /// The backend duplicates `handle` out of that process and is the only one that closes it. It keeps
-/// it open while the picture is the current or the previous one of its page. The host opens it,
+/// it open until the texture is gone for good and every picture of it has been given back with
+/// [`UiBackend::release_texture`]: the host may open it again at any draw. The host opens it,
 /// reads size, format and flags from the texture itself, and caches it by `texture`, never by
-/// `handle`: Windows gives the value of a closed handle out again. It holds at most those two
+/// `handle`: Windows gives the value of a closed handle out again. The host holds at most two
 /// textures of a page open. A handle that is closed early costs that picture and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Paint {

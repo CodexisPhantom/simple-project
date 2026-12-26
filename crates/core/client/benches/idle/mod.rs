@@ -71,6 +71,10 @@ impl World for Nothing {
         Ok(())
     }
 
+    fn request_collision(&self, _: Vec3) -> Result<()> {
+        Ok(())
+    }
+
     fn restore_single_player_state(&self) {}
 
     fn suppress_single_player_state(&self) -> Result<()> {
@@ -109,6 +113,14 @@ impl Entity for Nothing {
 
     fn set_heading(&self, _: Heading) -> Result<()> {
         Ok(())
+    }
+
+    fn set_frozen(&self, _: bool) -> Result<()> {
+        Ok(())
+    }
+
+    fn is_collision_loaded(&self) -> Result<bool> {
+        Ok(true)
     }
 
     fn speed(&self) -> Result<f32> {

@@ -51,6 +51,10 @@ window.sixm = {
     pages.get(page)?.frame.remove();
     pages.delete(page);
   },
+  // Says when what was changed before has been drawn: two frames on.
+  settled(count) {
+    requestAnimationFrame(() => requestAnimationFrame(() => console.log('sixm:settled ' + count)));
+  },
   send(page, envelope) {
     const it = pages.get(page);
     if (!it) return;

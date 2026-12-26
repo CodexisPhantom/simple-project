@@ -1,5 +1,5 @@
-//! What of the helper is Windows' own: the library, the pipes, the keyboard and the end of the
-//! process.
+//! What of the helper is Windows' own: the library, the pipes, the keyboard, the shared textures and
+//! the end of the process.
 
 use std::ffi::{CStr, c_int, c_void};
 use std::fs::File;
@@ -7,8 +7,13 @@ use std::io::{self, Read};
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::{FromRawHandle as _, RawHandle};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use cef_dll_sys::{cef_main_args_t, cef_render_handler_t};
+use cef_dll_sys::{
+    cef_accelerated_paint_info_t, cef_browser_t, cef_main_args_t, cef_paint_element_type_t,
+    cef_rect_t, cef_render_handler_t,
+};
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, HMODULE, SetHandleInformation};
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
@@ -19,9 +24,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
+use super::browser::{ADAPTER, release};
+use super::{say, view};
 use crate::input::{ALT, CAPS_LOCK, CONTROL, SHIFT};
+use crate::paint::{self, Painter};
 use crate::sandbox;
-use crate::wire::NO_SANDBOX;
+use crate::wire::{FromHelper, NO_SANDBOX};
 
 /// The arguments that name the pipes, each followed by the number of a handle.
 pub(crate) const IN_ARGUMENT: &str = "--sixm-in=";
@@ -104,8 +112,104 @@ pub(super) fn check_sandbox(cache: Option<&Path>) -> Result<(), &'static str> {
     is_enforced.then_some(()).ok_or(NO_SANDBOX)
 }
 
-/// The pictures are shared textures here, which come with M7-003, so nothing is painted on the CPU.
-pub(super) fn set_painting(_: &mut cef_render_handler_t) {}
+/// Whether the paints are asked for as shared textures: not on an adapter that draws on the CPU.
+static SHARES_TEXTURES: AtomicBool = AtomicBool::new(true);
+static PAINTER: Mutex<Option<Painter>> = Mutex::new(None);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Looks at the adapter of the game, before CEF starts.
+pub(super) fn use_adapter(adapter: u64) {
+    // On a software adapter Chromium makes no shared picture, and ends its GPU process until it
+    // gives up on the whole browser (ui.md §3). Without them it paints on the CPU.
+    if paint::is_software(adapter).unwrap_or(false) {
+        SHARES_TEXTURES.store(false, Ordering::Relaxed);
+        let text = "the adapter draws on the CPU: the pages run, and nothing of them is shown";
+        say(&FromHelper::Log {
+            text: text.to_owned(),
+        });
+    }
+}
+
+pub(super) fn shares_textures() -> bool {
+    SHARES_TEXTURES.load(Ordering::Relaxed)
+}
+
+/// Takes the pictures from CEF, as shared textures.
+pub(super) fn set_painting(render: &mut cef_render_handler_t) {
+    render.on_accelerated_paint = Some(accelerated_paint);
+    render.on_paint = Some(cpu_paint);
+}
+
+/// The view, painted on the GPU.
+///
+/// shortcut: a popup (the list of a `<select>`) is not drawn. Lay its texture over the view when a
+/// page needs one.
+unsafe extern "C" fn accelerated_paint(
+    _: *mut cef_render_handler_t,
+    browser: *mut cef_browser_t,
+    element: cef_paint_element_type_t,
+    _: usize,
+    _: *const cef_rect_t,
+    info: *const cef_accelerated_paint_info_t,
+) {
+    // SAFETY: CEF passes the description of the paint, or nothing.
+    if let Some(info) = unsafe { info.as_ref() }
+        && element == cef_paint_element_type_t::PET_VIEW
+    {
+        painted(info.shared_texture_handle);
+    }
+    // SAFETY: the reference that came with the call.
+    unsafe { release(browser) };
+}
+
+/// The view, painted on the CPU: the GPU cannot be used. It is not shown, and the client is told.
+unsafe extern "C" fn cpu_paint(
+    _: *mut cef_render_handler_t,
+    browser: *mut cef_browser_t,
+    element: cef_paint_element_type_t,
+    _: usize,
+    _: *const cef_rect_t,
+    _: *const c_void,
+    _: c_int,
+    _: c_int,
+) {
+    if element == cef_paint_element_type_t::PET_VIEW {
+        say(&FromHelper::CpuPaint { page: 0 });
+    }
+    // SAFETY: the reference that came with the call.
+    unsafe { release(browser) };
+}
+
+/// The browser painted the view into the texture behind `source`, which lives until this returns.
+fn painted(source: RawHandle) {
+    let after = view::drawn();
+    let mut said = Vec::new();
+    let copied = {
+        let mut painter = lock(&PAINTER);
+        let made = match painter.take() {
+            Some(it) => Ok(it),
+            None => Painter::new(ADAPTER.get().copied().unwrap_or(0)),
+        };
+        made.and_then(|it| painter.insert(it).paint(source, after, &mut said))
+    };
+    said.iter().for_each(say);
+    if let Err(text) = copied {
+        say(&FromHelper::Log { text });
+    }
+}
+
+/// The client gave back a texture.
+pub(super) fn released(texture: u64) {
+    let is_due = lock(&PAINTER)
+        .as_mut()
+        .is_some_and(|it| it.release(texture));
+    if is_due {
+        view::repaint();
+    }
+}
 
 /// A path for CEF.
 pub(super) fn wide(path: &Path) -> Vec<u16> {

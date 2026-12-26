@@ -23,6 +23,8 @@ use super::{api, os, requests, say, sys, view};
 use crate::serve::{self, HOST_URL};
 use crate::wire::FromHelper;
 
+/// Where the host page's own script comes from.
+const HOST_SCRIPT: &str = "https://app.sixm/host.js";
 /// The paints in a second that the client asked for.
 pub(super) static MAX_FPS: AtomicU32 = AtomicU32::new(60);
 /// The adapter of the game, if there is a game.
@@ -400,7 +402,13 @@ unsafe extern "C" fn on_console_message(
 ) -> c_int {
     // SAFETY: CEF passes strings or nothing.
     let (message, source) = unsafe { (requests::borrowed(message), requests::borrowed(source)) };
-    log(format!("{}:{line}: {}", short(&source), short(&message)));
+    let settled = (source == HOST_SCRIPT)
+        .then(|| message.strip_prefix("sixm:settled ")?.parse().ok())
+        .flatten();
+    match settled {
+        Some(count) => view::settled(count),
+        None => log(format!("{}:{line}: {}", short(&source), short(&message))),
+    }
     // SAFETY: the reference that came with the call.
     unsafe { release(browser) };
     // The client's log has it.
@@ -425,8 +433,7 @@ unsafe extern "C" fn on_context_initialized(_: *mut cef_browser_process_handler_
     let mut window: cef_window_info_t = unsafe { std::mem::zeroed() };
     window.size = size_of::<cef_window_info_t>();
     window.windowless_rendering_enabled = 1;
-    // Only Windows has textures that another process can open. Without them CEF paints on the CPU.
-    window.shared_texture_enabled = c_int::from(cfg!(windows));
+    window.shared_texture_enabled = c_int::from(os::shares_textures());
     // SAFETY: see above.
     let mut settings: cef_browser_settings_t = unsafe { std::mem::zeroed() };
     // The types have the experimental fields of CEF at their end, and the library does not: it

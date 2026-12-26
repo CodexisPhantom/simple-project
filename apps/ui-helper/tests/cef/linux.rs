@@ -323,7 +323,7 @@ fn wait_for_pixels(
 /// What a page shows comes out of the memory as RGBA, changes with it and follows its size.
 fn paints_through_memory(data: &Path) {
     let (mut backend, mut pictures) = started(data);
-    let page = shown(&mut backend, "paint", 1280, 720);
+    let page = shown(&mut backend, "memory", 1280, 720);
     let ground = [10, 20, 30, 255];
     let first = wait_for_pixels(
         &mut pictures,

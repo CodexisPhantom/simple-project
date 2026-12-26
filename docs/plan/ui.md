@@ -136,13 +136,30 @@ records a counter and logs once per second, and the pixels are dropped. If spike
 resource needs and only CPU paint provides it, the decision returns to
 [ADR-0010](decisions/0010-in-game-ui.md) rather than a CPU path being added quietly.
 
+On an adapter that draws on the CPU (DXGI's software flag, or Microsoft's vendor id) the helper asks
+for no shared textures, so CEF paints into memory (`libcef/browser/osr/video_consumer_osr.cc`): the
+pages run and nothing of them is shown. With them asked for, CI saw no backing for the capturer's
+BGRA picture there, and CEF ended its GPU process until it gave up on the whole browser. On a
+hardware adapter with ANGLE on Direct3D 11, Chromium's default on Windows,
+`D3DImageBackingFactory::IsSupported` accepts that request: its usages, and BGRA behind a DXGI shared
+handle (`gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc`). That is read from
+the source; no run has had a real card yet (#553).
+
 CEF's texture is valid only during the callback, so the helper copies it into textures of its own,
 and the client reads those across the two processes:
 
 - D3D11 textures with `MISC_SHARED_NTHANDLE | MISC_SHARED` and no keyed mutex, `B8G8R8A8_UNORM` or
   `R8G8B8A8_UNORM`, one mip, one sample, `BIND_SHADER_RESOURCE`.
-- Two per page. A texture keeps its number for its whole life; another size means new textures with new
-  numbers. The client duplicates each handle once, checks it, and is the only one that closes its copy.
+- One browser paints one picture, with the frames of all pages in it. The client hands it on as the
+  picture of the host page (`PageId::HOST`), not as one per page.
+- Two for that picture. A texture keeps its number for its whole life; another size means new textures
+  with new numbers, and the helper keeps the handle of each old one until the client has its own copy.
+  The client duplicates each handle once, and is the only one that closes its copy. It ends a helper
+  that has more than two textures, paints into one that the game has, or shares no handle.
+- A paint carries how many changes of what is seen (`Show`, `Resize`) the host page had drawn, which
+  it says two animation frames after each. The client gives back unshown a picture from before the
+  first page was shown again or the size changed, and the helper paints once more after each change.
+- A popup of a page (the list of a `<select>`) is not drawn yet.
 - The copy happens inside `OnAcceleratedPaint`. The paint is announced only after the copy has finished
   on the GPU (`Flush` and `D3D11_QUERY_EVENT`, waited for in the helper with a time limit, never in the
   client).
@@ -158,8 +175,8 @@ and the client reads those across the two processes:
 CEF's GPU process has to draw on the game's adapter, or the game cannot open the textures: the client
 starts the helper only once it knows that adapter, names its LUID in the first message, and the helper
 adds `--use-adapter-luid=<high>,<low>` to the command line of CEF's processes (Chromium does not hand
-the switch on by itself). Whether the GPU process took it shows in the textures themselves: they open on
-a device of that adapter.
+the switch on by itself). Whether the GPU process took it shows at the first paint: the helper copies on a
+device of that adapter, and a texture of another one does not open there, which the client's log says.
 
 Neither side waits in the present hook. Opening, caching and fencing on the client's side are in §4.
 
@@ -183,17 +200,19 @@ creation, the back-buffer views, and the UI pipeline objects. The composite runs
    (`sixm_host::present::game_adapter`).
 3. Nothing is locked and nothing is waited for; who may write a texture when is the release protocol
    of §3. A helper that writes into one anyway can show a half-new picture, nothing worse.
-4. Build one command list: transition the back buffer `PRESENT → RENDER_TARGET`, draw one quad per
-   visible page in z-order with a scissor per quad, optionally draw the cursor quad last (§7),
-   transition back to `PRESENT`. Execute on the recorded queue; the original `Present` is always
+4. Build one command list: transition the back buffer `PRESENT → RENDER_TARGET`, draw the quads with
+   a scissor each, optionally the cursor quad last (§7), and transition back to `PRESENT`. Execute on the recorded queue; the original `Present` is always
    called, and a failed composite only logs and bumps a counter.
 5. If the caller used `Present1` with a non-empty dirty-rect list and we drew, pass an empty list, so
    nothing the UI drew is clipped away.
 
-Costs, with what they buy: one textured quad per visible page plus two barriers — the per-present CPU
+The browser's picture is one full-window quad while any page is seen (§3). A backend that paints page
+by page, as the mock does, gets one quad per visible page, in z-order.
+
+Costs, with what they buy: one textured quad plus two barriers — the per-present CPU
 budget is ≤ 0.05 ms (initial, measured in spike 7 as
-[ADR-0019](decisions/0019-present-hook.md) requires) and the GPU cost is one full-screen-alpha blend
-per visible page over the region it covers. With frame generation on, this runs once per displayed
+[ADR-0019](decisions/0019-present-hook.md) requires) and the GPU cost is one alpha blend over the
+whole window, also when the visible pages cover little of it. With frame generation on, this runs once per displayed
 frame, 2-4 times per game frame; that is the accepted price of never interpolating the UI
 (ADR-0019). The layer's own overlays are already in the back buffer when `Present` runs
 (`third_party/ReVictory-RDNA3/crates/larp-gpu/src/overlay.rs:1-15`), so the UI sits on top of them.
@@ -309,7 +328,7 @@ Two different rates, deliberately:
   for more.
 
 `max_fps` is per browser, not per page, because there is one browser (D10), so an animating page
-consumes paint budget that the others do not get. The per-page paint count is a profiler counter
+consumes paint budget that the others do not get. The paint count is a profiler counter
 (D18(5)), and the resource documentation recommends CSS transitions over per-paint JS.
 
 ## 6. The bridge: scripts and pages
@@ -403,7 +422,8 @@ function, taking the same two booleans.
   divide by the device scale factor, subtract the page rect. The helper adds the page's place back,
   counts double clicks, keeps track of what is held, and turns a key into its letters with the layout
   of the window in front. Composed text (input methods) is not passed on yet: nothing of the game
-  produces it. Every frame but the focused one is `inert`.
+  produces it. Every frame but the focused one is `inert`. The game sees one picture of all pages
+  (§3); input still names the focused page.
 - **Release.** Release happens on: the page calling `SetNuiFocus(false, false)`, the resource stopping,
   disconnection, the dev console opening, focus moving to another page, the page being hidden or
   unloaded, and the player leaving the game's window. `ui:focus_lost` tells a resource of each that its script did not ask for.
@@ -825,7 +845,7 @@ crates/adapters/host/src/
   present/swap_chain.rs PresentState: device, queue, hwnd, back buffers, retirement
   present/pipeline.rs   root signature, quad and cursor PSOs, sampler, descriptor heap
   present/texture.rs    opens and checks what a page shares
-  present/composite.rs  command list: barriers, one quad per visible page, cursor
+  present/composite.rs  command list: barriers, the quads, cursor
   present/dev_tools.rs  egui mesh upload and triangle pipeline (feature `dev-tools`)
   input.rs              detours on the game's key/mouse polling, capture switch
   input/capture.rs      forwarding decision: game, UI sink, or nobody
@@ -960,8 +980,8 @@ Install layout and config: §8. Two facts the client asserts before starting: th
 new enough (§8), and the helper is next to `libcef.dll`. The channel to the helper: §8.
 
 In the game process, the memory the UI adds is: one `CompositeFrame` (under 1 KiB: a header plus
-`MAX_QUADS` = 8 quads of 64 B each; the cap is 2 × `max_pages`, so a double-buffered handoff never
-overflows), the texture cache (≤ 8 entries × ~64 B of bookkeeping), the pipeline objects (one root
+`MAX_QUADS` = 8 quads of 64 B each; the browser fills one of them, and the cap is 2 × `max_pages`
+for a backend that paints page by page, so its double-buffered handoff never overflows), the texture cache (≤ 8 entries × ~64 B of bookkeeping), the pipeline objects (one root
 signature, two PSOs, one 64-descriptor heap, a fence: well under 1 MB), and CEF's own allocations
 counted in §8.
 

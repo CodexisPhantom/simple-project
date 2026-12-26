@@ -7,7 +7,7 @@ use sixm_ui::{
     AlphaMode, CallbackError, CallbackName, CefInstallInfo, CompositeFrame, CssRect, CssSize,
     Error, MockBackend, PageDescriptor, PageFailure, PageId, Paint, PaintCounts, Payload,
     PixelRect, PixelSize, RecordedCall, Result, TextureToken, UiBackend, UiConfig, UiEvent,
-    UiNotice, UiService, UiState,
+    UiInput, UiNotice, UiService, UiState,
 };
 
 /// A mock that the test keeps a hand on.
@@ -37,6 +37,7 @@ impl UiBackend for Shared {
         create_page(page: PageId, descriptor: &PageDescriptor) -> Result<()>;
         destroy_page(page: PageId) -> Result<()>;
         set_visible(page: PageId, visible: bool, rect: CssRect, z: u8) -> Result<()>;
+        send_input(page: PageId, input: UiInput) -> Result<()>;
         send_message(page: PageId, payload: &[u8]) -> Result<u32>;
         reply(page: PageId, seq: u32, body: &[u8]) -> Result<()>;
         set_frame_rate(fps: u32) -> Result<()>;
@@ -674,6 +675,130 @@ fn the_pages_follow_a_resize_that_the_present_hook_reports() {
     assert_eq!(frame.viewport, PixelSize::new(1280, 720));
     let quad = frame.quads[0].expect("a quad");
     assert_eq!(quad.dst, PixelRect::new(0, 0, 1280, 720));
+}
+
+fn view(token: u64) -> UiEvent {
+    UiEvent::Painted {
+        page: PageId::HOST,
+        paint: paint(token, u32::try_from(token).expect("small")),
+    }
+}
+
+/// One browser draws all pages into one picture, and each frame has it once while a page is seen.
+#[test]
+fn the_picture_of_the_view_is_one_quad_while_any_page_is_seen() {
+    let (mut ui, first) = with_a_page();
+    let second = ui.begin("map");
+    ui.show(second);
+    ui.wait(1);
+    ui.raise(view(1));
+    assert_eq!(ui.drawn(), [(PageId::HOST, 1)]);
+    // A page gets input once it has loaded.
+    ui.raise(UiEvent::PageLoaded { page: second });
+    ui.service.set_focus(second, true, false, ui.now);
+    ui.did();
+    ui.hide(first);
+    ui.wait(1);
+    assert_eq!(ui.drawn(), [(PageId::HOST, 1)], "the other one is seen");
+    // Input is for the page that has the focus, not for the view.
+    ui.service.input(UiInput::Key {
+        code: 0x41,
+        down: true,
+    });
+    let mock = ui.backend.mock.lock().expect("the mock");
+    let mut calls = mock.calls().iter();
+    assert!(calls.any(|it| matches!(it, RecordedCall::Input { page, .. } if *page == second)));
+}
+
+/// What was there before must not flash up when a page is shown again.
+#[test]
+fn no_old_picture_of_the_view_is_drawn() {
+    type Change = fn(&mut Ui, PageId);
+    let changes: [(&str, Change); 4] = [
+        ("hidden", |ui, page| {
+            ui.hide(page);
+            ui.wait(1);
+            // Painted while nothing is seen: not kept.
+            ui.raise(view(2));
+            assert_eq!(released(ui), [2]);
+            ui.show(page);
+        }),
+        ("resized", |ui, _| {
+            let size = CssSize {
+                width: 800.0,
+                height: 600.0,
+            };
+            ui.service.resize(size, 1.0);
+        }),
+        ("the helper gone", |ui, _| {
+            ui.raise(UiEvent::Crashed { page: PageId::HOST });
+            ui.wait(1);
+        }),
+        ("disconnected", |ui, _| {
+            ui.service.disconnected();
+            let page = ui.begin("hud");
+            ui.show(page);
+            ui.wait(1);
+            ui.wait(1);
+        }),
+    ];
+    for (name, change) in changes {
+        let (mut ui, page) = with_a_page();
+        ui.raise(view(1));
+        ui.did();
+        change(&mut ui, page);
+        ui.wait(1);
+        assert_eq!(ui.drawn(), [], "{name}");
+        ui.raise(view(3));
+        assert_eq!(ui.drawn(), [(PageId::HOST, 3)], "{name}");
+    }
+}
+
+#[test]
+fn a_texture_of_the_view_goes_back_once_no_frame_has_it() {
+    type Change = fn(&mut Ui, PageId);
+    let changes: [(&str, Change); 3] = [
+        ("replaced", |ui, _| {
+            ui.raise(view(2));
+        }),
+        ("hidden", |ui, page| {
+            ui.hide(page);
+        }),
+        // The backend holds a handle of it, so it hears of it too.
+        ("the helper gone", |ui, _| {
+            ui.raise(UiEvent::Crashed { page: PageId::HOST });
+        }),
+    ];
+    for (name, change) in changes {
+        let (mut ui, page) = with_a_page();
+        let source = ui.service.frame_source();
+        ui.raise(view(1));
+        let with_it = ui.frame().epoch;
+        ui.did();
+        change(&mut ui, page);
+        ui.wait(1);
+        source.drawn(with_it);
+        ui.wait(1);
+        assert_eq!(
+            released(&ui),
+            [0_u64; 0],
+            "{name}: the GPU may still read it"
+        );
+        source.drawn(ui.frame().epoch);
+        ui.wait(1);
+        assert_eq!(released(&ui), [1], "{name}");
+    }
+}
+
+#[test]
+fn a_present_hook_that_draws_nothing_gets_every_texture_back() {
+    let (mut ui, _) = with_a_page();
+    ui.did();
+    for token in 1..=100 {
+        ui.raise(view(token));
+    }
+    // All but the one that is drawn and those that wait for a draw.
+    assert_eq!(released(&ui), (1..=35).collect::<Vec<_>>());
 }
 
 /// A question as the backend raises it, under its own number.

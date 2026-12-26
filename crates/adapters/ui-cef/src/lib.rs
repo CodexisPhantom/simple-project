@@ -11,8 +11,9 @@
 //! process says.
 //!
 //! # Depends on
-//! `sixm-ui` for the backend's trait, `sixm-layers` for file digests, `sixm-telemetry` for the clock, and
-//! on Windows and Linux the types of CEF's C API (`cef-dll-sys`, which downloads and links nothing).
+//! `sixm-ui` for the backend's trait, `sixm-layers` for file digests, `sixm-telemetry` for the clock, on
+//! Windows and Linux the types of CEF's C API (`cef-dll-sys`, which downloads and links nothing), and on
+//! Windows D3D11 for the textures that the helper shares (module `paint`).
 //!
 //! # Entry points
 //! [`check_install`], [`oldest_version`] and [`Refusal`] (module [`install`]), [`CefBackend`],
@@ -33,11 +34,13 @@ pub mod launch;
 #[cfg(target_os = "linux")]
 #[path = "launch_linux.rs"]
 pub mod launch;
+#[cfg(windows)]
+pub mod paint;
 pub mod picture;
 pub mod sandbox;
 pub mod serve;
 pub mod wire;
 
-pub use client::{CefBackend, Connection, Files, GameAdapter, Launch};
+pub use client::{CefBackend, Connection, Files, GameAdapter, HelperProcess, Launch, SharedHandle};
 pub use error::{Error, Result};
 pub use install::{Refusal, check_install, oldest_version};

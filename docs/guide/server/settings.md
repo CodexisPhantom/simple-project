@@ -34,7 +34,7 @@ interp_delay_ms = 100
 n_ped = 64
 n_vehicle = 16
 budget_bytes_per_s = 20480
-spawn_position = [0.0, 0.0, 0.0]
+spawn_position = [655.6, 369.7, 5.5]
 # build_data = "1794606036-7e4cf638cd8febe3.toml"
 # allowed_models = ["sultan"]
 allow_client_create = false
@@ -94,7 +94,7 @@ The network and the game world. The defaults are meant to be kept unless you hav
 | `n_ped` | number | `64` | other people a player is told about at most | lower saves bandwidth |
 | `n_vehicle` | number | `16` | other vehicles a player is told about at most | lower saves bandwidth |
 | `budget_bytes_per_s` | bytes per second | `20480` | what one player is sent about positions; above it, less is sent about what is far | lower for a small upload |
-| `spawn_position` | three numbers, in metres | `[0.0, 0.0, 0.0]` | where new players appear | to choose a place on your map |
+| `spawn_position` | three numbers, in metres | `[655.6, 369.7, 5.5]`, a street in Vice City | where new players appear. The place comes from [ViceHook](https://github.com/0x000NULL/vicehook); nobody has stood there with SixM yet | to choose a place on your map |
 | `build_data` | path, from the folder of this file | none | a build data file whose `[models]` add to those the server knows, and whose `[seats]` it uses | for a model of your own or measured seats |
 | `allowed_models` | list of model names | every model the server knows | the only models that may be created | to limit what resources create |
 | `allow_client_create` | `true` or `false` | `false` | whether a player's game may ask for new vehicles or people | only if a resource of yours needs it |

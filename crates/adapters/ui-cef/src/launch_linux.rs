@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rustix::process::{Pid, Signal, kill_process_group};
 
-use crate::client::{Connection, Launch};
+use crate::client::{Connection, HelperProcess, Launch, SharedHandle};
 use crate::install::check_install;
 use crate::picture::{self, Picture, Reader};
 
@@ -89,6 +89,13 @@ impl Drop for Running {
         let _ = self.socket.shutdown(Shutdown::Both);
         let _ = kill_process_group(Pid::from_child(&self.child), Signal::KILL);
         let _ = self.child.wait();
+    }
+}
+
+impl HelperProcess for Running {
+    /// There are no handles here: a helper that names a texture talks nonsense, and is ended.
+    fn duplicate(&self, _: u32) -> io::Result<Box<dyn SharedHandle>> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 
