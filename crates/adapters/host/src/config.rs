@@ -5,7 +5,7 @@
 //! disables minidumps for a bisect while the crash record is still written
 //! (observability.md §3.4, P3).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use sixm_telemetry::paths::{self, Role};
 

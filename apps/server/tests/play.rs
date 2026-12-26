@@ -316,14 +316,14 @@ fn scripts_run_and_leave_nothing(name: &str, by: By) {
 fn a_player_is_held_where_the_server_has_it_until_the_ground_is_there() {
     let settings = "spawn_position = [655.6, 369.7, 5.5]\n";
     let server = Server::with_settings("play-arrive", settings);
-    let mut ann = Player::join(&server, "ann");
+    let mut ann = Player::join(&server, "ann", By::Itself);
     ann.game.load_ground(false);
     let there = |it: &Player| (it.at().x - 655.6).hypot(it.at().y - 369.7) < 0.1;
     until(&mut [&mut ann], "the arrival", |it| there(it[0]));
     assert!(ann.game.is_frozen());
 
     // Held, and the server has it at the same place: another player sees it there.
-    let mut bob = Player::join(&server, "bob");
+    let mut bob = Player::join(&server, "bob", By::Itself);
     until(&mut [&mut ann, &mut bob], "the other", |it| {
         sees(it[1], it[0])
     });
@@ -335,7 +335,7 @@ fn a_player_is_held_where_the_server_has_it_until_the_ground_is_there() {
     });
     assert!(there(&ann));
     // A server lost while the ped is held lets it go.
-    let mut cat = Player::join(&server, "cat");
+    let mut cat = Player::join(&server, "cat", By::Itself);
     cat.game.load_ground(false);
     until(&mut [&mut cat], "the third arrives", |it| {
         it[0].game.is_frozen()
