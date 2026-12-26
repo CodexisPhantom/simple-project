@@ -3,6 +3,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use common::{Looks, manifest, run, with_clock};
@@ -11,6 +12,72 @@ use sixm_scripting::api::{Convars, Entities, Players, Ui};
 use sixm_scripting::{Config, Error, ErrorKind, LuaHost, Outcome, Script, TickBudget, Vm};
 use sixm_security::CapabilitySet;
 use sixm_security::capability::Side;
+use sixm_telemetry::{Clock, MonotonicUs};
+
+/// A clock on which a microsecond passes at each look. From one of them on, a second has passed in
+/// which the thread had no processor.
+struct Paused {
+    looks: AtomicI64,
+    at: i64,
+    /// The processor time of the thread stands still.
+    stands: bool,
+}
+
+impl Paused {
+    fn new(at: i64, stands: bool) -> Arc<Self> {
+        let looks = AtomicI64::new(0);
+        Arc::new(Self { looks, at, stands })
+    }
+
+    fn looks(&self) -> i64 {
+        self.looks.load(Ordering::Relaxed)
+    }
+}
+
+impl Clock for Paused {
+    fn monotonic_us(&self) -> MonotonicUs {
+        let look = self.looks.fetch_add(1, Ordering::Relaxed) + 1;
+        MonotonicUs(look + if look < self.at { 0 } else { 1_000_000 })
+    }
+
+    fn unix_ms(&self) -> i64 {
+        0
+    }
+
+    fn thread_cpu_us(&self) -> Option<i64> {
+        Some(if self.stands { 0 } else { self.looks() })
+    }
+}
+
+fn half_a_millisecond(clock: Arc<Paused>) -> Vm {
+    let config = Config {
+        cpu_deadline_server: Duration::from_micros(500),
+        ..Config::default()
+    };
+    with_clock(&config, clock)
+}
+
+#[test]
+fn a_pause_of_the_thread_is_not_time_of_the_script() {
+    let clock = Paused::new(20, false);
+    let vm = half_a_millisecond(clock.clone());
+    run(&vm, 1, "local n = 0 for i = 1, 1000 do n = n + i end").expect("it did nothing wrong");
+    assert!(clock.looks() > 100, "the pause was not inside");
+
+    // An endless one still ends, once it has used its time.
+    let clock = Paused::new(20, false);
+    let vm = half_a_millisecond(clock.clone());
+    let error = run(&vm, 1, "while true do end").expect_err("endless");
+    assert_eq!(error.kind, ErrorKind::Budget);
+    assert!((450..600).contains(&clock.looks()), "{}", clock.looks());
+}
+
+#[test]
+fn an_endless_loop_ends_where_the_processor_time_stands_still() {
+    let vm = half_a_millisecond(Paused::new(20, true));
+    let error = run(&vm, 1, "while true do end").expect_err("endless");
+    assert_eq!(error.kind, ErrorKind::Budget);
+}
 
 /// A script may run for 50 looks at the clock.
 fn five_ms() -> Vm {

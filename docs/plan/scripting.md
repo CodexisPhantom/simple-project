@@ -387,10 +387,16 @@ hit is usually a spike, repeats are a leak).
 
 ### 4.4 CPU budget
 
-The clock is the only measure. Luau calls an interrupt at each turn of a loop, each call and return and
-each step of a pattern, in coroutines as well; every eighth time it compares the clock with the time
-the resource has left. A count of instructions would not bound the time, since a host call or a string
-operation costs far more than one of them, and Luau does not count them.
+The measure is time. Luau calls an interrupt at each turn of a loop, each call and return and each step
+of a pattern, in coroutines as well; every eighth time it compares the clock with the time the resource
+has left. A count of instructions would not bound the time, since a host call or a string operation costs
+far more than one of them, and Luau does not count them.
+
+The clock also runs while the system gives the processor to something else, and that is not the time of
+the script. So when the clock says that a run is over, the interrupt asks for the processor time of the
+thread, and the run goes on for as long as it has not used its own. This holds for a server as for a
+client, and such a pause is no overrun. On Linux the processor time has steps of a microsecond or less
+(`CLOCK_THREAD_CPUTIME_ID`). On Windows nothing is asked yet, and the clock alone decides.
 
 | Quantity | Server | Client | Derivation | Status |
 |---|---|---|---|---|
@@ -404,7 +410,7 @@ operation costs far more than one of them, and Luau does not count them.
 
 Overrun handling, in order:
 
-1. the interrupt finds `now > deadline`. From here on it raises each time, so no `pcall` gets further
+1. the interrupt finds `now > deadline`, and the thread has used that time. From here on it raises each time, so no `pcall` gets further
    than the next loop, call or return;
 2. the resource's current coroutine is failed with a `ScriptError` of kind `budget-exceeded` carrying
    the trace and the `resource:file:line` of the running chunk;

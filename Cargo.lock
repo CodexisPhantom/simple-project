@@ -5510,7 +5510,16 @@ name = "sixm-telemetry"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "sixm-thread-time",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sixm-thread-time"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

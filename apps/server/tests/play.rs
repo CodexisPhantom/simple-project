@@ -35,6 +35,8 @@ struct Player {
 
 impl Player {
     fn join(server: &Server, name: &str) -> Self {
+        // What the client logs, and its scripts say, is shown when a test fails.
+        let _ = tracing_subscriber::fmt().with_test_writer().try_init();
         let address = server.address();
         let (host, port) = address.rsplit_once(':').expect("a port");
         let address = ServerAddress::new(host, port.parse().expect("a number")).expect("a server");

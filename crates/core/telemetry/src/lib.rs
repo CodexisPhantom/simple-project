@@ -14,8 +14,8 @@
 //! functions are pure functions of the role and the environment.
 //!
 //! # Depends on
-//! Nothing. This crate sits at the bottom of `crates/core/`; `sixm-common`
-//! depends on it (ADR-0025).
+//! Only `sixm-thread-time`, which has the one system call for the clock that `std` lacks.
+//! `sixm-common` depends on this crate (ADR-0025).
 //!
 //! # Entry points
 //! `Clock`, `SystemClock`, `VirtualClock`, `MonotonicUs` (module `clock`),
