@@ -627,6 +627,9 @@ pub async fn visit(
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream as StdUnixStream;
+    use std::time::Instant;
+
     use super::*;
 
     async fn refusal(from: &mut OwnedReadHalf) -> Trouble {
@@ -683,5 +686,51 @@ mod tests {
             let error = read::<ToGame>(&mut from).await.err().expect("refused");
             assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
         }
+    }
+
+    /// What the socket between the game and its helper adds to a message: half of a round trip
+    /// between two threads, each with a runtime of its own, as the two programs have them.
+    #[tokio::test]
+    #[ignore = "a measurement: cargo test --release -p sixm-client-core hop -- --ignored --nocapture"]
+    async fn hop() {
+        let (game, helper) = StdUnixStream::pair().expect("a pair");
+        let echo = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            runtime.block_on(async {
+                helper.set_nonblocking(true).expect("a socket");
+                let helper = UnixStream::from_std(helper).expect("a socket");
+                let (mut from, mut to) = helper.into_split();
+                while let Ok(ToHelper::Update(update)) = read(&mut from).await {
+                    write(&mut to, &ToGame::Datagram(update))
+                        .await
+                        .expect("sent");
+                }
+            });
+        });
+        game.set_nonblocking(true).expect("a socket");
+        let (mut from, mut to) = UnixStream::from_std(game).expect("a socket").into_split();
+        let update = ToHelper::Update(vec![7; MAX_DATAGRAM_PAYLOAD]);
+        let mut trips = Vec::new();
+        for _ in 0..3000 {
+            // Both sleep between two messages, as between two frames.
+            sleep(Duration::from_millis(5)).await;
+            let began = Instant::now();
+            write(&mut to, &update).await.expect("sent");
+            read::<ToGame>(&mut from).await.expect("back");
+            trips.push(began.elapsed() / 2);
+        }
+        trips.sort_unstable();
+        let at = |part: usize| trips[trips.len() * part / 100];
+        println!(
+            "one hop of {MAX_DATAGRAM_PAYLOAD} bytes: p50 {:?}, p99 {:?}, max {:?}",
+            at(50),
+            at(99),
+            trips[trips.len() - 1]
+        );
+        drop((from, to));
+        echo.join().expect("not a panic");
     }
 }
