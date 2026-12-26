@@ -15,14 +15,15 @@ use sixm_scripting::{Config, LuaHost, TickReport};
 use sixm_security::ResourceId;
 use sixm_telemetry::Clock;
 use sixm_ui::{
-    CallbackError, CefInstallInfo, CssRect, FrameSource, PageId, UiBackend, UiConfig, UiService,
+    CallbackError, CefInstallInfo, CssRect, FrameSource, PageId, Screen, UiBackend, UiConfig,
+    UiService,
 };
 
 use crate::frame::ClientFrame;
 use crate::metrics::ClientMetrics;
 use game::GameApi;
 use packages::Packages;
-pub use packages::{FetchEnd, PackageFeed, package_feed};
+pub use packages::{FetchEnd, PackageFeed, PageFiles, package_feed};
 use pages::Pages;
 
 /// The scripts of the resources this client runs, and the game they reach.
@@ -38,6 +39,7 @@ pub struct ClientScripts {
     last: Option<u64>,
     metrics: Option<ClientMetrics>,
     packages: Option<Packages>,
+    page_files: PageFiles,
 }
 
 impl ClientScripts {
@@ -52,6 +54,7 @@ impl ClientScripts {
             last: None,
             metrics: None,
             packages: None,
+            page_files: PageFiles::default(),
         }
     }
 
@@ -78,6 +81,19 @@ impl ClientScripts {
         frames
     }
 
+    /// Draws the pages of [`show_pages_with`](Self::show_pages_with) on a screen that outlives
+    /// these scripts, instead of on what that returned.
+    pub fn draw_pages_on(&mut self, screen: &Screen) {
+        if let Some(pages) = self.api.pages().as_mut() {
+            pages.draw_on(screen);
+        }
+    }
+
+    /// The files of the pages of the resources that run, for the backend to serve.
+    pub fn page_files(&self) -> PageFiles {
+        self.page_files.clone()
+    }
+
     /// Takes what a page posted to `https://<host>/__callback/<name>`. Its script runs in the next
     /// frame, and the backend gets the reply for the page and the number given here.
     pub fn page_request(
@@ -101,7 +117,7 @@ impl ClientScripts {
     /// Runs what the server of a session runs, from the packages that come in at `feed`. From now on
     /// every message of the server has to go to [`hear`](Self::hear).
     pub fn run_packages_of(&mut self, feed: PackageFeed) {
-        self.packages = Some(Packages::new(feed));
+        self.packages = Some(Packages::new(feed, self.page_files()));
     }
 
     /// Stops what the server ran, takes what the scripts made out of the game and ends the pages.

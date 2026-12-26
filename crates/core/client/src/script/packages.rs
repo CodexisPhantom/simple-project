@@ -2,12 +2,13 @@
 //! (scripting.md §4.6).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sixm_net::ConnectionLike;
 use sixm_proto::{AdvertisedResource, ControlMessage};
 use sixm_resources::{
-    Backend, Cache, ClientPackage, Failure, Fetched, ResourceName, ResourceState, Session,
+    Backend, Cache, ClientPackage, Failure, Fetched, ResourceName, ResourcePackage, ResourceState,
+    Session,
 };
 use sixm_scripting::{Compiled, LuaHost};
 use sixm_security::{ResourceId, Side};
@@ -111,6 +112,26 @@ pub fn package_feed() -> (PackageFeed, FetchEnd) {
     (game, network)
 }
 
+/// The packages of the resources that run, for whoever serves their pages, from any thread.
+#[derive(Clone, Default)]
+pub struct PageFiles(Arc<Mutex<BTreeMap<String, Arc<ResourcePackage>>>>);
+
+impl PageFiles {
+    /// A file of the package of `resource`, as it was verified. It is read from disk, so this is no
+    /// call for the thread of the game.
+    pub fn read(&self, resource: &str, path: &str) -> Option<Vec<u8>> {
+        // Not while the file is read: the game thread changes the list.
+        let package = Arc::clone(self.lock().get(resource)?);
+        let read = package.read(path)?;
+        read.inspect_err(|error| tracing::warn!(resource, path, %error, "a file is not served"))
+            .ok()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Arc<ResourcePackage>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The resources of one server. One runs here while it runs there and its package is complete.
 pub(super) struct Packages {
     feed: PackageFeed,
@@ -123,12 +144,14 @@ pub(super) struct Packages {
     /// Messages for scripts that came while one was still to start.
     held: Vec<ControlMessage>,
     running: BTreeMap<ResourceName, ResourceId>,
+    /// Those of them, for their pages.
+    files: PageFiles,
     /// What the server has to be told.
     pub outgoing: Vec<ControlMessage>,
 }
 
 impl Packages {
-    pub fn new(feed: PackageFeed) -> Self {
+    pub fn new(feed: PackageFeed, files: PageFiles) -> Self {
         Self {
             feed,
             served: BTreeMap::new(),
@@ -136,6 +159,7 @@ impl Packages {
             to_start: VecDeque::new(),
             held: Vec::new(),
             running: BTreeMap::new(),
+            files,
             outgoing: Vec::new(),
         }
     }
@@ -239,6 +263,7 @@ impl Packages {
             return;
         }
         let capabilities = client.capabilities.clone();
+        let package = Arc::clone(&client.package);
         Backend::note(host, name, &ResourceState::Starting);
         let started = compiled
             .as_ref()
@@ -248,6 +273,7 @@ impl Packages {
             Ok(id) => {
                 tracing::info!(%name, tier = ?client.tier, "client scripts started");
                 self.running.insert(name.clone(), id);
+                self.files.lock().insert(name.as_str().to_owned(), package);
                 ResourceState::Started
             }
             Err(why) => {
@@ -270,6 +296,7 @@ impl Packages {
         let Some(id) = self.running.remove(name) else {
             return;
         };
+        self.files.lock().remove(name.as_str());
         Backend::note(host, name, &ResourceState::Stopping);
         Backend::stop(host, id);
         Backend::note(host, name, &ResourceState::Stopped);
@@ -436,5 +463,26 @@ mod tests {
         client.frame();
         assert_ne!(client.scripts.running("phone"), first);
         assert_eq!(client.said("phone"), "the new one");
+    }
+
+    #[test]
+    fn the_files_of_a_resource_are_served_while_it_runs() {
+        let mut client = Client::new("files");
+        let files = client.scripts.page_files();
+        client.arrives("phone", "said = 'one'");
+        client.frame();
+        assert_eq!(files.read("phone", "main.lua"), None, "it does not run yet");
+        client.server_started(0, "phone");
+        client.frame();
+        assert_eq!(
+            files.read("phone", "main.lua"),
+            Some(b"said = 'one'".to_vec())
+        );
+        assert_eq!(files.read("phone", "other.lua"), None);
+        assert_eq!(files.read("radio", "main.lua"), None);
+        client
+            .scripts
+            .hear(&ControlMessage::ResourceStopped { resource: 0 });
+        assert_eq!(files.read("phone", "main.lua"), None);
     }
 }

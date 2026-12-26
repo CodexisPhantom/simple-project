@@ -14,12 +14,24 @@ use sixm_scripting::Config as ScriptConfig;
 use sixm_security::ResourceMode;
 use sixm_telemetry::metrics::{Counter, Registry};
 use sixm_telemetry::{Clock, MonotonicUs, Result};
+use sixm_ui::{CssRect, FrameSource, Screen, UiBackend, UiConfig};
 
 use crate::body::Cleanup;
 use crate::frame::{ClientFrame, Held, Link};
 use crate::metrics::ClientMetrics;
 use crate::queue::{GameEnd, NetEnd, queues};
-use crate::script::{ClientScripts, FetchEnd, PackageFeed, package_feed};
+use crate::script::{ClientScripts, FetchEnd, PackageFeed, PageFiles, package_feed};
+
+/// Makes the browser of the pages of one session, which serves them out of the [`PageFiles`].
+pub type NewBrowser = Box<dyn FnMut(PageFiles) -> Box<dyn UiBackend> + Send>;
+
+/// The pages' room until the present hook has said how large the window is.
+const AREA: CssRect = CssRect {
+    x: 0.0,
+    y: 0.0,
+    width: 1280.0,
+    height: 720.0,
+};
 
 /// The two sides of the way from the network to the game.
 ///
@@ -52,6 +64,7 @@ pub fn play(
         models,
         session: None,
         leaving: None,
+        pages: None,
     };
     Ok((joins, play))
 }
@@ -122,9 +135,20 @@ pub struct Play {
     session: Option<(ClientFrame, GameEnd, ClientScripts)>,
     /// What the last session still has in the game: entities of the others, and of its scripts.
     leaving: Option<(Cleanup, ClientScripts)>,
+    pages: Option<(Screen, NewBrowser)>,
 }
 
 impl Play {
+    /// Shows the pages of the resources of each session from now on, with a browser that `browser`
+    /// makes for it. There is never more than one: the last one is gone before the next is made.
+    /// Returns what the present hook draws the pages from, in all sessions.
+    pub fn show_pages_with(&mut self, browser: NewBrowser) -> Arc<dyn FrameSource> {
+        let screen = Screen::new();
+        let source = screen.frame_source();
+        self.pages = Some((screen, browser));
+        source
+    }
+
     /// Runs one frame, to be called once per frame on the thread of the game. It never waits for
     /// the network.
     pub fn frame(&mut self) {
@@ -154,6 +178,12 @@ impl Play {
             scripts.allow_only(self.models.iter().copied());
             scripts.count_into(self.metrics);
             scripts.run_packages_of(feed);
+            if let Some((screen, browser)) = &mut self.pages {
+                let backend = browser(scripts.page_files());
+                // The backend checks the bundle itself, when a script first uses its page.
+                scripts.show_pages_with(backend, &UiConfig::default(), None, AREA);
+                scripts.draw_pages_on(screen);
+            }
             self.session = Some((frame, link, scripts));
         }
         if let Some((frame, link, scripts)) = &mut self.session {
@@ -198,10 +228,13 @@ impl Link for Heard<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use sixm_game_api::Vec3;
     use sixm_game_api::fake::FakeGame;
     use sixm_proto::{ControlMessage, EntityKind, MAX_DATAGRAM_PAYLOAD};
     use sixm_telemetry::{MonotonicUs, VirtualClock};
+    use sixm_ui::MockBackend;
 
     use super::*;
     use crate::queue::Outgoing;
@@ -271,5 +304,42 @@ mod tests {
             (game.suppression().held, game.suppression().restored),
             (0, 1)
         );
+    }
+
+    #[test]
+    fn each_session_has_a_browser_of_its_own() {
+        let clock: Arc<dyn Clock> = Arc::new(VirtualClock::new(0, 0));
+        let game = FakeGame::new(Arc::clone(&clock), ModelKey(7), Vec3::default());
+        let (game, root) = (Arc::new(game) as _, std::env::temp_dir());
+        let (joins, mut play) =
+            play(clock, &Registry::new(), game, Vec::new(), root).expect("new metrics");
+        let made = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&made);
+        let source = play.show_pages_with(Box::new(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Box::new(MockBackend::new())
+        }));
+        for session in 1..=2 {
+            let (net, _packages) = joins.join(Welcome {
+                session,
+                server_tick: 0,
+                tick_hz: 30,
+                snapshot_hz: 20,
+                n_ped: 64,
+                n_vehicle: 16,
+                interp_delay_ms: 100,
+                datagram_cap: MAX_DATAGRAM_PAYLOAD as u16,
+                routing_bucket: 0,
+            });
+            play.frame();
+            play.frame();
+            assert_eq!(made.load(Ordering::Relaxed), session as usize);
+            drop(net);
+            for _ in 0..5 {
+                play.frame();
+            }
+        }
+        // No page was used, so there is nothing to draw.
+        assert!(!source.has_content());
     }
 }
