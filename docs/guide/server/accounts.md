@@ -16,7 +16,7 @@ A name is easily changed. So without central services, **bans and rights for one
 
 ## The setting
 
-```toml title="config.toml"
+```toml title="server.toml"
 [server]
 accounts = "optional"
 

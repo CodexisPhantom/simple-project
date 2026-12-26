@@ -3,24 +3,23 @@
 //! The structures are CEF's C ones and live as long as the process, so their reference counts do
 //! nothing. What CEF hands to a callback comes with a reference that the callback gives back.
 
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use cef_dll_sys::{
-    cef_accelerated_paint_info_t, cef_app_t, cef_base_ref_counted_t, cef_browser_process_handler_t,
-    cef_browser_settings_t, cef_browser_t, cef_client_t, cef_command_line_t, cef_dialog_handler_t,
-    cef_dictionary_value_t, cef_display_handler_t, cef_download_handler_t, cef_errorcode_t,
-    cef_file_dialog_callback_t, cef_file_dialog_mode_t, cef_frame_t, cef_life_span_handler_t,
-    cef_load_handler_t, cef_log_severity_t, cef_paint_element_type_t, cef_popup_features_t,
-    cef_process_id_t, cef_process_message_t, cef_rect_t, cef_render_handler_t,
-    cef_render_process_handler_t, cef_request_context_handler_t, cef_request_context_settings_t,
-    cef_request_handler_t, cef_request_t, cef_screen_info_t, cef_string_list_t, cef_string_t,
-    cef_task_t, cef_termination_status_t, cef_thread_id_t, cef_window_info_t,
-    cef_window_open_disposition_t,
+    cef_app_t, cef_base_ref_counted_t, cef_browser_process_handler_t, cef_browser_settings_t,
+    cef_browser_t, cef_client_t, cef_command_line_t, cef_dialog_handler_t, cef_dictionary_value_t,
+    cef_display_handler_t, cef_download_handler_t, cef_errorcode_t, cef_file_dialog_callback_t,
+    cef_file_dialog_mode_t, cef_frame_t, cef_life_span_handler_t, cef_load_handler_t,
+    cef_log_severity_t, cef_popup_features_t, cef_process_id_t, cef_process_message_t, cef_rect_t,
+    cef_render_handler_t, cef_render_process_handler_t, cef_request_context_handler_t,
+    cef_request_context_settings_t, cef_request_handler_t, cef_request_t, cef_screen_info_t,
+    cef_string_list_t, cef_string_t, cef_task_t, cef_termination_status_t, cef_thread_id_t,
+    cef_window_info_t, cef_window_open_disposition_t,
 };
 
-use super::{api, requests, say, sys, view};
+use super::{api, os, requests, say, sys, view};
 use crate::serve::{self, HOST_URL};
 use crate::wire::FromHelper;
 
@@ -30,8 +29,6 @@ const HOST_SCRIPT: &str = "https://app.sixm/host.js";
 pub(super) static MAX_FPS: AtomicU32 = AtomicU32::new(60);
 /// The adapter of the game, if there is a game.
 pub(super) static ADAPTER: OnceLock<u64> = OnceLock::new();
-/// Whether the paints are asked for as shared textures: not on an adapter that draws on the CPU.
-pub(super) static SHARES_TEXTURES: AtomicBool = AtomicBool::new(true);
 /// Nothing of the browser reaches a network (ui.md §10). The request handler answers what a page
 /// asks for, but WebRTC, DNS prefetch, preconnect and Chromium's own services do not ask it.
 const SWITCHES: [(&str, &str); 6] = [
@@ -203,7 +200,7 @@ unsafe extern "C" fn on_command_line(
     // SAFETY: CEF passes a string or nothing.
     let is_browser = unsafe { process_type.as_ref() }.is_none_or(|it| it.length == 0);
     if is_browser {
-        for (name, value) in SWITCHES {
+        for &(name, value) in SWITCHES.iter().chain(os::SWITCHES) {
             // SAFETY: CEF passes a command line or nothing.
             unsafe { append_switch(command_line, name, value) };
         }
@@ -252,8 +249,7 @@ fn client() -> *mut cef_client_t {
     it.render.base = base::<cef_render_handler_t>();
     it.render.get_view_rect = Some(view_rect);
     it.render.get_screen_info = Some(screen_info);
-    it.render.on_accelerated_paint = Some(accelerated_paint);
-    it.render.on_paint = Some(cpu_paint);
+    os::set_painting(&mut it.render);
     it.client.on_process_message_received = Some(on_alive);
     it.load.base = base::<cef_load_handler_t>();
     it.load.on_load_end = Some(on_load_end);
@@ -437,7 +433,7 @@ unsafe extern "C" fn on_context_initialized(_: *mut cef_browser_process_handler_
     let mut window: cef_window_info_t = unsafe { std::mem::zeroed() };
     window.size = size_of::<cef_window_info_t>();
     window.windowless_rendering_enabled = 1;
-    window.shared_texture_enabled = c_int::from(SHARES_TEXTURES.load(Ordering::Relaxed));
+    window.shared_texture_enabled = c_int::from(os::shares_textures());
     // SAFETY: see above.
     let mut settings: cef_browser_settings_t = unsafe { std::mem::zeroed() };
     // The types have the experimental fields of CEF at their end, and the library does not: it
@@ -515,46 +511,6 @@ unsafe extern "C" fn screen_info(
     // SAFETY: the reference that came with the call.
     unsafe { release(browser) };
     1
-}
-
-/// The view, painted on the GPU.
-///
-/// shortcut: a popup (the list of a `<select>`) is not drawn. Lay its texture over the view when a
-/// page needs one.
-unsafe extern "C" fn accelerated_paint(
-    _: *mut cef_render_handler_t,
-    browser: *mut cef_browser_t,
-    element: cef_paint_element_type_t,
-    _: usize,
-    _: *const cef_rect_t,
-    info: *const cef_accelerated_paint_info_t,
-) {
-    // SAFETY: CEF passes the description of the paint, or nothing.
-    if let Some(info) = unsafe { info.as_ref() }
-        && element == cef_paint_element_type_t::PET_VIEW
-    {
-        view::painted(info.shared_texture_handle);
-    }
-    // SAFETY: the reference that came with the call.
-    unsafe { release(browser) };
-}
-
-/// The view, painted on the CPU: the GPU cannot be used. It is not shown, and the client is told.
-unsafe extern "C" fn cpu_paint(
-    _: *mut cef_render_handler_t,
-    browser: *mut cef_browser_t,
-    element: cef_paint_element_type_t,
-    _: usize,
-    _: *const cef_rect_t,
-    _: *const c_void,
-    _: c_int,
-    _: c_int,
-) {
-    if element == cef_paint_element_type_t::PET_VIEW {
-        say(&FromHelper::CpuPaint { page: 0 });
-    }
-    // SAFETY: the reference that came with the call.
-    unsafe { release(browser) };
 }
 
 /// Whether `frame` is the host page's.

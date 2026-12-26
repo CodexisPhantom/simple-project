@@ -1,0 +1,39 @@
+# Every table of server.toml about resources and players.
+[resources]
+start = ["chat", "bank"]
+dev_mode = true
+max_memory_mb = 64
+max_cpu_ms_per_tick = 0.75
+max_threads = 128
+
+[capabilities.bank]
+grant = ["convar.read", "convar.write", "command.kick"]
+revoke = ["convar.write"]
+
+[convars.server]
+max_cars = 12
+"voice.range" = 1.0
+rain = false
+
+[convars.shared]
+locale = "fr"
+sv_motd_text = 'Welcome # not "here"'
+api_secret = "abc"
+
+[convars.secret]
+db_url = "postgres://sixm:hunter2@localhost/sixm"
+
+[groups]
+mod = ["identifier:account:123456789012345678901234567890", "group:admin"]
+
+[rights."group.admin"]
+allow = ["command.kick"]
+
+[rights."identifier:account:123456789012345678901234567890"]
+deny = ["bank.withdraw"]
+
+[trusted_keys]
+studio-1 = "MCowBQYDK2VwAyEA/+8="
+
+# What the server reads itself is let through here.
+[net]

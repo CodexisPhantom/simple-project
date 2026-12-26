@@ -71,8 +71,11 @@ The [script API](../../api/README.md) lists some functions that answer `this hos
 
 ## The server
 
-`server.cfg` keeps `ensure`, `start`, `stop`, `restart`, `set`, `setr`, `add_ace` and `add_principal`, and adds `grant`
-and `revoke`. Scripts cannot read what `set` and `setr` say yet. A line that the server does not know stops the start. [All lines](../server/settings.md#servercfg).
+There is no `server.cfg`: one [`server.toml`](../server/settings.md) holds every setting. The `ensure` lines are the
+list `start` of `[resources]`, `set` and `setr` are `[convars.server]` and `[convars.shared]`, and `add_ace` and
+`add_principal` are `[rights."<principal>"]` and `[groups]`. What a resource may do beyond the harmless is in
+`[capabilities.<resource>]`. Scripts cannot read a convar yet. A name that the server does not know stops the start.
+[From server.cfg](../server/settings.md#from-servercfg).
 
 There is no license key and no list you have to be on.
 

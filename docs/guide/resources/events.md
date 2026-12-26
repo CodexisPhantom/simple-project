@@ -77,13 +77,17 @@ end)
 repeats: number out of range; usage: broadcast <repeats: u8> <text: string>
 ```
 
-A `restricted` command takes two permissions, and both are lines of `server.cfg`:
+A `restricted` command takes two permissions, and both are in `server.toml`:
 
-```cfg
+```toml
+# server.toml
 # The resource may handle the command.
-grant phone command.broadcast
+[capabilities.phone]
+grant = ["command.broadcast"]
+
 # These players may type it.
-add_ace group.mod command.broadcast allow
+[rights."group.mod"]
+allow = ["command.broadcast"]
 ```
 
 The first is for [the resource](../../plan/scripting.md#103-commands), the second for

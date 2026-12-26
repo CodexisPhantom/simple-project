@@ -29,7 +29,7 @@ tar -xzf sixm-server-*-linux.tar.gz
 cd sixm-server-*-linux
 id -u sixm 2> /dev/null || sudo useradd --system --home-dir /var/lib/sixm --shell /usr/sbin/nologin sixm
 sudo install -d -o sixm -g sixm -m 0750 /var/lib/sixm
-sudo test -e /var/lib/sixm/config.toml || sudo install -o root -g sixm -m 0640 config.toml server.cfg /var/lib/sixm/
+sudo test -e /var/lib/sixm/server.toml || sudo install -o root -g sixm -m 0640 server.toml /var/lib/sixm/
 sudo install -m 0755 sixm-server /usr/local/bin/
 sudo install -m 0644 sixm-server.service /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -48,17 +48,16 @@ sudo sysctl --system
 
 ## Configure
 
-Two files hold what you decide. [Settings](settings.md) explains `config.toml`, and [resources](resources.md)
-explains `server.cfg`.
+One file holds what you decide. [Settings](settings.md) explains every line of `server.toml`, and
+[resources](resources.md) how to add one.
 
 ```bash
-sudoedit /var/lib/sixm/config.toml
-sudoedit /var/lib/sixm/server.cfg
+sudoedit /var/lib/sixm/server.toml
 ```
 
 After a change, run `sudo systemctl restart sixm-server`.
 
-[Resources](resources.md) go into `/var/lib/sixm/resources`, and `server.cfg` says which of them start. For a
+[Resources](resources.md) go into `/var/lib/sixm/resources`, and `[resources]` of `server.toml` says which of them start. For a
 resource in the folder `phone`:
 
 ```bash
@@ -106,7 +105,7 @@ join again. Ctrl+C ends it. Then start the service again.
 
 ```bash
 sudo systemctl stop sixm-server
-sudo -u sixm XDG_STATE_HOME=/var/lib sixm-server --config /var/lib/sixm/config.toml
+sudo -u sixm XDG_STATE_HOME=/var/lib sixm-server --config /var/lib/sixm/server.toml
 ```
 
 ## Upgrade

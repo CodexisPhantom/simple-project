@@ -6,8 +6,7 @@ The server keeps what is its own in the folder of its config file. That is `/var
 
 | File or folder | What it is | Back it up? |
 |---|---|---|
-| `config.toml` | your settings | yes |
-| `server.cfg` | resources and rights | yes |
+| `server.toml` | your settings, resources and rights | yes |
 | `trust.toml` | enabled resources | yes |
 | `server-identity.toml` | the key of your server | yes, and keep it secret |
 | `bans.toml` | your bans | yes |

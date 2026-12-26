@@ -21,7 +21,8 @@ fn says(what: &str) -> String {
 #[test]
 fn a_developer_sees_each_save_run() {
     let mut server = Server::with("reload", |folder| {
-        std::fs::write(folder.join("server.cfg"), "ensure phone\n").expect("server.cfg");
+        let lines = "[resources]\nstart = [\"phone\"]\n";
+        std::fs::write(folder.join(common::CONFIG), lines).expect("server.toml");
         write(folder, "phone", DIAL, &says("the first"));
     });
     let folder = server.folder.clone();
@@ -60,8 +61,8 @@ fn without_developer_mode_a_change_on_disk_changes_nothing() {
              key_id = \"{id}\"\ndigest = \"sha256:{digest}\"\n"
         );
         std::fs::write(folder.join("trust.toml"), trust).expect("trust.toml");
-        let lines = "sv_dev_mode 0\nensure phone\n";
-        std::fs::write(folder.join("server.cfg"), lines).expect("server.cfg");
+        let lines = "[resources]\ndev_mode = false\nstart = [\"phone\"]\n";
+        std::fs::write(folder.join(common::CONFIG), lines).expect("server.toml");
     });
     let folder = server.folder.clone();
     server.logs("phone 1.0.0 started");

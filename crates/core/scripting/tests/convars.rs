@@ -1,19 +1,21 @@
 //! What scripts can do with convars, with and without the capabilities.
 
-use sixm_resources::{ConvarError, ConvarSet, parse_server_cfg};
+use sixm_resources::{ConvarError, ConvarSet, parse_server_toml};
 use sixm_scripting::convar::{ConvarView, Error};
 use sixm_security::capability::{Capability, CapabilitySet, Grant, Side};
 
 const CFG: &str = "\
-set max_cars 12
-setr locale fr
-set db_url postgres
-secret db_url
-setr api_secret abc
+[convars.server]
+max_cars = 12
+[convars.shared]
+locale = \"fr\"
+api_secret = \"abc\"
+[convars.secret]
+db_url = \"postgres\"
 ";
 
 fn convars() -> ConvarSet {
-    parse_server_cfg(CFG).expect("valid").convars
+    parse_server_toml(CFG).expect("valid").convars
 }
 
 fn granted(capabilities: &[Capability]) -> CapabilitySet {

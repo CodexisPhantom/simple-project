@@ -1,11 +1,12 @@
 # Common changes
 
-Find what you want to do, and copy the lines. Settings go into the file you start the server with, here
-`config.toml`. Resources and rights go into `server.cfg`, in the same folder. Restart the server after a change.
+Find what you want to do, and copy the lines. They go into `server.toml`, the file you start the
+server with. A table such as `[server]` is there once: if your file has it, add the lines to it. Restart the server
+after a change.
 
 ## Name your server
 
-```toml title="config.toml"
+```toml title="server.toml"
 [server]
 name = "Vice Beach Roleplay"
 description = "Serious roleplay."
@@ -15,7 +16,7 @@ tags = ["rp", "english"]
 
 ## Take more players
 
-```toml title="config.toml"
+```toml title="server.toml"
 [server]
 max_players = 64
 ```
@@ -26,7 +27,7 @@ max_players = 64
 
 For a school, a LAN party or bots on one computer:
 
-```toml title="config.toml"
+```toml title="server.toml"
 [net]
 connections_per_minute_per_ip = 100
 max_half_open_per_ip = 32
@@ -34,7 +35,7 @@ max_half_open_per_ip = 32
 
 ## Use another port
 
-```toml title="config.toml"
+```toml title="server.toml"
 [net]
 bind = "0.0.0.0:30311"
 ```
@@ -45,7 +46,7 @@ Open it for UDP and TCP, and give players the port with your address. `"[::]:302
 
 This needs [central services](using-services.md). Without them nobody can join with this setting.
 
-```toml title="config.toml"
+```toml title="server.toml"
 [server]
 accounts = "required"
 
@@ -55,7 +56,7 @@ base_url = "https://services.example"
 
 ## Choose the time and the weather
 
-```toml title="config.toml"
+```toml title="server.toml"
 [environment]
 minute_of_day = 1200  # 20:00
 weather = 6           # heavy rain
@@ -66,7 +67,7 @@ clock_rate = 0.0      # the clock stands still
 
 ## Say nothing about your server
 
-```toml title="config.toml"
+```toml title="server.toml"
 [server]
 public_info = false
 
@@ -78,7 +79,7 @@ enabled = false
 
 ## Find a problem
 
-```toml title="config.toml"
+```toml title="server.toml"
 [log]
 filter = "debug"
 retention_days = 14
@@ -88,26 +89,33 @@ retention_days = 14
 
 Put its folder into `resources/`, then:
 
-```cfg title="server.cfg"
-ensure phone
-grant phone command.broadcast
+```toml title="server.toml"
+[resources]
+start = ["phone"]
+
+[capabilities.phone]
+grant = ["command.broadcast"]
 ```
 
-The `grant` line is only for what the log says is not granted.
+The `grant` is only for what the log says is not granted.
 
 ## Let some players use a command
 
-```cfg title="server.cfg"
-add_ace group.mod command.broadcast allow
-add_principal identifier:account:123456 group.mod
+```toml title="server.toml"
+[rights."group.mod"]
+allow = ["command.broadcast"]
+
+[groups]
+mod = ["identifier:account:123456"]
 ```
 
 This needs accounts: [why](admin.md#rights-for-players).
 
 ## Run a server that strangers join
 
-```cfg title="server.cfg"
-sv_dev_mode 0
+```toml title="server.toml"
+[resources]
+dev_mode = false
 ```
 
 From then on only signed resources that you enabled start: [trust a resource](resources.md#trust-a-resource).

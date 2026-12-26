@@ -13,7 +13,7 @@ built around that symmetry.
 
 > **Since [ADR-0041](decisions/0041-open-servers.md) there are no server licenses.** Where the text below still speaks
 > of a license, a certificate, a licensed server or the limit of 8 players, that is history. "Developer mode" is only
-> about resources now: `sv_dev_mode` in `server.cfg`.
+> about resources now: `[resources] dev_mode` in `server.toml`.
 
 ## 1. Scope
 
@@ -265,7 +265,7 @@ the check unforgeable:
 2. Every generated host function calls `capabilities.check(CAP)` before touching an argument, so a new WIT
    function cannot be added without a capability tag — `cargo xtask codegen` fails otherwise.
 3. Each Lua state owns its `CapabilitySet`. No API reads or mutates another resource's set, and no API lets
-   Lua mutate its own; grants come from `server.cfg` (`grant`/`revoke`) and the developer-mode
+   Lua mutate its own; grants come from `server.toml` (`[capabilities.<resource>]`) and the developer-mode
    auto-grant only.
 4. **Absence beats denial.** The strongest control is a function that does not exist: v1 has no
    `http.request` capability at all ([scripting.md](scripting.md) §6), so there is no primitive to
@@ -291,7 +291,7 @@ compromised publisher account updated.
 | Exfiltrate secrets over the network | absence in v1: there is no HTTP primitive to reach for ([scripting.md](scripting.md) §6, no `http.request` capability). Convars marked secret are never serialized to a client and are readable on the server only with `convar.read` |
 | Read another resource's files or state | one store root per package, path resolution rejects `..` and symlinks; exports are the only cross-resource API and both sides declare them |
 | Ship a UI page that talks to the internet | nothing but the package's own origin is reachable: every other scheme is aborted before the socket layer ([ui.md](ui.md) §2) |
-| Act as the operator (change convars, stop other resources) | `convar.write`, `resources.manage` and `command.<name>` are separate grants, given in `server.cfg` per resource |
+| Act as the operator (change convars, stop other resources) | `convar.write`, `resources.manage` and `command.<name>` are separate grants, given in `server.toml` per resource |
 
 The CPU and memory limits are `sixm-scripting`'s numbers ([scripting.md](scripting.md)); security's
 part is that exhausting them is a *stop*, never a degraded-but-running state, because a resource that
@@ -842,7 +842,7 @@ pub enum Capability { /* the seventeen named capabilities in scripting.md §5 (i
 pub struct GrantRule { pub grant: Grant, pub allow: bool }   // one `grant` or `revoke` line
 pub struct CapabilitySet { /* capability bits plus per-command grants */ }
 impl CapabilitySet {
-    /// The defaults, then the developer-mode grant, then the `server.cfg` lines in order.
+    /// The defaults, then the developer-mode grant, then what `server.toml` grants and revokes.
     pub fn granted(declared: &Self, side: Side, mode: ResourceMode, rules: &[GrantRule]) -> Self;
     /// `Err` holds every missing name and prints the `grant` lines to paste.
     pub fn effective(declared: &Self, granted: &Self) -> Result<Self, MissingGrants>;
@@ -920,7 +920,7 @@ signature = "base64:64 bytes"
 # [[file]] path = "ui/index.html"  size = 2170   sha256 = "41ab…"
 ```
 
-**Operator trust policy**, `trust.toml` next to `server.cfg`:
+**Operator trust policy**, `trust.toml` next to `server.toml`:
 
 ```toml
 [[publisher]]
@@ -936,7 +936,7 @@ key_id = "0d1f3a9c7b2e4418"   # the publisher this version must be signed by
 digest = "sha256:…"           # the package digest (§10); a changed digest is a changed resource
 ```
 
-A `sv_trusted_key` line of `server.cfg` is a `[[publisher]]` without a name. It does not enable
+A key of `[trusted_keys]` in `server.toml` is a `[[publisher]]` without a name. It does not enable
 anything: a signed resource starts only with its `[[enabled]]` entry. Developer mode only makes up
 for a missing signature, so one that is wrong is refused there too.
 

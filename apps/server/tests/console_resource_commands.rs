@@ -63,10 +63,10 @@ fn the_operator_starts_restarts_and_stops_a_resource() {
 }
 
 #[test]
-fn server_cfg_starts_resources_and_a_script_may_too() {
+fn the_server_file_starts_resources_and_a_script_may_too() {
     let server = Server::with("boot-resources", |folder| {
-        let lines = "ensure nothing\nensure admin\n";
-        std::fs::write(folder.join("server.cfg"), lines).expect("server.cfg");
+        let lines = "[resources]\nstart = [\"nothing\", \"admin\"]\n";
+        std::fs::write(folder.join(common::CONFIG), lines).expect("server.toml");
         let script = "Ensure('chat')
             CreateThread(function()
                 while GetResourceState('chat') ~= 'started' do Wait(0) end
@@ -90,11 +90,11 @@ fn server_cfg_starts_resources_and_a_script_may_too() {
 fn a_trust_policy_nobody_can_read_fails_the_boot() {
     let folder = std::env::temp_dir().join(format!("sixm-trust-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("a folder");
-    std::fs::write(folder.join("config.toml"), "").expect("config.toml");
+    std::fs::write(folder.join(common::CONFIG), "").expect("server.toml");
     std::fs::write(folder.join("trust.toml"), "publishers = 3").expect("trust.toml");
     let output = Command::new(env!("CARGO_BIN_EXE_sixm-server"))
         .arg("--config")
-        .arg(folder.join("config.toml"))
+        .arg(folder.join(common::CONFIG))
         .env("SIXM_LOG_DIR", folder.join("logs"))
         .stdin(Stdio::null())
         .output()

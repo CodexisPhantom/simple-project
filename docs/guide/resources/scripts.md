@@ -37,7 +37,7 @@ resource that does it five times within a second is stopped as a whole. Do littl
 column `over` of `resmon`.
 
 **Coroutines.** A resource has at most 4,096 of them alive on a server, unless its operator says otherwise
-with `sv_max_threads`, and 64 on a client. Each thread and each handler that waits is one. `CreateThread` raises an
+with `max_threads`, and 64 on a client. Each thread and each handler that waits is one. `CreateThread` raises an
 error when there is no room. A run of a handler or a timeout that finds none is dropped, and the log of the host
 says how many.
 

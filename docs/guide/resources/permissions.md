@@ -8,11 +8,12 @@ A resource that asks for no more than it uses, and keeps its data in the right p
 
 Nothing is allowed unless the manifest asks for it and the operator grants it
 ([the list, with the defaults](../../plan/scripting.md#5-capabilities)). Harmless ones are granted when you
-declare them. For the others the resource does not start, and the log has the line to paste:
+declare them. For the others the resource does not start, and the log has the lines to paste:
 
 ```text
-`phone` may not start: not granted: command.broadcast. server.cfg can allow it:
-grant phone command.broadcast
+`phone` may not start: not granted: command.broadcast. server.toml can allow it:
+[capabilities.phone]
+grant = ["command.broadcast"]
 ```
 
 A call without its capability is an error of the kind `capability-denied`. Ask for what you use and no more:

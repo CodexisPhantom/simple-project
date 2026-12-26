@@ -20,8 +20,8 @@ folder, or add the folder of the program to your `PATH`.
 ```bash
 mkdir my-server
 cd my-server
-touch config.toml
-sixm-server --config config.toml
+touch server.toml
+sixm-server --config server.toml
 ```
 
 **Windows**
@@ -29,8 +29,8 @@ sixm-server --config config.toml
 ```powershell
 mkdir my-server
 cd my-server
-New-Item config.toml
-sixm-server --config config.toml
+New-Item server.toml
+sixm-server --config server.toml
 ```
 
 An empty file is a valid config, because [every setting](settings.md) has a default. The server prints a warning
@@ -66,9 +66,9 @@ Press Ctrl+C in the first terminal to stop the server.
 
 ## 4. Make it yours
 
-Write this into `config.toml` and start the server again:
+Write this into `server.toml` and start the server again:
 
-```toml title="config.toml"
+```toml title="server.toml"
 [server]
 name = "Vice Beach Roleplay"
 description = "Serious roleplay."
@@ -82,7 +82,7 @@ max_players = 16
 
 - `sixm-server` starts with an empty config file, because every setting has a default.
 - `/info.json` shows that it answers, and what it says about itself.
-- Your settings are in `config.toml`. Players outside your network cannot reach the server yet.
+- Your settings are in `server.toml`. Players outside your network cannot reach the server yet.
 
 ## Next
 

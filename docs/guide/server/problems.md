@@ -9,7 +9,7 @@ The server says why it does not start. Read the last lines it printed, or
 |---|---|
 | `error:` and a file name with a line and column | the config file has a mistake there |
 | `error: [server]` | a name, description, region or tag is too long or has a line break, or `max_players` is 0 |
-| `unknown directive` | a line of `server.cfg` is wrong, at the line it names |
+| `server.toml: line` | the server does not know a name or a value in that line |
 | `[services] base_url` | use an `https://` address |
 | `bans.toml` | the ban list is damaged; restore it from your backup |
 | `server-identity.toml` | the key file is damaged or cannot be read; restore it, and check its owner |
@@ -24,7 +24,7 @@ A wrong command line, such as an unknown option, ends with the usage line.
 | Warning | What it means |
 |---|---|
 | `the game build of clients is not checked` | set `[net] game_build` |
-| `developer mode: resources need no signature` | fine for tests; write `sv_dev_mode 0` for a public server |
+| `developer mode: resources need no signature` | fine for tests; write `dev_mode = false` for a public server |
 | `more places than the world has room for` | lower `max_players` below 2048 |
 | `accounts are required, but [services] base_url is not set` | set `[services] base_url`, or nobody can join |
 | something about socket buffers | see [socket buffers](install-linux.md#socket-buffers) |

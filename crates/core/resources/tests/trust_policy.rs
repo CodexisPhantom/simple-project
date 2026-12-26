@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{Fixture, SCRIPT, key};
 use sixm_resources::package::digest::hex_encode;
-use sixm_resources::{ResourcePackage, TrustPolicy, Trusted, parse_server_cfg};
+use sixm_resources::{ResourcePackage, TrustPolicy, Trusted, parse_server_toml};
 use sixm_security::ResourceMode::{self, Developer, Strict};
 use sixm_security::SigningKey;
 
@@ -65,7 +65,7 @@ fn an_unknown_key_is_refused() {
 }
 
 #[test]
-fn a_revoked_key_is_refused_even_when_server_cfg_trusts_it() {
+fn a_revoked_key_is_refused_even_when_server_toml_trusts_it() {
     let fixture = Fixture::new();
     let text = publisher(&key(1), "revoked = true") + &enabled(&fixture.load(), &key(1));
     let reason = refusal(&fixture, &text);
@@ -136,15 +136,15 @@ fn only_developer_mode_starts_an_unsigned_package() {
     assert!(error.to_string().contains("not signed"), "{error}");
 }
 
-fn trusted_key_line(key: &SigningKey) -> sixm_resources::config::server_cfg::TrustedKey {
+fn trusted_key_line(key: &SigningKey) -> sixm_resources::config::server_toml::TrustedKey {
     let public = key.public_key();
     let encoded = STANDARD.encode(public.as_bytes());
-    let line = format!("sv_trusted_key {} {encoded}\n", public.key_id());
-    parse_server_cfg(&line).unwrap().trusted_keys.remove(0)
+    let line = format!("[trusted_keys]\n\"{}\" = \"{encoded}\"\n", public.key_id());
+    parse_server_toml(&line).unwrap().trusted_keys.remove(0)
 }
 
 #[test]
-fn a_key_of_server_cfg_is_a_publisher() {
+fn a_key_of_server_toml_is_a_publisher() {
     let fixture = Fixture::new();
     let signature = fixture.sign(&key(1));
     let package = fixture.load();

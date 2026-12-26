@@ -42,20 +42,24 @@ settings for the language server [luau-lsp](https://github.com/JohnnyMorganz/lua
 after each change of the manifest. A global of a shared script is unknown to the language server until you
 name it in `.luaurc`: `"globals": ["Config"]`.
 
-**A server with several resources** is a folder with a `server.cfg` and the resources in `resources/`.
+**A server with several resources** is a folder with a `server.toml` and the resources in `resources/`.
 `sixm dev <folder>` runs it. To follow this guide, copy the [examples](../examples/) into `resources/`, and write
-this `server.cfg`:
+this `server.toml`:
 
-```cfg
-grant phone command.broadcast
-ensure helpdesk
+```toml
+# server.toml
+[resources]
+start = ["helpdesk"]
+
+[capabilities.phone]
+grant = ["command.broadcast"]
 ```
 
 `helpdesk` depends on `phone`, so both start. [Rights](permissions.md) are about the first line.
 
 A third example, [tour](../examples/tour/resource.toml), is a whole resource without a page: `tour 5` sends every
-player a ped that walks ahead, and the steps are counted and kept. It needs `grant tour game.spawn` and
-`grant tour command.tour_reset`.
+player a ped that walks ahead, and the steps are counted and kept. It needs `game.spawn` and
+`command.tour_reset` in the `grant` of `[capabilities.tour]`.
 
 ## Next
 

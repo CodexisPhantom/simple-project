@@ -66,7 +66,7 @@ fn from_a_new_resource_to_a_signed_archive() {
     );
     std::fs::write(folder.path("key"), format!("{}=\n", "A".repeat(43))).expect("a key");
     let said = folder.ok("sign demo.sixm -k key");
-    assert!(said.contains("sv_trusted_key "), "{said}");
+    assert!(said.contains("[trusted_keys]\n\""), "{said}");
     assert!(
         !said.contains(&"A".repeat(43)),
         "the key is nobody's business"

@@ -49,13 +49,16 @@ If the file is damaged, the server does not start, so that no ban is lost withou
 
 ## Rights for players
 
-A resource can have commands that only some players may use. You give the right in `server.cfg`:
+A resource can have commands that only some players may use. You give the right in `server.toml`:
 
-```cfg title="server.cfg"
+```toml title="server.toml"
 # These players may type the command of the resource.
-add_ace group.mod command.broadcast allow
+[rights."group.mod"]
+allow = ["command.broadcast"]
+
 # This account is in the group.
-add_principal identifier:account:123456 group.mod
+[groups]
+mod = ["identifier:account:123456"]
 ```
 
 `identifier:dev:<name>` names a player by their chosen name. Anybody can take that name, so never give a right to a

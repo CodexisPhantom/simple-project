@@ -20,9 +20,9 @@ Bans and rights are tied to the accounts of these services. If you change to oth
 
 ## Set your server
 
-Add this to the config of your server, with the address of the services:
+Add this to the `server.toml` of your server, with the address of the services:
 
-```toml title="config.toml"
+```toml title="server.toml"
 [server]
 address = "play.example.net:30210"  # where players connect; only needed to be on the list
 accounts = "optional"               # "required" lets in players with an account only

@@ -37,7 +37,7 @@ test('a function of the API becomes a section with the side of its page', () => 
 });
 
 test('the title of a page is its first heading outside code, and README is its folder', () => {
-  assert.equal(title('<!-- made -->\n\n```cfg\n# no\n```\n\n# The `sixm` [programs](x.md)\n', 'f'), 'The sixm programs');
+  assert.equal(title('<!-- made -->\n\n```toml\n# no\n```\n\n# The `sixm` [programs](x.md)\n', 'f'), 'The sixm programs');
   assert.throws(() => title('text', 'f'), /starts with its title/);
   assert.equal(route('guide/about/README.md'), 'guide/about');
   assert.equal(route('guide/server/network.md'), 'guide/server/network');

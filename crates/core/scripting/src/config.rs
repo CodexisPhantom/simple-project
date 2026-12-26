@@ -28,7 +28,7 @@ pub struct Config {
     /// Loops, calls and steps of a pattern between two looks at the clock. A single one may take
     /// milliseconds, so this is also how many of those a script can get away with.
     pub check_stride: u32,
-    /// Coroutines one resource may have alive on a server: `sv_max_threads` of its operator.
+    /// Coroutines one resource may have alive on a server: `[resources] max_threads` of its operator.
     pub max_threads_server: u32,
     /// The same on a client. A server cannot raise it.
     pub max_threads_client: u32,
@@ -71,7 +71,7 @@ impl Config {
         }
         if limits.cpu_ms_per_tick != usual.cpu_ms_per_tick {
             let deadline = Duration::try_from_secs_f64(limits.cpu_ms_per_tick / 1000.0);
-            // Too large for a duration. The operator's `sv_max_cpu_ms_per_tick` is the bound.
+            // Too large for a duration. The operator's `[resources] max_cpu_ms_per_tick` is the bound.
             let deadline = deadline.unwrap_or(Duration::MAX);
             config.cpu_deadline_server = deadline;
             config.cpu_deadline_client = deadline.min(self.cpu_deadline_client);
