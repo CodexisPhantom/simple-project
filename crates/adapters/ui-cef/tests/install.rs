@@ -178,6 +178,16 @@ fn a_newer_bundle_is_taken_without_a_new_client() {
     assert_eq!(check_install(&folder.0).unwrap().version, newer);
 }
 
+/// `+3` is what the client and the helper say to each other (ui.md §8).
+#[test]
+fn of_two_bundles_of_one_cef_the_later_protocol_is_taken() {
+    let folder = Folder::empty("protocol");
+    let later = format!("{}+10", oldest_version());
+    folder.install(&later);
+    folder.install(&format!("{}+9", oldest_version()));
+    assert_eq!(check_install(&folder.0).unwrap().version, later);
+}
+
 #[test]
 fn an_older_bundle_is_not_enough() {
     let folder = Folder::empty("older");

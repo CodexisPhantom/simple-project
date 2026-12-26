@@ -12,8 +12,8 @@ use sixm_layers::revocation::Revocations;
 use sixm_layers::update::{Body, UpdateSource};
 use sixm_layers::{Channel, FileDigest};
 use sixm_security::{SigningKey, Validity};
-use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
 /// A version of PengVIn's client, and its library, helper and `mod.toml`.
 pub type Pengvin = (&'static str, [Vec<u8>; 3]);
@@ -181,8 +181,12 @@ fn sign(manifest: &[u8]) -> ManifestSignature {
 
 /// An archive with these files. A name that starts with `->` is a link.
 pub fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+    archive_with(CompressionMethod::DEFLATE, files)
+}
+
+pub fn archive_with(method: CompressionMethod, files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default();
+    let options = SimpleFileOptions::default().compression_method(method);
     for (name, bytes) in files {
         if let Some(link) = name.strip_prefix("->") {
             zip.add_symlink(link, "elsewhere", options).expect("a link");
