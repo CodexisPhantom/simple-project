@@ -77,6 +77,10 @@ impl Lines {
 pub trait Launch: Send + Sync + 'static {
     /// Checks the bundle and starts its helper.
     fn launch(&self) -> io::Result<Connection>;
+
+    /// The helper that started speaks `found` of the protocol, not ours: its bundle has to be
+    /// repaired.
+    fn wrong_protocol(&self, _found: u32) {}
 }
 
 /// A helper that was started.
@@ -859,13 +863,17 @@ impl Talk {
                 }
             })?;
 
-        match wire::read(&mut from_helper)? {
-            (FromHelper::Hello { protocol }, _) if protocol == PROTOCOL => {}
-            _ => {
-                return Err(io::Error::other(
-                    "it speaks another version of the protocol",
-                ));
+        let protocol = match wire::read(&mut from_helper)? {
+            (FromHelper::Hello { protocol }, _) => Some(protocol),
+            _ => None,
+        };
+        if protocol != Some(PROTOCOL) {
+            if let Some(found) = protocol {
+                launcher.wrong_protocol(found);
             }
+            return Err(io::Error::other(
+                "it speaks another version of the protocol",
+            ));
         }
         let mut lines = Lines::default();
         loop {

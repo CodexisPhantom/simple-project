@@ -16,7 +16,8 @@
 //! the textures that the helper shares (module `paint`).
 //!
 //! # Entry points
-//! [`check_install`], [`oldest_version`] and [`Refusal`] (module [`install`]), [`CefBackend`],
+//! [`check_install`], [`report_mismatch`], [`oldest_version`] and [`Refusal`] (module [`install`]),
+//! [`CefBackend`],
 //! [`Launch`], [`Connection`] and [`Files`] (module [`client`]), the protocol (module [`wire`]) and what
 //! a URL gets (module [`serve`]). On Windows `launch::BundleLauncher` starts the helper, and
 //! `helper::run` is the helper's program.
@@ -38,4 +39,4 @@ pub mod wire;
 
 pub use client::{CefBackend, Connection, Files, GameAdapter, HelperProcess, Launch, SharedHandle};
 pub use error::{Error, Result};
-pub use install::{Refusal, check_install, oldest_version};
+pub use install::{Refusal, check_install, oldest_version, report_mismatch};

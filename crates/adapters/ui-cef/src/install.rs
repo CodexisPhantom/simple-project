@@ -89,11 +89,26 @@ pub fn check_install(data_dir: &Path) -> Result<CefInstallInfo> {
                 folder = %bundles.display(), state = refusal.state, file = %refusal.file,
                 found = %refusal.found, "the browser bundle is not used"
             );
-            if let Err(error) = write_status(&status, &refusal) {
-                tracing::warn!(%error, file = %status.display(), "the launcher cannot be told");
-            }
+            tell(&status, &refusal);
             Err(Error::Install(refusal))
         }
+    }
+}
+
+/// Asks the launcher to repair the bundle of `version`, whose helper speaks another protocol than
+/// this client.
+pub fn report_mismatch(data_dir: &Path, version: &str) {
+    let refusal = Refusal {
+        state: "mismatch",
+        found: version.to_owned(),
+        file: HELPER.to_owned(),
+    };
+    tell(&data_dir.join(STATUS), &refusal);
+}
+
+fn tell(status: &Path, refusal: &Refusal) {
+    if let Err(error) = write_status(status, refusal) {
+        tracing::warn!(%error, file = %status.display(), "the launcher cannot be told");
     }
 }
 

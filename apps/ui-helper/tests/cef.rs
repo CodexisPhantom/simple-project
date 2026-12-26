@@ -712,6 +712,27 @@ fn keeps_nothing_after_the_helper(data: &Path, program: &Path) {
     }
 }
 
+/// A session after another has a browser of its own, and never beside the last one.
+fn starts_again_once_the_last_has_ended(data: &Path, program: &Path) {
+    let launcher = Arc::new(BundleLauncher::new(data.to_owned()));
+    let start = || {
+        let clock = Arc::new(VirtualClock::new(0, 0));
+        let mut backend = CefBackend::new(launcher.clone(), Arc::new(NoFiles), || Some(0), clock);
+        backend.start(&UiConfig::default(), None).unwrap();
+        let loaded = UiEvent::PageLoaded { page: PageId::HOST };
+        assert_eq!(next(&mut backend), [loaded]);
+        backend
+    };
+    start().shutdown().unwrap();
+    // Without a look for its processes in between.
+    let _second = start();
+    let browsers = processes(program)
+        .iter()
+        .filter(|it| it.kind.is_empty())
+        .count();
+    assert_eq!(browsers, 1, "the last browser still runs");
+}
+
 fn files_below(folder: &Path) -> Vec<PathBuf> {
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
     entries
@@ -939,13 +960,16 @@ fn the_helper_runs_in_the_sandbox_or_not_at_all() {
     install(&zip, &data.0);
     let found = check_install(&data.0).unwrap();
     let (data, program) = (&data.0, &found.helper_path);
-    let parts: [(&str, &dyn Fn()); 7] = [
+    let parts: [(&str, &dyn Fn()); 8] = [
         ("sandbox", &|| runs_in_the_sandbox(data, program)),
         ("pages", &|| serves_the_pages_of_resources(data)),
         ("network", &|| reaches_no_network(data)),
         ("storage", &|| keeps_nothing_after_the_helper(data, program)),
         ("input", &|| takes_input_of_the_focused_page(data)),
         ("paint", &|| paints_into_a_shared_texture(data)),
+        ("again", &|| {
+            starts_again_once_the_last_has_ended(data, program)
+        }),
         ("no sandbox", &|| refuses_without_the_sandbox(program)),
     ];
     // Past the capture of `cargo test`: a passed run says on what it ran, too.
