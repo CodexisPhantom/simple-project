@@ -13,8 +13,7 @@ use crate::raw::{Process, Region};
 use crate::scan::Bindings;
 
 /// The committed build data.
-pub(crate) const RAW: &str =
-    include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
+pub(crate) use crate::build_data::EMBEDDED_BUILD_RAW as RAW;
 
 const E_LFANEW: usize = 0x80;
 const OPTIONAL_HEADER_LEN: usize = 0xf0;

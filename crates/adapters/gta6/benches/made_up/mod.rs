@@ -9,7 +9,10 @@ use sixm_gta6::invoker::NativeContext;
 use sixm_gta6::raw::{Process, Region};
 use sixm_gta6::{Bindings, BuildData, Invoker, Natives};
 
-const RAW: &str = include_str!("../../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
+const RAW: &str = concat!(
+    include_str!("../../../../../data/builds/1794606036-7e4cf638cd8febe3.toml"),
+    include_str!("../../../../../data/builds/1794606036-7e4cf638cd8febe3.models.toml"),
+);
 /// How many types the script program has.
 pub const TYPES: usize = 4096;
 /// The one strong handle there is.

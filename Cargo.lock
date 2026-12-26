@@ -5460,6 +5460,7 @@ dependencies = [
  "sixm-telemetry",
  "sixm-world",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]

@@ -13,6 +13,9 @@ use sixm_proto::state::SEAT_COUNT;
 use sixm_sync::{Creation, Creator};
 use sixm_world::{EntityKind, World};
 
+/// The vehicles and people of this build, which the server knows without a file of the operator.
+const MODELS: &str = include_str!("../../../data/builds/1794606036-7e4cf638cd8febe3.models.toml");
+
 /// The keys of the `[seats]` table of the build data.
 const SEATS: [&str; SEAT_COUNT] = ["driver", "front_right", "rear_left", "rear_right"];
 
@@ -39,9 +42,20 @@ enum SpawnKind {
     Vehicle,
 }
 
-/// Reads the models of a build data file, without those that are not measured yet.
-pub fn load_models(build_data: &Path) -> Result<Vec<(String, u64)>> {
-    let models: BTreeMap<String, String> = load_section(build_data, "models")?;
+/// The `[models]` table as a whole file.
+#[derive(Default, Deserialize)]
+struct Models {
+    models: BTreeMap<String, String>,
+}
+
+/// The models the server may create: those of this build, and what `[models]` of the operator's build
+/// data file adds or says otherwise. Without those that are not measured.
+pub fn load_models(build_data: Option<&Path>) -> Result<Vec<(String, u64)>> {
+    // A test reads it: what does not parse is not shipped.
+    let mut models = toml::from_str::<Models>(MODELS).unwrap_or_default().models;
+    if let Some(file) = build_data {
+        models.extend(load_section::<BTreeMap<String, String>>(file, "models")?);
+    }
     let measured = models.into_iter().filter_map(|(name, id)| {
         let id = parse_id(&id);
         if id.is_none() {
@@ -171,7 +185,8 @@ mod tests {
         let registry = Registry::new();
         let counter = |name| registry.counter(name).expect("new registry");
         let (denied, spawned) = (counter("denied"), counter("spawned"));
-        let models = read("models", BUILD_DATA, load_models).expect("models");
+        let load = |path: &Path| load_models(Some(path));
+        let models = read("models", BUILD_DATA, load).expect("models");
         let models = ModelList::new(models, None);
         let mut creator = Creator::new(CreateConfig::default(), models, denied, spawned);
         let mut world = World::new();
@@ -199,6 +214,14 @@ mod tests {
             assert!(entries(name, &wrong).is_err(), "{name}");
         }
         assert_eq!(entries("none", "").expect("no entry"), []);
+    }
+
+    #[test]
+    fn the_models_of_the_build_are_there_without_a_file() {
+        let models = load_models(None).expect("built in");
+        for name in [crate::PLAYER_PED, "sultan", "brigade"] {
+            assert!(models.iter().any(|(model, _)| model == name), "{name}");
+        }
     }
 
     #[test]
@@ -230,7 +253,7 @@ mod tests {
                 .extension()
                 .is_some_and(|extension| extension == "toml")
             {
-                let models = load_models(&path).expect("models");
+                let models = load_models(Some(&path)).expect("models");
                 assert!(models.iter().any(|(name, _)| name == crate::PLAYER_PED));
                 assert_eq!(load_seats(&path).expect("seats"), None, "to measure");
             }
