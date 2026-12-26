@@ -192,10 +192,10 @@ fn start_server(folder: &Path, server: &Path, port: u16) -> (Running, String) {
          [[spawn]]\nkind = \"vehicle\"\nmodel = \"sultan\"\nposition = [{}, {y}, {z}]\n",
         x + CAR_EAST,
     );
-    fs::write(folder.join("config.toml"), config).expect("a config");
+    fs::write(folder.join("server.toml"), config).expect("a config");
     let mut server = Command::new(server)
         .arg("--config")
-        .arg(folder.join("config.toml"))
+        .arg(folder.join("server.toml"))
         .env("SIXM_LOG_DIR", folder.join("server-logs"))
         .env("SIXM_LOG_CONSOLE", "0")
         // Kept open: the console of the server ends with its input.
