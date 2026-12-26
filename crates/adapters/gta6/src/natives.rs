@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::build_data::{BuildData, NativeData, Slot, SlotArg};
 use crate::error::{Error, Result};
+use crate::saves::SaveWay;
 use crate::scan::Bindings;
 
 macro_rules! natives {
@@ -63,6 +64,8 @@ natives! {
     FreezeEntityPosition = "FREEZE_ENTITY_POSITION",
     HasCollisionLoadedAroundEntity = "HAS_COLLISION_LOADED_AROUND_ENTITY",
     RequestCollisionAtCoord = "REQUEST_COLLISION_AT_COORD",
+    QueueSavegameOperation = "_QUEUE_SAVEGAME_OPERATION",
+    FreeRoamAutosave = "_0xC558FB942845F764",
 }
 
 /// The code of a native and the cells it takes and returns.
@@ -205,7 +208,22 @@ impl Natives {
     /// From now on every call of the carrier goes to `trampoline`, past the detour that is on its
     /// code: a call of ours is not another tick.
     pub fn skip_detour(&mut self, trampoline: usize) {
-        let detoured = self.carrier.address;
+        self.reroute(self.carrier.address, trampoline);
+        self.carrier.address = trampoline;
+    }
+
+    /// The code of the natives the game's scripts save with, where this build has them.
+    pub fn save_natives(&self) -> [(SaveWay, Option<usize>); 2] {
+        let code = |native| self.get(native).ok().map(|handler| handler.address);
+        [
+            (SaveWay::Queue, code(Native::QueueSavegameOperation)),
+            (SaveWay::Autosave, code(Native::FreeRoamAutosave)),
+        ]
+    }
+
+    /// From now on what would call the code at `detoured` calls `trampoline`: a call of ours goes
+    /// past our own detour.
+    pub fn reroute(&mut self, detoured: usize, trampoline: usize) {
         let others = self.handlers.iter_mut().flatten();
         let slots = self.slots.values_mut().flat_map(Arc::make_mut);
         for handler in others.chain(slots.map(|step| &mut step.handler)) {
@@ -213,7 +231,6 @@ impl Natives {
                 handler.address = trampoline;
             }
         }
-        self.carrier.address = trampoline;
     }
 
     /// The names of the natives this build does not have.
@@ -285,11 +302,11 @@ mod tests {
     #[test]
     fn a_scan_that_found_too_little_is_refused() {
         let mut data = data();
-        data.scan.min_bound_natives = 47;
+        data.scan.min_bound_natives = 49;
         let error = Natives::resolve(&data, &bindings(&data, "")).expect_err("one short");
         assert_eq!(
             error.to_string(),
-            "the scan bound 46 natives, fewer than the 47 this build needs"
+            "the scan bound 48 natives, fewer than the 49 this build needs"
         );
     }
 

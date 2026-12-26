@@ -15,12 +15,16 @@ use crate::entity::{Entities, PLACES, View, check_heading, check_position};
 use crate::invoker::{Invoker, SlotValues, When};
 use crate::natives::Native;
 use crate::raw::Process;
+use crate::saves::SaveHold;
 use crate::spawn::{SpawnRequest, Spawner};
 
 /// The wanted cap of the game, where it cannot be told.
 const STARS: i32 = 5;
 /// Ticks in which a deleted entity has to be gone (initial).
 const FAREWELL: u64 = 60;
+/// How often a held save is asked for before it is dropped: ten seconds at 60 frames a second, as
+/// ViceHook gives it. The game's scripts ask again.
+const SAVE_TRIES: u32 = 600;
 
 /// The running game. It answers during a tick, on the script thread, and refuses at any other time.
 pub struct Gta6Game<P> {
@@ -55,6 +59,11 @@ pub(crate) struct State<P> {
     left: usize,
     tick: u64,
     hold: Hold,
+    saves: Arc<SaveHold>,
+    /// The tick in which the world was given back or a held save was asked for.
+    save_tick: u64,
+    /// How often the game did not take the held save that is next.
+    save_tries: u32,
 }
 
 /// What the game is held to, and what it had before. Its scripts give the game their own back now and
@@ -103,6 +112,9 @@ impl<P: Process> Gta6Game<P> {
                 left: 0,
                 tick: 0,
                 hold: Hold::default(),
+                saves: Arc::default(),
+                save_tick: 0,
+                save_tries: 0,
             }),
         });
         let view = |place| View {
@@ -114,6 +126,13 @@ impl<P: Process> Gta6Game<P> {
             shared,
             host,
         }
+    }
+
+    /// The same, in a game whose saves `saves` holds while the world is held.
+    #[must_use]
+    pub fn with_saves(self, saves: Arc<SaveHold>) -> Self {
+        self.shared.state().saves = saves;
+        self
     }
 
     /// The tick begins on this thread.
@@ -154,7 +173,9 @@ impl<P: Process> Gta6Game<P> {
     /// How many polls this tick has to do: holding the world, and the spawns with a step.
     pub fn waiting_spawns(&self) -> usize {
         let state = self.shared.state();
-        usize::from(state.hold.is_due || state.hold.is_ending) + state.spawner.waiting()
+        usize::from(state.hold.is_due || state.hold.is_ending)
+            + usize::from(state.has_save_to_make())
+            + state.spawner.waiting()
     }
 
     /// The next of them does it. Holding the world goes first, so that no spawn keeps it waiting.
@@ -164,6 +185,8 @@ impl<P: Process> Gta6Game<P> {
             state.release_world();
         } else if std::mem::take(&mut state.hold.is_due) {
             state.hold_world();
+        } else if state.has_save_to_make() {
+            state.make_held_save();
         } else if let Some((kind, entity)) = state.spawner.step_next(&mut state.invoker) {
             state.entities.add(kind, entity);
         }
@@ -264,6 +287,40 @@ impl<P: Process> State<P> {
         }
         if clock.is_some() {
             self.fill_held(Slot::SetTimeOfDay, values, When::Released);
+        }
+        // Only now: a save made before would keep what the server set.
+        self.saves.let_go();
+        self.save_tick = self.tick;
+    }
+
+    /// Whether a save that was held is to be asked for in this poll: not before the player is
+    /// back in their own world, and once in a tick.
+    fn has_save_to_make(&self) -> bool {
+        !self.saves.is_held()
+            && self.save_tick < self.tick
+            && self.leaving.is_empty()
+            && self.saves.next_asked().is_some()
+    }
+
+    fn make_held_save(&mut self) {
+        let Some(save) = self.saves.next_asked() else {
+            return;
+        };
+        self.save_tick = self.tick;
+        match self.invoker.ask_for_save(save) {
+            Ok(true) => {
+                tracing::info!(?save, "the save the game asked for is made now");
+                self.saves.made(save);
+                self.save_tries = 0;
+            }
+            refused => {
+                self.save_tries += 1;
+                if self.save_tries >= SAVE_TRIES {
+                    tracing::warn!(?refused, "the game takes no held save: dropped");
+                    self.saves.drop_asked();
+                    self.save_tries = 0;
+                }
+            }
         }
     }
 
@@ -384,13 +441,18 @@ impl<P: Process> World for Gta6Game<P> {
     fn suppress_single_player_state(&self) -> Result<()> {
         let state = &mut *self.shared.state();
         (state.hold.is_due, state.hold.is_ending) = (true, false);
+        // At once, not in the next poll: the game may ask before that.
+        state.saves.hold();
+        let is_saving_held = state.saves.is_complete();
         let natives = state.invoker.natives();
         let mut slots = Slot::SUPPRESSION.into_iter();
         let missing = slots.find(|&slot| {
             // Nobody may set a cap that cannot be read back.
             let unread =
                 slot == Slot::WantedLevel && natives.get(Native::GetMaxWantedLevel).is_err();
-            unread || natives.slot(slot).is_err()
+            // Saves are held by detours, not by calls of a slot.
+            let is_detoured = slot == Slot::Autosave && is_saving_held;
+            unread || (!is_detoured && natives.slot(slot).is_err())
         });
         missing.map_or(Ok(()), |slot| Err(not_measured(slot)))
     }

@@ -63,6 +63,8 @@ pub mod present;
 pub mod profile;
 #[cfg(all(windows, feature = "spike"))]
 mod sampler;
+#[cfg(all(windows, feature = "spike"))]
+mod saves;
 #[cfg(feature = "spike")]
 pub mod status;
 #[cfg(feature = "spike")]

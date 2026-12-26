@@ -11,6 +11,7 @@ use crate::cell::{
 use crate::error::{Error, Result};
 use crate::natives::Native;
 use crate::raw::Process;
+use crate::saves::ScriptSave;
 
 const FALSE: Cell = 0;
 
@@ -66,6 +67,19 @@ impl<P: Process> Invoker<P> {
         // SAFETY: as above.
         let [minute] = unsafe { self.cells(Native::GetClockMinutes, &[]) }?;
         Ok((as_int(hour), as_int(minute)))
+    }
+
+    /// Asks the game for `save`, as its scripts do. False when it takes none now.
+    pub fn ask_for_save(&mut self, save: ScriptSave) -> Result<bool> {
+        let ret = match save {
+            // SAFETY: the number of an operation.
+            ScriptSave::Operation(operation) => unsafe {
+                self.cells(Native::QueueSavegameOperation, &[operation])
+            },
+            // SAFETY: it takes nothing.
+            ScriptSave::Autosave => unsafe { self.cells(Native::FreeRoamAutosave, &[]) },
+        };
+        ret.map(|[ret]| as_bool(ret))
     }
 
     /// Makes the calls of `slot` that are due `when`, in the order of the build data.

@@ -296,6 +296,25 @@ impl Image {
         self.sections.iter().find(|section| section.name == ".text")
     }
 
+    /// Where in the image the only run of bytes of `.text` begins that fits `pattern`, in which
+    /// `None` fits any byte. `None` when nothing fits, and when two runs do.
+    pub fn find(&self, pattern: &[Option<u8>]) -> Option<usize> {
+        let text = self.text_section()?;
+        let (start, len) = (text.virtual_address as usize, text.virtual_size as usize);
+        let code = self.bytes_at(start, len).ok()?;
+        if pattern.is_empty() {
+            return None;
+        }
+        let fits = |run: &[u8]| {
+            let mut bytes = run.iter().zip(pattern);
+            bytes.all(|(byte, want)| want.is_none_or(|want| want == *byte))
+        };
+        let mut found = code.windows(pattern.len()).enumerate();
+        let mut found = found.by_ref().filter(|(_, run)| fits(run));
+        let (at, _) = found.next()?;
+        found.next().is_none().then_some(start + at)
+    }
+
     /// The first valid CodeView `RSDS` record, when present.
     pub fn code_view(&self) -> Option<&CodeView> {
         self.code_view.as_ref()
@@ -411,6 +430,21 @@ mod tests {
             Ok(_) => panic!("malformed image parsed"),
             Err(error) => error,
         }
+    }
+
+    #[test]
+    fn a_pattern_is_found_only_where_one_run_of_the_code_fits() {
+        let mut pe = TestPe::new(0x8000);
+        let at = pe.text_va as usize + 0x40;
+        pe.bytes[at..at + 4].copy_from_slice(&[0x48, 0x83, 0xec, 0x28]);
+        let pattern = [Some(0x48), None, Some(0xec), Some(0x28)];
+        assert_eq!(pe.image().find(&pattern), Some(at));
+        assert_eq!(pe.image().find(&[Some(0x48), Some(0x00)]), None);
+        assert_eq!(pe.image().find(&[]), None);
+        // Twice is nowhere.
+        let again = at + 0x80;
+        pe.bytes[again..again + 4].copy_from_slice(&[0x48, 0x89, 0xec, 0x28]);
+        assert_eq!(pe.image().find(&pattern), None);
     }
 
     #[test]

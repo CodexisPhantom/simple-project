@@ -866,7 +866,7 @@ suppressed, and the in-game clock and weather are set from the server's `Environ
 | Ambient traffic | no ambient vehicles spawn; parked vehicles are the server's (§7.6 networking) | `ambient_traffic` | `reference`; nothing removes the existing ones |
 | Wanted level | level is 0 and cannot rise from local simulation | `wanted_level` | `reference` |
 | Story / mission triggers | no story mission, cutscene trigger or phone mission starts from local state | `story_triggers` | `to measure` |
-| Autosave | the game writes no single-player save while connected | `autosave` | `to measure` |
+| Autosave | the game writes no single-player save while connected | `[patterns.pause_menu_save]` and two natives, detoured | `reference`, not run in the game; not on PengVIn |
 | Time of day | server `minute_of_day` applied, then local advancement by the server rate | `set_time_of_day` | `reference` |
 | Weather | server weather index applied | `set_weather` + `[weather]` | `reference` |
 
