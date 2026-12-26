@@ -15,9 +15,8 @@ use sixm_net::{ConnectionLike, Fingerprint, Stream};
 use sixm_proto::{
     AdvertisedResource, CapKind, ControlMessage, ResourceFileHeader, TransferFailure,
 };
-use sixm_security::ResourceMode;
-use sixm_security::Side;
-use sixm_security::capability::CapabilitySet;
+use sixm_security::capability::{CapabilitySet, Grant};
+use sixm_security::{KeyId, ResourceMode, Side};
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
@@ -25,8 +24,8 @@ use tokio::time::timeout;
 use crate::config::Config;
 use crate::error::Error;
 use crate::manifest::{Manifest, ResourceName};
-use crate::package::ResourcePackage;
-use crate::package::digest::Digest;
+use crate::package::digest::{Digest, MANIFEST_ENTRY_PATH, hex_encode};
+use crate::package::{PackageFile, PackageRoot, ResourcePackage, loader};
 use crate::store::cache::{Cache, Prepared};
 use crate::transfer::{Advert, Assembler, Failure, MAX_FILE_STREAMS, Page, Reason};
 use crate::trust::{ClientTrust, Tier};
@@ -69,6 +68,79 @@ pub struct ClientPackage {
     pub capabilities: CapabilitySet,
     /// Who vouches for it.
     pub tier: Tier,
+}
+
+/// The files of a package, what its scripts may do, and who vouches for it, as one program says it
+/// to another that has the same cache.
+type Handover = (
+    Digest,
+    Vec<(String, u64, Digest)>,
+    Vec<String>,
+    (u8, [u8; 8]),
+);
+
+impl ClientPackage {
+    /// For [`take_over`](Self::take_over), in the program that runs the package.
+    pub fn handover(&self) -> Vec<u8> {
+        let package = &self.package;
+        let manifest = PackageFile::from_bytes(MANIFEST_ENTRY_PATH, &package.manifest_raw);
+        let files = manifest.iter().chain(&package.files);
+        let files = files.map(|it| (it.path.to_string(), it.size, it.sha256));
+        let grants = self.capabilities.iter().map(|it| it.to_string());
+        let tier = match self.tier {
+            Tier::Server => (0, [0; 8]),
+            Tier::Developer => (1, [0; 8]),
+            Tier::Publisher(key) => (2, *key.as_bytes()),
+            Tier::Operator(key) => (3, *key.as_bytes()),
+        };
+        let handover: Handover = (package.digest, files.collect(), grants.collect(), tier);
+        // Numbers and texts: nothing that could fail.
+        serde_json::to_vec(&handover).unwrap_or_default()
+    }
+
+    /// The package of `handover` from the cache of `config`. It is read from there as after its
+    /// transfer: a file that is not as said, one the manifest does not name, and a right the
+    /// manifest does not declare are refused.
+    pub fn take_over(handover: &[u8], config: &Config) -> crate::error::Result<Self> {
+        let invalid = |reason: String| Error::Manifest {
+            key: "handover".to_owned(),
+            reason,
+        };
+        let read: serde_json::Result<Handover> = serde_json::from_slice(handover);
+        let (digest, files, grants, tier) = read.map_err(|error| invalid(error.to_string()))?;
+        let tier = match tier {
+            (0, _) => Tier::Server,
+            (1, _) => Tier::Developer,
+            (2, key) => Tier::Publisher(KeyId::from_bytes(key)),
+            (3, key) => Tier::Operator(KeyId::from_bytes(key)),
+            _ => return Err(invalid("an unknown kind of trust".to_owned())),
+        };
+        let entry = |(path, size, sha256): (String, u64, Digest)| PackageFile {
+            path: path.into(),
+            sha256,
+            size,
+        };
+        let files: Vec<_> = files.into_iter().map(entry).collect();
+        let folder = config.cache_root.join(hex_encode(&digest));
+        let (root, manifest, manifest_raw, files) = loader::read_client(&folder, &files)?;
+        let grants = grants.iter().map(|it| Grant::parse(it));
+        let grants: std::result::Result<CapabilitySet, _> = grants.collect();
+        let grants = grants.map_err(|error| invalid(error.to_string()))?;
+        let capabilities = granted(&manifest, &grants).map_err(invalid)?;
+        let package = ResourcePackage {
+            manifest,
+            root: PackageRoot::from_canonical(root),
+            digest,
+            files,
+            manifest_raw,
+            contents: BTreeMap::new(),
+        };
+        Ok(Self {
+            package: Arc::new(package),
+            capabilities,
+            tier,
+        })
+    }
 }
 
 /// Gets the packages the server advertises, until `adverts` ends or the connection does.
@@ -519,5 +591,55 @@ fn reason(error: Error) -> Reason {
     match error {
         Error::Io(_) | Error::ReadFile { .. } => Reason::NotStored(error.to_string()),
         error => Reason::Invalid(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_handover_is_taken_only_as_the_cache_has_it() {
+        let name = format!("sixm-handover-{}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        let config = Config::for_root(&root);
+        let digest = [7; 32];
+        let folder = config.cache_root.join(hex_encode(&digest));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let manifest = "manifest_version = 1\nname = \"a\"\nversion = \"0.1.0\"\n\
+                        client_scripts = [\"main.lua\"]\ncapabilities = [\"game.read\"]\n";
+        let entry = |path: &str, text: &str| {
+            std::fs::write(folder.join(path), text).expect("written");
+            let file = PackageFile::from_bytes(path, text.as_bytes()).expect("a file");
+            (path.to_owned(), file.size, file.sha256)
+        };
+        let files = vec![
+            entry(MANIFEST_ENTRY_PATH, manifest),
+            entry("main.lua", "print()"),
+        ];
+        let take = |files: &[(String, u64, Digest)], grant: &str| {
+            let handover: Handover = (digest, files.to_vec(), vec![grant.to_owned()], (0, [0; 8]));
+            let bytes = serde_json::to_vec(&handover).expect("json");
+            (ClientPackage::take_over(&bytes, &config), bytes)
+        };
+
+        let (package, bytes) = take(&files, "game.read");
+        assert_eq!(package.expect("as it is").handover(), bytes);
+        let (more, _) = take(&files, "game.write");
+        more.expect_err("a right the manifest does not declare");
+        let mut outside = files.clone();
+        outside[1].0 = "../main.lua".to_owned();
+        take(&outside, "game.read")
+            .0
+            .expect_err("a path that leaves the folder");
+        take(&files[..1], "game.read")
+            .0
+            .expect_err("a script that is not said");
+        std::fs::write(folder.join("main.lua"), "os.exit()").expect("written");
+        take(&files, "game.read")
+            .0
+            .expect_err("a file that changed");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
