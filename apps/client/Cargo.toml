@@ -39,5 +39,13 @@ semver = { workspace = true }
 
 sixm-layers = { path = "../../crates/adapters/layers", version = "0.1.0" }
 
+# The stand-in game of the tests.
+[target.'cfg(windows)'.dev-dependencies]
+serde_json = { workspace = true }
+sixm-gta6 = { path = "../../crates/adapters/gta6", version = "0.1.0" }
+sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
+toml = { workspace = true, features = ["display"] }
+windows-sys = { workspace = true }
+
 [lints]
 workspace = true
