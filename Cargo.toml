@@ -31,10 +31,10 @@ camino = "1.2.6"
 cef-dll-sys = { version = "=158.1.1", features = ["dox"] }
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["fast", "std", "zeroize"] }
 getrandom = "0.4.4"
-libc = "0.2"
 http-body = { version = "1.1.0", default-features = false }
 # The pictures behind the window of the launcher, in the version that Slint has.
 image = { version = "0.25.10", default-features = false, features = ["webp"] }
+# `libc` is also for the processor time of a thread (crates/core/thread-time).
 # What the browser helper needs of Linux that the standard library has not: the sandbox check and the
 # pictures that go through memory (crates/adapters/ui-cef). Both are in the lock file already.
 libc = "0.2.191"
