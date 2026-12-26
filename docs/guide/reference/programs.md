@@ -18,7 +18,7 @@ usage: sixm-server [--config <path>] [--record <path>] [--record-max-mb <n>] [--
 
 | Option | What it does |
 |---|---|
-| `--config <path>` | the [settings file](../server/settings.md); without it, `config.toml` in the data folder |
+| `--config <path>` | the [settings file](../server/settings.md); without it, `server.toml` in the data folder |
 | `--record <path>` | write what players send into a file, to replay a problem |
 | `--record-max-mb <n>` | the largest that file may get, `256` by default |
 | `--resource <path>` | start one more resource from outside the `resources` folder |
@@ -37,7 +37,7 @@ usage: sixm <command>
 
   new <name> [--template basic|server|ui]  write a new resource into the folder <name>
   dev [path] [--resmon <address>]          run a server for a resource, or for a folder with a
-                                           server.cfg, and reload what is saved
+                                           server.toml, and reload what is saved
   lint [path]                              say what is wrong with a resource
   test [path]                              run the tests of a resource, without the game
   pack [path] [-o <file>]                  write a resource into one .sixm file

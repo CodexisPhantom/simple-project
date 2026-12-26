@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::c_int;
-use std::os::windows::io::RawHandle;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -13,16 +12,10 @@ use cef_dll_sys::{
 };
 use sixm_telemetry::{Clock as _, SystemClock};
 use sixm_ui::{MouseButton, Point, UiInput};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, ToUnicodeEx,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-use super::browser::{ADAPTER, release};
-use super::{api, requests, say, sys};
-use crate::input::{ALT, CAPS_LOCK, CONTROL, Event, SHIFT, Translator};
-use crate::paint::Painter;
-use crate::wire::FromHelper;
+use super::browser::release;
+use super::{api, os, requests, sys};
+use crate::input::{ALT, CONTROL, Event, Translator};
 
 /// The size of the view in CSS pixels and the pixels per CSS pixel. Until the client says, a
 /// usual screen.
@@ -45,7 +38,6 @@ static FRAMES: Mutex<BTreeMap<u32, String>> = Mutex::new(BTreeMap::new());
 /// The page that has the focus. 0: none.
 static FOCUSED: AtomicU32 = AtomicU32::new(0);
 static INPUT: Mutex<Option<Translator>> = Mutex::new(None);
-static PAINTER: Mutex<Option<Painter>> = Mutex::new(None);
 /// How often the client has changed what is seen: `Show` and `Resize`.
 static CHANGES: AtomicU32 = AtomicU32::new(0);
 /// How many of those the host page has drawn.
@@ -154,41 +146,20 @@ pub(super) fn settled(count: u32) {
     repaint();
 }
 
-fn repaint() {
+/// How many changes the host page has drawn.
+#[cfg(windows)]
+pub(super) fn drawn() -> u32 {
+    SETTLED.load(Ordering::Relaxed)
+}
+
+/// Asks CEF to paint the view again.
+pub(super) fn repaint() {
     with_host(|host, it| {
         if let Some(invalidate) = it.invalidate {
             // SAFETY: the function of that host.
             unsafe { invalidate(host, cef_paint_element_type_t::PET_VIEW) };
         }
     });
-}
-
-/// The browser painted the view into the texture behind `source`, which lives until this returns.
-pub(super) fn painted(source: RawHandle) {
-    let after = SETTLED.load(Ordering::Relaxed);
-    let mut said = Vec::new();
-    let copied = {
-        let mut painter = lock(&PAINTER);
-        let made = match painter.take() {
-            Some(it) => Ok(it),
-            None => Painter::new(ADAPTER.get().copied().unwrap_or(0)),
-        };
-        made.and_then(|it| painter.insert(it).paint(source, after, &mut said))
-    };
-    said.iter().for_each(say);
-    if let Err(text) = copied {
-        say(&FromHelper::Log { text });
-    }
-}
-
-/// The client gave back a texture.
-pub(super) fn released(texture: u64) {
-    let is_due = lock(&PAINTER)
-        .as_mut()
-        .is_some_and(|it| it.release(texture));
-    if is_due {
-        repaint();
-    }
 }
 
 /// The page has loaded into the frame with this identifier.
@@ -299,12 +270,6 @@ fn keys(
     let Some(send) = it.send_key_event else {
         return;
     };
-    // SAFETY: takes numbers.
-    let scan = unsafe { MapVirtualKeyW(u32::from(code), MAPVK_VK_TO_VSC_EX) };
-    // The `lParam` of the message Windows would have sent.
-    let extended = u32::from(scan & 0xff00 != 0) << 24;
-    let released = if down { 0 } else { 0xc000_0000 };
-    let native = 1 | ((scan & 0xff) << 16) | extended | released;
     // Alt alone, not Alt Gr.
     let is_system_key = c_int::from(modifiers & ALT != 0 && modifiers & CONTROL == 0);
     // SAFETY: zero is a valid value of every field.
@@ -317,14 +282,14 @@ fn keys(
     };
     event.modifiers = modifiers;
     event.windows_key_code = c_int::from(code);
-    event.native_key_code = native as c_int;
+    event.native_key_code = os::native_key(code, down);
     event.is_system_key = is_system_key;
     // SAFETY: the function of that host, with an event that lives until it returns.
     unsafe { send(host, &event) };
     if !down {
         return;
     }
-    for unit in typed(code, scan, modifiers) {
+    for unit in os::typed(code, modifiers) {
         event.type_ = cef_key_event_type_t::CEF_KEY_EVENT_CHAR;
         event.windows_key_code = c_int::from(unit);
         event.character = unit;
@@ -332,44 +297,6 @@ fn keys(
         // SAFETY: as above.
         unsafe { send(host, &event) };
     }
-}
-
-/// What the key types with what is held, in the layout of the window in front: the game's.
-fn typed(code: u16, scan: u32, modifiers: u32) -> Vec<u16> {
-    let mut state = [0u8; 256];
-    let held: [(u32, usize, u8); 4] = [
-        (SHIFT, 0x10, 0x80),
-        (CONTROL, 0x11, 0x80),
-        (ALT, 0x12, 0x80),
-        (CAPS_LOCK, 0x14, 0x01),
-    ];
-    for (flag, key, value) in held {
-        if modifiers & flag != 0 {
-            state[key] = value;
-        }
-    }
-    let mut text = [0u16; 8];
-    // SAFETY: the state has 256 bytes and the buffer the length that is given. A dead key stays in
-    // the state of this thread for the next one, as in any program.
-    let count = unsafe {
-        let layout = GetKeyboardLayout(GetWindowThreadProcessId(
-            GetForegroundWindow(),
-            std::ptr::null_mut(),
-        ));
-        ToUnicodeEx(
-            u32::from(code),
-            scan,
-            state.as_ptr(),
-            text.as_mut_ptr(),
-            text.len() as c_int,
-            0,
-            layout,
-        )
-    };
-    let count = usize::try_from(count).unwrap_or(0).min(text.len());
-    // Enter types too. The other controls are the browser's to handle from the key.
-    let types = |it: &u16| (*it >= 0x20 && *it != 0x7f) || *it == u16::from(b'\r');
-    text[..count].iter().copied().filter(types).collect()
 }
 
 /// Asks the frame of the focused page whether its renderer's main thread still takes messages.

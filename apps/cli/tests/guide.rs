@@ -73,7 +73,12 @@ fn each_block_is_a_part_of_an_example() {
     for (info, text) in blocks(&guide()) {
         let (language, rest) = info.split_once(' ').unwrap_or((&info, ""));
         match language {
-            "sh" | "powershell" | "text" | "cfg" | "mermaid" => continue,
+            "sh" | "powershell" | "text" | "mermaid" => continue,
+            // What an operator writes is of no example: the reader of the server checks it.
+            "toml" if text.starts_with("# server.toml\n") => {
+                sixm_resources::parse_server_toml(&text).expect(&text);
+                continue;
+            }
             "lua" | "toml" | "js" => count += 1,
             other => panic!("nothing checks a block of {other}"),
         }

@@ -8,7 +8,7 @@ and cannot bypass. Decisions: [ADR-0007](decisions/0007-security.md),
 
 > **Since [ADR-0041](decisions/0041-open-servers.md) there are no server licenses.** Where the text below still speaks
 > of a license, a certificate, a licensed server or the limit of 8 players, that is history. "Developer mode" is only
-> about resources now: `sv_dev_mode` in `server.cfg`.
+> about resources now: `[resources] dev_mode` in `server.toml`.
 
 Two properties drive every choice below:
 
@@ -261,7 +261,7 @@ Bans are **per server, owned by the operator, stored on the server** ([ADR-0034]
 built by M8-020). This closes the gap in `Rejection::Banned` (`0x14`, [networking.md](networking.md)):
 the code existed with nothing producing it. There is no shared or global ban list in v1.
 
-- **Store.** `bans.toml` beside `server.cfg`, loaded at boot, owner-only (§5 file rules). One entry:
+- **Store.** `bans.toml` beside `server.toml`, loaded at boot, owner-only (§5 file rules). One entry:
   subject, reason (≤ 256 B), banned-by (`console` or the resource name), `banned_at`, `expires_at`
   (0 = permanent). Cap **10,000 entries** (initial): at ~100 B an entry that is ~1 MB, and a server
   past that has a moderation operation, not a bigger file. Writes are atomic (temp file + rename)
@@ -807,7 +807,7 @@ crates/core/security/                       # sixm-security, core, #![forbid(uns
 ```text
 apps/server/src/
   main.rs        # existing: args, config, wiring
-  config.rs      # [license], [services], [admission] sections of server.cfg
+  config.rs      # [license], [services], [admission] sections of server.toml
   license.rs     # `--issue-license` subcommand; loads sixm-license.toml via sixm_security::license
   admission.rs   # builds sixm_security::admission::Admission, calls it on every join
   listing.rs     # the thread that registers and sends the heartbeats

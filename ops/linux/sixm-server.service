@@ -7,7 +7,7 @@ After=network-online.target
 Type=simple
 User=sixm
 Group=sixm
-ExecStart=/usr/local/bin/sixm-server --config /var/lib/sixm/config.toml
+ExecStart=/usr/local/bin/sixm-server --config /var/lib/sixm/server.toml
 WorkingDirectory=/var/lib/sixm
 # Logs go to /var/lib/sixm/logs, crash records to /var/lib/sixm/dumps.
 Environment=XDG_STATE_HOME=/var/lib

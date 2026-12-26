@@ -1,12 +1,12 @@
 //! What the operator decides: store roots, size caps and the trust policy path for the resource
-//! store, and the contents of `server.cfg` ([`server_cfg`], [`convar`]).
+//! store, and what `server.toml` says of resources and players ([`server_toml`], [`convar`]).
 //!
 //! Every limit this crate applies during manifest loading has its documented default in this file
 //! (`FileTooLarge`, `PackageTooLarge`, `TooManyFiles` and the manifest cap). The values are initial
 //! and deliberately conservative: a resource cannot raise them from `resource.toml`.
 
 pub mod convar;
-pub mod server_cfg;
+pub mod server_toml;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -34,7 +34,7 @@ pub struct Config {
     pub store_root: PathBuf,
     /// Root of the client-side content-addressed package cache (`cache/packages/<digest>/`).
     pub cache_root: PathBuf,
-    /// Path to the operator trust policy (`trust.toml`, next to `server.cfg`).
+    /// Path to the operator trust policy (`trust.toml`, next to `server.toml`).
     pub trust_policy_path: PathBuf,
     /// Where resources of a server keep their values ([`KvpStore`](crate::KvpStore)).
     pub kvp_root: PathBuf,

@@ -50,7 +50,7 @@ loading ViceHook or Kerosene at runtime ([ADR-0003](decisions/0003-rust-only.md)
 | [milestones.md](milestones.md) | M0-M10 and Later |
 | [next-steps.md](next-steps.md) | Where the work stands, what can be tested now, what can go on side by side |
 | [optimization.md](optimization.md) | What makes server, scripts and client faster and smaller, in which order |
-| [decisions/](decisions/) | ADR-0001 to ADR-0041 (ADR-0001 to ADR-0018 are D1-D18; later numbers are added as decisions are made) |
+| [decisions/](decisions/) | ADR-0001 to ADR-0043 (ADR-0001 to ADR-0018 are D1-D18; later numbers are added as decisions are made) |
 | [research/third-party.md](research/third-party.md) | digest of the submodules |
 | [../bootstrap/answers-A.md](../bootstrap/answers-A.md) | owner's answers to the digest's open questions |
 
@@ -100,7 +100,7 @@ One term per concept. Seed from `docs/bootstrap/00-context.md` §6, extended.
 - **Net event**: a declared, typed event between client and server.
 - **Export**: a function one resource exposes to others.
 - **State bag**: replicated key-value state attached to an entity, player or the server.
-- **Convar**: a server configuration variable, set in `server.cfg` or the console.
+- **Convar**: a server configuration variable, set in `server.toml` or by a script.
 - **Capability**: a permission a resource declares in its manifest and the server operator grants.
 - **UI page**: a resource's HTML/CSS/JS page, rendered by the UI backend (FiveM calls it NUI).
 - **Focus**: the state where a UI page receives keyboard and mouse input instead of the game.

@@ -25,7 +25,7 @@ So:
 
 ## Safety
 
-- Run `sv_dev_mode 0` on a public server, and [trust](resources.md#trust-a-resource) only resources you know. A
+- Set `dev_mode = false` on a public server, and [trust](resources.md#trust-a-resource) only resources you know. A
   resource runs on your players' computers too.
 - Keep [`server-identity.toml`](updates-backups.md#keep-the-key) secret.
 - Say in your rules what gets somebody removed, and apply them fairly.

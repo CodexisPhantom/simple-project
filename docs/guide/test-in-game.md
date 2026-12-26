@@ -20,7 +20,7 @@ Plan about an hour for the steps you do alone, and another one with a friend.
 | `sixm-launcher.exe` | the launcher |
 | `sixm-client.dll` | the part that runs in the game |
 | `server\sixm-server.exe` | the server |
-| `server\config.toml` | its settings for this test |
+| `server\server.toml` | its settings for this test |
 | `server\1794606036-7e4cf638cd8febe3.toml` | what the server knows about the game |
 
 - For the last steps: a friend with the same things, on another computer. Both of you need **the same** test folder.
@@ -43,7 +43,7 @@ tell what caused a problem.
 Open PowerShell in the folder `server` and run:
 
 ```powershell
-.\sixm-server.exe --config config.toml
+.\sixm-server.exe --config server.toml
 ```
 
 **You should see** a line with `server fingerprint` and one with `listening address=0.0.0.0:30210`. Windows may ask

@@ -9,35 +9,37 @@ server, and often also on each player's computer. Who writes one reads the
 1. Put the folder or the `.sixm` file into `resources`, in the folder of your config. On the Linux package that is
    `/var/lib/sixm/resources`: [the commands](install-linux.md#configure).
 
-2. Add a line to `server.cfg`:
+2. Add its name to the resources that start, in `server.toml`:
 
-```cfg
-ensure phone
+```toml
+[resources]
+start = ["phone"]
 ```
 
 3. Restart the server. The log says that the resource started, or why not.
 
 ## Developer mode
 
-Without a `sv_dev_mode 0` line, the server is in developer mode. It starts resources that are not signed, gives them
+Without `dev_mode = false` in `[resources]` of `server.toml`, the server is in developer mode. It starts resources that are not signed, gives them
 most of what they ask for, and starts a resource again when you save one of its files. It is for your own tests.
 
-**For a server that strangers join, write `sv_dev_mode 0`.**
+**For a server that strangers join, write `dev_mode = false`.**
 
 ## Trust a resource
 
-With `sv_dev_mode 0`, a resource starts only when both of these are true:
+With `dev_mode = false`, a resource starts only when both of these are true:
 
 - its publisher signed it, and you trust the publisher's key, and
 - you enabled exactly this version, with its digest (a fingerprint of its files).
 
-The publisher gives you two pieces. A line for `server.cfg`:
+The publisher gives you two pieces. A line for `server.toml`:
 
-```cfg
-sv_trusted_key <key-id> <key>
+```toml
+[trusted_keys]
+"<key-id>" = "<key>"
 ```
 
-and an entry for `trust.toml`, a file beside `server.cfg`:
+and an entry for `trust.toml`, a file beside `server.toml`:
 
 ```toml
 [[enabled]]
@@ -50,7 +52,7 @@ digest = "sha256:<64 characters>"
 A signature says who made a resource. It does not say that the resource is safe. Only trust publishers you know, and
 read the code if you can: it is plain text.
 
-To take a publisher's trust away, remove their `sv_trusted_key` line. You can also write them into `trust.toml`:
+To take a publisher's trust away, remove their line from `[trusted_keys]`. You can also write them into `trust.toml`:
 
 ```toml
 [[publisher]]
@@ -62,11 +64,12 @@ revoked = true
 ## Rights of a resource
 
 A resource asks for rights, called capabilities, in its `resource.toml`. Some are given when it asks. For others the
-server does not start it, and the log has the line to add:
+server does not start it, and the log has the lines to add:
 
 ```text
-`phone` may not start: not granted: command.broadcast. server.cfg can allow it:
-grant phone command.broadcast
+`phone` may not start: not granted: command.broadcast. server.toml can allow it:
+[capabilities.phone]
+grant = ["command.broadcast"]
 ```
 
 Read what you grant. For example `players.ban` lets the resource ban players. The
@@ -74,7 +77,7 @@ Read what you grant. For example `players.ban` lets the resource ban players. Th
 
 ## Update one
 
-Replace the folder or file. With `sv_dev_mode 0`, a new version needs a new `[[enabled]]` entry with its new digest.
+Replace the folder or file. With `dev_mode = false`, a new version needs a new `[[enabled]]` entry with its new digest.
 Then restart the server, or type `restart <resource>` in the [console](admin.md#console-commands).
 
 ## Limits

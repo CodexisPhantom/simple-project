@@ -13,7 +13,7 @@ use semver::Version;
 use sixm_security::ResourceMode;
 use sixm_security::{KeyId, PublicKey};
 
-use crate::config::server_cfg::TrustedKey;
+use crate::config::server_toml::TrustedKey;
 use crate::error::{Error, Result};
 use crate::manifest::ResourceName;
 use crate::manifest::table::{
@@ -71,7 +71,7 @@ impl fmt::Display for Trusted {
 pub fn lines_for_operator(package: &ResourcePackage, key: &PublicKey) -> String {
     let (id, name) = (key.key_id(), &package.manifest.name);
     format!(
-        "# server.cfg\nsv_trusted_key {id} {}\n\n# trust.toml\n[[enabled]]\nname = \"{name}\"\n\
+        "# server.toml\n[trusted_keys]\n\"{id}\" = \"{}\"\n\n# trust.toml\n[[enabled]]\nname = \"{name}\"\n\
          version = \"{}\"\nkey_id = \"{id}\"\ndigest = \"sha256:{}\"\n",
         STANDARD.encode(key.as_bytes()),
         package.manifest.version,
@@ -96,7 +96,7 @@ impl TrustPolicy {
         Ok(policy)
     }
 
-    /// Trusts the publisher of a `sv_trusted_key` line of `server.cfg`.
+    /// Trusts a publisher of `[trusted_keys]` in `server.toml`.
     pub fn trust(&mut self, key: &TrustedKey) -> Result<()> {
         let key = read_key(&key.key_id, &key.public_key)?;
         add_publisher(&mut self.publishers, key, false);
