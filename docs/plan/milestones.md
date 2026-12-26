@@ -46,6 +46,16 @@ an ADR update if a decision changes. Spike numbering is fixed (B §2).
 - **Goal:** retire R1, R2, R3, R6, R7, R10, R11, R12 or change the plan.
 - **Exit:** every spike has a written result answering the open questions it owns
   ([../bootstrap/answers-A.md](../bootstrap/answers-A.md)); ADR-0019 to ADR-0023 confirmed or amended.
+- **Directions of the owner (2026-12-26)** for what only a run in the game can measure:
+  - *Testers:* no computer with the game is at hand. Testers are looked for in public, with the
+    [guide of the first test](../guide/test-in-game.md); nothing is published before the owner has read it.
+  - *Layers (spikes 1 to 9, 12):* none comes first and none is recommended. Players take the one they
+    want, so each supported layer gets the same checks.
+  - *Crowd (spike 5):* 64 or more players around one player ([networking.md](networking.md) §8).
+  - *Pages (spike 8):* four pages for everybody; the memory budget follows the measurement
+    ([ADR-0015](decisions/0015-performance-budgets.md)).
+  - *Single-player world (spike 14):* the streets stay empty, saves are blocked and backed up, and a story
+    mission that starts is ended ([game-adapter.md](game-adapter.md) §14.1).
 - **Depends on:** M0.
 - **Issues:**
   - [M1-001](issues/M1-001-dll-loaded-by-larp-minidump.md) Spike 1: DLL loaded by larp, worker thread, log, minidump (M)

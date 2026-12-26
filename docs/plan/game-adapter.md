@@ -880,6 +880,16 @@ The calls of the slots that are not `to measure` are copied from ViceHook at f1c
   pause menu's Save (`src/trace.cpp`). No call of ours holds a save. **So the game may write its autosave
   while connected, with what the server set in it.** SixM writes no save and calls no save native.
 
+**Directions of the owner (2026-12-26).**
+
+- *People and traffic:* the streets stay empty, with no setting to turn the game's own ones on: every player
+  would see different ones. Later the server makes them, so that everybody sees the same.
+- *Autosave:* two protections. The client holds the game's saves while connected, and the launcher copies the
+  saves before each start, in case the hold misses one. Neither exists yet.
+- *Story missions:* if one starts and cannot be held back, the client ends it, puts the player back where they
+  were and says why. The player stays on the server. How to notice and end one is not known yet (open
+  question 14).
+
 **Ordering and failure behaviour.**
 
 - `suppress_single_player_state` is called in every frame while connected, from admission on and

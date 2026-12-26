@@ -91,7 +91,8 @@ with the same COM interfaces; the function-level detour still applies. Streamlin
 under Proton (`third_party/larp/crates/larp-gpu/src/slfg.rs:1-5`). M1 spike 12 runs spikes 1, 4, 6
 and 7 under the larp Proton release. **If shared textures do not work under Proton**, the UI on
 Linux is cut from v1 (the client runs without UI pages there); no CPU-copy path is added to the core
-UI design (D10).
+UI design (D10). *Replaced on 2026-12-26: the owner wants pages on Linux too; #538 brings them through
+shared memory.*
 
 ## Q7-Q10 (M1): tick, invoker, faults, fibers
 

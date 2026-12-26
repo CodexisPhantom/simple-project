@@ -769,6 +769,10 @@ and sends it to the client in `Welcome`. One source per number: build data caps,
 | `cell_size_m` | 100 | a tenth of a typical 500 m view distance, so a nearest-N query touches 3×3 = 9 cells |
 | `hysteresis` | 1.2 | enter at radius `r`, leave at `1.2 r`: an entity at the boundary cannot flap under noise |
 
+The goal for the first runs in the game is 64 or more players around one player (owner, 2026-12-26), which is
+what `n_ped` already sends. If the game shows fewer without slowing down, the ceiling in the build data goes
+down and the nearest ones are shown. 64 players who each drive a car of their own need more than `n_vehicle`.
+
 Selection rules, in order:
 
 1. Always include the client's own entities and everything the client owns.
