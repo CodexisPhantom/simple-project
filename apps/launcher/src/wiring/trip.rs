@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
 
 use sixm_layers::cef::CefStatus;
+use sixm_layers::install;
 use sixm_layers::manifest::ManifestError;
 use sixm_layers::package::{self, SwitchedOn};
 use sixm_layers::process::{self, require_closed};
@@ -22,8 +23,8 @@ use sixm_layers::shadow;
 use sixm_layers::start::{Start, mods_off};
 use sixm_layers::status::{self, ServerState, Status, WatchHandle};
 use sixm_layers::{
-    ClientFiles, ConnectOrigin, ConnectTarget, Error, Launch, LaunchRequest, Outcome, Ticket,
-    handoff, outcome,
+    ClientFiles, ConnectOrigin, ConnectTarget, Error, FileDigest, InstallPlan, Launch,
+    LaunchRequest, Outcome, Ticket, handoff, outcome,
 };
 use sixm_net::identity::{Fingerprint, PinStore, ServerAddress};
 use sixm_security::Accounts;
@@ -347,6 +348,10 @@ impl Shell {
         let session = self.state().session.clone();
         let (ask, has_services) = (self.places.ask, self.services.is_some());
         let store = self.copies_folder();
+        // Without an update server, the client can only come with the launcher.
+        let program = self.places.program.clone();
+        let program =
+            program.filter(|_| self.places.updates.is_none() && folders.client == ClientFiles::Dll);
         let wanted = goal.clone();
         let job = move || -> Result<Ready, Stop> {
             if !goal.warned.contains(&Problem::ModsOff)
@@ -367,6 +372,12 @@ impl Shell {
                 ));
             }
             require_closed(&*probe, profile, &root)?;
+            if let Some(own) = program.as_deref().and_then(install::beside)
+                && FileDigest::of_file(&folders.library()).ok() != Some(own.sha256)
+            {
+                let installed = install::install(&InstallPlan::new(&folders), &own)?;
+                tracing::info!(path = %installed.path.display(), "installed the client beside the launcher");
+            }
             // As late as possible: whoever comes after this look gets away with it.
             let copies = shadow::scan(&folders, &[])?;
             if let Some(copy) = shadow::blocking(&copies, &folders) {
@@ -435,7 +446,11 @@ impl Shell {
                 return;
             }
             match ready {
-                Ok(ready) => shell.start(wanted, ready),
+                Ok(ready) => {
+                    // It may have been installed just now.
+                    shell.look_at_copies();
+                    shell.start(wanted, ready);
+                }
                 Err(stop) => shell.stop(stop),
             }
         });
@@ -507,13 +522,14 @@ impl Shell {
     /// One look at the game: what the client says, and whether the process lives.
     pub(super) fn look_at_journey(self: &Rc<Self>) {
         let data = self.client_data();
-        let (seen, is_running, status, target) = {
+        let (seen, is_running, status, target, exit) = {
             let state = &mut *self.state();
             let Some(journey) = &mut state.journey else {
                 return self.look.stop();
             };
             // First the process, then the file: what it wrote before it ended is there by then.
-            let is_running = matches!(journey.child.try_wait(), Ok(None));
+            let exit = journey.child.try_wait();
+            let is_running = matches!(exit, Ok(None));
             if !is_running && let Ok(Some(status)) = status::read(&status_file(&data)) {
                 journey.last = Some(status);
             }
@@ -531,6 +547,7 @@ impl Shell {
                 is_running,
                 status,
                 journey.goal.target.clone(),
+                exit.ok().flatten(),
             )
         };
         self.show_versions(|it| it.status = status.clone().or(it.status.take()));
@@ -565,11 +582,13 @@ impl Shell {
             self.app().set_ask(Ask::default());
         }
         self.state().journey = None;
+        // A crash has a code of its own.
+        let how = exit.map(|it| it.to_string()).unwrap_or_default();
         if self.app().get_trip().leg == Leg::Arrived || leg == Leg::Arrived {
-            tracing::info!("the game has ended");
+            tracing::info!(exit = how, "the game has ended");
             return self.arrive_home();
         }
-        self.stop(Stop::Said(Problem::Ended, String::new(), String::new()));
+        self.stop(Stop::Said(Problem::Ended, String::new(), how));
     }
 
     /// The client is at a server for the first time. The list of the services says which key a server
@@ -948,11 +967,11 @@ impl Journey {
 /// The layers are console programs, and an empty black window next to the game helps nobody. What
 /// they say goes into a file ([`layer_log`]).
 #[cfg(windows)]
-fn hide_console(command: &mut Command) {
+pub(super) fn hide_console(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn hide_console(_: &mut Command) {}
+pub(super) fn hide_console(_: &mut Command) {}

@@ -54,10 +54,11 @@ Then open `http://127.0.0.1:30210/info.json` in a browser. **You should see** th
 ## Step 2: the launcher
 
 1. Start `sixm-launcher.exe` and [set it up](players/setup.md): your layer, then the folder of the game.
-2. This launcher has no update server, so it cannot install the client. Open **Settings**, see which
-   mods folder it names, and copy `sixm-client.dll` into it.
+2. Leave `sixm-client.dll` beside the launcher. When you connect, the launcher puts it into the mods folder of your
+   layer, and makes that folder if it is not there.
 
-**You should see** a version beside **Client** on **Home**, instead of **Not installed**.
+**You should see** **Home** with the button **Choose a server**. **Not installed** beside **Client** is right until the
+first start.
 
 ## Step 3: into the game, alone
 

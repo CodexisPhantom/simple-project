@@ -509,7 +509,8 @@ again or to install later; everything but a start keeps working.
 
 **Where from.** `<address>/channels/<channel>/<file>`, over HTTPS, with the certificates the system
 trusts. The address is fixed when the launcher is built, in the variable `SIXM_UPDATE_URL`. A build
-without it has no update server and says so in Settings. Every wait of the client for the server ends
+without it has no update server and says so in Settings; on the way to a server it installs the client
+that is in its own folder (`sixm_client.dll` as cargo names it, or `sixm-client.dll`) when the installed one differs. Every wait of the client for the server ends
 after 10 s, and nothing limits the whole file: a slow line gets there too.
 
 A failed signature, a truncated download, or an implausible `size` leaves the installed DLL in
@@ -1431,8 +1432,8 @@ V1.3/V1.4 victory-amd.exe not inspected (to measure; R12 carried to M10-004)"`. 
 
 **First install.** 1) First run: no config → scan `candidate_roots`. 2) Fingerprint each candidate;
 show the matching one, or ask if ambiguous, or show "unknown layer" with the folder tree and a link.
-3) From the chosen root, resolve `ModsFolders`; check the install folder exists, creating
-`%LOCALAPPDATA%\larp\mods` when the parent exists (a per-user folder, not a layer file). 4) Fetch and
+3) From the chosen root, resolve `ModsFolders`; create the install
+folder if it is missing, with those above it (a per-user folder, not a layer file). 4) Fetch and
 verify the manifest; pick `[client]`. 5) Shadow scan; on a winning stale copy, block and offer
 removal. 6) Download, verify hash, atomic install with `.old` backup. 7) Persist config. Failure
 cases: no network (offer "continue offline, install later": Play stays disabled), unwritable install

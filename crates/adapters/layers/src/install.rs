@@ -15,8 +15,9 @@ use semver::Version;
 use crate::digest::FileDigest;
 use crate::error::{Error, Result};
 use crate::locate::ModsFolders;
+use crate::pe;
 use crate::platform;
-use crate::shadow::{CLIENT_DLL, is_ours};
+use crate::shadow::{CLIENT_DLL, PRODUCT, is_ours};
 
 /// How often a locked file is tried again. A virus scanner lets go soon, a game does not.
 const RETRIES: u32 = 3;
@@ -78,6 +79,23 @@ pub struct Removed {
     pub removed: Vec<PathBuf>,
     /// Files with our name that are not provably ours. They are still there.
     pub skipped: Vec<PathBuf>,
+}
+
+/// The client in the folder of `launcher`, as in a build of a developer or a folder for a test. It is
+/// trusted as much as the launcher beside it.
+pub fn beside(launcher: &Path) -> Option<Download> {
+    // As cargo names it first: a renamed copy of it may be from an older build.
+    ["sixm_client.dll", CLIENT_DLL].iter().find_map(|name| {
+        let path = launcher.with_file_name(name);
+        let product = pe::product(&path).ok()??;
+        let version = product.version.filter(|_| product.name == PRODUCT)?;
+        let sha256 = FileDigest::of_file(&path).ok()?;
+        Some(Download {
+            path,
+            version,
+            sha256,
+        })
+    })
 }
 
 /// Installs `download`. When it fails the DLL that was there is still there.
@@ -154,14 +172,11 @@ pub fn uninstall(plan: &InstallPlan, installed: &[FileDigest]) -> Result<Removed
     Ok(result)
 }
 
-/// Makes the folder if only it is missing, and refuses one that others can write to: whatever is in
+/// Makes the folder, with those above it: a layer that keeps its data elsewhere may read mods from a
+/// folder that nobody has made yet. Refuses one that others can write to: whatever is in
 /// there runs with the rights of this user.
 pub(crate) fn prepare(folder: &Path) -> Result<()> {
-    if let Err(source) = fs::create_dir(folder)
-        && !folder.is_dir()
-    {
-        return Err(failed(folder, source));
-    }
+    fs::create_dir_all(folder).map_err(|source| failed(folder, source))?;
     match platform::others_can_write(folder) {
         Ok(false) => Ok(()),
         Ok(true) => Err(Error::SharedFolder(folder.to_owned())),

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use common::{Folder, dll};
 use semver::Version;
-use sixm_layers::install::{install, revert, uninstall};
+use sixm_layers::install::{beside, install, revert, uninstall};
 use sixm_layers::{Download, Error, FileDigest, InstallPlan, ModsFolders};
 
 struct Setup {
@@ -132,18 +132,28 @@ fn a_link_in_the_place_of_the_part_is_not_followed() {
     assert_eq!(std::fs::read(&other).expect("read"), b"precious");
 }
 
-/// The layer was never started, so there is no folder of it.
+/// The layer keeps its data elsewhere, so nobody has made the folder it reads mods from.
 #[test]
-fn only_the_last_folder_is_made() {
+fn the_folders_above_the_mods_folder_are_made_too() {
     let it = Setup::new();
     std::fs::remove_dir(it.tree.0.join("larp")).expect("removed");
-    let error = install(&it.plan, &it.download("0.1.0")).expect_err("no folder");
-    assert!(
-        matches!(&error, Error::File { path, .. } if path.ends_with("mods")),
-        "{error}"
-    );
-    assert!(!it.tree.0.join("larp").exists());
     assert_eq!(uninstall(&it.plan, &[]).expect("nothing"), <_>::default());
+    install(&it.plan, &it.download("0.1.0")).expect("installed");
+    assert_eq!(it.names(), ["sixm-client.dll"]);
+}
+
+#[test]
+fn only_a_client_of_sixm_is_taken_from_beside_the_launcher() {
+    let tree = Folder::new();
+    let launcher = tree.0.join("sixm-launcher.exe");
+    assert_eq!(beside(&launcher), None);
+    tree.file("sixm-client.dll", &dll("Other", "0.3.0"));
+    assert_eq!(beside(&launcher), None);
+    let renamed = tree.file("sixm-client.dll", &dll("SixM", "0.1.0"));
+    assert_eq!(beside(&launcher).map(|it| it.path), Some(renamed));
+    // What cargo has just built comes before a copy of an older build.
+    let built = tree.file("sixm_client.dll", &dll("SixM", "0.2.0"));
+    assert_eq!(beside(&launcher).map(|it| it.path), Some(built));
 }
 
 #[test]

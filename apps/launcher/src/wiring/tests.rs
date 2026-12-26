@@ -453,6 +453,35 @@ fn a_copy_of_sixm_goes_after_the_question() {
     assert_eq!(app.get_screen(), Screen::Home);
 }
 
+/// A build of a developer: no update server, and the client as cargo leaves it.
+#[test]
+fn without_an_update_server_the_client_beside_the_launcher_is_installed() {
+    let folder = folder("beside");
+    let (app, _window) = open();
+    let (_, root) = with_layer(&app, &folder);
+    let built = folder.join("release").join("sixm_client.dll");
+    fs::create_dir_all(built.parent().expect("a folder")).expect("folders");
+    let mut places = places(&folder);
+    places.program = Some(built.with_file_name("sixm-launcher.exe"));
+    let shell = Shell::new(&app, places);
+    shell.look_into(root);
+    shell.finish_jobs();
+    find_game(&app, &shell, &folder);
+    // The layer has never made its mods folder.
+    let target = client(&shell);
+    assert!(!target.parent().expect("a folder").exists());
+
+    // Also over the one of the build before.
+    for version in ["0.1.0", "0.2.0"] {
+        fs::write(&built, common::dll("SixM", version)).expect("a file");
+        app.invoke_connect("play.example.net".into());
+        shell.finish_jobs();
+        assert_eq!(app.get_trouble().problem, STARTED);
+        assert_eq!(fs::read(&target).ok(), fs::read(&built).ok());
+        assert_eq!(app.get_versions().client.value, version);
+    }
+}
+
 /// As on Linux, where no prefix of a layer is known: the layer is found, nothing goes into it, and the
 /// user hears why.
 #[test]

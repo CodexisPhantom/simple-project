@@ -41,8 +41,8 @@ SixM itself is a file that your layer loads, `sixm-client.dll`. It goes into the
 
 - The Home screen says **Not installed** beside **Client**: press **Install**. The launcher also installs it by
   itself when you connect.
-- There is no **Install** button, and Settings says **This launcher was built without an update server**: copy
-  `sixm-client.dll` into the mods folder yourself. The **Layer** screen shows which folder that is.
+- There is no **Install** button, and Settings says **This launcher was built without an update server**: keep
+  `sixm-client.dll` in the folder of the launcher. It is installed when you connect.
 
 ## When it does not work
 
