@@ -14,7 +14,7 @@
 //! the simulation thread ticks, `sixm-sync` for its players and what may be created in it,
 //! `sixm-proto` for the default port, `sixm-security` for the admission gate, the identity key and
 //! the client of the central services,
-//! `sixm-resources` for `server.cfg` and the lifecycle of the resources, and
+//! `sixm-resources` for the tables of `server.toml` about resources and their lifecycle, and
 //! `sixm-scripting` for their scripts (apps -> core).
 //!
 //! # Entry points
@@ -32,7 +32,6 @@ mod recording;
 mod reload;
 mod resmon;
 mod resources;
-mod server_cfg;
 mod sim;
 mod spawns;
 
@@ -80,8 +79,16 @@ fn main() -> ExitCode {
         }
     };
 
-    let default_path = Config::default_path(Role::Server);
+    let default_path = Config::default_path(Role::Server).with_file_name(config::FILE);
     let path = args.config.unwrap_or_else(|| default_path.clone());
+    // Before the logging settings are read from it: an error of this one quotes no value.
+    let (mut sections, server_config) = match config::load(&path) {
+        Ok(read) => read,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+    };
     let config = match Config::load(&path) {
         Ok(config) => config,
         Err(Error::ConfigNotFound { path: missing }) => {
@@ -105,23 +112,12 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-
-    let mut sections = match ServerSections::load(&path) {
-        Ok(sections) => sections,
-        Err(Error::ConfigNotFound { .. }) => ServerSections::default(),
-        Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::from(1);
-        }
-    };
-
-    let server_cfg = match server_cfg::load(&path) {
-        Ok(server_cfg) => server_cfg,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::from(1);
-        }
-    };
+    tracing::info!(
+        path = %path.display(),
+        convars = server_config.convars.len(),
+        resources = server_config.resources.len(),
+        "server.toml read"
+    );
 
     let services = match sections.services.client() {
         Ok(services) => services,
@@ -180,7 +176,7 @@ fn main() -> ExitCode {
     }
     let folder = path.parent().unwrap_or(Path::new(""));
     let more = args.resource.as_deref();
-    let resources = resources::resources(folder, server_cfg, more, bans.clone());
+    let resources = resources::resources(folder, server_config, more, bans.clone());
     let (mut resources, operator) = match resources {
         Ok(resources) => resources,
         Err(error) => {

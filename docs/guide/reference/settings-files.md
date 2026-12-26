@@ -5,8 +5,7 @@ The data folder is `%LOCALAPPDATA%\SixM` on Windows. On Linux it is `$XDG_STATE_
 
 | File | Where | Read by | What it holds |
 |---|---|---|---|
-| `config.toml` | the server's folder | `sixm-server` | [server settings](../server/settings.md) |
-| `server.cfg` | beside it | `sixm-server` | [resources and rights](../server/settings.md#servercfg) |
+| `server.toml` | the server's folder | `sixm-server` | [server settings](../server/settings.md) |
 | `trust.toml` | beside it | `sixm-server` | [enabled resources](../server/resources.md#trust-a-resource) |
 | `bans.toml` | beside it | `sixm-server` | the ban list; the server writes it |
 | `server-identity.toml` | beside it | `sixm-server` | the [key of the server](../server/updates-backups.md#keep-the-key); the server writes it |

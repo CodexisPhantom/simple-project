@@ -4,13 +4,14 @@ Short scripts for common jobs. They are one resource, [examples/cookbook](../exa
 only the file you need. Its tests run each recipe.
 
 Two recipes use restricted commands, and one removes players, so `sixm dev cookbook` alone does not start it. Make a
-folder for a server, put the resource into its `resources/` folder, and write this `server.cfg` beside that:
+folder for a server, put the resource into its `resources/` folder, and write this `server.toml` beside that:
 
-```cfg
-grant cookbook command.motd
-grant cookbook command.boot
-grant cookbook players.admin
-ensure cookbook
+```toml
+# server.toml
+[resources]
+start = ["cookbook"]
+[capabilities.cookbook]
+grant = ["command.motd", "command.boot", "players.admin"]
 ```
 
 `sixm dev <folder>` then runs it. Type `online` in its console.

@@ -11,12 +11,12 @@ The words of SixM, in the order of the alphabet.
 | Client | the part of SixM that runs inside the game, `sixm-client.dll`; also the player's side of a resource |
 | Command | a word typed in a console or chat, which a resource handles |
 | Compatibility layer, layer | a program that runs the console version of the game on a computer |
-| Convar | a setting in `server.cfg` for resources. Scripts cannot read it yet |
+| Convar | a setting in `server.toml` for resources. Scripts cannot read it yet |
 | Developer mode | the server starts unsigned resources and reloads them when you save. It is for your own tests |
 | Digest | a fingerprint of the files of a resource. Another file, another digest |
 | Event | a message between the server and a client, or inside one resource |
 | Export | a function that a resource offers to other resources on the same side |
-| Grant | a line of `server.cfg` that allows a resource a capability |
+| Grant | an entry of `server.toml` that allows a resource a capability |
 | Join ticket | what a signed-in player shows a server, made by the central services for that server |
 | Key of a server | a long number that only one server has. Its fingerprint is printed when the server starts |
 | KVP | the values a resource stores on the server. They are still there after a restart |
