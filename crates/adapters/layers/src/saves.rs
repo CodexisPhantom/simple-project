@@ -26,7 +26,7 @@ use crate::{own, proton};
 const KEPT: usize = 10;
 /// What is in a copy: the files, and then what they are. A folder without the latter is no copy.
 const FILES: &str = "saves";
-const RECORD: &str = "copy.toml";
+const RECORD: &str = "copy.json";
 
 /// Where the saves of the game are for one layer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,7 +136,7 @@ pub fn copies(store: &Path, layer: LayerId) -> Vec<Copied> {
             let name = entry.file_name().into_string().ok()?;
             let number = name.parse().ok()?;
             let text = fs::read_to_string(entry.path().join(RECORD)).ok()?;
-            let record = toml::from_str(&text).ok()?;
+            let record = serde_json::from_str(&text).ok()?;
             Some((number, Copied { name, record }))
         })
         .collect();
@@ -173,7 +173,8 @@ fn make(
         return Ok(None);
     }
     let all = copies(store, saves.layer);
-    let is_of_these = |it: &&Copied| (&it.record.folder, it.record.title) == (&saves.folder, saves.title);
+    let is_of_these =
+        |it: &&Copied| (&it.record.folder, it.record.title) == (&saves.folder, saves.title);
     if (all.iter().find(is_of_these)).is_some_and(|it| it.record.digest == digest) {
         return Ok(None);
     }
@@ -200,7 +201,7 @@ fn make(
     };
     let written = |source| failed(&part, source);
     // A path that is no text cannot be written down, and then there is no copy.
-    let text = toml::to_string(&record).map_err(|error| written(io::Error::other(error)))?;
+    let text = serde_json::to_string(&record).map_err(|error| written(error.into()))?;
     let mut file = File::create_new(part.join(RECORD)).map_err(written)?;
     file.write_all(text.as_bytes()).map_err(written)?;
     file.sync_all().map_err(written)?;
@@ -290,7 +291,8 @@ pub fn put_back(store: &Path, copied: &Copied, now: SystemTime) -> Result<()> {
 /// are beside their folder.
 fn recover(folder: &Path) -> Result<()> {
     let old = beside(folder, "sixm-old");
-    let is_gone = fs::symlink_metadata(folder).is_err_and(|it| it.kind() == io::ErrorKind::NotFound);
+    let is_gone =
+        fs::symlink_metadata(folder).is_err_and(|it| it.kind() == io::ErrorKind::NotFound);
     if is_gone && old.is_dir() {
         fs::rename(&old, folder).map_err(|source| failed(folder, source))?;
     }

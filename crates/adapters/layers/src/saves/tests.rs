@@ -184,7 +184,12 @@ fn links_in_the_saves_are_not_followed_and_one_to_them_is() {
     use std::os::unix::fs::symlink;
 
     let (saves, store, other) = saves("links");
-    let root = saves.folder.ancestors().nth(3).expect("the root").to_owned();
+    let root = saves
+        .folder
+        .ancestors()
+        .nth(3)
+        .expect("the root")
+        .to_owned();
     let theirs = other.parent().expect("a folder");
     symlink(theirs, saves.folder.join("out")).expect("a link");
     let first = taken(&saves, &store, 100).expect("a copy");
@@ -241,7 +246,10 @@ fn the_folder_is_the_one_the_start_hands_over() {
     assert_eq!(found(id, &clancy, &game, &env), saves(&clancy.join("data")));
     // Moved in the launcher of the layer.
     write(&clancy.join("launcher.ini"), "data_dir = elsewhere\n");
-    assert_eq!(found(id, &clancy, &game, &env), saves(&clancy.join("elsewhere")));
+    assert_eq!(
+        found(id, &clancy, &game, &env),
+        saves(&clancy.join("elsewhere"))
+    );
     // The player's own variable wins.
     let own = environment(&root, &[("CLANCY_DATA_DIR", &root.join("mine"))]);
     assert_eq!(found(id, &clancy, &game, &own), saves(&root.join("mine")));
@@ -277,7 +285,11 @@ fn pengvin_keeps_them_where_its_config_says() {
         write(&config, &format!("[paths]\nsaves = {value}\n"));
         assert_eq!(found(id, &pengvin, &game, &env), saves(data));
     }
-    for broken in ["paths = [", "[paths]\nsaves = 3\n", "[paths]\nsaves = \"\"\n"] {
+    for broken in [
+        "paths = [",
+        "[paths]\nsaves = 3\n",
+        "[paths]\nsaves = \"\"\n",
+    ] {
         write(&config, broken);
         let unknown = find(profile(id), &pengvin, &game, &env);
         assert!(matches!(unknown, Err(Error::ModFile { .. })), "{unknown:?}");
@@ -287,7 +299,10 @@ fn pengvin_keeps_them_where_its_config_says() {
     write(&xdg.join("PengVIn/config.toml"), "[title]\n");
     let moved = [("XDG_CONFIG_HOME", &*xdg), ("XDG_DATA_HOME", &*data)];
     let env = environment(&root, &moved);
-    assert_eq!(found(id, &pengvin, &game, &env), saves(data.join("PengVIn/saves")));
+    assert_eq!(
+        found(id, &pengvin, &game, &env),
+        saves(data.join("PengVIn/saves"))
+    );
 }
 
 #[test]

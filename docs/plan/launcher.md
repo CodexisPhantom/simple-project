@@ -774,7 +774,7 @@ start, in case the hold misses one (on PengVIn the client holds none yet, so the
   of its `config.toml`. A config that cannot be read means "not known". A layer without `saves` has no copies and
   Settings says so: nothing is guessed. Read in the sources of Clancy, VIctory Bogdy, Kelvaroq and PengVIn on
   2026-12-26; nothing was run.
-- **A copy** goes to `saves/<layer>/<number>/` in the data folder of the launcher, with `copy.toml` (layer, folder,
+- **A copy** goes to `saves/<layer>/<number>/` in the data folder of the launcher, with `copy.json` (layer, folder,
   title id, time, digest), written under another name and renamed when whole. None when the newest one of that folder
   has the same files. Files that change meanwhile: once more, then the player is told. Links inside the folder are not
   followed. Ten stay.

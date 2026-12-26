@@ -99,10 +99,12 @@ pub(crate) fn folder_of(
     name: &str,
 ) -> Result<PathBuf> {
     let (_, told) = ask(profile, root, game_exe, env)?;
-    let not_named =
-        || Error::LayerNotSetUp(format!("its start script names no folder in {name}"));
+    let not_named = || Error::LayerNotSetUp(format!("its start script names no folder in {name}"));
     let value = value_of(&told, name).ok_or_else(not_named)?;
-    match value.strip_prefix("Z:").or_else(|| value.strip_prefix("z:")) {
+    match value
+        .strip_prefix("Z:")
+        .or_else(|| value.strip_prefix("z:"))
+    {
         Some(rest) => Ok(PathBuf::from(rest.replace('\\', "/"))),
         // Another drive leads wherever the prefix says.
         None if value.get(1..2) == Some(":") => Err(not_named()),
@@ -267,7 +269,10 @@ printf 'GPU vendor:    amd\nWINEPREFIX:                   %s\n' "$PWD/the prefix
     #[test]
     fn the_folder_that_the_script_gives_is_one_of_this_computer() {
         let cases = [
-            (r"echo 'CLANCY_DATA_DIR:      Z:\home\ana\data'", "/home/ana/data"),
+            (
+                r"echo 'CLANCY_DATA_DIR:      Z:\home\ana\data'",
+                "/home/ana/data",
+            ),
             (r"echo 'CLANCY_DATA_DIR=Z:\mnt\my saves'", "/mnt/my saves"),
             ("echo CLANCY_DATA_DIR=/srv/data", "/srv/data"),
         ];

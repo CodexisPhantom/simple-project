@@ -67,9 +67,10 @@ impl Shell {
             move |shell, found| {
                 shell.wait(|it| it.saves = false);
                 let record = &copy.record;
-                let is_there = found.ok().flatten().is_some_and(|it| {
-                    (&it.folder, it.title) == (&record.folder, record.title)
-                });
+                let is_there = found
+                    .ok()
+                    .flatten()
+                    .is_some_and(|it| (&it.folder, it.title) == (&record.folder, record.title));
                 let (question, subject) = match is_there {
                     true => (Question::PutBack, copy.when()),
                     false => {
