@@ -9,6 +9,8 @@ use sixm_telemetry::metrics::Registry;
 use super::*;
 use crate::build_data::BuildData;
 use crate::cell::{Cell, vector};
+use crate::invoker::NativeContext;
+use crate::saves::{SaveHold, SaveWay};
 use crate::spawn::SpawnMetrics;
 use crate::test_support::{self, FakeProcess, PlainNative, RAW, native_address};
 
@@ -582,4 +584,79 @@ fn suppression_slots_without_natives_are_not_in_build() {
     let asked = game.suppress_single_player_state();
     assert_eq!(asked, Err(Error::NotInBuild { native }));
     game.step_spawn();
+}
+
+const SAVES: [&str; 2] = ["_QUEUE_SAVEGAME_OPERATION", "_0xC558FB942845F764"];
+
+/// A game with the two save natives, and the hold of its saves.
+fn saving() -> (
+    Gta6Game<FakeProcess>,
+    Arc<SaveHold>,
+    Arc<Mutex<Vec<Called>>>,
+) {
+    let saves = Arc::new(SaveHold::default());
+    let natives: [(&str, PlainNative); 2] = SAVES.map(|name| (name, (|_, _| {}) as PlainNative));
+    let game = game(&natives).with_saves(Arc::clone(&saves));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    for name in SAVES {
+        let seen = Arc::clone(&calls);
+        let call = move |_: &_, args: &mut [Cell], ret: &mut [Cell]| {
+            seen.lock().expect("unpoisoned").push((name, args.to_vec()));
+            ret[0] = 1;
+        };
+        let state = &mut *game.shared.state();
+        let natives = &mut state.invoker.process_mut().natives;
+        natives.insert(native_address(name), Box::new(call));
+    }
+    (game, saves, calls)
+}
+
+/// A script calls a save native, as the detour of `sixm-host` passes it on. Gives whether the
+/// native is not to run, and what it then answers.
+fn script_saves(saves: &SaveHold, way: SaveWay, argc: i32, operation: Cell) -> (bool, Cell) {
+    let (mut args, mut ret) = ([operation], [0]);
+    let mut context = NativeContext {
+        args: args.as_mut_ptr(),
+        ret: ret.as_mut_ptr(),
+        argc,
+        retc: 1,
+    };
+    // SAFETY: a context with its cells.
+    let is_held = unsafe { saves.script_save(way, std::ptr::from_mut(&mut context).cast()) };
+    (is_held, ret[0])
+}
+
+#[test]
+fn a_save_of_the_game_is_blocked_while_connected_and_not_made_later() {
+    let (game, saves, calls) = saving();
+    // Not connected, the game is as it was.
+    assert_eq!(script_saves(&saves, SaveWay::Queue, 1, 0), (false, 0));
+    assert!(!saves.refuses_pause_save(0));
+
+    held_tick(&game).expect_err("nothing else is there");
+    assert_eq!(script_saves(&saves, SaveWay::Queue, 1, 1), (true, 1));
+    assert_eq!(script_saves(&saves, SaveWay::Autosave, 0, 0), (true, 1));
+    // An operation that is no save, and a probe for the id of the native.
+    assert_eq!(script_saves(&saves, SaveWay::Queue, 1, 2), (false, 0));
+    assert_eq!(script_saves(&saves, SaveWay::Autosave, -1, 0), (false, 0));
+    assert!(saves.refuses_pause_save(0));
+    assert!(!saves.refuses_pause_save(1), "loading is not saving");
+
+    game.restore_single_player_state();
+    assert!(saves.is_held(), "the world is not back yet");
+    for _ in 0..5 {
+        free_tick(&game);
+    }
+    assert_eq!(script_saves(&saves, SaveWay::Autosave, 0, 0), (false, 0));
+    assert_eq!(taken(&calls), [], "nothing is asked for after leaving");
+}
+
+#[test]
+fn saves_count_as_held_only_when_every_way_is_detoured() {
+    let saves = Arc::new(SaveHold::default());
+    for way in SaveWay::ALL {
+        assert!(!saves.is_complete());
+        saves.detoured(way);
+    }
+    assert!(saves.is_complete());
 }
