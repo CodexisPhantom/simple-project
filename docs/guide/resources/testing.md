@@ -4,7 +4,7 @@
 A file named `server…_spec.lua` is one more script on a server with one player on it, and one named
 `client…_spec.lua` is one more on a client. No manifest lists them, so nobody else gets them.
 
-```lua
+```lua title="phone/tests/server_spec.lua"
 Test("a message is counted", function()
     local before = exports.phone:sent()
     Expect(MockEvent("phone:send", { to = 1, text = "hello" })):toBe(true)

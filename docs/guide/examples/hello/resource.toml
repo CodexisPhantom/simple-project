@@ -1,0 +1,24 @@
+manifest_version = 1
+name = "hello"
+version = "0.1.0"
+description = "The server greets, and each player answers"
+
+client_scripts = ["client/main.lua"]
+server_scripts = ["server/main.lua"]
+
+# What the scripts may do. The operator of a server has to grant it too.
+capabilities = ["net.trigger", "players.read"]
+
+[[commands]]
+name = "greet"
+args = { text = "string:1..80" }
+
+[[events]]
+name = "hello:greet"
+direction = "server_to_client"
+fields = { text = "string:1..80" }
+
+[[events]]
+name = "hello:answer"
+direction = "client_to_server"
+fields = { text = "string:1..80" }

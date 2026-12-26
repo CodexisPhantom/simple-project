@@ -39,4 +39,4 @@ SixM is not finished. This page says what you can use now and what you cannot.
 
 - [Help with the first test in the game](../test-in-game.md)
 - [Start your first server](../server/first-server.md)
-- [Getting started with resources](../resources/getting-started.md)
+- [Your first resource](../resources/first-resource.md)

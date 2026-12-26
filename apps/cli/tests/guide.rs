@@ -68,16 +68,21 @@ fn sixm(folder: &Path, arguments: &[&str]) -> (Option<i32>, String) {
 #[test]
 fn each_block_is_a_part_of_an_example() {
     let examples: Vec<_> = files(&docs().join("guide/examples"));
-    let examples: Vec<_> = examples.iter().map(|path| read(path)).collect();
+    let examples: Vec<_> = examples.iter().map(|path| (path, read(path))).collect();
     let mut count = 0;
-    for (language, text) in blocks(&guide()) {
-        match language.as_str() {
-            "sh" | "text" | "cfg" => continue,
+    for (info, text) in blocks(&guide()) {
+        let (language, rest) = info.split_once(' ').unwrap_or((&info, ""));
+        match language {
+            "sh" | "powershell" | "text" | "cfg" | "mermaid" => continue,
             "lua" | "toml" | "js" => count += 1,
             other => panic!("nothing checks a block of {other}"),
         }
-        let is_shown = examples.iter().any(|it| it.contains(&text));
-        assert!(is_shown, "in no example:\n{text}");
+        // The name over a block is that of the file it is a part of.
+        let title = rest.strip_prefix("title=\"").and_then(|it| it.strip_suffix('"'));
+        let is_shown = examples.iter().any(|(path, it)| {
+            it.contains(&text) && title.is_none_or(|title| path.ends_with(title))
+        });
+        assert!(is_shown, "in no example, or not in the file it names ({info}):\n{text}");
     }
     assert!(count > 10, "{count}");
 }
@@ -86,7 +91,7 @@ fn each_block_is_a_part_of_an_example() {
 fn the_examples_are_linted_and_packed() {
     let folder = std::env::temp_dir().join(format!("sixm-guide-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("a folder");
-    for name in ["phone", "helpdesk"] {
+    for name in ["phone", "helpdesk", "hello", "cookbook"] {
         let example = docs().join("guide/examples").join(name);
         let example = example.to_str().expect("UTF-8");
         let (code, said) = sixm(&folder, &["lint", example]);
