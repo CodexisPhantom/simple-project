@@ -18,8 +18,12 @@ use toml::Table;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
 
-/// The build data of the one real build: the stand-in keeps its natives, models and layouts.
-const COMMITTED: &str = include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
+/// The build data of the one real build, whose natives, models and layouts the stand-in keeps: the
+/// build file and, after its last table, the file of the models.
+const COMMITTED: &str = concat!(
+    include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml"),
+    include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.models.toml"),
+);
 /// Where the player of the stand-in is at first: where the server puts whoever joins.
 pub const SPAWN: [f32; 3] = [100.0, 200.0, 30.0];
 /// Radius of the circle it walks, and how fast, in metres per second.

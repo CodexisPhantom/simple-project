@@ -115,12 +115,10 @@ fn spread(path: &[[f32; 3]]) -> f32 {
 }
 
 fn start_server(folder: &Path, server: &Path, port: u16) -> Running {
-    let committed = include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
-    fs::write(folder.join("build.toml"), committed).expect("build data");
     let [x, y, z] = SPAWN;
     let config = format!(
         "[net]\nbind = \"127.0.0.1:{port}\"\nrequire_same_build = false\n\
-         build_data = \"build.toml\"\nspawn_position = [{x}, {y}, {z}]\n\n\
+         spawn_position = [{x}, {y}, {z}]\n\n\
          [[spawn]]\nkind = \"vehicle\"\nmodel = \"sultan\"\nposition = [{}, {y}, {z}]\n",
         x + CAR_EAST,
     );
