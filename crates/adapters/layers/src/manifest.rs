@@ -419,7 +419,7 @@ impl Manifest {
 
 /// The launcher writes a file with this name, so it may not lead out of a folder on any system.
 pub(crate) fn is_file_name(name: &str) -> bool {
-    let is_plain = |it: u8| it.is_ascii_alphanumeric() || b"._-".contains(&it);
+    let is_plain = |it: u8| it.is_ascii_alphanumeric() || b"._-+".contains(&it);
     !name.is_empty() && !name.starts_with('.') && name.bytes().all(is_plain)
 }
 

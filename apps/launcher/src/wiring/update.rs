@@ -270,7 +270,10 @@ impl Update {
                 }
                 (Step::Cef, Some(cef)) => {
                     let name = format!("{PAGES}{}", cef.version);
-                    let archive = self.get(cef.into(), name, heard)?;
+                    let archive = self.get(cef.into(), name.clone(), heard)?;
+                    // Some seconds for so large a bundle, so the trip says what it is busy with.
+                    let name = format!("{name}, unpacking");
+                    let _ = heard.send(Heard { name, done: 1.0 });
                     let installed = cef::install(&archive, cef, &own, &bundles);
                     forget(&archive);
                     installed?;

@@ -4,7 +4,7 @@
 //! The layering check (`cargo xtask layering`), the no-wall-clock check (`cargo xtask lints`), the
 //! exit run of M3 (`cargo xtask soak`), the verdict of D1 (`cargo xtask exit-test`), what a new build
 //! of the game changes (`cargo xtask build-diff`), the signed manifest of a release (`cargo xtask
-//! release`), the license texts of the dependencies (`cargo xtask licenses`) and codegen (`cargo xtask
+//! release`), the ID that joins a Windows program to its PDB (`cargo xtask debug-id`), the license texts of the dependencies (`cargo xtask licenses`) and codegen (`cargo xtask
 //! codegen`).
 //!
 //! # Must not
@@ -21,6 +21,7 @@ mod bench;
 mod build_diff;
 mod cef_bundle;
 mod codegen;
+mod debug_id;
 mod exit_test;
 mod layering;
 mod licenses;
@@ -100,6 +101,16 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("debug-id") => {
+            let remaining: Vec<String> = args.collect();
+            match debug_id::run(&remaining) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("release") => {
             let remaining: Vec<String> = args.collect();
             match release::run(&remaining) {
@@ -155,6 +166,7 @@ fn usage() {
     eprintln!("  exit-test   compare the position logs of a session with the thresholds of D1");
     eprintln!("  release     certify a release key, or write the signed manifest of a channel");
     eprintln!("  bench       compare criterion benchmarks against the stored baseline");
+    eprintln!("  debug-id    give a Windows program and its PDB an ID made from the program alone");
     eprintln!("  build-id    print the identity of a game executable, as build data");
     eprintln!("  build-diff  compare the build data of two builds of the game");
     eprintln!("  licenses    write the license texts of the dependencies (--check compares)");

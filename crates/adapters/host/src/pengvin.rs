@@ -264,6 +264,9 @@ fn set_up(host: &HostApi, status: &mut ClientStatus, log: &LoggingGuard) -> Resu
         frame: cost.clone(),
     };
     let invoker = Invoker::new(process, natives, &data.invoker);
+    // shortcut: nothing is detoured here yet, so the game saves as always; needed before PengVIn
+    // is tried with strangers.
+    tracing::warn!("the game's saves are not held on PengVIn");
     let game = Gta6Game::new(invoker, spawner, host);
     let work = GameWork::new(game, registry, &data);
     let budget = Duration::from_micros(data.invoker.call_budget_us);

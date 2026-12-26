@@ -37,6 +37,7 @@ pub mod natives;
 pub mod player;
 pub mod program;
 pub mod raw;
+pub mod saves;
 pub mod scan;
 pub mod spawn;
 pub mod world;

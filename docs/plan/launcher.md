@@ -556,7 +556,8 @@ the client loads it by full path; layout, process model and the texture path are
   comes from the signed manifest. The server is asked once on the way. A download that fails, or that
   the player turns back from, is followed by "Start anyway", which goes on without pages. A channel
   without `[cef]` changes nothing. There is no bundle for PengVIn yet, nor under Proton: nothing is
-  asked or fetched there.
+  asked or fetched there. The bundle is the single largest artifact,
+  about 140 MB to download and 390 MB unpacked.
 - One versioned directory per CEF version, as [`ui.md`](ui.md) defines it. An update stages the new
   version beside the running one and switches on the next start; the old version is removed on the
   start after that, so a game process that already loaded the old files keeps working.
@@ -574,7 +575,9 @@ the client loads it by full path; layout, process model and the texture path are
   that session until the bundle is repaired and the client rejoins. A repair removes the status file. A successful
   client check writes no status file, which clears the gate.
 - Verified against `[cef].sha256` and `[cef].size` before unpacking, unpacked to a temp directory,
-  renamed into place. Unpacking is defensive: entry paths must stay under the temp directory (no
+  renamed into place. Each file in the zip is packed with xz (139 MB for CEF 158.0.7, 182 MB with deflate;
+  unpacking took 7 s on an Apple M3, and the trip says "unpacking"), and its decoder takes at most 128 MiB,
+  whatever the file says. Unpacking is defensive: entry paths must stay under the temp directory (no
   absolute paths, no `..`, no symlink or reparse-point entries), the unpacked total is checked
   against the archive size, and a hostile archive aborts with the installed bundle untouched.
   `version.txt` is written last, with the contents `ui.md` §8 fixes (CEF version, SHA-256 of each
@@ -1229,10 +1232,10 @@ min_layer = "larp/1.1.0"
 tested_layers = ["larp/1.1.11", "larp-amd/4.6.1", "revictory/3.7"]
 
 [cef]
-version = "133.0.0-sixm.1"
-file = "sixm-cef-133.0.0-sixm.1.zip"
+version = "158.0.7+3"
+file = "sixm-cef-158.0.7+3.zip"
 sha256 = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
-size = 121634816
+size = 139289798
 
 [pengvin]
 version = "0.1.0"

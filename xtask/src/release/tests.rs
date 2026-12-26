@@ -1,3 +1,6 @@
+use sixm_layers::cef;
+use sixm_ui_cef::wire::PROTOCOL;
+
 use super::*;
 
 const NOW: Duration = Duration::from_secs(1_771_545_600);
@@ -143,6 +146,42 @@ fn a_launcher_accepts_what_the_release_wrote_and_the_numbers_go_up() {
         ..last
     });
     verify(&bytes, &signature, &release.anchors, &[], &request).expect_err("replayed");
+}
+
+/// Over the files that release-build.yml made, which CI names:
+/// `SIXM_RELEASE_FILES=<folder> cargo test -p xtask -- --ignored this_release_build`.
+#[test]
+#[ignore = "needs the files of a release build"]
+fn the_launcher_takes_the_files_of_this_release_build() {
+    let built = std::env::var_os("SIXM_RELEASE_FILES").expect("SIXM_RELEASE_FILES");
+    let built = std::path::PathBuf::from(built);
+    let release = Release::new("built");
+    let files = release.folder.join("files");
+    fs::remove_dir_all(&files).expect("the files of the test");
+    fs::create_dir_all(&files).expect("folder");
+    for entry in fs::read_dir(&built).expect("the files of the build") {
+        let entry = entry.expect("a file");
+        fs::copy(entry.path(), files.join(entry.file_name())).expect("copied");
+    }
+
+    // It has passed the check of the launcher when it is written.
+    let text = release.publish("beta", 1, &["--previous", "none"]);
+    let manifest = Manifest::parse(text.expect("a manifest").as_bytes()).expect("a manifest");
+    assert_eq!(manifest.launcher.platform.len(), 2);
+    let cef = manifest.cef.expect("a browser bundle");
+    assert_eq!(cef.version.build.as_str(), PROTOCOL.to_string());
+    let into = release.folder.join("cef");
+    let own = Version::parse(env!("CARGO_PKG_VERSION")).expect("a version");
+    let started = std::time::Instant::now();
+    cef::install(&files.join(&cef.file), &cef, &own, &into).expect("installed");
+    println!("unpacked {} bytes in {:?}", cef.size, started.elapsed());
+    assert!(cef::is_whole(&into, &cef.version));
+    for needed in ["libcef.dll", "sixm-ui-helper.exe", "sixm-ui-helper.dll"] {
+        assert!(
+            into.join(cef.version.to_string()).join(needed).is_file(),
+            "{needed}"
+        );
+    }
 }
 
 #[test]

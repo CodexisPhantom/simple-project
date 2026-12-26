@@ -179,7 +179,7 @@ resources.
 | `start <resource>` | start it, or start it again |
 | `stop <resource>` | stop it |
 | `restart <resource>` | stop it and start it again |
-| `set <name> <value>` | a setting that resources on the server can read |
+| `set <name> <value>` | a setting for resources on the server; [scripts cannot read it yet](../about/status.md#what-there-is-not) |
 | `setr <name> <value>` | the same, and players' games can read it too |
 | `secret <name>` | mark a setting as secret |
 | `grant <resource> <capability>` | allow a resource to do something: see [resources](resources.md#rights-of-a-resource) |

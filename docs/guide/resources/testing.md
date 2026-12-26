@@ -4,7 +4,7 @@
 A file named `server…_spec.lua` is one more script on a server with one player on it, and one named
 `client…_spec.lua` is one more on a client. No manifest lists them, so nobody else gets them.
 
-```lua
+```lua title="phone/tests/server_spec.lua"
 Test("a message is counted", function()
     local before = exports.phone:sent()
     Expect(MockEvent("phone:send", { to = 1, text = "hello" })):toBe(true)
@@ -17,7 +17,7 @@ it says goes through the same checks as from a real one. It returns `true` for a
 script for a page, and `nil` with the reason when it was refused. Two more functions,
 `After(milliseconds, run)` and `ExpectType(value, "number")`, do what their names say.
 
-- `Wait(60000)` in a test is over at once.
+- `Wait(30000)` in a test is over at once. A test that needs more than a minute of that time fails.
 - A test may do what its resource may do, and all it asks for is granted.
 - A test fails when anything in the resource raises an error while it runs.
 - Each file starts with a new server or client. The tests in one file share it.

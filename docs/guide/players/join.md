@@ -30,7 +30,8 @@ again.
 ## The world on a server
 
 On a server, the streets are empty: SixM holds off the game's own people, traffic and police, and no setting of the
-server or of yours changes that. SixM also sets the server's time and weather. When you leave, the police, the clock and the weather are the game's own again.
+server or of yours changes that. SixM also sets the server's time and weather. When you leave, the police, the clock and
+the weather are the game's own again.
 
 When a server puts you far from where you are, as at the join, SixM holds you in place until the ground there is
 loaded, 30 seconds at most. This was not tried in the game yet.

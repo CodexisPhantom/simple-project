@@ -79,6 +79,7 @@ wildcards = "deny"
 # | `rand@0.10.5` | `quinn-proto 0.11.19` requires rand 0.10 while `sqlx-postgres` needs 0.8; no compatible update yet. | [ADR-0016](docs/plan/decisions/0016-base-stack.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 # | `rand_core@0.10.1` | `rand 0.10` uses rand_core 0.10 while argon2/sqlx/rand 0.8 use 0.6; no version aligns both. | [ADR-0016](docs/plan/decisions/0016-base-stack.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 # | `base64@0.23.1` | `ureq 3.6` (the downloads of the launcher) needs base64 0.23 while `sqlx-core 0.8` needs 0.22; no release aligns them. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
+# | `sha2@0.11.3`, `digest@0.11.3`, `block-buffer@0.12.3`, `crypto-common@0.2.2` | The browser bundles are compressed with xz (#537); `lzma-rust2 0.26`, which reads and writes it, takes `sha2 0.11` while the rest of the workspace is on 0.10. | [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 # | `slint@1.19.1`, `slint-build@1.19.1` (trees) | The window toolkit of the launcher (ADR-0011). Its own dependencies need different versions of `hashbrown`, `rustix`, `skrifa`, `thiserror` and others; no other program of ours links it. | [ADR-0011](docs/plan/decisions/0011-delivery-launcher.md), [ADR-0029](docs/plan/decisions/0029-supply-chain.md) |
 skip = [
   { crate = "bitflags@1.3.2", reason = "region 3.0.2 (Windows host adapter) needs bitflags 1.x while sqlx-postgres/libredox use bitflags 2.x; no region release aligns them" },
@@ -90,6 +91,10 @@ skip = [
   { crate = "rand@0.10.5", reason = "quinn-proto 0.11.19 requires rand 0.10 while sqlx-postgres needs rand 0.8; no sqlx release aligns them" },
   { crate = "base64@0.23.1", reason = "ureq 3.6 (the downloads of the launcher) needs base64 0.23 while sqlx-core 0.8 needs base64 0.22; no release aligns them" },
   { crate = "rand_core@0.10.1", reason = "rand 0.10 uses rand_core 0.10 while argon2/sqlx/rand 0.8 use rand_core 0.6" },
+  { crate = "sha2@0.11.3", reason = "lzma-rust2 (the xz of the browser bundles) takes sha2 0.11 while the workspace uses 0.10" },
+  { crate = "digest@0.11.3", reason = "lzma-rust2 (the xz of the browser bundles) takes sha2 0.11 while the workspace uses 0.10" },
+  { crate = "block-buffer@0.12.3", reason = "lzma-rust2 (the xz of the browser bundles) takes sha2 0.11 while the workspace uses 0.10" },
+  { crate = "crypto-common@0.2.2", reason = "lzma-rust2 (the xz of the browser bundles) takes sha2 0.11 while the workspace uses 0.10" },
 ]
 skip-tree = [
   { crate = "windows-sys@0.48.0", reason = "sqlx-postgres 0.8's Windows-only etcetera 0.8 needs windows-sys 0.48; skip its windows-targets/windows_* 0.48 tree as well" },

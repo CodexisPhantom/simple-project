@@ -58,13 +58,19 @@ const sidebars: SidebarsConfig = {
   ],
   resources: [
     overview('guide/resource-developer-guide'),
-    group('Learn', ['guide/resources/getting-started']),
+    group('Learn', [
+      'guide/resources/getting-started',
+      'guide/resources/first-resource',
+      'guide/resources/how-resources-work',
+      'guide/resources/coming-from-fivem',
+    ]),
     group('Write', [
       'guide/resources/manifest',
       'guide/resources/scripts',
       'guide/resources/events',
       'guide/resources/permissions',
       'guide/resources/page',
+      'guide/resources/cookbook',
     ]),
     group('Check and ship', ['guide/resources/testing', 'guide/resources/shipping']),
     see('api/README', 'Script API'),

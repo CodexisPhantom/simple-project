@@ -13,6 +13,10 @@ use sixm_ui::UiInput;
 
 /// The version of this conversation. The helper comes with the browser bundle and the client does
 /// not, so the two can differ: then the bundle has to be repaired.
+///
+/// It is part of the version of the bundle, `<CEF>+<this>` (ui.md §8), so a player gets a new one when
+/// it changes. Raise it also when a changed helper has to reach players who already have this CEF,
+/// as for a security fix.
 pub const PROTOCOL: u32 = 4;
 /// The most bytes of a header.
 pub const MAX_HEADER: usize = 16 * 1024;
