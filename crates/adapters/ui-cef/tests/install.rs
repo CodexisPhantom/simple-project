@@ -10,9 +10,20 @@ use sixm_layers::cef::{self, CefState, CefStatus};
 use sixm_layers::manifest::Artifact;
 use sixm_ui_cef::{Error, check_install, oldest_version};
 
+const LIBRARY: &str = if cfg!(target_os = "linux") {
+    "libcef.so"
+} else {
+    "libcef.dll"
+};
+const HELPER: &str = if cfg!(target_os = "linux") {
+    "sixm-ui-helper"
+} else {
+    "sixm-ui-helper.exe"
+};
 const FILES: [(&str, &str); 4] = [
-    ("libcef.dll", "the library"),
-    ("sixm-ui-helper.exe", "the helper"),
+    (LIBRARY, "the library"),
+    (HELPER, "the helper"),
+    // On Windows what the helper loads. The bundle of Linux has no such file, and may have any other.
     ("sixm-ui-helper.dll", "what the helper loads"),
     ("locales/en-US.pak", "the words"),
 ];
@@ -101,8 +112,8 @@ fn what_the_launcher_installed_is_used_by_its_full_path() {
     let info = check_install(&folder.0).unwrap();
     assert_eq!(info.version, oldest());
     assert!(info.library_path.is_absolute() && info.library_path.starts_with(folder.bundle()));
-    assert!(info.library_path.ends_with("libcef.dll"));
-    assert_eq!(info.helper_path, folder.bundle().join("sixm-ui-helper.exe"));
+    assert!(info.library_path.ends_with(LIBRARY));
+    assert_eq!(info.helper_path, folder.bundle().join(HELPER));
     assert_eq!(CefStatus::read(&folder.0), None, "nothing to repair");
 }
 
@@ -125,7 +136,7 @@ fn a_bundle_of_another_version_does_not_match() {
 #[test]
 fn a_bundle_without_the_helper_is_missing_one() {
     let folder = Folder::installed("helper");
-    fs::remove_file(folder.bundle().join("sixm-ui-helper.exe")).unwrap();
+    fs::remove_file(folder.bundle().join(HELPER)).unwrap();
     assert_eq!(folder.refused(), status(CefState::Missing, &oldest(), None));
 }
 
@@ -149,10 +160,12 @@ fn a_changed_file_is_named() {
 fn a_receipt_that_does_not_cover_what_runs_is_not_believed() {
     let folder = Folder::installed("unlisted");
     edit(&folder.bundle(), |receipt| {
-        let lines = receipt.lines().filter(|it| !it.ends_with(" libcef.dll"));
+        let lines = receipt
+            .lines()
+            .filter(|it| !it.ends_with(&format!(" {LIBRARY}")));
         lines.map(|it| format!("{it}\n")).collect()
     });
-    let expected = status(CefState::Corrupt, &oldest(), Some("libcef.dll"));
+    let expected = status(CefState::Corrupt, &oldest(), Some(LIBRARY));
     assert_eq!(folder.refused(), expected);
 }
 

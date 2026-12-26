@@ -22,6 +22,9 @@ pub const MAX_BODY: usize = 1024 * 1024;
 /// The `detail` of [`FromHelper::Failed`] for page 0 when a restricted token restricts nothing, so
 /// that there are no pages ([`sandbox`](crate::sandbox)).
 pub const NO_SANDBOX: &str = "sandbox_not_enforced";
+/// The same on Linux, where the sandbox stands on user namespaces: a program of a user may make none
+/// here.
+pub const NO_USER_NAMESPACES: &str = "user_namespaces_forbidden";
 
 /// What the client says.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

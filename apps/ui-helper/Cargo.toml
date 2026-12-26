@@ -13,16 +13,29 @@ crate-type = ["cdylib", "rlib"]
 test = false
 doctest = false
 
-[target.'cfg(windows)'.dependencies]
+# The helper of Linux, a program. Its name is not that of the library, whose files it would overwrite;
+# the bundle calls it `sixm-ui-helper`.
+[[bin]]
+name = "sixm-ui-helper-linux"
+path = "src/main.rs"
+test = false
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 sixm-ui-cef = { path = "../../crates/adapters/ui-cef", version = "0.1.0" }
 
-[target.'cfg(windows)'.dev-dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = { workspace = true }
+rustix = { workspace = true }
+
+[target.'cfg(any(windows, target_os = "linux"))'.dev-dependencies]
 semver = { workspace = true }
 serde_json = { workspace = true }
 sixm-layers = { path = "../../crates/adapters/layers", version = "0.1.0", features = ["install"] }
 sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 sixm-ui = { path = "../../crates/core/ui", version = "0.1.0" }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
+
+[target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true, features = ["Wdk_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 
 [lints]

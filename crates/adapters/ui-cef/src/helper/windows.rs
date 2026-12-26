@@ -8,7 +8,7 @@ use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::{FromRawHandle as _, RawHandle};
 use std::path::Path;
 
-use cef_dll_sys::cef_main_args_t;
+use cef_dll_sys::{cef_main_args_t, cef_render_handler_t};
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, HMODULE, SetHandleInformation};
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
@@ -32,6 +32,9 @@ pub(super) const LIBRARY: &str = "libcef.dll";
 /// What `cef_api_hash` answers on Windows for the API version that the types are of
 /// (`cef_api_versions.h` of CEF).
 pub(super) const API_HASH: &CStr = c"30117326d4dc19db39e31a890ef52c85b8680e76";
+
+/// Switches of Chromium that only this system needs.
+pub(super) const SWITCHES: &[(&str, &str)] = &[];
 
 /// What the client hears.
 pub(super) type ToGame = File;
@@ -100,6 +103,9 @@ pub(super) fn check_sandbox(cache: Option<&Path>) -> Result<(), &'static str> {
     });
     is_enforced.then_some(()).ok_or(NO_SANDBOX)
 }
+
+/// The pictures are shared textures here, which come with M7-003, so nothing is painted on the CPU.
+pub(super) fn set_painting(_: &mut cef_render_handler_t) {}
 
 /// A path for CEF.
 pub(super) fn wide(path: &Path) -> Vec<u16> {

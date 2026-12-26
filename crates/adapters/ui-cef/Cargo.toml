@@ -19,9 +19,15 @@ sixm-layers = { path = "../layers", version = "0.1.0" }
 sixm-telemetry = { path = "../../core/telemetry", version = "0.1.0" }
 sixm-ui = { path = "../../core/ui", version = "0.1.0" }
 
-# CEF is for Windows only, so nothing of it is built or downloaded anywhere else.
-[target.'cfg(windows)'.dependencies]
+# CEF is for Windows and Linux only, so nothing of it is built anywhere else.
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 cef-dll-sys = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+rustix = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging"] }
 
 # The launcher writes what `install` reads and reads what it writes, so the tests use its side.

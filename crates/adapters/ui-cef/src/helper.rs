@@ -1,10 +1,15 @@
 //! What `sixm-ui-helper` does: be CEF's browser process for the client, or one of the processes that
 //! CEF starts from the same program (ui.md §1 and §8).
 //!
-//! The browser process runs only with the sandbox that CEF's `bootstrap.exe` set up. It talks to the
-//! client over the two pipes whose handles the command line names.
+//! The browser process runs only with Chromium's sandbox: on Windows the one that CEF's
+//! `bootstrap.exe` set up, on Linux the one Chromium builds from user namespaces and seccomp. It talks
+//! to the client over two pipes whose handles the command line names, or over the socket that is its
+//! input.
 
 mod browser;
+#[cfg(target_os = "linux")]
+#[path = "helper/linux.rs"]
+mod os;
 #[cfg(windows)]
 #[path = "helper/windows.rs"]
 mod os;
@@ -32,8 +37,19 @@ static TO_GAME: OnceLock<Mutex<os::ToGame>> = OnceLock::new();
 ///
 /// # Safety
 /// `sandbox_info` is what CEF's bootstrap program passed to the entry point of this library, or null.
+#[cfg(windows)]
 pub unsafe fn run(sandbox_info: *mut c_void) -> c_int {
     start(sandbox_info)
+}
+
+/// The whole program. Returns its exit code.
+///
+/// # Safety
+/// `argc` and `argv` are those of `main`.
+#[cfg(target_os = "linux")]
+pub unsafe fn run(argc: c_int, argv: *mut *mut std::ffi::c_char) -> c_int {
+    os::keep_arguments(argc, argv);
+    start(std::ptr::null_mut())
 }
 
 /// Be what CEF asks of this process: one of its own, or the browser process.

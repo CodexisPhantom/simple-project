@@ -89,6 +89,9 @@ pub enum PageFailure {
     Crashed,
     /// The browser's sandbox restricts nothing on this system, so there are no pages at all.
     SandboxNotEnforced,
+    /// The system lets no program of a user make user namespaces, which the browser's sandbox stands
+    /// on, so there are no pages at all.
+    UserNamespacesForbidden,
 }
 
 impl PageFailure {
@@ -101,6 +104,7 @@ impl PageFailure {
             Self::LoadError(_) => "load_error",
             Self::Crashed => "crashed",
             Self::SandboxNotEnforced => "sandbox_not_enforced",
+            Self::UserNamespacesForbidden => "user_namespaces_forbidden",
         }
     }
 }
@@ -116,6 +120,10 @@ impl fmt::Display for PageFailure {
             Self::SandboxNotEnforced => {
                 f.write_str("sandbox_not_enforced: the sandbox restricts nothing on this system")
             }
+            Self::UserNamespacesForbidden => f.write_str(
+                "user_namespaces_forbidden: this system lets no program of yours make user \
+                 namespaces, which the browser's sandbox needs",
+            ),
         }
     }
 }

@@ -19,7 +19,7 @@ use cef_dll_sys::{
     cef_window_info_t, cef_window_open_disposition_t,
 };
 
-use super::{api, requests, say, sys, view};
+use super::{api, os, requests, say, sys, view};
 use crate::serve::{self, HOST_URL};
 use crate::wire::FromHelper;
 
@@ -198,7 +198,7 @@ unsafe extern "C" fn on_command_line(
     // SAFETY: CEF passes a string or nothing.
     let is_browser = unsafe { process_type.as_ref() }.is_none_or(|it| it.length == 0);
     if is_browser {
-        for (name, value) in SWITCHES {
+        for &(name, value) in SWITCHES.iter().chain(os::SWITCHES) {
             // SAFETY: CEF passes a command line or nothing.
             unsafe { append_switch(command_line, name, value) };
         }
@@ -247,6 +247,7 @@ fn client() -> *mut cef_client_t {
     it.render.base = base::<cef_render_handler_t>();
     it.render.get_view_rect = Some(view_rect);
     it.render.get_screen_info = Some(screen_info);
+    os::set_painting(&mut it.render);
     it.client.on_process_message_received = Some(on_alive);
     it.load.base = base::<cef_load_handler_t>();
     it.load.on_load_end = Some(on_load_end);
@@ -424,7 +425,8 @@ unsafe extern "C" fn on_context_initialized(_: *mut cef_browser_process_handler_
     let mut window: cef_window_info_t = unsafe { std::mem::zeroed() };
     window.size = size_of::<cef_window_info_t>();
     window.windowless_rendering_enabled = 1;
-    window.shared_texture_enabled = 1;
+    // Only Windows has textures that another process can open. Without them CEF paints on the CPU.
+    window.shared_texture_enabled = c_int::from(cfg!(windows));
     // SAFETY: see above.
     let mut settings: cef_browser_settings_t = unsafe { std::mem::zeroed() };
     // The types have the experimental fields of CEF at their end, and the library does not: it
