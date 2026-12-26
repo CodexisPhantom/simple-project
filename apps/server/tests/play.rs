@@ -4,8 +4,9 @@ mod common;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::thread::sleep;
+use std::thread::{ThreadId, sleep};
 use std::time::{Duration, Instant};
 
 use common::client::Client;
@@ -18,7 +19,7 @@ use sixm_net::identity::{PinStore, ServerAddress};
 use sixm_proto::limits::MAX_CONTROL_FRAME;
 use sixm_proto::{ControlMessage, Hello, PINNED_BITCODE_WIRE, PROTOCOL, read_control};
 use sixm_telemetry::metrics::Registry;
-use sixm_telemetry::{Clock, SystemClock};
+use sixm_telemetry::{Clock, MonotonicUs, SystemClock};
 
 /// Longer than anything takes that a test waits for: a server that was killed is missed only after
 /// the idle timeout of the connection, 30 s.
@@ -28,8 +29,42 @@ const FRAME: Duration = Duration::from_millis(16);
 /// What `[models]` of the build data names `player_ped`.
 const PLAYER_PED: ModelKey = ModelKey(0x6b13_b6b4_3f95_9856);
 
+/// The clock of a player. On the thread that runs its frames, the time stands still in a frame: a
+/// client script may take 50 µs in one, which this build, without optimization, does not keep.
+struct FrameClock {
+    frames: ThreadId,
+    now: AtomicI64,
+}
+
+impl FrameClock {
+    fn new() -> Self {
+        let now = AtomicI64::new(SystemClock.monotonic_us().0);
+        let frames = std::thread::current().id();
+        Self { frames, now }
+    }
+
+    fn advance(&self) {
+        self.now
+            .store(SystemClock.monotonic_us().0, Ordering::Relaxed);
+    }
+}
+
+impl Clock for FrameClock {
+    fn monotonic_us(&self) -> MonotonicUs {
+        if std::thread::current().id() == self.frames {
+            return MonotonicUs(self.now.load(Ordering::Relaxed));
+        }
+        SystemClock.monotonic_us()
+    }
+
+    fn unix_ms(&self) -> i64 {
+        SystemClock.unix_ms()
+    }
+}
+
 /// A player with a game that is not there, joined as the client DLL joins.
 struct Player {
+    clock: Arc<FrameClock>,
     game: Arc<FakeGame>,
     play: Play,
     news: Receiver<News>,
@@ -52,7 +87,8 @@ impl Player {
             dev_name: Some(name.to_owned()),
             ticket: None,
         };
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let frames = Arc::new(FrameClock::new());
+        let clock: Arc<dyn Clock> = Arc::clone(&frames) as _;
         let at = Vec3::default();
         let game = Arc::new(FakeGame::new(Arc::clone(&clock), ModelKey(0), at));
         let root = server.folder.join(name);
@@ -82,10 +118,16 @@ impl Player {
             let next = || Some(hello.clone());
             visit_blocking(&address, next, &pins, &joins, told).expect("a runtime");
         });
-        Self { game, play, news }
+        Self {
+            clock: frames,
+            game,
+            play,
+            news,
+        }
     }
 
     fn frame(&mut self) {
+        self.clock.advance();
         self.game.advance();
         self.play.frame();
     }
@@ -298,11 +340,10 @@ RegisterCommand("german", function()
     TriggerClientEvent("cv:look", nil, {})
 end)
 print("the server has " .. tostring(GetConvar("hidden")) .. " " .. GetConvarInt("cars", 0))"#;
-const CONVARS_CLIENT: &str = r#"local function read()
+const CONVARS_CLIENT: &str = r#"local function say()
     local cars = GetConvarInt("cars", 7)
-    return `{GetConvar("locale")} {GetConvar("hidden")} {cars}`
+    TriggerServerEvent("cv:said", { what = `{GetConvar("locale")} {GetConvar("hidden")} {cars}` })
 end
-local function say() TriggerServerEvent("cv:said", { what = read() }) end
 say()
 RegisterNetEvent("cv:look")
 AddEventHandler("cv:look", say)"#;
