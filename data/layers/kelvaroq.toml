@@ -4,6 +4,8 @@ schema = 1
 id = "kelvaroq"
 display_name = "Kelvaroq"
 source = "https://github.com/fablinoo/kelvaroq"
+# The saves are in <data folder>/<title id>/saves.
+saves = { variable = "KELVAROQ_DATA_DIR" }
 
 [executables]
 # The command line program, which starts native/kelvaroq-engine.exe and waits for it.

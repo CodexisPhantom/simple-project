@@ -49,6 +49,8 @@ export global Texts {
         if problem == Problem.launch-too-old { return @tr("PengVIn took too long to start"); }
         if problem == Problem.mod-file { return @tr("A file of yours cannot be read"); }
         if problem == Problem.no-client-offered { return @tr("There is no SixM client for this"); }
+        if problem == Problem.no-saves { return @tr("Your saves were not copied"); }
+        if problem == Problem.saves-not-put-back { return @tr("The saves were not put back"); }
         ""
     }
 
@@ -96,6 +98,8 @@ export global Texts {
         if problem == Problem.launch-too-old { return @tr("The address of a start counts for two minutes, and the mod was loaded later."); }
         if problem == Problem.mod-file { return @tr("SixM leaves it as it is, and does not start on it."); }
         if problem == Problem.no-client-offered { return @tr("Nothing was downloaded or changed."); }
+        if problem == Problem.no-saves { return @tr("SixM copies them before a start on a server, and this time it could not:"); }
+        if problem == Problem.saves-not-put-back { return @tr("This is what was met:"); }
         ""
     }
 
@@ -137,6 +141,8 @@ export global Texts {
         if problem == Problem.mod-not-loaded { return @tr("In PengVIn, check that mods are on, that sixm is one of them, and that its mods folder is the first one below. Then start again from here."); }
         if problem == Problem.launch-too-old { return @tr("Close the game, then start again from here."); }
         if problem == Problem.mod-file { return @tr("Repair or remove the file below, then try again."); }
+        if problem == Problem.no-saves { return @tr("Try again, or start anyway: if the saves change then, there is no copy of them as they are now."); }
+        if problem == Problem.saves-not-put-back { return @tr("Close the game, then try again."); }
         ""
     }
 
@@ -186,6 +192,7 @@ export global Texts {
         if notice == Notice.updated { return @tr("SixM is installed"); }
         if notice == Notice.mod-switched-on { return @tr("SixM switched its mod on again in PengVIn"); }
         if notice == Notice.mod-list-unread { return @tr("PengVIn's list of mods cannot be read: check that sixm is on"); }
+        if notice == Notice.saves-put-back { return @tr("The saves are back"); }
         ""
     }
 
@@ -292,6 +299,8 @@ export global Texts {
         if question == Question.trust { return @tr("Do you trust this server?"); }
         if question == Question.send-report || question == Question.send-dump { return @tr("Send this report to SixM?"); }
         if question == Question.launcher { return @tr("Update the launcher?"); }
+        if question == Question.put-back { return @tr("Put these saves back?"); }
+        if question == Question.put-back-elsewhere { return @tr("Put these saves back where they came from?"); }
         ""
     }
 
@@ -303,6 +312,8 @@ export global Texts {
         if question == Question.send-report { return @tr("It holds the logs, the settings and the last status of SixM, and facts about this computer. It is stored with your account, only the people who run SixM can read it, and it is deleted after 30 days."); }
         if question == Question.send-dump { return @tr("It holds a crash dump: a picture of the memory of the game, with whatever was in it. It also holds the logs, the settings and the last status of SixM, and facts about this computer. It is stored with your account, only the people who run SixM can read it, and it is deleted after 30 days."); }
         if question == Question.launcher { return @tr("The newest SixM needs a newer launcher. It is downloaded, and the launcher starts again."); }
+        if question == Question.put-back { return @tr("The saves you have now are copied first, then these take their place."); }
+        if question == Question.put-back-elsewhere { return @tr("SixM cannot see that the chosen layer keeps its saves in this folder now. What is in it is copied first, then these take its place."); }
         if question == Question.restart { return @tr("The game is running. The launcher closes it and starts it again."); }
         if question == Question.trust { return @tr("You go there for the first time. Compare its key with the one the people who run it gave you. The server sends programs that run in your game."); }
         ""
@@ -315,6 +326,7 @@ export global Texts {
         if question == Question.restart { return @tr("Close and start again"); }
         if question == Question.trust { return @tr("Trust it and connect"); }
         if question == Question.launcher { return @tr("Update"); }
+        if question == Question.put-back || question == Question.put-back-elsewhere { return @tr("Put them back"); }
         if question == Question.send-report || question == Question.send-dump { return @tr("Send it"); }
         @tr("Connect")
     }

@@ -17,6 +17,7 @@ use sixm_layers::manifest::ManifestError;
 use sixm_layers::package::{self, SwitchedOn};
 use sixm_layers::process::{self, require_closed};
 use sixm_layers::proton;
+use sixm_layers::saves;
 use sixm_layers::shadow;
 use sixm_layers::start::{Start, mods_off};
 use sixm_layers::status::{self, ServerState, Status, WatchHandle};
@@ -148,6 +149,10 @@ impl Shell {
 
     fn go(self: &Rc<Self>, goal: Goal) {
         let app = self.app();
+        // Never a game while its saves are moved.
+        if app.get_waits().saves {
+            return;
+        }
         let layer = app.get_layer();
         match layer.state {
             LayerState::Ready | LayerState::Updated => {}
@@ -341,6 +346,7 @@ impl Shell {
         let (own, data) = (self.places.data.clone(), self.client_data());
         let session = self.state().session.clone();
         let (ask, has_services) = (self.places.ask, self.services.is_some());
+        let store = self.copies_folder();
         let wanted = goal.clone();
         let job = move || -> Result<Ready, Stop> {
             if !goal.warned.contains(&Problem::ModsOff)
@@ -390,6 +396,19 @@ impl Shell {
                     SwitchedOn::ListUnread(_) => Notice::ModListUnread,
                 },
             };
+            // While nothing runs: what the game may change is copied first.
+            let found = saves::find(profile, &root, &game, &environment);
+            let kept = found.and_then(|found| {
+                let kept = found.map(|it| saves::copy(&it, &store, SystemTime::now()));
+                kept.transpose().map(drop)
+            });
+            if let Err(error) = kept {
+                if !goal.warned.contains(&Problem::NoSaves) {
+                    let why = error.to_string();
+                    return Err(Stop::Said(Problem::NoSaves, String::new(), why));
+                }
+                tracing::warn!(%error, "starting without a copy of the saves");
+            }
             let ticket = match has_services {
                 true => way_in(&goal, session, ask)?,
                 false => None,
@@ -728,7 +747,7 @@ impl Shell {
         self.arrive_home();
         if matches!(
             problem,
-            Problem::ModsOff | Problem::NoPages | Problem::OnlyAsGuest
+            Problem::ModsOff | Problem::NoPages | Problem::OnlyAsGuest | Problem::NoSaves
         ) && let Some(goal) = &mut self.state().goal
         {
             goal.warned.push(problem);

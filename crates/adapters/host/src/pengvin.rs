@@ -6,6 +6,7 @@
 //! Libraries of mods are never unloaded, so what is made here lives as long as the process.
 
 mod abi;
+mod helper;
 mod process;
 
 use std::fmt::Display;
@@ -24,12 +25,19 @@ use sixm_game_api::{Input, InputEvent, Key};
 use sixm_gta6::{Gta6Game, Host, Image, Invoker, SpawnMetrics, Spawner};
 use sixm_telemetry::SystemClock;
 
-pub use abi::{ABI_VERSION, HostApi, LOG_ERROR, LOG_INFO, MemoryApi, ModCallbacks, Utf8};
+pub use abi::{
+    ABI_VERSION, HostApi, LOG_ERROR, LOG_INFO, MemoryApi, ModCallbacks, PROGRAM_NETWORK,
+    ProgramRun, ProgramStarted, ProgramsApi, Utf8,
+};
+use helper::Connection;
+pub use helper::HELPER;
 use process::PengVin;
 
 use crate::error::Result;
 use crate::game;
-use crate::status::{ClientError, ClientStatus, LoaderState, Phase};
+use crate::launch::{self, Launch, Report};
+use crate::session;
+use crate::status::{ClientError, ClientStatus, LoaderState, Phase, ServerState};
 use crate::tick::{self, Batch, ElectionConfig, FrameCost, TickReader, TickSlot, Ticker};
 use crate::work::GameWork;
 pub use crate::work::{FrameHook, MakeFrameHook, set_frame_hook};
@@ -59,14 +67,14 @@ struct Client {
 
 /// What the shutdown ends.
 struct End {
-    reports: Sender<Report>,
+    reports: Sender<News>,
     /// Writes the status file.
     worker: JoinHandle<()>,
     log: LoggingGuard,
 }
 
 /// What the tick has to tell.
-enum Report {
+enum News {
     InGame,
     Stopped(&'static str),
 }
@@ -163,8 +171,17 @@ fn start_client(host: &HostApi, mod_log: ModLog) -> Result<bool> {
         version = %status.dll_version,
         "sixm client for PengVIn started"
     );
+    // Right away: the file is only good for a short time.
+    let taken = launch::take(&launch::folder(), launch::now(), &mut status);
+    // The launcher explains a late start of its own to the player: the mod came up too late.
+    if let Some(error) = &mut status.last_error
+        && error.code == launch::STALE
+    {
+        "launch-too-old".clone_into(&mut error.code);
+    }
     status.write()?;
 
+    set_frame_hook(session::client_frame);
     let Some(play) = set_up(host, &mut status, &log)? else {
         status.write()?;
         let reason = status.last_error.as_ref().map(|it| it.message.as_str());
@@ -175,10 +192,17 @@ fn start_client(host: &HostApi, mod_log: ModLog) -> Result<bool> {
     status.set_phase(Phase::GameApiReady);
     status.write()?;
 
+    let report = Report::new(status, sixm_telemetry::paths::status_dir());
+    let server = taken.map(|taken| Launch::new(taken, play.build, report.clone()));
+    let programs = host.programs;
     let (reports, heard) = mpsc::channel();
     let worker = std::thread::Builder::new()
         .name("sixm-worker".to_owned())
-        .spawn(move || work(status, &heard))?;
+        .spawn(move || {
+            let connect =
+                || server.and_then(|it| Connection::open(it, programs, &mod_dir, mod_log));
+            work(&report, connect, &heard);
+        })?;
     let client = Client {
         slot: TickSlot::new(),
         frame: play.frame,
@@ -222,6 +246,8 @@ struct Play {
     ticker: Ticker,
     frame: Arc<AtomicI64>,
     ticks: TickReader,
+    /// The build of the game, as the name of its build data file.
+    build: String,
 }
 
 fn refuse(status: &mut ClientStatus, error: &dyn Display) {
@@ -247,7 +273,12 @@ fn set_up(host: &HostApi, status: &mut ClientStatus, log: &LoggingGuard) -> Resu
     status.set_loader_state(LoaderState::Initialised);
     let build_data_dir = std::env::var_os(game::BUILD_DATA_ENV).map(PathBuf::from);
     let found = game::recognise(&image, base, build_data_dir.as_deref(), status)?;
-    let Some(game::Game { data, natives, .. }) = found else {
+    let Some(game::Game {
+        data,
+        stem,
+        natives,
+    }) = found
+    else {
         return Ok(None);
     };
 
@@ -287,6 +318,7 @@ fn set_up(host: &HostApi, status: &mut ClientStatus, log: &LoggingGuard) -> Resu
         ticker: ticker.measured(cost).shown_by(&ticks),
         frame,
         ticks,
+        build: stem,
     }))
 }
 
@@ -335,39 +367,53 @@ impl Input for NoInput {
     }
 }
 
-/// Writes the status file when there is news, and once more when the client ends.
-fn work(mut status: ClientStatus, heard: &Receiver<Report>) {
-    let write = |status: &ClientStatus| {
-        if let Err(error) = status.write() {
-            tracing::warn!(%error, "no status file");
-        }
-    };
-    for report in heard {
-        match report {
-            Report::InGame => {
-                status.set_phase(Phase::InGame);
-                tracing::info!(
-                    phase = status.phase.as_str(),
-                    "client reached in_game phase"
-                );
+/// Writes the status file when there is news, and once more when the client ends. The server is
+/// joined when the game is: `connect` starts that.
+fn work(report: &Report, connect: impl FnOnce() -> Option<Connection>, heard: &Receiver<News>) {
+    let mut connect = Some(connect);
+    let mut connection = None;
+    for news in heard {
+        match news {
+            News::InGame => {
+                report.update(|status| status.set_phase(Phase::InGame));
+                tracing::info!("client reached in_game phase");
+                connection = connect.take().and_then(|connect| connect());
             }
-            Report::Stopped(reason) => {
-                status.last_error = Some(ClientError::new("client-fault", &reason));
+            News::Stopped(reason) => {
+                // After a fault of ours nothing more is done, on the server neither.
+                if let Some(connection) = connection.take() {
+                    connection.close();
+                }
+                report.update(|status| {
+                    leave(status);
+                    status.last_error = Some(ClientError::new("client-fault", &reason));
+                });
             }
         }
-        write(&status);
     }
-    status.set_phase(Phase::ShuttingDown);
-    write(&status);
+    if let Some(connection) = connection {
+        connection.close();
+    }
+    report.update(|status| {
+        leave(status);
+        status.set_phase(Phase::ShuttingDown);
+    });
+}
+
+/// We are on no server any more. A refusal stays as it is: the launcher explains it.
+fn leave(status: &mut ClientStatus) {
+    if status.server_state != ServerState::Refused {
+        status.server_state = ServerState::None;
+    }
 }
 
 impl Client {
-    fn report(&self, report: Report) {
+    fn report(&self, news: News) {
         // Only the shutdown holds it besides, and then there is nobody to tell.
         if let Ok(end) = self.end.try_lock()
             && let Some(end) = end.as_ref()
         {
-            let _ = end.reports.send(report);
+            let _ = end.reports.send(news);
         }
     }
 
@@ -376,7 +422,7 @@ impl Client {
         if !self.is_stopped.swap(true, Ordering::Relaxed) {
             tracing::error!(reason, "SixM stops");
             self.log.say(LOG_ERROR, &format!("SixM stops: {reason}"));
-            self.report(Report::Stopped(reason));
+            self.report(News::Stopped(reason));
         }
     }
 
@@ -392,7 +438,7 @@ impl Client {
         match ran {
             Ok(true) => {
                 if !self.is_in_game.swap(true, Ordering::Relaxed) {
-                    self.report(Report::InGame);
+                    self.report(News::InGame);
                 }
             }
             // A tick that PengVIn cut off, after a fault, holds its lock for ever.

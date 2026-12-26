@@ -112,6 +112,19 @@ pub struct LayerProfile {
     /// when nobody has read how that goes.
     #[serde(default)]
     pub linux: Option<LinuxSpec>,
+    /// Where the layer keeps the saves; absent when nobody has read that, and then SixM copies none.
+    #[serde(default)]
+    pub saves: Option<SavesSpec>,
+}
+
+/// The data folder of a layer. The saves of a game are in `<it>/<title id>/saves`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavesSpec {
+    /// The value this variable has at the start of the layer.
+    Variable(String),
+    /// `paths.saves` in the `config.toml` of PengVIn.
+    PengvinConfig,
 }
 
 /// The Linux side of a layer (launcher.md §12).

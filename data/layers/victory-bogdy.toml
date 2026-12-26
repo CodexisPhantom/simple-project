@@ -4,6 +4,8 @@ schema = 1
 id = "victory-bogdy"
 display_name = "VIctory Bogdy"
 source = "rad:zAcnoYcDAjaT2pVwiEwrtdHZ2DRk"
+# The saves are in <data folder>/<title id>/saves.
+saves = { variable = "BOGDY_DATA_DIR" }
 
 [executables]
 names = ["victory-amd.exe"]

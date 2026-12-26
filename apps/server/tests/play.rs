@@ -2,6 +2,10 @@
 
 mod common;
 
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -9,6 +13,8 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use common::{Server, write};
+#[cfg(unix)]
+use sixm_client_core::Joins;
 use sixm_client_core::visit::visit_blocking;
 use sixm_client_core::{News, Play, play};
 use sixm_game_api::fake::FakeGame;
@@ -33,8 +39,18 @@ struct Player {
     news: Receiver<News>,
 }
 
+/// How a client reaches the server.
+#[derive(Clone, Copy)]
+enum By {
+    /// From its own process, as the DLL does.
+    Itself,
+    /// Through a program that has the network, as the mod of PengVIn does.
+    #[cfg(unix)]
+    Helper,
+}
+
 impl Player {
-    fn join(server: &Server, name: &str) -> Self {
+    fn join(server: &Server, name: &str, by: By) -> Self {
         // What the client logs, and its scripts say, is shown when a test fails.
         let _ = tracing_subscriber::fmt().with_test_writer().try_init();
         let address = server.address();
@@ -54,6 +70,8 @@ impl Player {
         let at = Vec3::default();
         let game = Arc::new(FakeGame::new(Arc::clone(&clock), ModelKey(0), at));
         let root = server.folder.join(name);
+        #[cfg(unix)]
+        let data = root.clone();
         let in_it = Arc::clone(&game) as _;
         let (joins, play) = play(
             clock,
@@ -78,7 +96,13 @@ impl Player {
                 let _ = tell.send(it);
             };
             let next = || Some(hello.clone());
-            visit_blocking(&address, next, &pins, &joins, told).expect("a runtime");
+            match by {
+                By::Itself => {
+                    visit_blocking(&address, next, &pins, &joins, told).expect("a runtime");
+                }
+                #[cfg(unix)]
+                By::Helper => through_helper(&address, next, &pins, &data, &joins, told),
+            }
         });
         Self { game, play, news }
     }
@@ -120,6 +144,38 @@ impl Player {
     }
 }
 
+/// The visit of a game that has no network: `serve` is the helper program, in a thread of the test.
+#[cfg(unix)]
+fn through_helper(
+    server: &ServerAddress,
+    hello: impl FnMut() -> Option<Hello>,
+    pins: &Path,
+    root: &Path,
+    joins: &Joins,
+    tell: impl FnMut(News),
+) {
+    let runtime = || {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        runtime.enable_all().build().expect("a runtime")
+    };
+    let (ours, theirs) = UnixStream::pair().expect("a pair");
+    let helper = std::thread::spawn(move || {
+        runtime().block_on(async {
+            theirs.set_nonblocking(true).expect("a socket");
+            let theirs = tokio::net::UnixStream::from_std(theirs).expect("a socket");
+            sixm_client_core::bridge::serve(theirs)
+                .await
+                .expect("serves");
+        });
+    });
+    runtime().block_on(async {
+        ours.set_nonblocking(true).expect("a socket");
+        let ours = tokio::net::UnixStream::from_std(ours).expect("a socket");
+        sixm_client_core::bridge::visit(ours, server, hello, pins, root, joins, tell).await;
+    });
+    helper.join().expect("the helper ends with its game");
+}
+
 /// Runs the frames of the players until `is_done`.
 fn until(players: &mut [&mut Player], what: &str, mut is_done: impl FnMut(&[&mut Player]) -> bool) {
     let end = Instant::now() + PATIENCE;
@@ -153,9 +209,19 @@ fn walks(walker: &mut Player, seer: &mut Player) {
 
 #[test]
 fn players_see_each_other_move_and_leave() {
-    let server = Server::start("play");
-    let mut ann = Player::join(&server, "ann");
-    let mut bob = Player::join(&server, "bob");
+    see_move_and_leave("play", By::Itself);
+}
+
+#[cfg(unix)]
+#[test]
+fn players_see_each_other_through_a_helper() {
+    see_move_and_leave("play-helper", By::Helper);
+}
+
+fn see_move_and_leave(name: &str, by: By) {
+    let server = Server::start(name);
+    let mut ann = Player::join(&server, "ann", by);
+    let mut bob = Player::join(&server, "bob", by);
     until(&mut [&mut ann, &mut bob], "the join", |it| {
         sees(it[0], it[1]) && sees(it[1], it[0])
     });
@@ -184,7 +250,7 @@ fn players_see_each_other_move_and_leave() {
     });
 
     // The server goes away: nothing of its session stays in the game.
-    let mut cat = Player::join(&server, "cat");
+    let mut cat = Player::join(&server, "cat", by);
     until(&mut [&mut bob, &mut cat], "the third", |it| {
         it.iter().all(|it| it.game.entity_count() == 2)
     });
@@ -220,14 +286,24 @@ end)"#;
 
 #[test]
 fn the_scripts_of_the_server_run_in_the_frames_and_leave_nothing_behind() {
-    let server = Server::with("play-scripts", |folder| {
+    scripts_run_and_leave_nothing("play-scripts", By::Itself);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_scripts_of_the_server_run_through_a_helper() {
+    scripts_run_and_leave_nothing("play-scripts-helper", By::Helper);
+}
+
+fn scripts_run_and_leave_nothing(name: &str, by: By) {
+    let server = Server::with(name, |folder| {
         write(folder, "here", HERE, HERE_SERVER);
         std::fs::write(folder.join("resources/here/client.lua"), HERE_CLIENT).expect("written");
         let cfg =
             "[resources]\nstart = [\"here\"]\n\n[capabilities.here]\ngrant = [\"game.spawn\"]\n";
         std::fs::write(folder.join(common::CONFIG), cfg).expect("server.toml");
     });
-    let mut ann = Player::join(&server, "ann");
+    let mut ann = Player::join(&server, "ann", by);
     // The package comes from the server, the script sends an event and spawns.
     until(&mut [&mut ann], "the script", |it| {
         it[0].game.entity_count() == 2
@@ -243,14 +319,14 @@ fn the_scripts_of_the_server_run_in_the_frames_and_leave_nothing_behind() {
 fn a_player_is_held_where_the_server_has_it_until_the_ground_is_there() {
     let settings = "spawn_position = [655.6, 369.7, 5.5]\n";
     let server = Server::with_settings("play-arrive", settings);
-    let mut ann = Player::join(&server, "ann");
+    let mut ann = Player::join(&server, "ann", By::Itself);
     ann.game.load_ground(false);
     let there = |it: &Player| (it.at().x - 655.6).hypot(it.at().y - 369.7) < 0.1;
     until(&mut [&mut ann], "the arrival", |it| there(it[0]));
     assert!(ann.game.is_frozen());
 
     // Held, and the server has it at the same place: another player sees it there.
-    let mut bob = Player::join(&server, "bob");
+    let mut bob = Player::join(&server, "bob", By::Itself);
     until(&mut [&mut ann, &mut bob], "the other", |it| {
         sees(it[1], it[0])
     });
@@ -262,7 +338,7 @@ fn a_player_is_held_where_the_server_has_it_until_the_ground_is_there() {
     });
     assert!(there(&ann));
     // A server lost while the ped is held lets it go.
-    let mut cat = Player::join(&server, "cat");
+    let mut cat = Player::join(&server, "cat", By::Itself);
     cat.game.load_ground(false);
     until(&mut [&mut cat], "the third arrives", |it| {
         it[0].game.is_frozen()

@@ -33,6 +33,8 @@
 #![forbid(unsafe_code)]
 
 mod body;
+#[cfg(unix)]
+pub mod bridge;
 pub mod connect;
 pub mod entity;
 pub mod environment;

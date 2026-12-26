@@ -5250,12 +5250,9 @@ version = "0.1.0"
 dependencies = [
  "semver",
  "sixm-client-core",
- "sixm-common",
- "sixm-game-api",
  "sixm-host",
  "sixm-layers",
  "sixm-net",
- "sixm-proto",
  "sixm-telemetry",
  "tracing",
  "windows-sys 0.52.0",
@@ -5265,6 +5262,7 @@ dependencies = [
 name = "sixm-client-core"
 version = "0.1.0"
 dependencies = [
+ "bitcode",
  "criterion",
  "rcgen",
  "serde_json",
@@ -5289,10 +5287,12 @@ name = "sixm-client-pengvin"
 version = "0.1.0"
 dependencies = [
  "libloading",
+ "semver",
  "sixm-game-api",
  "sixm-gta6",
  "sixm-host",
  "sixm-layers",
+ "sixm-telemetry",
 ]
 
 [[package]]
@@ -5342,14 +5342,17 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sixm-client-core",
  "sixm-common",
  "sixm-game-api",
  "sixm-gta6",
  "sixm-layers",
+ "sixm-net",
  "sixm-proto",
  "sixm-telemetry",
  "sixm-ui",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "windows",
  "windows-sys 0.52.0",
@@ -5428,6 +5431,16 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "sixm-net-helper"
+version = "0.1.0"
+dependencies = [
+ "sixm-client-core",
+ "sixm-common",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

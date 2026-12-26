@@ -26,6 +26,8 @@ with the game.
 - SixM puts a mod of its own into your mods folder of PengVIn, in a folder `sixm`: usually
   `~/.local/share/PengVIn/mods/sixm`, or in the mods folder that you have named in PengVIn. In its `mod.toml`, SixM
   keeps the lines that you have added.
+- PengVIn gives the game no network. SixM reaches the server through a small program in the same folder,
+  `sixm-net-helper`, for which its `mod.toml` asks for the network (`network = true`). It ends with the game.
 - If you have switched `sixm` off in PengVIn, a start from SixM switches it on again, and says so. An update does not.
 - **Cancel** ends PengVIn and the game it has started.
 
