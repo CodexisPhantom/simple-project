@@ -489,7 +489,25 @@ fn a_damaged_xz_stream_changes_nothing() {
     }
 }
 
-/// CRC-32 as xz has it.
+/// The checksum of an entry is checked too, not only that of an xz stream.
+#[test]
+fn a_changed_entry_is_refused() {
+    let folder = Folder::new();
+    let root = folder.0.join("cef");
+    let mut bytes = archive(&[("libcef.dll", b"the browser")]);
+    // The CRC-32 that the directory of the zip has for it.
+    let entry = bytes
+        .windows(4)
+        .position(|it| it == b"PK\x01\x02")
+        .expect("its row");
+    bytes[entry + 16] ^= 1;
+    let (path, artifact) = bundle(&folder, "133.0.0", &bytes);
+    let refused = cef::install(&path, &artifact, &OWN, &root);
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(names(&root).is_empty());
+}
+
+/// CRC-32 as xz and zip have it.
 fn crc32(bytes: &[u8]) -> u32 {
     !bytes.iter().fold(!0, |crc, byte| {
         (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
