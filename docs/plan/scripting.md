@@ -396,7 +396,9 @@ The clock also runs while the system gives the processor to something else, and 
 the script. So when the clock says that a run is over, the interrupt asks for the processor time of the
 thread, and the run goes on for as long as it has not used its own. This holds for a server as for a
 client, and such a pause is no overrun. On Linux the processor time has steps of a microsecond or less
-(`CLOCK_THREAD_CPUTIME_ID`). On Windows nothing is asked yet, and the clock alone decides.
+(`CLOCK_THREAD_CPUTIME_ID`). On Windows it is the cycles of the thread (`QueryThreadCycleTime`) by the
+rate of the time stamp counter, in steps below a microsecond, for 0.3 µs a call; `GetThreadTimes` has
+steps of 15.6 ms and is of no use here.
 
 | Quantity | Server | Client | Derivation | Status |
 |---|---|---|---|---|

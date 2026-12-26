@@ -74,50 +74,19 @@ fn report(name: &str, read: impl Fn() -> f64) {
     crowded(|| of("busy, crowded", &|| busy(Duration::from_millis(500))));
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, target_arch = "x86_64")))]
 #[test]
 fn what_the_system_says_of_the_time_of_a_thread() {
-    report("CLOCK_THREAD_CPUTIME_ID", || {
-        sixm_thread_time::cpu_us().expect("told") as f64
-    });
-}
+    let told = || sixm_thread_time::cpu_us().expect("told");
+    report("cpu_us", || told() as f64);
 
-#[cfg(all(windows, target_arch = "x86_64"))]
-#[test]
-fn what_the_system_says_of_the_time_of_a_thread() {
-    use std::arch::x86_64::_rdtsc;
-    use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
-    use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
-
-    // SAFETY: the counter of the processor, which every x86_64 has.
-    let tsc = || unsafe { _rdtsc() };
-    let (wall, before) = (Instant::now(), tsc());
+    // Wide bounds: a busy time can lose the processor, a sleep costs next to nothing.
+    let before = told();
     busy(Duration::from_millis(100));
-    let per_us = (tsc() - before) as f64 / (wall.elapsed().as_secs_f64() * 1e6);
-    say(format_args!(
-        "time stamp counter: {per_us:.1} in a microsecond"
-    ));
-
-    report("QueryThreadCycleTime / time stamp rate", || {
-        let mut cycles = 0;
-        // SAFETY: the calling thread, and a number to write to.
-        let told = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
-        assert_ne!(told, 0, "not told");
-        cycles as f64 / per_us
-    });
-    report("GetThreadTimes", || {
-        let none = FILETIME {
-            dwLowDateTime: 0,
-            dwHighDateTime: 0,
-        };
-        let mut times = [none; 4];
-        let [created, exited, kernel, user] = &mut times;
-        // SAFETY: the calling thread, and four times to write to.
-        let told = unsafe { GetThreadTimes(GetCurrentThread(), created, exited, kernel, user) };
-        assert_ne!(told, 0, "not told");
-        let ticks =
-            |it: &FILETIME| u64::from(it.dwHighDateTime) << 32 | u64::from(it.dwLowDateTime);
-        (ticks(kernel) + ticks(user)) as f64 / 10.0
-    });
+    let used = told() - before;
+    assert!((10_000..=110_000).contains(&used), "{used} us of 100 ms");
+    let before = told();
+    thread::sleep(Duration::from_millis(100));
+    let used = told() - before;
+    assert!(used < 20_000, "{used} us of a sleep");
 }
