@@ -27,6 +27,7 @@ A wrong command line, such as an unknown option, ends with the usage line.
 | `developer mode: resources need no signature` | fine for tests; write `dev_mode = false` for a public server |
 | `more places than the world has room for` | lower `max_players` below 2048 |
 | `accounts are required, but [services] base_url is not set` | set `[services] base_url`, or nobody can join |
+| `session ended: too many rejections` | the server refused 20 updates of a player within a minute. `refused` says which rules, how often, and the last move. With `simulation stalled` or `tick over budget` near it, the server's computer was too busy |
 | something about socket buffers | see [socket buffers](install-linux.md#socket-buffers) |
 | `config ... not found; using defaults` | the path after `--config` is wrong |
 | `not on the master list; trying again` | the services do not answer; players without an account can still join |

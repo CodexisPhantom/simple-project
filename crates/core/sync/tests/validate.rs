@@ -117,6 +117,11 @@ fn validate_checks_speed_per_kind_and_movement() {
     assert_eq!(run(8.0), Verdict::Accept);
     assert_eq!(run(10.4), Verdict::Accept);
     assert_eq!(run(12.0), Verdict::Reject(RejectReason::Speed));
+    let refusals = town.validator.refusals(ANA);
+    assert!(
+        refusals.starts_with("1 Speed; last Sprint at ") && refusals.ends_with(" in 1 ticks"),
+        "{refusals}"
+    );
 
     // Walking has its own limit, and stopping to sprint does not make the last stride illegal.
     let claim = StateClaim {
@@ -442,6 +447,7 @@ fn disconnect_threshold() {
     town.town.now += 60 * 30 - 20;
     assert_eq!(meddle(&mut town), Verdict::Disconnect);
     assert_eq!(town.rejects.get(), 20);
+    assert_eq!(town.validator.refusals(BEN), "20 NotOwner");
 
     // Whoever gets the id next starts anew.
     town.validator.forget(BEN);

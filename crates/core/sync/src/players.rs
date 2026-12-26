@@ -275,6 +275,11 @@ impl Players {
         true
     }
 
+    /// What `client` was refused last, for the log.
+    pub fn refusals(&self, client: ClientId) -> String {
+        self.validator.refusals(client)
+    }
+
     /// Handles a message of the control stream of `client`. The result is that of
     /// [`receive_datagram`](Self::receive_datagram).
     #[must_use]

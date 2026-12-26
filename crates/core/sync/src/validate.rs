@@ -104,6 +104,27 @@ impl<const N: usize> Recent<N> {
     }
 }
 
+/// What a client was refused lately, for the log when it has to go.
+#[derive(Clone, Copy, Debug)]
+struct Rejections {
+    client: ClientId,
+    recent: Recent<REJECTIONS_TO_DISCONNECT>,
+    /// Of the same ones, the newest last.
+    reasons: [Option<RejectReason>; REJECTIONS_TO_DISCONNECT],
+    /// The last refused state of an entity it simulates.
+    refused: Option<Refused>,
+}
+
+/// A state that was refused, and the one it came after.
+#[derive(Clone, Copy, Debug)]
+struct Refused {
+    from: Option<[f32; 3]>,
+    to: Option<[f32; 3]>,
+    before: Option<MovementState>,
+    after: Option<MovementState>,
+    ticks: u32,
+}
+
 /// What is remembered about an entity between two updates.
 #[derive(Clone, Copy, Debug)]
 struct Track {
@@ -127,7 +148,7 @@ pub struct Validator {
     /// By entity slot.
     tracks: Vec<Option<Track>>,
     /// Clients with a rejection.
-    rejections: Vec<(ClientId, Recent<REJECTIONS_TO_DISCONNECT>)>,
+    rejections: Vec<Rejections>,
     rejects: Counter,
 }
 
@@ -229,7 +250,7 @@ impl Validator {
 
     /// Forgets the rejections of a client that left, whose id may be given to another one.
     pub fn forget(&mut self, client: ClientId) {
-        self.rejections.retain(|(rejected, _)| *rejected != client);
+        self.rejections.retain(|rejected| rejected.client != client);
         for track in &mut self.tracks {
             if track.is_some_and(|track| track.sender == client) {
                 *track = None;
@@ -258,6 +279,18 @@ impl Validator {
         debug_assert!(set.is_ok(), "{set:?}");
 
         let verdict = self.refuse(update.client, now, reason);
+        let last_tick = world.last_update_tick(update.entity).unwrap_or(update.tick);
+        let refused = Refused {
+            from: world.position(update.entity),
+            to: update.claim.position,
+            before: (world.movement_column().get(update.entity.index() as usize)).copied(),
+            after: update.claim.movement,
+            ticks: update.tick.0.wrapping_sub(last_tick.0),
+        };
+        let mut rejections = self.rejections.iter_mut();
+        if let Some(of_client) = rejections.find(|it| it.client == update.client) {
+            of_client.refused = Some(refused);
+        }
         if !too_often || verdict == Verdict::Disconnect {
             return verdict;
         }
@@ -271,17 +304,59 @@ impl Validator {
     /// [`Verdict::Reject`] or [`Verdict::Disconnect`].
     pub fn refuse(&mut self, client: ClientId, now: Tick, reason: RejectReason) -> Verdict {
         self.rejects.add(1);
-        let known = self.rejections.iter().position(|(id, _)| *id == client);
+        let known = self.rejections.iter().position(|it| it.client == client);
         let index = known.unwrap_or_else(|| {
-            self.rejections.push((client, Recent::NEVER));
+            self.rejections.push(Rejections {
+                client,
+                recent: Recent::NEVER,
+                reasons: [None; REJECTIONS_TO_DISCONNECT],
+                refused: None,
+            });
             self.rejections.len() - 1
         });
         let window = self.limits.rejection_window_ticks;
-        if self.rejections[index].1.note(now, window) {
+        let rejections = &mut self.rejections[index];
+        rejections.reasons.rotate_left(1);
+        rejections.reasons[REJECTIONS_TO_DISCONNECT - 1] = Some(reason);
+        if rejections.recent.note(now, window) {
             Verdict::Disconnect
         } else {
             Verdict::Reject(reason)
         }
+    }
+
+    /// What `client` was refused last, for whoever has to find out why it was disconnected.
+    pub fn refusals(&self, client: ClientId) -> String {
+        let Some(of_client) = self.rejections.iter().find(|it| it.client == client) else {
+            return String::new();
+        };
+        let mut counts: Vec<(RejectReason, usize)> = Vec::new();
+        for reason in of_client.reasons.iter().flatten() {
+            match counts.iter_mut().find(|(known, _)| known == reason) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((*reason, 1)),
+            }
+        }
+        let counts = counts
+            .iter()
+            .map(|(reason, count)| format!("{count} {reason:?}"));
+        let mut text = counts.collect::<Vec<_>>().join(", ");
+        if let Some(it) = of_client.refused {
+            let movement =
+                |it: Option<MovementState>| it.map_or("?".into(), |it| format!("{it:?}"));
+            let place = |it: Option<[f32; 3]>| {
+                it.map_or("?".into(), |[x, y, z]| format!("{x:.1} {y:.1} {z:.1}"))
+            };
+            text.push_str(&format!(
+                "; last {} at {} to {} at {} in {} ticks",
+                movement(it.before),
+                place(it.from),
+                movement(it.after),
+                place(it.to),
+                it.ticks,
+            ));
+        }
+        text
     }
 
     fn accepted(

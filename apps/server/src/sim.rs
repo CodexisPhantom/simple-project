@@ -322,7 +322,7 @@ impl Simulation {
                 continue;
             }
             self.metrics.bucket_moves.add(1);
-            tracing::info!(session = session.0, bucket, "player changed routing bucket");
+            tracing::debug!(session = session.0, bucket, "player changed routing bucket");
             link.tell(self.environment.enter(bucket, tick));
             self.resources.moved(session, bucket);
         }
@@ -374,7 +374,18 @@ impl Simulation {
             }
             if let Some(ending) = ending {
                 let session = link.session.0;
-                tracing::warn!(session, ?ending, "session ended: too many rejections");
+                let refused = match ending {
+                    Ending::Validation => self.players.refusals(*client),
+                    _ => String::new(),
+                };
+                let name = &link.name;
+                tracing::warn!(
+                    session,
+                    name,
+                    ?ending,
+                    refused,
+                    "session ended: too many rejections"
+                );
                 link.end(ending);
             }
         }
@@ -448,7 +459,7 @@ impl Simulation {
         mut step: impl FnMut(&mut Self, Tick),
     ) {
         let hz = i64::from(TICK_HZ);
-        let overrun_log = Throttle::new(Duration::from_secs(1));
+        let overrun_log = Throttle::new(Duration::from_secs(60));
         let started = pacer.now_us();
         let mut second_started = started;
         let mut number: i64 = 0;
@@ -460,6 +471,13 @@ impl Simulation {
             }
 
             let begun = pacer.now_us();
+            // Before the step, as most stalls come in the sleep: in an old tick, everything the
+            // clients sent meanwhile would be from the future.
+            let now = (begun - started) * hz / 1_000_000;
+            if now - number > MAX_BACKLOG {
+                tracing::warn!(skipped = now - number, "simulation stalled, ticks skipped");
+                number = now;
+            }
             // The tick counter wraps after 4.5 years, as networking.md §4 says.
             step(self, Tick(number as u32));
             let ended = pacer.now_us();
@@ -483,11 +501,6 @@ impl Simulation {
                 self.note_bandwidth(elapsed);
                 second_started = begun;
                 ran = 0;
-            }
-            let now = (ended - started) * hz / 1_000_000;
-            if now - number > MAX_BACKLOG {
-                tracing::warn!(skipped = now - number, "simulation stalled, ticks skipped");
-                number = now;
             }
         }
     }

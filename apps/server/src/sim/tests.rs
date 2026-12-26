@@ -1,5 +1,5 @@
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::atomic::AtomicI64;
@@ -690,6 +690,56 @@ fn a_client_that_breaks_the_rules_is_told_to_go() {
         simulation.step(Tick(1));
         assert_eq!(simulation.metrics.players.get(), 0);
         assert_eq!(bot.net.ending.try_recv(), Ok(Ending::Validation));
+    });
+}
+
+/// The time of a server whose player walks on while the loop sleeps, once for far too long.
+struct Asleep {
+    time: FakeTime,
+    bot: RefCell<Bot>,
+    stop: AtomicBool,
+}
+
+impl Pacer for Asleep {
+    fn now_us(&self) -> i64 {
+        self.time.now_us()
+    }
+
+    fn sleep_us(&self, us: u64) {
+        let tick = |us: i64| us * i64::from(TICK_HZ) / 1_000_000;
+        let before = tick(self.now_us());
+        let stall = if before == 30 { 3_000_000 } else { 0 };
+        self.time.sleep_us(us + stall);
+        let now = tick(self.now_us());
+        let mut bot = self.bot.borrow_mut();
+        bot.listen();
+        for tick in before + 1..=now {
+            bot.walk(Tick(tick as u32));
+        }
+        self.stop.store(now > 200, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_server_that_slept_too_long_does_not_blame_its_players() {
+    let registry = Registry::new();
+    let (mut simulation, joins) = simulation(&registry);
+    let bot = Bot::join(&joins, 1, simulation.metrics.dropped);
+    on_sim_thread(move || {
+        let asleep = Asleep {
+            time: FakeTime::default(),
+            bot: RefCell::new(bot),
+            stop: AtomicBool::new(false),
+        };
+        simulation.run(&asleep, &asleep.stop, Simulation::step);
+        assert_eq!(simulation.metrics.players.get(), 1);
+        let mut samples = Vec::new();
+        registry.snapshot(&mut samples);
+        let line = sixm_telemetry::metrics::export::log_line(&samples);
+        assert!(
+            line.contains(" sixm_server_validation_rejects_total=0 "),
+            "{line}"
+        );
     });
 }
 

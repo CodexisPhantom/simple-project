@@ -590,6 +590,11 @@ that ends it or in the 2 s after. `Δt` is at most 15 ticks, after which a silen
 entity, unless the server itself stood still: then it is as long as that pause. The echo does not name
 the input of an update that came too late: the client would take the state in it for a correction.
 
+The client says `fall` for a ped faster than a sprint. A server that stood still for more than a second
+goes on in the tick it should be in *before* it reads what arrived, or honest updates would count as
+future ones. A disconnect is in the server's log with
+how often each rule was broken, and the last refused move.
+
 `max_speed` per kind and movement state comes from M2 measurements in `sixm-gta6` and lives in
 `SyncConfig` (initial: ped walk 3.0 m/s, sprint 8.0 m/s, vehicle 60 m/s; tune in M2). Resolved
 with [security.md](security.md) §5.2: there is one validation policy, the per-tick checks above
