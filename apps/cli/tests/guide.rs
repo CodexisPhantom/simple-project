@@ -78,11 +78,16 @@ fn each_block_is_a_part_of_an_example() {
             other => panic!("nothing checks a block of {other}"),
         }
         // The name over a block is that of the file it is a part of.
-        let title = rest.strip_prefix("title=\"").and_then(|it| it.strip_suffix('"'));
+        let title = rest
+            .strip_prefix("title=\"")
+            .and_then(|it| it.strip_suffix('"'));
         let is_shown = examples.iter().any(|(path, it)| {
             it.contains(&text) && title.is_none_or(|title| path.ends_with(title))
         });
-        assert!(is_shown, "in no example, or not in the file it names ({info}):\n{text}");
+        assert!(
+            is_shown,
+            "in no example, or not in the file it names ({info}):\n{text}"
+        );
     }
     assert!(count > 10, "{count}");
 }
