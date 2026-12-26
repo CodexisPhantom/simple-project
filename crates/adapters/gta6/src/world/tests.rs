@@ -588,11 +588,8 @@ fn suppression_slots_without_natives_are_not_in_build() {
 
 const SAVES: [&str; 2] = ["_QUEUE_SAVEGAME_OPERATION", "_0xC558FB942845F764"];
 
-/// A game with the two save natives, which take a save as long as `takes` says so, and the hold of
-/// its saves.
-fn saving(
-    takes: bool,
-) -> (
+/// A game with the two save natives, and the hold of its saves.
+fn saving() -> (
     Gta6Game<FakeProcess>,
     Arc<SaveHold>,
     Arc<Mutex<Vec<Called>>>,
@@ -605,7 +602,7 @@ fn saving(
         let seen = Arc::clone(&calls);
         let call = move |_: &_, args: &mut [Cell], ret: &mut [Cell]| {
             seen.lock().expect("unpoisoned").push((name, args.to_vec()));
-            ret[0] = u64::from(takes);
+            ret[0] = 1;
         };
         let state = &mut *game.shared.state();
         let natives = &mut state.invoker.process_mut().natives;
@@ -630,8 +627,8 @@ fn script_saves(saves: &SaveHold, way: SaveWay, argc: i32, operation: Cell) -> (
 }
 
 #[test]
-fn a_save_of_the_game_waits_until_the_player_has_the_world_back() {
-    let (game, saves, calls) = saving(true);
+fn a_save_of_the_game_is_blocked_while_connected_and_not_made_later() {
+    let (game, saves, calls) = saving();
     // Not connected, the game is as it was.
     assert_eq!(script_saves(&saves, SaveWay::Queue, 1, 0), (false, 0));
     assert!(!saves.refuses_pause_save(0));
@@ -644,32 +641,14 @@ fn a_save_of_the_game_waits_until_the_player_has_the_world_back() {
     assert_eq!(script_saves(&saves, SaveWay::Autosave, -1, 0), (false, 0));
     assert!(saves.refuses_pause_save(0));
     assert!(!saves.refuses_pause_save(1), "loading is not saving");
-    held_tick(&game).expect_err("nothing else is there");
-    assert_eq!(taken(&calls), []);
 
     game.restore_single_player_state();
     assert!(saves.is_held(), "the world is not back yet");
-    free_tick(&game);
-    assert!(!saves.is_held());
-    assert_eq!(taken(&calls), [], "not in the tick that gives it back");
-    free_tick(&game);
-    assert_eq!(taken(&calls), [(SAVES[0], vec![1])]);
-    free_tick(&game);
-    assert_eq!(taken(&calls), [(SAVES[1], vec![])]);
-    free_tick(&game);
-    assert_eq!(taken(&calls), []);
-}
-
-#[test]
-fn a_held_save_that_the_game_does_not_take_is_dropped_in_the_end() {
-    let (game, saves, calls) = saving(false);
-    held_tick(&game).expect_err("nothing else is there");
-    script_saves(&saves, SaveWay::Autosave, 0, 0);
-    game.restore_single_player_state();
-    for _ in 0..SAVE_TRIES + 10 {
+    for _ in 0..5 {
         free_tick(&game);
     }
-    assert_eq!(taken(&calls).len(), SAVE_TRIES as usize, "once in a tick");
+    assert_eq!(script_saves(&saves, SaveWay::Autosave, 0, 0), (false, 0));
+    assert_eq!(taken(&calls), [], "nothing is asked for after leaving");
 }
 
 #[test]

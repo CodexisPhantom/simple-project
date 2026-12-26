@@ -410,7 +410,7 @@ fn start_tick(
     let trampoline = unsafe { tick::install(natives.carrier.address) }?;
     natives.skip_detour(trampoline);
     // SAFETY: the scan and the pattern found this code in the image of the game.
-    let saves = unsafe { crate::saves::hold_saves(&mut natives, pause_menu) };
+    let saves = unsafe { crate::saves::hold_saves(&natives, pause_menu) };
     let metrics = SpawnMetrics::register(registry)?;
     let cost = Arc::new(FrameCost::register(registry, Arc::new(SystemClock))?);
     present::measure_presents(cost.clone());

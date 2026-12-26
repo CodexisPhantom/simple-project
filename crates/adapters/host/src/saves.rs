@@ -21,7 +21,7 @@ static PAUSE_MENU: AtomicUsize = AtomicUsize::new(0);
 ///
 /// # Safety
 /// The addresses must be of this code in the running game.
-pub unsafe fn hold_saves(natives: &mut Natives, pause_menu: Option<usize>) -> Arc<SaveHold> {
+pub unsafe fn hold_saves(natives: &Natives, pause_menu: Option<usize>) -> Arc<SaveHold> {
     let hold = Arc::clone(HOLD.get_or_init(Arc::default));
     let [(_, queue), (_, autosave)] = natives.save_natives();
     let on_queue: unsafe extern "system" fn(*mut ()) = on_queue;
@@ -52,11 +52,7 @@ pub unsafe fn hold_saves(natives: &mut Natives, pause_menu: Option<usize>) -> Ar
         // SAFETY: the caller vouches for the address, and each hook has the signature of its
         // function: a native takes its context, the pause menu's is bool(u32) (ViceHook).
         match unsafe { detour::install(address as *const (), hook, original) } {
-            Ok(installed) => {
-                // A held save that is asked for later goes past the detour.
-                natives.reroute(address, installed.original());
-                hold.detoured(way);
-            }
+            Ok(_) => hold.detoured(way),
             Err(error) => tracing::warn!(?way, %error, "a save of the game cannot be held"),
         }
     }

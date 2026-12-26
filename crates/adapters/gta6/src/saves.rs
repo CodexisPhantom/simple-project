@@ -1,12 +1,14 @@
-//! The game's saves, held while the client is connected (game-adapter.md §14.1).
+//! The game's saves, blocked while the client is connected (game-adapter.md §14.1).
 //!
 //! The game runs under the server's place, time and weather, and a save made then would keep them.
 //! Its scripts ask for a save with a native, and the pause menu's Save is a function of the engine.
 //! `sixm-host` detours all three and asks here. From ViceHook (MIT, f1c765b7, `src/trace.cpp`).
+//!
+//! A blocked save is not made later: right after leaving, the player still stands at the server's
+//! place. The game's scripts ask for their next autosave by themselves.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::cell::Cell;
 use crate::invoker::NativeContext;
 
 /// One of the ways the game saves, each of which has to be detoured.
@@ -25,32 +27,11 @@ impl SaveWay {
     pub const ALL: [Self; 3] = [Self::Queue, Self::Autosave, Self::PauseMenu];
 }
 
-/// A save that a script asked for while saves were held. It is asked for again later.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScriptSave {
-    /// An operation of the queue, 0 or 1.
-    Operation(Cell),
-    /// The autosave of free roam.
-    Autosave,
-}
-
-impl ScriptSave {
-    const ALL: [Self; 3] = [Self::Operation(0), Self::Operation(1), Self::Autosave];
-
-    fn bit(self) -> u32 {
-        match self {
-            Self::Operation(operation) => 1 << operation,
-            Self::Autosave => 1 << 2,
-        }
-    }
-}
-
-/// Whether the game may save, what it wanted to save meanwhile, and what is detoured. The detours
-/// ask from threads of the game, so nothing here waits.
+/// Whether the game may save, and what is detoured. The detours ask from threads of the game, so
+/// nothing here waits.
 #[derive(Debug, Default)]
 pub struct SaveHold {
     is_held: AtomicBool,
-    asked: AtomicU32,
     detoured: AtomicU32,
 }
 
@@ -93,22 +74,20 @@ impl SaveHold {
         if context.argc < 0 || !self.is_held() {
             return false;
         }
-        let save = match way {
+        let is_save = match way {
+            // The game refuses the operations above 1 itself.
             // SAFETY: there is at least one argument.
-            SaveWay::Queue if context.argc >= 1 => match unsafe { *context.args } {
-                operation @ 0..=1 => ScriptSave::Operation(operation),
-                // The game refuses the others itself.
-                _ => return false,
-            },
-            SaveWay::Autosave => ScriptSave::Autosave,
-            SaveWay::Queue | SaveWay::PauseMenu => return false,
+            SaveWay::Queue => context.argc >= 1 && unsafe { *context.args } <= 1,
+            SaveWay::Autosave => true,
+            SaveWay::PauseMenu => false,
         };
-        // "Queued": the scripts drop the answer anyway (ViceHook).
-        // SAFETY: the native returns a cell.
-        unsafe { *context.ret = 1 };
-        self.asked.fetch_or(save.bit(), Ordering::Relaxed);
-        tracing::info!(?save, "a save of the game is held while connected");
-        true
+        if is_save {
+            // "Queued": the scripts drop the answer anyway, and none waits for the save (ViceHook).
+            // SAFETY: the native returns a cell.
+            unsafe { *context.ret = 1 };
+            tracing::info!(?way, "a save of the game is blocked while connected");
+        }
+        is_save
     }
 
     /// For the detour of the function behind the pause menu's Save (`kind` 0) and Load. True when
@@ -119,23 +98,5 @@ impl SaveHold {
             tracing::info!("the pause menu's Save is refused while connected");
         }
         is_refused
-    }
-
-    /// The next save to ask the game for again.
-    pub(crate) fn next_asked(&self) -> Option<ScriptSave> {
-        let asked = self.asked.load(Ordering::Relaxed);
-        ScriptSave::ALL
-            .into_iter()
-            .find(|save| asked & save.bit() != 0)
-    }
-
-    /// The game took `save`.
-    pub(crate) fn made(&self, save: ScriptSave) {
-        self.asked.fetch_and(!save.bit(), Ordering::Relaxed);
-    }
-
-    /// Nothing is asked for again.
-    pub(crate) fn drop_asked(&self) {
-        self.asked.store(0, Ordering::Relaxed);
     }
 }

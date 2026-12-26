@@ -30,7 +30,7 @@ trust.
 
 ## Before you start: copy your saves
 
-The game can save by itself while you are on a server, with the server's place, time and weather in it. SixM holds the
+The game can save by itself while you are on a server, with the server's place, time and weather in it. SixM blocks the
 game's saves while you are connected, but nobody has tried that in the game yet: copy the folder with your saves to
 another place. [Which layers work](players/layers.md) says which layers keep saves of their own. If
 you cannot find the folder, do not go on.

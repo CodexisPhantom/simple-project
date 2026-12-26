@@ -866,7 +866,7 @@ suppressed, and the in-game clock and weather are set from the server's `Environ
 | Ambient traffic | no ambient vehicles spawn; parked vehicles are the server's (§7.6 networking) | `ambient_traffic` | `reference`; nothing removes the existing ones |
 | Wanted level | level is 0 and cannot rise from local simulation | `wanted_level` | `reference` |
 | Story / mission triggers | no story mission, cutscene trigger or phone mission starts from local state | `story_triggers` | `to measure` |
-| Autosave | the game writes no single-player save while connected | `[patterns.pause_menu_save]` and two natives, detoured | `reference`, not run in the game; not on PengVIn |
+| Autosave | the game writes no single-player save while connected | `[patterns.pause_menu_save]` and two natives, detoured | `reference`, not run in the game; not on PengVIn. A blocked save is not made later |
 | Time of day | server `minute_of_day` applied, then local advancement by the server rate | `set_time_of_day` | `reference` |
 | Weather | server weather index applied | `set_weather` + `[weather]` | `reference` |
 
@@ -876,16 +876,18 @@ The calls of the slots that are not `to measure` are copied from ViceHook at f1c
 - `story_triggers`: no native is known to do it. ViceHook's `SET_MISSION_FLAG` had no visible effect
   (`docs/research/peds-blips-mission-flag.md`), and its `flow stop` calls a function of a script program,
   which the invoker cannot do.
-- `autosave`: ViceHook holds the game's saves by detouring the natives its scripts call for them, and the
-  pause menu's Save (`src/trace.cpp`). No call of ours holds a save. **So the game may write its autosave
-  while connected, with what the server set in it.** SixM writes no save and calls no save native.
+- `autosave`: no call holds it. The client detours what the game saves with: the two natives of its scripts
+  and the function behind the pause menu's Save (ViceHook, `src/trace.cpp`). None of it was run in the game,
+  and PengVIn has no detours yet, so there the game may write its autosave with what the server set in it.
+  SixM writes no save and calls no save native.
 
 **Directions of the owner (2026-12-26).**
 
 - *People and traffic:* the streets stay empty, with no setting to turn the game's own ones on: every player
   would see different ones. Later the server makes them, so that everybody sees the same.
-- *Autosave:* two protections. The client holds the game's saves while connected, and the launcher copies the
-  saves before each start, in case the hold misses one. Neither exists yet.
+- *Autosave:* two protections. The client blocks the game's saves while connected, and the launcher copies the
+  saves before each start, in case the block misses one. A blocked save is dropped, not made later: right
+  after leaving, the player still stands at the server's place.
 - *Story missions:* if one starts and cannot be held back, the client ends it, puts the player back where they
   were and says why. The player stays on the server. How to notice and end one is not known yet (open
   question 14).

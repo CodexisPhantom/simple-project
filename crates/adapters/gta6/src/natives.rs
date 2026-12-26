@@ -208,7 +208,14 @@ impl Natives {
     /// From now on every call of the carrier goes to `trampoline`, past the detour that is on its
     /// code: a call of ours is not another tick.
     pub fn skip_detour(&mut self, trampoline: usize) {
-        self.reroute(self.carrier.address, trampoline);
+        let detoured = self.carrier.address;
+        let others = self.handlers.iter_mut().flatten();
+        let slots = self.slots.values_mut().flat_map(Arc::make_mut);
+        for handler in others.chain(slots.map(|step| &mut step.handler)) {
+            if handler.address == detoured {
+                handler.address = trampoline;
+            }
+        }
         self.carrier.address = trampoline;
     }
 
@@ -219,18 +226,6 @@ impl Natives {
             (SaveWay::Queue, code(Native::QueueSavegameOperation)),
             (SaveWay::Autosave, code(Native::FreeRoamAutosave)),
         ]
-    }
-
-    /// From now on what would call the code at `detoured` calls `trampoline`: a call of ours goes
-    /// past our own detour.
-    pub fn reroute(&mut self, detoured: usize, trampoline: usize) {
-        let others = self.handlers.iter_mut().flatten();
-        let slots = self.slots.values_mut().flat_map(Arc::make_mut);
-        for handler in others.chain(slots.map(|step| &mut step.handler)) {
-            if handler.address == detoured {
-                handler.address = trampoline;
-            }
-        }
     }
 
     /// The names of the natives this build does not have.

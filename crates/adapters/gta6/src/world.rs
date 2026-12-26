@@ -22,9 +22,6 @@ use crate::spawn::{SpawnRequest, Spawner};
 const STARS: i32 = 5;
 /// Ticks in which a deleted entity has to be gone (initial).
 const FAREWELL: u64 = 60;
-/// How often a held save is asked for before it is dropped: ten seconds at 60 frames a second, as
-/// ViceHook gives it. The game's scripts ask again.
-const SAVE_TRIES: u32 = 600;
 
 /// The running game. It answers during a tick, on the script thread, and refuses at any other time.
 pub struct Gta6Game<P> {
@@ -60,10 +57,6 @@ pub(crate) struct State<P> {
     tick: u64,
     hold: Hold,
     saves: Arc<SaveHold>,
-    /// The tick in which the world was given back or a held save was asked for.
-    save_tick: u64,
-    /// How often the game did not take the held save that is next.
-    save_tries: u32,
 }
 
 /// What the game is held to, and what it had before. Its scripts give the game their own back now and
@@ -113,8 +106,6 @@ impl<P: Process> Gta6Game<P> {
                 tick: 0,
                 hold: Hold::default(),
                 saves: Arc::default(),
-                save_tick: 0,
-                save_tries: 0,
             }),
         });
         let view = |place| View {
@@ -173,9 +164,7 @@ impl<P: Process> Gta6Game<P> {
     /// How many polls this tick has to do: holding the world, and the spawns with a step.
     pub fn waiting_spawns(&self) -> usize {
         let state = self.shared.state();
-        usize::from(state.hold.is_due || state.hold.is_ending)
-            + usize::from(state.has_save_to_make())
-            + state.spawner.waiting()
+        usize::from(state.hold.is_due || state.hold.is_ending) + state.spawner.waiting()
     }
 
     /// The next of them does it. Holding the world goes first, so that no spawn keeps it waiting.
@@ -185,8 +174,6 @@ impl<P: Process> Gta6Game<P> {
             state.release_world();
         } else if std::mem::take(&mut state.hold.is_due) {
             state.hold_world();
-        } else if state.has_save_to_make() {
-            state.make_held_save();
         } else if let Some((kind, entity)) = state.spawner.step_next(&mut state.invoker) {
             state.entities.add(kind, entity);
         }
@@ -290,38 +277,6 @@ impl<P: Process> State<P> {
         }
         // Only now: a save made before would keep what the server set.
         self.saves.let_go();
-        self.save_tick = self.tick;
-    }
-
-    /// Whether a save that was held is to be asked for in this poll: not before the player is
-    /// back in their own world, and once in a tick.
-    fn has_save_to_make(&self) -> bool {
-        !self.saves.is_held()
-            && self.save_tick < self.tick
-            && self.leaving.is_empty()
-            && self.saves.next_asked().is_some()
-    }
-
-    fn make_held_save(&mut self) {
-        let Some(save) = self.saves.next_asked() else {
-            return;
-        };
-        self.save_tick = self.tick;
-        match self.invoker.ask_for_save(save) {
-            Ok(true) => {
-                tracing::info!(?save, "the save the game asked for is made now");
-                self.saves.made(save);
-                self.save_tries = 0;
-            }
-            refused => {
-                self.save_tries += 1;
-                if self.save_tries >= SAVE_TRIES {
-                    tracing::warn!(?refused, "the game takes no held save: dropped");
-                    self.saves.drop_asked();
-                    self.save_tries = 0;
-                }
-            }
-        }
     }
 
     fn fill_held(&mut self, slot: Slot, values: SlotValues, when: When) {
