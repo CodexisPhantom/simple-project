@@ -44,7 +44,7 @@ consume it.**
 - `data/layers/<layer-id>.toml` is the single declaration of a layer: executable names, mods
   folders in loader order, install folder, data folders, environment switches, fingerprint evidence,
   start arguments, capability flags (`mods_loader`, `host_name_window`, `asi_handover`,
-  `frame_generation_backends`).
+  `frame_generation_backends`), and where the saves are (§9.5).
 - `crates/adapters/layers/` (package `sixm-layers`) owns the schema, the resolution of those folders
   against a real environment, and the layer-facing operations the launcher needs (install, shadow
   scan, manifest verify, launch and status files, diagnostics zip). `sixm-host` depends on the same
@@ -764,6 +764,30 @@ Failure cases and what the user sees:
 | Another key than the list has for the server | end the game, show both keys |
 | Server refuses the protocol version | show the server's reason and the two versions; link the channel setting |
 | URI with a malformed address | refuse before spawning, keep the window open |
+
+### 9.5 Copies of the saves
+
+Owner, 2026-12-26: the client holds the saves of a player on a server, and the launcher copies them before each
+start, in case the hold misses one (on PengVIn the client holds none yet, so there the copy is all there is).
+
+- **Only this game.** The saves are in `<data folder>/<title id>/saves`; the title id is `Game/TitleId` of
+  `MicrosoftGame.config` in the game folder. Saves of other games beside them are never read or written.
+- **The data folder** is what `[saves]` of the layer profile names: the variable that the start hands to the layer
+  (so also a folder the player moved), for a script under Proton what its `--print-env` says, for PengVIn `paths.saves`
+  of its `config.toml`. A config that cannot be read means "not known". A layer without `saves` has no copies and
+  Settings says so: nothing is guessed. Read in the sources of Clancy, VIctory Bogdy, Kelvaroq and PengVIn on
+  2026-12-26; nothing was run.
+- **A copy** goes to `saves/<layer>/<number>/` in the data folder of the launcher, with `copy.json` (layer, folder,
+  title id, time, digest), written under another name and renamed when whole. None when the newest one of that folder
+  has the same files. Files that change meanwhile: once more, then the player is told. Links inside the folder are not
+  followed. Ten stay.
+- **Putting back** asks first, goes to the folder the copy came from (and says so if the layer keeps its saves
+  elsewhere now), copies the present saves, and swaps the folder in one rename. Not while the game runs, and not over a
+  folder that holds a link.
+- For a layer without `saves` no question comes at a start. The screen where the layer is chosen and the steps of a
+  start say in one line that its saves are not copied.
+- A missing or empty folder is a new player: no question. Anything that keeps a copy from being made is said before the
+  start, with **Start anyway**.
 
 ## 10. Log and crash-dump export
 

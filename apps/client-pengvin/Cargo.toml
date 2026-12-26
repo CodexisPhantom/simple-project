@@ -18,9 +18,11 @@ sixm-host = { path = "../../crates/adapters/host", version = "0.1.0", default-fe
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
 libloading = { workspace = true }
+semver = { workspace = true }
 sixm-game-api = { path = "../../crates/core/game-api", version = "0.1.0" }
 sixm-gta6 = { path = "../../crates/adapters/gta6", version = "0.1.0" }
 sixm-layers = { path = "../../crates/adapters/layers", version = "0.1.0" }
+sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 
 [lints]
 workspace = true

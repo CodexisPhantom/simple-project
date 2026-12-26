@@ -90,6 +90,10 @@ export component Setup inherits Page {
                 value: root.layer.mods-folder;
             }
         }
+        if root.layer.keeps-no-copies: Quiet {
+            text: @tr("SixM does not know where this layer keeps your saves, so it copies none. Copy them yourself.");
+            wrap: word-wrap;
+        }
     }
 
     if root.layer.state == LayerState.none || root.layer.state == LayerState.searching: Words {

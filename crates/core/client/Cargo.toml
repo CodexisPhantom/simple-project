@@ -8,8 +8,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+bitcode = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["io-util"] }
 tracing = { workspace = true }
 
 sixm-common = { path = "../common", version = "0.1.0" }

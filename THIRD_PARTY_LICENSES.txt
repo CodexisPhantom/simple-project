@@ -1,7 +1,7 @@
 Licenses of the software in SixM
 
 SixM is under the PolyForm Noncommercial License 1.0.0, in the file LICENSE. Its programs
-(sixm-server, sixm-client, sixm-client-pengvin, sixm-launcher, sixm-central) also contain the software below, each under its own
+(sixm-server, sixm-client, sixm-client-pengvin, sixm-net-helper, sixm-launcher, sixm-central) also contain the software below, each under its own
 license. Slint is used under its Royalty-free License 2.0.
 
 Made by `cargo xtask licenses`. Do not edit.

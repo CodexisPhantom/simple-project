@@ -1,7 +1,7 @@
 //! Loading a package from a directory and resolving its file list.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use camino::{Utf8Path, Utf8PathBuf};
 
@@ -11,7 +11,7 @@ use crate::manifest::{MAX_MANIFEST_BYTES, Manifest};
 use crate::transfer::Advert;
 
 use super::digest::{self, Entry, MANIFEST_ENTRY_PATH};
-use super::{PackageRoot, ResourcePackage};
+use super::{PackageFile, PackageRoot, ResourcePackage};
 
 /// Load a package from a directory using the default caps ([`Config::default`]).
 pub fn load_dir(root: &Path) -> Result<ResourcePackage> {
@@ -72,13 +72,17 @@ pub fn load_dir_with_config(root: &Path, config: &Config) -> Result<ResourcePack
     )
 }
 
-/// The part of a package that a client has in the folder `root`. Every file has to be the one of
-/// `advert`, and the manifest has to name exactly those.
-pub(crate) fn load_client(root: &Path, advert: &Advert) -> Result<ResourcePackage> {
+/// A client's part of a package as it is in a folder: the folder, the manifest and its bytes, and
+/// the other files.
+type Read = (PathBuf, Manifest, Vec<u8>, Vec<PackageFile>);
+
+/// Reads the folder `root`, which has to hold `entries`: the manifest, and exactly the files it
+/// names for a client, each as its entry has it.
+pub(crate) fn read_client(root: &Path, entries: &[PackageFile]) -> Result<Read> {
     let mut manifest_raw = Vec::new();
-    let mut files = Vec::with_capacity(advert.files.len());
+    let mut files = Vec::with_capacity(entries.len());
     let root = std::fs::canonicalize(root)?;
-    for entry in &advert.files {
+    for entry in entries {
         let bytes = digest::read_again(&root, entry)?;
         if entry.path == MANIFEST_ENTRY_PATH {
             manifest_raw = bytes;
@@ -87,6 +91,19 @@ pub(crate) fn load_client(root: &Path, advert: &Advert) -> Result<ResourcePackag
         }
     }
     let manifest = Manifest::parse_bytes(&manifest_raw)?;
+    if manifest.client_paths() != files.iter().map(|file| file.path.as_path()).collect() {
+        return Err(Error::Manifest {
+            key: "files".to_owned(),
+            reason: "they are not those that were advertised".to_owned(),
+        });
+    }
+    Ok((root, manifest, manifest_raw, files))
+}
+
+/// The part of a package that a client has in the folder `root`. Every file has to be the one of
+/// `advert`, and the manifest has to name exactly those.
+pub(crate) fn load_client(root: &Path, advert: &Advert) -> Result<ResourcePackage> {
+    let (root, manifest, manifest_raw, files) = read_client(root, &advert.files)?;
     let invalid = |key: &str, reason: &str| Error::Manifest {
         key: key.to_owned(),
         reason: reason.to_owned(),
@@ -94,11 +111,7 @@ pub(crate) fn load_client(root: &Path, advert: &Advert) -> Result<ResourcePackag
     if (&manifest.name, &manifest.version) != (&advert.name, &advert.version) {
         return Err(invalid("name", "it is another package than advertised"));
     }
-    let of_client = manifest.client_paths();
-    if of_client != files.iter().map(|file| file.path.as_path()).collect() {
-        return Err(invalid("files", "they are not those that were advertised"));
-    }
-    if manifest.declared_paths().len() - of_client.len() != advert.withheld.len() {
+    if manifest.declared_paths().len() - files.len() != advert.withheld.len() {
         return Err(invalid(
             "server_scripts",
             "it has other files than advertised",

@@ -20,6 +20,8 @@ export struct Layer {
     root: string,
     mods-folder: string,
     source: string,
+    // Nobody has read where it keeps the saves, so SixM copies none.
+    keeps-no-copies: bool,
 }
 
 export struct Candidate {
@@ -170,10 +172,25 @@ export struct Waits {
     account: bool,
     // Sends them a report of a server.
     reporting-server: bool,
+    // Looks for the saves of the game, or puts a copy back.
+    saves: bool,
+}
+
+export struct SaveCopy {
+    name: string,
+    when: string,
+}
+
+// The copies of the saves of the chosen layer, the newest first.
+export struct SavesView {
+    is-shown: bool,
+    // Somebody has read where the layer keeps them.
+    is-known: bool,
+    copies: [SaveCopy],
 }
 
 // What has just happened, where nothing else shows it.
-export enum Notice { none, copied, game-saved, copy-removed, taken-away, up-to-date, update-there, updated, mod-switched-on, mod-list-unread }
+export enum Notice { none, copied, game-saved, copy-removed, taken-away, up-to-date, update-there, updated, mod-switched-on, mod-list-unread, saves-put-back }
 
 // How a version stands next to the one it should be.
 export enum Verdict {
@@ -275,6 +292,9 @@ export enum Problem {
     launch-too-old,
     mod-file,
     no-client-offered,
+    // The saves of the game could not be copied before a start, or not put back.
+    no-saves,
+    saves-not-put-back,
 }
 
 export struct Trouble {
@@ -287,7 +307,9 @@ export struct Trouble {
 
 export enum Question { none, channel, remove-copy, take-away, link, restart, launcher, trust, send-report,
     // The same with a crash dump in it.
-    send-dump }
+    send-dump,
+    // A copy of the saves, into the folder of the layer or where else it came from.
+    put-back, put-back-elsewhere }
 
 export struct Ask {
     question: Question,

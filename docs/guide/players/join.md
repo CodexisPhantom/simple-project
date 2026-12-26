@@ -46,7 +46,8 @@ When a server puts you far from where you are, as at the join, SixM holds you in
 loaded, 30 seconds at most. This was not tried in the game yet.
 
 SixM blocks the game's saves while you are connected, but not with PengVIn yet, and the game's story can still start.
-None of this was tried in the game yet, so **make a copy of your saves before you join a server**.
+None of this was tried in the game yet. The launcher [copies your saves](settings.md#saves) before a start, for the
+layers it knows that about; for another one, **make a copy of your saves before you join a server**.
 
 ## Your name as a guest
 
