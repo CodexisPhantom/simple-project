@@ -5,7 +5,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::detect::{Detection, UnknownReason, detect};
@@ -69,6 +69,10 @@ pub fn scan(roots: &[PathBuf], env: &Environment, limits: ScanLimits) -> Scan {
                 reason: UnknownReason::NoExecutable,
                 ..
             } => {}
+            // The `bin` of a layer that is listed: its program has the name of one that another layer
+            // has in its root.
+            Detection::Unknown { .. }
+                if folder.parent().is_some_and(|it| is_listed(&layers, it)) => {}
             found => layers.push(found),
         }
         if depth == limits.depth {
@@ -88,4 +92,12 @@ pub fn scan(roots: &[PathBuf], env: &Environment, limits: ScanLimits) -> Scan {
         }
     }
     Scan { layers, complete }
+}
+
+fn is_listed(layers: &[Detection], folder: &Path) -> bool {
+    layers.iter().any(|it| match it {
+        Detection::Identified { root, .. }
+        | Detection::Ambiguous { root, .. }
+        | Detection::Unknown { root, .. } => root == folder,
+    })
 }

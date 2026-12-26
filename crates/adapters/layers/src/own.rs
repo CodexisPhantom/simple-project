@@ -37,6 +37,7 @@ pub(crate) fn chosen(
         LayerId::Clancy => clancy(root)?,
         LayerId::Kelvaroq => kelvaroq(game_exe, env)?,
         LayerId::VictoryBogdy => victory_bogdy(env)?,
+        LayerId::LarpMoreBetter => larp_more_better(root)?,
         _ => return Ok(Chosen::default()),
     };
     match (id, game) {
@@ -84,6 +85,38 @@ fn clancy(root: &Path) -> Result<Chosen> {
         };
         if !value.is_empty() {
             chosen.variables.push((variable, root.join(value).into()));
+        }
+    }
+    Ok(chosen)
+}
+
+/// `lmb.toml` of Larp More Better, which its program reads by itself once it is told where. Only the
+/// folders that a start names have to come from here: a variable that is set wins over the file.
+fn larp_more_better(root: &Path) -> Result<Chosen> {
+    const FOLDERS: [&str; 5] = [
+        "LARP_DATA_DIR",
+        "LARP_STREAMLINE_DIR",
+        "LARP_DLSS_PATH",
+        "LARP_FSR_PATH",
+        "LARP_XESS_PATH",
+    ];
+    let mut chosen = Chosen::default();
+    let file = root.join("lmb.toml");
+    let Some(text) = read(&file)? else {
+        return Ok(chosen);
+    };
+    let settings: toml::Table = toml::from_str(&text).map_err(|error| Error::File {
+        path: file.clone(),
+        source: io::Error::new(io::ErrorKind::InvalidData, error),
+    })?;
+    chosen.variables.push(("LARP_CONFIG", file.into()));
+    let overrides = settings.get("overrides").and_then(toml::Value::as_table);
+    for (name, value) in overrides.into_iter().flatten() {
+        let named = |it: &&&str| it.eq_ignore_ascii_case(name.trim());
+        if let (Some(name), Some(value)) = (FOLDERS.iter().find(named), value.as_str())
+            && !value.is_empty()
+        {
+            chosen.variables.push((name, root.join(value).into()));
         }
     }
     Ok(chosen)

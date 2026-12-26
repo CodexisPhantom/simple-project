@@ -421,6 +421,38 @@ mod tests {
     }
 
     #[test]
+    fn larp_more_better_starts_the_program_it_made() {
+        let id = LayerId::LarpMoreBetter;
+        let (start, root) = start(id);
+        assert!(start.args.is_empty());
+        assert_eq!(
+            (start.exe.clone(), start.cwd.clone()),
+            (root.join("larp.exe"), root.clone())
+        );
+        let folder = |name: &str| of(&start, name).map(PathBuf::from);
+        assert_eq!(folder("LARP_DATA_DIR"), Some(root.join("data")));
+        assert_eq!(folder("LARP_FSR_PATH"), Some(root.join("bin/fsr")));
+        // Its launcher was never opened, so it has no settings to name.
+        assert_eq!(folder("LARP_CONFIG"), None);
+
+        let file = root.join("lmb.toml");
+        let settings =
+            "[overrides]\nlarp_data_dir = \"mine\"\nLARP_HDR = \"1\"\nLARP_XESS_PATH = \"\"\n";
+        fs::write(&file, settings).expect("a file");
+        let game = Path::new("the game.exe");
+        let start = started(id, &root, game, &env(&[]));
+        let folder = |name: &str| of(&start, name).map(PathBuf::from);
+        assert_eq!(folder("LARP_CONFIG"), Some(file.clone()));
+        assert_eq!(folder("LARP_DATA_DIR"), Some(root.join("mine")));
+        assert_eq!(folder("LARP_XESS_PATH"), Some(root.join("bin/xess")));
+        assert_eq!(folder("LARP_HDR"), None, "the program reads it itself");
+
+        fs::write(&file, "[overrides").expect("a file");
+        let broken = Start::new(profile(id), &root, game, &env(&[]));
+        assert!(matches!(broken, Err(Error::File { .. })));
+    }
+
+    #[test]
     fn only_the_documented_value_switches_mods_off() {
         let profile = profile(LayerId::Larp);
         let mut env = Environment::new("", '\\');

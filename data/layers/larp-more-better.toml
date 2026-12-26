@@ -1,0 +1,51 @@
+# Larp More Better 0.9.0 (larp-more-better/larp-more-better). Read in its sources and release files on
+# 2026-12-26; nothing was run, so what only a start of the game shows is to measure.
+schema = 1
+id = "larp-more-better"
+display_name = "Larp More Better"
+source = "https://github.com/larp-more-better/larp-more-better"
+# The saves are in <data folder>/<title id>/saves.
+saves = { variable = "LARP_DATA_DIR" }
+
+[executables]
+# Not in the release: the setup of the layer makes it out of the game. Before that there is nothing
+# to start. The releases before 0.9.0 have another bin/larp.exe, which is not this one.
+names = ["larp.exe"]
+process_names = ["larp.exe"]
+dirs = [""]
+
+[fingerprint]
+version_resource = "to measure"
+# Written beside the program by the same setup.
+files_any = ["larp-manifest.json"]
+
+[mods]
+# Those of larp, seen from a program that is in the root.
+folders = [
+  { kind = "exe_dir_parent", suffix = "mods" },
+  { kind = "exe_dir", suffix = "mods" },
+  { kind = "local_appdata", suffix = "larp/mods" },
+]
+install_folder = { kind = "local_appdata", suffix = "larp/mods" }
+disable_env = { name = "LARP_NO_MODS", value = "1" }
+loader_log = "larp-startup.log"
+
+[start]
+# The program is the game. It knows the folder of the original from larp-game-dir.txt.
+args = []
+cwd = "root"
+
+# What its launcher sets; without them the saves go elsewhere and the upscalers are not found.
+[start.env]
+LARP_DATA_DIR = { kind = "root", suffix = "data" }
+LARP_STREAMLINE_DIR = { kind = "root", suffix = "bin/streamline" }
+LARP_DLSS_PATH = { kind = "root", suffix = "bin/streamline" }
+LARP_FSR_PATH = { kind = "root", suffix = "bin/fsr" }
+LARP_XESS_PATH = { kind = "root", suffix = "bin/xess" }
+
+[capabilities]
+mods_loader = true
+host_name_window = true
+
+[support]
+state = "supported"
