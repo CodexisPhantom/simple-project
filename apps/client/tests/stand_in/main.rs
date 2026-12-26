@@ -114,7 +114,8 @@ fn spread(path: &[[f32; 3]]) -> f32 {
         .fold(0.0, f32::max)
 }
 
-fn start_server(folder: &Path, server: &Path, port: u16) -> Running {
+/// Starts the server, and gives its fingerprint too.
+fn start_server(folder: &Path, server: &Path, port: u16) -> (Running, String) {
     let [x, y, z] = SPAWN;
     let config = format!(
         "[net]\nbind = \"127.0.0.1:{port}\"\nrequire_same_build = false\n\
@@ -137,10 +138,11 @@ fn start_server(folder: &Path, server: &Path, port: u16) -> Running {
     let server = Running(server);
     let mut lines = output.lines();
     let first = lines.next().expect("a line").expect("text");
-    assert!(first.starts_with("server fingerprint: sha256:"), "{first}");
+    let fingerprint = first.strip_prefix("server fingerprint: sha256:");
+    let fingerprint = fingerprint.unwrap_or_else(|| panic!("{first}")).to_owned();
     // Or its output fills up and it waits.
     thread::spawn(move || lines.for_each(drop));
-    server
+    (server, fingerprint)
 }
 
 #[test]
@@ -168,9 +170,12 @@ fn the_client_in_a_stand_in_game_joins_and_sees_another_player() {
     // The socket has to be gone before the server takes its port.
     let free = UdpSocket::bind("127.0.0.1:0").and_then(|it| it.local_addr());
     let port = free.expect("a port").port();
-    let _server = start_server(dir, &server, port);
+    let (_server, fingerprint) = start_server(dir, &server, port);
 
-    // As the launcher does.
+    // As the launcher does, after the player confirmed the new server.
+    let known = format!("127.0.0.1 {port} {fingerprint} 0\n");
+    fs::create_dir_all(dir.join("SixM")).expect("a folder");
+    fs::write(dir.join("SixM").join("servers.txt"), known).expect("the known servers");
     let launch = LaunchRequest::new(
         format!("127.0.0.1:{port}").parse().expect("an address"),
         ConnectOrigin::Field,
