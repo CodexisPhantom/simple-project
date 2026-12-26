@@ -16,10 +16,11 @@ sixm-layers = { version = "0.1.0", path = "../crates/adapters/layers" }
 sixm-resources = { version = "0.1.0", path = "../crates/core/resources" }
 sixm-security = { version = "0.1.0", path = "../crates/core/security" }
 sixm-telemetry = { version = "0.1.0", path = "../crates/core/telemetry" }
+sixm-ui-cef = { version = "0.1.0", path = "../crates/adapters/ui-cef" }
 time = { workspace = true, features = ["formatting"] }
 toml = { workspace = true, features = ["display"] }
 wit-parser = { workspace = true }
-zip = { workspace = true }
+zip = { workspace = true, features = ["xz"] }
 
 [dev-dependencies]
 # The launcher side, which unpacks the browser bundle of a release.

@@ -31,7 +31,7 @@ manifest over them.
 | File | What it is | In the manifest |
 |---|---|---|
 | `sixm-client-<version>.dll` | the client for Windows | `[client]` |
-| `sixm-cef-<CEF version>.zip` | the browser bundle for Windows: the CEF of `data/cef.toml` and our helper | `[cef]` |
+| `sixm-cef-<CEF version>+<protocol>.zip` | the browser bundle for Windows: the CEF of `data/cef.toml` and our helper, each file packed with xz (about 140 MB; packing it takes two minutes) | `[cef]` |
 | `sixm-launcher-<version>-windows-x64.exe` | the launcher for Windows | `[launcher]` |
 | `sixm-launcher-<version>-linux-x64` | the launcher for Linux, which replaces an installed one | `[launcher]` |
 | `sixm-launcher-<version>-linux-x64.tar.gz` | the download for a new player on Linux | no |
@@ -41,8 +41,11 @@ The signing job adds `manifest.toml`, `manifest.toml.sig`, `SHA256SUMS`, `depend
 
 Not built yet: the client for PengVIn (its helper is still missing) and the browser bundle for Linux.
 
-The browser bundle has the version of CEF alone. A release with a new helper and the same CEF has a bundle
-under the same name, which a launcher that has the old one does not fetch again.
+A player who has the browser bundle keeps it until its version changes: a new CEF, or a new `PROTOCOL` in
+`crates/adapters/ui-cef/src/wire.rs`. A helper that changed for another reason, such as a security fix, reaches
+them only if that number was raised.
+
+The update server has to serve a `+` in a file name as it is written.
 
 The library of the helper (`sixm-ui-helper.dll`) and CEF's `bootstrap.exe`, which is `sixm-ui-helper.exe` in
 the bundle, are both **unsigned**. CEF starts nothing when only one of the two is signed, and

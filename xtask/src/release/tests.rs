@@ -1,4 +1,5 @@
 use sixm_layers::cef;
+use sixm_ui_cef::wire::PROTOCOL;
 
 use super::*;
 
@@ -168,12 +169,18 @@ fn the_launcher_takes_the_files_of_this_release_build() {
     let manifest = Manifest::parse(text.expect("a manifest").as_bytes()).expect("a manifest");
     assert_eq!(manifest.launcher.platform.len(), 2);
     let cef = manifest.cef.expect("a browser bundle");
+    assert_eq!(cef.version.build.as_str(), PROTOCOL.to_string());
     let into = release.folder.join("cef");
     let own = Version::parse(env!("CARGO_PKG_VERSION")).expect("a version");
+    let started = std::time::Instant::now();
     cef::install(&files.join(&cef.file), &cef, &own, &into).expect("installed");
+    println!("unpacked {} bytes in {:?}", cef.size, started.elapsed());
     assert!(cef::is_whole(&into, &cef.version));
     for needed in ["libcef.dll", "sixm-ui-helper.exe", "sixm-ui-helper.dll"] {
-        assert!(into.join(cef.version.to_string()).join(needed).is_file(), "{needed}");
+        assert!(
+            into.join(cef.version.to_string()).join(needed).is_file(),
+            "{needed}"
+        );
     }
 }
 

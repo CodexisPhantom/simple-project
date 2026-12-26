@@ -12,13 +12,14 @@ use std::time::SystemTime;
 
 use common::Folder;
 use semver::Version;
-use server::{Server, anchor, archive, release, root};
+use server::{Server, anchor, archive, archive_with, release, root};
 use sixm_layers::ClientFiles;
 use sixm_layers::cef::{self, CefState, CefStatus};
 use sixm_layers::install::install;
 use sixm_layers::manifest::{Accepted, Artifact, ManifestError, Request};
 use sixm_layers::update::{Present, Step, download, fetch_manifest, plan_update};
 use sixm_layers::{Channel, Download, Error, FileDigest, InstallPlan, Manifest, ModsFolders};
+use zip::CompressionMethod;
 
 static OWN: Version = Version::new(0, 1, 0);
 const CLIENT: &[u8] = b"a client from the server";
@@ -285,6 +286,24 @@ fn plan_lists_launcher_client_cef_in_order() {
     assert_eq!(plan_update(&present, &manifest, &OWN), [Step::Client]);
 }
 
+/// The same CEF with a helper that speaks another protocol is another bundle.
+#[test]
+fn a_bundle_for_another_protocol_is_fetched_with_the_client() {
+    let server = Server::offering(1, ("0.2.0", CLIENT), Some(("133.0.0+4", b"a bundle")));
+    let (manifest, _) = fetch(&server, None).expect("accepted");
+    let mut present = Present {
+        cef: Some(Version::parse("133.0.0+3").expect("a version")),
+        needs_cef: true,
+        ..Present::default()
+    };
+    assert_eq!(
+        plan_update(&present, &manifest, &OWN),
+        [Step::Client, Step::Cef]
+    );
+    present.cef = manifest.cef.as_ref().map(|it| it.version.clone());
+    assert_eq!(plan_update(&present, &manifest, &OWN), [Step::Client]);
+}
+
 #[test]
 fn equal_versions_plan_nothing() {
     let server = Server::offering(1, ("0.2.0", CLIENT), Some(("133.0.0", b"a bundle")));
@@ -343,15 +362,15 @@ fn cef_bundle_installs_from_the_manifest() {
     ];
     let (old, artifact) = bundle(&folder, "132.0.0", &archive(&files));
     cef::install(&old, &artifact, &OWN, &root).expect("installed");
-    let version = Version::parse("133.0.0-sixm.1").expect("a version");
-    let (new, artifact) = bundle(&folder, "133.0.0-sixm.1", &archive(&files));
+    let version = Version::parse("133.0.0+3").expect("a version");
+    let (new, artifact) = bundle(&folder, "133.0.0+3", &archive(&files));
     let place = cef::install(&new, &artifact, &OWN, &root).expect("installed");
 
-    assert_eq!(place, root.join("133.0.0-sixm.1"));
-    assert_eq!(names(&root), ["132.0.0", "133.0.0-sixm.1"]);
+    assert_eq!(place, root.join("133.0.0+3"));
+    assert_eq!(names(&root), ["132.0.0", "133.0.0+3"]);
     let receipt = fs::read_to_string(place.join("version.txt")).expect("a receipt");
     let expected = format!(
-        "cef-version 133.0.0-sixm.1\nsha256:{} libcef.dll\nsha256:{} locales/en-US.pak\n\
+        "cef-version 133.0.0+3\nsha256:{} libcef.dll\nsha256:{} locales/en-US.pak\n\
          sixm-build 0.1.0\n",
         FileDigest::of(b"the browser"),
         FileDigest::of(b"its words")
@@ -365,20 +384,26 @@ fn cef_bundle_installs_from_the_manifest() {
         assert!(!cef::is_whole(&root, &version), "{file}");
         cef::install(&new, &artifact, &OWN, &root).expect("repaired");
         assert!(cef::is_whole(&root, &version), "{file}");
-        assert_eq!(names(&root), ["132.0.0", "133.0.0-sixm.1"]);
+        assert_eq!(names(&root), ["132.0.0", "133.0.0+3"]);
     }
     cef::remove_others(&root, Some(&version));
-    assert_eq!(names(&root), ["133.0.0-sixm.1"]);
+    assert_eq!(names(&root), ["133.0.0+3"]);
     cef::remove_others(&root, None);
     assert_eq!(names(&root), [""; 0]);
 }
 
 #[test]
 fn hostile_archive_paths_are_refused() {
+    for method in [CompressionMethod::DEFLATE, CompressionMethod::XZ] {
+        refuses_hostile_paths(method);
+    }
+}
+
+fn refuses_hostile_paths(method: CompressionMethod) {
     let folder = Folder::new();
     let root = folder.0.join("cef");
     let good: &[(&str, &[u8])] = &[("libcef.dll", b"the browser")];
-    let (path, artifact) = bundle(&folder, "133.0.0", &archive(good));
+    let (path, artifact) = bundle(&folder, "133.0.0", &archive_with(method, good));
     cef::install(&path, &artifact, &OWN, &root).expect("installed");
     let zeros = vec![0; 1 << 20];
     let hostile: [(&str, &[u8]); 9] = [
@@ -393,7 +418,7 @@ fn hostile_archive_paths_are_refused() {
         ("zeros.pak", &zeros),
     ];
     for (name, bytes) in hostile {
-        let bytes = archive(&[("libcef.dll", b"another browser"), (name, bytes)]);
+        let bytes = archive_with(method, &[("libcef.dll", b"another browser"), (name, bytes)]);
         let (path, artifact) = bundle(&folder, "133.0.0", &bytes);
         let refused = cef::install(&path, &artifact, &OWN, &root).expect_err(name);
         let text = refused.to_string();
@@ -406,6 +431,71 @@ fn hostile_archive_paths_are_refused() {
     }
     let names = names(&folder.0);
     assert_eq!(names, ["cef", "updates"], "nothing outside");
+}
+
+/// The browser bundle is packed with xz.
+#[test]
+fn a_damaged_xz_stream_changes_nothing() {
+    let folder = Folder::new();
+    let root = folder.0.join("cef");
+    // Noise, which stays large when packed: the stream is long enough to damage in the middle.
+    let mut seed = 1_u32;
+    let library: Vec<u8> = (0..100_000)
+        .flat_map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed.to_le_bytes()
+        })
+        .collect();
+    let good = archive_with(CompressionMethod::XZ, &[("libcef.dll", &library)]);
+    let (path, artifact) = bundle(&folder, "133.0.0", &good);
+    cef::install(&path, &artifact, &OWN, &root).expect("installed");
+    let kept = root.join("133.0.0").join("libcef.dll");
+    assert_eq!(fs::read(&kept).expect("unpacked"), library);
+
+    // Where the stream starts in the zip.
+    let start = good
+        .windows(6)
+        .position(|it| it == b"\xfd7zXZ\0")
+        .expect("xz");
+    let mut flipped = good.clone();
+    flipped[start + 200] ^= 1;
+    // Cut off: the directory of the zip says that the entry ends in the middle of the stream.
+    let mut cut = good.clone();
+    let entry = good
+        .windows(4)
+        .position(|it| it == b"PK\x01\x02")
+        .expect("its row");
+    cut[entry + 20..entry + 24].copy_from_slice(&1000_u32.to_le_bytes());
+    // A dictionary of 4 GiB, with the checksum of the block header made right again.
+    let mut greedy = good.clone();
+    let header = start + 12;
+    let length = (usize::from(greedy[header]) + 1) * 4;
+    assert_eq!(greedy[header + 2], 0x21, "LZMA2");
+    greedy[header + 4] = 40;
+    let checksum = crc32(&greedy[header..header + length - 4]);
+    greedy[header + length - 4..header + length].copy_from_slice(&checksum.to_le_bytes());
+
+    for (name, bytes) in [("flipped", flipped), ("cut", cut), ("greedy", greedy)] {
+        let (path, artifact) = bundle(&folder, "133.0.0", &bytes);
+        let refused = cef::install(&path, &artifact, &OWN, &root).expect_err(name);
+        if name == "greedy" {
+            let why = format!("{refused:?}");
+            assert!(why.contains("mem_limit"), "{why}");
+        }
+        assert_eq!(names(&root), ["133.0.0"], "{name}");
+        assert_eq!(fs::read(&kept).expect("still there"), library, "{name}");
+    }
+}
+
+/// CRC-32 as xz has it.
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1))
+        })
+    })
 }
 
 #[test]
