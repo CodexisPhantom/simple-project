@@ -186,6 +186,8 @@ pub enum Error {
     StaleLaunch {
         /// Distance between its date and now.
         age: Duration,
+        /// Which launch it was.
+        nonce: Uuid,
     },
     /// The launch file names no valid server.
     #[error("invalid server address: {0}")]

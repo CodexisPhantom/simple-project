@@ -2,6 +2,8 @@
 //! `pengvin_mod.h` (ABI 1.8), Copyright (c) 2026 PengVIn contributors. The license is in
 //! `licenses/other/pengvin-mod.txt`. A table we do not use is room of its size.
 
+use std::ffi::c_char;
+
 /// Borrowed UTF-8, without a NUL at its end.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -52,7 +54,54 @@ pub struct HostApi {
     pub unused_after_memory: [usize; 50],
     /// The folder of the mod.
     pub mod_dir: Utf8,
+    /// What lies between, ABI 1.1 to 1.3 and the screens of 1.4.
+    pub unused_before_programs: [usize; 60],
+    /// ABI 1.4.
+    pub programs: ProgramsApi,
 }
+
+/// `pengvin_programs_api_t`: programs that PengVIn starts for a mod. They end by themselves.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ProgramsApi {
+    pub ctx: usize,
+    /// 0, or an errno.
+    pub run: unsafe extern "C" fn(
+        ctx: usize,
+        run: *const ProgramRun,
+        started: *mut ProgramStarted,
+    ) -> i32,
+}
+
+/// `pengvin_program_run_t`.
+#[repr(C)]
+pub struct ProgramRun {
+    pub size: u32,
+    pub argc: u32,
+    /// The program, then its arguments.
+    pub argv: *const *const c_char,
+    /// The program's input, lent for the call, or -1.
+    pub input: i32,
+    /// Outputs past its errors.
+    pub extra: u32,
+    /// [`PROGRAM_NETWORK`], or 0.
+    pub flags: u32,
+}
+
+/// `pengvin_program_started_t`. The descriptors are the caller's to close.
+#[repr(C)]
+pub struct ProgramStarted {
+    /// Set by the caller.
+    pub size: u32,
+    pub pid: u32,
+    pub output: i32,
+    pub errors: i32,
+    pub extra: [i32; 8],
+}
+
+/// The program is not cut off from the network, as the game is. Only for a mod whose `mod.toml` says
+/// `network = true`.
+pub const PROGRAM_NETWORK: u32 = 1;
 
 /// `pengvin_memory_api_t`.
 #[repr(C)]
@@ -117,10 +166,29 @@ mod tests {
                 offset_of!(HostApi, ctx),
                 offset_of!(HostApi, log),
                 offset_of!(HostApi, memory),
+            ),
+            (0, 4, 8, 16, 20, 24, 40, 56, 64, 248)
+        );
+        assert_eq!(
+            (
                 offset_of!(HostApi, mod_dir),
+                offset_of!(HostApi, programs),
                 size_of::<HostApi>(),
             ),
-            (0, 4, 8, 16, 20, 24, 40, 56, 64, 248, 704, 720)
+            (704, 1200, 1216)
+        );
+        assert_eq!(
+            (
+                size_of::<ProgramsApi>(),
+                size_of::<ProgramRun>(),
+                offset_of!(ProgramRun, argv),
+                offset_of!(ProgramRun, input),
+                offset_of!(ProgramRun, flags),
+                size_of::<ProgramStarted>(),
+                offset_of!(ProgramStarted, output),
+                offset_of!(ProgramStarted, extra),
+            ),
+            (16, 32, 8, 16, 24, 48, 8, 16)
         );
         assert_eq!(
             (

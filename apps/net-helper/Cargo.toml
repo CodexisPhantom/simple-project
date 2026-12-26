@@ -1,0 +1,17 @@
+[package]
+name = "sixm-net-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[target.'cfg(unix)'.dependencies]
+sixm-client-core = { path = "../../crates/core/client", version = "0.1.0" }
+sixm-common = { path = "../../crates/core/common", version = "0.1.0" }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true
