@@ -465,6 +465,11 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     init_spike_overlay().expect("started");
     let source = Arc::new(Source::default());
     attach_frame_source(source.clone()).expect("the first source");
+    // The swap chain was there before the source, which hears its size all the same.
+    assert_eq!(
+        *source.sizes.lock().expect("sizes"),
+        [PixelSize::new(640, 480)]
+    );
     let reads = Arc::new(Reads::default());
     let cost = FrameCost::register(&Registry::new(), reads.clone()).expect("registered");
     let cost = Arc::new(cost);
@@ -499,7 +504,7 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     // SAFETY: nothing holds a back buffer.
     unsafe { chain.ResizeBuffers(2, 320, 240, format, DXGI_SWAP_CHAIN_FLAG(0)) }.expect("resized");
     assert_eq!(
-        *source.sizes.lock().expect("sizes"),
+        source.sizes.lock().expect("sizes")[1..],
         [PixelSize::new(320, 240)]
     );
     assert!(lock(&state).stale);
@@ -527,7 +532,7 @@ fn the_original_is_called_on_every_path_and_a_dead_swap_chain_is_let_go() {
     }
     .expect("resized");
     drop(chain3);
-    assert_eq!(source.sizes.lock().expect("sizes").len(), 2);
+    assert_eq!(source.sizes.lock().expect("sizes").len(), 3);
     present(&chain);
 
     // What is drawn, read before it is presented.

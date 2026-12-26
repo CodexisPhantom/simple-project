@@ -6,7 +6,7 @@ use sixm_telemetry::MonotonicUs;
 use sixm_ui::{
     AlphaMode, CallbackError, CallbackName, CefInstallInfo, CompositeFrame, CssRect, CssSize,
     Error, MockBackend, PageDescriptor, PageFailure, PageId, Paint, PaintCounts, Payload,
-    PixelRect, PixelSize, RecordedCall, Result, TextureToken, UiBackend, UiConfig, UiEvent,
+    PixelRect, PixelSize, RecordedCall, Result, Screen, TextureToken, UiBackend, UiConfig, UiEvent,
     UiInput, UiNotice, UiService, UiState,
 };
 
@@ -907,4 +907,35 @@ fn without_a_sandbox_there_are_no_pages_and_no_second_try() {
     assert_eq!(ui.send(late), Ok(()));
     assert_eq!(ui.wait(60_000), [UiNotice::NoSandbox(late)]);
     assert!(!ui.did().contains(&Did::Start));
+}
+
+#[test]
+fn the_next_session_draws_where_the_last_one_did() {
+    let screen = Screen::new();
+    let source = screen.frame_source();
+    let mut frame = CompositeFrame::default();
+    let (mut first, _) = with_a_page();
+    first.service.draw_on(&screen);
+    source.resized(PixelSize::new(1280, 720));
+    first.wait(1);
+    first.raise(view(1));
+    assert!(source.take_latest(&mut frame));
+    let last = frame.epoch;
+    first.service.shutdown().expect("shut down");
+    assert!(!source.has_content(), "nothing of the last session is left");
+
+    let mut second = Ui::new();
+    second.service.draw_on(&screen);
+    let page = second.begin("hud");
+    second.show(page);
+    second.wait(1);
+    second.wait(1);
+    // The window has not changed, and the new service knows its size all the same.
+    let of_the_window = |it: &RecordedCall| matches!(it, RecordedCall::Resize { viewport, .. } if viewport.width == 1280.0);
+    let mock = second.backend.mock.lock().expect("the mock");
+    assert!(mock.calls().iter().any(of_the_window));
+    drop(mock);
+    second.raise(view(2));
+    assert!(source.take_latest(&mut frame));
+    assert!(frame.epoch > last, "{} after {last}", frame.epoch);
 }

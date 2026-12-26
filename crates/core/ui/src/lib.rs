@@ -61,5 +61,5 @@ pub use page::{
     CallbackName, Materialization, Origin, PageDescriptor, PageId, UiPage, Visibility,
     is_valid_resource_name,
 };
-pub use surface::{FocusLoss, PaintCounts, UiNotice, UiService};
+pub use surface::{FocusLoss, PaintCounts, Screen, UiNotice, UiService};
 pub use texture_cache::{CacheCounts, MAX_PICTURES, PICTURES_PER_PAGE, TextureCache};

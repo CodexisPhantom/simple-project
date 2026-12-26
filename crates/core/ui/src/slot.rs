@@ -29,6 +29,8 @@ pub(crate) struct Slot {
     has_content: AtomicBool,
     /// The size the present thread reported last and nobody took yet; 0 is none.
     resized: AtomicU64,
+    /// The last size it reported; 0 is none.
+    size: AtomicU64,
     /// The last epoch that the GPU has drawn.
     drawn: AtomicU64,
 }
@@ -40,6 +42,7 @@ impl Slot {
             words: [const { AtomicU64::new(0) }; FRAME_WORDS],
             has_content: AtomicBool::new(false),
             resized: AtomicU64::new(0),
+            size: AtomicU64::new(0),
             drawn: AtomicU64::new(0),
         }
     }
@@ -57,6 +60,22 @@ impl Slot {
         self.seq.store(odd.wrapping_add(1), Ordering::Release);
         let has_content = frame.quad_count() > 0 || frame.cursor.is_some();
         self.has_content.store(has_content, Ordering::Release);
+    }
+
+    /// The epoch of the last frame that was published, for the writer.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.words[1].load(Ordering::Relaxed)
+    }
+
+    /// Another writer takes over: it has not heard of the window's size.
+    pub(crate) fn report_size_again(&self) {
+        let size = self.size.load(Ordering::Acquire);
+        if size != 0 {
+            // One that waits is newer.
+            let _ = self
+                .resized
+                .compare_exchange(0, size, Ordering::AcqRel, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn drawn_epoch(&self) -> u64 {
@@ -100,8 +119,9 @@ impl FrameSource for Slot {
     }
 
     fn resized(&self, size: PixelSize) {
-        self.resized
-            .store(pack(size.width, size.height), Ordering::Release);
+        let size = pack(size.width, size.height);
+        self.size.store(size, Ordering::Release);
+        self.resized.store(size, Ordering::Release);
     }
 
     // shortcut: the newest of all swap chains counts; a game that shows the UI on two of them at

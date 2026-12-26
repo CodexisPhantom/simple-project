@@ -8,7 +8,8 @@ use semver::Version;
 use sixm_layers::FileDigest;
 use sixm_layers::cef::{self, CefState, CefStatus};
 use sixm_layers::manifest::Artifact;
-use sixm_ui_cef::{Error, check_install, oldest_version};
+use sixm_ui_cef::wire::PROTOCOL;
+use sixm_ui_cef::{Error, check_install, oldest_version, report_mismatch};
 
 const LIBRARY: &str = if cfg!(target_os = "linux") {
     "libcef.so"
@@ -115,6 +116,62 @@ fn what_the_launcher_installed_is_used_by_its_full_path() {
     assert!(info.library_path.ends_with(LIBRARY));
     assert_eq!(info.helper_path, folder.bundle().join(HELPER));
     assert_eq!(CefStatus::read(&folder.0), None, "nothing to repair");
+}
+
+#[test]
+fn a_helper_of_another_protocol_asks_for_a_repair() {
+    let folder = Folder::empty("repair");
+    let installed = format!("{}+{}", oldest(), PROTOCOL - 1);
+    report_mismatch(&folder.0, &installed);
+    let told = CefStatus::read(&folder.0).expect("a status the launcher understands");
+    let expected = CefStatus {
+        expected: format!("{}+{PROTOCOL}", oldest()),
+        ..status(CefState::Mismatch, &installed, None)
+    };
+    assert_eq!(told, expected);
+}
+
+/// The client starts all the same: only a page finds out, and fails.
+#[cfg(windows)]
+#[test]
+fn without_a_bundle_a_page_fails_and_the_launcher_is_told() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use sixm_telemetry::VirtualClock;
+    use sixm_ui::{PageId, UiBackend as _, UiConfig, UiEvent};
+    use sixm_ui_cef::launch::BundleLauncher;
+    use sixm_ui_cef::{CefBackend, Files};
+
+    struct NoFiles;
+    impl Files for NoFiles {
+        fn read(&self, _: &str, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    let folder = Folder::empty("no-bundle");
+    let launcher = Arc::new(BundleLauncher::new(folder.0.clone()));
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let mut backend = CefBackend::new(launcher, Arc::new(NoFiles), || Some(0), clock);
+    backend.start(&UiConfig::default(), None).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..5_000 {
+        backend.drain_events(&mut events).unwrap();
+        if !events.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(matches!(
+        events[..],
+        [UiEvent::PageFailed {
+            page: PageId::HOST,
+            ..
+        }]
+    ));
+    let told = CefStatus::read(&folder.0).expect("a status the launcher understands");
+    assert_eq!(told, status(CefState::Missing, "", None));
 }
 
 #[test]

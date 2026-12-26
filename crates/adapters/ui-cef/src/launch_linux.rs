@@ -13,12 +13,14 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::client::{Connection, HelperProcess, Launch, SharedHandle};
-use crate::install::check_install;
+use crate::install::{check_install, report_mismatch};
 use crate::picture::{self, Picture, Reader};
 
 /// What Chromium and its fonts need of the environment. `PATH` is made anew.
@@ -34,10 +36,23 @@ const VARIABLES: [&str; 9] = [
     "XDG_RUNTIME_DIR",
 ];
 
-/// Starts the helper of the bundle below `data_dir`.
+/// How long the next helper waits for the one before it to end.
+const END: Duration = Duration::from_secs(5);
+
+/// Starts the helper of the bundle below `data_dir`, one at a time: the next one starts only once
+/// the one before has ended.
 pub struct BundleLauncher {
     data_dir: PathBuf,
     newest: Arc<Mutex<Option<Reader>>>,
+    /// The helper that was started last.
+    last: Mutex<Option<Started>>,
+}
+
+struct Started {
+    /// Closes once the helper has ended.
+    ended: Receiver<()>,
+    /// Of its bundle.
+    version: String,
 }
 
 impl BundleLauncher {
@@ -46,7 +61,12 @@ impl BundleLauncher {
         Self {
             data_dir,
             newest: Arc::default(),
+            last: Mutex::new(None),
         }
+    }
+
+    fn last(&self) -> MutexGuard<'_, Option<Started>> {
+        self.last.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Where the pictures of the helpers this starts are read.
@@ -81,6 +101,8 @@ impl Pictures {
 struct Running {
     child: Child,
     socket: UnixStream,
+    /// Dropped after `drop` has waited for the child.
+    _ended: Sender<()>,
 }
 
 impl Drop for Running {
@@ -122,6 +144,13 @@ impl Write for WithMemory {
 
 impl Launch for BundleLauncher {
     fn launch(&self) -> io::Result<Connection> {
+        // Held until the new one is there: never two at once.
+        let mut last = self.last();
+        if let Some(it) = &*last
+            && it.ended.recv_timeout(END) == Err(RecvTimeoutError::Timeout)
+        {
+            return Err(io::Error::other("the last browser does not end"));
+        }
         let install = check_install(&self.data_dir).map_err(io::Error::other)?;
         let (memory, mapped) = picture::create()?;
         let reader = Reader::new(mapped);
@@ -155,10 +184,16 @@ impl Launch for BundleLauncher {
         let child = command.spawn()?;
         // Ours of the helper's end goes now, so that each side hears when the other one is gone.
         drop(command);
+        let (sender, ended) = mpsc::channel();
         let running = Running {
             child,
             socket: ours.try_clone()?,
+            _ended: sender,
         };
+        *last = Some(Started {
+            ended,
+            version: install.version,
+        });
         *self.newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(reader);
         Ok(Connection {
             from_helper: Box::new(ours.try_clone()?),
@@ -168,6 +203,13 @@ impl Launch for BundleLauncher {
             }),
             process: Box::new(running),
         })
+    }
+
+    fn wrong_protocol(&self, found: u32) {
+        if let Some(it) = &*self.last() {
+            tracing::warn!(found, "the helper of the bundle speaks another protocol");
+            report_mismatch(&self.data_dir, &it.version);
+        }
     }
 }
 

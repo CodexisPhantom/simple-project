@@ -201,10 +201,14 @@ creation, the back-buffer views, and the UI pipeline objects. The composite runs
 3. Nothing is locked and nothing is waited for; who may write a texture when is the release protocol
    of §3. A helper that writes into one anyway can show a half-new picture, nothing worse.
 4. Build one command list: transition the back buffer `PRESENT → RENDER_TARGET`, draw the quads with
-   a scissor each, optionally the cursor quad last (§7), and transition back to `PRESENT`. Execute on the recorded queue; the original `Present` is always
-   called, and a failed composite only logs and bumps a counter.
+   a scissor each, optionally the cursor quad last (§7), and transition back to `PRESENT`. Execute on
+   the recorded queue; the original `Present` is always called, and a failed composite only logs and
+   bumps a counter.
 5. If the caller used `Present1` with a non-empty dirty-rect list and we drew, pass an empty list, so
    nothing the UI drew is clipped away.
+
+The frame source hears the size of the back buffers when the game makes its swap chain, at each
+resize, and, if the swap chain was there first, when the source is attached.
 
 The browser's picture is one full-window quad while any page is seen (§3). A backend that paints page
 by page, as the mock does, gets one quad per visible page, in z-order.
@@ -492,6 +496,9 @@ stateDiagram-v2
   becomes a logged no-op.
 - **Draining** ends the helper process and tells scripting `ui:unavailable`. All the browser's memory
   goes with the process, and the next page starts a new one.
+- **Sessions:** each session with a server has a browser of its own, which is made once nothing of
+  the last one is left. The launcher of the helper waits for the helper before to end, so there are
+  never two. The present hook keeps one frame source for all of them.
 - **Page cap and eviction**: §2.
 
 Process model and the D15 budget:
@@ -552,7 +559,8 @@ something only the game shows, and if it does not, the launcher starts the helpe
 - **Frames:** the length of the header, the length of the body, a JSON header of at most 16 KiB, a
   body of at most 1 MiB. Both lengths are checked before anything is allocated. A header of an unknown
   kind ends the connection. Both sides name their protocol number first; they can differ, since the
-  helper comes with the CEF bundle.
+  helper comes with the CEF bundle. A helper with another number is ended, and `cef-status.toml`
+  asks the launcher to repair the bundle (`mismatch`).
 - **Time:** the helper says each second that it works. It is ended after 5 s of silence, or if the
   host page is not there after 10 s.
 - **The game never waits.** Both directions go through bounded queues and threads of their own. A
@@ -857,8 +865,9 @@ crates/adapters/host/src/
   ../benches/input_route.rs  cost of that decision, at most 100 ns an event (Windows)
 ```
 
-`apps/client/src/lib.rs` wires them: `sixm_host::worker` installs the hooks, builds
-`sixm_ui_cef::CefBackend` with the launcher of the helper and the verified packages, and hands `sixm_ui::UiService` to `sixm_client_core`.
+`apps/client/src/lib.rs` wires them: it gives `sixm_client_core` a maker of `sixm_ui_cef::CefBackend`,
+with the launcher of the helper and the verified packages, which is asked once a session, and gives
+`sixm_host::present` the frame source that every session draws into.
 
 ### 2. Public interfaces
 
@@ -986,9 +995,9 @@ new enough (§8), and the helper is next to `libcef.dll`. The channel to the hel
 
 In the game process, the memory the UI adds is: one `CompositeFrame` (under 1 KiB: a header plus
 `MAX_QUADS` = 8 quads of 64 B each; the browser fills one of them, and the cap is 2 × `max_pages`
-for a backend that paints page by page, so its double-buffered handoff never overflows), the texture cache (≤ 8 entries × ~64 B of bookkeeping), the pipeline objects (one root
-signature, two PSOs, one 64-descriptor heap, a fence: well under 1 MB), and CEF's own allocations
-counted in §8.
+for a backend that paints page by page, so its double-buffered handoff never overflows), the texture
+cache (≤ 8 entries × ~64 B of bookkeeping), the pipeline objects (one root signature, two PSOs, one
+64-descriptor heap, a fence: well under 1 MB), and CEF's own allocations counted in §8.
 
 ### 4. Flows
 

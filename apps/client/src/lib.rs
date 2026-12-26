@@ -1,7 +1,8 @@
 //! SixM client DLL: the module loaded into the game process.
 //!
 //! # Owns
-//! The DLL entry point; it wires `sixm-host`, `sixm-gta6` and `sixm-client-core` together.
+//! The DLL entry point; it wires `sixm-host`, `sixm-gta6`, `sixm-client-core` and the browser of the
+//! pages together.
 //!
 //! # Must not
 //! Hold logic worth a test: an app parses arguments and config, builds the crates' types and runs
@@ -11,8 +12,8 @@
 //! # Depends on
 //! `sixm-host` for the worker, the crash handling, the status file and the sessions with the server,
 //! `sixm-client-core` for the connection to it, `sixm-telemetry` for the file of the known servers,
-//! and `sixm-net` for the outbound QUIC spike 6 probe (behind the `spike` feature, default on until M1
-//! exit).
+//! `sixm-ui-cef` for the browser of the pages, and `sixm-net` for the outbound QUIC spike 6 probe
+//! (behind the `spike` feature, default on until M1 exit).
 //!
 //! # Entry points
 //! `DllMain`: stores `HINSTANCE`, brackets the loader-lock window and spawns the worker thread
@@ -22,21 +23,65 @@
 #![cfg(all(windows, feature = "spike"))]
 
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::ptr::null_mut;
+use std::sync::Arc;
 
 use sixm_client_core::visit::visit_blocking;
+use sixm_client_core::{PageFiles, Play};
+use sixm_game_api::{Game, ModelKey};
 use sixm_host::attach;
 use sixm_host::crash;
 use sixm_host::crash::loader_window;
 use sixm_host::launch::{self, Launch};
+use sixm_host::present;
 use sixm_host::session;
+use sixm_telemetry::SystemClock;
+use sixm_telemetry::metrics::Registry;
 use sixm_telemetry::paths::known_servers_file;
+use sixm_ui_cef::launch::BundleLauncher;
+use sixm_ui_cef::{CefBackend, Files};
 use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HMODULE};
 use windows_sys::Win32::System::Threading::CreateThread;
 
 const DLL_PROCESS_ATTACH: u32 = 1;
 const DLL_THREAD_ATTACH: u32 = 2;
 const DLL_PROCESS_DETACH: u32 = 0;
+
+/// Plays the sessions with the server in the frames of the game, with the pages of the resources.
+fn client_frame(
+    registry: &Registry,
+    game: Arc<dyn Game>,
+    models: Vec<ModelKey>,
+) -> Option<attach::FrameHook> {
+    session::client_frame_with(registry, game, models, show_pages)
+}
+
+/// The files of the pages of the resources that run, for the browser.
+struct Served(PageFiles);
+
+impl Files for Served {
+    fn read(&self, resource: &str, path: &str) -> Option<Vec<u8>> {
+        self.0.read(resource, path)
+    }
+}
+
+/// CEF draws the pages, out of the bundle that the launcher installed below `root`. Nothing of it is
+/// looked at before a resource asks for a page.
+fn show_pages(play: &mut Play, root: PathBuf) {
+    let launcher = Arc::new(BundleLauncher::new(root));
+    let frames = play.show_pages_with(Box::new(move |files| {
+        Box::new(CefBackend::new(
+            launcher.clone(),
+            Arc::new(Served(files)),
+            present::game_adapter,
+            Arc::new(SystemClock),
+        ))
+    }));
+    if let Err(error) = present::attach_frame_source(frames) {
+        tracing::warn!(%error, "the pages are not drawn");
+    }
+}
 
 /// The DLL entry point.
 #[unsafe(no_mangle)]
@@ -47,7 +92,7 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_v
             attach::store_instance(module);
             attach::set_after_load_hook(spike_after_load);
             launch::set_connector(join_server);
-            attach::set_frame_hook(session::client_frame);
+            attach::set_frame_hook(client_frame);
             // SAFETY: `attach::worker_thread` is a valid thread start routine for the process
             // lifetime; `module` is passed through as an opaque handle value.
             let thread = unsafe {

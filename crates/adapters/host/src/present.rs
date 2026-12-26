@@ -43,6 +43,8 @@ use self::swap_chain::{PresentState, Registry, SwapChainKey, WindowFacts};
 static REGISTRY: Registry = Registry::new();
 /// The LUID of the adapter of the game's device; 0 is none yet.
 static ADAPTER: AtomicU64 = AtomicU64::new(0);
+/// The size of the back buffers of the game, width above height; 0 is none yet.
+static SIZE: AtomicU64 = AtomicU64::new(0);
 static FRAME_SOURCE: OnceLock<Arc<dyn FrameSource>> = OnceLock::new();
 /// Where what a present costs the game goes, once there is a tick to share a frame with.
 static COST: OnceLock<Arc<FrameCost>> = OnceLock::new();
@@ -238,11 +240,31 @@ pub(crate) fn overlay_visible() -> bool {
 pub fn attach_frame_source(source: Arc<dyn FrameSource>) -> Result<()> {
     FRAME_SOURCE
         .set(source)
-        .map_err(|_| Error::Unavailable("frame source already attached"))
+        .map_err(|_| Error::Unavailable("frame source already attached"))?;
+    // The game may have made its swap chain already.
+    let size = SIZE.load(Ordering::Acquire);
+    if size != 0
+        && let Some(source) = frame_source()
+    {
+        source.resized(PixelSize::new((size >> 32) as u32, size as u32));
+    }
+    Ok(())
 }
 
 fn frame_source() -> Option<&'static Arc<dyn FrameSource>> {
     FRAME_SOURCE.get()
+}
+
+/// The frame source hears how large the back buffers of the game are, now or when it is attached.
+fn report_size(swap_chain: *mut std::ffi::c_void) {
+    let Some(size) = buffer_size(swap_chain) else {
+        return;
+    };
+    let packed = (u64::from(size.width) << 32) | u64::from(size.height);
+    SIZE.store(packed, Ordering::Release);
+    if let Some(source) = frame_source() {
+        source.resized(size);
+    }
 }
 
 #[cfg(feature = "dev-tools")]
@@ -515,6 +537,7 @@ fn on_swap_chain_created(
     }
     let retired = REGISTRY.register(key, window, Arc::new(Mutex::new(state)));
     crate::input::set_game_window(key.hwnd);
+    report_size(chain_raw);
     tracing::info!(
         swap_chain = key.swap_chain,
         command_queue = key.command_queue,
@@ -706,11 +729,8 @@ fn resize_through(swap_chain: *mut std::ffi::c_void, resize: impl FnOnce() -> HR
         .unwrap_or_else(PoisonError::into_inner)
         .mark_stale();
     let result = resize();
-    if result.is_ok()
-        && let Some(source) = frame_source()
-        && let Some(size) = buffer_size(swap_chain)
-    {
-        source.resized(size);
+    if result.is_ok() {
+        report_size(swap_chain);
     }
     result
 }

@@ -608,6 +608,27 @@ fn keeps_nothing_after_the_helper(data: &Path, program: &Path) {
     }
 }
 
+/// A session after another has a browser of its own, and never beside the last one.
+fn starts_again_once_the_last_has_ended(data: &Path, program: &Path) {
+    let launcher = Arc::new(BundleLauncher::new(data.to_owned()));
+    let start = || {
+        let clock = Arc::new(VirtualClock::new(0, 0));
+        let mut backend = CefBackend::new(launcher.clone(), Arc::new(NoFiles), || Some(0), clock);
+        backend.start(&UiConfig::default(), None).unwrap();
+        let loaded = UiEvent::PageLoaded { page: PageId::HOST };
+        assert_eq!(next(&mut backend), [loaded]);
+        backend
+    };
+    start().shutdown().unwrap();
+    // Without a look for its processes in between.
+    let _second = start();
+    let browsers = os::processes(program)
+        .iter()
+        .filter(|it| it.kind.is_empty())
+        .count();
+    assert_eq!(browsers, 1, "the last browser still runs");
+}
+
 fn files_below(folder: &Path) -> Vec<PathBuf> {
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
     entries
@@ -781,6 +802,10 @@ fn the_helper_runs_in_the_sandbox_or_not_at_all() {
         (
             "game killed",
             Box::new(|| ends_with_the_game(data, program)),
+        ),
+        (
+            "again",
+            Box::new(|| starts_again_once_the_last_has_ended(data, program)),
         ),
         (
             "no sandbox",

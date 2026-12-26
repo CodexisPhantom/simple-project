@@ -619,6 +619,8 @@ fn the_game_goes_on_when_the_helper_dies() {
         waits_for("the news", || {
             code(root).as_deref() == Some("not-connected")
         });
+        // The log gets its line just after the status file.
+        waits_for("the line in the log", || !said(LOG_ERROR).is_empty());
         let status = status(root);
         assert_eq!(status.server_state, ServerState::Refused);
         let why = status.last_error.expect("why").message;

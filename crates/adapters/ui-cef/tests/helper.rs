@@ -65,6 +65,8 @@ struct Launcher {
     script: Arc<Script>,
     launched: AtomicUsize,
     open: Handles,
+    /// The other protocols that a helper was heard to speak.
+    wrong: Arc<Mutex<Vec<u32>>>,
 }
 
 /// A helper's process. Its handle 40 is the game's 1040.
@@ -102,6 +104,10 @@ impl Drop for FakeHandle {
 }
 
 impl Launch for Launcher {
+    fn wrong_protocol(&self, found: u32) {
+        self.wrong.lock().unwrap().push(found);
+    }
+
     fn launch(&self) -> io::Result<Connection> {
         let (from_game, to_helper) = io::pipe()?;
         let (from_helper, to_game) = io::pipe()?;
@@ -161,7 +167,12 @@ fn backend_with(
         script: Arc::new(script),
         launched: AtomicUsize::new(0),
         open,
+        wrong: Arc::default(),
     };
+    backend_of(launcher)
+}
+
+fn backend_of(launcher: Launcher) -> (CefBackend, Arc<VirtualClock>) {
     let clock = Arc::new(VirtualClock::new(0, 0));
     let shared: Arc<dyn Clock> = clock.clone();
     let backend = CefBackend::new(Arc::new(launcher), Arc::new(Package), || Some(0), shared);
@@ -563,6 +574,7 @@ fn no_helper_starts_before_the_adapter_of_the_game_is_known() {
         }),
         launched: AtomicUsize::new(0),
         open: Handles::default(),
+        wrong: Arc::default(),
     });
     let clock = Arc::new(VirtualClock::new(0, 0));
     let adapter = || ADAPTER.get().copied();
@@ -684,16 +696,24 @@ fn a_helper_that_dies_before_its_host_page_never_started() {
 
 #[test]
 fn a_helper_of_another_version_is_not_used() {
-    let (mut backend, _) = backend(|mut fake, _| {
-        fake.hear();
-        fake.say(FromHelper::Hello {
-            protocol: PROTOCOL + 1,
-        });
-        fake.say(FromHelper::Loaded { page: 0 });
-        fake.wait_to_be_killed();
+    let wrong = Arc::new(Mutex::new(Vec::new()));
+    let (mut backend, _) = backend_of(Launcher {
+        script: Arc::new(|mut fake, _| {
+            fake.hear();
+            fake.say(FromHelper::Hello {
+                protocol: PROTOCOL + 1,
+            });
+            fake.say(FromHelper::Loaded { page: 0 });
+            fake.wait_to_be_killed();
+        }),
+        launched: AtomicUsize::new(0),
+        open: Handles::default(),
+        wrong: wrong.clone(),
     });
     backend.start(&UiConfig::default(), None).unwrap();
     assert!(failed_to_start(&next(&mut backend)));
+    // The launcher is told, for the bundle to be repaired.
+    assert_eq!(*wrong.lock().unwrap(), [PROTOCOL + 1]);
 }
 
 #[test]
@@ -759,6 +779,7 @@ fn without_the_adapter_of_the_game_the_reason_says_so() {
         script: Arc::new(|_, _| {}),
         launched: AtomicUsize::new(0),
         open: Handles::default(),
+        wrong: Arc::default(),
     });
     let clock = Arc::new(VirtualClock::new(0, 0));
     let shared: Arc<dyn Clock> = clock.clone();

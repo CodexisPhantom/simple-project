@@ -182,3 +182,29 @@ fn tempdir(tag: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&folder).unwrap();
     folder
 }
+
+/// The name of a resource with a page is the host of its origin (ui.md §2).
+#[test]
+fn a_resource_with_a_page_is_packed_only_under_a_name_that_has_an_origin() {
+    for (name, is_packed) in [("hud", true), ("hud_ui", false)] {
+        let fixture = Fixture::new();
+        fixture.write(
+            "resource.toml",
+            &format!(
+                "manifest_version = 1\nname = \"{name}\"\nversion = \"1.0.0\"\n\
+                 ui_page = \"index.html\"\n"
+            ),
+        );
+        fixture.write("index.html", "<p>");
+        match load_dir(fixture.root()) {
+            Ok(package) => {
+                assert!(is_packed, "{name}");
+                pack(&package, None).unwrap();
+            }
+            Err(error) => {
+                let error = error.to_string();
+                assert!(!is_packed && error.contains("DNS host label"), "{error}");
+            }
+        }
+    }
+}

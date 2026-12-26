@@ -12,7 +12,7 @@ use sixm_scripting::{LuaHost, ScriptBackend, Ticket};
 use sixm_security::ResourceId;
 use sixm_telemetry::Clock;
 use sixm_ui::{
-    CallbackError, CallbackName, InputRouter, PageDescriptor, PageId, PaintCounts, UiEvent,
+    CallbackError, CallbackName, InputRouter, PageDescriptor, PageId, PaintCounts, Screen, UiEvent,
     UiInput, UiNotice, UiService, UiState,
 };
 
@@ -128,6 +128,10 @@ impl Pages {
             input: Vec::with_capacity(MAX_INPUT),
             counted: PaintCounts::default(),
         }
+    }
+
+    pub fn draw_on(&mut self, screen: &Screen) {
+        self.service.draw_on(screen);
     }
 
     /// What was painted since the last call.

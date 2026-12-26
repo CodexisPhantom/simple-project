@@ -2,11 +2,12 @@
 //! what the status file says about them.
 
 use std::io;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 
 use sixm_client_core::visit::News;
-use sixm_client_core::{Joins, play};
+use sixm_client_core::{Joins, Play, play};
 use sixm_common::Role;
 use sixm_game_api::{Game, ModelKey};
 use sixm_net::BuildId;
@@ -30,11 +31,22 @@ pub fn client_frame(
     game: Arc<dyn Game>,
     models: Vec<ModelKey>,
 ) -> Option<FrameHook> {
+    client_frame_with(registry, game, models, |_, _| {})
+}
+
+/// The same, for a client that adds something of its own first: `prepare` gets the data folder too.
+pub fn client_frame_with(
+    registry: &Registry,
+    game: Arc<dyn Game>,
+    models: Vec<ModelKey>,
+    prepare: impl FnOnce(&mut Play, PathBuf),
+) -> Option<FrameHook> {
     let root = data_dir(Role::Client);
-    let (joins, mut play) = play(Arc::new(SystemClock), registry, game, models, root)
+    let (joins, mut play) = play(Arc::new(SystemClock), registry, game, models, root.clone())
         .inspect_err(|error| tracing::error!(%error, "the client does not play"))
         .ok()?;
     JOINS.set(joins).ok()?;
+    prepare(&mut play, root);
     Some(Box::new(move || play.frame()))
 }
 

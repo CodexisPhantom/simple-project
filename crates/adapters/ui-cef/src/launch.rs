@@ -8,9 +8,11 @@ use std::io;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle, RawHandle};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -21,12 +23,12 @@ use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread, STARTUPINFOEXW,
-    TerminateProcess, UpdateProcThreadAttribute,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use crate::client::{Connection, HelperProcess, Launch, SharedHandle};
 use crate::helper::{IN_ARGUMENT, OUT_ARGUMENT};
-use crate::install::check_install;
+use crate::install::{check_install, report_mismatch};
 
 /// What Windows and Chromium need of the environment. `PATH` is made anew.
 const VARIABLES: [&str; 17] = [
@@ -49,22 +51,41 @@ const VARIABLES: [&str; 17] = [
     "WINDIR",
 ];
 
-/// Starts the helper of the bundle below `data_dir`.
+/// How long the next helper waits for the one before it to end.
+const END_MS: u32 = 5_000;
+
+/// Starts the helper of the bundle below `data_dir`, one at a time: the next one starts only once
+/// the one before has ended.
 pub struct BundleLauncher {
     data_dir: PathBuf,
+    /// The helper that was started last.
+    last: Mutex<Option<Started>>,
+}
+
+struct Started {
+    process: Arc<OwnedHandle>,
+    /// Of its bundle.
+    version: String,
 }
 
 impl BundleLauncher {
     /// `data_dir` is the install root, `%LOCALAPPDATA%\SixM`.
     pub fn new(data_dir: PathBuf) -> Self {
-        Self { data_dir }
+        Self {
+            data_dir,
+            last: Mutex::new(None),
+        }
+    }
+
+    fn last(&self) -> MutexGuard<'_, Option<Started>> {
+        self.last.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// A helper that runs. Dropping it ends it: the job closes first.
 struct Running {
     _job: OwnedHandle,
-    _process: OwnedHandle,
+    process: Arc<OwnedHandle>,
 }
 
 struct Shared(OwnedHandle);
@@ -85,7 +106,7 @@ impl HelperProcess for Running {
         // What `theirs` names there is the helper's choice, and only its copy comes here.
         check(unsafe {
             DuplicateHandle(
-                self._process.as_raw_handle() as HANDLE,
+                self.process.as_raw_handle() as HANDLE,
                 theirs,
                 GetCurrentProcess(),
                 &mut ours,
@@ -102,6 +123,16 @@ impl HelperProcess for Running {
 
 impl Launch for BundleLauncher {
     fn launch(&self) -> io::Result<Connection> {
+        // Held until the new one is there: never two at once.
+        let mut last = self.last();
+        if let Some(it) = &*last {
+            // SAFETY: the handle is open.
+            let ended =
+                unsafe { WaitForSingleObject(it.process.as_raw_handle() as HANDLE, END_MS) };
+            if ended != WAIT_OBJECT_0 {
+                return Err(io::Error::other("the last browser does not end"));
+            }
+        }
         let install = check_install(&self.data_dir).map_err(io::Error::other)?;
         let (from_helper, their_out) = io::pipe()?;
         let (their_in, to_helper) = io::pipe()?;
@@ -130,11 +161,23 @@ impl Launch for BundleLauncher {
         )?;
         // Ours of the helper's ends go now, so that each side hears when the other one is gone.
         drop((their_in, their_out));
+        *last = Some(Started {
+            process: running.process.clone(),
+            version: install.version,
+        });
         Ok(Connection {
             from_helper: Box::new(from_helper),
             to_helper: Box::new(to_helper),
             process: Box::new(running),
         })
+    }
+
+    fn wrong_protocol(&self, found: u32) {
+        let last = self.last();
+        if let Some(it) = &*last {
+            tracing::warn!(found, "the helper of the bundle speaks another protocol");
+            report_mismatch(&self.data_dir, &it.version);
+        }
     }
 }
 
@@ -212,7 +255,7 @@ fn start(
     match job {
         Ok(job) => Ok(Running {
             _job: job,
-            _process: child,
+            process: Arc::new(child),
         }),
         Err(error) => {
             // SAFETY: our own child, which has not run.
