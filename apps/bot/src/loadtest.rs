@@ -190,6 +190,8 @@ fn prepare(test: &LoadTest, folder: &Path) -> io::Result<()> {
          [net]\nbind = \"127.0.0.1:0\"\n\
          # All bots are one address.\n\
          connections_per_minute_per_ip = 1000000\nmax_half_open_per_ip = 1000000\n\
+         # The cars of the test stand around here.\n\
+         spawn_position = [0.0, 0.0, 0.0]\n\
          build_data = \"build.toml\"\n"
     );
     for car in 0..u32::from(LOAD_CARS).min(players.div_ceil(4)) {

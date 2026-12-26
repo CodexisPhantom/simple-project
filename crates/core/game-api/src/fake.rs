@@ -88,6 +88,10 @@ struct State {
     held: Vec<Key>,
     sky: Sky,
     suppression: Suppression,
+    /// Whether no ground reads as loaded.
+    is_ground_missing: bool,
+    /// Where the ground was last asked for.
+    ground_asked: Option<Vec3>,
     /// What this game cannot suppress.
     missing: Option<&'static str>,
     places: Vec<Place>,
@@ -168,6 +172,10 @@ impl FakeGame {
         let Some(body) = &mut state.places[LOCAL].body else {
             return;
         };
+        if body.is_frozen {
+            state.velocity = Vec3::default();
+            return;
+        }
         if let Some((vehicle, Seat::Driver)) = body.seat {
             let (blend, velocity) = walk(&controls, DRIVE_SPEED);
             state.drive(
@@ -204,6 +212,22 @@ impl FakeGame {
     /// What [`World::suppress_single_player_state`] and [`World::restore_single_player_state`] did.
     pub fn suppression(&self) -> Suppression {
         FakeGame::state(self).suppression
+    }
+
+    /// Whether the ground reads as loaded around any entity, which it does from the start.
+    pub fn load_ground(&self, is_loaded: bool) {
+        FakeGame::state(self).is_ground_missing = !is_loaded;
+    }
+
+    /// Where [`World::request_collision`] last asked for the ground.
+    pub fn ground_asked(&self) -> Option<Vec3> {
+        FakeGame::state(self).ground_asked
+    }
+
+    /// Whether the ped of the local player is held where it is.
+    pub fn is_frozen(&self) -> bool {
+        let state = FakeGame::state(self);
+        state.body(LOCAL).is_some_and(|body| body.is_frozen)
     }
 
     /// From now on the game cannot suppress `native`, as a build that lacks it.
@@ -375,6 +399,11 @@ impl World for FakeGame {
 
     fn delete(&self, handle: EntityHandle) -> Result<()> {
         FakeGame::state(self).delete(handle)
+    }
+
+    fn request_collision(&self, at: Vec3) -> Result<()> {
+        FakeGame::state(self).ground_asked = Some(at);
+        Ok(())
     }
 
     /// There is no single-player state: it is only written down.

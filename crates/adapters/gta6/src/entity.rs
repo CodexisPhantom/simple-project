@@ -181,6 +181,14 @@ impl<P: Process> Entity for View<P> {
         self.ask(|invoker, entity| invoker.set_heading(entity, heading))
     }
 
+    fn set_frozen(&self, frozen: bool) -> Result<()> {
+        self.ask(|invoker, entity| invoker.set_frozen(entity, frozen))
+    }
+
+    fn is_collision_loaded(&self) -> Result<bool> {
+        self.ask(Invoker::is_collision_loaded)
+    }
+
     fn speed(&self) -> Result<f32> {
         self.ask(Invoker::speed)
     }
