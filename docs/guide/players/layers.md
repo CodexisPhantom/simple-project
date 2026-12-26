@@ -8,12 +8,13 @@ launcher knows, in the order of the alphabet:
 | Clancy | Installs and starts it. |
 | Kelvaroq | Installs and starts it. |
 | larp, larp-amd | Installs and starts them. |
+| Larp More Better, 0.9.0 and newer | Installs and starts it. |
 | PengVIn, on Linux | Installs and starts it. |
 | ReVictory-RDNA3 | Installs and starts it. |
 | VIctory Bogdy, engine 3 | Installs and starts it. |
 | VIctory, the older releases | Sees them, and cannot load SixM. |
 
-**Clancy, Kelvaroq, PengVIn and VIctory Bogdy have not been tried.** What the launcher does with them comes from
+**Clancy, Kelvaroq, Larp More Better, PengVIn and VIctory Bogdy have not been tried.** What the launcher does with them comes from
 reading their programs. Nobody has started the game with them through SixM.
 
 On Linux, SixM starts PengVIn, Clancy and VIctory Bogdy ([more below](#on-linux)). Nobody has tried any of the three
@@ -35,7 +36,7 @@ with the game.
 
 ## What a start through SixM leaves out
 
-Clancy, VIctory Bogdy and Kelvaroq come with a launcher of their own, or with start scripts. SixM starts the layer's
+Clancy, VIctory Bogdy, Kelvaroq and Larp More Better come with a launcher of their own, or with start scripts. SixM starts the layer's
 program itself, so what that launcher or script adds is not there. To play without SixM, start your layer as you did
 before: SixM changes none of its settings.
 
@@ -65,12 +66,24 @@ before: SixM changes none of its settings.
   list in Kelvaroq's window as it is. If that window's settings file cannot be read, SixM does not start the game.
 - **Cancel** during the start closes Kelvaroq's command line program, and the game may still open. Close its window then.
 
+### Larp More Better
+
+- Run its setup first: it makes a `larp.exe` out of your game. Then choose the folder of that `larp.exe` in SixM. An
+  older release (0.8 and before) is not found: update it.
+- **Kept:** your saves, your settings, and your mods. If its settings file `lmb.toml` cannot be read, SixM does not
+  start the game.
+- **Left out:** its checks before the game, its copy of your saves, and its folder for shaders, unless its setup has
+  prepared them. The first start may prepare the shaders again.
+- With **Clean Launch** in its launcher, no mods load there. A start from SixM still loads yours, and SixM. A line
+  `LARP_NO_MODS` under `[overrides]` in `lmb.toml` keeps SixM out: remove it.
+- It reads the same folder of mods as larp: `%LOCALAPPDATA%\larp\mods`.
+
 ## On Linux
 
 On Linux, SixM starts three layers: [PengVIn](#pengvin-on-linux), which is a Linux program, and Clancy and VIctory
 Bogdy through Proton, each with its own start script: `linux/run.sh` and `linux/play.sh`. **Nobody has tried any of the
 three with the game**, nor the last two with a real Proton. Kelvaroq has no Linux version. SixM finds larp and its
-forks and installs nothing into them.
+forks, Larp More Better too, and installs nothing into them.
 
 The rest of this section is about Clancy and VIctory Bogdy.
 
