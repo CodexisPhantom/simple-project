@@ -6,6 +6,7 @@ use std::time::Duration;
 use sixm_common::Tick;
 use sixm_telemetry::metrics::{Counter, Gauge, Histogram, PER_FRAME_BOUNDS_US, Registry, names};
 use sixm_telemetry::{MonotonicUs, Result};
+use sixm_ui::PaintCounts;
 
 /// Bounds of the snapshot sizes, in bytes. The D1 snapshot has 133, and the largest there is 938
 /// (networking.md §10.2).
@@ -28,6 +29,8 @@ pub struct ClientMetrics {
     script_cpu: Histogram,
     write_batch: Histogram,
     write_calls: Counter,
+    paints: Counter,
+    paints_dropped: Counter,
 }
 
 impl ClientMetrics {
@@ -43,6 +46,8 @@ impl ClientMetrics {
             script_cpu: registry.histogram(names::CLIENT_SCRIPT_CPU_US, PER_FRAME_BOUNDS_US)?,
             write_batch: registry.histogram(names::CLIENT_WRITE_BATCH_US, PER_FRAME_BOUNDS_US)?,
             write_calls: registry.counter(names::CLIENT_WRITE_CALLS_TOTAL)?,
+            paints: registry.counter(names::CLIENT_UI_PAINTS_TOTAL)?,
+            paints_dropped: registry.counter(names::CLIENT_UI_PAINTS_DROPPED_TOTAL)?,
         })
     }
 
@@ -50,6 +55,12 @@ impl ClientMetrics {
     pub(crate) fn script_cpu(&self, took: Duration) {
         let took = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
         self.script_cpu.record(took);
+    }
+
+    /// Counts what the browser painted in a frame.
+    pub(crate) fn painted(&self, painted: PaintCounts) {
+        self.paints.add(painted.paints);
+        self.paints_dropped.add(painted.dropped);
     }
 }
 

@@ -246,6 +246,15 @@ impl<B: Backend> Lifecycle<B> {
         started.map(|it| &it.installed.package)
     }
 
+    /// Whether anything that is installed or runs has a page (`ui_page`), started or not.
+    pub fn has_pages(&self) -> bool {
+        let installed = self.store.names().flat_map(|it| self.store.versions(it));
+        let running = self.running.iter().map(|it| &it.installed);
+        installed
+            .chain(running)
+            .any(|it| it.package.manifest.ui_page.is_some())
+    }
+
     /// What clients get of the resources that run (scripting.md §4.6), and which of them they do
     /// without. `identity` is the key of the server's certificate.
     pub fn offer(

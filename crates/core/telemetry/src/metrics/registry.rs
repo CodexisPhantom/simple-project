@@ -76,6 +76,21 @@ pub mod names {
     pub const CLIENT_RECORD_CAP_BYTES: &str = "sixm_client_record_cap_bytes";
     /// Overlay pass cost in µs.
     pub const CLIENT_OVERLAY_COST_US: &str = "sixm_client_overlay_cost_us";
+    /// Pictures the browser painted.
+    pub const CLIENT_UI_PAINTS_TOTAL: &str = "sixm_client_ui_paints_total";
+    /// Pictures the browser painted on the CPU, which are not drawn.
+    pub const CLIENT_UI_PAINTS_DROPPED_TOTAL: &str = "sixm_client_ui_paints_dropped_total";
+    /// Command lists that drew pages over the game.
+    pub const CLIENT_UI_COMPOSITES_TOTAL: &str = "sixm_client_ui_composites_total";
+    /// Pictures of pages opened on the game's device.
+    pub const CLIENT_UI_TEXTURE_OPENS_TOTAL: &str = "sixm_client_ui_texture_opens_total";
+    /// Pictures of pages closed to make room for others.
+    pub const CLIENT_UI_TEXTURE_EVICTIONS_TOTAL: &str = "sixm_client_ui_texture_evictions_total";
+    /// Working sets of all processes of the browser together in MiB: what they share counts once
+    /// for each.
+    pub const CLIENT_UI_RAM_WORKING_SET_MB: &str = "sixm_client_ui_ram_working_set_mb";
+    /// Private bytes of all processes of the browser together in MiB.
+    pub const CLIENT_UI_RAM_PRIVATE_MB: &str = "sixm_client_ui_ram_private_mb";
 
     /// Server tick duration in µs (per-tick bounds).
     pub const SERVER_TICK_US: &str = "sixm_server_tick_us";
@@ -347,6 +362,48 @@ pub const METRIC_TABLE: &[MetricSpec] = &[
         names::CLIENT_OVERLAY_COST_US,
         MetricKind::Histogram,
         "us",
+        None,
+    ),
+    spec(
+        names::CLIENT_UI_PAINTS_TOTAL,
+        MetricKind::Counter,
+        "count",
+        None,
+    ),
+    spec(
+        names::CLIENT_UI_PAINTS_DROPPED_TOTAL,
+        MetricKind::Counter,
+        "count",
+        None,
+    ),
+    spec(
+        names::CLIENT_UI_COMPOSITES_TOTAL,
+        MetricKind::Counter,
+        "count",
+        None,
+    ),
+    spec(
+        names::CLIENT_UI_TEXTURE_OPENS_TOTAL,
+        MetricKind::Counter,
+        "count",
+        None,
+    ),
+    spec(
+        names::CLIENT_UI_TEXTURE_EVICTIONS_TOTAL,
+        MetricKind::Counter,
+        "count",
+        None,
+    ),
+    spec(
+        names::CLIENT_UI_RAM_WORKING_SET_MB,
+        MetricKind::Gauge,
+        "MiB",
+        None,
+    ),
+    spec(
+        names::CLIENT_UI_RAM_PRIVATE_MB,
+        MetricKind::Gauge,
+        "MiB",
         None,
     ),
     spec(

@@ -495,10 +495,10 @@ the same primitive); the pinned root keys and the certificate and manifest schem
 
 **When.** At the start (if the user wants it) and on "Look for updates now" the launcher only asks.
 Installing happens on "Install" or "Update" in the client row of Home, or on the way to a server: the
-first stop of the trip gets a missing client, a newer one that the launcher knows of, and a bundle the
-client reported as broken, with a percentage and a way back. Without an answer from the server a client
-that is there is started as it is. Without a client the user is told to try again or to install later;
-everything but a start keeps working.
+first stop of the trip gets a missing client, a newer one that the launcher knows of, and the browser
+bundle when none that is whole is there (§8), with a percentage and a way back. Without an answer from
+the update server a client that is there is started as it is. Without a client the user is told to try
+again or to install later; everything but a start keeps working.
 
 **Where from.** `<address>/channels/<channel>/<file>`, over HTTPS, with the certificates the system
 trusts. The address is fixed when the launcher is built, in the variable `SIXM_UPDATE_URL`. A build
@@ -549,10 +549,14 @@ CEF's DLLs and resources must never sit in a mods folder: the loader loads **eve
 the client loads it by full path; layout, process model and the texture path are
 [`ui.md`](ui.md)'s, and this document only owns the download and the placement.
 
-- Installed on first need, not at first launcher run: only when the user first starts a game whose
-  server is known to provide a UI page, and lazily inside the client per D10. Rationale: the bundle
-  is the single largest artifact (~120 MB in the manifest example) and most sessions never open a UI
-  page.
+- **Got before the first join** (owner, 2026-12-26), not at first launcher run. On the way to a server,
+  when no bundle that is whole is there, the launcher asks `/info.json` of the game server and downloads
+  the bundle, unless the answer clearly says `pages: false`. No answer, or an answer without the field,
+  counts as "may have pages". The answer decides only whether the bundle is fetched: what is fetched
+  comes from the signed manifest. The server is asked once on the way. A download that fails, or that
+  the player turns back from, is followed by "Start anyway", which goes on without pages. A channel
+  without `[cef]` changes nothing. There is no bundle for PengVIn yet, nor under Proton: nothing is
+  asked or fetched there.
 - One versioned directory per CEF version, as [`ui.md`](ui.md) defines it. An update stages the new
   version beside the running one and switches on the next start; the old version is removed on the
   start after that, so a game process that already loaded the old files keeps working.

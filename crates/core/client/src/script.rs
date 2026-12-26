@@ -170,6 +170,9 @@ impl ClientScripts {
         let report = self.host.tick();
         if let Some(pages) = self.api.pages().as_mut() {
             pages.end(&mut self.host);
+            if let Some(metrics) = &self.metrics {
+                metrics.painted(pages.painted());
+            }
         }
         if let Some(metrics) = &self.metrics {
             metrics.script_cpu(report.cpu);

@@ -172,7 +172,7 @@ export component Settings inherits Page {
             Line { }
             Fact {
                 name: @tr("Page viewer");
-                value: root.cef-version == "" ? @tr("Not installed, comes with the first server that needs it") : root.cef-version;
+                value: root.cef-version == "" ? @tr("Not installed, comes before you join a server that may need it") : root.cef-version;
             }
         }
         HorizontalLayout {

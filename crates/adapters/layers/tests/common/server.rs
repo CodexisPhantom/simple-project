@@ -28,7 +28,7 @@ pub struct Server {
     pub requests: AtomicU32,
     /// What it says about the length of every file, instead of the truth.
     pub length: Mutex<Option<Option<u64>>>,
-    /// Stops the reading of the client after its first piece: the reader waits here twice.
+    /// Stops the reading of the client or the bundle after its first piece: the reader waits here twice.
     pub halt: Mutex<Option<Arc<Barrier>>>,
     /// Lines for the table `launcher` of the next manifest.
     pub launcher: Mutex<Option<String>>,
@@ -122,7 +122,7 @@ impl UpdateSource for Server {
         let truth = Some(bytes.len() as u64);
         let length = *self.length.lock().expect("no panic");
         let halt = self.halt.lock().expect("no panic").clone();
-        let halt = halt.filter(|_| name.starts_with("client-"));
+        let halt = halt.filter(|_| name.starts_with("client-") || name.starts_with("cef-"));
         Ok(Body {
             length: length.unwrap_or(truth),
             reader: Box::new(Halted(Cursor::new(bytes), halt)),

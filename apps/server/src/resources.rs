@@ -5,6 +5,7 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -76,6 +77,8 @@ pub struct Resources {
     config: Config,
     /// What clients get of those that run.
     offers: watch::Sender<Arc<Offer>>,
+    /// Whether anything installed has a page, for `/info.json`.
+    has_pages: Arc<AtomicBool>,
     /// The key of the server's certificate, to vouch for publishers.
     identity: Option<SigningKey>,
 }
@@ -192,8 +195,10 @@ pub fn resources(
         folders,
         config,
         offers: watch::Sender::default(),
+        has_pages: Arc::default(),
         identity: None,
     };
+    resources.note_pages();
     Ok((resources, operator))
 }
 
@@ -201,6 +206,16 @@ impl Resources {
     /// Vouches for the publishers of packages with the key of the server's certificate.
     pub fn vouch_with(&mut self, identity: SigningKey) {
         self.identity = Some(identity);
+    }
+
+    /// Whether anything installed has a page, now and later.
+    pub fn has_pages(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.has_pages)
+    }
+
+    fn note_pages(&self) {
+        let has_pages = self.lifecycle.has_pages();
+        self.has_pages.store(has_pages, Ordering::Relaxed);
     }
 
     /// What the scripts reach of the server, and the console too.
@@ -411,6 +426,7 @@ impl Resources {
 
     /// Logs what happened, and returns it for the operator.
     fn told(&mut self, result: Result<(), LifecycleError>) -> String {
+        self.note_pages();
         let mut text = String::new();
         let changes = self.lifecycle.take_changes();
         if !changes.is_empty() {

@@ -60,8 +60,13 @@ still joining, whatever `max_half_open_per_ip` says.
   "version": "0.1.0",
   "protocol": 1,
   "game_build": null,
-  "server_key": "VZvM..."
+  "server_key": "VZvM...",
+  "pages": false
 }
 ```
+
+`pages` is true when an installed resource has a page (`ui_page`), started or not. A launcher without the page viewer
+downloads it before a player joins, unless this says false. A resource added while the server runs counts from the
+next `ensure`, `start`, `stop` or `restart`.
 
 The names and addresses of players are never in it. `[server] public_info = false` turns it off.

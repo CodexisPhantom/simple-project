@@ -596,7 +596,8 @@ Install layout, outside every mods folder (R7):
   (M5) owns the download, verification and repair trigger. What the launcher does with a pending
   status file — read at startup and before Play, Play gated with the reason named, one explicit
   warned override — is decided in [launcher.md §8](launcher.md#8-cef-bundle); this section is the
-  one contract both sides implement.
+  one contract both sides implement. Without a status file too, the launcher gets a bundle that is not
+  there before a join, unless the server says it has no pages (launcher.md §8).
 
 Config (TOML, read from the install root; the client's config section):
 
