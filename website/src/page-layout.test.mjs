@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import pageLayout, {signature} from './page-layout.mjs';
-import {route, title} from './pages.mjs';
+import {interfaceTitle, route, title} from './pages.mjs';
 
 test('a signature gives its parameters and what it returns', () => {
   assert.deepEqual(signature('Set(key: BagKey, of: (a: number, b: number) -> (), n: number?): { string }'), {
@@ -41,4 +41,9 @@ test('the title of a page is its first heading outside code, and README is its f
   assert.throws(() => title('text', 'f'), /starts with its title/);
   assert.equal(route('guide/about/README.md'), 'guide/about');
   assert.equal(route('guide/server/network.md'), 'guide/server/network');
+});
+
+test('an interface of the script API has a title to read', () => {
+  assert.equal(interfaceTitle('server-entities'), 'Server entities');
+  assert.equal(interfaceTitle('kvp'), 'KVP');
 });

@@ -4,13 +4,14 @@ import {createHash} from 'node:crypto';
 import {createMermaidRenderer} from 'mermaid-isomorphic';
 
 // The greys of the site. Mermaid's own would tint groups and put black behind the words on a line.
-const colours = (background, shoulder, raised, text, border, line) => ({
+const palette = (background, shoulder, raised, text, border, line) => ({
   background,
   primaryColor: raised,
   primaryTextColor: text,
   primaryBorderColor: border,
   lineColor: line,
-  clusterBkg: shoulder,
+  // Groups are only outlined: the words on an arrow have the page behind them everywhere.
+  clusterBkg: background,
   clusterBorder: border,
   edgeLabelBackground: background,
   noteBkgColor: shoulder,
@@ -18,8 +19,8 @@ const colours = (background, shoulder, raised, text, border, line) => ({
   noteTextColor: text,
 });
 const THEMES = {
-  light: colours('#ffffff', '#f6f8f8', '#eef1f0', '#14171a', '#66747a', '#47535a'),
-  dark: colours('#14171a', '#0f1214', '#1d2226', '#eef1f0', '#7f8a8f', '#a3adb1'),
+  light: palette('#ffffff', '#f6f8f8', '#eef1f0', '#14171a', '#66747a', '#47535a'),
+  dark: palette('#14171a', '#0f1214', '#1d2226', '#eef1f0', '#7f8a8f', '#a3adb1'),
 };
 
 const render = createMermaidRenderer({launchOptions: {channel: 'chrome'}});
@@ -44,6 +45,7 @@ export default function mermaid() {
         css: new URL('./diagram-font.css', import.meta.url),
         mermaidConfig: {
           theme: 'base',
+          themeCSS: `.edgeLabel, .edgeLabel p, .edgeLabel rect, .labelBkg { background-color: ${colours.background}; fill: ${colours.background}; }`,
           fontFamily: 'Overpass',
           themeVariables: {...colours, darkMode: look === 'dark', fontFamily: 'Overpass'},
           // Narrow columns, so that the words stay readable on a phone.

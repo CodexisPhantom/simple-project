@@ -8,6 +8,12 @@ import Parts from './Parts.astro';
 <div class="top">
   <SiteTitle />
   <div class="top-parts"><Parts /></div>
+  {!Astro.locals.starlightRoute.hasSidebar && (
+    <details class="top-menu">
+      <summary>Menu</summary>
+      <Parts />
+    </details>
+  )}
   <div class="top-end print:hidden">
     <Search />
     <div class="top-theme"><ThemeSelect /></div>

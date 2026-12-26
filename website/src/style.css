@@ -65,6 +65,7 @@ h1#_top { font-size: 2.25rem; font-weight: 700; line-height: 1.15; text-wrap: ba
 .sl-markdown-content h4 { font-size: 1.0625rem; }
 .sl-markdown-content > .level-h2:not(:first-child) { margin-top: 2.5rem; }
 .sl-markdown-content a { text-underline-offset: 0.15em; }
+.sl-markdown-content :is(td, th) code { white-space: nowrap; }
 :focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
 
 /* The top of every page: the parts as signs, the one you are on lit. */
@@ -78,9 +79,15 @@ h1#_top { font-size: 2.25rem; font-weight: 700; line-height: 1.15; text-wrap: ba
 .parts a[aria-current] { background: var(--sign); color: var(--sign-text); box-shadow: inset 0 0 0 1px var(--sign), inset 0 0 0 2px var(--sign-text); }
 .side-parts { margin-bottom: 1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--sl-color-hairline); }
 .side-parts ul { flex-direction: column; }
+.top-menu { margin-inline-start: auto; }
+.top-menu summary { cursor: pointer; padding: 0.3rem 0.75rem; border: 1px solid var(--sl-color-gray-5); border-radius: 6px; }
+/* Fixed, so that it is at the edge of the screen wherever its button stands. */
+.top-menu ul { position: fixed; z-index: 1; inset-inline-end: 1rem; top: var(--sl-nav-height); flex-direction: column; min-width: 14rem; padding: 0.5rem; background: var(--sl-color-bg-nav); border: 1px solid var(--sl-color-gray-5); border-radius: 6px; }
+.top-menu + .top-end { margin-inline-start: 0; }
 @media (min-width: 80rem) {
   .top-parts { display: block; }
-  .side-parts { display: none; }
+  .side-parts, .top-menu { display: none; }
+  .top-menu + .top-end { margin-inline-start: auto; }
 }
 @media (max-width: 49.999rem) {
   /* The menu button of the sidebar sits at the end of the bar. */
@@ -89,8 +96,12 @@ h1#_top { font-size: 2.25rem; font-weight: 700; line-height: 1.15; text-wrap: ba
   :root[data-has-sidebar] .top-theme { display: none; }
 }
 
-/* Under the title. */
-.copy-page { display: flex; gap: 0.75rem; align-items: center; margin-top: 0.5rem; font-size: 0.875rem; color: var(--sl-color-gray-3); }
+/* The title stands free above its page, the copy button at its side where there is room. */
+main > .content-panel + .content-panel { border-top: 0; padding-top: 0; }
+main > .content-panel:first-child { padding-top: 2.5rem; padding-bottom: 1rem; }
+.page-title { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; align-items: center; justify-content: space-between; }
+.page-title > * { margin: 0; }
+.copy-page { display: flex; gap: 0.75rem; align-items: center; font-size: 0.875rem; color: var(--sl-color-gray-3); }
 .copy-page a, .copy-page button, .lesson-end button {
   font: inherit; color: inherit; background: none; cursor: pointer; text-decoration: none;
   border: 1px solid var(--sl-color-gray-5); border-radius: 6px; padding: 0.2rem 0.7rem;
@@ -186,20 +197,36 @@ h1#_top { font-size: 2.25rem; font-weight: 700; line-height: 1.15; text-wrap: ba
   .reference .fn { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
 
-/* The front page: a guide sign with a place to go on each line. */
+/* The front page: what SixM is, a guide sign with a place to go on each line, and a resource beside it. */
 :root:not([data-has-sidebar]) { --sl-content-width: 42rem; }
-.lead { font-size: 1.375rem; line-height: 1.45; color: var(--sl-color-white); }
-.sl-markdown-content .sign { margin-block: 2rem; padding: 0.4rem; border-radius: 10px; background: var(--sign); }
-.sl-markdown-content .sign ul { margin: 0; padding: 0; list-style: none; border: 2px solid var(--sign-text); border-radius: 7px; }
-.sl-markdown-content .sign li { margin: 0; }
-.sl-markdown-content .sign li + li { border-top: 2px solid var(--sign-text); }
-.sign a { display: grid; grid-template-columns: 1fr auto; column-gap: 1rem; align-items: center; padding: 0.9rem 1.25rem; color: var(--sign-text); text-decoration: none; }
-.sl-markdown-content .sign a * { margin: 0; }
-.sign strong { font-size: 1.375rem; color: var(--sign-text); }
+:root:has(.front) { --sl-content-width: 72rem; }
+/* Its own title says what SixM is; the bar has the name. */
+main:has(.front) > .content-panel:first-child { display: none; }
+main:has(.front) > .content-panel { border: 0; padding-top: 3rem; }
+.front { display: grid; gap: 2rem 4rem; grid-template-columns: minmax(0, 1fr); }
+.front > * { margin: 0; min-width: 0; }
+.front h1 { margin: 0; font-size: 2rem; font-weight: 700; line-height: 1.2; color: var(--sl-color-white); text-wrap: balance; }
+.front h2 { margin: 0 0 0.5rem; font-size: 1.25rem; font-weight: 700; color: var(--sl-color-white); }
+.front p { margin: 1rem 0 0; }
+.front ul { margin: 0; padding-inline-start: 1.25rem; }
+.front a { color: var(--link); text-underline-offset: 0.15em; }
+.front-code figcaption { margin-bottom: 0.75rem; font-weight: 700; color: var(--sl-color-white); }
+.front-code .expressive-code + .expressive-code { margin-top: 1rem; }
+.front-more { grid-column: 1 / -1; }
+@media (min-width: 64rem) {
+  .front { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .front h1 { font-size: 2.5rem; }
+}
+
+.front .sign { margin-block: 2rem 0; padding: 0.4rem; border-radius: 10px; background: var(--sign); }
+.front .sign ul { margin: 0; padding: 0; list-style: none; border: 2px solid var(--sign-text); border-radius: 7px; }
+.front .sign li + li { border-top: 2px solid var(--sign-text); }
+.front .sign a { display: grid; grid-template-columns: 1fr auto; column-gap: 1rem; align-items: center; padding: 0.9rem 1.25rem; color: var(--sign-text); text-decoration: none; }
+.sign strong { font-size: 1.375rem; }
 .sign a > span:not(.sign-arrow) { grid-column: 1; }
 .sign-arrow { grid-column: 2; grid-row: 1 / 3; font-size: 1.75rem; }
-.sign a:hover { background: #007a55; }
-.sign a:focus-visible { outline-color: var(--sign-text); outline-offset: -6px; }
+.front .sign a:hover { background: #007a55; }
+.front .sign a:focus-visible { outline-color: var(--sign-text); outline-offset: -6px; }
 
 /* The foot of every page. */
 footer { display: flex; flex-direction: column; gap: 1.5rem; margin-top: 2.5rem; }
@@ -210,10 +237,6 @@ footer { display: flex; flex-direction: column; gap: 1.5rem; margin-top: 2.5rem;
 .legal ul { display: flex; flex-wrap: wrap; gap: 0 1.25rem; margin: 0; padding: 0; list-style: none; }
 .legal a { color: inherit; }
 .legal p { margin: 0.5rem 0 0; }
-.legal .parts { margin-bottom: 1rem; }
-.legal .parts a { text-decoration: none; }
-/* The bar at the top has them already. */
-@media (min-width: 80rem) { .legal .parts { display: none; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

@@ -7,13 +7,15 @@ const file = entry.filePath?.startsWith('../docs/') ? entry.filePath.slice('../d
 ---
 
 {course && <p class="lesson-at">Lesson {course.at + 1} of {course.lessons.length}: {course.title}</p>}
-<h1 id="_top">{entry.data.title}</h1>
-{file && (
-  <p class="copy-page print:hidden">
-    <a href={`${base}${file}`} data-copy>View this page as Markdown</a>
-    <span role="status"></span>
-  </p>
-)}
+<div class="page-title">
+  <h1 id="_top">{entry.data.title}</h1>
+  {file && (
+    <p class="copy-page print:hidden">
+      <a href={`${base}${file}`} data-copy>View this page as Markdown</a>
+      <span role="status"></span>
+    </p>
+  )}
+</div>
 
 <script>
   // With scripts the link copies the page; without them it shows the text.

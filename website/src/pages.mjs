@@ -16,6 +16,13 @@ export function title(text, file) {
   return heading.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/`/g, '');
 }
 
+const NAMES = {kvp: 'KVP', ui: 'UI'};
+
+/** The title of an interface of the script API, which the generator names as in code: "server-entities". */
+export function interfaceTitle(name) {
+  return NAMES[name] ?? name[0].toUpperCase() + name.slice(1).replaceAll('-', ' ');
+}
+
 export function pages() {
   const files = glob({base: '../docs', pattern: PAGES, generateId: ({entry}) => route(entry)});
   return {
@@ -25,7 +32,9 @@ export function pages() {
         ...context,
         parseData: (props) => {
           const text = fs.readFileSync(props.filePath, 'utf8');
-          return context.parseData({...props, data: {...props.data, title: title(text, props.filePath)}});
+          let name = title(text, props.filePath);
+          if (/^api\/(?!$)/.test(props.id)) name = interfaceTitle(name);
+          return context.parseData({...props, data: {...props.data, title: name}});
         },
       }),
   };
