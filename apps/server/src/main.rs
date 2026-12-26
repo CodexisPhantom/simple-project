@@ -221,13 +221,14 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let (world, players) = match seeded_world(&path, &sections, &metrics) {
+    let (world, players, for_scripts) = match seeded_world(&path, &sections, &metrics) {
         Ok(seeded) => seeded,
         Err(error) => {
             eprintln!("error: {error}");
             return ExitCode::from(1);
         }
     };
+    resources.api().create_with(for_scripts);
     if let Some(reloader) = operator.reloader()
         && let Err(error) = reloader.spawn()
     {
@@ -384,12 +385,13 @@ fn list(
         .ok()
 }
 
-/// The world with the entities of the config in it, and the rules for who joins it.
+/// The world with the entities of the config in it, the rules for who joins it, and those for what
+/// scripts make in it.
 fn seeded_world(
     config: &Path,
     sections: &ServerSections,
     metrics: &Registry,
-) -> Result<(World, Players), Box<dyn std::error::Error>> {
+) -> Result<(World, Players, Creator), Box<dyn std::error::Error>> {
     let net = &sections.net;
     let file = net.build_data.as_ref().map(|it| config.with_file_name(it));
     let (models, seats) = spawns::load_models(file.as_deref())
@@ -403,14 +405,14 @@ fn seeded_world(
     if let Some(offsets) = seats {
         players.ownership.seat_offsets = offsets;
     }
-    let mut creator = Creator::new(
-        net.create_config(),
-        ModelList::new(models, net.allowed_models.as_deref()),
-        metrics.counter(names::SERVER_ENTITY_CREATE_DENIED_TOTAL)?,
-        metrics.counter(names::SERVER_ENTITIES_SPAWNED_TOTAL)?,
-    );
+    let models = ModelList::new(models, net.allowed_models.as_deref());
+    let denied = metrics.counter(names::SERVER_ENTITY_CREATE_DENIED_TOTAL)?;
+    let spawned = metrics.counter(names::SERVER_ENTITIES_SPAWNED_TOTAL)?;
+    let rules = |models| Creator::new(net.create_config(), models, denied, spawned);
+    let for_scripts = rules(models.clone());
+    let mut creator = rules(models);
     let mut world = World::new();
     spawns::seed(&mut world, &mut creator, &sections.spawns);
     let rejects = metrics.counter(names::SERVER_VALIDATION_REJECTS_TOTAL)?;
-    Ok((world, Players::new(players, creator, rejects)))
+    Ok((world, Players::new(players, creator, rejects), for_scripts))
 }

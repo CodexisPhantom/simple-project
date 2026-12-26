@@ -17,7 +17,7 @@ got nil`; `pcall` catches it. A call with more arguments than listed fails, too.
 | [log](log.md) | server and client | The resource log and the console. |
 | [players](players.md) | server and client | The players connected to this server. |
 | [resources](resources.md) | server and client | The resource a script runs in, and the others on this side. |
-| [server-entities](server-entities.md) | server | Server-only replicated entity creation (networking.md §7.6/§7.7, ADR-0031). A distinct generated server function, not the client `spawn` above: needs `game.spawn`, returns the server entity-id synchronously, no ticket. |
+| [server-entities](server-entities.md) | server | Vehicles and people of the server, which every player near them sees (networking.md §7.6/§7.7, ADR-0031). Not the client `spawn`: needs no ticket, the answer is there at once. |
 | [state-bags](state-bags.md) | server and client | Replicated key and value state on entities, players and the world. |
 | [timers](timers.md) | server and client | Coroutine threads and wall-clock helpers. |
 | [ui](ui.md) | client | The script side of a resource's UI page. Client only, M7. |
@@ -39,6 +39,8 @@ export type BanDuration = "hour" | "day" | "week" | "month" | "permanent"
 export type CallbackId = integer
 --- An opaque command identifier.
 export type CommandId = integer
+--- What to make. The heading is in degrees; without a bucket it is bucket 0.
+export type CreateRequest = { kind: EntityKind?, model: string, at: vector, heading: number, bucket: integer? }
 --- A generational entity handle owned by the server.
 export type EntityId = long
 --- What kind of thing an entity is. No `object` arm in v1: replicated

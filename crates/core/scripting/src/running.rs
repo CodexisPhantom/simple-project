@@ -56,6 +56,13 @@ impl Running {
         self.resources().values().cloned().collect()
     }
 
+    /// How many run, and the bytes their states hold together. Without an allocation, for a tick.
+    pub(crate) fn memory(&self) -> (usize, usize) {
+        let resources = self.resources();
+        let used = resources.values().map(|it| it.vm.used_memory()).sum();
+        (resources.len(), used)
+    }
+
     /// Shows each to `look`. It must not ask for another one.
     pub(crate) fn each(&self, mut look: impl FnMut(ResourceId, &Resource)) {
         for (&id, resource) in &*self.resources() {

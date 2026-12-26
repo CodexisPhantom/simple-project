@@ -14,6 +14,8 @@ export type BanDuration = "hour" | "day" | "week" | "month" | "permanent"
 export type CallbackId = integer
 --- An opaque command identifier.
 export type CommandId = integer
+--- What to make. The heading is in degrees; without a bucket it is bucket 0.
+export type CreateRequest = { kind: EntityKind?, model: string, at: vector, heading: number, bucket: integer? }
 --- A generational entity handle owned by the server.
 export type EntityId = long
 --- What kind of thing an entity is. No `object` arm in v1: replicated
@@ -80,12 +82,8 @@ declare function GetEntityHeading(entity: EntityId): number
 declare function GetEntityHealth(entity: EntityId): number
 --- An entity's velocity in metres per second.
 declare function GetEntityVelocity(entity: EntityId): vector
---- The ped the local player controls.
-declare function GetPlayerPed(): EntityId
 --- The position of the ped the local player controls.
 declare function GetPlayerPosition(): vector
---- The vehicle the local player is in, if any.
-declare function GetPlayerVehicle(): EntityId?
 --- How far a spawn is. CreatePed and CreateVehicle ask for the script. A
 --- spawn that is over is told once.
 declare function GetSpawnStatus(ticket: SpawnTicket): SpawnStatus
@@ -179,12 +177,18 @@ declare function Start(name: string): ()
 declare function Stop(name: string): ()
 
 -- server-entities
---- Creates a replicated ped or vehicle in the server world. Needs game.spawn.
-declare function CreatePed(request: SpawnRequest): EntityId
---- Creates a replicated ped or vehicle in the server world. Needs game.spawn.
-declare function CreateVehicle(request: SpawnRequest): EntityId
---- Despawns a replicated entity. Needs game.spawn; server action only.
+--- Makes a vehicle or a person, named as the build data names its model. It goes when the
+--- resource stops. Needs game.spawn.
+declare function CreatePed(request: CreateRequest): EntityId
+--- Makes a vehicle or a person, named as the build data names its model. It goes when the
+--- resource stops. Needs game.spawn.
+declare function CreateVehicle(request: CreateRequest): EntityId
+--- Removes one that this resource made. Needs game.spawn.
 declare function DeleteEntity(entity: EntityId): ()
+--- The ped of a player.
+declare function GetPlayerPed(player: PlayerId): EntityId
+--- The vehicle a player sits in, if any.
+declare function GetPlayerVehicle(player: PlayerId): EntityId?
 
 -- state-bags
 --- Every key of one bag.

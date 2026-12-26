@@ -32,6 +32,17 @@ id! {
     CommandId(u32)
 }
 
+record! {
+    /// What to make. The heading is in degrees; without a bucket it is bucket 0.
+    CreateRequest {
+        kind: EntityKind = "kind",
+        model: String = "model",
+        at: Vector3 = "at",
+        heading: f32 = "heading",
+        bucket: Option<u32> = "bucket",
+    }
+}
+
 id! {
     /// A generational entity handle owned by the server.
     EntityId(u64)

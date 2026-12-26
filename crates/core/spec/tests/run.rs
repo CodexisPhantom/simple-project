@@ -344,3 +344,23 @@ end)
     let text = resource.failing(0);
     assert!(text.contains("1..2\n"), "{text}");
 }
+
+#[test]
+fn a_server_test_makes_reads_and_removes_vehicles() {
+    let resource = Resource::new("cars", "capabilities = [\"game.spawn\", \"game.read\"]\n").with(
+        "exam/tests/server_spec.lua",
+        r#"
+Test("the server has what it made", function()
+    local at = vector.create(1, 2, 3)
+    local car = CreateVehicle({ model = "sultan", at = at, heading = 90 })
+    Expect(GetEntityCoords(car)):toBe(at)
+    Expect(GetEntityHeading(car)):toBe(90)
+    Expect(GetEntityCoords(GetPlayerPed(1))):toBe(vector.zero)
+    DeleteEntity(car)
+    Expect(pcall(GetEntityCoords, car)):toBe(false)
+end)
+"#,
+    );
+    let text = resource.failing(0);
+    assert!(text.contains("1..1\n"), "{text}");
+}

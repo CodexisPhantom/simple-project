@@ -48,3 +48,20 @@ fn what_is_not_granted_is_said_as_in_the_guide() {
     let said = log[start..].get(..end).expect("text").to_owned();
     assert!(guide().contains(&said), "{said}");
 }
+
+#[test]
+fn the_car_of_the_guide_is_made() {
+    let mut server = Server::with("guide-car", |folder| {
+        install(folder, "garage");
+        let lines = "[net]\nspawn_position = [0.0, 0.0, 0.0]\n[resources]\nstart = [\"garage\"]\n\
+                     [capabilities.garage]\ngrant = [\"game.spawn\"]\n";
+        std::fs::write(folder.join(common::CONFIG), lines).expect("server.toml");
+    });
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let address = server.address();
+    let _ann = runtime.block_on(common::client::Client::join(&address, "ann"));
+    // Said last of a join: from here on the console may name the player.
+    server.logs("player joined");
+    server.type_line("car 1");
+    server.logs("ann has a car at 3, 0, 0");
+}

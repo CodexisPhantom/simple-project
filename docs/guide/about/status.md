@@ -33,8 +33,8 @@ SixM is not finished. This page says what you can use now and what you cannot.
 - A public download of the launcher or the server.
 - Public central services. So there are no SixM accounts for everybody, and no server list in the launcher.
 - Combat between players.
-- Some functions of the script API. They answer `this host does not serve`: on a server, every function that reads or makes a vehicle or person (issue #560); in a client script, the player
-  functions and `InvokeNative`.
+- Some functions of the script API. They answer `this host does not serve`: in a client script,
+  the player functions and `InvokeNative`.
 - The pages of servers inside the game on Linux.
 
 ## Next

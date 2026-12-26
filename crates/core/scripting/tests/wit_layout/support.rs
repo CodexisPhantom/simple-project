@@ -71,7 +71,10 @@ pub(crate) const EXPECTED_INTERFACES: &[(&str, &[&str])] = &[
             "invoke-native",
         ],
     ),
-    ("server-entities", &["create", "delete"]),
+    (
+        "server-entities",
+        &["create", "delete", "player-ped", "player-vehicle"],
+    ),
     (
         "timers",
         &[

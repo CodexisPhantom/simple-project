@@ -87,6 +87,8 @@ restart = "Restart"
 # shares the same WIT call with its kind set to vehicle (scripting.md §2.3).
 create = "CreatePed"
 delete = "DeleteEntity"
+player-ped = "GetPlayerPed"
+player-vehicle = "GetPlayerVehicle"
 
 [interface.state-bags]
 get = "GetStateBagValue"

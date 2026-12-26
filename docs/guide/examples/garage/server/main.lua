@@ -1,0 +1,5 @@
+RegisterCommand("car", function(_, args)
+    local beside = GetEntityCoords(GetPlayerPed(args.player)) + vector.create(3, 0, 0)
+    local car = CreateVehicle({ model = "sultan", at = beside, heading = 0 })
+    print(`{GetPlayerName(args.player)} has a car at {GetEntityCoords(car)}`)
+end)

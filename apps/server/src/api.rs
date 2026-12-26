@@ -8,18 +8,21 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use sixm_common::SessionId;
+use sixm_common::{EntityId, SessionId};
 use sixm_proto::ControlMessage;
 use sixm_resources::{ConvarSet, KvpStore};
 use sixm_scripting::api::{
-    BanDuration, Caller, Convars, Entities, ErrorKind, HostError, HostResult, Kvp, PlayerId,
-    Players, ServerEntities,
+    BanDuration, Caller, Convars, ErrorKind, HostError, HostResult, Kvp, PlayerId, Players,
 };
 use sixm_scripting::convar::ConvarView;
-use sixm_security::{AcePolicy, AceSet, BanError, Bans};
+use sixm_security::{AcePolicy, AceSet, BanError, Bans, ResourceId};
+use sixm_sync::Creator;
+use sixm_world::World;
 
 use crate::bans;
 use crate::link::{ClientLink, Ping};
+
+mod entities;
 
 /// Longest reason a player is kicked with. It has to fit in one packet with all around it.
 const MAX_KICK_REASON: usize = 256;
@@ -41,6 +44,7 @@ struct Known {
     ping: Arc<Ping>,
     aces: AceSet,
     bucket: u16,
+    ped: Option<EntityId>,
 }
 
 #[derive(Default)]
@@ -55,6 +59,12 @@ struct State {
     convars: ConvarSet,
     /// Those the clients have to hear of.
     changed_convars: BTreeSet<String>,
+    /// The world of the server while the scripts run, an empty one otherwise.
+    world: World,
+    /// What scripts may make. `None` makes nothing.
+    creator: Option<Creator>,
+    /// What scripts made that is still there, and which resource did.
+    made: Vec<(EntityId, ResourceId)>,
 }
 
 /// The API of the server. A clone shares its state.
@@ -90,8 +100,8 @@ impl Api {
         lock(&self.state)
     }
 
-    /// A player is there, in routing bucket `bucket`.
-    pub fn join(&self, client: &ClientLink, bucket: u16) {
+    /// A player is there, in routing bucket `bucket`, and `ped` is what it is in the world.
+    pub fn join(&self, client: &ClientLink, bucket: u16, ped: Option<EntityId>) {
         self.state().players.push(Known {
             seen: Seen {
                 session: client.session,
@@ -101,6 +111,7 @@ impl Api {
             ping: Arc::clone(&client.ping),
             aces: self.aces.resolve(&client.principal),
             bucket,
+            ped,
         });
     }
 
@@ -356,5 +367,3 @@ impl Convars for Api {
         self.write_convar(caller, name, value, true)
     }
 }
-impl Entities for Api {}
-impl ServerEntities for Api {}

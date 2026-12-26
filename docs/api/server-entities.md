@@ -2,27 +2,27 @@
 
 # server-entities
 
-Server-only replicated entity creation (networking.md §7.6/§7.7, ADR-0031). A distinct generated server function, not the client `spawn` above: needs `game.spawn`, returns the server entity-id synchronously, no ticket.
+Vehicles and people of the server, which every player near them sees (networking.md §7.6/§7.7, ADR-0031). Not the client `spawn`: needs no ticket, the answer is there at once.
 
 Side: server.
 
 ## CreatePed
 
 ```luau
-CreatePed(request: SpawnRequest): EntityId
+CreatePed(request: CreateRequest): EntityId
 ```
 
-Creates a replicated ped or vehicle in the server world. Needs game.spawn.
+Makes a vehicle or a person, named as the build data names its model. It goes when the resource stops. Needs game.spawn.
 
 Capability: `game.spawn`.
 
 ## CreateVehicle
 
 ```luau
-CreateVehicle(request: SpawnRequest): EntityId
+CreateVehicle(request: CreateRequest): EntityId
 ```
 
-Creates a replicated ped or vehicle in the server world. Needs game.spawn.
+Makes a vehicle or a person, named as the build data names its model. It goes when the resource stops. Needs game.spawn.
 
 Capability: `game.spawn`.
 
@@ -32,6 +32,26 @@ Capability: `game.spawn`.
 DeleteEntity(entity: EntityId): ()
 ```
 
-Despawns a replicated entity. Needs game.spawn; server action only.
+Removes one that this resource made. Needs game.spawn.
 
 Capability: `game.spawn`.
+
+## GetPlayerPed
+
+```luau
+GetPlayerPed(player: PlayerId): EntityId
+```
+
+The ped of a player.
+
+Capability: `game.read`.
+
+## GetPlayerVehicle
+
+```luau
+GetPlayerVehicle(player: PlayerId): EntityId?
+```
+
+The vehicle a player sits in, if any.
+
+Capability: `game.read`.

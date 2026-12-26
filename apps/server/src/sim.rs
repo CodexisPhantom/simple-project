@@ -189,7 +189,7 @@ impl Simulation {
         self.admit(tick);
         steps.end(Step::Sessions);
         // Before the snapshots, which take what the scripts did with them.
-        let cpu = self.resources.tick();
+        let cpu = self.with_world(Resources::tick);
         let cpu_us = u64::try_from(cpu.as_micros()).unwrap_or(u64::MAX);
         self.metrics.scripts_us.record(cpu_us);
         let denied = self.resources.take_refused_commands();
@@ -253,6 +253,15 @@ impl Simulation {
         steps.end(Step::Rest);
     }
 
+    /// Runs scripts with the world in their hands, so that what they ask is answered at once.
+    fn with_world<R>(&mut self, run: impl FnOnce(&mut Resources) -> R) -> R {
+        let api = self.resources.api();
+        api.lend(self.world.world_mut());
+        let out = run(&mut self.resources);
+        api.lend(self.world.world_mut());
+        out
+    }
+
     /// Lets new clients in.
     fn admit(&mut self, tick: Tick) {
         for _ in 0..JOINS_PER_TICK {
@@ -276,7 +285,7 @@ impl Simulation {
             for convar in self.resources.api().replicated_convars() {
                 link.tell(convar);
             }
-            self.resources.join(&link, bucket);
+            self.resources.join(&link, bucket, self.players.ped(client));
             // Said last: whoever reads it may name the player on the console.
             let account = link.principal.account_id();
             match previous {
@@ -648,9 +657,9 @@ impl SimThread {
                 // Dropped on return and on panic alike.
                 let _alive = alive;
                 // The scripts belong to this thread from their first line on.
-                simulation.resources.boot();
+                simulation.with_world(Resources::boot);
                 simulation.run(&SystemClock, &stopped, Simulation::step);
-                simulation.resources.stop();
+                simulation.with_world(Resources::stop);
             })?;
         let sim = Self {
             handle,

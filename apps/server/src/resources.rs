@@ -235,11 +235,12 @@ impl Resources {
             let result = self.lifecycle.act(action, &resource);
             self.told(result);
         }
+        self.sweep_entities();
     }
 
     /// A client is there, in routing bucket `bucket`.
-    pub fn join(&mut self, client: &ClientLink, bucket: u16) {
-        self.api.join(client, bucket);
+    pub fn join(&mut self, client: &ClientLink, bucket: u16, ped: Option<EntityId>) {
+        self.api.join(client, bucket, ped);
         self.lifecycle.backend().join(client.session);
         self.moved(client.session, bucket);
     }
@@ -338,7 +339,13 @@ impl Resources {
             self.told(result);
         }
         self.told(Ok(()));
+        self.sweep_entities();
         report.cpu
+    }
+
+    fn sweep_entities(&self) {
+        let lifecycle = &self.lifecycle;
+        self.api.sweep_entities(|resource| lifecycle.runs(resource));
     }
 
     /// Stops all of them, in the reverse of the order they started in.

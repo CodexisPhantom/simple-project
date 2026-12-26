@@ -103,6 +103,106 @@ fn a_steady_tick_of_a_full_server_allocates_nothing() {
     assert_eq!(early, 0, "all spawns came long ago");
 }
 
+/// A server with one resource, whose script is `script` and may make vehicles.
+fn with_script(
+    registry: &Registry,
+    test: &str,
+    script: &str,
+) -> (Simulation, mpsc::Sender<ClientLink>) {
+    let folder = std::env::temp_dir().join(format!("sixm-{test}-{}", std::process::id()));
+    let package = folder.join("resources/cars");
+    std::fs::create_dir_all(package.join("server")).expect("a folder");
+    let manifest = "manifest_version = 1\nname = \"cars\"\nversion = \"1.0.0\"\nauthor = \"a\"\n\
+                    description = \"d\"\nlicense = \"MIT\"\nserver_scripts = [\"server/main.lua\"]\n\
+                    capabilities = [\"game.spawn\"]\n[limits]\ncpu_ms_per_tick = 200\n";
+    std::fs::write(package.join("resource.toml"), manifest).expect("resource.toml");
+    std::fs::write(package.join("server/main.lua"), script).expect("main.lua");
+    let config = sixm_resources::parse_server_toml(
+        "[resources]\nstart = [\"cars\"]\nmax_cpu_ms_per_tick = 200\n[capabilities.cars]\ngrant = [\"game.spawn\"]\n",
+    );
+    let bans = sixm_security::Bans::load(&folder.join("bans.toml")).expect("nobody");
+    let made = crate::resources::resources(&folder, config.expect("server.toml"), None, bans);
+
+    let (mut simulation, joins) = simulation(registry);
+    simulation.resources = made.expect("the resource").0;
+    let counters = Registry::new();
+    let counter = |name| counters.counter(name).expect("new registry");
+    let models = ModelList::new([("sultan".to_owned(), 1)], None);
+    simulation.resources.api().create_with(Creator::new(
+        CreateConfig::default(),
+        models,
+        counter(names::SERVER_ENTITY_CREATE_DENIED_TOTAL),
+        counter(names::SERVER_ENTITIES_SPAWNED_TOTAL),
+    ));
+    (simulation, joins)
+}
+
+/// As many vehicles as a routing bucket takes by default.
+const FILL: &str = r#"for i = 1, 256 do
+    cars[i] = CreateVehicle({ model = "sultan", at = vector.create(i, 0, 0), heading = 0 })
+end"#;
+
+/// What a script made stays swept and replicated without an allocation.
+#[test]
+fn no_alloc_in_ticks_with_what_a_script_made() {
+    let registry = Registry::new();
+    let script = format!("local cars = {{}}\n{FILL}");
+    let (mut simulation, joins) = with_script(&registry, "made", &script);
+    let mut bots = [1, 2].map(|session| join(&joins, session, &simulation));
+    let (allocations, first, live) = on_sim_thread(move || {
+        simulation.with_world(Resources::boot);
+        for now in 0..100 {
+            tick(&mut simulation, &mut bots, now);
+        }
+        FIRST.take();
+        let all = (100..1_100).map(|now| tick(&mut simulation, &mut bots, now));
+        let all: usize = all.sum();
+        let live = simulation.world.world().live_count();
+        (all, first_allocation(), live)
+    });
+    assert_eq!(allocations, 0, "{first}");
+    assert_eq!(live, 258, "256 vehicles and two players");
+}
+
+/// B5 with a script that removes and makes up to the limit in every tick. Run it in release:
+/// `cargo test --release -p sixm-server a_script_at_the_limit -- --ignored --nocapture`
+#[test]
+#[ignore = "measures time"]
+fn a_script_at_the_limit_stays_within_the_tick() {
+    let registry = Registry::new();
+    let script = format!(
+        "local cars = {{}}\n{FILL}\nCreateThread(function()\n    while true do\n        Wait(0)\n\
+         for _, car in cars do DeleteEntity(car) end\n{FILL}\n    end\nend)"
+    );
+    let (mut simulation, joins) = with_script(&registry, "limit", &script);
+    let mut bots = [1, 2].map(|session| join(&joins, session, &simulation));
+    let (mut took, allocations, live) = on_sim_thread(move || {
+        simulation.with_world(Resources::boot);
+        for now in 0..100 {
+            tick(&mut simulation, &mut bots, now);
+        }
+        let mut allocations = 0;
+        let took: Vec<_> = (100..1_100)
+            .map(|now| {
+                let began = std::time::Instant::now();
+                allocations += tick(&mut simulation, &mut bots, now);
+                began.elapsed()
+            })
+            .collect();
+        (took, allocations, simulation.world.world().live_count())
+    });
+    took.sort_unstable();
+    // The times have the two clients in them, so the server alone takes less.
+    let p99 = took[took.len() * 99 / 100];
+    println!(
+        "p50 {:?}, p99 {p99:?}, {} allocations per tick",
+        took[took.len() / 2],
+        allocations / took.len()
+    );
+    assert_eq!(live, 258, "the script still runs");
+    assert!(p99 <= Duration::from_micros(16_600), "{p99:?}");
+}
+
 /// The counter counts: a join costs allocations, and the ticks around it and after a leave do not.
 #[test]
 fn only_a_join_allocates() {

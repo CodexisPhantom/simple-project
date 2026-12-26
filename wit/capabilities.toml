@@ -86,6 +86,8 @@ restart = "resources.manage"
 [interface.server-entities]
 create = "game.spawn"
 delete = "game.spawn"
+player-ped = "game.read"
+player-vehicle = "game.read"
 
 [interface.state-bags]
 get = "statebag.read"

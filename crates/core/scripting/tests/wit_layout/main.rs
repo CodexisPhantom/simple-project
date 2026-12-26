@@ -369,14 +369,14 @@ fn entities_and_server_entities_shapes() {
         .collect();
     assert_eq!(
         server_functions,
-        BTreeSet::from(["create", "delete"]),
-        "{}: `server-entities` must declare create and delete",
+        BTreeSet::from(["create", "delete", "player-ped", "player-vehicle"]),
+        "{}: `server-entities` must declare these",
         server_path.path
     );
     let server_code = normalized_whitespace(&code_without_comments(&root, &server_path.path));
     assert!(
         server_code
-            .contains("create: func(request: spawn-request) -> result<entity-id, host-error>;"),
+            .contains("create: func(request: create-request) -> result<entity-id, host-error>;"),
         "{}: server-entities.create must return the server entity-id",
         server_path.path
     );

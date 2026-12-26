@@ -65,7 +65,6 @@ on the server.
 
 The [script API](../../api/README.md) lists some functions that answer `this host does not serve` today:
 
-- on a server, every function that reads or makes a vehicle or person,
 - in a client script, `GetPlayers` and the other player functions, and `InvokeNative`.
 
 ## The server

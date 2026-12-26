@@ -1,5 +1,6 @@
 //! The server of a test: the host of its scripts with one player, and no network.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -8,8 +9,8 @@ use sixm_common::SessionId;
 use sixm_resources::{ConvarSet, KvpLimits, KvpStore};
 use sixm_scripting::LuaHost;
 use sixm_scripting::api::{
-    Caller, Convars, Entities, ErrorKind, HostError, HostResult, Kvp, PlayerId, Players,
-    ServerEntities,
+    Caller, Convars, CreateRequest, Entities, EntityId, ErrorKind, HostError, HostResult, Kvp,
+    PlayerId, Players, ServerEntities, Vector3,
 };
 use sixm_scripting::convar::ConvarView;
 use sixm_scripting::test::Mock;
@@ -20,6 +21,8 @@ use crate::run::{World, budget};
 /// The one player, whom every event of a client comes from.
 pub const PLAYER: SessionId = SessionId(1);
 const NAME: &str = "player";
+/// The ped of the player, which stands at the start of the world.
+const PED: u64 = 1;
 
 /// A folder that goes with the server.
 struct Folder(PathBuf);
@@ -31,11 +34,16 @@ impl Drop for Folder {
     }
 }
 
+/// Where something is, and its heading.
+type Place = (Vector3, f32);
+
 struct Api {
     /// The routing bucket of the player, while it is there.
     player: Mutex<Option<u32>>,
     kvp: Mutex<KvpStore>,
     convars: Mutex<ConvarSet>,
+    /// The last id, and what the script made. There is no world to move in.
+    made: Mutex<(u64, BTreeMap<u64, Place>)>,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -127,8 +135,73 @@ impl Convars for Api {
         Ok(view.set_replicated(&mut lock(&self.convars), name, value)?)
     }
 }
-impl Entities for Api {}
-impl ServerEntities for Api {}
+impl Api {
+    fn entity(&self, id: EntityId) -> HostResult<(Vector3, f32)> {
+        let at_start = (
+            Vector3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            0.0,
+        );
+        let found = lock(&self.made).1.get(&id.0).copied();
+        let ped = (id.0 == PED && lock(&self.player).is_some()).then_some(at_start);
+        found.or(ped).ok_or_else(|| no_entity(id))
+    }
+}
+
+fn no_entity(id: EntityId) -> HostError {
+    HostError::new(ErrorKind::NotFound, format!("there is no entity {}", id.0))
+}
+
+impl Entities for Api {
+    fn coords(&self, _: &Caller, id: EntityId) -> HostResult<Vector3> {
+        Ok(self.entity(id)?.0)
+    }
+
+    fn velocity(&self, _: &Caller, id: EntityId) -> HostResult<Vector3> {
+        self.entity(id)?;
+        Ok(Vector3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        })
+    }
+
+    fn heading(&self, _: &Caller, id: EntityId) -> HostResult<f32> {
+        Ok(self.entity(id)?.1)
+    }
+
+    fn health(&self, _: &Caller, id: EntityId) -> HostResult<f32> {
+        self.entity(id)?;
+        Ok(u8::MAX.into())
+    }
+}
+
+impl ServerEntities for Api {
+    /// Any model: a test has no build data to know them by.
+    fn create(&self, _: &Caller, request: CreateRequest) -> HostResult<EntityId> {
+        let (last, made) = &mut *lock(&self.made);
+        *last += 1;
+        let id = PED + *last;
+        made.insert(id, (request.at, request.heading.rem_euclid(360.0)));
+        Ok(EntityId(id))
+    }
+
+    fn delete(&self, _: &Caller, id: EntityId) -> HostResult<()> {
+        let removed = lock(&self.made).1.remove(&id.0);
+        removed.map(drop).ok_or_else(|| no_entity(id))
+    }
+
+    fn player_ped(&self, _: &Caller, player: PlayerId) -> HostResult<EntityId> {
+        self.with(player, |_| EntityId(PED))
+    }
+
+    fn player_vehicle(&self, _: &Caller, player: PlayerId) -> HostResult<Option<EntityId>> {
+        self.with(player, |_| None)
+    }
+}
 
 pub struct Server {
     host: LuaHost,
@@ -149,6 +222,7 @@ impl Server {
             player: Mutex::new(Some(0)),
             kvp: Mutex::new(kvp.map_err(|error| error.to_string())?),
             convars: Mutex::default(),
+            made: Mutex::default(),
         });
         let mut host = LuaHost::server(budget(), Arc::clone(clock) as _, Arc::clone(&api) as _);
         host.join(PLAYER);

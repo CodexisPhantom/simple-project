@@ -46,9 +46,6 @@ impl Entities for Echo {
         self.note(format!("{native:#x}"))?;
         Ok(cells.to_vec())
     }
-    fn player_vehicle(&self, _: &Caller) -> HostResult<Option<EntityId>> {
-        Ok(None)
-    }
     fn put_in_vehicle(&self, _: &Caller, _: EntityId, _: EntityId, seat: u8) -> HostResult<()> {
         self.note(format!("seat {seat}"))
     }
@@ -76,9 +73,12 @@ impl Players for Echo {
     }
 }
 impl ServerEntities for Echo {
-    fn create(&self, _: &Caller, request: SpawnRequest) -> HostResult<EntityId> {
+    fn create(&self, _: &Caller, request: CreateRequest) -> HostResult<EntityId> {
         self.note(format!("{request:?}"))?;
         Ok(EntityId(9))
+    }
+    fn player_vehicle(&self, _: &Caller, _: PlayerId) -> HostResult<Option<EntityId>> {
+        Ok(None)
     }
 }
 /// Runs a script that asserts what it gets, and returns what the host got.
@@ -245,8 +245,8 @@ fn lists_have_no_holes_and_no_names() {
 #[test]
 fn nil_is_none() {
     run("
-        assert(GetPlayerVehicle() == nil)
-        assert(select('#', GetPlayerVehicle()) == 1)
+        assert(GetPlayerVehicle(1) == nil)
+        assert(select('#', GetPlayerVehicle(1)) == 1)
     ");
 }
 
@@ -275,14 +275,14 @@ fn an_error_is_text_with_its_kind_and_the_line_that_called() {
 #[test]
 fn a_record_is_a_table_with_its_fields() {
     let notes = run("
-        assert(CreatePed({ kind = 'ped', model = 7, at = vector.create(1, 2, 3), heading = 0 }) == 9)
+        assert(CreatePed({ kind = 'ped', model = 'a', at = vector.create(1, 2, 3), heading = 0 }) == 9)
     ");
-    let request = "SpawnRequest { kind: Ped, model: 7, at: Vector3 { x: 1.0, y: 2.0, z: 3.0 }, \
-                   heading: 0.0 }";
+    let request = "CreateRequest { kind: Ped, model: \"a\", at: Vector3 { x: 1.0, y: 2.0, z: 3.0 }, \
+                   heading: 0.0, bucket: None }";
     assert_eq!(notes, [request]);
     refuses(&[
         (
-            "CreatePed({ kind = 'ped', model = 7, at = { x = 1, y = 2 }, heading = 0 })",
+            "CreatePed({ kind = 'ped', model = 'a', at = { x = 1, y = 2 }, heading = 0 })",
             "request.at.z: expected a number, got nil",
         ),
         ("CreatePed('ped')", "request: expected a table, got string"),
