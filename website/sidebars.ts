@@ -25,7 +25,10 @@ const sidebars: SidebarsConfig = {
     ]),
     group('Join a server', ['guide/players/find', 'guide/players/join', 'guide/players/trust']),
     group('Change and remove', ['guide/players/settings', 'guide/players/updates']),
-    group('When something is wrong', ['guide/players/problems', 'guide/players/reports']),
+    group('When something is wrong', [
+      {type: 'doc', id: 'guide/players/problems', label: 'Messages of the launcher'},
+      'guide/players/reports',
+    ]),
     group('Privacy and rules', ['guide/players/privacy', 'legal/privacy', 'legal/acceptable-use']),
     // For testers who were asked to: at the end, not on a player's way.
     group('Help test SixM', ['guide/test-in-game']),
