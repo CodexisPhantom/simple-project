@@ -41,6 +41,9 @@ impl Listing {
     }
 
     fn answer(&mut self, path: &str, body: &[u8]) -> Vec<u8> {
+        if path == "/v1/signing-keys" {
+            return KeyList::from_set(&keys()).encode();
+        }
         if path == "/v1/servers" {
             let message: Registration = read(body).expect("a registration");
             self.count("register", message.sequence);
@@ -125,11 +128,12 @@ fn answer(stream: TcpStream, listing: &Mutex<Listing>) {
         let line = lines.iter().find_map(|line| line.strip_prefix(name));
         line.and_then(|value| value.strip_prefix(": "))
     };
-    assert!(header(SIGNATURE_HEADER).is_some());
     let length = header("content-length").map_or(0, |length| length.parse().expect("a number"));
     let mut body = vec![0; length];
     reader.read_exact(&mut body).expect("the body");
     let path = lines[0].split(' ').nth(1).expect("a path").to_owned();
+    // Anybody may ask for the keys; a server signs what it says.
+    assert!(path == "/v1/signing-keys" || header(SIGNATURE_HEADER).is_some());
 
     let mut listing = listing.lock().expect("the listing");
     let (status, more, body) = match listing.instead {
@@ -238,6 +242,12 @@ impl Scene {
             ticket: Some(claims.encode(&services_key()).to_vec()),
         }
     }
+}
+
+#[test]
+fn a_server_has_the_keys_as_soon_as_it_is_on_the_list() {
+    let mut scene = Scene::new();
+    assert!(scene.server.beat(&status()).keys.is_some());
 }
 
 /// F6: nothing that happens to the services reaches who plays.

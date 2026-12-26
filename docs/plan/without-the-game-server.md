@@ -13,15 +13,12 @@ criterion of the open issues (the numbers are those of the issue), checked again
 
 ## Worth doing, most first
 
-1. **The programs together** (#176, #139): one run of services, server with a sample resource, the launcher's code with a
-   stand-in layer, and bots. The parts are tested one by one; no test crosses all of them.
-2. **The D1 comparison over a bot run** (#89.2, .9): nothing runs `cargo xtask exit-test` on what `sixm-bot` records.
-3. **Recorded movement and replay as load** (#183.1, .4, .5): `sixm-bot replay --connections` does not exist, the driver's
+1. **The D1 comparison over a bot run** (#89.2, .9): nothing runs `cargo xtask exit-test` on what `sixm-bot` records.
+2. **Recorded movement and replay as load** (#183.1, .4, .5): `sixm-bot replay --connections` does not exist, the driver's
    bandwidth is compared within 25% and not 5%, and the script time at 64 players was not compared with the prediction.
-4. **Fuzzing runs enough** (#133.1): a pull request runs `host_function` about 22,000 times and `lua_chunk` 58,000 times
+3. **Fuzzing runs enough** (#133.1): a pull request runs `host_function` about 22,000 times and `lua_chunk` 58,000 times
    in its 240 s, under the 100,000 asked for.
-5. **Small holes**: #72 (a run between two containers, IPv4 and IPv6), #78.7 (no test reads the reject counter from the
-   metrics line), #81.4 (no test sees the spawn message before the first record over the wire), #166.5 (tick time with and
+4. **Small holes**: #72 (a run between two containers, IPv4 and IPv6), #81.4 (no test sees the spawn message before the first record over the wire), #166.5 (tick time with and
    without services, one minute each), #174 and #176.4 (search all logs of a run for credentials).
 
 ## M3: network core
@@ -41,7 +38,7 @@ criterion of the open issues (the numbers are those of the issue), checked again
 | #78.4 200 ns per record | shown | bench `validate_update`, budget in `benches/budgets.toml` |
 | #78.5 no allocation | shown | `core/sync/tests/no_alloc.rs::no_alloc_in_the_validation_pass` |
 | #78.6 replay of the D1 session | person | there is no D1 recording; `sync/tests/players.rs::a_teleporter_loses_its_ped_and_then_its_session` covers the rejection |
-| #78.7, .8 reject counter in the metrics | missing | the name is pinned in `core/telemetry/src/metrics.rs`; no test reads the value from the line or the console |
+| #78.7, .8 reject counter in the metrics | shown | `apps/server/src/sim/tests.rs::a_refused_state_is_counted_in_the_metrics_line` |
 | #79.1 to .7, .9 interest | shown | `core/sync/tests/interest.rs` |
 | #79.8, .10 bench and 32 peds under a full link | shown | CI bench job; `interest.rs::saturated_bandwidth` |
 | #81.1 to .3, .5 creation, caps, no allocation | shown | `core/sync/tests/create.rs`, `no_alloc.rs::no_alloc_when_entities_come_and_go` |
@@ -130,7 +127,7 @@ criterion of the open issues (the numbers are those of the issue), checked again
 | #174.1 to .4 ticket in the launch file | shown | `layers/tests/handoff.rs`, `status.rs`, `launcher/src/wiring/tests/ticket.rs` |
 | #174.5 in the game | person | |
 | #174.6 without an account | shown | `ticket.rs::a_server_that_is_on_no_list_says_itself_whom_it_lets_in` |
-| #176.1 exit run | shown | `exit_run.rs`; license and revocation are overtaken |
+| #176.1 exit run | shown | `exit_run.rs`, and with a server and the launcher `apps/launcher/src/wiring/tests/together.rs` (Linux); license and revocation are overtaken |
 | #176.2 unlicensed server | overtaken | |
 | #176.3 by hand, screenshot | person | |
 | #176.4 no credential left | missing | |
