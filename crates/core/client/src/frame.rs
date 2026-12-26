@@ -290,10 +290,11 @@ impl ClientFrame {
         if let Some(game) = game {
             // Before anything of the others is spawned, further down.
             self.hold_world(game.world());
-            stats.corrected_m = self.local.correct(game);
+            stats.corrected_m = self.local.correct(game, now);
             let vehicle_m = self.seats.correct(game, &self.session);
             stats.corrected_m = stats.corrected_m.or(vehicle_m);
             self.settle_seat(game, now, link);
+            self.local.keep_hold(game, now);
             self.environment.apply(game.world());
         }
         // The ticks go on, whether there is something to say or not.
@@ -369,7 +370,7 @@ impl ClientFrame {
         link: &mut impl Link,
     ) -> Option<Tick> {
         let seat = self.seats.seat();
-        let (ped, state) = self.local.state(game, seat.is_some())?;
+        let (ped, state) = self.local.state(game, now, seat.is_some())?;
         let input = InputFrame {
             move_axis: held.move_axis,
             camera: [state.yaw, 0.0],
@@ -511,6 +512,11 @@ impl ClientFrame {
     /// The position logs so far.
     pub fn logs(&self) -> &PositionLogs {
         &self.logs
+    }
+
+    /// Lets go of the own ped, should it still be held. Before [`Self::end`].
+    pub fn let_go(&mut self, game: &dyn Game) {
+        self.local.let_go(game);
     }
 
     /// Ends the session. Gives the position logs to finish, and what is left of it in the game.

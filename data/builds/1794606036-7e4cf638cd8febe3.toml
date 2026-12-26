@@ -91,9 +91,10 @@ tls_slot_max = 128
 # story_triggers: no native is known to do it. SET_MISSION_FLAG had no visible effect
 # (docs/research/peds-blips-mission-flag.md), and what stops the story there is a function of a script
 # program (src/flow.cpp).
-# autosave: no native holds it. ViceHook detours the two natives the game's scripts save with,
-# _QUEUE_SAVEGAME_OPERATION (0x25B9A814D864F969) and the free-roam autosave 0xC558FB942845F764, and
-# makes the held save later (src/trace.cpp:56-70, sdk/inc/main.h:1273-1281).
+# autosave: no call holds it. The client detours what the game saves with: the two natives of its
+# scripts (_QUEUE_SAVEGAME_OPERATION and the free-roam autosave _0xC558FB942845F764) and the function
+# behind the pause menu's Save, [patterns.pause_menu_save]. With all three detoured, the slot counts
+# as held (ViceHook f1c765b7, src/trace.cpp).
 [suppression]
 ambient_peds = [
   { native = "SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", args = [0], every_frames = 1 },
@@ -450,3 +451,46 @@ args_cells = 0
 returns_cells = 1
 confidence = "reference"
 source = "vicehook f1c765b7, sdk/inc/natives.h:965 and data/natives-1794606036.json"
+
+[natives.FREEZE_ENTITY_POSITION]
+id = "0x294E68AB82610485"
+args_cells = 3
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:1146 and data/natives-1794606036.json"
+
+[natives.HAS_COLLISION_LOADED_AROUND_ENTITY]
+id = "0xAD4630A3414E9FF6"
+args_cells = 2
+returns_cells = 1
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:1216 and data/natives-1794606036.json"
+
+[natives.REQUEST_COLLISION_AT_COORD]
+id = "0x9D5FCC36F5C8DF0E"
+args_cells = 2
+returns_cells = 0
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:6830 and data/natives-1794606036.json"
+
+[natives._QUEUE_SAVEGAME_OPERATION]
+id = "0x25B9A814D864F969"
+args_cells = 1
+returns_cells = 1
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:3180 and data/natives-1794606036.json"
+
+[natives._0xC558FB942845F764]
+id = "0xC558FB942845F764"
+args_cells = 0
+returns_cells = 1
+confidence = "reference"
+source = "vicehook f1c765b7, sdk/inc/natives.h:14958 and data/natives-1794606036.json"
+
+# Code of the engine that no native names, found by its bytes: `?` stands for any byte, and the match
+# has to be the only one in the code of the game.
+[patterns.pause_menu_save]
+# bool(u32 kind): what the pause menu calls for Save (kind 0) and Load (kind 1).
+bytes = "48 83 EC 28 85 C9 74 29 83 3D ? ? ? ? 01 74 3E ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? 83 3D ? ? ? ? 01"
+confidence = "reference"
+source = "vicehook f1c765b7, src/patterns.cpp (pause_save)"

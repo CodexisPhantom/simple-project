@@ -35,6 +35,8 @@ pub(super) struct Body {
     pub movement: MovementState,
     /// The vehicle a ped sits in.
     pub seat: Option<(EntityHandle, Seat)>,
+    /// Held where it is: it does not walk.
+    pub is_frozen: bool,
 }
 
 /// One place of the pool. It shows whatever entity is there, as a pointer into a game would.
@@ -188,6 +190,18 @@ impl Entity for FakeEntity {
         let body = state.body_mut(self.index);
         body.ok_or(Error::UnknownEntity(handle))?.heading = heading;
         Ok(())
+    }
+
+    fn set_frozen(&self, frozen: bool) -> Result<()> {
+        let mut state = lock(&self.state);
+        let handle = state.handle(self.index);
+        let body = state.body_mut(self.index);
+        body.ok_or(Error::UnknownEntity(handle))?.is_frozen = frozen;
+        Ok(())
+    }
+
+    fn is_collision_loaded(&self) -> Result<bool> {
+        self.read(|state, _| !state.is_ground_missing)
     }
 
     fn speed(&self) -> Result<f32> {

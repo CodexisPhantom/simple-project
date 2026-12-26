@@ -114,6 +114,11 @@ pub struct UiService {
     /// The frame the present hook draws.
     slot: Arc<Slot>,
     epoch: u64,
+    /// The newest picture of the whole view, from a backend that draws all pages in one: that of
+    /// [`PageId::HOST`].
+    view: Option<Paint>,
+    /// The texture that the last frame with the view had.
+    view_published: Option<TextureToken>,
     /// Textures that the GPU may still read, each with the first frame that is without it.
     retired: Vec<(u64, TextureToken)>,
     unloads: u64,
@@ -148,6 +153,8 @@ impl UiService {
             events: Vec::new(),
             slot: Arc::new(Slot::new()),
             epoch: 0,
+            view: None,
+            view_published: None,
             retired: Vec::new(),
             unloads: 0,
             painted: PaintCounts::default(),
@@ -241,6 +248,7 @@ impl UiService {
             record.page.set_visible(visible);
             record.hidden = (!visible).then_some(now);
         }
+        self.drop_unseen_view();
         // A page that nobody sees does not keep the keyboard.
         if !visible && self.focus.holder() == Some(page) {
             self.release_focus();
@@ -341,6 +349,8 @@ impl UiService {
     pub fn resize(&mut self, viewport: CssSize, scale: f32) {
         self.area = CssRect::new(0.0, 0.0, viewport.width, viewport.height);
         self.scale = scale;
+        // Of the old size: nothing until the browser painted the new one.
+        self.drop_view();
         if let Err(error) = self.backend.resize(viewport, scale) {
             tracing::warn!(%error, "the pages keep their size");
         }
@@ -487,9 +497,28 @@ impl UiService {
         frame.epoch = self.epoch;
         frame.unloads = self.unloads;
         frame.cursor = self.cursor().map(|at| (at.x as i32, at.y as i32));
+        let full = PixelRect::new(0, 0, viewport.width, viewport.height);
+        let quad_of = |page, paint, z| FrameQuad {
+            page,
+            paint,
+            dst: full,
+            src: UvRect::new(0.0, 0.0, 1.0, 1.0),
+            // What a browser paints off screen is premultiplied; spike 8 confirms it.
+            alpha: AlphaMode::Premultiplied,
+            z,
+        };
+        if let Some(paint) = self.view {
+            // All pages that are seen are in it, stacked by the browser.
+            frame.quads[0] = Some(quad_of(PageId::HOST, paint, 0));
+            self.view_published = Some(paint.texture);
+        }
         // The page shown last is on top, so they go in the order they were shown in.
         let mut below = 0;
-        for (z, quad) in (0..).zip(&mut frame.quads) {
+        let pages = frame
+            .quads
+            .iter_mut()
+            .skip(usize::from(self.view.is_some()));
+        for (z, quad) in (0..).zip(pages) {
             let next = self
                 .records
                 .iter()
@@ -500,15 +529,7 @@ impl UiService {
                 break;
             };
             below = record.shown;
-            *quad = Some(FrameQuad {
-                page: record.page.id(),
-                paint,
-                dst: PixelRect::new(0, 0, viewport.width, viewport.height),
-                src: UvRect::new(0.0, 0.0, 1.0, 1.0),
-                // What a browser paints off screen is premultiplied; spike 8 confirms it.
-                alpha: AlphaMode::Premultiplied,
-                z,
-            });
+            *quad = Some(quad_of(record.page.id(), paint, z));
         }
         for quad in frame.visible_quads() {
             if let Some(record) = self.records.iter_mut().find(|it| it.page.id() == quad.page) {
@@ -554,7 +575,10 @@ impl UiService {
             UiEvent::FocusRenewed { page } => self.focus.renew(page, now),
             UiEvent::Painted { page, paint } => {
                 self.painted.paints += 1;
-                self.painted(page, paint);
+                match page {
+                    PageId::HOST => self.painted_view(paint),
+                    page => self.painted(page, paint),
+                }
             }
             UiEvent::CpuPaintDropped { .. } => self.painted.dropped += 1,
             UiEvent::PageLoaded { .. } => {}
@@ -617,15 +641,55 @@ impl UiService {
         self.retired
             .retain(|&(_, texture)| texture != paint.texture);
         let old = record.paint.replace(paint).map(|old| old.texture);
-        let Some(old) = old.filter(|&old| old != paint.texture) else {
-            return;
-        };
-        if record.published != Some(old) {
+        let published = record.published;
+        if let Some(old) = old.filter(|&old| old != paint.texture) {
+            self.retire(old, published);
+        }
+    }
+
+    /// The same for the picture of the whole view, which is kept only while a page is seen.
+    fn painted_view(&mut self, paint: Paint) {
+        if !self.is_any_seen() || paint.handle == 0 {
+            return self.release(paint.texture);
+        }
+        self.retired
+            .retain(|&(_, texture)| texture != paint.texture);
+        let old = self.view.replace(paint).map(|old| old.texture);
+        if let Some(old) = old.filter(|&old| old != paint.texture) {
+            self.retire(old, self.view_published);
+        }
+    }
+
+    fn is_any_seen(&self) -> bool {
+        let mut records = self.records.iter();
+        records.any(|it| it.page.is_visible() && it.page.is_materialized())
+    }
+
+    /// The picture of the view shows what was there before: it is not drawn again.
+    fn drop_view(&mut self) {
+        if let Some(old) = self.view.take() {
+            self.retire(old.texture, self.view_published);
+        }
+    }
+
+    /// A page that is shown next must not flash with what was there before.
+    fn drop_unseen_view(&mut self) {
+        if !self.is_any_seen() {
+            self.drop_view();
+        }
+    }
+
+    /// A texture that the next frame does not have. `published` is the one that the last frame with
+    /// it had.
+    fn retire(&mut self, old: TextureToken, published: Option<TextureToken>) {
+        if published != Some(old) {
             return self.release(old);
         }
-        // Only a backend that paints into more textures than it has got back gets this far.
+        // Only a present hook that draws nothing for long gets this far. It reads the newest frame
+        // only, so the oldest texture is long out of its sight.
         if self.retired.len() >= MAX_RETIRED {
-            self.retired.remove(0);
+            let (_, oldest) = self.retired.remove(0);
+            self.release(oldest);
         }
         // The next frame is the first one without it.
         self.retired.push((self.epoch + 1, old));
@@ -738,12 +802,12 @@ impl UiService {
         if let Err(error) = self.backend.destroy_page(page) {
             tracing::warn!(%page, %error, "a page stays");
         }
+        self.drop_unseen_view();
     }
 
     /// Releases everything but the library, which a process can load only once.
     fn drain(&mut self) {
         (0..self.records.len()).for_each(|index| self.unload(index));
-        self.retired.clear();
         if let Err(error) = self.backend.drain() {
             tracing::warn!(%error, "the backend keeps what it has");
         }
@@ -790,8 +854,9 @@ impl UiService {
             return self.fail("the host page crashed");
         }
         tracing::warn!("the host page crashed and is loaded again");
-        // The textures went with it, and a new browser may name its own like them.
-        self.retired.clear();
+        // Its textures went with it. The backend still hears of each once no frame has it: it holds
+        // handles of them.
+        self.drop_view();
         self.revoke_focus();
         for index in 0..self.records.len() {
             self.forget_asked(self.records[index].page.id());

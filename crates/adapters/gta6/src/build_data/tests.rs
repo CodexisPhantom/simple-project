@@ -20,10 +20,10 @@ fn parses_1021_file() {
         ["PLAYER_PED_ID", "GET_FRAME_COUNT", "GET_ID_OF_THIS_THREAD"]
     );
     assert_eq!(data.native_id("PLAYER_PED_ID"), Some(0x6471_f11f_f69d_8a77));
-    assert_eq!(data.natives.len(), 43);
+    assert_eq!(data.natives.len(), 48);
     assert_eq!(
         data.unverified_natives(),
-        43,
+        48,
         "none was run in the game yet"
     );
     let player = &data.natives["PLAYER_PED_ID"];
@@ -423,4 +423,27 @@ fn every_model_key_is_the_one_of_its_name() {
         };
         assert_eq!(*key, Some(model_key(of_the_game)), "{name}");
     }
+}
+
+#[test]
+fn the_pause_menu_is_found_by_a_pattern() {
+    let data = BuildData::parse(RAW).expect("the committed file");
+    let pattern = data.pause_menu_save.expect("measured");
+    // The look at Save's job is 0x31 bytes in.
+    assert_eq!(
+        (pattern.len(), pattern[0], pattern[10], pattern[49]),
+        (56, Some(0x48), None, Some(0x83))
+    );
+
+    let error = BuildData::parse(&RAW.replace("bytes = \"48 83", "bytes = \"48 8X"));
+    let error = error.expect_err("no byte").to_string();
+    assert!(error.contains("`8X` is no byte"), "{error}");
+    let error = BuildData::parse(&RAW.replace("bytes = \"48 83", "bytes = \"? 83"));
+    let error = error.expect_err("nothing to look for").to_string();
+    assert!(error.contains("begin with a byte"), "{error}");
+
+    let from = RAW.find("bytes = \"48 83").expect("there");
+    let line = RAW[from..].lines().next().expect("its line");
+    let data = BuildData::parse(&RAW.replace(line, "bytes = \"to measure\""));
+    assert_eq!(data.expect("allowed").pause_menu_save, None);
 }

@@ -134,7 +134,8 @@ impl Play {
                 self.leaving = None;
             }
         }
-        if let Some((frame, _, scripts)) = self.session.take_if(|(_, link, _)| link.is_over()) {
+        if let Some((mut frame, _, scripts)) = self.session.take_if(|(_, link, _)| link.is_over()) {
+            frame.let_go(&*self.game);
             self.leaving = Some((frame.end().1, scripts));
             // Also after a lost connection.
             self.game.world().restore_single_player_state();

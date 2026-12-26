@@ -161,6 +161,32 @@ impl Play {
         stats
     }
 
+    /// One tick later, with the server keeping the ped at `at` whatever it is told. Gives whether
+    /// the ped was corrected.
+    fn tick_at(&mut self, at: [f32; 3]) -> bool {
+        self.clock.advance(TICK_US);
+        self.tick += 1;
+        let sent = self.sent.len().checked_sub(ROUND_TRIP);
+        let input = sent.map_or(Tick(0), |it| self.sent[it].0);
+        self.echo(input, at);
+        self.frame().corrected_m.is_some()
+    }
+
+    /// The same for `seconds`, in which nothing may be corrected.
+    fn wait_at(&mut self, at: [f32; 3], seconds: u32) {
+        for _ in 0..seconds * 30 {
+            assert!(!self.tick_at(at), "no second correction");
+        }
+    }
+
+    /// The server has the ped at `at`, far away: ticks until it is moved there.
+    fn arrive_at(&mut self, at: [f32; 3]) {
+        let was_moved = (0..10).any(|_| self.tick_at(at));
+        assert!(was_moved, "moved there");
+        assert_eq!(self.position(), at);
+        assert!(self.game.is_frozen());
+    }
+
     fn position(&self) -> [f32; 3] {
         let at = self.game.state().expect("a player").position;
         [at.x, at.y, at.z]
@@ -329,4 +355,103 @@ fn each_step_is_measured() {
     assert_eq!(stats.moves.write_us, 10);
     assert_eq!(stats.cost_us(), 60);
     assert_eq!(stats.datagrams, 1);
+}
+
+const AWAY: [f32; 3] = [1000.0, 0.0, 5.0];
+const FARTHER: [f32; 3] = [-800.0, 300.0, 8.0];
+
+/// A player who has walked a bit, whose game has not loaded the ground anywhere else.
+fn settled() -> Play {
+    let mut play = Play::new();
+    for _ in 0..10 {
+        play.tick(STILL);
+    }
+    play.game.load_ground(false);
+    play
+}
+
+#[test]
+fn a_far_move_holds_the_ped_until_the_ground_stays_loaded() {
+    let mut play = settled();
+    play.arrive_at(AWAY);
+    // The player pushes the stick, the ped stays, and the server hears that it is there.
+    play.game.steer(Controls {
+        move_axis: [0.0, 1.0],
+        heading: Heading(0.0),
+    });
+    play.sent.clear();
+    play.wait_at(AWAY, 5);
+    assert!(play.game.is_frozen() && play.position() == AWAY);
+    assert!(play.sent.iter().all(|&(_, at)| at == AWAY));
+    let asked = play.game.ground_asked().expect("asked for");
+    assert_eq!([asked.x, asked.y, asked.z], AWAY);
+
+    // The stick is let go, or the free ped would walk off the place the server keeps it at.
+    play.game.steer(Controls {
+        move_axis: [0.0; 2],
+        heading: Heading(0.0),
+    });
+    // Loaded, gone again, and loaded: only two seconds without a break count.
+    play.game.load_ground(true);
+    play.wait_at(AWAY, 1);
+    play.game.load_ground(false);
+    play.wait_at(AWAY, 1);
+    play.game.load_ground(true);
+    play.wait_at(AWAY, 1);
+    assert!(play.game.is_frozen(), "one second is not enough");
+    play.wait_at(AWAY, 2);
+    assert!(!play.game.is_frozen());
+}
+
+#[test]
+fn nobody_is_held_longer_than_thirty_seconds() {
+    let mut play = settled();
+    play.arrive_at(AWAY);
+    play.wait_at(AWAY, 29);
+    assert!(play.game.is_frozen());
+    play.wait_at(AWAY, 2);
+    assert!(!play.game.is_frozen());
+}
+
+#[test]
+fn a_second_far_move_during_a_hold_holds_at_the_new_place() {
+    let mut play = settled();
+    play.arrive_at(AWAY);
+    play.wait_at(AWAY, 20);
+    play.arrive_at(FARTHER);
+    // With its own thirty seconds.
+    play.wait_at(FARTHER, 20);
+    assert!(play.game.is_frozen() && play.position() == FARTHER);
+    play.game.load_ground(true);
+    play.wait_at(FARTHER, 3);
+    assert!(!play.game.is_frozen());
+}
+
+#[test]
+fn a_held_ped_that_something_else_moves_is_put_back() {
+    let mut play = settled();
+    play.arrive_at(AWAY);
+    // As the scene of the game after a save loads.
+    let ped = play.game.player().and_then(|it| it.ped()).expect("a ped");
+    let ped = play.game.world().ped(ped).expect("there");
+    ped.set_position(NOWHERE).expect("moved");
+    play.game.load_ground(true);
+    play.wait_at(AWAY, 1);
+    assert_eq!(play.position(), AWAY);
+    assert!(play.game.is_frozen(), "the ground counts from the way back");
+}
+
+#[test]
+fn a_near_correction_holds_nothing() {
+    let mut play = settled();
+    assert!((0..10).any(|_| play.tick_at([20.0, 0.0, 0.0])));
+    assert!(!play.game.is_frozen());
+}
+
+#[test]
+fn a_session_that_ends_lets_the_ped_go() {
+    let mut play = settled();
+    play.arrive_at(AWAY);
+    play.frame.let_go(&play.game);
+    assert!(!play.game.is_frozen());
 }

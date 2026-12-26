@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use sixm_client_core::Environment;
 use sixm_game_api::{
-    EntityHandle, EntityKind, Error, ModelKey, Ped, PedRequest, Result, SpawnId, SpawnStatus,
+    EntityHandle, EntityKind, Error, ModelKey, Ped, PedRequest, Result, SpawnId, SpawnStatus, Vec3,
     Vehicle, VehicleRequest, World,
 };
 
@@ -82,6 +82,10 @@ impl World for Sky {
     }
 
     fn suppress_single_player_state(&self) -> Result<()> {
+        unimplemented!()
+    }
+
+    fn request_collision(&self, _: Vec3) -> Result<()> {
         unimplemented!()
     }
 

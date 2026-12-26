@@ -4,7 +4,7 @@
 use std::io::{self, PipeReader, PipeWriter, Write as _};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use sixm_telemetry::{Clock, VirtualClock};
@@ -13,7 +13,7 @@ use sixm_ui::{
     UiEvent, UiInput, UiNotice, UiService, UiState,
 };
 use sixm_ui_cef::wire::{self, FromHelper, MAX_BODY, NO_SANDBOX, PROTOCOL, ToHelper};
-use sixm_ui_cef::{CefBackend, Connection, Files, Launch};
+use sixm_ui_cef::{CefBackend, Connection, Files, HelperProcess, Launch, SharedHandle};
 
 /// The helper's end of the channel.
 struct Fake {
@@ -58,9 +58,47 @@ impl Fake {
 
 type Script = dyn Fn(Fake, usize) + Send + Sync;
 
+/// The handles of the game that are open.
+type Handles = Arc<Mutex<Vec<u32>>>;
+
 struct Launcher {
     script: Arc<Script>,
     launched: AtomicUsize,
+    open: Handles,
+}
+
+/// A helper's process. Its handle 40 is the game's 1040.
+struct FakeProcess {
+    /// Held to be dropped.
+    _alive: Sender<()>,
+    open: Handles,
+}
+
+impl HelperProcess for FakeProcess {
+    fn duplicate(&self, handle: u32) -> io::Result<Box<dyn SharedHandle>> {
+        let ours = handle + 1000;
+        self.open.lock().unwrap().push(ours);
+        Ok(Box::new(FakeHandle(ours, self.open.clone())))
+    }
+}
+
+struct FakeHandle(u32, Handles);
+
+impl SharedHandle for FakeHandle {
+    fn value(&self) -> u32 {
+        self.0
+    }
+}
+
+impl Drop for FakeHandle {
+    fn drop(&mut self) {
+        let mut open = self.1.lock().unwrap();
+        let at = open
+            .iter()
+            .position(|it| *it == self.0)
+            .expect("closed twice");
+        open.remove(at);
+    }
 }
 
 impl Launch for Launcher {
@@ -79,7 +117,10 @@ impl Launch for Launcher {
         Ok(Connection {
             from_helper: Box::new(from_helper),
             to_helper: Box::new(to_helper),
-            process: Box::new(alive),
+            process: Box::new(FakeProcess {
+                _alive: alive,
+                open: self.open.clone(),
+            }),
         })
     }
 }
@@ -109,9 +150,17 @@ fn descriptor() -> PageDescriptor {
 fn backend(
     script: impl Fn(Fake, usize) + Send + Sync + 'static,
 ) -> (CefBackend, Arc<VirtualClock>) {
+    backend_with(script, Handles::default())
+}
+
+fn backend_with(
+    script: impl Fn(Fake, usize) + Send + Sync + 'static,
+    open: Handles,
+) -> (CefBackend, Arc<VirtualClock>) {
     let launcher = Launcher {
         script: Arc::new(script),
         launched: AtomicUsize::new(0),
+        open,
     };
     let clock = Arc::new(VirtualClock::new(0, 0));
     let shared: Arc<dyn Clock> = clock.clone();
@@ -262,20 +311,199 @@ fn a_page_gets_its_declared_files_and_its_answer() {
     finished.recv_timeout(Duration::from_secs(5)).unwrap();
 }
 
-#[test]
-fn a_texture_that_the_game_gives_back_is_named_to_the_helper() {
+fn painted(texture: u64, handle: u32, number: u32, after: u32) -> FromHelper {
+    FromHelper::Painted {
+        texture,
+        handle,
+        number,
+        after,
+    }
+}
+
+/// The token, the handle and the number of the one picture of the view.
+fn picture(events: &[UiEvent]) -> (TextureToken, u32, u32) {
+    let [
+        UiEvent::Painted {
+            page: PageId::HOST,
+            paint,
+        },
+    ] = events
+    else {
+        panic!("{events:?}");
+    };
+    (paint.texture, paint.handle, paint.number)
+}
+
+/// A helper that says what the test hands it, and tells the test what it hears.
+fn puppet() -> (
+    Sender<FromHelper>,
+    Receiver<ToHelper>,
+    impl Fn(Fake, usize) + Send + Sync + 'static,
+) {
+    let (say, to_say) = mpsc::channel::<FromHelper>();
     let (heard, was_heard) = mpsc::channel();
-    let heard = std::sync::Mutex::new(heard);
-    let (mut backend, _) = started(move |mut fake, _| {
+    let ends = Mutex::new(Some((to_say, heard)));
+    let script = move |mut fake: Fake, launched| {
         fake.start();
-        heard.lock().unwrap().send(fake.hear().0).unwrap();
-        fake.wait_to_be_killed();
-    });
-    backend
-        .release_texture(TextureToken::from_u64(7).unwrap())
-        .unwrap();
-    let said = was_heard.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(said, ToHelper::Release { texture: 7 });
+        let Some((to_say, heard)) = (launched == 0)
+            .then(|| ends.lock().unwrap().take())
+            .flatten()
+        else {
+            return fake.wait_to_be_killed();
+        };
+        let Fake {
+            mut from_game,
+            mut to_game,
+            killed,
+        } = fake;
+        std::thread::spawn(move || {
+            while let Ok((said, _)) = wire::read::<ToHelper>(&mut from_game) {
+                if heard.send(said).is_err() {
+                    break;
+                }
+            }
+        });
+        for message in to_say {
+            wire::write(&mut to_game, &message, b"").unwrap();
+        }
+        let _ = killed.recv_timeout(Duration::from_secs(10));
+    };
+    (say, was_heard, script)
+}
+
+fn hear(heard: &Receiver<ToHelper>) -> ToHelper {
+    heard.recv_timeout(Duration::from_secs(5)).unwrap()
+}
+
+#[test]
+fn a_texture_of_the_helper_is_opened_once_and_given_back_by_its_number() {
+    let (say, heard, script) = puppet();
+    let open = Handles::default();
+    let (mut backend, _) = backend_with(script, open.clone());
+    backend.start(&UiConfig::default(), None).unwrap();
+    assert_eq!(next(&mut backend), [LOADED]);
+
+    say.send(painted(1, 40, 1, 0)).unwrap();
+    let (first, handle, number) = picture(&next(&mut backend));
+    assert_eq!((handle, number), (1040, 1));
+    backend.release_texture(first).unwrap();
+    assert_eq!(hear(&heard), ToHelper::Release { texture: 1 });
+    // The same texture again: its handle stays, and its number here.
+    say.send(painted(1, 40, 2, 0)).unwrap();
+    assert_eq!(picture(&next(&mut backend)), (first, 1040, 2));
+    assert_eq!(*open.lock().unwrap(), [1040]);
+
+    // The helper has a new one in its place. The game still has the old one.
+    say.send(FromHelper::Dropped { texture: 1 }).unwrap();
+    say.send(painted(2, 41, 3, 0)).unwrap();
+    let (second, handle, _) = picture(&next(&mut backend));
+    assert_ne!(second, first);
+    assert_eq!(handle, 1041);
+    assert_eq!(hear(&heard), ToHelper::Release { texture: 1 });
+    assert_eq!(*open.lock().unwrap(), [1040, 1041]);
+    // Given back, it is closed, and the helper is not told a second time.
+    backend.release_texture(first).unwrap();
+    assert_eq!(*open.lock().unwrap(), [1041]);
+    backend.release_texture(first).unwrap();
+    backend.release_texture(second).unwrap();
+    assert_eq!(hear(&heard), ToHelper::Release { texture: 2 });
+}
+
+#[test]
+fn a_helper_that_paints_what_it_may_not_is_ended() {
+    let cases: [&[FromHelper]; 3] = [
+        // The host takes 0 for its own test picture.
+        &[painted(1, 0, 1, 0)],
+        // Into the texture that the game has.
+        &[painted(1, 40, 1, 0), painted(1, 40, 2, 0)],
+        &[
+            painted(1, 40, 1, 0),
+            painted(2, 41, 2, 0),
+            painted(3, 42, 3, 0),
+        ],
+    ];
+    for case in cases {
+        let (say, _heard, script) = puppet();
+        let open = Handles::default();
+        let (mut backend, _) = backend_with(script, open.clone());
+        backend.start(&UiConfig::default(), None).unwrap();
+        assert_eq!(next(&mut backend), [LOADED]);
+        for message in case {
+            say.send(message.clone()).unwrap();
+        }
+        let mut events = Vec::new();
+        while events.last() != Some(&CRASHED) {
+            events.extend(next(&mut backend));
+        }
+        for event in events {
+            if let UiEvent::Painted { paint, .. } = event {
+                assert_ne!(paint.handle, 1000);
+                backend.release_texture(paint.texture).unwrap();
+            }
+        }
+        assert_eq!(*open.lock().unwrap(), [0u32; 0], "{case:?}");
+    }
+}
+
+#[test]
+fn a_picture_from_before_the_page_was_shown_is_not_drawn() {
+    let (say, heard, script) = puppet();
+    let (mut backend, _) = backend_with(script, Handles::default());
+    backend.start(&UiConfig::default(), None).unwrap();
+    assert_eq!(next(&mut backend), [LOADED]);
+    let hud = PageId::new(1);
+    backend.create_page(hud, &descriptor()).unwrap();
+    let area = CssRect::new(0.0, 0.0, 100.0, 100.0);
+    backend.set_visible(hud, true, area, 0).unwrap();
+    assert!(matches!(hear(&heard), ToHelper::Create { .. }));
+    assert!(matches!(hear(&heard), ToHelper::Show { .. }));
+    // Painted before the helper had heard of it: it goes back at once.
+    say.send(painted(1, 40, 1, 0)).unwrap();
+    say.send(painted(1, 40, 2, 1)).unwrap();
+    assert_eq!(picture(&next(&mut backend)).2, 2);
+    assert_eq!(hear(&heard), ToHelper::Release { texture: 1 });
+}
+
+#[test]
+fn the_textures_of_a_helper_that_ended_close_when_the_game_gives_them_back() {
+    let (say, _heard, script) = puppet();
+    let open = Handles::default();
+    let (mut backend, _) = backend_with(script, open.clone());
+    backend.start(&UiConfig::default(), None).unwrap();
+    assert_eq!(next(&mut backend), [LOADED]);
+    say.send(painted(1, 40, 1, 0)).unwrap();
+    say.send(painted(2, 41, 2, 0)).unwrap();
+    let mut events = Vec::new();
+    while events.len() < 2 {
+        events.extend(next(&mut backend));
+    }
+    let UiEvent::Painted { paint: first, .. } = events[0].clone() else {
+        panic!("{events:?}");
+    };
+    backend.release_texture(first.texture).unwrap();
+    // Ends the helper. The one that the game has stays open.
+    say.send(FromHelper::Hello { protocol: PROTOCOL }).unwrap();
+    assert_eq!(next(&mut backend), [CRASHED]);
+    assert_eq!(*open.lock().unwrap(), [1041]);
+    backend.start(&UiConfig::default(), None).unwrap();
+    assert_eq!(next(&mut backend), [LOADED]);
+    let UiEvent::Painted { paint: second, .. } = events[1].clone() else {
+        panic!("{events:?}");
+    };
+    backend.release_texture(second.texture).unwrap();
+    assert_eq!(*open.lock().unwrap(), [0u32; 0]);
+}
+
+#[test]
+fn every_picture_that_the_browser_painted_on_the_cpu_is_told_of() {
+    let (say, _heard, script) = puppet();
+    let (mut backend, _) = backend_with(script, Handles::default());
+    backend.start(&UiConfig::default(), None).unwrap();
+    assert_eq!(next(&mut backend), [LOADED]);
+    say.send(FromHelper::CpuPaint { page: 0 }).unwrap();
+    say.send(FromHelper::CpuPaint { page: 0 }).unwrap();
+    let dropped = UiEvent::CpuPaintDropped { page: PageId::HOST };
+    assert_eq!(collect(&mut backend, 2), [dropped.clone(), dropped]);
 }
 
 #[test]
@@ -334,6 +562,7 @@ fn no_helper_starts_before_the_adapter_of_the_game_is_known() {
             heard.lock().unwrap().send(fake.hear().0).unwrap()
         }),
         launched: AtomicUsize::new(0),
+        open: Handles::default(),
     });
     let clock = Arc::new(VirtualClock::new(0, 0));
     let adapter = || ADAPTER.get().copied();
@@ -529,6 +758,7 @@ fn without_the_adapter_of_the_game_the_reason_says_so() {
     let launcher = Arc::new(Launcher {
         script: Arc::new(|_, _| {}),
         launched: AtomicUsize::new(0),
+        open: Handles::default(),
     });
     let clock = Arc::new(VirtualClock::new(0, 0));
     let shared: Arc<dyn Clock> = clock.clone();

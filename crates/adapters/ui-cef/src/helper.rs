@@ -21,8 +21,8 @@ use cef_dll_sys::{cef_log_severity_t, cef_settings_t};
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
-use crate::sandbox;
 use crate::wire::{self, FromHelper, NO_SANDBOX, PROTOCOL, ToHelper};
+use crate::{paint, sandbox};
 use sys::Api;
 
 /// The arguments that name the pipes, each followed by the number of a handle.
@@ -102,6 +102,15 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
     if adapter != 0 {
         let _ = browser::ADAPTER.set(adapter);
     }
+    // On a software adapter Chromium makes no shared picture, and ends its GPU process until it
+    // gives up on the whole browser (ui.md §3). Without them it paints on the CPU.
+    if paint::is_software(adapter).unwrap_or(false) {
+        browser::SHARES_TEXTURES.store(false, std::sync::atomic::Ordering::Relaxed);
+        let text = "the adapter draws on the CPU: the pages run, and nothing of them is shown";
+        say(&FromHelper::Log {
+            text: text.to_owned(),
+        });
+    }
     if let Err(code) = initialize(program, log_severity, sandbox_info) {
         return refuse(format!("cef_initialize failed with code {code}"));
     }
@@ -128,12 +137,18 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
                 width,
                 height,
                 z,
-            } => view::show(page, visible, x, y, width, height, z),
+            } => {
+                view::show(page, visible, x, y, width, height, z);
+                view::changed();
+            }
             ToHelper::Resize {
                 width,
                 height,
                 scale,
-            } => view::resize(width, height, scale),
+            } => {
+                view::resize(width, height, scale);
+                view::changed();
+            }
             ToHelper::FrameRate { fps } => {
                 browser::MAX_FPS.store(fps, std::sync::atomic::Ordering::Relaxed);
                 view::frame_rate(fps);
@@ -147,8 +162,9 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
                 found,
                 more,
             } => requests::file_arrived(request, found, more, &body),
-            // What a texture is for comes with the painting (M7-003).
-            ToHelper::Start { .. } | ToHelper::Release { .. } => {}
+            ToHelper::Release { texture } => view::released(texture),
+            // Only the first message.
+            ToHelper::Start { .. } => {}
         }
     }
 }
