@@ -1,0 +1,28 @@
+---
+import Search from 'virtual:starlight/components/Search';
+import SiteTitle from 'virtual:starlight/components/SiteTitle';
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+import Parts from './Parts.astro';
+---
+
+<div class="top">
+  <SiteTitle />
+  <div class="top-parts"><Parts /></div>
+  {!Astro.locals.starlightRoute.hasSidebar && (
+    <details class="top-menu">
+      <summary>Menu</summary>
+      <Parts />
+    </details>
+  )}
+  <div class="top-end print:hidden">
+    <Search />
+    <div class="top-theme"><ThemeSelect /></div>
+  </div>
+</div>
+
+<script>
+  // The search button shows its keys, so its name has them too (WCAG 2.5.3).
+  const button = document.querySelector('site-search [data-open-modal]');
+  const keys = button?.querySelector('kbd');
+  if (button && keys) button.setAttribute('aria-label', `Search ${keys.innerText.replace(/\s+/g, '')}`);
+</script>

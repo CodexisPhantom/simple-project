@@ -24,6 +24,7 @@ who joins and which resources run. A resource is a package of scripts, such as a
 
 | You want to | Read |
 |---|---|
+| change the name, the places, the time or another common thing | [Common changes](server/common-changes.md) |
 | decide who may join | [Accounts and who may join](server/accounts.md) |
 | add a chat, a game mode or another resource | [Resources](server/resources.md) |
 | ban somebody, or give a player rights | [Bans and administration](server/admin.md) |

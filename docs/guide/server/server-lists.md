@@ -15,7 +15,7 @@ The list is published once the owners of the repository have turned it on.
 
 It comes from central services. There are no public ones yet. With your own services:
 
-```toml
+```toml title="server.toml"
 [server]
 address = "play.example.net:30210"
 

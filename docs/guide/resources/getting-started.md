@@ -60,3 +60,8 @@ grant = ["command.broadcast"]
 A third example, [tour](../examples/tour/resource.toml), is a whole resource without a page: `tour 5` sends every
 player a ped that walks ahead, and the steps are counted and kept. It needs `game.spawn` and
 `command.tour_reset` in the `grant` of `[capabilities.tour]`.
+
+## Next
+
+- [Your first resource](first-resource.md)
+- [The manifest](manifest.md)

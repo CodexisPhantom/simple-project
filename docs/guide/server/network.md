@@ -1,5 +1,10 @@
 # Network and ports
 
+## You will have
+
+A server that players outside your home can reach, and a way to test that it answers. You need the server of
+[your first server](first-server.md).
+
 ## Ports
 
 | Port | Protocol | What it is | Open it to the internet? |
@@ -34,7 +39,7 @@ is about 64 Mbit/s of upload. [Logs and performance](monitoring.md#how-many-play
 Players behind one router share an address: a school, a LAN party, or bots that load the server from one computer.
 One address is limited, so that a stranger cannot keep the server busy:
 
-```toml
+```toml title="server.toml"
 [net]
 connections_per_minute_per_ip = 10
 max_half_open_per_ip = 8
@@ -70,3 +75,14 @@ downloads it before a player joins, unless this says false. A resource added whi
 next `ensure`, `start`, `stop` or `restart`.
 
 The names and addresses of players are never in it. `[server] public_info = false` turns it off.
+
+## Recap
+
+- The game uses one port, 30210 unless you change it, with UDP and TCP.
+- `curl` from outside tests TCP only.
+- `/info.json` tells your server's name and how full it is, never who is on it.
+
+## Next
+
+- [Server lists](server-lists.md)
+- [Problems and solutions](problems.md)

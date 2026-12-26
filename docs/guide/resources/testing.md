@@ -1,5 +1,11 @@
 # Tests
 
+## You will have
+
+Tests that run both sides of your resource without the game.
+
+## Run them
+
 `sixm test phone` runs the files in `tests/`, without the game, without a browser and without a second player.
 A file named `server…_spec.lua` is one more script on a server with one player on it, and one named
 `client…_spec.lua` is one more on a client. No manifest lists them, so nobody else gets them.
@@ -32,3 +38,14 @@ is 1 when one failed:
 ```text
 ok 1 - tests/client_spec.lua: the page sends a message
 ```
+
+## Recap
+
+- Tests are in `tests/`, in files named `server…_spec.lua` or `client…_spec.lua`.
+- `MockEvent` plays the other side.
+- Waiting takes no time in a test.
+
+## Next
+
+- [Shipping](shipping.md)
+- [Cookbook](cookbook.md)

@@ -57,3 +57,8 @@ sudo systemctl start sixm-server
 3. [Upgrade on Linux](install-linux.md#upgrade) or [update on Windows](install-windows.md#update).
 
 Players and server have to speak the same protocol. A player with an older or newer one is refused and told so.
+
+## Next
+
+- [Logs and performance](monitoring.md)
+- [Problems and solutions](problems.md)

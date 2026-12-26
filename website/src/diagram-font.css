@@ -1,0 +1,3 @@
+/* Diagrams are measured with the font they are shown in. */
+@font-face { font-family: Overpass; src: url('../../apps/launcher/ui/fonts/Overpass-Regular.ttf'); }
+@font-face { font-family: Overpass; font-weight: 700; src: url('../../apps/launcher/ui/fonts/Overpass-Bold.ttf'); }

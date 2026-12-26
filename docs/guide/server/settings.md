@@ -12,7 +12,7 @@ the file runs with the defaults and without resources.
 This file says the same as an empty one. Lines that start with `#` show settings that have no value by default.
 There are no resources, settings of resources or rights by default: [their tables](#resources) are below.
 
-```toml
+```toml title="config.toml"
 [server]
 name = "My server"
 description = ""

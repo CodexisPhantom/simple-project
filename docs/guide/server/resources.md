@@ -1,5 +1,12 @@
 # Resources
 
+## You will have
+
+A resource that runs on your server and, before strangers join, one that starts only when somebody you trust
+signed it.
+
+## What a resource is
+
 A resource is a folder, or a `.sixm` file, with scripts and a `resource.toml` that describes it. It runs on your
 server, and often also on each player's computer. Who writes one reads the
 [resource developer guide](../resource-developer-guide.md).
@@ -11,7 +18,7 @@ server, and often also on each player's computer. Who writes one reads the
 
 2. Add its name to the resources that start, in `server.toml`:
 
-```toml
+```toml title="server.toml"
 [resources]
 start = ["phone"]
 ```
@@ -34,14 +41,14 @@ With `dev_mode = false`, a resource starts only when both of these are true:
 
 The publisher gives you two pieces. A line for `server.toml`:
 
-```toml
+```toml title="server.toml"
 [trusted_keys]
 "<key-id>" = "<key>"
 ```
 
 and an entry for `trust.toml`, a file beside `server.toml`:
 
-```toml
+```toml title="trust.toml"
 [[enabled]]
 name = "phone"
 version = "1.2.0"
@@ -49,12 +56,22 @@ key_id = "<key-id>"
 digest = "sha256:<64 characters>"
 ```
 
+```mermaid
+flowchart TB
+  accTitle: When a signed resource starts
+  accDescr: The publisher signs the resource and gives you two pieces. A resource starts only if a key you trust signed it and you enabled its exact digest. Otherwise it does not start and the log says why.
+  signed["The publisher signs<br/>the resource"] --> yours["You add their key to server.toml<br/>and this version to trust.toml"]
+  yours --> check{"Both there,<br/>and they match?"}
+  check -->|yes| starts["It starts"]
+  check -->|no| stays["It does not start,<br/>the log says why"]
+```
+
 A signature says who made a resource. It does not say that the resource is safe. Only trust publishers you know, and
 read the code if you can: it is plain text.
 
 To take a publisher's trust away, remove their line from `[trusted_keys]`. You can also write them into `trust.toml`:
 
-```toml
+```toml title="trust.toml"
 [[publisher]]
 key_id = "<key-id>"
 public_key = "<key>"
@@ -91,3 +108,14 @@ Then restart the server, or type `restart <resource>` in the [console](admin.md#
 
 Players download the client part of each resource when they join. Their computer keeps it, so the next join loads
 only what changed.
+
+## Recap
+
+- A resource is a folder or a `.sixm` file in `resources`, and one line of your settings starts it.
+- For a server that strangers join, turn developer mode off.
+- A signature says who made a resource, not that it is safe.
+
+## Next
+
+- [Bans and administration](admin.md)
+- [Make resources of your own](../resource-developer-guide.md)

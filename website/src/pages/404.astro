@@ -1,0 +1,14 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import {base} from '../site.mjs';
+---
+
+<StarlightPage frontmatter={{title: 'There is no page here', template: 'splash', pagefind: false}}>
+  <p>The address may be mistyped, or the page has moved. Search for it above, or start again:</p>
+  <ul>
+    <li><a href={base}>The front page</a></li>
+    <li><a href={`${base}guide/players/`}>Play on SixM</a></li>
+    <li><a href={`${base}guide/server-owner-guide/`}>Run a server</a></li>
+    <li><a href={`${base}guide/resource-developer-guide/`}>Make resources</a></li>
+  </ul>
+</StarlightPage>

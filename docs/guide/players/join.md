@@ -1,5 +1,14 @@
 # Join a server by its address
 
+## You will have
+
+You on a server: the launcher ends at **You are in**.
+
+> [!WARNING]
+> **Not tried in the game.** Nobody has joined a real game with SixM yet. This is what the launcher does.
+
+## Connect
+
 You need the address of the server. The people who run it give it to you. It looks like `play.example.net` or
 `192.0.2.10:30210`. The number after the colon is the **port**. Without one, the launcher uses 30210.
 
@@ -36,9 +45,9 @@ the weather are the game's own again.
 When a server puts you far from where you are, as at the join, SixM holds you in place until the ground there is
 loaded, 30 seconds at most. This was not tried in the game yet.
 
-The game can still save by itself while you are on a server, with the server's time and weather in it, and its story
-can still start. None of this was tried in the game yet. The launcher [copies your saves](settings.md#saves) before a
-start, for the layers it knows that about; for another one, **make a copy of your saves before you join a server**.
+SixM blocks the game's saves while you are connected, but not with PengVIn yet, and the game's story can still start.
+None of this was tried in the game yet. The launcher [copies your saves](settings.md#saves) before a start, for the
+layers it knows that about; for another one, **make a copy of your saves before you join a server**.
 
 ## Your name as a guest
 
@@ -54,3 +63,15 @@ Menus of servers were not tried in the game yet.
 ## When it does not work
 
 See [the list of problems](problems.md#connecting).
+
+## Recap
+
+- You need the address of the server.
+- The launcher shows what the server says of itself before you press **Connect**.
+- On a server the streets are empty, and the server sets the time and the weather.
+- Copy your saved games before you join.
+
+## Next
+
+- [Before you connect](trust.md)
+- [Settings](settings.md)

@@ -1,5 +1,9 @@
 # Bans and administration
 
+## You will have
+
+The commands of the server's console, and a way to keep a player out who has an account.
+
 ## Console commands
 
 The console is the terminal the server runs in. Type a command and press Enter. A server that runs as the Linux
@@ -47,7 +51,7 @@ If the file is damaged, the server does not start, so that no ban is lost withou
 
 A resource can have commands that only some players may use. You give the right in `server.toml`:
 
-```toml
+```toml title="server.toml"
 # These players may type the command of the resource.
 [rights."group.mod"]
 allow = ["command.broadcast"]
@@ -63,3 +67,9 @@ name on a public server. The server warns about such a line.
 ## Your duties
 
 Read [what you owe your players](responsibilities.md).
+
+## Recap
+
+- The console is the terminal the server runs in.
+- Bans, and rights for one player, need accounts.
+- `ban` does not remove a player who is on the server.

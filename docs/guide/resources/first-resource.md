@@ -1,7 +1,9 @@
 # Your first resource
 
-In this tutorial you make a resource from an empty folder. The server greets the players, and each player's game
-answers. You write five small files, check them, test both sides and run a server.
+## You will have
+
+A resource of your own, `hello`, made from an empty folder: the server greets the players, and each player's game
+answers. You write five small files, check them, test both sides and run them on a server.
 
 You need the two programs `sixm` and `sixm-server`: [build them](getting-started.md) first. It takes no game and no
 second computer.
@@ -148,7 +150,34 @@ Stop the server with Ctrl+C.
 > [!WARNING]
 > **Not tried in the game.** A player's game has never run a client script. Step 6 is how you see that side today.
 
-## What you made
+## Try it yourself
+
+Add a command `online` that lists who is on the server, and the ping of each. Declare it in the manifest with a
+`[[commands]]` block that has `name = "online"`. `GetPlayers` gives the numbers of the players.
+
+<details>
+<summary>Show a solution</summary>
+
+Add this to `hello/server/main.lua`. The manifest already asks for `players.read`.
+
+```lua title="cookbook/server/online.lua"
+-- `online` lists who is on the server.
+RegisterCommand("online", function()
+    local players = GetPlayers()
+    print(`{#players} online`)
+    for _, player in players do
+        print(`{player}: {GetPlayerName(player)}, {GetPlayerPing(player)} ms`)
+    end
+end)
+```
+
+</details>
+
+## Recap
+
+- The manifest names every command, event and capability.
+- The two sides talk only through what the manifest declares.
+- `sixm lint` and `sixm test` check both without the game, and `sixm dev` starts again when you save.
 
 ```mermaid
 sequenceDiagram
@@ -161,6 +190,9 @@ sequenceDiagram
   S->>C: hello:greet
   C->>S: hello:answer
 ```
+
+`greet` is not restricted, so on a real server every player could send any text to everybody with it: before you use
+it there, [make it a restricted command](events.md) and give the right only to those you trust.
 
 ## Next
 

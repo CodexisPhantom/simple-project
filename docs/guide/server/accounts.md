@@ -1,5 +1,10 @@
 # Accounts and who may join
 
+## You will have
+
+A server that lets in who you decide: anybody by the name they choose, or only players with an account, when
+you use central services.
+
 ## Today
 
 A SixM account comes from central services. There are no public central services yet. So unless you run your own,
@@ -11,7 +16,7 @@ A name is easily changed. So without central services, **bans and rights for one
 
 ## The setting
 
-```toml
+```toml title="server.toml"
 [server]
 accounts = "optional"
 
@@ -51,3 +56,14 @@ The player is told which of these it is.
 
 There is no password for a server and no list of allowed players. A resource can turn players away with
 [`KickPlayer`](../../api/players.md#kickplayer).
+
+## Recap
+
+- Without central services everybody is known by a name, and bans do not hold.
+- `[server] accounts` says whether an account is needed.
+- A server has no password and no list of allowed players.
+
+## Next
+
+- [Use central services](using-services.md)
+- [Bans and administration](admin.md)

@@ -34,3 +34,8 @@ A report is about the entry in the list. It cannot close the server: with its ad
   work without the list.
 - **No server fits**: type a shorter part of the name, or choose **Every version**.
 - **No server is on the list right now**: ask the people you play with for their address.
+
+## Next
+
+- [Before you connect](trust.md)
+- [Join a server by its address](join.md)

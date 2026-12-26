@@ -1,0 +1,16 @@
+---
+import {parts} from '../nav.mjs';
+import {base, repository} from '../site.mjs';
+
+const {part} = Astro.locals.starlightRoute;
+---
+
+<nav class="parts" aria-label="Parts of the documentation">
+  <ul>
+    {parts.map(({label, slug}) => (
+      <li><a href={`${base}${slug}/`} aria-current={label === part ? 'true' : undefined}>{label}</a></li>
+    ))}
+    <li><a href={`${base}servers/`}>Server list</a></li>
+    <li><a href={repository}>GitHub</a></li>
+  </ul>
+</nav>

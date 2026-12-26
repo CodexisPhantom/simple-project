@@ -49,3 +49,8 @@ says how many.
   server/main.lua:42  in function 'loadContacts'
   server/main.lua:12  in main chunk
 ```
+
+## Next
+
+- [Events, exports and commands](events.md)
+- [Cookbook](cookbook.md)

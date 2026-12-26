@@ -102,7 +102,7 @@ jobs:
         run: |
           set -euo pipefail
           npm --prefix website ci --no-audit --no-fund
-          npm --prefix website run build -- --out-dir "$PWD/docs-new"
+          npm --prefix website run build -- --outDir "$PWD/docs-new"
           rm -rf docs-site
           mv docs-new docs-site
       - if: steps.build.outcome == 'success'

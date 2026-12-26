@@ -73,3 +73,8 @@ The license of SixM, and **Licenses of other software**.
 
 The settings are in `%LOCALAPPDATA%\SixM\config.toml`. If the launcher says **The settings file cannot be written**,
 your changes last until you close it. Check who may write to that folder.
+
+## Next
+
+- [Updates and removing SixM](updates.md)
+- [Diagnostics and crash reports](reports.md)

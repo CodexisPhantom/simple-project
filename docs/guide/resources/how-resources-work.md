@@ -1,5 +1,12 @@
 # How resources work
 
+## You will have
+
+A picture of how a resource runs: two sides that share nothing, what the server checks, and how it starts and
+stops.
+
+## What a resource is
+
 A **resource** is a folder with a manifest, scripts and files. It is how anything happens on a server beyond players
 walking and driving: a chat, a job, a race. The server starts the resources its owner names, and sends each player the
 part that runs in their game.
@@ -72,6 +79,12 @@ then, as one [recipe](cookbook.md#see-who-joins-and-who-leaves) does.
 - **A missing grant.** Harmless capabilities come when the manifest asks. For others the owner of the server names them
   in `server.toml`, and the log has the lines ready to copy.
 - **A long loop without `Wait`.** The server stops a script that runs too long in one go.
+
+## Recap
+
+- Server and client each have their own Lua state. They talk through events, state bags and pages.
+- The server decides.
+- Everything a resource says is declared in its manifest.
 
 ## Next
 

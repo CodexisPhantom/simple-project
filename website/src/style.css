@@ -1,0 +1,240 @@
+/*
+ * The look of the launcher on paper and at night: Overpass, the green of its road signs, amber for what warns
+ * and red for what stops (docs/plan/launcher.md, §11). Two weights of the font: a third is 108 KB more.
+ */
+@font-face { font-family: Overpass; font-display: swap; src: url('../../apps/launcher/ui/fonts/Overpass-Regular.ttf') format('truetype'); }
+@font-face { font-family: Overpass; font-display: swap; font-weight: 700; src: url('../../apps/launcher/ui/fonts/Overpass-Bold.ttf') format('truetype'); }
+
+:root {
+  --sign: #006747;
+  --sign-text: #fff;
+  --amber: #f2b632;
+  --stop: #f0716a;
+
+  --sl-font: Overpass;
+  --sl-text-body: 1.0625rem;
+  --sl-line-height: 1.65;
+  --sl-content-width: 40rem;
+  --sl-sidebar-width: 17rem;
+  --sl-nav-height: 4rem;
+
+  --sl-color-white: #eef1f0;
+  --sl-color-gray-1: #e3e7e6;
+  --sl-color-gray-2: #cdd3d4;
+  --sl-color-gray-3: #a3adb1;
+  --sl-color-gray-4: #66747a;
+  --sl-color-gray-5: #313a40;
+  --sl-color-gray-6: #1d2226;
+  --sl-color-black: #14171a;
+  --sl-color-bg-nav: #0f1214;
+  --sl-color-bg-sidebar: #0f1214;
+  --sl-color-hairline: #313a40;
+  --sl-color-accent-low: #0d2b20;
+  --sl-color-accent: #007a55;
+  --sl-color-accent-high: #4fbf93;
+  --link: #4fbf93;
+}
+
+:root[data-theme='light'] {
+  --amber: #855c00;
+  --stop: #a3332e;
+
+  --sl-color-white: #14171a;
+  --sl-color-gray-1: #1d2226;
+  --sl-color-gray-2: #2b3338;
+  --sl-color-gray-3: #4d595f;
+  --sl-color-gray-4: #66747a;
+  --sl-color-gray-5: #c5cdd0;
+  --sl-color-gray-6: #eef1f0;
+  --sl-color-gray-7: #f6f8f8;
+  --sl-color-black: #fff;
+  --sl-color-bg-nav: #fff;
+  --sl-color-bg-sidebar: #f6f8f8;
+  --sl-color-hairline: #dde2e3;
+  --sl-color-accent-low: #e2f0ea;
+  --sl-color-accent: #006747;
+  --sl-color-accent-high: #006747;
+  --link: #006747;
+}
+
+/* Titles and headings: bold, close set, with room above. */
+h1#_top { font-size: 2.25rem; font-weight: 700; line-height: 1.15; text-wrap: balance; }
+.sl-markdown-content :is(h2, h3, h4):not(:where(.not-content *)) { font-weight: 700; text-wrap: balance; }
+.sl-markdown-content h2 { font-size: 1.5rem; }
+.sl-markdown-content h3 { font-size: 1.1875rem; }
+.sl-markdown-content h4 { font-size: 1.0625rem; }
+.sl-markdown-content > .level-h2:not(:first-child) { margin-top: 2.5rem; }
+.sl-markdown-content a { text-underline-offset: 0.15em; }
+.sl-markdown-content :is(td, th) code { white-space: nowrap; }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+
+/* The top of every page: the parts as signs, the one you are on lit. */
+.top { display: flex; align-items: center; gap: 1.5rem; height: 100%; }
+.top .site-title { font-size: 1.375rem; font-weight: 700; color: var(--sl-color-white); }
+.top-end { display: flex; align-items: center; gap: 0.75rem; margin-inline-start: auto; }
+.top-parts { display: none; }
+.parts ul { display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0; padding: 0; list-style: none; }
+.parts a { display: block; padding: 0.3rem 0.6rem; border-radius: 6px; color: var(--sl-color-gray-2); text-decoration: none; white-space: nowrap; }
+.parts a:hover { color: var(--sl-color-white); background: var(--sl-color-gray-6); }
+.parts a[aria-current] { background: var(--sign); color: var(--sign-text); box-shadow: inset 0 0 0 1px var(--sign), inset 0 0 0 2px var(--sign-text); }
+.side-parts { margin-bottom: 1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--sl-color-hairline); }
+.side-parts ul { flex-direction: column; }
+.top-menu { margin-inline-start: auto; }
+.top-menu summary { cursor: pointer; padding: 0.3rem 0.75rem; border: 1px solid var(--sl-color-gray-5); border-radius: 6px; }
+/* Fixed, so that it is at the edge of the screen wherever its button stands. */
+.top-menu ul { position: fixed; z-index: 1; inset-inline-end: 1rem; top: var(--sl-nav-height); flex-direction: column; min-width: 14rem; padding: 0.5rem; background: var(--sl-color-bg-nav); border: 1px solid var(--sl-color-gray-5); border-radius: 6px; }
+.top-menu + .top-end { margin-inline-start: 0; }
+@media (min-width: 80rem) {
+  .top-parts { display: block; }
+  .side-parts, .top-menu { display: none; }
+  .top-menu + .top-end { margin-inline-start: auto; }
+}
+@media (max-width: 49.999rem) {
+  /* The menu button of the sidebar sits at the end of the bar. */
+  .top-end { padding-inline-end: 0.25rem; }
+  /* The menu has the choice of light and dark, so only a page without a menu shows it here. */
+  :root[data-has-sidebar] .top-theme { display: none; }
+}
+
+/* The title stands free above its page, the copy button at its side where there is room. */
+main > .content-panel + .content-panel { border-top: 0; padding-top: 0; }
+main > .content-panel:first-child { padding-top: 2.5rem; padding-bottom: 1rem; }
+.page-title { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; align-items: center; justify-content: space-between; }
+.page-title > * { margin: 0; }
+.copy-page { display: flex; gap: 0.75rem; align-items: center; font-size: 0.875rem; color: var(--sl-color-gray-3); }
+.copy-page a, .copy-page button, .lesson-end button {
+  font: inherit; color: inherit; background: none; cursor: pointer; text-decoration: none;
+  border: 1px solid var(--sl-color-gray-5); border-radius: 6px; padding: 0.2rem 0.7rem;
+}
+.copy-page a:hover, .copy-page button:hover, .lesson-end button:hover { color: var(--sl-color-white); border-color: var(--sl-color-gray-3); }
+
+/* Amber warns, red stops, and a note is only a note. */
+.starlight-aside { border-radius: 0 6px 6px 0; padding: 0.75rem 1rem; }
+.starlight-aside__title { font-size: 1rem; }
+.starlight-aside--note { --sl-color-asides-border: var(--sl-color-gray-4); --sl-color-asides-text-accent: var(--sl-color-white); background: var(--sl-color-gray-6); }
+.starlight-aside--tip { --sl-color-asides-border: var(--link); --sl-color-asides-text-accent: var(--link); background: var(--sl-color-accent-low); }
+.starlight-aside--caution { --sl-color-asides-border: var(--amber); --sl-color-asides-text-accent: var(--amber); background: color-mix(in srgb, var(--amber) 10%, transparent); }
+.starlight-aside--danger { --sl-color-asides-border: var(--stop); --sl-color-asides-text-accent: var(--stop); background: color-mix(in srgb, var(--stop) 10%, transparent); }
+.starlight-aside__content a { color: var(--link); }
+
+/* The same step for Linux and for Windows. */
+.systems fieldset { display: flex; gap: 0.25rem; border: 0; margin: 0; padding: 0; }
+.systems label { display: flex; gap: 0.4rem; align-items: center; padding: 0.2rem 0.75rem; border: 1px solid var(--sl-color-gray-5); border-radius: 6px; cursor: pointer; }
+.systems label:has(:checked) { border-color: var(--link); background: var(--sl-color-accent-low); color: var(--sl-color-white); font-weight: 600; }
+.systems input { accent-color: var(--link); }
+.systems [data-system] { display: none; margin-top: 0.5rem; }
+.systems:has(input[value='linux']:checked) [data-system='linux'],
+.systems:has(input[value='windows']:checked) [data-system='windows'] { display: block; }
+
+/* Diagrams: the drawing of the look in use, at its own size, scrolled where it is wider than the page. */
+.diagram { overflow-x: auto; }
+.diagram svg { margin-inline: auto; }
+.diagram-dark, :root[data-theme='light'] .diagram-light { display: block; }
+.diagram-light, :root[data-theme='dark'] .diagram-light { display: none; }
+:root[data-theme='dark'] .diagram-dark { display: block; }
+:root[data-theme='light'] .diagram-dark { display: none; }
+
+/* A lesson: what you will have, then the steps with their numbers, then what you did. */
+.lesson-at { margin: 0; color: var(--sl-color-gray-3); font-size: 0.9375rem; }
+.step {
+  display: inline-grid; place-items: center; vertical-align: top;
+  width: 2rem; height: 2rem; margin-inline-end: 0.5rem;
+  border-radius: 6px; background: var(--sign); color: var(--sign-text);
+  box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 3px var(--sign-text);
+  font-size: 1rem; line-height: 1;
+  /* Overpass sets its figures high. */
+  box-sizing: border-box; padding-top: 0.15rem;
+}
+@media (min-width: 72rem) {
+  /* The numbers stand beside the text, like markers beside a road. */
+  .level-h2:has(> h2 > .step) { position: relative; }
+  .level-h2 > h2 > .step { position: absolute; inset-inline-start: -2.75rem; inset-block-start: 0; }
+}
+.lesson-end { margin-top: 1rem; }
+.lesson-end button:not([hidden]) { display: inline-block; font-size: 1rem; padding: 0.5rem 1rem; color: var(--sl-color-white); }
+
+/* The course beside its lessons: a road with its stops. */
+.course-title { font-weight: 700; color: var(--sl-color-white); margin: 0; }
+.course-progress { font-size: 0.875rem; color: var(--sl-color-gray-3); margin: 0.25rem 0 0; }
+.course ol { list-style: none; margin: 1rem 0; padding: 0; }
+.course li { position: relative; padding: 0 0 0.9rem 1.9rem; margin: 0; }
+.course li::before {
+  content: ''; position: absolute; z-index: 1; left: 0.15rem; top: 0.3rem; width: 0.8rem; height: 0.8rem;
+  border-radius: 50%; border: 2px solid var(--sl-color-gray-4); background: var(--sl-color-bg-sidebar);
+}
+.course li:not(:last-child)::after { content: ''; position: absolute; left: calc(0.55rem + 1px); top: 1.1rem; bottom: -0.3rem; width: 2px; background: var(--sl-color-gray-5); }
+.course li.done::before { background: var(--link); border-color: var(--link); }
+.course li.done::after { background: var(--link); }
+.course li:has([aria-current])::before { border-color: var(--link); box-shadow: 0 0 0 3px var(--sl-color-accent-low); }
+.course a { color: var(--sl-color-gray-2); text-decoration: none; line-height: 1.4; display: block; }
+.course a:hover { color: var(--sl-color-white); text-decoration: underline; }
+.course a[aria-current] { color: var(--sl-color-white); font-weight: 700; }
+.course-all { font-size: 0.875rem; }
+.course-all a { text-decoration: underline; }
+
+/* The script API: what a function takes and gives, its code beside it where there is room. */
+:root:has(.sl-markdown-content.reference) { --sl-content-width: 68rem; }
+.reference { container-type: inline-size; }
+.reference > :not(.fn) { max-width: 40rem; }
+.reference .fn { display: grid; gap: 1rem 2rem; grid-template-columns: minmax(0, 1fr); margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid var(--sl-color-hairline); }
+.reference .fn > * { margin-top: 0; }
+.reference .fn > :first-child { grid-column: 1 / -1; }
+.fn-text { max-width: 36rem; }
+.fn-facts { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; font-size: 0.9375rem; color: var(--sl-color-gray-3); }
+.fn-facts p { margin: 0; }
+.fn-side { border: 1px solid var(--sl-color-gray-4); border-radius: 6px; padding: 0 0.6rem; color: var(--sl-color-gray-2); }
+.fn-label { font-weight: 700; color: var(--sl-color-white); }
+.fn dl { margin-top: 0.25rem; }
+.fn dl > div { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin: 0; padding: 0.35rem 0; border-bottom: 1px solid var(--sl-color-hairline); }
+.fn dl > div * { margin: 0; padding: 0; }
+.fn dd { color: var(--sl-color-gray-3); }
+.fn-label + p, .fn-label + dl { margin-top: 0.25rem; }
+.fn dl code { background: none; padding: 0; }
+@container (min-width: 46rem) {
+  .reference .fn { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
+/* The front page: what SixM is, a guide sign with a place to go on each line, and a resource beside it. */
+:root:not([data-has-sidebar]) { --sl-content-width: 42rem; }
+:root:has(.front) { --sl-content-width: 72rem; }
+/* Its own title says what SixM is; the bar has the name. */
+main:has(.front) > .content-panel:first-child { display: none; }
+main:has(.front) > .content-panel { border: 0; padding-top: 3rem; }
+.front { display: grid; gap: 2rem 4rem; grid-template-columns: minmax(0, 1fr); }
+.front > * { margin: 0; min-width: 0; }
+.front h1 { margin: 0; font-size: 2rem; font-weight: 700; line-height: 1.2; color: var(--sl-color-white); text-wrap: balance; }
+.front h2 { margin: 0 0 0.5rem; font-size: 1.25rem; font-weight: 700; color: var(--sl-color-white); }
+.front p { margin: 1rem 0 0; }
+.front ul { margin: 0; padding-inline-start: 1.25rem; }
+.front a { color: var(--link); text-underline-offset: 0.15em; }
+.front-code figcaption { margin-bottom: 0.75rem; font-weight: 700; color: var(--sl-color-white); }
+.front-code .expressive-code + .expressive-code { margin-top: 1rem; }
+.front-more { grid-column: 1 / -1; }
+@media (min-width: 64rem) {
+  .front { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .front h1 { font-size: 2.5rem; }
+}
+
+.front .sign { margin-block: 2rem 0; padding: 0.4rem; border-radius: 10px; background: var(--sign); }
+.front .sign ul { margin: 0; padding: 0; list-style: none; border: 2px solid var(--sign-text); border-radius: 7px; }
+.front .sign li + li { border-top: 2px solid var(--sign-text); }
+.front .sign a { display: grid; grid-template-columns: 1fr auto; column-gap: 1rem; align-items: center; padding: 0.9rem 1.25rem; color: var(--sign-text); text-decoration: none; }
+.sign strong { font-size: 1.375rem; }
+.sign a > span:not(.sign-arrow) { grid-column: 1; }
+.sign-arrow { grid-column: 2; grid-row: 1 / 3; font-size: 1.75rem; }
+.front .sign a:hover { background: #007a55; }
+.front .sign a:focus-visible { outline-color: var(--sign-text); outline-offset: -6px; }
+
+/* The foot of every page. */
+footer { display: flex; flex-direction: column; gap: 1.5rem; margin-top: 2.5rem; }
+.pagination-links a { box-shadow: none; border-radius: 6px; }
+.pagination-links a:hover { border-color: var(--link); }
+.pagination-links .link-title { font-size: 1.125rem; font-weight: 700; }
+.legal { padding-top: 1rem; border-top: 1px solid var(--sl-color-hairline); font-size: 0.875rem; color: var(--sl-color-gray-3); }
+.legal ul { display: flex; flex-wrap: wrap; gap: 0 1.25rem; margin: 0; padding: 0; list-style: none; }
+.legal a { color: inherit; }
+.legal p { margin: 0.5rem 0 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

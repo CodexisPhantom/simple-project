@@ -19,7 +19,7 @@ The data folder is `%LOCALAPPDATA%\SixM` on Windows. On Linux it is `$XDG_STATE_
 The launcher writes its own settings. You change them in its [Settings screen](../players/settings.md). Two entries
 you may write by hand:
 
-```toml
+```toml title="config.toml"
 [client]
 name = "Ann"    # the name on servers without accounts, "Player" by default
 

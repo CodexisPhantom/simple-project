@@ -37,3 +37,8 @@ prepare the report.
 
 SixM writes a crash record and a dump when the crash happened inside SixM, or when nothing else handled it. When your
 layer or the game takes over a crash with its own reporting, SixM may have none: send theirs.
+
+## Next
+
+- [When something is wrong](problems.md)
+- [What leaves your computer](privacy.md)

@@ -37,3 +37,8 @@ keyboard and the mouse back, and for the next 5 s every request is refused. `ui:
 `escape`; do not ask again from its handler. A player who goes to another program has them back too, and
 `ui:focus_lost` says `revoked`. A client without a browser says so once in its log and drops what the scripts do
 with their page. The scripts run on.
+
+## Next
+
+- [Tests](testing.md)
+- [Script API: ui](../../api/ui.md)

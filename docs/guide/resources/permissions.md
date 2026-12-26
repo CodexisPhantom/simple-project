@@ -1,6 +1,12 @@
 # What a resource may do
 
-**Capabilities.** Nothing is allowed unless the manifest asks for it and the operator grants it
+## You will have
+
+A resource that asks for no more than it uses, and keeps its data in the right place.
+
+## Capabilities
+
+Nothing is allowed unless the manifest asks for it and the operator grants it
 ([the list, with the defaults](../../plan/scripting.md#5-capabilities)). Harmless ones are granted when you
 declare them. For the others the resource does not start, and the log has the lines to paste:
 
@@ -42,3 +48,14 @@ server.
 **Three things somebody from FiveM meets first:** events have to be declared, capabilities have to be granted,
 and a client has neither stored values nor HTTP. The
 page [Coming from FiveM](coming-from-fivem.md) lists more.
+
+## Recap
+
+- Nothing is allowed unless the manifest asks for it and the server owner grants it.
+- A state bag holds what is true now. A stored value is still there after a restart.
+- Never trust a client.
+
+## Next
+
+- [Shipping](shipping.md)
+- [Script API](../../api/README.md)

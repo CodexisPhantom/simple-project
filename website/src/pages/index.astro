@@ -1,0 +1,73 @@
+---
+import {Code} from '@astrojs/starlight/components';
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+// A whole resource from the examples, which the tests of the repository run.
+import manifest from '../../../docs/guide/examples/hello/resource.toml?raw';
+import server from '../../../docs/guide/examples/hello/server/main.lua?raw';
+import {base} from '../site.mjs';
+
+const ways = [
+  {to: 'guide/players/install/', title: 'Play', text: 'Set up the launcher and join a server'},
+  {to: 'guide/server/first-server/', title: 'Run a server', text: 'Start your first one on your own computer'},
+  {to: 'guide/resources/first-resource/', title: 'Make a resource', text: 'Lua scripts that say what a server does'},
+];
+// The part that is read first: the command and what it prints.
+const command = server.slice(0, server.indexOf('-- Without this line')).trimEnd();
+---
+
+<StarlightPage
+  frontmatter={{title: 'SixM', template: 'splash', description: 'How to play on SixM, run a server and make resources.'}}
+>
+  <div class="front not-content">
+    <div class="front-ways">
+      <h1 id="_top">SixM is a multiplayer platform where anybody can run a server and decide what happens on it.</h1>
+      <p>
+        It is source-available, and free for non-commercial use. It has a launcher for players, a server, and scripts
+        in Lua. <a href={`${base}guide/about/how-it-works/`}>See how the parts fit together.</a>
+      </p>
+
+      <!-- A guide sign, as the launcher has them: a place to go on each line. -->
+      <nav class="sign" aria-label="Where to go">
+        <ul>
+          {ways.map((way) => (
+            <li>
+              <a href={`${base}${way.to}`}>
+                <strong>{way.title}</strong>
+                <span>{way.text}</span>
+                <span class="sign-arrow" aria-hidden="true">→</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+    </div>
+
+    <figure class="front-code">
+      <figcaption>A resource says what a server does. This one greets the players.</figcaption>
+      <Code code={manifest.trimEnd()} lang="toml" title="hello/resource.toml" />
+      <Code code={command} lang="luau" title="hello/server/main.lua" />
+      <p><a href={`${base}guide/resources/first-resource/`}>Make it yourself, step by step</a></p>
+    </figure>
+
+    <section>
+      <h2 id="today">What works today</h2>
+      <ul>
+        <li>The server runs, and bots can join it.</li>
+        <li>Resources run on the server, and their tests run both sides.</li>
+        <li>The launcher and the central services pass their automatic tests.</li>
+      </ul>
+    </section>
+    <section>
+      <h2 id="not-yet">What does not work yet</h2>
+      <ul>
+        <li>Nobody has joined a server in the real game yet.</li>
+        <li>There is no public download. You build it from the sources.</li>
+        <li>There are no public accounts and no server list in the launcher.</li>
+      </ul>
+    </section>
+    <p class="front-more">
+      <a href={`${base}guide/about/status/`}>The whole state, part by part</a>. Settings, commands, ports and the
+      script API are in the <a href={`${base}guide/reference/`}>reference</a>.
+    </p>
+  </div>
+</StarlightPage>
