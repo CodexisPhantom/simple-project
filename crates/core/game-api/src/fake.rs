@@ -111,6 +111,7 @@ impl FakeGame {
             health: HEALTH,
             movement: MovementState::default(),
             seat: None,
+            is_frozen: false,
         });
         let state = Arc::new(Mutex::new(State {
             frame: 0,
@@ -122,6 +123,8 @@ impl FakeGame {
             held: Vec::new(),
             sky: Sky::default(),
             suppression: Suppression::default(),
+            is_ground_missing: false,
+            ground_asked: None,
             missing: None,
             places,
         }));
@@ -291,6 +294,7 @@ impl FakeGame {
             health: HEALTH,
             movement: MovementState::default(),
             seat: None,
+            is_frozen: false,
         });
         Ok(spawn_id(index, place.generation))
     }
