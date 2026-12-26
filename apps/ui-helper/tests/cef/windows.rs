@@ -71,7 +71,9 @@ fn image(process: &OwnedHandle) -> Option<PathBuf> {
     (found != 0).then(|| std::ffi::OsString::from_wide(&text[..length as usize]).into())
 }
 
-fn command_line(process: &OwnedHandle) -> String {
+/// `None` for a process that is just ending.
+fn command_line(process: &OwnedHandle) -> Option<String> {
+    const STATUS_PROCESS_IS_TERMINATING: i32 = 0xc000_010a_u32 as i32;
     // `ProcessCommandLineInformation`: a `UNICODE_STRING` with its text behind it.
     let mut buffer = vec![0u64; 8 * 1024];
     let mut needed = 0;
@@ -85,11 +87,15 @@ fn command_line(process: &OwnedHandle) -> String {
             &mut needed,
         )
     };
+    if status == STATUS_PROCESS_IS_TERMINATING {
+        return None;
+    }
     assert!(status >= 0, "the command line cannot be read: {status:#x}");
     let length = (buffer[0] & 0xffff) as usize / 2;
     let start = buffer[1] as usize as *const u16;
     // SAFETY: the string points into the buffer and has this length.
-    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(start, length) })
+    let text = unsafe { std::slice::from_raw_parts(start, length) };
+    Some(String::from_utf16_lossy(text))
 }
 
 /// The integrity level of the token of `process`, and whether it is restricted.
@@ -147,8 +153,8 @@ pub(crate) fn processes(program: &Path) -> Vec<Seen> {
                 .and_then(|it| it.canonicalize().ok())
                 .as_ref()
                 == Some(&program)
+            && let Some(command) = command_line(&process)
         {
-            let command = command_line(&process);
             let kind = command
                 .split_whitespace()
                 .find_map(|it| it.strip_prefix("--type="));
