@@ -23,6 +23,11 @@ use sixm_sync::{CreateConfig, EnvironmentConfig, PlayersConfig, SnapshotConfig};
 
 use crate::spawns::SpawnEntry;
 
+/// Where new players appear unless the operator says otherwise: the street by the first landmark of
+/// ViceHook (f1c765b7, `menu/landmarks.h`), where its self-tests put their cars because the ground is
+/// open there on both layers (`menu/menu.cpp`). A car stood at 4.6 m; the ped starts a little above.
+const SPAWN_POSITION: [f32; 3] = [655.6, 369.7, 5.5];
+
 /// `[server]` settings: all of it is for the operator to decide.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -121,7 +126,7 @@ impl Default for NetSettings {
             n_vehicle: told.n_vehicle,
             require_same_build: true,
             budget_bytes_per_s: PlayersConfig::default().budget_bytes_per_s,
-            spawn_position: PlayersConfig::default().spawn_position,
+            spawn_position: SPAWN_POSITION,
             build_data: None,
             allowed_models: None,
             allow_client_create: create.allow_client_create,

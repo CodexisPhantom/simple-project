@@ -121,6 +121,27 @@ impl<P: Process> Invoker<P> {
         unsafe { self.cells(Native::DoesEntityExist, &[a, b]) }.map(|[ret]| as_bool(ret))
     }
 
+    /// Holds `entity` where it is, or lets it go.
+    pub fn set_frozen(&mut self, EntityHandle { a, b }: EntityHandle, frozen: bool) -> Result<()> {
+        let args = [a, b, Cell::from(frozen)];
+        // SAFETY: an entity and a switch.
+        unsafe { self.cells(Native::FreezeEntityPosition, &args) }.map(|[]| ())
+    }
+
+    /// Whether the ground around `entity` is loaded.
+    pub fn is_collision_loaded(&mut self, EntityHandle { a, b }: EntityHandle) -> Result<bool> {
+        // SAFETY: an entity.
+        let ret = unsafe { self.cells(Native::HasCollisionLoadedAroundEntity, &[a, b]) };
+        ret.map(|[ret]| as_bool(ret))
+    }
+
+    /// Asks for the ground at `position`.
+    pub fn request_collision(&mut self, position: Vec3) -> Result<()> {
+        let args = vector(position);
+        // SAFETY: a position.
+        unsafe { self.cells(Native::RequestCollisionAtCoord, &args) }.map(|[]| ())
+    }
+
     /// Whether `entity` is dead.
     pub fn is_dead(&mut self, EntityHandle { a, b }: EntityHandle) -> Result<bool> {
         // SAFETY: an entity.

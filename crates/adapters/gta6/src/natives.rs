@@ -60,6 +60,9 @@ natives! {
     GetMaxWantedLevel = "GET_MAX_WANTED_LEVEL",
     GetClockHours = "GET_CLOCK_HOURS",
     GetClockMinutes = "GET_CLOCK_MINUTES",
+    FreezeEntityPosition = "FREEZE_ENTITY_POSITION",
+    HasCollisionLoadedAroundEntity = "HAS_COLLISION_LOADED_AROUND_ENTITY",
+    RequestCollisionAtCoord = "REQUEST_COLLISION_AT_COORD",
 }
 
 /// The code of a native and the cells it takes and returns.
@@ -282,11 +285,11 @@ mod tests {
     #[test]
     fn a_scan_that_found_too_little_is_refused() {
         let mut data = data();
-        data.scan.min_bound_natives = 44;
+        data.scan.min_bound_natives = 47;
         let error = Natives::resolve(&data, &bindings(&data, "")).expect_err("one short");
         assert_eq!(
             error.to_string(),
-            "the scan bound 43 natives, fewer than the 44 this build needs"
+            "the scan bound 46 natives, fewer than the 47 this build needs"
         );
     }
 

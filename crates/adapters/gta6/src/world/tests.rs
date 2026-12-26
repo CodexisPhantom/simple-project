@@ -256,6 +256,39 @@ fn an_entity_is_looked_for_once_in_a_tick() {
 }
 
 #[test]
+fn holding_the_ped_passes_the_cells_of_the_build() {
+    let (game, _) = street(&[
+        ("PLAYER_PED_ID", |_, _| {}),
+        ("FREEZE_ENTITY_POSITION", |_, _| {}),
+        ("HAS_COLLISION_LOADED_AROUND_ENTITY", |_, ret| ret[0] = 1),
+        ("REQUEST_COLLISION_AT_COORD", |_, _| {}),
+    ]);
+    let calls = record(
+        &game,
+        &["FREEZE_ENTITY_POSITION", "REQUEST_COLLISION_AT_COORD"],
+    );
+    ticks(&game, 1);
+    let at = Vec3 {
+        x: 1.0,
+        y: 2.0,
+        z: 3.0,
+    };
+    let ped = World::ped(&game, PED).expect("it is there");
+    ped.set_frozen(true).expect("measured");
+    assert!(ped.is_collision_loaded().expect("measured"));
+    ped.set_frozen(false).expect("measured");
+    game.request_collision(at).expect("measured");
+    assert_eq!(
+        *calls.lock().expect("unpoisoned"),
+        [
+            ("FREEZE_ENTITY_POSITION", vec![PED.a, PED.b, 1]),
+            ("FREEZE_ENTITY_POSITION", vec![PED.a, PED.b, 0]),
+            ("REQUEST_COLLISION_AT_COORD", vector(at).to_vec()),
+        ]
+    );
+}
+
+#[test]
 fn what_is_no_position_or_of_the_other_kind_is_refused() {
     let (game, _) = street(&[]);
     let kind = Error::InvalidArgument("an entity of the other kind");
