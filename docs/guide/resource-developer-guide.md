@@ -9,19 +9,23 @@ manifest in it is a part of one of them, and CI checks and runs them. The refere
 a change goes there. For *why* something is as it is, each page links to the design in
 [scripting.md](../plan/scripting.md).
 
-What does not work yet: there is no public build of the game client, so today you see the server side of a
-resource run, with its console. The client side runs in [tests](resources/testing.md), over a game that is not
-there.
+> [!WARNING]
+> **Not tried in the game.** There is no public build of the game client, so today you see the server side of a
+> resource run, with its console. The client side runs in [tests](resources/testing.md), over a game that is not
+> there.
 
-## Pages
+## What do you want to do?
 
-1. [Getting started](resources/getting-started.md): your first resource, and your editor.
-2. [The manifest](resources/manifest.md): what `resource.toml` says.
-3. [Scripts](resources/scripts.md): server, client, threads, time and errors.
-4. [Events, exports and commands](resources/events.md): how the parts talk.
-5. [What a resource may do](resources/permissions.md): capabilities, sandbox and storage.
-6. [Shipping](resources/shipping.md): check, pack and sign.
-7. [A page](resources/page.md): HTML over the game.
-8. [Tests](resources/testing.md): run your resource without the game.
+| You want to | Read |
+|---|---|
+| make and run your first resource | [Getting started](resources/getting-started.md) |
+| say what your resource is and has | [The manifest](resources/manifest.md) |
+| write scripts, threads and handle errors | [Scripts](resources/scripts.md) |
+| make client and server talk, add commands | [Events, exports and commands](resources/events.md) |
+| know what a resource may do, and keep data | [What a resource may do](resources/permissions.md) |
+| show HTML over the game | [A page](resources/page.md) |
+| test without the game | [Tests](resources/testing.md) |
+| give your resource to a server | [Shipping](resources/shipping.md) |
+| look up a function | [Script API](../api/README.md) |
 
 The commands of `sixm` are in the [reference](reference/programs.md#sixm).

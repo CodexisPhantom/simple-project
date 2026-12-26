@@ -23,6 +23,9 @@ use sixm_telemetry::{Clock, SystemClock};
 const PATIENCE: Duration = Duration::from_secs(45);
 const FRAME: Duration = Duration::from_millis(16);
 
+/// What `[models]` of the build data names `player_ped`.
+const PLAYER_PED: ModelKey = ModelKey(0x6b13_b6b4_3f95_9856);
+
 /// A player with a game that is not there, joined as the client DLL joins.
 struct Player {
     game: Arc<FakeGame>,
@@ -54,7 +57,8 @@ impl Player {
             clock,
             &Registry::new(),
             in_it,
-            vec![ModelKey(0), ModelKey(1)],
+            // As the client DLL: only what the build has is made. 1 is for the script below.
+            vec![PLAYER_PED, ModelKey(1)],
             root,
         )
         .expect("new metrics");

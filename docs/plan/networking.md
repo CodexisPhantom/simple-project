@@ -644,7 +644,7 @@ entity id.
 
    [[spawn]]
    kind = "vehicle"
-   model = "police"
+   model = "brigade"
    position = [126.0, 44.0, 0.0]
    heading_deg = 90.0
    bucket = 0
@@ -661,8 +661,9 @@ entity id.
 **Model allowlist.** A spawn names a model by its build-data `[models]` name in config (source 1) or
 by 64-bit model id on the wire (sources 2–3, after the server resolves the name/id).
 The allowlist is the intersection of (a) the model's presence in the game build data the server was
-given (`[models]` in `data/builds/<build-id>.toml`, currently `sultan` and
-`player_ped`, with `police` *to measure*) and (b) the operator's server config list when one is set.
+given (`[models]` in `data/builds/<build-id>.models.toml`, which the server carries: the vehicles and
+people of the build and `player_ped`, what a player looks like to the others; a `build_data` file of the
+operator adds to them) and (b) the operator's server config list when one is set.
 A client-chosen model id outside build data is denied even when client creation is enabled: the
 client can never make the server spawn a model the server's build data does not name. On the client
 side the same rule protects the game process from a malicious server: `EntitySpawned` with a model id
@@ -768,6 +769,10 @@ and sends it to the client in `Welcome`. One source per number: build data caps,
 | `n_vehicle` | 16 | same sizing; the D1 scenario needs 3. Kept, as above |
 | `cell_size_m` | 100 | a tenth of a typical 500 m view distance, so a nearest-N query touches 3×3 = 9 cells |
 | `hysteresis` | 1.2 | enter at radius `r`, leave at `1.2 r`: an entity at the boundary cannot flap under noise |
+
+The goal for the first runs in the game is 64 or more players around one player (owner, 2026-12-26), which is
+what `n_ped` already sends. If the game shows fewer without slowing down, the ceiling in the build data goes
+down and the nearest ones are shown. 64 players who each drive a car of their own need more than `n_vehicle`.
 
 Selection rules, in order:
 
@@ -1517,8 +1522,8 @@ spawn_position = [0.0, 0.0, 0.0]  # where new players appear, in metres
 allow_client_create = false       # §7.6: client entity creation, default deny
 max_vehicles_per_bucket = 256     # §7.6, initial
 max_server_peds_per_bucket = 128  # §7.6, initial
-build_data = "1794606036-7e4cf638cd8febe3.toml"  # §7.6: whose [models] may be created; relative to this file
-allowed_models = ["sultan", "police"]            # §7.6: operator list; unset = all of [models]
+build_data = "1794606036-7e4cf638cd8febe3.toml"  # §7.6: adds [models], gives [seats]; relative to this file
+allowed_models = ["sultan", "brigade"]            # §7.6: operator list; unset = every model
 ```
 
 ### 4. Flows

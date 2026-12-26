@@ -6,6 +6,7 @@ this table with the submodule commit it came from.
 | Source | Path | License | Commit |
 |---|---|---|---|
 | Native names, ids and argument types of `data/builds/`: [GTA VI NativeDB](https://github.com/modpapi/scripthook-vi) | `third_party/vicehook/sdk/inc/natives.h` | CC BY 4.0 (`third_party/vicehook/data/LICENSE-nativedb`), a selection in another format | `10d4c35` |
+| Model names and keys of `data/builds/*.models.toml`: the vehicle and ped lists of ViceMenu of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/menu/spawnlist.h` | MIT, the text in the file itself | `f1c765b7` |
 | `sixm-host::image` and `sixm-gta6::identity`: how the image of the game is found among the modules, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/core.cpp:105-151` | MIT | `10d4c35` |
 | `sixm-gta6::scan`: the native scan of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/core.cpp:167-192` | MIT | `10d4c35` |
 | `sixm-gta6::program` and `sixm-gta6::spawn`: the script program with its task types and strong handles, creating an entity in a task, and holding it until it is over, of [ViceHook](https://github.com/0x000NULL/vicehook) | `third_party/vicehook/src/spawn.cpp:48-244`, `docs/SPAWNING.md` | MIT | `10d4c35` |

@@ -78,12 +78,7 @@ type_record_size = 136
 type_hash_offset = 16                   # record +0x10
 tls_slot_max = 128
 
-# 64-bit keys: the low half of MurmurHash3 x64_128, seed 0, of the lowercase name of the model.
-# ViceHook f1c765b7, docs/SPAWNING.md and menu/spawnlist.h; seen in the game there, not run by us.
-[models]
-sultan = "0x17E47FD641C94862"
-police = "to measure"                   # no model of that name is known
-player_ped = "0x6B13B6B43F959856"       # player_story000_00
+# [models], the vehicles and people of this build, is in 1794606036-7e4cf638cd8febe3.models.toml.
 
 # What holds the single-player world off while connected, made again every "every_frames" frames,
 # and once "at_end" when the session is over, to set what lasts as it was. "@player" is the local ped,

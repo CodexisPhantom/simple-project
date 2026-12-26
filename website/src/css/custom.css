@@ -42,6 +42,8 @@ html[data-theme='dark'] {
   --ifm-toc-border-color: #313a40;
   --ifm-table-border-color: #313a40;
   --ifm-color-emphasis-300: #313a40;
+  /* Dark words on the light green of the chosen search result: white on it is hard to read. */
+  --search-local-hit-active-color: #0f1214;
 }
 
 :focus-visible {
@@ -49,51 +51,169 @@ html[data-theme='dark'] {
   outline-offset: 2px;
 }
 
-/* A wide table scrolls by itself on a phone, and a long name in code breaks. */
+/* A line of text stays short enough to read; tables and code may be wider. */
+.markdown p,
+.markdown li,
+.markdown blockquote,
+.theme-admonition {
+  max-width: 74ch;
+}
+
+.markdown {
+  line-height: 1.6;
+}
+
+/* A long name in code breaks, but not in a table: there the table scrolls instead. */
 .markdown :not(pre) > code {
   overflow-wrap: anywhere;
 }
 
+.markdown table :not(pre) > code {
+  overflow-wrap: normal;
+}
+
+@media (max-width: 600px) {
+  .markdown td {
+    min-width: 8rem;
+  }
+
+  .markdown td:first-child {
+    min-width: 0;
+  }
+}
+
+/* The word of a box as it is written, not in capitals. */
+.theme-admonition [class*='admonitionHeading'] {
+  text-transform: none;
+}
+
+.theme-doc-sidebar-menu .menu__list-item-collapsible .menu__link {
+  font-weight: 700;
+}
+
+/* A diagram that is wider than the page scrolls by itself. */
+.docusaurus-mermaid-container {
+  overflow-x: auto;
+}
+
+.docusaurus-mermaid-container svg {
+  min-width: 20rem;
+}
+
+html[data-theme='dark'] .docusaurus-mermaid-container svg {
+  filter: invert(0.9) hue-rotate(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
 .front {
-  max-width: 880px;
+  max-width: 48rem;
   padding-block: 3rem;
 }
 
-.front-note {
-  padding: 0.75rem 1rem;
-  border-left: 4px solid #f2b632;
-  background: var(--ifm-background-surface-color);
+.front-lead {
+  font-size: 1.375rem;
+  line-height: 1.4;
 }
 
-.front ul {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-  gap: 16px;
-  margin: 2rem 0;
-  padding: 0;
-  list-style: none;
-}
-
-/* The green guide sign of the launcher, which a server stands on there. */
-.front li a {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  height: 100%;
-  padding: 1.25rem;
-  border-radius: 6px;
+/* The green guide sign of the launcher. */
+.sign {
+  margin-block: 2rem;
+  padding: 5px;
+  border-radius: 10px;
   background: #006747;
   color: #fff;
-  box-shadow: inset 0 0 0 3px #006747, inset 0 0 0 5px #fff;
 }
 
-.front li a:hover {
+.sign ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 2px solid #fff;
+  border-radius: 6px;
+}
+
+.sign li + li {
+  border-top: 1px solid rgb(255 255 255 / 45%);
+}
+
+.sign a {
+  display: grid;
+  grid-template-columns: 14rem 1fr auto;
+  gap: 0.25rem 1rem;
+  align-items: baseline;
+  padding: 0.875rem 1.25rem;
+  color: #fff;
+}
+
+.sign a:hover {
   background: #007a55;
   color: #fff;
   text-decoration: none;
-  box-shadow: inset 0 0 0 3px #007a55, inset 0 0 0 5px #fff;
 }
 
-.front li a strong {
-  font-size: 1.5rem;
+.sign a:focus-visible {
+  outline-color: #fff;
+  outline-offset: -5px;
+}
+
+.sign strong {
+  font-size: 1.375rem;
+}
+
+.sign-arrow {
+  font-size: 1.375rem;
+}
+
+@media (max-width: 600px) {
+  .sign a {
+    grid-template-columns: 1fr auto;
+  }
+
+  .sign a span:not(.sign-arrow) {
+    grid-row: 2;
+  }
+
+  .sign-arrow {
+    grid-row: 1;
+    grid-column: 2;
+  }
+}
+
+.front-state {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: 0 2rem;
+}
+
+.front-state section {
+  border-top: 4px solid var(--ifm-color-primary);
+  padding-top: 0.75rem;
+}
+
+.front-state section.front-not {
+  border-top-color: #f2b632;
+}
+
+.front-state h2 {
+  font-size: 1.25rem;
+}
+
+.front-state ul {
+  padding-left: 1.25rem;
+}
+
+.front-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5rem;
+  align-items: center;
 }

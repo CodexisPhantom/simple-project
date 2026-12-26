@@ -481,8 +481,8 @@ Process model and the D15 budget:
 | CEF utility process | while the helper runs | ≤ 10 MB |
 
 The shares are a split of the D15 total (250 MB, [ADR-0015](decisions/0015-performance-budgets.md)),
-not measurements; spike 8 measures each and replaces the table, and if the sum at four pages exceeds
-250 MB the page cap is lowered rather than the budget raised. The client reports every CEF process's
+not measurements; spike 8 measures each and replaces the table. If four pages need more than 250 MB, the
+budget is raised to what was measured and the page cap stays. The client reports every CEF process's
 working set in its in-game counters, so the budget is observable in a normal session, not only in a
 bench.
 
@@ -596,7 +596,8 @@ Install layout, outside every mods folder (R7):
   (M5) owns the download, verification and repair trigger. What the launcher does with a pending
   status file — read at startup and before Play, Play gated with the reason named, one explicit
   warned override — is decided in [launcher.md §8](launcher.md#8-cef-bundle); this section is the
-  one contract both sides implement.
+  one contract both sides implement. Without a status file too, the launcher gets a bundle that is not
+  there before a join, unless the server says it has no pages (launcher.md §8).
 
 Config (TOML, read from the install root; the client's config section):
 
@@ -1055,7 +1056,7 @@ counted in §8.
 | `sixm-spec` | a resource with `ui_page` runs headless: descriptors, callbacks and limit errors checked with no CEF | a test gets the same errors a live page does |
 | In-game | one page visible over the game, correct place, correct alpha, on larp with and without frame generation | matches a reference screenshot; no smearing on generated frames |
 | In-game | composite CPU cost over 60 s, compared with the no-UI baseline | ≤ 0.05 ms per present, and PresentMon p50/p99 within noise (spike 7 method) |
-| In-game | CEF working sets (browser, GPU, per renderer) at 1 and 4 pages | ≤ 250 MB total (D15), page cap lowered if it does not fit |
+| In-game | CEF working sets (browser, GPU, per renderer) at 1 and 4 pages | ≤ 250 MB total (D15), or the measured value becomes the budget |
 | In-game | capture and release: no game action while typing, no lost keys after release | scripted sequence, 100 iterations |
 | In-game | `ResizeBuffers`, alt-tab, resolution change with a page visible | no crash, no black frame lasting more than one present, texture re-opened once |
 | Bench | `bridge/envelope_validate` | ≤ 2 µs for a message of 1 KiB, initial; the check reads every byte, so it grows with the size |

@@ -17,6 +17,11 @@ regression fails review.
 ## Consequences
 - Measurement methods in [performance.md](../performance.md).
 
+## Amendment (2026-12-26): four pages, whatever they need
+The owner decided what gives way if four pages need more than the initial 250 MB: the budget, not the
+pages. `max_pages` stays 4 for every player, and B4 becomes what the first run in the game measures.
+From then on a regression against that number fails review, as for the others.
+
 ## Alternatives rejected
 - Optimize later: retrofitting data layout is a rewrite.
 - ECS framework (bevy_ecs): scheduler overhead and a large dependency for a fixed set of entity kinds.

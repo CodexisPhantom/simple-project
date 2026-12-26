@@ -1,7 +1,8 @@
 # ADR-0021: Tick carrier from build data, no OS fibers
 
 ## Status
-Accepted (pending M1 spikes 3, 5)
+Accepted; built without fibers. How often the carrier is called, and that a spawn needs no fiber, is measured in
+the game ([#553](https://github.com/CodexisPhantom/simple-project/issues/553))
 
 ## Context
 ViceHook ticks from a detour on the `PLAYER_PED_ID` handler, gated once per `GET_FRAME_COUNT`

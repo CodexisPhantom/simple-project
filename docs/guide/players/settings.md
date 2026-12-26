@@ -33,7 +33,8 @@ See [reports](reports.md).
 ## Installed files
 
 - The installed version of SixM, the mods folder and the page viewer. The page viewer shows the menus that a server
-  sends. It is installed when the first server needs it.
+  sends. The launcher downloads it before you first join a server, unless that server says it has no menus. You can
+  cancel the download and then **Start anyway**, without it.
 - **Remove SixM**: see [removing SixM](updates.md#remove-sixm).
 
 ## About

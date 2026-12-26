@@ -1,17 +1,19 @@
 # Which layers work
 
-SixM does not come with a layer. These are the ones the launcher knows:
+SixM does not come with a layer. It recommends none of them: take the one you want. These are the ones the
+launcher knows, in the order of the alphabet:
 
 | Layer | What SixM does with it |
 |---|---|
 | Clancy | Installs and starts it. |
-| VIctory Bogdy, engine 3 | Installs and starts it. |
 | Kelvaroq | Installs and starts it. |
+| larp, larp-amd | Installs and starts them. |
 | PengVIn, on Linux | Installs and starts it. |
-| larp, larp-amd, ReVictory-RDNA3 | Installs and starts them. |
+| ReVictory-RDNA3 | Installs and starts it. |
+| VIctory Bogdy, engine 3 | Installs and starts it. |
 | VIctory, the older releases | Sees them, and cannot load SixM. |
 
-**Clancy, VIctory Bogdy, Kelvaroq and PengVIn have not been tried.** What the launcher does with them comes from
+**Clancy, Kelvaroq, PengVIn and VIctory Bogdy have not been tried.** What the launcher does with them comes from
 reading their programs. Nobody has started the game with them through SixM.
 
 On Linux, SixM starts PengVIn, Clancy and VIctory Bogdy ([more below](#on-linux)). Nobody has tried any of the three
@@ -92,7 +94,7 @@ The script does what it does when you run it yourself, so your settings and vari
   before the start.
 - What the script prints is not shown. The log of Clancy is in `~/.local/share/clancy/play.log`, those of VIctory Bogdy
   in `~/.local/share/VIctoryBogdy/logs`. A report of SixM does not contain them.
-- **The pages that a server shows inside the game do not appear.** Under Wine, the browser for them cannot be kept
+- **The pages that a server shows inside the game do not appear yet.** Under Wine, the browser for them cannot be kept
   shut in safely.
 
 **Cancel** ends the script and every program that came of it, Proton and Wine included. A Wine program that was

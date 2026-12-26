@@ -14,6 +14,7 @@ rcgen = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["io-util"] }
+toml = { workspace = true }
 tracing = { workspace = true }
 
 sixm-common = { path = "../../crates/core/common", version = "0.1.0" }

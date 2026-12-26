@@ -274,6 +274,7 @@ fn main() -> ExitCode {
     let fingerprint = identity.public_key().fingerprint();
     println!("server fingerprint: sha256:{fingerprint}");
 
+    let has_pages = resources.has_pages();
     let game = Game {
         world,
         environment,
@@ -291,7 +292,7 @@ fn main() -> ExitCode {
             Arc::clone(&registry),
         )
     });
-    let info = sections.server.public_info.then_some(info);
+    let info = sections.server.public_info.then_some((info, has_pages));
     let served = SimThread::spawn(game, sim_metrics, recorder.clone())
         .map_err(NetError::from)
         .and_then(|sim| {
@@ -337,6 +338,8 @@ fn describe(sections: &ServerSections, identity: &ServerIdentity) -> ServerInfo 
         protocol: encode_version(PROTOCOL),
         game_build: sections.net.game_build.clone().filter(|_| checked),
         server_key: URL_SAFE_NO_PAD.encode(identity.public_key().as_bytes()),
+        // Filled in when somebody asks: it changes while the server runs.
+        pages: None,
     }
 }
 
@@ -392,15 +395,13 @@ fn seeded_world(
     metrics: &Registry,
 ) -> Result<(World, Players), Box<dyn std::error::Error>> {
     let net = &sections.net;
-    let (models, seats) = match &net.build_data {
-        Some(file) => {
-            let file = config.with_file_name(file);
-            spawns::load_models(&file)
-                .and_then(|models| Ok((models, spawns::load_seats(&file)?)))
-                .map_err(|error| format!("[net] build_data: {error}"))?
-        }
-        None => (Vec::new(), None),
-    };
+    let file = net.build_data.as_ref().map(|it| config.with_file_name(it));
+    let (models, seats) = spawns::load_models(file.as_deref())
+        .and_then(|models| {
+            let seats = file.as_deref().map(spawns::load_seats).transpose()?;
+            Ok((models, seats.flatten()))
+        })
+        .map_err(|error| format!("[net] build_data: {error}"))?;
     let ped = models.iter().find(|(name, _)| name == PLAYER_PED);
     let mut players = net.players_config(ped.map_or(0, |(_, id)| *id));
     if let Some(offsets) = seats {

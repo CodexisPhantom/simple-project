@@ -59,6 +59,11 @@ budget_ns = 1_000
 ["tick_fast_path/other_thread"]
 budget_ns = 1_000
 
+# Checking what a page or a script sends, 1 KiB (ui.md §6).
+["bridge/envelope_validate"]
+budget_ns = 2_000
+runner_ns = 4_000 # Runners have measured 1.0 to 2.5 µs: not all have the same processor.
+
 # A tick of the UI with four pages, which builds the frame of the present hook (ui.md §6).
 ["composite_frame/build_4_pages"]
 budget_ns = 10_000

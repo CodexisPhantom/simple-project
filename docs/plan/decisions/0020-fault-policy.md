@@ -1,7 +1,8 @@
 # ADR-0020: Prevent faults in game memory, never resume after one
 
 ## Status
-Accepted (pending M1 spikes 2, 4, 5). Amended 2026-12-25 (#504): the vectored handler acts on
+Accepted; spike 2 confirmed the image, and what a call and a spawn do in the game is measured in
+[#553](https://github.com/CodexisPhantom/simple-project/issues/553). Amended 2026-12-25 (#504): the vectored handler acts on
 faults in SixM's own module only.
 
 ## Context

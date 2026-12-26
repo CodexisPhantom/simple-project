@@ -57,7 +57,8 @@ game process is that of the helper now; the questions about the running game sta
 - **Measured memory per CEF process** (game process browser side, GPU process, one renderer, utility) at
   1 page and at 4 pages, summed and recorded in [ui.md §8](../ui.md#8-lifecycle-process-model-and-install-layout)
   replacing the derived table, and in [performance.md B4](../performance.md#budgets) as the measured
-  ceiling. If four pages exceed 250 MB, the recorded outcome is a lower `max_pages`, not a higher budget.
+  ceiling. If four pages exceed 250 MB, the measured value
+  becomes the budget and `max_pages` stays 4 (owner, 2026-12-26).
 - **Measured composite cost** with a live page, added to [ui.md §4](../ui.md#4-composite-in-the-present-hook)
   and checked against B2 with the PresentMon method of [M1-007](M1-007-present-hook-with-fg-backends.md).
 - The acquire model is settled: the record states whether the handle is keyed, whether a fence is

@@ -18,9 +18,10 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use sixm_telemetry::metrics::{Counter, names};
 use sixm_ui::{
-    AlphaMode, CompositeFrame, FrameQuad, FrameSource, PageId, Paint, PixelRect, PixelSize,
-    TextureToken, UvRect,
+    AlphaMode, CacheCounts, CompositeFrame, FrameQuad, FrameSource, PageId, Paint, PixelRect,
+    PixelSize, TextureToken, UvRect,
 };
 use windows::Win32::Foundation::{E_FAIL, HWND};
 use windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue;
@@ -526,6 +527,36 @@ fn on_swap_chain_created(
     );
 }
 
+/// What the composite did, for the metrics. Presents with something to draw are the count of the
+/// present cost.
+struct CompositeCounts {
+    composites: Counter,
+    opens: Counter,
+    evictions: Counter,
+}
+
+static COUNTS: OnceLock<CompositeCounts> = OnceLock::new();
+
+/// Counts what every present draws into `registry`.
+pub(crate) fn count_composites(registry: &sixm_telemetry::metrics::Registry) -> Result<()> {
+    let _ = COUNTS.set(CompositeCounts {
+        composites: registry.counter(names::CLIENT_UI_COMPOSITES_TOTAL)?,
+        opens: registry.counter(names::CLIENT_UI_TEXTURE_OPENS_TOTAL)?,
+        evictions: registry.counter(names::CLIENT_UI_TEXTURE_EVICTIONS_TOTAL)?,
+    });
+    Ok(())
+}
+
+/// The pictures the composite opened and closed to make room.
+pub(super) fn count_textures(before: CacheCounts, after: CacheCounts) {
+    if let Some(counts) = COUNTS.get() {
+        counts.opens.add(after.opens.saturating_sub(before.opens));
+        counts
+            .evictions
+            .add(after.evictions.saturating_sub(before.evictions));
+    }
+}
+
 /// Has every present that draws, or tries to, measured into `cost`. A present with nothing to
 /// draw reads no clock.
 pub(crate) fn measure_presents(cost: Arc<FrameCost>) {
@@ -560,6 +591,9 @@ fn attempt_composite(
     match composite::attempt(&state, &swap_chain, frame_source(), &mut frame) {
         composite::CompositeOutcome::Drew => {
             metrics::finish_composite(start);
+            if let Some(counts) = COUNTS.get() {
+                counts.composites.add(1);
+            }
             true
         }
         composite::CompositeOutcome::Nothing => {
