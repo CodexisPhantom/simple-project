@@ -115,6 +115,12 @@ jobs:
         run: |
           tree=$(cargo tree --package sixm-bot --package sixm-cli --edges normal --target all --locked)
           if grep --ignore-case cef <<< "$tree"; then exit 1; fi
+      # The developer overlay is behind `dev-tools`, which nothing that ships turns on.
+      - name: No developer overlay in the client
+        shell: bash
+        run: |
+          tree=$(cargo tree --package sixm-client --edges normal --target all --locked)
+          if grep --ignore-case egui <<< "$tree"; then exit 1; fi
 
   layering:
     name: layering
@@ -133,6 +139,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Layering check
         run: cargo run --package xtask --profile ci --locked -- layering
+      # Needs no game and no Windows: each build data file against itself, the model names aside.
+      - name: Compare the build data
+        run: |
+          for file in data/builds/*.toml; do
+            if [[ $file == *.models.toml ]]; then continue; fi
+            cargo run --package xtask --profile ci --locked -- build-diff "$file" "$file"
+          done
 
   lints:
     name: lints
@@ -149,6 +162,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
+      # A page is never looked into with the browser's developer tools, nor over a port.
+      - name: No developer tools of the browser
+        run: |
+          if grep -rnE 'show_dev_tools|remote_debugging|remote-debugging' crates/adapters/ui-cef/src apps/ui-helper/src; then exit 1; fi
       - name: No wall clock below the apps
         run: cargo run --package xtask --profile ci --locked -- lints
       # Fails when a dependency has no license text, or the committed file is not the one of Cargo.lock.
