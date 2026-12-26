@@ -2,7 +2,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use sixm_resources::config::server_cfg::TrustedKey;
+use sixm_resources::config::server_toml::TrustedKey;
 use sixm_resources::{ClientTrust, Config, Offer, PackageSignature, Reason, Tier};
 use sixm_security::ResourceMode::{Developer, Strict};
 use sixm_security::SigningKey;

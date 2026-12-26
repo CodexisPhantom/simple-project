@@ -1,0 +1,94 @@
+# The file of sixm-server. A setting you leave out, or that has a # in front, has its default.
+# server-owner-guide.md explains every one. The server keeps what is its own in the folder of this
+# file, and reads it when it starts.
+
+[server]
+name = "My server"           # the name players see
+description = ""             # a sentence about your server
+region = "other"             # where the server is, such as "eu-west"
+tags = []                    # words such as "rp" or "english"
+max_players = 32             # the places on the server
+accounts = "optional"        # whether players need a SixM account: "required", "optional" or "off"
+public_info = true           # whether /info.json says what this server is
+# address = "play.example.net:30210"    # where players connect, only for the server list
+
+[net]
+bind = "0.0.0.0:30210"       # where the server listens, UDP and TCP
+connections_per_minute_per_ip = 10      # new connections of one address in a minute
+max_half_open_per_ip = 8     # connections of one address that may be joining at once
+threads = 2                  # threads that carry the connections
+# require_same_build = true  # refuse players with another game build
+# game_build = "1794606036-7e4cf638cd8febe3"    # the game build of your players
+# snapshot_hz = 20           # how often per second a player is told where the others are
+# interp_delay_ms = 100      # how far behind a game shows the others
+# n_ped = 64                 # other people a player is told about at most
+# n_vehicle = 16             # other vehicles a player is told about at most
+# budget_bytes_per_s = 20480            # what one player is sent about positions
+# spawn_position = [655.6, 369.7, 5.5]  # where new players appear, in metres
+# build_data = "1794606036-7e4cf638cd8febe3.toml"    # models of your own
+# allowed_models = ["sultan"]           # the only models that may be created
+# allow_client_create = false           # whether a game may ask for new vehicles or people
+# max_vehicles_per_bucket = 256         # vehicles in one routing bucket
+# max_server_peds_per_bucket = 128      # people in one routing bucket, not counting players
+
+# Central services: accounts and the server list.
+# [services]
+# enabled = true             # false sends nothing to anybody
+# base_url = "https://services.example"
+# request_timeout_ms = 5000  # how long one request may take
+
+# The clock and the weather at the start.
+# [environment]
+# minute_of_day = 600        # minutes after midnight
+# weather = 0                # 0 is sunny
+# clock_rate = 1.0           # minutes of the game per real second; 0 stops the clock
+
+# A vehicle or person that is there from the start. One block for each.
+# [[spawn]]
+# kind = "vehicle"           # "vehicle" or "ped"
+# model = "sultan"
+# position = [0.0, 0.0, 0.0]
+# heading_deg = 0.0
+# bucket = 0
+
+# [log]
+# filter = "info"            # how much is written, such as "debug"
+# dir = "logs"               # where log files go
+# file = true                # write log files
+# console = true             # print the lines too
+# max_file_mb = 64           # size of one log file
+# max_dir_mb = 200           # size of all log files together
+# retention_days = 7         # how long log files are kept
+# queue_lines = 4096         # lines that may wait to be written
+
+# Resources go into resources/, beside this file.
+# [resources]
+# start = ["phone"]          # the resources to start, in order
+# dev_mode = false           # without this line, unsigned resources start too
+# max_memory_mb = 16         # the most memory one resource may ask for
+# max_threads = 4096         # the most coroutines one resource may ask for
+# max_cpu_ms_per_tick = 0.5  # the most script time per tick one resource may ask for
+
+# What a resource may do beyond what every resource may. The server says what is missing.
+# [capabilities.phone]
+# grant = ["command.broadcast"]
+# revoke = []                # wins over grant
+
+# Settings that resources read. A name with a dot goes in quotes.
+# [convars.server]           # only the server reads them
+# motd = "hello"
+# [convars.shared]           # the games of the players read them too
+# locale = "en"
+# [convars.secret]           # never sent anywhere, never printed
+# database_url = ""
+
+# Rights of players. A principal is "identifier:account:<id>" or "group:<name>".
+# [groups]
+# admin = []                 # who is in the group
+# [rights."group.admin"]
+# allow = ["command.kick"]
+# deny = []                  # wins over allow
+
+# The publishers whose signatures you trust, by the name they sign with.
+# [trusted_keys]
+# studio = "<public key in base64>"

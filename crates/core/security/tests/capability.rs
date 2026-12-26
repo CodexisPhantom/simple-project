@@ -26,7 +26,7 @@ fn rules(lines: &[&str]) -> Vec<GrantRule> {
         .collect()
 }
 
-/// What a resource start does: declared set, side, mode and `server.cfg`.
+/// What a resource start does: declared set, side, mode and `server.toml`.
 fn start(
     declared: &[&str],
     side: Side,
@@ -122,8 +122,8 @@ fn a_missing_grant_lists_every_name_and_the_lines_to_paste() {
         "not granted: game.spawn, players.admin, command.kick"
     );
     assert_eq!(
-        refused.grant_lines("phone"),
-        "grant phone game.spawn\ngrant phone players.admin\ngrant phone command.kick\n"
+        refused.grant_table("phone"),
+        "[capabilities.phone]\ngrant = [\"game.spawn\", \"players.admin\", \"command.kick\"]\n"
     );
 }
 
@@ -142,7 +142,7 @@ fn an_unrequested_grant_is_reported_and_not_given() {
 }
 
 #[test]
-fn a_server_cfg_line_grants_and_a_later_revoke_denies_again() {
+fn a_line_of_server_toml_grants_and_a_later_revoke_denies_again() {
     let declared = ["game.spawn"];
     // An explicit grant is needed on the server in either mode.
     for mode in [Strict, Developer] {

@@ -45,8 +45,9 @@ async fn scripts_see_the_players_and_one_with_the_grant_kicks_them() {
             print(pcall(GetPlayerName, 99))",
         );
         write(folder, "tourist", &manifest, &script);
-        let cfg = "grant warden players.admin\nensure warden\nensure tourist\n";
-        std::fs::write(folder.join("server.cfg"), cfg).expect("server.cfg");
+        let cfg = "[resources]\nstart = [\"warden\", \"tourist\"]\n\n\
+                   [capabilities.warden]\ngrant = [\"players.admin\"]\n";
+        std::fs::write(folder.join(common::CONFIG), cfg).expect("server.toml");
     });
     let address = server.address();
     let mut ann = Client::join(&address, "ann").await;

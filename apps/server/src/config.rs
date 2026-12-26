@@ -1,12 +1,12 @@
-//! The sections of the config that belong to the server.
+//! `server.toml`, the one file of the server, read once at boot (ADR-0043).
 //!
-//! The shared config file keeps one section per owner (M0-002); the server reads
-//! `[server]` for what the operator says of it and who may join, `[net]` for
-//! the network and the build check, `[services]` for the central services,
-//! which no server needs, the `[[spawn]]` entries and the `[environment]`
-//! everyone starts in. Fields omitted from a section take the documented
-//! defaults.
+//! `[server]` is what the operator says of it and who may join, `[net]` the network and the build
+//! check, `[services]` the central services, which no server needs, `[[spawn]]` and `[environment]`
+//! what everyone starts in, and `[log]` the logging. The tables about resources and players are
+//! read by [`sixm_resources::parse_server_toml`]. Whatever is left out has the documented default,
+//! and a name nobody knows stops the start.
 
+use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -17,11 +17,15 @@ use serde::Deserialize;
 use sixm_net::handshake::ServerSettings;
 use sixm_net::{InvalidBuildId, NetConfig};
 use sixm_proto::DEFAULT_PORT;
+use sixm_resources::{ConfigError, ServerConfig, parse_server_toml};
 use sixm_security::Accounts;
 use sixm_security::services::{ServicesClient, ServicesError};
 use sixm_sync::{CreateConfig, EnvironmentConfig, PlayersConfig, SnapshotConfig};
 
 use crate::spawns::SpawnEntry;
+
+/// The name of the file of a server.
+pub const FILE: &str = "server.toml";
 
 /// Where new players appear unless the operator says otherwise: the street by the first landmark of
 /// ViceHook (f1c765b7, `menu/landmarks.h`), where its self-tests put their cars because the ground is
@@ -69,7 +73,7 @@ impl Default for OperatorSettings {
 
 /// `[net]` settings consumed by the transport and the handshake.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct NetSettings {
     /// UDP address the server listens on.
     pub bind: SocketAddr,
@@ -192,7 +196,7 @@ impl From<&NetSettings> for NetConfig {
 
 /// `[services]` settings: where the central services are. A server without them works all the same.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ServicesSettings {
     /// `false` sends nothing to anybody. Tickets are checked all the same.
     pub enabled: bool,
@@ -225,7 +229,7 @@ impl ServicesSettings {
 
 /// `[environment]` settings: the clock and the weather at startup.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct EnvironmentSettings {
     /// Minutes since midnight, 0 to 1439.
     pub minute_of_day: u16,
@@ -264,8 +268,9 @@ impl EnvironmentSettings {
     }
 }
 
-/// The server-owned sections of the shared config file.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// The sections of `server.toml` that are the server's own.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct ServerSections {
     /// `[server]` section.
     pub server: OperatorSettings,
@@ -274,38 +279,101 @@ pub struct ServerSections {
     /// `[services]` section.
     pub services: ServicesSettings,
     /// `[[spawn]]` entries.
+    #[serde(rename = "spawn")]
     pub spawns: Vec<SpawnEntry>,
     /// `[environment]` section.
     pub environment: EnvironmentSettings,
+    /// `[log]` is read by `sixm-common`, which lets unknown names through: they stop here.
+    #[serde(rename = "log", deserialize_with = "log_names")]
+    _log: (),
 }
 
-impl ServerSections {
-    /// Loads every section of the server from `path`.
-    ///
-    /// An absent section yields its defaults; a missing file is
-    /// [`sixm_common::Error::ConfigNotFound`].
-    pub fn load(path: impl AsRef<Path>) -> sixm_common::Result<Self> {
-        let path = path.as_ref();
-        let net = sixm_common::config::load_section(path, "net")?;
-        let server = sixm_common::config::load_section(path, "server")?;
-        let services = sixm_common::config::load_section(path, "services")?;
-        let spawns = sixm_common::config::load_section(path, "spawn")?;
-        let environment = sixm_common::config::load_section(path, "environment")?;
-        Ok(Self {
-            server,
-            net,
-            services,
-            spawns,
-            environment,
-        })
+fn log_names<'de, D: serde::Deserializer<'de>>(from: D) -> Result<(), D::Error> {
+    LogNames::deserialize(from).map(drop)
+}
+
+/// What `[log]` may say.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[allow(dead_code, reason = "only the names and types are checked")]
+struct LogNames {
+    filter: Option<IgnoredString>,
+    dir: Option<IgnoredString>,
+    file: Option<bool>,
+    console: Option<bool>,
+    max_file_mb: Option<u32>,
+    max_dir_mb: Option<u32>,
+    retention_days: Option<u32>,
+    queue_lines: Option<usize>,
+}
+
+/// A text whose content is for somebody else.
+#[derive(Default)]
+struct IgnoredString;
+
+impl<'de> Deserialize<'de> for IgnoredString {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        String::deserialize(from)?;
+        Ok(Self)
     }
+}
+
+/// Reads all the text of a `server.toml` says. The error has the line and the name, and never a
+/// value.
+fn parse(text: &str) -> Result<(ServerSections, ServerConfig), ConfigError> {
+    let resources = parse_server_toml(text)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let sections = toml::from_str(text).map_err(|error| ConfigError::from_toml(text, &error))?;
+    Ok((sections, resources))
+}
+
+/// Reads the `server.toml` at `path`. A server without one runs with the defaults and without
+/// resources.
+pub fn load(path: &Path) -> Result<(ServerSections, ServerConfig), String> {
+    let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    // Left there, its rights and limits would be gone without a word.
+    let old = path.with_file_name("server.cfg");
+    if old.exists() {
+        return Err(format!(
+            "{}: the server does not read this file any more. Write what its lines say into {}, \
+             see \"From server.cfg\" in docs/guide/server/settings.md, and take it away",
+            old.display(),
+            path.display()
+        ));
+    }
+    // An upgrade may put a new file beside the old one, whose settings would be gone without a word.
+    refuse_old_settings(path)?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => return Err(failed(&error)),
+    };
+    let (sections, resources) = parse(&text).map_err(|error| failed(&error))?;
+    Ok((sections, resources))
+}
+
+/// The settings of a server were in `config.toml`. The launcher and the client have a file of that
+/// name too, so it is only refused when it says something of a server.
+fn refuse_old_settings(path: &Path) -> Result<(), String> {
+    let old = path.with_file_name("config.toml");
+    let table = std::fs::read_to_string(&old).ok();
+    let table: Option<toml::Table> = table.and_then(|text| toml::from_str(&text).ok());
+    let of_a_server = table.is_some_and(|it| it.contains_key("server") || it.contains_key("net"));
+    if path == old || !of_a_server {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: the server reads {} now. Move what it says there and take this file away",
+        old.display(),
+        path.display()
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         EnvironmentSettings, NetSettings, OperatorSettings, ServerSections, ServicesError,
-        ServicesSettings,
+        ServicesSettings, load, parse,
     };
     use sixm_net::handshake::ServerSettings;
     use sixm_net::{BuildId, NetConfig};
@@ -333,7 +401,9 @@ mod tests {
         let (_, block) = page.split_once("```toml\n").expect("the block of defaults");
         let (block, _) = block.split_once("```").expect("its end");
         let file = temp_file("page", block);
-        let read = ServerSections::load(&file).expect("the block loads");
+        let read = load(&file)
+            .map(|(sections, _)| sections)
+            .expect("the block loads");
         let common = sixm_common::Config::load(&file).expect("the block loads");
         std::fs::remove_file(&file).ok();
         assert_eq!(read, ServerSections::default());
@@ -343,7 +413,10 @@ mod tests {
             "spawn",
             "[[spawn]]\nkind = 'ped'\nmodel = 'a'\nposition = [0, 0, 0]\n",
         );
-        let spawns = ServerSections::load(&file).expect("an entry").spawns;
+        let spawns = load(&file)
+            .map(|(sections, _)| sections)
+            .expect("an entry")
+            .spawns;
         std::fs::remove_file(&file).ok();
         let spawn = spawns.first().expect("an entry");
         let every = (&read.server, &read.net, &read.services, &read.environment);
@@ -375,7 +448,10 @@ mod tests {
         let text =
             "[net]\nconnections_per_minute_per_ip = 500\nmax_half_open_per_ip = 64\nthreads = 4\n";
         let path = temp_file("limits", text);
-        let net = ServerSections::load(&path).expect("load sections").net;
+        let net = load(&path)
+            .map(|(sections, _)| sections)
+            .expect("load sections")
+            .net;
         let config = NetConfig::from(&net);
         assert_eq!(config.connections_per_minute_per_ip.get(), 500);
         assert_eq!(config.max_half_open_per_ip, 64);
@@ -387,9 +463,11 @@ mod tests {
             "threads",
         ] {
             std::fs::write(&path, format!("[net]\n{key} = 0\n")).expect("written");
-            let refused = ServerSections::load(&path).expect_err("0 lets nobody in");
+            let refused = load(&path)
+                .map(|(sections, _)| sections)
+                .expect_err("0 lets nobody in");
             let said = refused.to_string();
-            assert!(said.contains("[net]") && said.contains(key), "{said}");
+            assert!(said.contains("line 2") && said.contains(key), "{said}");
         }
         std::fs::remove_file(&path).ok();
     }
@@ -400,7 +478,9 @@ mod tests {
                     max_players = 128\naccounts = \"required\"\npublic_info = false\n\n\
                     [net]\nrequire_same_build = false\n";
         let path = temp_file("parse", text);
-        let sections = ServerSections::load(&path).expect("load sections");
+        let sections = load(&path)
+            .map(|(sections, _)| sections)
+            .expect("load sections");
         assert!(!NetConfig::from(&sections.net).require_same_build);
         let expected = OperatorSettings {
             name: "Nights".to_owned(),
@@ -415,7 +495,7 @@ mod tests {
 
         // A slip would leave the door open.
         std::fs::write(&path, "[server]\nacounts = \"required\"\n").expect("written");
-        assert!(ServerSections::load(&path).is_err());
+        assert!(load(&path).map(|(sections, _)| sections).is_err());
         std::fs::remove_file(&path).ok();
     }
 
@@ -423,7 +503,9 @@ mod tests {
     fn the_services_are_only_used_when_they_are_named_and_allowed() {
         let load = |text: &str| {
             let path = temp_file("services", text);
-            let sections = ServerSections::load(&path).expect("load sections");
+            let sections = load(&path)
+                .map(|(sections, _)| sections)
+                .expect("load sections");
             std::fs::remove_file(&path).ok();
             sections
         };
@@ -454,7 +536,10 @@ mod tests {
             "[net]\nbind = \"127.0.0.1:0\"\nsnapshot_hz = 10\nn_ped = 32\n\
              game_build = \"1794606036-7e4cf638cd8febe3\"\n",
         );
-        let net = ServerSections::load(&path).expect("load sections").net;
+        let net = load(&path)
+            .map(|(sections, _)| sections)
+            .expect("load sections")
+            .net;
         std::fs::remove_file(&path).ok();
         assert_eq!(net.bind.to_string(), "127.0.0.1:0");
         let told = net.server_settings().expect("valid build id");
@@ -482,7 +567,8 @@ mod tests {
     fn the_environment_section_is_checked() {
         let text = "[environment]\nminute_of_day = 1439\nweather = 3\nclock_rate = 0.0\n";
         let path = temp_file("environment", text);
-        let settings = ServerSections::load(&path)
+        let settings = load(&path)
+            .map(|(sections, _)| sections)
             .expect("load sections")
             .environment;
         std::fs::remove_file(&path).ok();
@@ -509,15 +595,68 @@ mod tests {
 
     #[test]
     fn the_example_of_the_linux_package_says_the_defaults() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ops/linux/config.toml");
-        let sections = ServerSections::load(path).expect("the example");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ops/linux/server.toml");
+        let (sections, resources) = load(path.as_ref()).expect("the example");
         assert_eq!(sections, ServerSections::default());
+        assert!(resources.resources.is_empty() && resources.convars.is_empty());
+    }
+
+    #[test]
+    fn a_name_nobody_knows_stops_the_start_in_every_table() {
+        for table in [
+            "server",
+            "net",
+            "services",
+            "environment",
+            "log",
+            "resources",
+            "[spawn]",
+        ] {
+            let text = format!("[{table}]\ntypo = \"hunter2\"\n");
+            let said = parse(&text).expect_err(table).to_string();
+            assert!(said.starts_with("line 2: typo: unknown field"), "{said}");
+            assert!(!said.contains("hunter2"), "{said}");
+        }
+        let said = parse("[ui]\n").expect_err("of the launcher").to_string();
+        assert!(said.contains("unknown field `ui`"), "{said}");
+        let said = parse("[log]\nfile = \"hunter2\"\n").expect_err("a text");
+        assert!(!said.to_string().contains("hunter2"), "{said}");
+    }
+
+    #[test]
+    fn the_files_of_before_stop_the_start() {
+        let folder = std::env::temp_dir().join(format!("sixm-old-files-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let path = folder.join("server.toml");
+        load(&path).expect("nothing is there");
+
+        // That of the launcher.
+        std::fs::write(folder.join("config.toml"), "[ui]\n").expect("written");
+        load(&path).expect("it says nothing of a server");
+        std::fs::write(folder.join("config.toml"), "[net]\n").expect("written");
+        let said = load(&path).expect_err("the settings are there");
+        assert!(said.contains("take this file away"), "{said}");
+        // Nor beside a new file, which a package may have put there.
+        std::fs::write(&path, "").expect("written");
+        load(&path).expect_err("the settings are still there");
+
+        std::fs::remove_file(folder.join("config.toml")).expect("taken away");
+        load(&path).expect("moved");
+        std::fs::write(folder.join("server.cfg"), "ensure chat\n").expect("written");
+        let said = load(&path).expect_err("it is not read");
+        assert!(
+            said.contains("server.cfg") && said.contains("From server.cfg"),
+            "{said}"
+        );
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
     fn missing_sections_yield_defaults() {
         let path = temp_file("empty", "schema = 1\n");
-        let sections = ServerSections::load(&path).expect("load sections");
+        let sections = load(&path)
+            .map(|(sections, _)| sections)
+            .expect("load sections");
         std::fs::remove_file(&path).ok();
         assert_eq!(sections, ServerSections::default());
     }

@@ -1,7 +1,7 @@
 //! `[limits]` declarations and the §4 defaults.
 //!
 //! A manifest may lower its per-resource limits. A request above the server/client defaults needs an
-//! operator grant in `server.cfg`, which sets the [`LimitCaps`]. Parsing only rejects values that
+//! operator grant in `server.toml`, which sets the [`LimitCaps`]. Parsing only rejects values that
 //! cannot be limits at all; [`LimitCaps::check`] is for the start of the resource.
 
 use super::table::{optional_float, optional_u32, reject_unknown_keys};
@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 pub const DEFAULT_MEMORY_MB: u32 = 16;
 /// Default CPU deadline in milliseconds per tick (scripting.md §4.4).
 pub const DEFAULT_CPU_MS_PER_TICK: f64 = 0.5;
-/// Coroutines a resource may have alive on a server without `sv_max_threads` (scripting.md §4.4).
+/// Coroutines a resource may have alive on a server without `[resources] max_threads` (scripting.md §4.4).
 /// Each one that waits takes about 2 KB of the memory of its resource, which is the real bound. A
 /// client has its own, lower limit.
 pub const DEFAULT_THREADS: u32 = 4096;
@@ -78,7 +78,7 @@ impl Default for LimitCaps {
 
 impl LimitCaps {
     /// Refuses limits above the caps, so that a resource fails when it starts and not when it
-    /// first needs what it asked for. The error names the `server.cfg` line that raises the cap.
+    /// first needs what it asked for. The error shows the `server.toml` lines that raise the cap.
     pub fn check(&self, limits: &Limits) -> Result<()> {
         let above = |field: &'static str, asked: f64, cap: f64| {
             if asked <= cap {
@@ -197,8 +197,8 @@ mod tests {
         let refused = caps.check(&asks).unwrap_err().to_string();
         assert_eq!(
             refused,
-            "[limits] memory_mb = 64 is above the cap of 16: \
-             `sv_max_memory_mb 64` in server.cfg allows it"
+            "[limits] memory_mb = 64 is above the cap of 16. server.toml can allow it:\n\
+             [resources]\nmax_memory_mb = 64"
         );
         let raised = LimitCaps {
             memory_mb: 64,

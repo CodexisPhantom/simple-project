@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use mlua::chunk::Compiler;
-use sixm_resources::config::server_cfg::Action;
+use sixm_resources::config::server_toml::Action;
 use sixm_resources::{Backend, Finding, Level, ResourceName, ResourcePackage};
 use sixm_security::ResourceId;
 use sixm_security::capability::{CapabilitySet, Side};

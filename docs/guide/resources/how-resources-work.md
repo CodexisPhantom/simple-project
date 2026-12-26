@@ -69,8 +69,8 @@ then, as one [recipe](cookbook.md#see-who-joins-and-who-leaves) does.
 - **A global that the other side should see.** It does not. Send an event, or set a state bag.
 - **An event without `RegisterNetEvent`** on the side that receives it.
 - **Money or health counted on the client.** Count it on the server.
-- **A missing grant.** Harmless capabilities come when the manifest asks. For others the owner of the server writes a
-  `grant` line, and the log has it ready to copy.
+- **A missing grant.** Harmless capabilities come when the manifest asks. For others the owner of the server names them
+  in `server.toml`, and the log has the lines ready to copy.
 - **A long loop without `Wait`.** The server stops a script that runs too long in one go.
 
 ## Next

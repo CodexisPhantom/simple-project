@@ -62,8 +62,9 @@ systemd-analyze verify /etc/systemd/system/$unit.service || fail "systemd-analyz
 step Configure
 step Firewall
 # What this test sets differently: 8 places, and a resource that runs.
-sudo sed -i 's/^max_players = 32$/max_players = 8/' $state/config.toml
-printf 'grant phone command.broadcast\nensure phone\n' | sudo tee -a $state/server.cfg > /dev/null
+sudo sed -i 's/^max_players = 32 /max_players = 8 /' $state/server.toml
+printf '[resources]\nstart = ["phone"]\n[capabilities.phone]\ngrant = ["command.broadcast"]\n' |
+    sudo tee -a $state/server.toml > /dev/null
 step Start
 wait_for listens_times 1
 [ "$(systemctl is-active $unit)" = active ] || fail "not active"
@@ -71,9 +72,9 @@ step Logs
 sudo sh -c "grep ' listening ' $state/logs/server/server-*.log" || fail "no log file"
 
 printf '\n=== who may read what ===\n'
-sudo stat -c '%a %U:%G %n' $state $state/config.toml $state/server.cfg $state/server-identity.toml
+sudo stat -c '%a %U:%G %n' $state $state/server.toml $state/server-identity.toml
 [ "$(sudo stat -c %a $state/server-identity.toml)" = 600 ] || fail "the key is open"
-for file in config.toml server-identity.toml; do
+for file in server.toml server-identity.toml; do
     if sudo -u nobody cat $state/$file > /dev/null 2>&1; then fail "anybody reads $file"; fi
 done
 
@@ -100,14 +101,14 @@ tail -n 8 /tmp/bots.log
 
 printf '\n=== upgrade while it runs ===\n'
 before=$(fingerprint)
-configs=$(sudo sha256sum $state/config.toml $state/server.cfg)
+configs=$(sudo sha256sum $state/server.toml)
 process=$(systemctl show -p MainPID --value $unit)
 step Install
 step Upgrade
 wait_for listens_times 2
 [ "$(systemctl show -p MainPID --value $unit)" != "$process" ] || fail "not restarted"
 [ "$(fingerprint)" = "$before" ] || fail "another key"
-[ "$(sudo sha256sum $state/config.toml $state/server.cfg)" = "$configs" ] || fail "the config changed"
+[ "$(sudo sha256sum $state/server.toml)" = "$configs" ] || fail "the config changed"
 [ "$(systemctl is-enabled $unit)" = enabled ] || fail "not enabled"
 systemctl status $unit --lines 5
 
@@ -141,12 +142,12 @@ if [ -e /usr/local/bin/sixm-server ] || [ -e /etc/systemd/system/$unit.service ]
 [ "$(systemctl is-active $unit || true)" = inactive ] || fail "still active"
 sudo ls -l $state
 sudo test -f $state/server-identity.toml || fail "the key is gone"
-sudo grep -x 'max_players = 8' $state/config.toml > /dev/null || fail "the config is gone"
+sudo grep '^max_players = 8 ' $state/server.toml > /dev/null || fail "the config is gone"
 
 printf '\n=== installed again ===\n'
 step Install
 step Start
 wait_for listens_times 4
 [ "$(fingerprint)" = "$before" ] || fail "another key"
-sudo grep -x 'max_players = 8' $state/config.toml > /dev/null || fail "the config was overwritten"
+sudo grep '^max_players = 8 ' $state/server.toml > /dev/null || fail "the config was overwritten"
 echo "OK"

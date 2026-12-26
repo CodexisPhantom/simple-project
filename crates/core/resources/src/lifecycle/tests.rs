@@ -5,7 +5,7 @@ use sixm_security::ResourceMode;
 use sixm_security::capability::{Capability, CapabilitySet};
 
 use super::{Backend, Lifecycle, LifecycleError, Policy, ResourceState};
-use crate::config::server_cfg::{Action, parse_server_cfg};
+use crate::config::server_toml::{Action, parse_server_toml};
 use crate::manifest::ResourceName;
 use crate::package::ResourcePackage;
 use crate::store::tests::{name, store};
@@ -58,8 +58,8 @@ impl Backend for Scripts {
     }
 }
 
-fn policy(server_cfg: &str, mode: ResourceMode) -> Policy {
-    let config = parse_server_cfg(server_cfg).expect("a server.cfg");
+fn policy(server_toml: &str, mode: ResourceMode) -> Policy {
+    let config = parse_server_toml(server_toml).expect("a server.toml");
     Policy {
         mode,
         grants: config.grants,
@@ -68,8 +68,8 @@ fn policy(server_cfg: &str, mode: ResourceMode) -> Policy {
     }
 }
 
-fn server(server_cfg: &str, packages: &[&str]) -> Lifecycle<Scripts> {
-    let policy = policy(server_cfg, ResourceMode::Developer);
+fn server(server_toml: &str, packages: &[&str]) -> Lifecycle<Scripts> {
+    let policy = policy(server_toml, ResourceMode::Developer);
     let mut lifecycle = Lifecycle::new(Scripts::default(), policy);
     lifecycle.install(store(packages));
     lifecycle.backend().notes.clear();
@@ -271,24 +271,29 @@ const DECLARES: &str = "phone 1.0.0| capabilities = [\"game.spawn\", \"players.a
 fn a_resource_gets_what_it_declares_or_does_not_start() {
     // Developer mode gives `players.admin`, everybody has `net.trigger`, and `game.write` is for
     // the other side.
-    let mut ungranted = server("grant phone command.hangup", &[DECLARES]);
+    let mut ungranted = server(
+        "[capabilities.phone]\ngrant = [\"command.hangup\"]\n",
+        &[DECLARES],
+    );
     let error = ungranted.ensure(&name("phone")).unwrap_err().to_string();
     assert!(
         error.contains("not granted: game.spawn, command.hang"),
         "{error}"
     );
-    let lines = "\ngrant phone game.spawn\ngrant phone command.hang\n";
-    assert!(error.ends_with(lines), "{error}");
     assert!(ungranted.alive().is_empty());
+    // What the message shows is pasted into the file as it is.
+    let (_, table) = error.split_once("can allow it:\n").expect("what to add");
+    let lines = "[capabilities.phone]\ngrant = [\"game.spawn\", \"command.hang\"]\n";
+    assert_eq!(table, lines);
 
-    let mut granted = server(lines, &[DECLARES]);
+    let mut granted = server(table, &[DECLARES]);
     granted.ensure(&name("phone")).expect("started");
     let given = &granted.backend().given[0];
     assert!(given.grants(Capability::GameSpawn) && given.grants_command("hang"));
     assert!(!given.grants(Capability::GameWrite));
     assert!(!given.grants(Capability::KvpWrite), "it did not ask");
 
-    let revoked = format!("{lines}revoke phone game.spawn\n");
+    let revoked = format!("{lines}revoke = [\"game.spawn\"]\n");
     let error = server(&revoked, &[DECLARES]).ensure(&name("phone"));
     let error = error.unwrap_err().to_string();
     assert!(error.contains("not granted: game.spawn. "), "{error}");
@@ -306,7 +311,9 @@ fn a_production_server_wants_a_signature_and_its_own_limits() {
     let error = self::server("", &hungry)
         .ensure(&name("phone"))
         .unwrap_err();
-    assert!(error.to_string().contains("sv_max_memory_mb 64"), "{error}");
-    let mut allowed = self::server("sv_max_memory_mb 64", &hungry);
+    let error = error.to_string();
+    let (_, table) = error.split_once("can allow it:\n").expect("what to add");
+    assert_eq!(table, "[resources]\nmax_memory_mb = 64");
+    let mut allowed = self::server(table, &hungry);
     allowed.ensure(&name("phone")).expect("started");
 }

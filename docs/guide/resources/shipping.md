@@ -23,7 +23,7 @@ it to yourself:
 sixm sign phone.sixm -k my.key
 ```
 
-It prints what an operator needs: a `sv_trusted_key` line for `server.cfg`, which says that they trust you, and
+It prints what an operator needs: a line of `[trusted_keys]` for `server.toml`, which says that they trust you, and
 an `[[enabled]]` entry for `trust.toml`, which says that they want exactly this version. The entry has the
 [digest](../../plan/scripting.md#3-data) of the package, so each new version needs a new one. Without them the
 package does not start, and the log says which is missing:

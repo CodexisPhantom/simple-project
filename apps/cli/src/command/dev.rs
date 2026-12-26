@@ -21,7 +21,7 @@ pub fn run(path: &Path, resmon: SocketAddr) -> Done {
     } else {
         path.to_owned()
     };
-    server.arg("--config").arg(folder.join("config.toml"));
+    server.arg("--config").arg(folder.join("server.toml"));
     // It has the terminal: its log is there, and its console takes `restart phone`.
     let status = server.status();
     let status = status.map_err(|error| format!("{SERVER} does not run: {error}"))?;

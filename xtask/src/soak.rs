@@ -159,9 +159,8 @@ fn resident_kib(process: u32) -> Option<u64> {
 fn play(options: &Options, server: &Path, bot: &Path) -> Result<Evidence> {
     let out = &options.out;
     let address = UdpSocket::bind("127.0.0.1:0")?.local_addr()?;
-    let config = out.join("config.toml");
+    let config = out.join("server.toml");
     fs::write(&config, format!("[net]\nbind = \"{address}\"\n"))?;
-    fs::write(out.join("server.cfg"), "")?;
     let mut server = Command::new(server);
     server
         .arg("--config")

@@ -171,8 +171,9 @@ async fn a_script_with_the_grant_bans_and_kicks() {
             &commands("").replace("NAME", "tourist"),
             script,
         );
-        let cfg = "sv_dev_mode 1\ngrant warden players.ban\nensure warden\nensure tourist\n";
-        std::fs::write(folder.join("server.cfg"), cfg).expect("server.cfg");
+        let cfg = "[resources]\ndev_mode = true\nstart = [\"warden\", \"tourist\"]\n\n\
+                   [capabilities.warden]\ngrant = [\"players.ban\"]\n";
+        std::fs::write(folder.join(common::CONFIG), cfg).expect("server.toml");
     });
     let address = server.address();
     let ann = join(&address, ANN, key).await.expect("joined");
@@ -229,7 +230,7 @@ fn a_damaged_list_stops_the_start() {
     let folder = std::env::temp_dir().join(format!("sixm-bans-damaged-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("a folder");
     std::fs::write(folder.join("bans.toml"), "[[ban]]\naccount =").expect("written");
-    let config = folder.join("config.toml");
+    let config = folder.join(common::CONFIG);
     std::fs::write(&config, "[net]\nbind = \"127.0.0.1:0\"\n").expect("written");
     let ended = std::process::Command::new(env!("CARGO_BIN_EXE_sixm-server"))
         .arg("--config")

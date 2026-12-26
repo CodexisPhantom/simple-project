@@ -12,7 +12,7 @@ use sixm_telemetry::{Clock, Console, SystemClock};
 
 use crate::api::{Api, Seen};
 
-/// Beside `server.cfg`.
+/// Beside `server.toml`.
 pub const FILE: &str = "bans.toml";
 /// Why a player without an account cannot be banned.
 pub const NO_ACCOUNTS: &str = "a name is easily changed, so only accounts can be banned";
