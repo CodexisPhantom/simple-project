@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::layer::LayerId;
-use crate::locate::Environment;
+use crate::locate::{Environment, pengvin_config};
 
 /// The choices of the player that the start of a layer takes along.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -192,6 +192,38 @@ fn victory_bogdy(env: &Environment) -> Result<Chosen> {
             .collect(),
         ..Chosen::default()
     })
+}
+
+/// The folder of the saves that PengVIn takes: `paths.saves` of its `config.toml`, else its own. The
+/// file is only read. One that cannot be, or that says something else there, is not the same as
+/// none: the saves may be anywhere.
+pub(crate) fn pengvin_saves(root: &Path, env: &Environment) -> Result<PathBuf> {
+    let set = |name| env.variables.get(name).filter(|it| !it.is_empty());
+    let home = set("HOME").map(PathBuf::from);
+    let unknown = |path: PathBuf, reason: &str| Error::ModFile {
+        path,
+        reason: reason.to_owned(),
+    };
+    let nowhere = || unknown(PathBuf::from("~"), "HOME is not set");
+    let file = pengvin_config(env).ok_or_else(nowhere)?;
+    let text = read(&file)?.unwrap_or_default();
+    let table: toml::Table = text
+        .parse()
+        .map_err(|_| unknown(file.clone(), "it is not TOML"))?;
+    let named = table.get("paths").and_then(|paths| paths.get("saves"));
+    let Some(named) = named else {
+        let data = set("XDG_DATA_HOME").map(PathBuf::from);
+        let data = data.filter(|it| it.is_absolute());
+        let data = data.or_else(|| Some(home.as_ref()?.join(".local/share")));
+        return Ok(data.ok_or_else(nowhere)?.join("PengVIn/saves"));
+    };
+    let named = named.as_str().filter(|it| !it.is_empty());
+    let named = named.ok_or_else(|| unknown(file.clone(), "`paths.saves` is not a folder"))?;
+    // As PengVIn takes it: `~` is the home folder, and it runs in its own.
+    match Path::new(named).strip_prefix("~") {
+        Ok(rest) => Ok(home.ok_or_else(nowhere)?.join(rest)),
+        Err(_) => Ok(root.join(named)),
+    }
 }
 
 #[cfg(test)]

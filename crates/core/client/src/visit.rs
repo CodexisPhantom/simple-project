@@ -10,22 +10,24 @@ use sixm_net::handshake::Joined;
 use sixm_net::identity::{Fingerprint, IdentityError, PinStore, PinnedServer, ServerAddress};
 use sixm_net::{Closed, ConnectionLike, NetConfig, QuinnConnection, QuinnTransport, StreamReader};
 use sixm_proto::limits::MAX_CONTROL_FRAME;
-use sixm_proto::{ControlMessage, Hello, MAX_DATAGRAM_PAYLOAD, read_control};
+use sixm_proto::{ControlMessage, Hello, MAX_DATAGRAM_PAYLOAD, Welcome, read_control};
+use sixm_telemetry::{Clock, MonotonicUs};
 use tokio::net::lookup_host;
+use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 use crate::connect::connect;
 use crate::play::Joins;
-use crate::queue::Outgoing;
+use crate::queue::{NetEnd, Outgoing};
 
 /// How often to look whether the user has confirmed the key of a new server, or another ticket is there.
-const POLL: Duration = Duration::from_millis(500);
+pub(crate) const POLL: Duration = Duration::from_millis(500);
 /// Time for the goodbye to leave: nothing says when it did, and the thread of the network may end
 /// right after.
 const CLOSE_FLUSH: Duration = Duration::from_millis(100);
 /// How long a message may take to leave. While one waits, nothing else of the session goes on, its
 /// end included: a server that reads no more would hold it for good.
-const WRITE_LIMIT: Duration = Duration::from_secs(5);
+pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(5);
 /// Why a session ends whose server does not keep up.
 const NOT_TAKEN: &str = "the server did not take what the game sends";
 
@@ -54,13 +56,79 @@ pub struct Trouble {
     pub key: Option<Fingerprint>,
 }
 
+/// Every code there is. What another program says is one of them, see `bridge`.
+#[cfg(unix)]
+pub(crate) const CODES: [&str; 16] = [
+    "bad-certificate",
+    "banned",
+    "build-mismatch",
+    "changed-server",
+    "connection-lost",
+    "ended",
+    "known-servers",
+    "new-server",
+    "no-answer",
+    "not-authenticated",
+    "not-connected",
+    "protocol-mismatch",
+    "refused",
+    "server-full",
+    "ticket_expired",
+    "unknown-host",
+];
+
 impl Trouble {
-    fn new(code: &'static str, message: impl ToString) -> Self {
+    pub(crate) fn new(code: &'static str, message: impl ToString) -> Self {
         Self {
             code,
             message: message.to_string(),
             key: None,
         }
+    }
+}
+
+/// What a visit plays through: the frames of the game, in this program ([`Joins`]) or behind a
+/// socket ([`bridge`](crate::bridge)).
+pub(crate) trait Side {
+    type Net: Net;
+
+    fn clock(&self) -> &dyn Clock;
+
+    /// Tells the game of a session on the server with the key `key`, and starts getting its
+    /// packages over `conn`. The session lasts until what this returns is dropped. The error says
+    /// what the player has to look after.
+    fn join(
+        &self,
+        welcome: Welcome,
+        key: Fingerprint,
+        conn: &QuinnConnection,
+    ) -> Result<(Self::Net, JoinHandle<()>), String>;
+}
+
+/// The end of one session that the network has: see [`NetEnd`], whose functions these are.
+pub(crate) trait Net {
+    fn datagram(&mut self, at: MonotonicUs, datagram: &[u8]);
+    #[must_use]
+    fn message(&mut self, at: MonotonicUs, message: ControlMessage) -> bool;
+    async fn next(&mut self, buffer: &mut [u8; MAX_DATAGRAM_PAYLOAD]) -> Option<Outgoing>;
+    fn is_lost(&self) -> bool;
+}
+
+impl Net for NetEnd {
+    fn datagram(&mut self, at: MonotonicUs, datagram: &[u8]) {
+        NetEnd::datagram(self, at, datagram);
+    }
+
+    fn message(&mut self, at: MonotonicUs, message: ControlMessage) -> bool {
+        NetEnd::message(self, at, message)
+    }
+
+    async fn next(&mut self, buffer: &mut [u8; MAX_DATAGRAM_PAYLOAD]) -> Option<Outgoing> {
+        NetEnd::next(self, buffer).await
+    }
+
+    fn is_lost(&self) -> bool {
+        NetEnd::is_lost(self)
     }
 }
 
@@ -70,9 +138,20 @@ impl Trouble {
 /// ticket is too old. The session is played through `joins`, on the thread that has its other side.
 pub async fn visit(
     server: &ServerAddress,
-    mut hello: impl FnMut() -> Option<Hello>,
+    hello: impl FnMut() -> Option<Hello>,
     pins: &Path,
     joins: &Joins,
+    tell: impl FnMut(News),
+) {
+    visit_through(server, hello, pins, joins, tell).await;
+}
+
+/// [`visit`], whatever has the frames of the game.
+pub(crate) async fn visit_through(
+    server: &ServerAddress,
+    mut hello: impl FnMut() -> Option<Hello>,
+    pins: &Path,
+    side: &impl Side,
     mut tell: impl FnMut(News),
 ) {
     loop {
@@ -93,7 +172,7 @@ pub async fn visit(
         match join(server, &hello, pins).await {
             Ok((conn, joined, key)) => {
                 tell(News::Connected);
-                return tell(News::Ended(stay(&conn, joined, key, joins).await));
+                return tell(News::Ended(stay(&conn, joined, key, side).await));
             }
             Err(trouble) => {
                 let is_new = trouble.key.is_some();
@@ -182,10 +261,14 @@ fn read_pins(file: &Path) -> io::Result<PinStore> {
 
 /// Carries the session between the connection and the thread of the game, until one of them ends
 /// it.
-async fn stay(conn: &QuinnConnection, joined: Joined, key: Fingerprint, joins: &Joins) -> Trouble {
-    let welcome = joined.welcome;
-    let (packages, cache) = match joins.packages(welcome.session, key) {
-        Ok(packages) => packages,
+async fn stay(
+    conn: &QuinnConnection,
+    joined: Joined,
+    key: Fingerprint,
+    side: &impl Side,
+) -> Trouble {
+    let (mut net, fetching) = match side.join(joined.welcome, key, conn) {
+        Ok(session) => session,
         Err(why) => {
             conn.close_with(0, "bye");
             sleep(CLOSE_FLUSH).await;
@@ -194,8 +277,6 @@ async fn stay(conn: &QuinnConnection, joined: Joined, key: Fingerprint, joins: &
     };
     // The server ends the session when this side of the stream closes.
     let (reader, mut writer) = joined.stream.split();
-    let (mut net, transfers) = joins.join(welcome);
-    let fetching = tokio::spawn(transfers.fetch(conn.clone(), packages, cache));
     // Reading a message cannot be cancelled, so it goes on from one round to the next.
     let reading = read(reader);
     tokio::pin!(reading);
@@ -208,14 +289,14 @@ async fn stay(conn: &QuinnConnection, joined: Joined, key: Fingerprint, joins: &
                 let Some(message) = message else {
                     break Trouble::new("connection-lost", "a message of the server cannot be read");
                 };
-                if !net.message(joins.clock().monotonic_us(), message) {
+                if !net.message(side.clock().monotonic_us(), message) {
                     let why = "the game stood still too long for what the server sends";
                     break Trouble::new("connection-lost", why);
                 }
                 reading.set(read(reader));
             }
             Ok(datagram) = conn.recv_datagram() => {
-                net.datagram(joins.clock().monotonic_us(), datagram.as_slice());
+                net.datagram(side.clock().monotonic_us(), datagram.as_slice());
             }
             closed = conn.closed() => break over(closed),
             outgoing = net.next(&mut buffer) => match outgoing {

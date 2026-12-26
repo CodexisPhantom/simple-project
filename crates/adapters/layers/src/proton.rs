@@ -22,6 +22,35 @@ pub fn data_dir(
     game_exe: &Path,
     env: &Environment,
 ) -> Result<PathBuf> {
+    let (said, told) = ask(profile, root, game_exe, env)?;
+    let path_of = |name: &str| value_of(&told, name).map(|value| root.join(value));
+    let not_set_up = |why: &str| Error::LayerNotSetUp(why.trim().to_owned());
+    let Some(prefix) = path_of("WINEPREFIX") else {
+        return Err(not_set_up("its start script names no Proton prefix"));
+    };
+    // VIctory Bogdy goes on without a Proton and names none, or the player's broken one.
+    if !path_of("PROTONPATH").is_some_and(|it| it.join("proton").is_file()) {
+        return Err(not_set_up(&format!("{said}\nno Proton was found")));
+    }
+    let user = user_folder(&prefix).ok_or_else(|| {
+        let none = format!("{said}\nno Proton prefix yet at {}", prefix.display());
+        not_set_up(&none)
+    })?;
+    let data = user.join("AppData/Local/SixM");
+    if leads_out(&user, &data) {
+        let why = format!("a link leads out of the Proton prefix: {}", data.display());
+        return Err(not_set_up(&why));
+    }
+    Ok(data)
+}
+
+/// What the script says it would do, on its error output and on its output.
+fn ask(
+    profile: &LayerProfile,
+    root: &Path,
+    game_exe: &Path,
+    env: &Environment,
+) -> Result<(String, String)> {
     let start = Start::new(profile, root, game_exe, env)?;
     // A layer with a flake gets umu-run from it by itself.
     let mut path = env.variables.get("PATH").into_iter();
@@ -43,37 +72,44 @@ pub fn data_dir(
             let path = start.exe.clone();
             Error::File { path, source }
         })?;
-    let said = String::from_utf8_lossy(&output.stderr);
-    let told = String::from_utf8_lossy(&output.stdout);
-    let not_set_up = |why: &str| Error::LayerNotSetUp(why.trim().to_owned());
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    let told = String::from_utf8_lossy(&output.stdout).into_owned();
     // One of them says what is missing and ends well all the same.
     if !output.status.success() || said.lines().any(|it| it.starts_with("Missing:")) {
-        return Err(not_set_up(&said));
+        return Err(Error::LayerNotSetUp(said.trim().to_owned()));
     }
-    // `NAME: value` or `NAME=value`, a path from the folder of the script.
-    let path_of = |name: &str| {
-        told.lines().find_map(|line| {
-            let value = line.strip_prefix(name)?.strip_prefix([':', '='])?;
-            Some(root.join(value.trim()))
-        })
-    };
-    let Some(prefix) = path_of("WINEPREFIX") else {
-        return Err(not_set_up("its start script names no Proton prefix"));
-    };
-    // VIctory Bogdy goes on without a Proton and names none, or the player's broken one.
-    if !path_of("PROTONPATH").is_some_and(|it| it.join("proton").is_file()) {
-        return Err(not_set_up(&format!("{said}\nno Proton was found")));
+    Ok((said, told))
+}
+
+/// The value of the line `NAME: value` or `NAME=value`.
+fn value_of<'a>(told: &'a str, name: &str) -> Option<&'a str> {
+    told.lines().find_map(|line| {
+        let value = line.strip_prefix(name)?.strip_prefix([':', '='])?;
+        Some(value.trim()).filter(|it| !it.is_empty())
+    })
+}
+
+/// The folder that the script gives the layer in the variable `name`, as a folder of this computer.
+/// The scripts name one as Wine does, where `Z:` is the root.
+pub(crate) fn folder_of(
+    profile: &LayerProfile,
+    root: &Path,
+    game_exe: &Path,
+    env: &Environment,
+    name: &str,
+) -> Result<PathBuf> {
+    let (_, told) = ask(profile, root, game_exe, env)?;
+    let not_named = || Error::LayerNotSetUp(format!("its start script names no folder in {name}"));
+    let value = value_of(&told, name).ok_or_else(not_named)?;
+    match value
+        .strip_prefix("Z:")
+        .or_else(|| value.strip_prefix("z:"))
+    {
+        Some(rest) => Ok(PathBuf::from(rest.replace('\\', "/"))),
+        // Another drive leads wherever the prefix says.
+        None if value.get(1..2) == Some(":") => Err(not_named()),
+        None => Ok(root.join(value)),
     }
-    let user = user_folder(&prefix).ok_or_else(|| {
-        let none = format!("{said}\nno Proton prefix yet at {}", prefix.display());
-        not_set_up(&none)
-    })?;
-    let data = user.join("AppData/Local/SixM");
-    if leads_out(&user, &data) {
-        let why = format!("a link leads out of the Proton prefix: {}", data.display());
-        return Err(not_set_up(&why));
-    }
-    Ok(data)
 }
 
 /// Whether a link takes one of the folders of SixM out of the `C:` drive that `user` is on. The
@@ -227,6 +263,33 @@ printf 'GPU vendor:    amd\nWINEPREFIX:                   %s\n' "$PWD/the prefix
             let why = why(&root, &env);
             assert!(why.contains("a link leads out"), "{why}");
             fs::remove_file(data.join("launch")).expect("gone");
+        }
+    }
+
+    #[test]
+    fn the_folder_that_the_script_gives_is_one_of_this_computer() {
+        let cases = [
+            (
+                r"echo 'CLANCY_DATA_DIR:      Z:\home\ana\data'",
+                "/home/ana/data",
+            ),
+            (r"echo 'CLANCY_DATA_DIR=Z:\mnt\my saves'", "/mnt/my saves"),
+            ("echo CLANCY_DATA_DIR=/srv/data", "/srv/data"),
+        ];
+        let folder = |root: &Path, env: &Environment| {
+            let clancy = linux_profile(LayerId::Clancy);
+            let game = Path::new("/games/the game.exe");
+            folder_of(clancy, root, game, env, "CLANCY_DATA_DIR")
+        };
+        for (n, (script, expected)) in cases.into_iter().enumerate() {
+            let (root, env) = layer(&format!("folder-{n}"), script);
+            let found = folder(&root, &env).expect("a folder");
+            assert_eq!(found, Path::new(expected), "{script}");
+        }
+        for script in ["true", r"echo 'CLANCY_DATA_DIR=D:\data'"] {
+            let (root, env) = layer("no-folder", script);
+            let none = folder(&root, &env);
+            assert!(matches!(none, Err(Error::LayerNotSetUp(_))), "{none:?}");
         }
     }
 

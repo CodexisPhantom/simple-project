@@ -1,7 +1,7 @@
 import { AboutSlint, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Page, Group, Fact, Field, Words, Quiet, Button, Weight, Choice, Switch, Line, Tone } from "parts.slint";
-import { Layer } from "types.slint";
+import { Layer, SavesView } from "types.slint";
 import { Texts } from "texts.slint";
 
 export component Settings inherits Page {
@@ -33,6 +33,10 @@ export component Settings inherits Page {
     callback setup();
     callback take-away();
     callback show-licenses();
+    in property <SavesView> saves;
+    in property <bool> busy-with-saves;
+    callback put-back(string);
+    callback open-saves();
 
     title: @tr("Settings");
 
@@ -85,6 +89,33 @@ export component Settings inherits Page {
                 : @tr("A server that knows your account does not use this name. Empty means Player.");
             color: root.is-name-wrong ? Theme.stop : Theme.quiet;
             wrap: word-wrap;
+        }
+    }
+
+    if root.saves.is-shown: Group {
+        title: @tr("Saves");
+        Quiet {
+            text: !root.saves.is-known ? @tr("SixM does not know where this layer keeps its saves, so it copies none.")
+                : root.saves.copies.length == 0 ? @tr("SixM copies the saves before a start on a server. There is no copy yet.")
+                : @tr("SixM copies the saves before a start on a server, when they have changed, and keeps the last ten.");
+            wrap: word-wrap;
+        }
+        for copy[index] in root.saves.copies: Fact {
+            name: index == 0 ? @tr("Last copy") : @tr("Older copy");
+            value: copy.when;
+            action: root.busy-with-saves ? "" : @tr("Put back");
+            acted => {
+                root.put-back(copy.name);
+            }
+        }
+        if root.saves.copies.length > 0: HorizontalLayout {
+            alignment: start;
+            Button {
+                text: @tr("Open the folder of the copies");
+                clicked => {
+                    root.open-saves();
+                }
+            }
         }
     }
 

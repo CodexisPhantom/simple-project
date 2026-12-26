@@ -10,7 +10,7 @@ publish = false
 [features]
 default = ["spike"]
 # Throwaway M1 spike code; deleted at M1 exit (M1-013).
-spike = ["dep:sixm-gta6"]
+spike = ["dep:sixm-client-core", "dep:sixm-gta6", "dep:sixm-net"]
 # The developer overlay over the game (ui.md §9). Never in a release build.
 dev-tools = ["dep:egui"]
 
@@ -20,12 +20,17 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+sixm-client-core = { path = "../../core/client", version = "0.1.0", optional = true }
 sixm-common = { path = "../../core/common", version = "0.1.0" }
 sixm-game-api = { path = "../../core/game-api", version = "0.1.0" }
 sixm-gta6 = { path = "../gta6", version = "0.1.0", optional = true }
 sixm-layers = { path = "../layers", version = "0.1.0" }
+sixm-net = { path = "../../core/net", version = "0.1.0", default-features = false, optional = true }
 sixm-proto = { path = "../../core/proto", version = "0.1.0" }
 sixm-telemetry = { path = "../../core/telemetry", version = "0.1.0" }
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+tokio = { workspace = true, features = ["io-util"] }
 
 [target.'cfg(windows)'.dependencies]
 egui = { workspace = true, optional = true }

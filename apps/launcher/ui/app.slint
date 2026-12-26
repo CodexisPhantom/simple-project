@@ -3,7 +3,7 @@
 
 import { Theme } from "theme.slint";
 import { Words, Quiet, Head, Press, Mark, Shield, Tone, Spinner, Icon, Arriving } from "parts.slint";
-import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, Notice, Browsing, Spot, Wanted, ServerRow, ServerList, Greeting, Filter, Account, AccountPage, AccountState, AccountForm, AccountTrouble, ReportReason, ReportAnswer } from "types.slint";
+import { Leg, Screen, Layer, LayerState, Place, Versions, Trip, Trouble, Problem, Ask, Question, Candidate, ModFile, ReportFile, ClientStatus, Waits, SavesView, Notice, Browsing, Spot, Wanted, ServerRow, ServerList, Greeting, Filter, Account, AccountPage, AccountState, AccountForm, AccountTrouble, ReportReason, ReportAnswer } from "types.slint";
 import { Texts } from "texts.slint";
 import { Home } from "home.slint";
 import { Scene } from "scene.slint";
@@ -258,6 +258,9 @@ export component App inherits Window {
     in property <string> licenses-file;
     in property <bool> licenses-failed;
     callback show-licenses();
+    in property <SavesView> saves;
+    callback put-back(string);
+    callback open-saves();
     callback remove-copy(ModFile);
     callback copy-paths();
     callback look-at-copies();
@@ -512,11 +515,16 @@ export component App inherits Window {
                         licenses-file: root.licenses-file;
                         licenses-failed: root.licenses-failed;
                         show-licenses => { root.show-licenses(); }
+                        saves: root.saves;
+                        busy-with-saves: root.waits.saves;
+                        put-back(name) => { root.put-back(name); }
+                        open-saves => { root.open-saves(); }
                     }
                     if root.screen == Screen.progress: Progress {
                         seconds: root.seconds;
                         trip: root.trip;
                         layer: root.layer.name;
+                        keeps-no-copies: root.layer.keeps-no-copies;
                         cancel => {
                             root.go(Screen.home);
                             root.cancel-trip();

@@ -14,7 +14,7 @@
 //! With the feature `install`, which only the launcher turns on: putting the client DLL into a mods
 //! folder (`install`) while the layer does not run (`process`), getting updates (`update`) and the
 //! browser bundle (`cef`), how the layer is started (`start`) and where its Proton prefix is (`proton`),
-//! `sixm://` links (`links`), where the token of the player is (`credentials`), and the diagnostics report (`report`) without secrets (`privacy`).
+//! `sixm://` links (`links`), the copies of the saves of the game (`saves`), where the token of the player is (`credentials`), and the diagnostics report (`report`) without secrets (`privacy`).
 //!
 //! # Must not
 //! Start processes, load DLLs, or without `install` write any file but the launch file. Know how a
@@ -70,6 +70,8 @@ pub mod proton;
 #[cfg(feature = "install")]
 pub mod report;
 pub mod revocation;
+#[cfg(feature = "install")]
+pub mod saves;
 pub mod scan;
 pub mod shadow;
 #[cfg(feature = "install")]
@@ -89,7 +91,7 @@ pub use install::{Download, InstallPlan, Installed, Removed};
 pub use layer::{
     ClientFiles, DisableEnv, Evidence, Executables, Fingerprint, FolderKind, FolderSpec,
     GAME_EXE_PLACEHOLDER, LayerCapabilities, LayerId, LayerProfile, ModsSpec, PROFILE_SCHEMA,
-    StartSpec, SupportSpec, SupportState, TO_MEASURE,
+    SavesSpec, StartSpec, SupportSpec, SupportState, TO_MEASURE,
 };
 pub use locate::{Environment, ModsFolders, exe_candidates, find_executable, resolve_folders};
 pub use manifest::Manifest;

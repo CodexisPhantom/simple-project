@@ -2,24 +2,26 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use sixm_game_api::{Game, ModelKey};
-use sixm_net::Fingerprint;
+use sixm_net::{Fingerprint, QuinnConnection};
 use sixm_proto::{ControlMessage, Welcome};
 use sixm_resources::{Cache, ClientTrust, Config, Session as Transfers};
 use sixm_scripting::Config as ScriptConfig;
 use sixm_security::ResourceMode;
 use sixm_telemetry::metrics::{Counter, Registry};
 use sixm_telemetry::{Clock, MonotonicUs, Result};
+use tokio::task::JoinHandle;
 
 use crate::body::Cleanup;
 use crate::frame::{ClientFrame, Held, Link};
 use crate::metrics::ClientMetrics;
 use crate::queue::{GameEnd, NetEnd, queues};
 use crate::script::{ClientScripts, FetchEnd, PackageFeed, package_feed};
+use crate::visit::Side;
 
 /// The two sides of the way from the network to the game.
 ///
@@ -67,36 +69,37 @@ pub struct Joins {
 /// What gets the packages of the server of one session.
 pub(crate) type Packages = (Transfers, Arc<Mutex<Cache>>);
 
-impl Joins {
-    /// Where the packages of the session `id` of the server with the key `server` go, and whose word
-    /// is taken for them. The error says what the player has to look after.
-    pub(crate) fn packages(
-        &self,
-        id: u32,
-        server: Fingerprint,
-    ) -> std::result::Result<Packages, String> {
-        let file = self.root.join("trust").join("publishers.toml");
-        let trust = match fs::read_to_string(&file) {
-            Ok(text) => ClientTrust::parse(&text).map_err(|error| error.to_string()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(ClientTrust::default()),
-            Err(error) => Err(error.to_string()),
-        };
-        // Without the list the player wrote, nothing of a server runs.
-        let trust = trust.map_err(|error| format!("{}: {error}", file.display()))?;
-        let config = Config::for_root(&self.root);
-        let cache = Cache::open(&config, Arc::clone(&self.clock))
-            .map_err(|error| format!("the cache of packages cannot be opened: {error}"))?;
-        let session = Transfers {
-            id,
-            server,
-            trust,
-            // shortcut: no player is a developer of a resource yet; read it from the config then.
-            mode: ResourceMode::Strict,
-            config,
-        };
-        Ok((session, Arc::new(Mutex::new(cache))))
-    }
+/// Where the packages of the session `id` of the server with the key `server` go, and whose word
+/// is taken for them. The error says what the player has to look after.
+pub(crate) fn packages(
+    root: &Path,
+    clock: &Arc<dyn Clock>,
+    id: u32,
+    server: Fingerprint,
+) -> std::result::Result<Packages, String> {
+    let file = root.join("trust").join("publishers.toml");
+    let trust = match fs::read_to_string(&file) {
+        Ok(text) => ClientTrust::parse(&text).map_err(|error| error.to_string()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(ClientTrust::default()),
+        Err(error) => Err(error.to_string()),
+    };
+    // Without the list the player wrote, nothing of a server runs.
+    let trust = trust.map_err(|error| format!("{}: {error}", file.display()))?;
+    let config = Config::for_root(root);
+    let cache = Cache::open(&config, Arc::clone(clock))
+        .map_err(|error| format!("the cache of packages cannot be opened: {error}"))?;
+    let session = Transfers {
+        id,
+        server,
+        trust,
+        // shortcut: no player is a developer of a resource yet; read it from the config then.
+        mode: ResourceMode::Strict,
+        config,
+    };
+    Ok((session, Arc::new(Mutex::new(cache))))
+}
 
+impl Joins {
     /// Tells the game of a session. It lasts until the [`NetEnd`] is dropped. The [`FetchEnd`] is to
     /// be run meanwhile.
     pub(crate) fn join(&self, welcome: Welcome) -> (NetEnd, FetchEnd) {
@@ -106,9 +109,25 @@ impl Joins {
         let _ = self.to_game.send((welcome, game, feed));
         (net, transfers)
     }
+}
 
-    pub(crate) fn clock(&self) -> &dyn Clock {
+impl Side for Joins {
+    type Net = NetEnd;
+
+    fn clock(&self) -> &dyn Clock {
         &*self.clock
+    }
+
+    fn join(
+        &self,
+        welcome: Welcome,
+        key: Fingerprint,
+        conn: &QuinnConnection,
+    ) -> std::result::Result<(NetEnd, JoinHandle<()>), String> {
+        let (session, cache) = packages(&self.root, &self.clock, welcome.session, key)?;
+        let (net, transfers) = self.join(welcome);
+        let fetching = tokio::spawn(transfers.fetch(conn.clone(), session, cache));
+        Ok((net, fetching))
     }
 }
 
