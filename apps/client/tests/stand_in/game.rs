@@ -32,6 +32,8 @@ const SPEED: f32 = 1.4;
 const FRAME: Duration = Duration::from_millis(16);
 /// Frames a task takes to create an entity.
 const TASK_FRAMES: u32 = 3;
+/// Set to ask for more natives than the stand-in has.
+pub const MIN_NATIVES: &str = "SIXM_STAND_IN_MIN_NATIVES";
 
 /// Makes the image larger than a game image has to be. Zeroes take no room in the file.
 static mut BALLAST: [u8; 64 << 20] = [0; 64 << 20];
@@ -102,6 +104,10 @@ struct Entity {
     heading: f32,
     /// Every place it was put at.
     path: Vec<[f32; 3]>,
+    /// The vehicle a ped sits in, and the number of the seat.
+    seat: Option<(u64, i32)>,
+    /// Every seat it was put in.
+    sat: Vec<i32>,
     is_deleted: bool,
 }
 
@@ -164,11 +170,57 @@ extern "system" fn dispatch(context: *mut Context, index: usize) {
 }
 
 impl World {
+    /// Puts `id` somewhere, and whoever sits in it with it.
+    fn put(&mut self, id: u64, position: [f32; 3]) {
+        for (&other, entity) in &mut self.entities {
+            if other == id || entity.seat.is_some_and(|(vehicle, _)| vehicle == id) {
+                entity.position = position;
+                entity.path.push(position);
+            }
+        }
+    }
+
+    fn occupant(&self, vehicle: u64, seat: i32) -> Option<u64> {
+        let mut entities = self.entities.iter().filter(|(_, it)| !it.is_deleted);
+        let found = entities.find(|(_, it)| it.seat == Some((vehicle, seat)));
+        found.map(|(&id, _)| id)
+    }
+
     fn call(&mut self, index: usize, args: &[u64], ret: &mut [u64]) {
         let arg = |at: usize| args.get(at).copied().unwrap_or(0);
-        let entity = self.entities.get_mut(&arg(0)).filter(|it| !it.is_deleted);
+        let seat = self.entities.get(&arg(0)).and_then(|it| it.seat);
         let name = self.names.get(index).map_or("", String::as_str);
         let mut back = |cells: &[u64]| ret[..cells.len()].copy_from_slice(cells);
+        let none = [0, 0];
+        match name {
+            "IS_PED_IN_ANY_VEHICLE" => return back(&[u64::from(seat.is_some())]),
+            "GET_VEHICLE_PED_IS_USING" => {
+                return back(&seat.map_or(none, |(vehicle, _)| entity_cells(vehicle)));
+            }
+            "GET_PED_IN_VEHICLE_SEAT" => {
+                let found = self.occupant(arg(0), arg(2) as u32 as i32);
+                return back(&found.map_or(none, entity_cells));
+            }
+            "SET_PED_INTO_VEHICLE" => {
+                let vehicle = self.entities.get(&arg(2)).map(|it| it.position);
+                if let (Some(at), Some(ped)) = (vehicle, self.entities.get_mut(&arg(0))) {
+                    let number = arg(4) as u32 as i32;
+                    ped.seat = Some((arg(2), number));
+                    ped.sat.push(number);
+                    ped.position = at;
+                }
+                return;
+            }
+            "SET_ENTITY_COORDS_NO_OFFSET" => {
+                // Whoever is moved on its own is out of its vehicle.
+                if let Some(entity) = self.entities.get_mut(&arg(0)) {
+                    entity.seat = None;
+                }
+                return self.put(arg(0), floats(arg(2), arg(3)));
+            }
+            _ => {}
+        }
+        let entity = self.entities.get_mut(&arg(0)).filter(|it| !it.is_deleted);
         match name {
             "PLAYER_PED_ID" => back(&entity_cells(1)),
             "GET_FRAME_COUNT" => back(&[u64::from(self.frame)]),
@@ -189,12 +241,6 @@ impl World {
             "GET_PED_DESIRED_MOVE_BLEND_RATIO" => back(&[number(1.0)]),
             "GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS" => back(&[3]),
             "HAS_MODEL_LOADED" | "HAS_COLLISION_LOADED_AROUND_ENTITY" => back(&[1]),
-            "SET_ENTITY_COORDS_NO_OFFSET" => {
-                if let Some(entity) = entity {
-                    entity.position = floats(arg(2), arg(3));
-                    entity.path.push(entity.position);
-                }
-            }
             "SET_ENTITY_HEADING" => {
                 if let Some(entity) = entity {
                     entity.heading = f32::from_bits(arg(2) as u32);
@@ -286,6 +332,8 @@ fn created(is_vehicle: bool, model: u64, position: [f32; 3], heading: u64) -> En
         position,
         heading: f32::from_bits(heading as u32),
         path: vec![position],
+        seat: None,
+        sat: Vec::new(),
         is_deleted: false,
     }
 }
@@ -434,7 +482,9 @@ fn write_build_data(folder: &Path, base: usize, image: &Image) -> (Table, Vec<St
     set("identity", "headers_sha256", text(id.headers_hex()));
     set("identity", "codeview_guid", text(id.guid_hex()));
     set("identity", "codeview_age", whole(id.age as usize));
-    set("scan", "min_bound_natives", whole(names.len()));
+    let least = std::env::var(MIN_NATIVES).ok();
+    let least = least.map_or(names.len(), |it| it.parse().expect("a number"));
+    set("scan", "min_bound_natives", whole(least));
     set("scan", "expected_natives", whole(names.len()));
     let rva = |it: usize| text(format!("{:#x}", it - base));
     set("spawn", "pin_rva", rva(pin as *const () as usize));
@@ -490,6 +540,7 @@ fn report(world: &World) -> Value {
                 "vehicle": it.is_vehicle,
                 "model": format!("{:#018x}", it.model),
                 "path": it.path,
+                "sat": it.sat,
                 "deleted": it.is_deleted,
             })
         })
@@ -527,6 +578,12 @@ pub fn run(folder: &Path, client: &Path) {
         refused_tasks: 0,
     });
 
+    let code = || {
+        // SAFETY: the first bytes of a stub of this program.
+        unsafe { std::ptr::read_volatile(carrier as *const [u8; 16]) }
+    };
+    let untouched = code();
+
     let wide: Vec<u16> = {
         use std::os::windows::ffi::OsStrExt;
         client.as_os_str().encode_wide().chain([0]).collect()
@@ -547,6 +604,8 @@ pub fn run(folder: &Path, client: &Path) {
         call_carrier(carrier);
         thread::sleep(FRAME);
     }
-    let said = report(world().as_ref().expect("the world"));
+    let mut said = report(world().as_ref().expect("the world"));
+    // Whether there is a detour on the carrier.
+    said["carrier_patched"] = json!(code() != untouched);
     fs::write(folder.join("report.json"), said.to_string()).expect("a report");
 }
