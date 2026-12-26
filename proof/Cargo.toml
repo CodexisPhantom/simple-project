@@ -1,0 +1,11 @@
+# Throwaway proof for #538 part 5, never merged.
+[package]
+name = "proof"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.6", features = ["fs", "mm", "net"] }
