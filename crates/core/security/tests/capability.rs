@@ -50,6 +50,8 @@ fn every_name_round_trips_and_matches_the_wit_table() {
         .filter(|line| !line.trim_start().starts_with('#'))
         .filter_map(|line| line.split('"').nth(1))
         .filter(|name| *name != "none")
+        // The host asks for this one, and only for a secret convar.
+        .chain(["convar.read"])
         .collect();
     used.sort_unstable();
     used.dedup();

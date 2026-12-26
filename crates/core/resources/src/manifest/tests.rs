@@ -296,7 +296,8 @@ fn unknown_keys_fail_in_every_table() {
 #[test]
 fn capability_spellings_match_wit_capabilities_toml() {
     let text = include_str!("../../../../../wit/capabilities.toml");
-    let mut from_wit = BTreeSet::new();
+    // The host asks for this one only for a secret convar, so no function is listed with it.
+    let mut from_wit = BTreeSet::from(["convar.read".to_owned()]);
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('#') || line.is_empty() || line.starts_with('[') {

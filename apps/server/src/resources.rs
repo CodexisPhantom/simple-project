@@ -175,6 +175,7 @@ pub fn resources(
         kvp.map_err(|error| error.to_string())?,
         server_config.aces,
         bans,
+        server_config.convars,
     );
     let host = LuaHost::server(scripts, Arc::new(SystemClock), Arc::new(api.clone()));
     let mut lifecycle = Lifecycle::new(host, policy);
@@ -293,6 +294,11 @@ impl Resources {
     ) -> Received {
         let host = self.lifecycle.backend();
         host.receive_state(client, bag, key, value, simulates)
+    }
+
+    /// What the clients are told of the convars that changed since the last time.
+    pub fn take_convars(&mut self) -> Vec<ControlMessage> {
+        self.api.take_convars()
     }
 
     /// Who goes to which routing bucket since the last time.

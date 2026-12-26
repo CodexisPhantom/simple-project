@@ -5,15 +5,17 @@
 //! which has no hand on the players. So the API answers from what it was told, and keeps what a
 //! script wants done until the scripts are through.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sixm_common::SessionId;
-use sixm_resources::KvpStore;
+use sixm_proto::ControlMessage;
+use sixm_resources::{ConvarSet, KvpStore};
 use sixm_scripting::api::{
     BanDuration, Caller, Convars, Entities, ErrorKind, HostError, HostResult, Kvp, PlayerId,
     Players, ServerEntities,
 };
+use sixm_scripting::convar::ConvarView;
 use sixm_security::{AcePolicy, AceSet, BanError, Bans};
 
 use crate::bans;
@@ -50,6 +52,9 @@ struct State {
     kicks: Vec<(SessionId, String)>,
     /// Players that go to another routing bucket.
     moves: Vec<(SessionId, u16)>,
+    convars: ConvarSet,
+    /// Those the clients have to hear of.
+    changed_convars: BTreeSet<String>,
 }
 
 /// The API of the server. A clone shares its state.
@@ -66,11 +71,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Api {
-    /// An API without players, over what resources keep. `aces` says what players may do, and
-    /// `bans` who does not get in.
-    pub fn new(kvp: KvpStore, aces: AcePolicy, bans: Bans) -> Self {
+    /// An API without players, over what resources keep and the `convars` of the operator.
+    /// `aces` says what players may do, and `bans` who does not get in.
+    pub fn new(kvp: KvpStore, aces: AcePolicy, bans: Bans, convars: ConvarSet) -> Self {
+        let state = State {
+            convars,
+            ..State::default()
+        };
         Self {
-            state: Arc::default(),
+            state: Arc::new(Mutex::new(state)),
             kvp: Arc::new(Mutex::new(kvp)),
             aces: Arc::new(aces),
             bans,
@@ -125,13 +134,63 @@ impl Api {
         std::mem::take(&mut self.state().kicks)
     }
 
+    /// What a client that joins is told of the convars.
+    pub fn replicated_convars(&self) -> Vec<ControlMessage> {
+        let state = self.state();
+        let all = state.convars.replicated();
+        all.map(|(name, value)| convar_message(name, Some(value)))
+            .collect()
+    }
+
+    /// What the clients are told of those that changed since the last time.
+    pub fn take_convars(&self) -> Vec<ControlMessage> {
+        let mut state = self.state();
+        let changed = std::mem::take(&mut state.changed_convars);
+        let messages = changed
+            .iter()
+            .map(|name| convar_message(name, state.replicated_value(name)));
+        messages.collect()
+    }
+
+    fn write_convar(
+        &self,
+        caller: &Caller,
+        name: &str,
+        value: &str,
+        replicated: bool,
+    ) -> HostResult<()> {
+        let view = ConvarView::of(caller);
+        let state = &mut *self.state();
+        let before = state.replicated_value(name).map(str::to_owned);
+        if replicated {
+            view.set_replicated(&mut state.convars, name, value)?;
+        } else {
+            view.set(&mut state.convars, name, value)?;
+        }
+        if state.replicated_value(name) != before.as_deref() {
+            state.changed_convars.insert(name.to_owned());
+        }
+        Ok(())
+    }
+
     /// Who goes to which routing bucket since the last time, in order.
     pub fn take_moves(&self) -> Vec<(SessionId, u16)> {
         std::mem::take(&mut self.state().moves)
     }
 }
 
+fn convar_message(name: &str, value: Option<&str>) -> ControlMessage {
+    let (name, value) = (name.to_owned(), value.map(str::to_owned));
+    ControlMessage::Convar { name, value }
+}
+
 impl State {
+    /// What clients have of a convar.
+    fn replicated_value(&self, name: &str) -> Option<&str> {
+        let value = self.convars.get(name);
+        value.filter(|_| self.convars.is_replicated(name))
+    }
+
     fn player(&self, player: PlayerId) -> HostResult<&Known> {
         let mut players = self.players.iter();
         let found = players.find(|it| it.seen.session.0 == player.0);
@@ -277,6 +336,25 @@ impl Kvp for Api {
     }
 }
 
-impl Convars for Api {}
+impl Convars for Api {
+    fn get(&self, caller: &Caller, name: &str) -> HostResult<Option<String>> {
+        let state = self.state();
+        let value = ConvarView::of(caller).get(&state.convars, name);
+        Ok(value.map(str::to_owned))
+    }
+
+    fn get_int(&self, caller: &Caller, name: &str, default: i64) -> HostResult<i64> {
+        let state = self.state();
+        Ok(ConvarView::of(caller).get_int(&state.convars, name, default))
+    }
+
+    fn set(&self, caller: &Caller, name: &str, value: &str) -> HostResult<()> {
+        self.write_convar(caller, name, value, false)
+    }
+
+    fn set_replicated(&self, caller: &Caller, name: &str, value: &str) -> HostResult<()> {
+        self.write_convar(caller, name, value, true)
+    }
+}
 impl Entities for Api {}
 impl ServerEntities for Api {}

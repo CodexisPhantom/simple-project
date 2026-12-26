@@ -40,25 +40,25 @@ async fn a_version_mismatch_is_logged_with_the_text_the_client_gets() {
 
     let mut server = Server::start(NetConfig::default()).await;
     let stale = Hello {
-        protocol: ProtocolVersion { major: 0, minor: 3 },
+        protocol: ProtocolVersion { major: 0, minor: 4 },
         ..hello("stale")
     };
     let (reject, ..) = server.refused(&stale).await;
     assert_eq!(
         reject.message,
-        "SixM protocol mismatch: server speaks 0.2 (bitcode 0.6), \
-         this client speaks 0.3 (bitcode 0.6).\n\
+        "SixM protocol mismatch: server speaks 0.3 (bitcode 0.6), \
+         this client speaks 0.4 (bitcode 0.6).\n\
          Update the client with the SixM Launcher. Server limit: 8."
     );
 
     let logged = String::from_utf8(log.0.lock().expect("log").clone()).expect("UTF-8");
     let warning = &logged[logged.find("WARN").expect("one warning")..];
     for field in [
-        "SixM protocol mismatch: server speaks 0.2 (bitcode 0.6), this client speaks 0.3",
+        "SixM protocol mismatch: server speaks 0.3 (bitcode 0.6), this client speaks 0.4",
         "session=0",
         "peer=127.0.0.1:",
-        "server_protocol=0.2",
-        "client_protocol=0.3",
+        "server_protocol=0.3",
+        "client_protocol=0.4",
     ] {
         assert!(warning.contains(field), "missing `{field}` in: {warning}");
     }

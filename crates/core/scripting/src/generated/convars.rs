@@ -15,17 +15,15 @@ pub(super) fn install(to: &mut Functions, api: Arc<dyn Convars>) {
     to.add("SetConvarReplicated", &api, set_replicated);
 }
 
-/// `GetConvar` is `convars.get` and needs `convar.read`.
+/// `GetConvar` is `convars.get` and needs no capability.
 fn get(api: &dyn Convars, call: &mut Call<'_>) -> Answer {
-    call.needs(Capability::ConvarRead)?;
     let name: String = call.argument("name")?;
     let answer = api.get(call.caller()?, &name)?;
     call.reply(answer)
 }
 
-/// `GetConvarInt` is `convars.get-int` and needs `convar.read`.
+/// `GetConvarInt` is `convars.get-int` and needs no capability.
 fn get_int(api: &dyn Convars, call: &mut Call<'_>) -> Answer {
-    call.needs(Capability::ConvarRead)?;
     let name: String = call.argument("name")?;
     let default: i64 = call.argument("default")?;
     let answer = api.get_int(call.caller()?, &name, default)?;

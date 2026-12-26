@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use sixm_proto::limits::{MAX_REPLICATED_CONVAR_BYTES, MAX_REPLICATED_CONVARS};
 use thiserror::Error;
 
 /// Longest convar name in bytes.
@@ -24,6 +25,12 @@ pub enum ConvarError {
     /// The value is too long, or has a line break or another control character.
     #[error("a convar value is one line of at most {MAX_CONVAR_VALUE_BYTES} bytes")]
     Value,
+    /// A replicated value goes to every player, so it is shorter than others.
+    #[error("a replicated convar value is at most {MAX_REPLICATED_CONVAR_BYTES} bytes")]
+    ReplicatedValue,
+    /// There are [`MAX_REPLICATED_CONVARS`] replicated ones already.
+    #[error("there are {MAX_REPLICATED_CONVARS} replicated convars already")]
+    TooManyReplicated,
     /// There are [`MAX_CONVARS`] already.
     #[error("there are {MAX_CONVARS} convars already")]
     TooMany,
@@ -64,6 +71,14 @@ impl ConvarSet {
         if self.values.len() >= MAX_CONVARS && !self.values.contains_key(name) {
             return Err(ConvarError::TooMany);
         }
+        if replicated && !self.is_secret(name) {
+            if value.len() > MAX_REPLICATED_CONVAR_BYTES {
+                return Err(ConvarError::ReplicatedValue);
+            }
+            if !self.is_replicated(name) && self.replicated().count() >= MAX_REPLICATED_CONVARS {
+                return Err(ConvarError::TooManyReplicated);
+            }
+        }
         let convar = Convar {
             value: value.to_owned(),
             replicated,
@@ -71,6 +86,11 @@ impl ConvarSet {
         };
         self.values.insert(name.to_owned(), convar);
         Ok(())
+    }
+
+    /// Takes a convar away: a client does that when the server stops replicating one.
+    pub fn remove(&mut self, name: &str) {
+        self.values.remove(name);
     }
 
     /// Makes a convar secret, whether it is set already or later.
@@ -144,7 +164,9 @@ fn check_name(name: &str) -> Result<(), ConvarError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConvarError, ConvarSet, MAX_CONVARS};
+    use super::{
+        ConvarError, ConvarSet, MAX_CONVARS, MAX_REPLICATED_CONVAR_BYTES, MAX_REPLICATED_CONVARS,
+    };
 
     #[test]
     fn a_secret_is_never_replicated() {
@@ -158,6 +180,28 @@ mod tests {
 
         convars.set("motd", "y", false, None).expect("valid");
         assert_eq!(convars.replicated().count(), 0, "set takes it back");
+    }
+
+    #[test]
+    fn what_goes_to_clients_is_bounded() {
+        let mut convars = ConvarSet::default();
+        let long = "v".repeat(MAX_REPLICATED_CONVAR_BYTES + 1);
+        let refused = convars.set("a", &long, true, None);
+        assert_eq!(refused, Err(ConvarError::ReplicatedValue));
+        convars.set("a", &long, false, None).expect("stays here");
+        convars
+            .set("a_secret", &long, true, None)
+            .expect("stays here");
+
+        for index in 0..MAX_REPLICATED_CONVARS {
+            let name = format!("n{index}");
+            convars.set(&name, "", true, None).expect("room");
+        }
+        let one_more = convars.set("one_more", "", true, None);
+        assert_eq!(one_more, Err(ConvarError::TooManyReplicated));
+        convars.set("n7", "again", true, None).expect("not new");
+        convars.remove("n7");
+        convars.set("one_more", "", true, None).expect("room again");
     }
 
     #[test]

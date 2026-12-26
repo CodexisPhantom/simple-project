@@ -5,12 +5,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sixm_common::SessionId;
-use sixm_resources::{KvpLimits, KvpStore};
+use sixm_resources::{ConvarSet, KvpLimits, KvpStore};
 use sixm_scripting::LuaHost;
 use sixm_scripting::api::{
     Caller, Convars, Entities, ErrorKind, HostError, HostResult, Kvp, PlayerId, Players,
     ServerEntities,
 };
+use sixm_scripting::convar::ConvarView;
 use sixm_scripting::test::Mock;
 
 use crate::clock::SkippingClock;
@@ -34,6 +35,7 @@ struct Api {
     /// The routing bucket of the player, while it is there.
     player: Mutex<Option<u32>>,
     kvp: Mutex<KvpStore>,
+    convars: Mutex<ConvarSet>,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -104,7 +106,27 @@ impl Kvp for Api {
     }
 }
 
-impl Convars for Api {}
+impl Convars for Api {
+    fn get(&self, caller: &Caller, name: &str) -> HostResult<Option<String>> {
+        let convars = lock(&self.convars);
+        let value = ConvarView::of(caller).get(&convars, name);
+        Ok(value.map(str::to_owned))
+    }
+
+    fn get_int(&self, caller: &Caller, name: &str, default: i64) -> HostResult<i64> {
+        Ok(ConvarView::of(caller).get_int(&lock(&self.convars), name, default))
+    }
+
+    fn set(&self, caller: &Caller, name: &str, value: &str) -> HostResult<()> {
+        let view = ConvarView::of(caller);
+        Ok(view.set(&mut lock(&self.convars), name, value)?)
+    }
+
+    fn set_replicated(&self, caller: &Caller, name: &str, value: &str) -> HostResult<()> {
+        let view = ConvarView::of(caller);
+        Ok(view.set_replicated(&mut lock(&self.convars), name, value)?)
+    }
+}
 impl Entities for Api {}
 impl ServerEntities for Api {}
 
@@ -126,6 +148,7 @@ impl Server {
         let api = Arc::new(Api {
             player: Mutex::new(Some(0)),
             kvp: Mutex::new(kvp.map_err(|error| error.to_string())?),
+            convars: Mutex::default(),
         });
         let mut host = LuaHost::server(budget(), Arc::clone(clock) as _, Arc::clone(&api) as _);
         host.join(PLAYER);
@@ -162,6 +185,11 @@ impl World for Server {
         // Nobody is at the other end.
         self.host.take_outgoing();
         self.host.take_orders();
+    }
+
+    fn set_convar(&mut self, name: &str, value: &str) -> Result<(), String> {
+        let set = lock(&self.api.convars).set(name, value, false, None);
+        set.map_err(|error| error.to_string())
     }
 
     fn ask_for_page(&mut self, _: &str, _: &Mock) -> Option<Result<u32, String>> {

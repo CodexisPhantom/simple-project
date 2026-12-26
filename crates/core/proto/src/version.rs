@@ -36,7 +36,7 @@ impl fmt::Display for ProtocolVersion {
 }
 
 /// The SixM wire protocol version this build speaks (networking.md §11).
-pub const PROTOCOL: ProtocolVersion = ProtocolVersion { major: 0, minor: 2 };
+pub const PROTOCOL: ProtocolVersion = ProtocolVersion { major: 0, minor: 3 };
 
 /// Encodes a protocol version as the 16-bit wire value: major high byte, minor
 /// low byte.
@@ -54,7 +54,7 @@ pub const fn decode_version(raw: u16) -> ProtocolVersion {
 
 /// The QUIC ALPN protocol identifier for [`PROTOCOL`].
 pub fn alpn() -> &'static [u8] {
-    b"sixm/0.2"
+    b"sixm/0.3"
 }
 
 /// Which exact-match version axis refused a peer.
@@ -169,8 +169,8 @@ mod tests {
 
     #[test]
     fn protocol_and_alpn_are_the_plan_values() {
-        assert_eq!(PROTOCOL, ProtocolVersion { major: 0, minor: 2 });
-        assert_eq!(alpn(), b"sixm/0.2");
+        assert_eq!(PROTOCOL, ProtocolVersion { major: 0, minor: 3 });
+        assert_eq!(alpn(), b"sixm/0.3");
         assert_eq!(PINNED_BITCODE, "0.6.9");
         assert_eq!(
             PINNED_BITCODE_WIRE,

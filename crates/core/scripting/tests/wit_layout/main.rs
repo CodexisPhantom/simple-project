@@ -276,6 +276,8 @@ fn every_function_has_doc_and_metadata() {
         .values()
         .map(String::as_str)
         .filter(|name| *name != "none")
+        // The host asks for this one, and only for a secret convar.
+        .chain(["convar.read"])
         .collect();
     let expected_capabilities: BTreeSet<&str> = KNOWN_CAPABILITIES
         .iter()

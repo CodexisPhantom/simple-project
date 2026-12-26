@@ -8,10 +8,12 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::thread::sleep;
+use std::thread::{ThreadId, sleep};
 use std::time::{Duration, Instant};
 
+use common::client::Client;
 use common::{Server, write};
 #[cfg(unix)]
 use sixm_client_core::Joins;
@@ -20,9 +22,10 @@ use sixm_client_core::{News, Play, play};
 use sixm_game_api::fake::FakeGame;
 use sixm_game_api::{Game, ModelKey, Vec3};
 use sixm_net::identity::{PinStore, ServerAddress};
-use sixm_proto::{Hello, PINNED_BITCODE_WIRE, PROTOCOL};
+use sixm_proto::limits::MAX_CONTROL_FRAME;
+use sixm_proto::{ControlMessage, Hello, PINNED_BITCODE_WIRE, PROTOCOL, read_control};
 use sixm_telemetry::metrics::Registry;
-use sixm_telemetry::{Clock, SystemClock};
+use sixm_telemetry::{Clock, MonotonicUs, SystemClock};
 
 /// Longer than anything takes that a test waits for: a server that was killed is missed only after
 /// the idle timeout of the connection, 30 s.
@@ -32,8 +35,42 @@ const FRAME: Duration = Duration::from_millis(16);
 /// What `[models]` of the build data names `player_ped`.
 const PLAYER_PED: ModelKey = ModelKey(0x6b13_b6b4_3f95_9856);
 
+/// The clock of a player. On the thread that runs its frames, the time stands still in a frame: a
+/// client script may take 50 µs in one, which this build, without optimization, does not keep.
+struct FrameClock {
+    frames: ThreadId,
+    now: AtomicI64,
+}
+
+impl FrameClock {
+    fn new() -> Self {
+        let now = AtomicI64::new(SystemClock.monotonic_us().0);
+        let frames = std::thread::current().id();
+        Self { frames, now }
+    }
+
+    fn advance(&self) {
+        self.now
+            .store(SystemClock.monotonic_us().0, Ordering::Relaxed);
+    }
+}
+
+impl Clock for FrameClock {
+    fn monotonic_us(&self) -> MonotonicUs {
+        if std::thread::current().id() == self.frames {
+            return MonotonicUs(self.now.load(Ordering::Relaxed));
+        }
+        SystemClock.monotonic_us()
+    }
+
+    fn unix_ms(&self) -> i64 {
+        SystemClock.unix_ms()
+    }
+}
+
 /// A player with a game that is not there, joined as the client DLL joins.
 struct Player {
+    clock: Arc<FrameClock>,
     game: Arc<FakeGame>,
     play: Play,
     news: Receiver<News>,
@@ -51,6 +88,8 @@ enum By {
 
 impl Player {
     fn join(server: &Server, name: &str, by: By) -> Self {
+        // What the client logs, and its scripts say, is shown when a test fails.
+        let _ = tracing_subscriber::fmt().with_test_writer().try_init();
         let address = server.address();
         let (host, port) = address.rsplit_once(':').expect("a port");
         let address = ServerAddress::new(host, port.parse().expect("a number")).expect("a server");
@@ -64,7 +103,8 @@ impl Player {
             dev_name: Some(name.to_owned()),
             ticket: None,
         };
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let frames = Arc::new(FrameClock::new());
+        let clock: Arc<dyn Clock> = Arc::clone(&frames) as _;
         let at = Vec3::default();
         let game = Arc::new(FakeGame::new(Arc::clone(&clock), ModelKey(0), at));
         let root = server.folder.join(name);
@@ -102,10 +142,16 @@ impl Player {
                 By::Helper => through_helper(&address, next, &pins, &data, &joins, told),
             }
         });
-        Self { game, play, news }
+        Self {
+            clock: frames,
+            game,
+            play,
+            news,
+        }
     }
 
     fn frame(&mut self) {
+        self.clock.advance();
         self.game.advance();
         self.play.frame();
     }
@@ -345,4 +391,115 @@ fn a_player_is_held_where_the_server_has_it_until_the_ground_is_there() {
     until(&mut [&mut cat], "the end", |it| {
         it[0].play.session().is_none() && !it[0].game.is_frozen()
     });
+}
+
+const CONVARS: &str = r#"
+client_scripts = ["client.lua"]
+capabilities = ["convar.write", "net.trigger"]
+
+[[events]]
+name = "cv:said"
+direction = "client_to_server"
+fields = { what = "string:0..64" }
+
+[[events]]
+name = "cv:look"
+direction = "server_to_client"
+
+[[commands]]
+name = "german"
+"#;
+const CONVARS_SERVER: &str = r#"RegisterNetEvent("cv:said")
+AddEventHandler("cv:said", function(it) print("the client has " .. it.what) end)
+RegisterCommand("german", function()
+    SetConvarReplicated("locale", "de")
+    TriggerClientEvent("cv:look", nil, {})
+end)
+print("the server has " .. tostring(GetConvar("hidden")) .. " " .. GetConvarInt("cars", 0))"#;
+const CONVARS_CLIENT: &str = r#"local function say()
+    local cars = GetConvarInt("cars", 7)
+    TriggerServerEvent("cv:said", { what = `{GetConvar("locale")} {GetConvar("hidden")} {cars}` })
+end
+say()
+RegisterNetEvent("cv:look")
+AddEventHandler("cv:look", say)"#;
+const CONVARS_FILE: &str = r#"
+[resources]
+start = ["cv"]
+
+[capabilities.cv]
+grant = ["convar.write"]
+
+[convars.server]
+hidden = "only-the-server"
+cars = 12
+
+[convars.shared]
+locale = "fr"
+api_secret = "shared-by-mistake"
+
+[convars.secret]
+db = "hunter2"
+"#;
+
+/// The control stream of one more player as it is on the wire, until `locale` is `value`.
+async fn frames_until(reader: &mut sixm_net::StreamReader, value: &str) -> Vec<u8> {
+    let mut all = Vec::new();
+    let mut frame = [0; MAX_CONTROL_FRAME];
+    loop {
+        let read = tokio::time::timeout(PATIENCE, reader.read_frame(&mut frame));
+        let len = read.await.expect("a message in time").expect("read");
+        all.extend_from_slice(&frame[..len]);
+        match read_control(&frame[..len]).expect("a message") {
+            ControlMessage::Convar {
+                name,
+                value: Some(it),
+            } if name == "locale" && it == value => return all,
+            _ => {}
+        }
+    }
+}
+
+/// Runs the frames of `player` until the server script has printed what its client said.
+fn says(server: &Server, player: &mut Player, what: &str) {
+    let said = format!("the client has {what}");
+    let end = Instant::now() + PATIENCE;
+    while !server.logs("listening").contains(&said) {
+        assert!(Instant::now() < end, "no {said}");
+        player.frame();
+        sleep(FRAME);
+    }
+}
+
+#[test]
+fn convars_reach_the_scripts_and_only_the_shared_ones_leave_the_server() {
+    let mut server = Server::with("play-convars", |folder| {
+        write(folder, "cv", CONVARS, CONVARS_SERVER);
+        std::fs::write(folder.join("resources/cv/client.lua"), CONVARS_CLIENT).expect("written");
+        std::fs::write(folder.join(common::CONFIG), CONVARS_FILE).expect("server.toml");
+    });
+    server.logs("the server has only-the-server 12");
+    let mut ann = Player::join(&server, "ann", By::Itself);
+    // Before the first line of the client script.
+    says(&server, &mut ann, "fr nil 7");
+
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let _spy = runtime.block_on(async {
+        let (connection, mut reader, writer) = Client::join(&server.address(), "spy").await.split();
+        let mut sent = frames_until(&mut reader, "fr").await;
+        server.type_line("german");
+        sent.extend(frames_until(&mut reader, "de").await);
+        for secret in [
+            "hunter2",
+            "only-the-server",
+            "shared-by-mistake",
+            "api_secret",
+        ] {
+            let found = sent.windows(secret.len()).any(|it| it == secret.as_bytes());
+            assert!(!found, "{secret} left the server");
+        }
+        (connection, reader, writer)
+    });
+    // An event finds the value that was written before it.
+    says(&server, &mut ann, "de nil 7");
 }

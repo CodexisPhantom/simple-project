@@ -16,3 +16,6 @@ declare function After(milliseconds: number, run: () -> ()): ()
 --- returned. When it was refused there are two values, nil and the reason. A page may also send a
 --- text of its own instead of fields, which is how it is wrong.
 declare function MockEvent(name: string, payload: ({ [string]: any } | string)?): (any, string?)
+--- Gives a convar this value, as `set` and `setr` of server.cfg do: a server test sets what
+--- GetConvar reads, and a client test what the server replicates to it.
+declare function MockConvar(name: string, value: string): ()

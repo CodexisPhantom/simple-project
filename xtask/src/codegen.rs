@@ -120,11 +120,16 @@ pub fn run(root: &Path, check: bool) -> Result<()> {
     Ok(())
 }
 
+/// Capabilities that no line of `wit/capabilities.toml` names, because the host asks for them only
+/// for some arguments: `GetConvar` of a secret one.
+const ASKED_BY_THE_HOST: [&str; 1] = ["convar.read"];
+
 fn capability_count(capabilities: &NameMap) -> usize {
     let mut values: Vec<&str> = capabilities
         .iter()
         .map(|(_, entry)| entry.value.as_str())
         .filter(|value| *value != "none")
+        .chain(ASKED_BY_THE_HOST)
         .collect();
     values.sort_unstable();
     values.dedup();

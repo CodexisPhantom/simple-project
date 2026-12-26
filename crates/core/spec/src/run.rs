@@ -47,6 +47,9 @@ pub trait World {
     /// One tick of a server, or one frame of a client.
     fn tick(&mut self);
 
+    /// Gives a convar a value, as the operator of a server does with `set` and `setr`.
+    fn set_convar(&mut self, name: &str, value: &str) -> Result<(), String>;
+
     /// Has the page of a resource call it. Returns the number of the reply, or why there is none.
     /// `None` on a side without pages.
     fn ask_for_page(&mut self, resource: &str, mock: &Mock) -> Option<Result<u32, String>>;
@@ -250,6 +253,10 @@ impl<W: World> Bench<'_, W> {
         resource: ResourceId,
         mock: &Mock,
     ) -> Waiting {
+        if let Said::Convar(value) = &mock.said {
+            let set = self.world.set_convar(&mock.name, value);
+            return Waiting::Tick(set.map(|()| None));
+        }
         let manifest = package.map(|it| &it.manifest);
         let is_event = manifest.is_some_and(|it| it.events.iter().any(|it| it.name == mock.name));
         let page = manifest.filter(|it| it.ui_page.is_some() && !is_event);

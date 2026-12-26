@@ -2,10 +2,11 @@ use super::{
     BagScope, BagValue, ControlMessage, CreateDenyReason, EntityKind, HELLO_MAGIC, HELLO_MAX_BYTES,
     Hello, JOIN_TICKET_BYTES, LeaveReason, MAX_DEV_NAME_BYTES, MAX_NAME_BYTES, Owner, REJECT_AUTH,
     REJECT_BANNED, REJECT_BUILD, REJECT_CAPACITY, REJECT_PROTOCOL, Reject, RejectCode,
-    ResourceFileHeader, Seat, TransferFailReason, TransferFailure, read_control, read_hello,
+    ResourceFileHeader, Seat, TransferFailReason, TransferFailure, encode_control, read_control,
+    read_hello,
 };
 use crate::error::Error;
-use crate::limits::{MAX_CONTROL_FRAME, MAX_EVENT_PAYLOAD};
+use crate::limits::{MAX_CONTROL_FRAME, MAX_EVENT_PAYLOAD, MAX_REPLICATED_CONVAR_BYTES};
 use crate::version::{
     BUILD_DATA_SCHEMA, PINNED_BITCODE_WIRE, PROTOCOL, ProtocolVersion, encode_version,
 };
@@ -376,6 +377,14 @@ fn every_other_control_variant_round_trips() {
             key: "round".to_owned(),
             value: None,
         },
+        ControlMessage::Convar {
+            name: "motd".to_owned(),
+            value: Some("v".repeat(MAX_REPLICATED_CONVAR_BYTES)),
+        },
+        ControlMessage::Convar {
+            name: "motd".to_owned(),
+            value: None,
+        },
     ];
     for message in messages {
         assert_eq!(round_trip(message.clone()), message);
@@ -732,4 +741,21 @@ fn a_transfer_failure_is_sent_as_before_it_was_boxed() {
         117, 97, 0, 9, 6, 0, 0, 0, 0, 9, 7, 0, 0, 0, 0,
     ];
     assert_eq!(super::encode_control(&failed).expect("fits"), before);
+}
+
+#[test]
+fn a_convar_beyond_the_caps_is_not_read_and_not_sent() {
+    let too_long = ControlMessage::Convar {
+        name: "motd".to_owned(),
+        value: Some("v".repeat(MAX_REPLICATED_CONVAR_BYTES + 1)),
+    };
+    let long_name = ControlMessage::Convar {
+        name: "n".repeat(MAX_NAME_BYTES + 1),
+        value: None,
+    };
+    for message in [too_long, long_name] {
+        assert!(encode_control(&message).is_err(), "sent");
+        // What a server that does not keep the caps would put on the wire.
+        assert!(read_control(&bitcode::encode(&message)).is_err(), "read");
+    }
 }

@@ -144,6 +144,7 @@ fn render_capability(source: &Source<'_>) -> String {
         .iter()
         .map(|(_, entry)| entry.value.as_str())
         .filter(|value| *value != "none")
+        .chain(super::ASKED_BY_THE_HOST)
         .collect();
 
     let mut output = String::new();

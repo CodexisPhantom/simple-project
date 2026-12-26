@@ -28,6 +28,8 @@ sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 sixm-world = { path = "../../crates/core/world", version = "0.1.0" }
 
 [dev-dependencies]
+# The tests write a `server.toml`.
+toml = { workspace = true, features = ["display"] }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 sixm-client-core = { path = "../../crates/core/client", version = "0.1.0" }

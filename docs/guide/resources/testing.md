@@ -17,6 +17,9 @@ it says goes through the same checks as from a real one. It returns `true` for a
 script for a page, and `nil` with the reason when it was refused. Two more functions,
 `After(milliseconds, run)` and `ExpectType(value, "number")`, do what their names say.
 
+`MockConvar("greeting", "hello")` gives a convar a value from then on. In a server test it is like
+a line of `[convars.server]`, and in a client test like one of `[convars.shared]`.
+
 - `Wait(30000)` in a test is over at once. A test that needs more than a minute of that time fails.
 - A test may do what its resource may do, and all it asks for is granted.
 - A test fails when anything in the resource raises an error while it runs.

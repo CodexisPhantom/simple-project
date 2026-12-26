@@ -25,7 +25,8 @@ pub trait Commands: Send + Sync {
 
 /// Server settings a script may read or write.
 pub trait Convars: Send + Sync {
-    /// Reads a convar the resource may see.
+    /// Reads a convar. On a server every one that is not secret and the ones the resource
+    /// wrote, and with convar.read every one. On a client the replicated ones.
     fn get(&self, caller: &Caller, name: &str) -> HostResult<Option<String>> {
         missing("convars.get")
     }

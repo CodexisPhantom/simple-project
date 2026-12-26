@@ -65,7 +65,6 @@ on the server.
 
 The [script API](../../api/README.md) lists some functions that answer `this host does not serve` today:
 
-- every convar function, such as `GetConvar`,
 - on a server, every function that reads or makes a vehicle or person,
 - in a client script, `GetPlayers` and the other player functions, and `InvokeNative`.
 
@@ -74,7 +73,8 @@ The [script API](../../api/README.md) lists some functions that answer `this hos
 There is no `server.cfg`: one [`server.toml`](../server/settings.md) holds every setting. The `ensure` lines are the
 list `start` of `[resources]`, `set` and `setr` are `[convars.server]` and `[convars.shared]`, and `add_ace` and
 `add_principal` are `[rights."<principal>"]` and `[groups]`. What a resource may do beyond the harmless is in
-`[capabilities.<resource>]`. Scripts cannot read a convar yet. A name that the server does not know stops the start.
+`[capabilities.<resource>]`. `GetConvar` takes only the name, and
+gives `nil` when there is none. A name that the server does not know stops the start.
 [From server.cfg](../server/settings.md#from-servercfg).
 
 There is no license key and no list you have to be on.

@@ -1,7 +1,8 @@
 /// Server settings a script may read or write.
 interface convars {
     use types.{host-error};
-    /// Reads a convar the resource may see.
+    /// Reads a convar. On a server every one that is not secret and the ones the resource
+    /// wrote, and with convar.read every one. On a client the replicated ones.
     get: func(name: string) -> result<option<string>, host-error>;
     /// Reads a convar as an integer, or the default when absent.
     get-int: func(name: string, default: s64) -> result<s64, host-error>;

@@ -12,9 +12,7 @@ Side: server and client.
 GetConvar(name: string): string?
 ```
 
-Reads a convar the resource may see.
-
-Capability: `convar.read`.
+Reads a convar. On a server every one that is not secret and the ones the resource wrote, and with convar.read every one. On a client the replicated ones.
 
 ## GetConvarInt
 
@@ -23,8 +21,6 @@ GetConvarInt(name: string, default: long): long
 ```
 
 Reads a convar as an integer, or the default when absent.
-
-Capability: `convar.read`.
 
 ## SetConvar
 

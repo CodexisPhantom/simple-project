@@ -84,7 +84,7 @@ fn the_header_is_where_the_plan_puts_it() {
     let bytes = recording("layout");
     assert_eq!(&bytes[..8], b"SIXMSREC");
     assert_eq!(bytes[8..12], [1, 0, 0, 0]);
-    assert_eq!(bytes[12..16], [2, 0, 0, 0], "protocol 0.2");
+    assert_eq!(bytes[12..16], [3, 0, 0, 0], "protocol 0.3");
     assert_eq!(bytes[16..20], 1_794_606_036u32.to_le_bytes());
     assert_eq!(&bytes[20..32], b"0123456789ab");
     assert_eq!(bytes[32..40], [8, 7, 6, 5, 4, 3, 2, 1]);
@@ -121,7 +121,7 @@ fn each_refusal_has_its_message_and_exit_code() {
         (patched(8, &[2]), "record format 2, this build reads 1", 3),
         (
             patched(12, &[7]),
-            "recording speaks protocol 7, this build speaks 2; \
+            "recording speaks protocol 7, this build speaks 3; \
              re-record with a build at protocol 7 or migrate the file",
             4,
         ),
