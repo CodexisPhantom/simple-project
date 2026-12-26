@@ -104,14 +104,6 @@ add_principal identifier:account:123456 group.mod
 
 This needs accounts: [why](admin.md#rights-for-players).
 
-## Give a resource a setting
-
-```cfg title="server.cfg"
-set cookbook_minutes 10
-```
-
-`setr` in place of `set` lets the players' games read it too.
-
 ## Run a server that strangers join
 
 ```cfg title="server.cfg"
