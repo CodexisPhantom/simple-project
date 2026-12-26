@@ -27,14 +27,14 @@ Make a folder for your server, copy the program into it, and start it:
 mkdir C:\sixm-server
 copy target\release\sixm-server.exe C:\sixm-server\
 cd C:\sixm-server
-New-Item config.toml
-.\sixm-server.exe --config config.toml
+New-Item server.toml
+.\sixm-server.exe --config server.toml
 ```
 
 The server keeps its key, its bans and its resources in that folder. [Settings](settings.md) says what to write
-into `config.toml`. Ctrl+C stops the server.
+into `server.toml`. Ctrl+C stops the server.
 
-Without `--config`, the server reads `%LOCALAPPDATA%\SixM\config.toml`.
+Without `--config`, the server reads `%LOCALAPPDATA%\SixM\server.toml`.
 
 ## Open the firewall
 

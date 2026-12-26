@@ -1,4 +1,4 @@
-//! What a player may do, from the lines of `server.cfg` (scripting.md §10.8).
+//! What a player may do, from the lines of `server.toml` (scripting.md §10.8).
 
 use sixm_security::ace::{AceError, AcePolicy, AceRule, Membership, Principal};
 

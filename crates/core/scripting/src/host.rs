@@ -538,7 +538,7 @@ impl LuaHost {
             let why = format!(
                 "{runs} runs of handlers and timeouts were dropped: the resource may have \
                  {threads} coroutines alive and {pending} handlers waiting (on a server: \
-                 sv_max_threads)"
+                 [resources] max_threads in server.toml)"
             );
             let error = vm.host_error(&HostError::new(ErrorKind::BudgetExceeded, why));
             self.note(error);

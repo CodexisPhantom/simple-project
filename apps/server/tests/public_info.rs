@@ -104,7 +104,7 @@ fn the_operator_can_keep_quiet() {
 fn a_mistake_in_the_settings_stops_the_start() {
     let folder = std::env::temp_dir().join(format!("sixm-wrong-settings-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("a folder");
-    let config = folder.join("config.toml");
+    let config = folder.join(common::CONFIG);
     let start = |settings: &str| {
         std::fs::write(
             &config,

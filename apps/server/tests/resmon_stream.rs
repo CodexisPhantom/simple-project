@@ -82,7 +82,8 @@ fn every_template_of_the_cli_runs() {
 fn nothing_streams_without_developer_mode() {
     let address = free_address();
     let server = Server::with_arguments("quiet", &["--resmon", &address], |folder| {
-        std::fs::write(folder.join("server.cfg"), "sv_dev_mode 0\n").expect("server.cfg");
+        let lines = "[resources]\ndev_mode = false\n";
+        std::fs::write(folder.join(common::CONFIG), lines).expect("server.toml");
     });
     server.logs("nothing streams what the resources cost");
     assert!(TcpStream::connect(&address).is_err());

@@ -44,6 +44,9 @@ started from the same program. The helper is never colocated with `sixm-client.d
 CEF folder (§8), because the layer loads every `.dll` in its mods folders
 (`third_party/larp/apps/larp/src/mods.rs:391`, R7).
 
+The diagram is Windows. The helper for Linux has the same channel and processes; what differs is in
+§8, [On Linux](#on-linux). The client that runs there does not start it yet.
+
 The sandbox holds the renderers, and to a lesser degree the GPU process. The helper's browser process
 is **not** sandboxed: it runs with the player's rights. "A page cannot reach the computer" holds for a
 page that takes over its renderer; one that goes on to take over the browser process can do what any
@@ -518,7 +521,7 @@ What scripts hear of all this, each event for the resource whose page it is:
 |---|---|---|
 | `ui:page_crashed` | the page is loaded again and has lost its state | – |
 | `ui:page_failed` | the page is gone until its resource restarts | `crashed`, `not_found`, `capability_denied`, `load_error`, `unavailable` |
-| `ui:unavailable` | no page of any resource is loaded | `idle`: showing one brings them back; `failed`: nothing does; `sandbox_not_enforced`: the browser's sandbox restricts nothing on this system (§9), so nothing does |
+| `ui:unavailable` | no page of any resource is loaded | `idle`: showing one brings them back; `failed`: nothing does; `sandbox_not_enforced`: the browser's sandbox restricts nothing on this system (§9) or cannot be set up (§8, On Linux), so nothing does |
 | `ui:focus_lost` | the keyboard went back to the game without the script asking (§7) | `escape`, `unresponsive`, `revoked` |
 | `ui:bridge_overloaded` | §6 | – |
 
@@ -573,7 +576,7 @@ Install layout, outside every mods folder (R7):
 %LOCALAPPDATA%\SixM\
   config.toml
   cache\cef\<cef-version>\          Chromium's files of the installation; nothing of a page
-  cef\<cef-version>\
+  cef\<bundle-version>\
     version.txt                     cef-version, sha256 of each file, SixM build id
     libcef.dll
     chrome_elf.dll, the other libraries of CEF, v8_context_snapshot.bin
@@ -587,12 +590,17 @@ Install layout, outside every mods folder (R7):
   logs\
 ```
 
-- `cargo xtask cef-bundle` makes `sixm-cef-<cef-version>.zip` from the CEF distribution that
-  `data/cef.toml` names and our library; CI installs that zip for its test, and a release ships it.
-- `<cef-version>` names the bundle. `data/cef.toml` has the oldest one the client runs with, and the
-  client takes the newest folder that is at least that: CEF keeps the API of an older version in its
-  newer libraries, so a newer CEF reaches players without a new client. The folder is per version so an
-  update never breaks a process that already loaded the old files, and so a rollback is deleting one.
+- `cargo xtask cef-bundle` makes `sixm-cef-<bundle-version>.zip` from the CEF distribution that
+  `data/cef.toml` names and our library, each file in it packed with xz. CI installs that zip for its test,
+  and a release ships it.
+- `<bundle-version>` names the bundle: `<cef-version>+<protocol>`, such as `158.0.7+3`, the second number
+  being `PROTOCOL` of `sixm-ui-cef`'s `wire.rs`, which the client and the helper speak. So a player gets a
+  new bundle when CEF or the conversation changes, and not with every release. A changed helper that has to
+  reach players with the same CEF, such as a security fix, raises that number too. `data/cef.toml` has the
+  oldest CEF the client runs with, and the client takes the newest folder that is at least that: CEF keeps
+  the API of an older version in its newer libraries, so a newer CEF reaches players without a new client.
+  The folder is per version so an update never breaks a process that already loaded the old files, and so a
+  rollback is deleting one.
 - The helper loads `libcef.dll` by full path (`LoadLibraryExW` with
   `LOAD_WITH_ALTERED_SEARCH_PATH`), never through the default search order. Nothing is written into `%LOCALAPPDATA%\larp\mods` except `sixm-client.dll` itself,
   because the layer loads every `.dll` it finds there
@@ -609,7 +617,7 @@ Install layout, outside every mods folder (R7):
   `state = "missing" | "mismatch" | "corrupt"`, `expected`, `found`, and for `corrupt` the one
   `bad_file` whose hash differed. The launcher reads that file at startup, before Play is enabled
   for a session that needs UI; it downloads the bundle to a staging directory, verifies it against
-  the signed manifest, renames it into `cef\<cef-version>\`, and writes `version.txt` last. The
+  the signed manifest, renames it into `cef\<bundle-version>\`, and writes `version.txt` last. The
   client re-checks on the next UI start — there is no polling and no in-process IPC; a session
   already running keeps UI **Failed** until rejoin. The client DLL itself never downloads CEF
   (D11); M7 owns this layout and the `version.txt`/`cef-status.toml` contracts, the launcher
@@ -637,6 +645,39 @@ dev_tools = false           # egui overlay, developer builds only
 ```
 
 Every interval above is an initial value to tune in M7; the derivation of each is in §5, §6 and §8.
+
+### On Linux
+
+The helper is `sixm-ui-helper`, a program of ours: there is no `bootstrap.exe`, and Chromium sets up
+its sandbox itself, with user namespaces and seccomp. Nothing in the bundle is a setuid program, and
+`chrome-sandbox` of CEF is left out of it.
+
+- **Channel:** one socket, which is the helper's input. It carries the same frames as the two pipes.
+  The first one takes the memory for the pictures with it as a file descriptor. Nothing in the protocol
+  is a handle of Windows.
+- **What the helper inherits:** that socket, and an environment that the client builds. It sends its
+  own output to `/dev/null`.
+- **Its life:** it makes a process group of its own, watches the socket, and kills the group when the
+  other end is closed, so it ends with the client also after the client is killed.
+- **No window system:** Chromium runs on its headless platform, without a graphics card. Neither X11
+  nor Wayland is needed; the libraries of both that `libcef.so` is linked against still are.
+- **Pictures** go through memory, not shared textures: the overlay of PengVIn takes RGBA bytes. The
+  client makes a `memfd` for three pictures of 7680x4320 and seals its size. The helper turns what CEF
+  painted into RGBA, copies only what changed into a picture that the client does not read, and hands
+  it over with one atomic word. Neither side waits for the other, and the client checks every number
+  that comes with a picture. Popup widgets are not painted yet.
+- **Keyboard:** a key of the client is typed as on a US layout.
+- **No sandbox, no pages.** Before CEF starts, a child of the helper makes a user namespace, in it
+  namespaces of processes and of the network, and a filter of system calls, and tries the filter. Where
+  the namespaces are refused, as Ubuntu 24.04 does through AppArmor for a program without a profile,
+  the helper says `user_namespaces_forbidden`; where the filter is not obeyed, `sandbox_not_enforced`.
+  There is no switch that turns the sandbox off.
+- **Outside the sandbox**, as Chromium ships it on Linux: the browser process and its network
+  service, which run with the player's rights. The renderers have their own namespaces and a filter;
+  the GPU process has a filter.
+- **The bundle** holds `libcef.so` without its symbols. `libcef.so` also needs libraries of the system
+  (GLib, NSS, ATK, CUPS, D-Bus, GBM, Pango, Cairo, ALSA, udev and those of X11); a desktop has them, a
+  bare system may not. `cargo xtask cef-bundle` needs `strip` of binutils to make it.
 
 ## 9. Developer tools and Proton
 

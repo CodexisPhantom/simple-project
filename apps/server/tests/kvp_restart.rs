@@ -25,7 +25,8 @@ fn a_value_outlives_its_resource() {
             print(pcall(SetResourceKvp, 'owner', args.owner))
         end)";
         write(folder, "thief", &manifest("thief", r#""kvp.read""#), script);
-        std::fs::write(folder.join("server.cfg"), "ensure bank\nensure thief\n").expect("a file");
+        let lines = "[resources]\nstart = [\"bank\", \"thief\"]\n";
+        std::fs::write(folder.join(common::CONFIG), lines).expect("a file");
     });
     server.logs("thief 1.0.0 started");
     server.type_line("bank ann");

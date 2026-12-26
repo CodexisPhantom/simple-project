@@ -137,8 +137,8 @@ pub enum Error {
     },
     /// A resource asks for more than the operator allows.
     #[error(
-        "[limits] {field} = {asked} is above the cap of {cap}: \
-         `sv_max_{field} {asked}` in server.cfg allows it"
+        "[limits] {field} = {asked} is above the cap of {cap}. server.toml can allow it:\n\
+         [resources]\nmax_{field} = {asked}"
     )]
     LimitAboveCap {
         /// The key in `[limits]`.

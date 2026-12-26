@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{Looks, roomy};
-use sixm_resources::config::server_cfg::Action;
+use sixm_resources::config::server_toml::Action;
 use sixm_resources::{
     Lifecycle, LifecycleError, Policy, ResourceName, ResourceState as State, Store, TrustPolicy,
-    parse_server_cfg,
+    parse_server_toml,
 };
 use sixm_scripting::api::*;
 use sixm_scripting::{Config, LuaHost, Order};
@@ -33,15 +33,15 @@ struct Server {
 }
 
 impl Server {
-    fn new(server_cfg: &str) -> Self {
-        Self::with(server_cfg, roomy(), Arc::new(SystemClock))
+    fn new(server_toml: &str) -> Self {
+        Self::with(server_toml, roomy(), Arc::new(SystemClock))
     }
 
-    fn with(server_cfg: &str, config: Config, clock: Arc<dyn Clock>) -> Self {
+    fn with(server_toml: &str, config: Config, clock: Arc<dyn Clock>) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("sixm-resources-{}-{number}", std::process::id());
-        let file = parse_server_cfg(server_cfg).expect("a server.cfg");
+        let file = parse_server_toml(server_toml).expect("a server.toml");
         let policy = Policy {
             mode: ResourceMode::Developer,
             grants: file.grants,
@@ -196,24 +196,25 @@ fn an_order_waits_for_the_end_of_the_tick() {
     assert!(error.contains("capability-denied"), "{error}");
 }
 
-/// A grant and a `revoke` after it, for a function that needs it.
+/// A grant and a `revoke` of the same, for a function that needs it.
 #[test]
-fn a_line_of_server_cfg_decides_what_a_script_may_call() {
+fn server_toml_decides_what_a_script_may_call() {
     let spawns = "local ok, why = pcall(CreatePed, { kind = 'ped', model = 1,
             at = vector.create(0, 0, 0), heading = 0 })
         assert(string.find(why, 'does not serve', 1, true), why)";
     let declared = "capabilities = [\"game.spawn\"]";
-    let start = |server_cfg: &str| {
-        let mut server = Server::new(server_cfg);
+    let start = |server_toml: &str| {
+        let mut server = Server::new(server_toml);
         server.write("phone", declared, spawns);
         server.ensure("phone").map_err(|error| error.to_string())
     };
-    start("grant phone game.spawn").expect("it is granted, and this host has no world");
-    let error = start("grant phone game.spawn\nrevoke phone game.spawn").unwrap_err();
-    assert!(error.ends_with("\ngrant phone game.spawn\n"), "{error}");
+    let grant = "[capabilities.phone]\ngrant = [\"game.spawn\"]\n";
+    start(grant).expect("it is granted, and this host has no world");
+    let error = start(&format!("{grant}revoke = [\"game.spawn\"]\n")).unwrap_err();
+    assert!(error.ends_with(&format!("\n{grant}")), "{error}");
 
     // One that developer mode gives by itself, and that a line takes away.
-    let mut server = Server::new("revoke admin resources.manage");
+    let mut server = Server::new("[capabilities.admin]\nrevoke = [\"resources.manage\"]\n");
     server.write("admin", "capabilities = [\"resources.manage\"]", "");
     assert!(server.ensure("admin").is_err());
 }
@@ -252,7 +253,7 @@ fn the_limits_of_a_manifest_count() {
             made += 1
         end
         assert(made == EXPECTED, made)";
-    let mut server = Server::new("sv_max_threads 80");
+    let mut server = Server::new("[resources]\nmax_threads = 80\n");
     let script = |expected: &str| threads.replace("EXPECTED", expected);
     // The script itself is one of them.
     server.write("few", "[limits]\nthreads = 4", &script("3"));
@@ -264,7 +265,7 @@ fn the_limits_of_a_manifest_count() {
     }
     server.write("greedy", "[limits]\nthreads = 81", "");
     let error = server.ensure("greedy").unwrap_err().to_string();
-    assert!(error.contains("sv_max_threads 81"), "{error}");
+    assert!(error.contains("max_threads = 81"), "{error}");
 }
 
 /// The budget is 5 ms without the time of the scripts, on a release build. This one is not.

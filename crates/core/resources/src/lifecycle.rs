@@ -16,7 +16,7 @@ use thiserror::Error;
 
 pub use self::reload::Reload;
 use crate::config::Config;
-use crate::config::server_cfg::Action;
+use crate::config::server_toml::Action;
 use crate::error::Error;
 use crate::manifest::{LimitCaps, Manifest, ResourceName};
 use crate::order::{OrderError, start_order};
@@ -92,7 +92,7 @@ pub enum LifecycleError {
     #[error(transparent)]
     Refused(#[from] Error),
     /// It asks for more than it was granted.
-    #[error("`{resource}` may not start: {missing}. server.cfg can allow it:\n{}", missing.grant_lines(resource.as_str()))]
+    #[error("`{resource}` may not start: {missing}. server.toml can allow it:\n{}", missing.grant_table(resource.as_str()))]
     NotGranted {
         /// The resource.
         resource: ResourceName,
@@ -282,7 +282,7 @@ impl<B: Backend> Lifecycle<B> {
         std::mem::take(&mut self.changes)
     }
 
-    /// Does what a line of `server.cfg` or a script says.
+    /// Does what `server.toml`, the console or a script says.
     pub fn act(&mut self, action: Action, name: &ResourceName) -> Result<(), LifecycleError> {
         match action {
             Action::Ensure => self.ensure(name),

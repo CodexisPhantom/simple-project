@@ -223,8 +223,9 @@ fn the_scripts_of_the_server_run_in_the_frames_and_leave_nothing_behind() {
     let server = Server::with("play-scripts", |folder| {
         write(folder, "here", HERE, HERE_SERVER);
         std::fs::write(folder.join("resources/here/client.lua"), HERE_CLIENT).expect("written");
-        let cfg = "grant here game.spawn\nensure here\n";
-        std::fs::write(folder.join("server.cfg"), cfg).expect("server.cfg");
+        let cfg =
+            "[resources]\nstart = [\"here\"]\n\n[capabilities.here]\ngrant = [\"game.spawn\"]\n";
+        std::fs::write(folder.join(common::CONFIG), cfg).expect("server.toml");
     });
     let mut ann = Player::join(&server, "ann");
     // The package comes from the server, the script sends an event and spawns.

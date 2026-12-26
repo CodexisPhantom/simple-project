@@ -20,7 +20,7 @@ Plan about an hour for the steps you do alone, and another one with a friend.
 | `sixm-launcher.exe` | the launcher |
 | `sixm-client.dll` | the part that runs in the game |
 | `server\sixm-server.exe` | the server |
-| `server\config.toml` | its settings for this test |
+| `server\server.toml` | its settings for this test |
 | `server\1794606036-7e4cf638cd8febe3.toml` | what the server knows about the game |
 
 - For the last steps: a friend with the same things, on another computer. Both of you need **the same** test folder.
@@ -30,8 +30,9 @@ trust.
 
 ## Before you start: copy your saves
 
-The game can save by itself while you are on a server, with the server's place, time and weather in it. Copy the folder
-with your saves to another place. [Which layers work](players/layers.md) says which layers keep saves of their own. If
+The game can save by itself while you are on a server, with the server's place, time and weather in it. SixM blocks the
+game's saves while you are connected, but nobody has tried that in the game yet: copy the folder with your saves to
+another place. [Which layers work](players/layers.md) says which layers keep saves of their own. If
 you cannot find the folder, do not go on.
 
 Close programs that draw over the game or change it, and take other mods out of the mods folder. Otherwise nobody can
@@ -42,7 +43,7 @@ tell what caused a problem.
 Open PowerShell in the folder `server` and run:
 
 ```powershell
-.\sixm-server.exe --config config.toml
+.\sixm-server.exe --config server.toml
 ```
 
 **You should see** a line with `server fingerprint` and one with `listening address=0.0.0.0:30210`. Windows may ask

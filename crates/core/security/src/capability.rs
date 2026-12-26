@@ -21,7 +21,7 @@ pub use generated::{Capability, NEEDED_BY};
 /// Prefix of a per-command grant (`command.kick`).
 const COMMAND_PREFIX: &str = "command.";
 
-/// How much a server trusts the resources that are installed on it (`sv_dev_mode`).
+/// How much a server trusts the resources that are installed on it (`[resources] dev_mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResourceMode {
     /// For whoever writes them: no signature is needed, and most capabilities are granted.
@@ -39,7 +39,7 @@ pub enum Side {
     Client,
 }
 
-/// What a capability gets when no `server.cfg` line names it.
+/// What a capability gets when `server.toml` does not name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DefaultGrant {
     /// No function on this side needs it, so it is neither asked nor given.
@@ -74,7 +74,7 @@ impl Capability {
         Self::UiPage,
     ];
 
-    /// The name used in a manifest and in `server.cfg`.
+    /// The name used in a manifest and in `server.toml`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ConvarRead => "convar.read",
@@ -165,7 +165,7 @@ impl Grant {
     }
 }
 
-/// One `grant` or `revoke` line of `server.cfg`, for one resource.
+/// One capability of `grant` or `revoke` in `server.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantRule {
     /// What the line names.
@@ -240,7 +240,7 @@ impl CapabilitySet {
         granted.without(self)
     }
 
-    /// Applies one `server.cfg` line.
+    /// Applies one of them.
     pub fn apply(&mut self, rule: &GrantRule) {
         match (&rule.grant, rule.allow) {
             (Grant::Capability(capability), true) => self.grant(*capability),
@@ -329,13 +329,11 @@ impl fmt::Display for Grant {
 pub struct MissingGrants(pub CapabilitySet);
 
 impl MissingGrants {
-    /// The `server.cfg` lines that would let `resource` start, one per missing
-    /// grant, ready to paste.
-    pub fn grant_lines(&self, resource: &str) -> String {
-        self.0
-            .iter()
-            .map(|grant| format!("grant {resource} {grant}\n"))
-            .collect()
+    /// The `server.toml` table that would let `resource` start, ready to paste.
+    pub fn grant_table(&self, resource: &str) -> String {
+        let grants = self.0.iter().map(|grant| format!("\"{grant}\""));
+        let grants = grants.collect::<Vec<_>>().join(", ");
+        format!("[capabilities.{resource}]\ngrant = [{grants}]\n")
     }
 }
 
