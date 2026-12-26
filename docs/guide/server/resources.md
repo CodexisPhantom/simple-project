@@ -1,5 +1,12 @@
 # Resources
 
+## You will have
+
+A resource that runs on your server and, before strangers join, one that starts only when somebody you trust
+signed it.
+
+## What a resource is
+
 A resource is a folder, or a `.sixm` file, with scripts and a `resource.toml` that describes it. It runs on your
 server, and often also on each player's computer. Who writes one reads the
 [resource developer guide](../resource-developer-guide.md).
@@ -98,6 +105,12 @@ Then restart the server, or type `restart <resource>` in the [console](admin.md#
 
 Players download the client part of each resource when they join. Their computer keeps it, so the next join loads
 only what changed.
+
+## Recap
+
+- A resource is a folder or a `.sixm` file in `resources`, and one line of your settings starts it.
+- For a server that strangers join, turn developer mode off.
+- A signature says who made a resource, not that it is safe.
 
 ## Next
 

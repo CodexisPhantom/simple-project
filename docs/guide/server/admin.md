@@ -1,5 +1,9 @@
 # Bans and administration
 
+## You will have
+
+The commands of the server's console, and a way to keep a player out who has an account.
+
 ## Console commands
 
 The console is the terminal the server runs in. Type a command and press Enter. A server that runs as the Linux
@@ -60,3 +64,9 @@ name on a public server. The server warns about such a line.
 ## Your duties
 
 Read [what you owe your players](responsibilities.md).
+
+## Recap
+
+- The console is the terminal the server runs in.
+- Bans, and rights for one player, need accounts.
+- `ban` does not remove a player who is on the server.

@@ -1,5 +1,11 @@
 # Set up the launcher
 
+## You will have
+
+A launcher that knows your layer and your game, with **Where to?** on its Home screen.
+
+## Before you start
+
 The launcher needs to know two things: which layer you use, and where the game is. On the first start, the Home
 screen says **Choose your layer**. Press **Set up**.
 
@@ -41,6 +47,12 @@ SixM itself is a file that your layer loads, `sixm-client.dll`. It goes into the
 ## When it does not work
 
 See [the list of problems](problems.md#setting-up).
+
+## Recap
+
+- You told the launcher which layer you use and where the game is.
+- SixM is one file, `sixm-client.dll`, in the mods folder of your layer.
+- The layer starts the game. SixM never changes or copies it.
 
 ## Next
 

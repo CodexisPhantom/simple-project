@@ -1,5 +1,11 @@
 # Shipping
 
+## You will have
+
+One file that you can give to the owner of a server, signed so that they know it is yours.
+
+## Check and pack
+
 ```sh
 sixm lint phone
 sixm pack phone -o phone.sixm
@@ -37,6 +43,12 @@ client and shared scripts, the files and the page. It compares every file with i
 the signed digest. A downloaded package that fails its hash does not run, nor does what depends on it. The
 other resources do. What was checked stays in a cache, so the next join loads only what changed
 ([the whole way](../../plan/scripting.md#46-sending-client-packages-to-the-client-at-join)).
+
+## Recap
+
+- `sixm pack` writes one file.
+- Outside developer mode only signed packages start.
+- Each new version has a new digest.
 
 ## Next
 

@@ -1,5 +1,14 @@
 # Join a server by its address
 
+## You will have
+
+You on a server: the launcher ends at **You are in**.
+
+> [!WARNING]
+> **Not tried in the game.** Nobody has joined a real game with SixM yet. This is what the launcher does.
+
+## Connect
+
 You need the address of the server. The people who run it give it to you. It looks like `play.example.net` or
 `192.0.2.10:30210`. The number after the colon is the **port**. Without one, the launcher uses 30210.
 
@@ -53,6 +62,13 @@ Menus of servers were not tried in the game yet.
 ## When it does not work
 
 See [the list of problems](problems.md#connecting).
+
+## Recap
+
+- You need the address of the server.
+- The launcher shows what the server says of itself before you press **Connect**.
+- On a server the streets are empty, and the server sets the time and the weather.
+- Copy your saved games before you join.
 
 ## Next
 

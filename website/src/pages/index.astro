@@ -7,7 +7,7 @@ import server from '../../../docs/guide/examples/hello/server/main.lua?raw';
 import {base} from '../site.mjs';
 
 const ways = [
-  {to: 'guide/players/', title: 'Play', text: 'Set up the launcher and join a server'},
+  {to: 'guide/players/install/', title: 'Play', text: 'Set up the launcher and join a server'},
   {to: 'guide/server/first-server/', title: 'Run a server', text: 'Start your first one on your own computer'},
   {to: 'guide/resources/first-resource/', title: 'Make a resource', text: 'Lua scripts that say what a server does'},
 ];
@@ -44,8 +44,8 @@ const command = server.slice(0, server.indexOf('-- Without this line')).trimEnd(
 
     <figure class="front-code">
       <figcaption>A resource says what a server does. This one greets the players.</figcaption>
-      <Code code={manifest.trimEnd()} lang="toml" title="hello/resource.toml" wrap />
-      <Code code={command} lang="luau" title="hello/server/main.lua" wrap />
+      <Code code={manifest.trimEnd()} lang="toml" title="hello/resource.toml" />
+      <Code code={command} lang="luau" title="hello/server/main.lua" />
       <p><a href={`${base}guide/resources/first-resource/`}>Make it yourself, step by step</a></p>
     </figure>
 

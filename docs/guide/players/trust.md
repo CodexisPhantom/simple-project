@@ -1,5 +1,10 @@
 # Before you connect
 
+## You will have
+
+What you need to decide whether to connect to a server, and what to do when the launcher says that its key has
+changed.
+
 A server sends programs that run in your game. Connect only to servers you trust.
 
 ## What the server says of itself
@@ -31,6 +36,12 @@ before.
   `%LOCALAPPDATA%\SixM\servers.txt`, delete the line of this server, and connect again.
 - **... is not the server on the list**: another server answers at this address. Choose another server, or tell the
   people who run this one.
+
+## Recap
+
+- The name and the description of a server are its own words. Nobody checks them.
+- The key tells the launcher that it is the same server as before.
+- A key that has changed is a reason to stop and ask.
 
 ## Next
 

@@ -36,7 +36,7 @@
 }
 
 :root[data-theme='light'] {
-  --amber: #9a6a00;
+  --amber: #855c00;
   --stop: #a3332e;
 
   --sl-color-white: #14171a;
@@ -136,23 +136,20 @@ main > .content-panel:first-child { padding-top: 2.5rem; padding-bottom: 1rem; }
 
 /* A lesson: what you will have, then the steps with their numbers, then what you did. */
 .lesson-at { margin: 0; color: var(--sl-color-gray-3); font-size: 0.9375rem; }
-.lesson:has(#you-will-have) { counter-reset: step; }
-.lesson:has(#you-will-have) > .level-h2:has(> h2:not(#you-will-have, #recap, #next)) { counter-increment: step; position: relative; }
-.lesson:has(#you-will-have) > .level-h2:has(> h2:not(#you-will-have, #recap, #next))::before {
-  content: counter(step);
+.step {
   display: inline-grid; place-items: center; vertical-align: top;
-  width: 2rem; height: 2rem; margin-inline-end: 0.75rem;
+  width: 2rem; height: 2rem; margin-inline-end: 0.5rem;
   border-radius: 6px; background: var(--sign); color: var(--sign-text);
   box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 3px var(--sign-text);
-  font-weight: 700; font-size: 1rem; line-height: 1;
+  font-size: 1rem; line-height: 1;
   /* Overpass sets its figures high. */
   box-sizing: border-box; padding-top: 0.15rem;
 }
 @media (min-width: 72rem) {
   /* The numbers stand beside the text, like markers beside a road. */
-  .lesson:has(#you-will-have) > .level-h2:has(> h2:not(#you-will-have, #recap, #next))::before { position: absolute; inset-inline-start: -2.75rem; inset-block-start: 0; margin: 0; }
+  .level-h2:has(> h2 > .step) { position: relative; }
+  .level-h2 > h2 > .step { position: absolute; inset-inline-start: -2.75rem; inset-block-start: 0; }
 }
-.lesson:has(#you-will-have) > .level-h2:has(> #you-will-have) { margin-top: 0; }
 .lesson-end { margin-top: 1rem; }
 .lesson-end button:not([hidden]) { display: inline-block; font-size: 1rem; padding: 0.5rem 1rem; color: var(--sl-color-white); }
 
@@ -188,7 +185,7 @@ main > .content-panel:first-child { padding-top: 2.5rem; padding-bottom: 1rem; }
 .fn-side { border: 1px solid var(--sl-color-gray-4); border-radius: 6px; padding: 0 0.6rem; color: var(--sl-color-gray-2); }
 .fn-label { font-weight: 700; color: var(--sl-color-white); }
 .fn dl { margin-top: 0.25rem; }
-.fn dl > div { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; padding: 0.35rem 0; border-bottom: 1px solid var(--sl-color-hairline); }
+.fn dl > div { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin: 0; padding: 0.35rem 0; border-bottom: 1px solid var(--sl-color-hairline); }
 .fn dl > div * { margin: 0; padding: 0; }
 .fn dd { color: var(--sl-color-gray-3); }
 .fn-label + p, .fn-label + dl { margin-top: 0.25rem; }

@@ -112,14 +112,27 @@ export const parts = sidebar.map((part) => ({label: part.label, slug: part.items
 // Lessons in the order they are taken. The course replaces the sidebar of its pages.
 export const courses = [
   {
-    title: 'Run a server',
-    part: 'Run a server',
+    title: 'Play',
+    lessons: ['guide/players/install', 'guide/players/setup', 'guide/players/trust', 'guide/players/join'],
+  },
+  {
+    title: 'Run your first server',
     lessons: [
       'guide/server/first-server',
       'guide/server/network',
       'guide/server/accounts',
       'guide/server/resources',
       'guide/server/admin',
+    ],
+  },
+  {
+    title: 'Make your first resource',
+    lessons: [
+      'guide/resources/first-resource',
+      'guide/resources/how-resources-work',
+      'guide/resources/permissions',
+      'guide/resources/testing',
+      'guide/resources/shipping',
     ],
   },
 ];

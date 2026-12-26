@@ -5,12 +5,12 @@
 A server with a name of your choice that runs on your computer and answers when you ask it. You need no
 account, no key and nobody's permission.
 
-## Get the program
+## 1. Get the program
 
 There is no public download yet. Build it as [install on Linux](install-linux.md) or
 [install on Windows](install-windows.md) says. You then have a program named `sixm-server`.
 
-## Start it
+## 2. Start it
 
 Make an empty folder, go into it, make an empty config file and start the server with it. Put the program into the
 folder, or add the folder of the program to your `PATH`.
@@ -44,7 +44,7 @@ listening address=0.0.0.0:30210
 The fingerprint names your server's key. It stays the same as long as you keep the file
 `server-identity.toml` in the folder.
 
-## See that it answers
+## 3. See that it answers
 
 In a second terminal on the same computer:
 
@@ -64,7 +64,7 @@ You see the name `My server`, `"players_online":0` and `"max_players":32`.
 
 Press Ctrl+C in the first terminal to stop the server.
 
-## Make it yours
+## 4. Make it yours
 
 Write this into `config.toml` and start the server again:
 

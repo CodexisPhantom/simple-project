@@ -12,7 +12,7 @@ const {course, part} = Astro.locals.starlightRoute;
 
 {course ? (
   <nav class="course" aria-labelledby="course-title">
-    <p id="course-title" class="course-title">{course.title}: the course</p>
+    <p id="course-title" class="course-title">Course: {course.title}</p>
     <p class="course-progress" data-progress hidden></p>
     <ol>
       {course.lessons.map((lesson) => (

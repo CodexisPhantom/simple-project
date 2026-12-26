@@ -50,7 +50,45 @@ function about(nodes, side) {
   return {description, capability, side};
 }
 
-function reference(name, nodes, pageSide) {
+/** A type as code, with a link from each name that the API's page of types explains. */
+function typed(type, {base, types}) {
+  const parts = type.split(/(\w+)/).filter(Boolean);
+  return element(
+    'code',
+    {},
+    parts.map((part) =>
+      types.includes(part) ? element('a', {href: `${base}api/#${part.toLowerCase()}`}, [text(part)]) : text(part),
+    ),
+  );
+}
+
+/** The one block of all types becomes a heading and a block for each, so that each has an address. */
+function eachType(tree) {
+  // The generator leaves the column of descriptions without a name, which a screen reader reads as nothing.
+  const empty = tree.children.find((it) => it.type === 'table')?.children[0].children.find((it) => !plain(it));
+  if (empty) empty.children = [text('What it is')];
+  const at = tree.children.findIndex((it) => it.type === 'heading' && plain(it) === 'Types');
+  const block = tree.children[at + 1];
+  if (at < 0 || block?.type !== 'code') return;
+  const types = block.value.split(/(?<=^export type .*$)\n/m).flatMap((value) => {
+    const name = value.match(/^export type (\w+)/m)[1];
+    return [{type: 'heading', depth: 3, children: [text(name)]}, {type: 'code', lang: block.lang, value}];
+  });
+  tree.children.splice(at + 1, 1, ...types);
+}
+
+/** "## 2. Start it": the number stands on a marker of its own. */
+function markSteps(tree) {
+  for (const node of tree.children) {
+    const first = node.type === 'heading' && node.depth === 2 && node.children[0];
+    const step = first?.type === 'text' && first.value.match(/^(\d+)\. /);
+    if (!step) continue;
+    first.value = ` ${first.value.slice(step[0].length)}`;
+    node.children.unshift(element('span', {className: ['step']}, [text(step[1])]));
+  }
+}
+
+function reference(name, nodes, pageSide, links) {
   const {description, capability, side} = about(nodes, pageSide);
   const blocks = nodes.filter((it) => it.type === 'code');
   const parsed = blocks[0] && signature(blocks[0].value);
@@ -60,12 +98,12 @@ function reference(name, nodes, pageSide) {
   const parts = [element('div', {className: ['fn-facts']}, facts), ...description];
   if (parsed) {
     const rows = parsed.parameters.map(({name, type}) =>
-      element('div', {}, [element('dt', {}, [code(name)]), element('dd', {}, [code(type)])]),
+      element('div', {}, [element('dt', {}, [code(name)]), element('dd', {}, [typed(type, links)])]),
     );
     parts.push(element('p', {className: ['fn-label']}, [text('Parameters')]));
     parts.push(rows.length ? element('dl', {}, rows) : element('p', {}, [text('None.')]));
     parts.push(element('p', {className: ['fn-label']}, [text('Returns')]));
-    parts.push(element('p', {}, [parsed.returns === '()' ? text('Nothing.') : code(parsed.returns)]));
+    parts.push(element('p', {}, [parsed.returns === '()' ? text('Nothing.') : typed(parsed.returns, links)]));
   }
   return element('section', {className: ['fn']}, [
     name,
@@ -74,7 +112,7 @@ function reference(name, nodes, pageSide) {
   ]);
 }
 
-export default function pageLayout() {
+export default function pageLayout({base = '/', types = []} = {}) {
   return (tree, file) => {
     const first = tree.children.findIndex((it) => it.type === 'heading' && it.depth === 1);
     if (first >= 0) tree.children.splice(first, 1);
@@ -82,14 +120,16 @@ export default function pageLayout() {
     for (const node of tree.children) {
       if (node.type === 'table') node.data = {hProperties: {tabindex: 0}};
     }
-    if (!/[\\/]docs[\\/]api[\\/](?!README)/.test(file.path)) return;
+    markSteps(tree);
+    if (/[\\/]docs[\\/]api[\\/]README\.md$/.test(file.path)) return eachType(tree);
+    if (!/[\\/]docs[\\/]api[\\/]/.test(file.path)) return;
 
     const starts = tree.children.flatMap((it, at) => (it.type === 'heading' && it.depth === 2 ? [at] : []));
     if (!starts.length) return;
     const intro = tree.children.slice(0, starts[0]);
     const {side} = about(intro);
     const sections = starts.map((at, index) =>
-      reference(tree.children[at], tree.children.slice(at + 1, starts[index + 1]), side),
+      reference(tree.children[at], tree.children.slice(at + 1, starts[index + 1]), side, {base, types}),
     );
     // Each function says its side itself.
     tree.children = [...intro.filter((it) => !SIDE.test(it.type === 'paragraph' ? plain(it) : '')), ...sections];

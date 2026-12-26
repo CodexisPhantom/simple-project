@@ -13,6 +13,9 @@ import pageLayout from './src/page-layout.mjs';
 import repoLinks from './src/repo-links.mjs';
 import {base, repository, site} from './src/site.mjs';
 
+// The names the API's page of types explains; signatures link to them.
+const types = [...fs.readFileSync('../docs/api/README.md', 'utf8').matchAll(/^export type (\w+)/gm)].map((it) => it[1]);
+
 export default defineConfig({
   site: site.origin,
   base,
@@ -25,7 +28,7 @@ export default defineConfig({
       remarkPlugins: [
         [repoLinks, {root: path.resolve('..'), repository, base}],
         githubMarkdown,
-        pageLayout,
+        [pageLayout, {base, types}],
         mermaid,
       ],
     }),
@@ -54,8 +57,9 @@ export default defineConfig({
         themes: ['github-dark-default', 'github-light-default'],
         styleOverrides: {borderRadius: '6px', frames: {shadowColor: 'transparent'}},
         shiki: {langAlias: {cfg: 'txt'}},
-        // No window drawn around commands. Signatures wrap, so that none is cut off beside its text.
-        defaultProps: {overridesByLang: {'bash,sh,powershell': {frame: 'code'}, luau: {wrap: true}}},
+        // Code wraps, so that none is cut off; the copy button has the line as it is written. No window is drawn
+        // around commands.
+        defaultProps: {wrap: true, overridesByLang: {'bash,sh,powershell': {frame: 'code'}}},
       },
     }),
     checkLinks(base),
