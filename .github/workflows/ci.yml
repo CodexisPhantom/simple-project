@@ -67,14 +67,7 @@ jobs:
       - name: Download CEF
         if: steps.cef.outputs.cache-hit != 'true'
         shell: bash
-        run: |
-          table=${{ runner.os == 'Windows' && 'windows-x64' || 'linux-x64' }}
-          value() { sed -n "/^\[$table\]/,/^size/s/^$1 = \"\(.*\)\"$/\1/p" data/cef.toml; }
-          mkdir cef
-          curl --fail --silent --show-error --location --max-time 600 --output cef.tar.bz2 "$(value url)"
-          echo "$(value sha256) *cef.tar.bz2" | sha256sum --check
-          tar -xjf cef.tar.bz2 -C cef --strip-components=1 --wildcards '*/Release/*' '*/Resources/*'
-          rm cef.tar.bz2
+        run: ops/fetch-cef.sh cef
       - name: Save CEF
         if: steps.cef.outputs.cache-hit != 'true' && github.ref == 'refs/heads/dev'
         uses: actions/cache/save@v4
@@ -134,6 +127,45 @@ jobs:
         run: |
           tree=$(cargo tree --package sixm-bot --package sixm-cli --edges normal --target all --locked)
           if grep --ignore-case cef <<< "$tree"; then exit 1; fi
+
+  # What a release signs, built with the steps of the release.
+  release-build:
+    name: release build
+    if: github.event_name != 'schedule'
+    uses: ./.github/workflows/release-build.yml
+    with:
+      # Only has to be there: nothing of this is published.
+      update_url: https://updates.invalid
+
+  release-files:
+    name: release files
+    needs: release-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Install toolchain
+        run: rustup show
+      # Only `dev` saves the cache; pull requests restore it. This keeps PR branches from evicting it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: files-one-*
+          path: one
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: files-two-*
+          path: two
+          merge-multiple: true
+      - name: Both builds are the same
+        run: diff --recursive --brief one two
+      - name: The launcher takes a manifest over the files
+        run: SIXM_RELEASE_FILES=$PWD/one cargo test -p xtask --profile ci --locked -- --ignored this_release_build
 
   layering:
     name: layering

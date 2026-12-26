@@ -147,6 +147,7 @@ pub(super) fn settled(count: u32) {
 }
 
 /// How many changes the host page has drawn.
+#[cfg(windows)]
 pub(super) fn drawn() -> u32 {
     SETTLED.load(Ordering::Relaxed)
 }

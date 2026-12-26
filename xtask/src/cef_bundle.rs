@@ -1,6 +1,6 @@
-//! `cargo xtask cef-bundle`: the zip of the browser bundle, `sixm-cef-<version>.zip` (ui.md §8), out
-//! of the CEF distribution that `data/cef.toml` names and our helper: on Windows its library, on
-//! Linux its program. Which system the zip is for, the distribution says.
+//! `cargo xtask cef-bundle`: the zip of the browser bundle, `sixm-cef-<CEF version>+<protocol>.zip`
+//! (ui.md §8), out of the CEF distribution that `data/cef.toml` names and our helper: on Windows its
+//! library, on Linux its program. Which system the zip is for, the distribution says.
 //!
 //! The launcher installs that zip, and the release describes it in its manifest.
 
@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context as _, Result, ensure};
+use sixm_ui_cef::wire::PROTOCOL;
 use zip::write::SimpleFileOptions;
-use zip::{System, ZipWriter};
+use zip::{CompressionMethod, System, ZipWriter};
 
 const USAGE: &str = "usage: cargo xtask cef-bundle <CEF folder> <sixm_ui_helper.dll or sixm-ui-helper-linux> <output folder>";
 
@@ -37,7 +38,8 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<()> {
     let zip = pack(
         Path::new(distribution),
         Path::new(helper),
-        &Path::new(out).join(format!("sixm-cef-{version}.zip")),
+        // A new one for another CEF, and for another helper that the client talks to differently.
+        &Path::new(out).join(format!("sixm-cef-{version}+{PROTOCOL}.zip")),
     )?;
     println!("{}", zip.display());
     Ok(())
@@ -94,13 +96,14 @@ fn pack(distribution: &Path, helper: &Path, to: &Path) -> Result<PathBuf> {
         }
         let mut file = File::open(&path).with_context(|| path.display().to_string())?;
         let mode = if is_program { 0o755 } else { 0o644 };
-        zip.start_file(
-            name.as_str(),
+        // Each file on its own, so that the launcher reads the zip as before: a quarter smaller than
+        // with deflate.
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::XZ)
             // Packed on Windows too, the mode is one of Unix.
-            SimpleFileOptions::default()
-                .system(System::Unix)
-                .unix_permissions(mode),
-        )?;
+            .system(System::Unix)
+            .unix_permissions(mode);
+        zip.start_file(name.as_str(), options)?;
         io::copy(&mut file, &mut zip).with_context(|| name.clone())?;
     }
     zip.finish()?;
@@ -205,7 +208,9 @@ mod tests {
         let root = distribution("bundle");
         let zip = root.0.join("out/sixm-cef-1.0.0.zip");
         pack(&root.0, &root.0.join("helper.dll"), &zip).unwrap();
-        let zip = ZipArchive::new(fs::File::open(zip).unwrap()).unwrap();
+        let mut zip = ZipArchive::new(fs::File::open(zip).unwrap()).unwrap();
+        let method = zip.by_index_raw(0).unwrap().compression();
+        assert_eq!(method, zip::CompressionMethod::XZ);
         let mut names: Vec<String> = zip
             .file_names()
             .map(|it| it.unwrap().into_owned())
