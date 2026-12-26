@@ -694,6 +694,42 @@ fn a_client_that_breaks_the_rules_is_told_to_go() {
 }
 
 #[test]
+fn a_refused_state_is_counted_in_the_metrics_line() {
+    let registry = Registry::new();
+    let (mut simulation, joins) = simulation(&registry);
+    let mut bot = Bot::join(&joins, 1, simulation.metrics.dropped);
+    on_sim_thread(move || {
+        for tick in 0..8 {
+            simulation.step(Tick(tick));
+            bot.listen();
+            bot.walk(Tick(tick));
+        }
+        // A kilometre in one tick.
+        let Some((_, EntityState::Ped(ped))) = &mut bot.ped else {
+            panic!("no ped")
+        };
+        ped.position[1] += 1_000.0;
+        bot.walk(Tick(8));
+        simulation.step(Tick(8));
+
+        let mut samples = Vec::new();
+        registry.snapshot(&mut samples);
+        let line = sixm_telemetry::metrics::export::log_line(&samples);
+        assert!(
+            line.contains(" sixm_server_validation_rejects_total=1 "),
+            "{line}"
+        );
+        // What the console's `metrics` shows.
+        let table = sixm_telemetry::metrics::export::table(&samples);
+        let row = table
+            .lines()
+            .find(|row| row.contains("sixm_server_validation_rejects_total"));
+        let row = row.unwrap_or_else(|| panic!("{table}"));
+        assert_eq!(row.split_whitespace().last(), Some("1"), "{table}");
+    });
+}
+
+#[test]
 fn a_client_that_does_not_read_is_told_to_go() {
     let registry = Registry::new();
     let (mut simulation, joins) = simulation(&registry);

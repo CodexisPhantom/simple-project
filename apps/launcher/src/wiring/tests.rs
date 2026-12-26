@@ -27,6 +27,8 @@ mod http;
 mod report;
 #[cfg(unix)]
 mod ticket;
+#[cfg(unix)]
+mod together;
 
 use server::Server;
 

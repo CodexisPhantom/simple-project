@@ -34,7 +34,13 @@ sixm-telemetry = { path = "../../crates/core/telemetry", version = "0.1.0" }
 fontique = { workspace = true }
 
 [dev-dependencies]
+# The services, run by the test that puts the programs together.
+axum = { workspace = true }
 serde_json = { workspace = true }
+sixm-central = { path = "../../crates/core/central", version = "0.1.0" }
+sqlx-core = { workspace = true }
+sqlx-postgres = { workspace = true }
+tokio = { workspace = true }
 zip = { workspace = true }
 
 [build-dependencies]
