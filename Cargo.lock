@@ -5597,6 +5597,8 @@ name = "sixm-ui-cef"
 version = "0.1.0"
 dependencies = [
  "cef-dll-sys",
+ "libc",
+ "rustix 1.1.6",
  "semver",
  "serde",
  "serde_json",
@@ -5615,6 +5617,8 @@ dependencies = [
 name = "sixm-ui-helper"
 version = "0.1.0"
 dependencies = [
+ "libc",
+ "rustix 1.1.6",
  "semver",
  "serde_json",
  "sixm-layers",

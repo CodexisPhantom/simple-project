@@ -204,9 +204,10 @@ fn unpack(
         let parent = path.parent().unwrap_or(folder);
         fs::create_dir_all(parent).map_err(|source| failed(parent, source))?;
         let damaged = |error| broken(archive, error);
-        let (size, method) = {
+        let (size, method, is_program) = {
             let entry = zip.by_index_raw(*at).map_err(damaged)?;
-            (entry.size(), entry.compression())
+            let is_program = entry.unix_mode().is_some_and(|mode| mode & 0o111 != 0);
+            (entry.size(), entry.compression(), is_program)
         };
         // An xz stream checks itself, and only here does its decoder get a limit.
         let mut from: Box<dyn Read + '_> = if method == CompressionMethod::XZ {
@@ -224,9 +225,25 @@ fn unpack(
                 why: "which is longer than it says",
             });
         }
+        if is_program {
+            make_runnable(&path)?;
+        }
         let _ = writeln!(lines, "sha256:{digest} {name}");
     }
     Ok(lines)
+}
+
+/// Lets the system run the file: the bundle of Linux has a program.
+#[cfg(unix)]
+fn make_runnable(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .map_err(|source| failed(path, source))
+}
+
+#[cfg(not(unix))]
+fn make_runnable(_: &Path) -> Result<()> {
+    Ok(())
 }
 
 /// Writes a file that is not there yet, and returns the digest of what is in it.

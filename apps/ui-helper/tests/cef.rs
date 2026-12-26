@@ -1,19 +1,22 @@
 //! The real CEF, without a window: the bundle is installed as the launcher does it, the game's side
 //! starts the helper, and what runs is looked at. It needs `SIXM_CEF_BUNDLE`, the zip that
-//! `cargo xtask cef-bundle` made, and is skipped without it, except on CI.
-#![cfg(windows)]
+//! `cargo xtask cef-bundle` made, and is skipped without it, except on CI. What differs between
+//! Windows and Linux is in `cef/`.
+#![cfg(any(windows, target_os = "linux"))]
 
-#[path = "../../../crates/adapters/ui-cef/tests/d3d/mod.rs"]
-mod d3d;
+#[cfg(target_os = "linux")]
+#[path = "cef/linux.rs"]
+mod os;
+#[cfg(windows)]
+#[path = "cef/windows.rs"]
+mod os;
 
 use std::fs;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, UdpSocket};
-use std::os::windows::ffi::OsStringExt as _;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle, RawHandle};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -30,26 +33,14 @@ use sixm_ui::{
 use sixm_ui_cef::launch::BundleLauncher;
 use sixm_ui_cef::wire::{self, FromHelper, PROTOCOL, ToHelper};
 use sixm_ui_cef::{CefBackend, Files, check_install, oldest_version};
-use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
-use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
-use windows_sys::Win32::Security::{
-    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsTokenRestricted,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
-};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
-use windows_sys::Win32::System::Threading::{
-    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-    QueryFullProcessImageNameW, TerminateProcess,
-};
 
 /// How long the runner may take for a step. A first start of CEF there takes seconds.
 const PATIENCE: Duration = Duration::from_secs(90);
-/// The integrity levels of Windows: nothing, low, and that of the programs of a user.
-const UNTRUSTED: u32 = 0;
-const LOW: u32 = 0x1000;
-const MEDIUM: u32 = 0x2000;
+/// The test, which is also the game that another run of it kills.
+const TEST: &str = "the_helper_runs_in_the_sandbox_or_not_at_all";
+
+/// One part of the test, by its name.
+type Part<'a> = (&'static str, Box<dyn Fn() + 'a>);
 
 struct Folder(PathBuf);
 
@@ -103,133 +94,6 @@ impl Files for NoFiles {
     }
 }
 
-/// One process of the helper's program.
-struct Seen {
-    id: u32,
-    /// `--type` of its command line, empty for the browser process.
-    kind: String,
-    integrity: u32,
-    is_restricted: bool,
-}
-
-fn open(access: u32, id: u32) -> Option<OwnedHandle> {
-    // SAFETY: asks for a process by its number.
-    let handle = unsafe { OpenProcess(access, 0, id) };
-    // SAFETY: a new handle that nothing else closes.
-    (handle != 0).then(|| unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) })
-}
-
-fn image(process: &OwnedHandle) -> Option<PathBuf> {
-    let mut text = [0u16; 1024];
-    let mut length = text.len() as u32;
-    // SAFETY: the buffer is as long as `length` says.
-    let found = unsafe {
-        QueryFullProcessImageNameW(
-            process.as_raw_handle() as HANDLE,
-            0,
-            text.as_mut_ptr(),
-            &mut length,
-        )
-    };
-    (found != 0).then(|| std::ffi::OsString::from_wide(&text[..length as usize]).into())
-}
-
-fn command_line(process: &OwnedHandle) -> String {
-    // `ProcessCommandLineInformation`: a `UNICODE_STRING` with its text behind it.
-    let mut buffer = vec![0u64; 8 * 1024];
-    let mut needed = 0;
-    // SAFETY: the buffer is as long as it says, and aligned for what comes.
-    let status = unsafe {
-        NtQueryInformationProcess(
-            process.as_raw_handle() as HANDLE,
-            60,
-            buffer.as_mut_ptr().cast(),
-            (buffer.len() * 8) as u32,
-            &mut needed,
-        )
-    };
-    assert!(status >= 0, "the command line cannot be read: {status:#x}");
-    let length = (buffer[0] & 0xffff) as usize / 2;
-    let start = buffer[1] as usize as *const u16;
-    // SAFETY: the string points into the buffer and has this length.
-    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(start, length) })
-}
-
-/// The integrity level of the token of `process`, and whether it is restricted.
-fn token(process: &OwnedHandle) -> (u32, bool) {
-    let mut token: HANDLE = 0;
-    // SAFETY: an open process.
-    let opened =
-        unsafe { OpenProcessToken(process.as_raw_handle() as HANDLE, TOKEN_QUERY, &mut token) };
-    assert!(opened != 0, "{}", io::Error::last_os_error());
-    // SAFETY: a new handle that nothing else closes.
-    let owned = unsafe { OwnedHandle::from_raw_handle(token as RawHandle) };
-    let mut label = vec![0u64; 32];
-    let mut length = 0;
-    // SAFETY: the buffer is as long as it says, and aligned for a pointer.
-    let read = unsafe {
-        GetTokenInformation(
-            token,
-            TokenIntegrityLevel,
-            label.as_mut_ptr().cast(),
-            (label.len() * 8) as u32,
-            &mut length,
-        )
-    };
-    assert!(read != 0, "{}", io::Error::last_os_error());
-    // SAFETY: the call filled the buffer with this structure, whose SID has at least one part.
-    let level = unsafe {
-        let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
-        let last = u32::from(*GetSidSubAuthorityCount(sid)) - 1;
-        *GetSidSubAuthority(sid, last)
-    };
-    // SAFETY: an open token.
-    let restricted = unsafe { IsTokenRestricted(token) } != 0;
-    drop(owned);
-    (level, restricted)
-}
-
-/// Every process whose program is `program`.
-fn processes(program: &Path) -> Vec<Seen> {
-    // SAFETY: a snapshot of the processes.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    assert!(snapshot != -1, "{}", io::Error::last_os_error());
-    // SAFETY: a new handle that nothing else closes.
-    let owned = unsafe { OwnedHandle::from_raw_handle(snapshot as RawHandle) };
-    // SAFETY: zero is a valid value.
-    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    let mut seen = Vec::new();
-    // SAFETY: the entry has its size.
-    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
-    let program = program.canonicalize().unwrap();
-    while more {
-        let id = entry.th32ProcessID;
-        if let Some(process) = open(PROCESS_QUERY_LIMITED_INFORMATION, id)
-            && image(&process)
-                .and_then(|it| it.canonicalize().ok())
-                .as_ref()
-                == Some(&program)
-        {
-            let command = command_line(&process);
-            let kind = command
-                .split_whitespace()
-                .find_map(|it| it.strip_prefix("--type="));
-            let (integrity, is_restricted) = token(&process);
-            seen.push(Seen {
-                id,
-                kind: kind.unwrap_or_default().to_owned(),
-                integrity,
-                is_restricted,
-            });
-        }
-        // SAFETY: as above.
-        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
-    }
-    drop(owned);
-    seen
-}
-
 /// Looks until `ready` says yes.
 fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
     let end = Instant::now() + PATIENCE;
@@ -245,7 +109,7 @@ fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
 /// Waits until nothing of the last helper runs: the next one has the same folder of files.
 fn gone(program: &Path) {
     wait_for("the end of all processes", || {
-        processes(program).is_empty().then_some(())
+        os::processes(program).is_empty().then_some(())
     });
 }
 
@@ -266,17 +130,9 @@ fn next(backend: &mut CefBackend) -> Vec<UiEvent> {
 
 /// The game's side starts the helper, and the processes of CEF are what ui.md says.
 fn runs_in_the_sandbox(data: &Path, program: &Path) {
-    // A handle of the game that any child would inherit, but for the list of handles.
+    // A handle of the game that any child would inherit, but for what the launcher does.
     let (mut reader, writer) = io::pipe().unwrap();
-    // SAFETY: a handle that is open.
-    let marked = unsafe {
-        SetHandleInformation(
-            writer.as_raw_handle() as HANDLE,
-            HANDLE_FLAG_INHERIT,
-            HANDLE_FLAG_INHERIT,
-        )
-    };
-    assert!(marked != 0, "{}", io::Error::last_os_error());
+    os::inheritable(&writer);
 
     let launcher = BundleLauncher::new(data.to_owned());
     // Time stands still for the backend: the runner may be slow.
@@ -295,38 +151,52 @@ fn runs_in_the_sandbox(data: &Path, program: &Path) {
     let read = was_read.recv_timeout(Duration::from_secs(5));
     assert_eq!(read, Ok(0), "the helper has a handle of the game");
 
-    let seen = wait_for("a renderer and a GPU process", || {
-        let seen = processes(program);
-        let has = |kind: &str| seen.iter().any(|it| it.kind == kind);
-        (has("renderer") && has("gpu-process")).then_some(seen)
+    let seen = wait_for("the processes of CEF", || {
+        let seen = os::processes(program);
+        let has = |kind: &&str| seen.iter().any(|it| it.kind == *kind);
+        os::KINDS.iter().all(has).then_some(seen)
     });
-    for process in &seen {
-        println!(
-            "process {} `{}`: integrity {:#x}, restricted {}",
-            process.id, process.kind, process.integrity, process.is_restricted
-        );
-        match process.kind.as_str() {
-            "renderer" => {
-                assert_eq!(process.integrity, UNTRUSTED);
-                assert!(process.is_restricted);
-            }
-            "gpu-process" => assert!(process.integrity <= LOW),
-            // The browser process is not sandboxed, and the docs say so.
-            "" => assert!(process.integrity >= MEDIUM),
-            _ => {}
-        }
-    }
+    os::check_sandbox(&seen);
 
     // Killed from outside: the game hears of it, and nothing of the helper stays.
     let browser = seen.iter().find(|it| it.kind.is_empty()).unwrap();
-    let handle = open(PROCESS_TERMINATE, browser.id).unwrap();
-    // SAFETY: a process of this test.
-    assert!(unsafe { TerminateProcess(handle.as_raw_handle() as HANDLE, 1) } != 0);
+    os::kill(browser.id);
     let gone = next(&mut backend);
     assert_eq!(gone, [UiEvent::Crashed { page: PageId::HOST }]);
     wait_for("the end of all processes", || {
-        processes(program).is_empty().then_some(())
+        os::processes(program).is_empty().then_some(())
     });
+}
+
+/// The game, for [`ends_with_the_game`]: starts a helper, says so and waits to be killed.
+fn be_the_game(data: PathBuf) {
+    let launcher = BundleLauncher::new(data);
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let mut backend = CefBackend::new(Arc::new(launcher), Arc::new(NoFiles), || Some(0), clock);
+    backend.start(&UiConfig::default(), None).unwrap();
+    next(&mut backend);
+    println!("sixm: the helper runs");
+    // Not for ever, should the one who kills it be gone itself.
+    std::thread::sleep(PATIENCE);
+}
+
+/// A game that is killed leaves nothing of its helper.
+fn ends_with_the_game(data: &Path, program: &Path) {
+    let mut game = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST, "--nocapture"])
+        .env("SIXM_CEF_GAME", data)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let said = BufReader::new(game.stdout.take().unwrap()).lines();
+    let runs = said
+        .map_while(Result::ok)
+        .any(|it| it.contains("sixm: the helper runs"));
+    let has_processes = !os::processes(program).is_empty();
+    game.kill().unwrap();
+    game.wait().unwrap();
+    assert!(runs && has_processes, "the game had no helper");
+    gone(program);
 }
 
 /// What the three kinds of worker try, and tell the page.
@@ -498,6 +368,32 @@ impl Files for Packages {
             ("paint", "app.js") => PAINT,
             // Says so each time it is loaded.
             ("menu", "app.js") => "fetch('/__callback/here', { method: 'POST', body: '1' });",
+            // A ground, and a box on it when its script asks.
+            ("memory", "app.js") => {
+                "document.body.style.background = 'rgb(10, 20, 30)';
+                 addEventListener('message', () => {
+                     const box = document.createElement('div');
+                     Object.assign(box.style, { position: 'fixed', left: '0', top: '0',
+                         width: '50px', height: '50px', background: 'rgb(200, 100, 50)' });
+                     document.body.append(box);
+                 });"
+            }
+            ("whole", "app.js") => {
+                "let n = 0; (function frame() {
+                     document.body.style.background = n++ % 2 ? 'rgb(10, 20, 30)' : 'rgb(30, 20, 10)';
+                     requestAnimationFrame(frame);
+                 })();"
+            }
+            ("part", "app.js") => {
+                "const box = document.createElement('div');
+                 Object.assign(box.style, { position: 'fixed', left: '40px', top: '40px',
+                     width: '200px', height: '50px' });
+                 document.body.append(box);
+                 let n = 0; (function frame() {
+                     box.style.background = n++ % 2 ? 'red' : 'blue';
+                     requestAnimationFrame(frame);
+                 })();"
+            }
             (_, "data.json") => "{}",
             _ => return None,
         };
@@ -726,7 +622,7 @@ fn starts_again_once_the_last_has_ended(data: &Path, program: &Path) {
     start().shutdown().unwrap();
     // Without a look for its processes in between.
     let _second = start();
-    let browsers = processes(program)
+    let browsers = os::processes(program)
         .iter()
         .filter(|it| it.kind.is_empty())
         .count();
@@ -833,97 +729,18 @@ fn takes_input_of_the_focused_page(data: &Path) {
     backend.shutdown().unwrap();
 }
 
-/// What the browser paints reaches a texture that the game's side can open, or the helper says that
-/// it paints on the CPU. Which of the two a runner does, the log says.
-fn paints_into_a_shared_texture(data: &Path) {
-    let launcher = BundleLauncher::new(data.to_owned());
-    let clock = Arc::new(VirtualClock::new(0, 0));
-    let files = Arc::new(Packages::default());
-    let mut backend = CefBackend::new(Arc::new(launcher), files, || Some(0), clock);
-    backend.start(&UiConfig::default(), None).unwrap();
-    next(&mut backend);
-    let page = PageId::new(1);
-    backend.create_page(page, &page_of("paint", &[])).unwrap();
-    wait_for("the page", || {
-        let mut events = Vec::new();
-        backend.drain_events(&mut events).unwrap();
-        events.contains(&UiEvent::PageLoaded { page }).then_some(())
-    });
-    let full = CssRect::new(0.0, 0.0, 1280.0, 720.0);
-    backend.set_visible(page, true, full, 0).unwrap();
-
-    // The same adapter as the helper takes for 0.
-    let gpu = d3d::Gpu::new(0);
-    let mut out = io::stderr();
-    // Looks at each picture until the middle one has this colour. `false`: painted on the CPU.
-    let mut until = |backend: &mut CefBackend, what: &str, is_it: fn([u8; 4]) -> bool| {
-        wait_for(what, || {
-            let mut events = Vec::new();
-            backend.drain_events(&mut events).unwrap();
-            for event in events {
-                match event {
-                    UiEvent::Painted { paint, .. } => {
-                        let (width, height, pixel) = gpu.look(paint.handle);
-                        let number = paint.number;
-                        writeln!(out, "paint {number}: {width}x{height}, BGRA {pixel:?}").unwrap();
-                        backend.release_texture(paint.texture).unwrap();
-                        assert_eq!((width, height), (1280, 720));
-                        if is_it(pixel) {
-                            return Some(true);
-                        }
-                    }
-                    UiEvent::CpuPaintDropped { .. } => {
-                        writeln!(out, "the browser paints on the CPU here").unwrap();
-                        return Some(false);
-                    }
-                    _ => {}
-                }
-            }
-            None
-        })
-    };
-    if until(&mut backend, "a red picture", |[b, _, r, _]| {
-        r > 200 && b < 50
-    }) {
-        backend.send_message(page, b"{}").unwrap();
-        until(&mut backend, "a blue picture", |[b, _, r, _]| {
-            b > 200 && r < 50
-        });
-    }
-    backend.shutdown().unwrap();
-}
-
 /// Asked to run without a sandbox, the helper says why and ends.
 fn refuses_without_the_sandbox(program: &Path) {
-    let (from_helper, their_out) = io::pipe().unwrap();
-    let (their_in, mut to_helper) = io::pipe().unwrap();
-    let handles = [
-        their_in.as_raw_handle() as HANDLE,
-        their_out.as_raw_handle() as HANDLE,
-    ];
-    for handle in handles {
-        // SAFETY: a handle that is open.
-        let marked =
-            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
-        assert!(marked != 0, "{}", io::Error::last_os_error());
-    }
-    let mut helper = Command::new(program)
-        .arg("--no-sandbox")
-        .arg(format!("--sixm-in={}", handles[0]))
-        .arg(format!("--sixm-out={}", handles[1]))
-        .spawn()
-        .unwrap();
-    drop((their_in, their_out));
     let start = ToHelper::Start {
         protocol: PROTOCOL,
         log_severity: 99,
         max_fps: 60,
         adapter: 0,
     };
-    wire::write(&mut to_helper, &start, b"").unwrap();
+    let (mut from_helper, _to_helper, mut helper) =
+        os::helper_by_hand(program, "--no-sandbox", &start);
     let (said, heard) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut from_helper = from_helper;
         while let Ok((message, _)) = wire::read::<FromHelper>(&mut from_helper) {
             let _ = said.send(message);
         }
@@ -940,6 +757,9 @@ fn refuses_without_the_sandbox(program: &Path) {
 
 #[test]
 fn the_helper_runs_in_the_sandbox_or_not_at_all() {
+    if let Some(data) = std::env::var_os("SIXM_CEF_GAME") {
+        return be_the_game(data.into());
+    }
     let zip = std::env::var_os("SIXM_CEF_BUNDLE").filter(|it| !it.is_empty());
     let Some(zip) = zip.map(PathBuf::from) else {
         // `cargo test` hides what a passed test prints: on CI a missing bundle must not pass.
@@ -960,23 +780,41 @@ fn the_helper_runs_in_the_sandbox_or_not_at_all() {
     install(&zip, &data.0);
     let found = check_install(&data.0).unwrap();
     let (data, program) = (&data.0, &found.helper_path);
-    let parts: [(&str, &dyn Fn()); 8] = [
-        ("sandbox", &|| runs_in_the_sandbox(data, program)),
-        ("pages", &|| serves_the_pages_of_resources(data)),
-        ("network", &|| reaches_no_network(data)),
-        ("storage", &|| keeps_nothing_after_the_helper(data, program)),
-        ("input", &|| takes_input_of_the_focused_page(data)),
-        ("paint", &|| paints_into_a_shared_texture(data)),
-        ("again", &|| {
-            starts_again_once_the_last_has_ended(data, program)
-        }),
-        ("no sandbox", &|| refuses_without_the_sandbox(program)),
-    ];
-    // Past the capture of `cargo test`: a passed run says on what it ran, too.
-    let mut out = io::stderr();
-    for adapter in d3d::adapters() {
-        writeln!(out, "adapter: {adapter}").unwrap();
+    // CI runs this once on a system that forbids user namespaces, before it allows them.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("SIXM_CEF_FORBIDDEN").is_some() {
+        return os::is_refused_by_the_system(program);
     }
+    // The part that `os::more_parts` runs again in namespaces of its own.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("SIXM_CEF_NESTED").is_some() {
+        return runs_in_the_sandbox(data, program);
+    }
+    let mut parts: Vec<Part<'_>> = vec![
+        ("sandbox", Box::new(|| runs_in_the_sandbox(data, program))),
+        ("pages", Box::new(|| serves_the_pages_of_resources(data))),
+        ("network", Box::new(|| reaches_no_network(data))),
+        (
+            "storage",
+            Box::new(|| keeps_nothing_after_the_helper(data, program)),
+        ),
+        ("input", Box::new(|| takes_input_of_the_focused_page(data))),
+        (
+            "game killed",
+            Box::new(|| ends_with_the_game(data, program)),
+        ),
+        (
+            "again",
+            Box::new(|| starts_again_once_the_last_has_ended(data, program)),
+        ),
+        (
+            "no sandbox",
+            Box::new(|| refuses_without_the_sandbox(program)),
+        ),
+    ];
+    parts.extend(os::more_parts(data, program));
+    // Past the capture of `cargo test`.
+    let mut out = io::stderr();
     let log = data.join("logs").join("cef.log");
     // Each part runs whatever became of the others: a run on CI should say all it can.
     let mut failed = Vec::new();

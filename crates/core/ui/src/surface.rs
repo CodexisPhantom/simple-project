@@ -61,7 +61,7 @@ pub enum UiNotice {
     /// `ui:unavailable`: no page of any resource is loaded. After `Draining` the next one that is
     /// shown brings them back, after `Failed` nothing does.
     Unavailable(PageId, UiState),
-    /// `ui:unavailable` for good: the browser's sandbox restricts nothing here (ui.md §8).
+    /// `ui:unavailable` for good: there is no sandbox for the browser here (ui.md §8).
     NoSandbox(PageId),
 }
 
@@ -589,7 +589,10 @@ impl UiService {
                 page: PageId::HOST,
                 reason,
             } => {
-                self.no_sandbox |= reason == PageFailure::SandboxNotEnforced;
+                self.no_sandbox |= matches!(
+                    reason,
+                    PageFailure::SandboxNotEnforced | PageFailure::UserNamespacesForbidden
+                );
                 self.fail(&reason.to_string());
             }
             UiEvent::Crashed { page: PageId::HOST } => self.host_crashed(now),

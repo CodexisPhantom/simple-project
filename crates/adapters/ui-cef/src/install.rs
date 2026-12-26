@@ -28,12 +28,25 @@ pub fn oldest_version() -> Version {
 
 const RECEIPT: &str = "version.txt";
 const STATUS: &str = "cef-status.toml";
-/// The program that runs the browser: CEF's `bootstrap.exe` under this name.
-const HELPER: &str = "sixm-ui-helper.exe";
-/// What that program loads from beside it, and what is ours in it.
-const HELPER_CODE: &str = "sixm-ui-helper.dll";
+/// The program that runs the browser: on Windows CEF's `bootstrap.exe` under this name, on Linux ours.
+const HELPER: &str = if cfg!(target_os = "linux") {
+    "sixm-ui-helper"
+} else {
+    "sixm-ui-helper.exe"
+};
 /// The library, which is loaded by its full path only.
-const LIBRARY: &str = "libcef.dll";
+const LIBRARY: &str = if cfg!(target_os = "linux") {
+    "libcef.so"
+} else {
+    "libcef.dll"
+};
+/// What has to be in a bundle, to be loaded or run.
+const RUN: &[&str] = if cfg!(target_os = "linux") {
+    &[LIBRARY, HELPER]
+} else {
+    // The last is what the program loads from beside it, and what is ours in it.
+    &[LIBRARY, HELPER, "sixm-ui-helper.dll"]
+};
 /// With this beside it `bootstrap.exe` downloads and updates CEF by itself, which is the launcher's job
 /// alone.
 const INSTALLER: &str = "installer.json";
@@ -174,7 +187,7 @@ fn inspect(root: &Path, version: &str) -> std::result::Result<(), Refusal> {
     {
         return refuse("corrupt", found, RECEIPT);
     }
-    let mut unlisted = vec![LIBRARY, HELPER, HELPER_CODE];
+    let mut unlisted = RUN.to_vec();
     for needed in &unlisted {
         if !root.join(needed).is_file() {
             return refuse("missing", found, needed);

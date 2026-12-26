@@ -59,32 +59,50 @@ jobs:
       # CEF for the one test that starts the real browser (data/cef.toml). The build itself downloads
       # nothing. Only `dev` saves the cache.
       - name: Restore CEF
-        if: runner.os == 'Windows'
         id: cef
         uses: actions/cache/restore@v4
         with:
           path: cef
-          key: cef-${{ hashFiles('data/cef.toml') }}
+          key: cef-${{ runner.os }}-${{ hashFiles('data/cef.toml') }}
       - name: Download CEF
-        if: runner.os == 'Windows' && steps.cef.outputs.cache-hit != 'true'
+        if: steps.cef.outputs.cache-hit != 'true'
         shell: bash
         run: ops/fetch-cef.sh cef
       - name: Save CEF
-        if: runner.os == 'Windows' && steps.cef.outputs.cache-hit != 'true' && github.ref == 'refs/heads/dev'
+        if: steps.cef.outputs.cache-hit != 'true' && github.ref == 'refs/heads/dev'
         uses: actions/cache/save@v4
         with:
           path: cef
-          key: cef-${{ hashFiles('data/cef.toml') }}
+          key: cef-${{ runner.os }}-${{ hashFiles('data/cef.toml') }}
+      - name: System libraries of CEF
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+            libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 \
+            libcairo2 libasound2t64 libatspi2.0-0t64
       - name: Pack the browser bundle
-        if: runner.os == 'Windows'
         shell: bash
         run: |
-          cargo run --package xtask --profile ci --locked -- cef-bundle cef target/ci/sixm_ui_helper.dll bundle
+          helper=${{ runner.os == 'Windows' && 'sixm_ui_helper.dll' || 'sixm-ui-helper-linux' }}
+          cargo run --package xtask --profile ci --locked -- cef-bundle cef "target/ci/$helper" bundle
           mv bundle/sixm-cef-*.zip bundle/sixm-cef.zip
+      # Chromium's sandbox needs user namespaces, which Ubuntu 24.04 keeps from programs without an
+      # AppArmor profile. With that limit on, the helper has to refuse to start and say why. The tests
+      # below then need it lifted: this job only, on a machine that is thrown away afterwards.
+      - name: The helper refuses where user namespaces are forbidden
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          cargo test --package sixm-ui-helper --profile ci --locked --test cef
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        env:
+          SIXM_CEF_BUNDLE: ${{ github.workspace }}/bundle/sixm-cef.zip
+          SIXM_CEF_FORBIDDEN: "1"
       - name: Test
         run: cargo test --workspace --profile ci --locked
         env:
-          SIXM_CEF_BUNDLE: ${{ runner.os == 'Windows' && format('{0}/bundle/sixm-cef.zip', github.workspace) || '' }}
+          SIXM_CEF_BUNDLE: ${{ github.workspace }}/bundle/sixm-cef.zip
       # The client DLL links the crate without this feature, and that is how the steps above build it.
       - name: Clippy of the launcher side of the layers
         run: cargo clippy --package sixm-layers --features install --all-targets --profile ci --locked -- -D warnings
