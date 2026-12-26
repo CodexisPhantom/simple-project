@@ -1,12 +1,11 @@
 // The texts link to each other and to files of the repository with relative paths, which work on GitHub.
-// Docusaurus follows the links between the pages it renders. A link to any other file of the repository becomes
-// its address on GitHub here, and a link to a file that is not there stops the build.
+// Here a link to another page becomes its address on the site, a link to any other file of the repository
+// becomes its address on GitHub, and a link to a file that is not there stops the build.
 import fs from 'node:fs';
 import path from 'node:path';
+import {PAGE, route} from './pages.mjs';
 
-const PAGE = /^docs\/(guide|api|legal)\/(?!.*\/examples\/).*\.md$/;
-
-export default function repoLinks({root, repository}) {
+export default function repoLinks({root, repository, base}) {
   return (tree, file) => {
     const visit = (node) => {
       if (node.type === 'link' || node.type === 'definition') {
@@ -27,7 +26,8 @@ export default function repoLinks({root, repository}) {
     if (!stats || inside.startsWith('..')) {
       throw new Error(`${path.relative(root, from)}: no file at the link ${url}`);
     }
-    if (stats.isFile() && PAGE.test(inside)) return url;
+    // The anchor of a page is checked on the built site (check-links.mjs).
+    if (stats.isFile() && PAGE.test(inside)) return `${base}${route(inside.slice('docs/'.length))}/${anchor}`;
     // shortcut: the anchor of a link into another file of the repository is not checked. Check it here
     // if such links break.
     return `${repository}/${stats.isDirectory() ? 'tree' : 'blob'}/dev/${inside}${anchor}`;

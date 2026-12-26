@@ -14,15 +14,15 @@ const run = (...children) => {
 
 test('an alert of GitHub becomes a box, without its marker', () => {
   const [box] = run({type: 'blockquote', children: [paragraph(text('[!WARNING]\nCare.'))]});
-  assert.equal(box.name, 'admonition');
-  assert.equal(box.attributes[0].value, 'warning');
-  assert.equal(box.children[0].children[0].value, 'Care.');
+  assert.equal(box.data.hName, 'aside');
+  assert.deepEqual(box.data.hProperties.className, ['starlight-aside', 'starlight-aside--caution']);
+  assert.equal(box.children[1].children[0].children[0].value, 'Care.');
 });
 
 test('an alert whose first line is bold keeps the bold text', () => {
   const bolded = {type: 'strong', children: [text('Not tried in the game.')]};
   const [box] = run({type: 'blockquote', children: [paragraph(text('[!NOTE]\n'), bolded)]});
-  assert.deepEqual(box.children[0].children, [bolded]);
+  assert.deepEqual(box.children[1].children[0].children, [bolded]);
 });
 
 test('a quote without a marker stays a quote', () => {
@@ -30,11 +30,12 @@ test('a quote without a marker stays a quote', () => {
   assert.equal(quote.type, 'blockquote');
 });
 
-test('two systems in a row become tabs', () => {
+test('two systems in a row become tabs, the first chosen', () => {
   const nodes = run(bold('Linux'), code('a'), bold('Windows'), code('b'), paragraph(text('after')));
   assert.equal(nodes.length, 2);
-  assert.equal(nodes[0].name, 'Tabs');
-  assert.deepEqual(nodes[0].children.map((it) => it.attributes[0].value), ['linux', 'windows']);
+  const [choice, ...panels] = nodes[0].children;
+  assert.deepEqual(choice.children.slice(1).map((it) => it.children[0].data.hProperties.checked), [true, false]);
+  assert.deepEqual(panels.map((it) => it.data.hProperties['data-system']), ['linux', 'windows']);
 });
 
 test('one system alone stays as it is', () => {

@@ -8,12 +8,13 @@ const page = path.join(root, 'docs/guide/resource-developer-guide.md');
 
 function rewritten(url) {
   const tree = {type: 'root', children: [{type: 'link', url, children: []}]};
-  repoLinks({root, repository: 'https://example.net/r'})(tree, {path: page});
+  repoLinks({root, repository: 'https://example.net/r', base: '/b/'})(tree, {path: page});
   return tree.children[0].url;
 }
 
-test('links between pages stay, links to other files of the repository go to GitHub', () => {
-  assert.equal(rewritten('../api/README.md'), '../api/README.md');
+test('links between pages become addresses of the site, links to other files go to GitHub', () => {
+  assert.equal(rewritten('../api/README.md'), '/b/api/');
+  assert.equal(rewritten('resources/scripts.md#threads'), '/b/guide/resources/scripts/#threads');
   assert.equal(rewritten('#8-tests'), '#8-tests');
   assert.equal(rewritten('https://luau.org'), 'https://luau.org');
   assert.equal(rewritten('../plan/ui.md#7'), 'https://example.net/r/blob/dev/docs/plan/ui.md#7');
