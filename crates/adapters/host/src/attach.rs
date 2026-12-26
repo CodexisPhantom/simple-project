@@ -345,7 +345,12 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
     }
 
     let image = discovered.base as usize..discovered.base as usize + discovered.size;
-    let ticks = start_tick(natives, &build_data, image, guard.registry())
+    let pause_menu = build_data
+        .pause_menu_save
+        .as_deref()
+        .and_then(|pattern| parsed_image.find(pattern))
+        .map(|at| discovered.base as usize + at);
+    let ticks = start_tick(natives, pause_menu, &build_data, image, guard.registry())
         .inspect_err(|error| tracing::error!(%error, "no tick"))
         .ok();
 
@@ -394,6 +399,7 @@ fn run_worker(module: windows_sys::Win32::Foundation::HMODULE) -> Result<()> {
 /// Detours the carrier. From now on there is a turn on the script thread of the game in every frame.
 fn start_tick(
     mut natives: sixm_gta6::Natives,
+    pause_menu: Option<usize>,
     build: &sixm_gta6::BuildData,
     image: Range<usize>,
     registry: &Registry,
@@ -403,6 +409,8 @@ fn start_tick(
     // SAFETY: the scan found the code of this native in the image of the game.
     let trampoline = unsafe { tick::install(natives.carrier.address) }?;
     natives.skip_detour(trampoline);
+    // SAFETY: the scan and the pattern found this code in the image of the game.
+    let saves = unsafe { crate::saves::hold_saves(&natives, pause_menu) };
     let metrics = SpawnMetrics::register(registry)?;
     let cost = Arc::new(FrameCost::register(registry, Arc::new(SystemClock))?);
     present::measure_presents(cost.clone());
@@ -418,7 +426,8 @@ fn start_tick(
         Invoker::new(Running, natives, &build.invoker),
         spawner,
         host,
-    );
+    )
+    .with_saves(saves);
     let work = GameWork::new(game, registry, build);
     let budget = Duration::from_micros(build.invoker.call_budget_us);
     let ticker = Ticker::new(

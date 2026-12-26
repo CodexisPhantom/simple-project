@@ -18,7 +18,11 @@ a change goes there. For *why* something is as it is, each page links to the des
 
 | You want to | Read |
 |---|---|
-| make and run your first resource | [Getting started](resources/getting-started.md) |
+| build the tools and set up your editor | [Getting started](resources/getting-started.md) |
+| make your first resource, step by step | [Your first resource](resources/first-resource.md) |
+| understand the server and client side before you write | [How resources work](resources/how-resources-work.md) |
+| know what differs from FiveM | [Coming from FiveM](resources/coming-from-fivem.md) |
+| copy a short script for a common job | [Cookbook](resources/cookbook.md) |
 | say what your resource is and has | [The manifest](resources/manifest.md) |
 | write scripts, threads and handle errors | [Scripts](resources/scripts.md) |
 | make client and server talk, add commands | [Events, exports and commands](resources/events.md) |

@@ -121,6 +121,10 @@ jobs:
         run: cargo run --package sixm-cli --profile ci --locked -- test docs/guide/examples/phone
       - name: Tests of the example resource tour
         run: cargo run --package sixm-cli --profile ci --locked -- test docs/guide/examples/tour
+      - name: Tests of the example resource hello
+        run: cargo run --package sixm-cli --profile ci --locked -- test docs/guide/examples/hello
+      - name: Tests of the example resource cookbook
+        run: cargo run --package sixm-cli --profile ci --locked -- test docs/guide/examples/cookbook
       # `sixm test` and the bot stand in for the game on machines without a display.
       - name: No CEF without the game
         shell: bash

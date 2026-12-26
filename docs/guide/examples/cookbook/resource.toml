@@ -1,0 +1,45 @@
+manifest_version = 1
+name = "cookbook"
+version = "0.1.0"
+description = "Short scripts, one file for each"
+
+client_scripts = ["client/main.lua"]
+server_scripts = [
+    "server/online.lua",
+    "server/answer.lua",
+    "server/counter.lua",
+    "server/announce.lua",
+    "server/shared_value.lua",
+    "server/kick.lua",
+    "server/others.lua",
+    "server/joins.lua",
+]
+
+capabilities = [
+    "kvp.read", "kvp.write", "net.trigger", "players.admin", "players.read",
+    "statebag.read", "statebag.write",
+]
+
+[[events]]
+name = "cookbook:notice"
+direction = "server_to_client"
+fields = { text = "string:1..200" }
+
+[[commands]]
+name = "online"
+
+[[commands]]
+name = "roll"
+
+[[commands]]
+name = "visit"
+
+[[commands]]
+name = "motd"
+restricted = true
+args = { text = "string:1..200" }
+
+[[commands]]
+name = "boot"
+restricted = true
+args = { who = "player", reason = "string:1..200" }
