@@ -264,6 +264,10 @@ unsafe extern "C" fn run_program(
         (program, BorrowedFd::borrow_raw(run.input))
     };
     assert_eq!(run.argc, 1);
+    // Under an emulator `spawn` does not say that there is no such program.
+    if !Path::new(OsStr::from_bytes(program.to_bytes())).exists() {
+        return 2; // ENOENT
+    }
     let input = input.try_clone_to_owned().expect("an input");
     let spawned = Command::new(OsStr::from_bytes(program.to_bytes()))
         .stdin(Stdio::from(input))
