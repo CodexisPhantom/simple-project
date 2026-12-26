@@ -19,7 +19,10 @@ use sixm_host::pengvin::{ABI_VERSION, HostApi, LIBRARY, LOG_ERROR, MemoryApi, Mo
 use sixm_layers::status::{self, Phase, Status};
 
 /// The committed build data, whose natives the game of the test has.
-const BUILD: &str = include_str!("../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
+const BUILD: &str = concat!(
+    include_str!("../../../data/builds/1794606036-7e4cf638cd8febe3.toml"),
+    include_str!("../../../data/builds/1794606036-7e4cf638cd8febe3.models.toml"),
+);
 /// Names the scenario a process of its own is to play.
 const SCENARIO: &str = "SIXM_TEST_SCENARIO";
 

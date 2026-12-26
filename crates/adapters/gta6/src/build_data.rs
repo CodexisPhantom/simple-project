@@ -22,8 +22,11 @@ pub const TO_MEASURE: &str = "to measure";
 const SEAT_NAMES: [&str; 4] = ["driver", "front_right", "rear_left", "rear_right"];
 /// Largest type record there is room for.
 pub(crate) const MAX_TYPE_RECORD: usize = 256;
-const EMBEDDED_BUILD_RAW: &str =
-    include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
+/// The build file and, after its last table, the `[models]` file.
+pub(crate) const EMBEDDED_BUILD_RAW: &str = concat!(
+    include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml"),
+    include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.models.toml"),
+);
 
 /// `[identity]` values from the mapped image (currently provisional reference values pending
 /// in-game verification).

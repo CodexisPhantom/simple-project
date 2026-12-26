@@ -5,7 +5,7 @@ use crate::config::Gta6Config;
 use crate::error::Error;
 use crate::identity::BuildId;
 
-const RAW: &str = include_str!("../../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
+use crate::test_support::RAW;
 
 #[test]
 fn parses_1021_file() {
@@ -46,7 +46,10 @@ fn parses_1021_file() {
 fn to_measure_is_allowed_in_limits_models_identity() {
     let data = BuildData::parse(RAW).expect("the committed file");
     assert_eq!(data.limits.max_remote_peds, None);
-    assert_eq!(data.models["police"], None);
+    assert!(
+        !data.models.contains_key("police"),
+        "no model has that name"
+    );
     assert!(!data.slots.contains_key(&Slot::StoryTriggers));
     assert!(!data.slots.contains_key(&Slot::Autosave));
 
@@ -57,8 +60,8 @@ fn to_measure_is_allowed_in_limits_models_identity() {
             1,
         )
         .replacen(
-            "police = \"to measure\"",
-            "police = \"0x39DA2C754E5F0A12\"",
+            "brigade = \"0x813B4B530E463889\"",
+            "brigade = \"to measure\"",
             1,
         )
         .replacen("0 = \"0x614A1F91\"", "0 = \"to measure\"", 1)
@@ -69,7 +72,7 @@ fn to_measure_is_allowed_in_limits_models_identity() {
         );
     let data = BuildData::parse(&raw).expect("measured");
     assert_eq!(data.limits.max_remote_peds, Some(40));
-    assert_eq!(data.models["police"], Some(0x39da_2c75_4e5f_0a12));
+    assert_eq!(data.models["brigade"], None);
     assert_eq!(data.weather[&0], None);
     let autosave = &data.slots[&Slot::Autosave][0];
     assert_eq!(autosave.native, "DELETE_ENTITY");
@@ -367,5 +370,57 @@ fn rejects_type_records_that_cannot_be_read() {
         let raw = replace_field(&raw, "type_hash_offset", &(hash as i64).to_string());
         let error = BuildData::parse(&raw).expect_err("no such record");
         assert!(error.to_string().contains("program.type_"), "{error}");
+    }
+}
+
+/// The low half of MurmurHash3 x64_128, seed 0: how the game names a model (ViceHook f1c765b7,
+/// docs/SPAWNING.md).
+fn model_key(name: &str) -> u64 {
+    const C1: u64 = 0x87c3_7b91_1142_53d5;
+    const C2: u64 = 0x4cf5_ad43_2745_937f;
+    let mix1 = |k: u64| k.wrapping_mul(C1).rotate_left(31).wrapping_mul(C2);
+    let mix2 = |k: u64| k.wrapping_mul(C2).rotate_left(33).wrapping_mul(C1);
+    let avalanche = |mut k: u64| {
+        k = (k ^ (k >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+        k = (k ^ (k >> 33)).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        k ^ (k >> 33)
+    };
+    // Little-endian, the missing bytes of the end as zero.
+    let word = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .rev()
+            .fold(0, |word, &byte| word << 8 | u64::from(byte))
+    };
+
+    let (mut h1, mut h2) = (0_u64, 0_u64);
+    let (blocks, tail) = name.as_bytes().as_chunks::<16>();
+    for block in blocks {
+        h1 ^= mix1(word(&block[..8]));
+        h1 = h1.rotate_left(27).wrapping_add(h2);
+        h1 = h1.wrapping_mul(5).wrapping_add(0x52dc_e729);
+        h2 ^= mix2(word(&block[8..]));
+        h2 = h2.rotate_left(31).wrapping_add(h1);
+        h2 = h2.wrapping_mul(5).wrapping_add(0x3849_5ab5);
+    }
+    let (low, high) = tail.split_at(tail.len().min(8));
+    h1 ^= mix1(word(low)) ^ name.len() as u64;
+    h2 ^= mix2(word(high)) ^ name.len() as u64;
+    h1 = h1.wrapping_add(h2);
+    h2 = h2.wrapping_add(h1);
+    avalanche(h1).wrapping_add(avalanche(h2))
+}
+
+#[test]
+fn every_model_key_is_the_one_of_its_name() {
+    let data = BuildData::parse(RAW).expect("the committed file");
+    assert_eq!(data.models.len(), 2_548);
+    for (name, key) in &data.models {
+        // The one name of SixM's own.
+        let of_the_game = match name.as_str() {
+            "player_ped" => "player_story000_00",
+            name => name,
+        };
+        assert_eq!(*key, Some(model_key(of_the_game)), "{name}");
     }
 }

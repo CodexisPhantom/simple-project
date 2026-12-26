@@ -395,15 +395,13 @@ fn seeded_world(
     metrics: &Registry,
 ) -> Result<(World, Players), Box<dyn std::error::Error>> {
     let net = &sections.net;
-    let (models, seats) = match &net.build_data {
-        Some(file) => {
-            let file = config.with_file_name(file);
-            spawns::load_models(&file)
-                .and_then(|models| Ok((models, spawns::load_seats(&file)?)))
-                .map_err(|error| format!("[net] build_data: {error}"))?
-        }
-        None => (Vec::new(), None),
-    };
+    let file = net.build_data.as_ref().map(|it| config.with_file_name(it));
+    let (models, seats) = spawns::load_models(file.as_deref())
+        .and_then(|models| {
+            let seats = file.as_deref().map(spawns::load_seats).transpose()?;
+            Ok((models, seats.flatten()))
+        })
+        .map_err(|error| format!("[net] build_data: {error}"))?;
     let ped = models.iter().find(|(name, _)| name == PLAYER_PED);
     let mut players = net.players_config(ped.map_or(0, |(_, id)| *id));
     if let Some(offsets) = seats {

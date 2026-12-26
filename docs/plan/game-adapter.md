@@ -381,9 +381,9 @@ type_record_size = 136                # one record
 type_hash_offset = 16                 # record +0x10
 tls_slot_max = 128                    # slots probed 0..127
 
-[models]                              # 64-bit model keys, never truncated (gotcha 12)
-sultan = "0x17E47FD641C94862"         # low half of MurmurHash3 x64_128, seed 0, of the lowercase name
-police = "to measure"
+[models]                              # 64-bit model keys, never truncated (gotcha 12); in the real tree
+sultan = "0x17E47FD641C94862"         # a file of its own, <build-id>.models.toml, with every vehicle and person:
+brigade = "0x813B4B530E463889"        # low half of MurmurHash3 x64_128, seed 0, of the lowercase name
 player_ped = "0x6B13B6B43F959856"     # default remote-ped model named by EntitySpawned: player_story000_00
 
 [seats]                               # metres right, forward, up from the vehicle origin, e.g. [-0.4, 0.2, 0.3];

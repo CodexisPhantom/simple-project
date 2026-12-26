@@ -95,14 +95,16 @@ The network and the game world. The defaults are meant to be kept unless you hav
 | `n_vehicle` | number | `16` | other vehicles a player is told about at most | lower saves bandwidth |
 | `budget_bytes_per_s` | bytes per second | `20480` | what one player is sent about positions; above it, less is sent about what is far | lower for a small upload |
 | `spawn_position` | three numbers, in metres | `[0.0, 0.0, 0.0]` | where new players appear | to choose a place on your map |
-| `build_data` | path, from the folder of this file | none | a build data file whose `[models]` may be created | to let the server create vehicles and people |
-| `allowed_models` | list of model names | all of the build data | the only models that may be created | to limit what resources create |
+| `build_data` | path, from the folder of this file | none | a build data file whose `[models]` add to those the server knows, and whose `[seats]` it uses | for a model of your own or measured seats |
+| `allowed_models` | list of model names | every model the server knows | the only models that may be created | to limit what resources create |
 | `allow_client_create` | `true` or `false` | `false` | whether a player's game may ask for new vehicles or people | only if a resource of yours needs it |
 | `max_vehicles_per_bucket` | number | `256` | vehicles in one routing bucket, a separate copy of the world | rarely |
 | `max_server_peds_per_bucket` | number | `128` | people in one routing bucket, not counting players | rarely |
 
-The build data that comes with the sources has no model numbers yet. So the server cannot create vehicles or people
-today, neither from `[[spawn]]` nor from a resource.
+The server knows the vehicles and people of game build 1.0.2.1 by name, without a file:
+`data/builds/1794606036-7e4cf638cd8febe3.models.toml` in the sources lists them, `sultan` and `brigade` (a police
+car) among them. The names come from [ViceHook](https://github.com/0x000NULL/vicehook). Nobody has seen them made
+with SixM yet.
 
 ## [services]
 
@@ -129,12 +131,12 @@ The weathers: 0 sunny, 1 clear, 2 high pressure, 3 mixed, 4 fog, 5 heavy fog, 6 
 
 ## [[spawn]]
 
-Each `[[spawn]]` entry puts one vehicle or person into the world at the start. It needs `[net] build_data`.
+Each `[[spawn]]` entry puts one vehicle or person into the world at the start. The server makes it at its start.
 
 | Setting | Type | Default | What it does |
 |---|---|---|---|
 | `kind` | `"ped"` or `"vehicle"` | needed | a person or a vehicle |
-| `model` | name from `[models]` of the build data | needed | what it looks like |
+| `model` | name of a model, see `build_data` above | needed | what it looks like |
 | `position` | three numbers, in metres | needed | where it is |
 | `heading_deg` | degrees | `0.0` | where it looks |
 | `bucket` | number | `0` | its routing bucket |

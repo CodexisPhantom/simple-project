@@ -225,7 +225,7 @@ impl Natives {
 mod tests {
     use super::*;
 
-    const RAW: &str = include_str!("../../../../data/builds/1794606036-7e4cf638cd8febe3.toml");
+    use crate::test_support::RAW;
 
     /// The committed data, for an image that has only what it names.
     fn data() -> BuildData {
