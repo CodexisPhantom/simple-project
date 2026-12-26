@@ -552,7 +552,7 @@ fn launch(age: Duration) -> LaunchRequest {
 
 const OLD_TICKET: Duration = Duration::from_secs(60);
 
-fn waits_for(what: &str, is_done: impl Fn() -> bool) {
+fn waits_for(what: &str, mut is_done: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
     while !is_done() {
         assert!(Instant::now() < end, "{what} takes too long");

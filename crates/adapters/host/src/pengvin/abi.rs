@@ -166,11 +166,16 @@ mod tests {
                 offset_of!(HostApi, ctx),
                 offset_of!(HostApi, log),
                 offset_of!(HostApi, memory),
+            ),
+            (0, 4, 8, 16, 20, 24, 40, 56, 64, 248)
+        );
+        assert_eq!(
+            (
                 offset_of!(HostApi, mod_dir),
                 offset_of!(HostApi, programs),
                 size_of::<HostApi>(),
             ),
-            (0, 4, 8, 16, 20, 24, 40, 56, 64, 248, 704, 1200, 1216)
+            (704, 1200, 1216)
         );
         assert_eq!(
             (
