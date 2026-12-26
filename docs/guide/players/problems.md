@@ -24,6 +24,8 @@ send it to somebody who helps you. This page lists the messages.
 | SixM is not installed in this layer | `sixm-client.dll` is not in the mods folder. With PengVIn, the mod in the folder `sixm` is not there. | Press **Install** on Home, or copy the file into the folder shown. |
 | (your layer) is still running | A second game cannot start, and files cannot be replaced, while it runs. | Close it, then try again. |
 | Another copy of SixM is in the way | The layer would load an older copy first. | Remove that copy in [Diagnostics](reports.md). |
+| Your saves were not copied | The launcher did not find the saves of the game, or could not copy them. The reason is shown. | Try again. **Start anyway** plays without a new [copy](settings.md#saves). |
+| The saves were not put back | The game runs, or the folder could not be written. | Close the game, then try again. |
 | Mods are switched off | A system variable tells the layer to load no mods. | Remove the variable that is named, and start the launcher again. **Start anyway** runs the game without SixM. |
 | The mods folder cannot be written | The system does not let the launcher write there. | Check who may write to the folder. |
 | (your layer) did not start | The system could not run the program. | Start the layer once by hand and read what it says. |

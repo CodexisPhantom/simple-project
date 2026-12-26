@@ -76,6 +76,7 @@ fn fill(app: &App) {
         root: r"D:\Games\larp-amd-4.7.4".into(),
         mods_folder: r"C:\Users\ana\AppData\Local\larp\mods".into(),
         source: "".into(),
+        keeps_no_copies: true,
     });
     app.set_last(place("play.vicebeach.net", true));
     app.set_favorites(list(vec![
@@ -527,6 +528,7 @@ fn every_screen_can_be_drawn() {
     app.set_waits(Waits {
         folder: true,
         copies: true,
+        saves: true,
         report: true,
         sending: true,
         writing: false,

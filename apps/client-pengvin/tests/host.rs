@@ -3,20 +3,26 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 use std::collections::BTreeSet;
-use std::ffi::c_void;
+use std::ffi::{CStr, OsStr, c_void};
+use std::os::fd::{BorrowedFd, IntoRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use libloading::{Library, Symbol};
 use sixm_game_api::Vec3;
 use sixm_gta6::cell::{float, vector};
 use sixm_gta6::{BuildData, BuildId, Image};
-use sixm_host::pengvin::{ABI_VERSION, HostApi, LIBRARY, LOG_ERROR, MemoryApi, ModCallbacks, Utf8};
-use sixm_layers::status::{self, Phase, Status};
+use sixm_host::pengvin::{
+    ABI_VERSION, HELPER, HostApi, LIBRARY, LOG_ERROR, MemoryApi, ModCallbacks, PROGRAM_NETWORK,
+    ProgramRun, ProgramStarted, ProgramsApi, Utf8,
+};
+use sixm_layers::status::{self, Phase, ServerState, Status};
+use sixm_layers::{Channel, ConnectOrigin, LaunchRequest, Ticket, handoff};
 
 /// The committed build data, whose natives the game of the test has.
 const BUILD: &str = concat!(
@@ -34,6 +40,8 @@ const DEBUG_DIRECTORY: usize = 0x5800;
 const CODEVIEW: usize = 0x5900;
 const FUNCTIONS: usize = 0x6000;
 
+/// The programs the mod had started, and the flags of each.
+static PROGRAMS: Mutex<Vec<(Child, u32)>> = Mutex::new(Vec::new());
 /// Where the fake game is mapped.
 static BASE: AtomicUsize = AtomicUsize::new(0);
 /// What the mod told the log of PengVIn.
@@ -241,6 +249,45 @@ extern "C" fn win32_tid() -> u32 {
     7
 }
 
+/// `programs.run` of PengVIn, as far as SixM goes: a program with `input` as its input, whose
+/// errors the caller reads.
+unsafe extern "C" fn run_program(
+    _: usize,
+    run: *const ProgramRun,
+    started: *mut ProgramStarted,
+) -> i32 {
+    // SAFETY: the mod gives a `run` that lives for the call, and a `started` to write to.
+    let (run, started) = unsafe { (&*run, &mut *started) };
+    // SAFETY: `argv` has `argc` texts, the program first, and the input is open for the call.
+    let (program, input) = unsafe {
+        let program = CStr::from_ptr(*run.argv);
+        (program, BorrowedFd::borrow_raw(run.input))
+    };
+    assert_eq!(run.argc, 1);
+    // Under an emulator `spawn` does not say that there is no such program.
+    if !Path::new(OsStr::from_bytes(program.to_bytes())).exists() {
+        return 2; // ENOENT
+    }
+    let input = input.try_clone_to_owned().expect("an input");
+    let spawned = Command::new(OsStr::from_bytes(program.to_bytes()))
+        .stdin(Stdio::from(input))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => return error.raw_os_error().expect("an errno"),
+    };
+    started.pid = child.id();
+    started.output = child.stdout.take().expect("piped").into_raw_fd();
+    started.errors = child.stderr.take().expect("piped").into_raw_fd();
+    PROGRAMS
+        .lock()
+        .expect("not poisoned")
+        .push((child, run.flags));
+    0
+}
+
 unsafe extern "C" fn say(_: usize, level: u8, message: Utf8) {
     // SAFETY: the mod gives a text that lives for the call.
     let message = unsafe { message.text() };
@@ -283,6 +330,11 @@ fn load(folder: &Path, abi_version: u32) -> Mod {
         },
         unused_after_memory: [0; 50],
         mod_dir: Utf8::new(mod_dir),
+        unused_before_programs: [0; 60],
+        programs: ProgramsApi {
+            ctx: 0,
+            run: run_program,
+        },
     }));
     let _ = HOST.set(std::ptr::from_ref(table) as usize);
     let mut callbacks = ModCallbacks {
@@ -314,21 +366,29 @@ fn alone(name: &str, env: &[(&str, &str)], scenario: fn(&Path)) {
         return scenario(&state.join("sixm"));
     }
     let folder = std::env::temp_dir().join(format!("sixm-pengvin-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(folder.join("builds")).expect("a folder");
-    let ran = Command::new(std::env::current_exe().expect("this test"))
-        .args(["--exact", name, "--nocapture"])
-        .env(SCENARIO, name)
-        .env("XDG_STATE_HOME", &folder)
-        .env("SIXM_BUILD_DATA", folder.join("builds"))
-        .env("SIXM_LOG", "debug")
-        .env_remove("LOCALAPPDATA")
-        .env_remove("SIXM_LOG_DIR")
-        .envs(env.iter().copied())
+    let ran = self::scenario(name, &folder, env)
         .status()
         .expect("this test runs again");
     assert!(ran.success(), "{name}: {ran}");
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// This test once more, to play the scenario `name` with its files in `folder`.
+fn scenario(name: &str, folder: &Path, env: &[(&str, &str)]) -> Command {
+    let _ = std::fs::remove_dir_all(folder);
+    std::fs::create_dir_all(folder.join("builds")).expect("a folder");
+    let mut command = Command::new(std::env::current_exe().expect("this test"));
+    command
+        .args(["--exact", name, "--nocapture"])
+        .env(SCENARIO, name)
+        .env("XDG_STATE_HOME", folder)
+        .env("SIXM_BUILD_DATA", folder.join("builds"))
+        .env("SIXM_LOG", "debug")
+        .env_remove("LOCALAPPDATA")
+        .env_remove("SIXM_LOG_DIR")
+        .env_remove("SIXM_LAUNCH")
+        .envs(env.iter().copied());
+    command
 }
 
 /// The game of the test, with build data for it if `is_known`.
@@ -462,11 +522,205 @@ fn a_panic_stays_ours_and_stops_the_client() {
     });
 }
 
+/// Puts the built helper beside the library, as the launcher does.
+fn install_helper(folder: &Path) {
+    let exe = std::env::current_exe().expect("this test");
+    let built = exe
+        .parent()
+        .and_then(Path::parent)
+        .expect("the target folder");
+    let built = built.join(HELPER);
+    assert!(built.is_file(), "build sixm-net-helper first: {built:?}");
+    std::fs::create_dir_all(folder).expect("a folder");
+    std::fs::copy(built, folder.join(HELPER)).expect("copied");
+}
+
+/// The launch of a server, written `age` ago. Its ticket is too old after a minute, so that the
+/// helper waits for another one, and nothing goes on the network.
+fn launch(age: Duration) -> LaunchRequest {
+    let target = "127.0.0.1:9".parse().expect("address");
+    let version = semver::Version::new(0, 1, 0);
+    let written = SystemTime::now() - age;
+    let mut request = LaunchRequest::new(
+        target,
+        ConnectOrigin::Field,
+        Channel::Stable,
+        version,
+        written,
+    );
+    request.ticket = Some(Ticket([1; _]));
+    let dir = sixm_telemetry::paths::launch_dir();
+    handoff::write_pending(&request, &dir).expect("launch file");
+    request
+}
+
+const OLD_TICKET: Duration = Duration::from_secs(60);
+
+fn waits_for(what: &str, mut is_done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !is_done() {
+        assert!(Instant::now() < end, "{what} takes too long");
+        sleep(Duration::from_millis(10));
+    }
+}
+
+fn code(root: &Path) -> Option<String> {
+    status(root).last_error.map(|it| it.code)
+}
+
+/// Loads the mod with a launch whose server it is waiting for, through its helper.
+fn joining(root: &Path) -> Mod {
+    game(root, true);
+    install_helper(root);
+    let request = launch(OLD_TICKET);
+    let client = load(root, ABI_VERSION);
+    assert!(client.accepted, "{:?}", said(LOG_ERROR));
+    status(root)
+        .check_launch(request.nonce)
+        .expect("this launch");
+    assert!(PROGRAMS.lock().expect("not poisoned").is_empty());
+    // The game is there: the server is joined.
+    ticks(&client.callbacks, 1..=2, true);
+    waits_for("the helper", || {
+        code(root).as_deref() == Some("ticket_expired")
+    });
+    client
+}
+
+#[test]
+fn the_server_is_joined_through_a_helper_that_ends_with_the_client() {
+    let name = "the_server_is_joined_through_a_helper_that_ends_with_the_client";
+    alone(name, &[], |root| {
+        let client = joining(root);
+        let mut programs = PROGRAMS.lock().expect("not poisoned");
+        let [(helper, flags)] = &mut programs[..] else {
+            panic!("{} programs", programs.len());
+        };
+        assert_eq!(*flags, PROGRAM_NETWORK);
+        assert_eq!(helper.try_wait().expect("a child"), None);
+        shut_down(&client.callbacks);
+        waits_for("the end of the helper", || {
+            helper.try_wait().expect("a child").is_some()
+        });
+        assert_eq!(said(LOG_ERROR), [""; 0]);
+        let status = status(root);
+        assert_eq!(status.phase, Phase::ShuttingDown);
+        assert_eq!(status.last_error.expect("why").code, "ticket_expired");
+    });
+}
+
+#[test]
+fn the_game_goes_on_when_the_helper_dies() {
+    alone("the_game_goes_on_when_the_helper_dies", &[], |root| {
+        let client = joining(root);
+        let mut programs = PROGRAMS.lock().expect("not poisoned");
+        programs[0].0.kill().expect("killed");
+        programs[0].0.wait().expect("gone");
+        waits_for("the news", || {
+            code(root).as_deref() == Some("not-connected")
+        });
+        let status = status(root);
+        assert_eq!(status.server_state, ServerState::Refused);
+        let why = status.last_error.expect("why").message;
+        assert!(why.contains("network helper"), "{why}");
+        ticks(&client.callbacks, 3..=100, true);
+        let errors = said(LOG_ERROR);
+        let [line] = &errors[..] else {
+            panic!("{errors:?}");
+        };
+        assert!(line.starts_with("SixM leaves the server:"), "{line}");
+        shut_down(&client.callbacks);
+        assert_eq!(code(root).as_deref(), Some("not-connected"));
+    });
+}
+
+#[test]
+fn a_helper_that_cannot_be_started_is_said() {
+    alone("a_helper_that_cannot_be_started_is_said", &[], |root| {
+        game(root, true);
+        launch(OLD_TICKET);
+        let client = load(root, ABI_VERSION);
+        assert!(client.accepted, "{:?}", said(LOG_ERROR));
+        ticks(&client.callbacks, 1..=2, true);
+        waits_for("the news", || {
+            code(root).as_deref() == Some("not-connected")
+        });
+        ticks(&client.callbacks, 3..=100, true);
+        let errors = said(LOG_ERROR);
+        let [line] = &errors[..] else {
+            panic!("{errors:?}");
+        };
+        assert!(line.contains(HELPER), "{line}");
+        shut_down(&client.callbacks);
+    });
+}
+
+#[test]
+fn a_launch_that_is_too_old_is_named() {
+    alone("a_launch_that_is_too_old_is_named", &[], |root| {
+        game(root, true);
+        let request = launch(Duration::from_secs(150));
+        let client = load(root, ABI_VERSION);
+        // The game is played without a server.
+        assert!(client.accepted, "{:?}", said(LOG_ERROR));
+        ticks(&client.callbacks, 1..=10, true);
+        shut_down(&client.callbacks);
+        status(root)
+            .check_launch(request.nonce)
+            .expect("this launch");
+        assert_eq!(code(root).as_deref(), Some("launch-too-old"));
+        assert!(PROGRAMS.lock().expect("not poisoned").is_empty());
+    });
+}
+
+/// Whether no program runs as `pid`. One that ended and that nobody has waited for yet is gone too.
+fn is_gone(pid: &str) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+    stat.map_or(true, |it| {
+        it.rsplit_once(") ")
+            .is_some_and(|(_, rest)| rest.starts_with('Z'))
+    })
+}
+
+#[test]
+fn the_helper_ends_when_the_game_is_killed() {
+    const NAME: &str = "the_helper_ends_when_the_game_is_killed";
+    if std::env::var(SCENARIO).is_ok_and(|it| it == NAME) {
+        let folder = PathBuf::from(std::env::var_os("XDG_STATE_HOME").expect("set"));
+        let _client = joining(&folder.join("sixm"));
+        let pid = PROGRAMS.lock().expect("not poisoned")[0].0.id();
+        std::fs::write(folder.join("helper.tmp"), pid.to_string()).expect("written");
+        std::fs::rename(folder.join("helper.tmp"), folder.join("helper")).expect("renamed");
+        // Until the other test kills this game.
+        sleep(Duration::from_secs(60));
+        return;
+    }
+    let folder = std::env::temp_dir().join(format!("sixm-pengvin-{NAME}-{}", std::process::id()));
+    let mut game = scenario(NAME, &folder, &[]).spawn().expect("a game");
+    let file = folder.join("helper");
+    waits_for("the helper", || {
+        let ended = game.try_wait().expect("a child");
+        assert!(ended.is_none(), "the game ended by itself: {ended:?}");
+        file.is_file()
+    });
+    let pid = std::fs::read_to_string(file).expect("the pid");
+    assert!(!is_gone(&pid));
+    game.kill().expect("killed");
+    game.wait().expect("gone");
+    waits_for("the end of the helper", || is_gone(&pid));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn the_manifest_names_the_library() {
     let manifest = include_str!("../mod.toml");
-    assert!(
-        manifest.contains(&format!("library = \"{LIBRARY}\"")),
-        "{manifest}"
-    );
+    let version = env!("CARGO_PKG_VERSION");
+    for line in [
+        format!("library = \"{LIBRARY}\""),
+        format!("version = \"{version}\""),
+        "abi = \"1.4\"".to_owned(),
+        "network = true".to_owned(),
+    ] {
+        assert!(manifest.lines().any(|it| it == line), "{line}: {manifest}");
+    }
 }

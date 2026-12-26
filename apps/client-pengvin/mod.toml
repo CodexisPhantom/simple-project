@@ -1,4 +1,7 @@
 name = "SixM"
 version = "0.1.0"
 library = "libsixm_client_pengvin.so"
+# Programs of ABI 1.4: the mod starts its network helper with the network, which the game has not.
+abi = "1.4"
+network = true
 enabled = true

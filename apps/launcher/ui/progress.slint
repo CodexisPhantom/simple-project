@@ -69,6 +69,8 @@ component Stop inherits Rectangle {
 export component Progress inherits Arriving {
     in property <Trip> trip;
     in property <string> layer;
+    // SixM copies no saves of this layer.
+    in property <bool> keeps-no-copies;
     // Since the button.
     in property <int> seconds;
     callback cancel();
@@ -142,6 +144,11 @@ export component Progress inherits Arriving {
                         is-last: at == 4;
                         done: root.trip.file != "" ? root.trip.done : 0;
                     }
+                }
+                if root.keeps-no-copies && root.trip.leg != Leg.arrived: Quiet {
+                    text: @tr("Your saves are not copied: SixM does not know where this layer keeps them.");
+                    color: Theme.amber;
+                    wrap: word-wrap;
                 }
                 HorizontalLayout {
                     spacing: 24px;
