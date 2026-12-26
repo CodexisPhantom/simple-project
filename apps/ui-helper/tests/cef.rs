@@ -3,6 +3,9 @@
 //! `cargo xtask cef-bundle` made, and is skipped without it, except on CI.
 #![cfg(windows)]
 
+#[path = "../../../crates/adapters/ui-cef/tests/d3d/mod.rs"]
+mod d3d;
+
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::net::{TcpListener, UdpSocket};
@@ -458,6 +461,12 @@ field.addEventListener('keydown', event => {
 addEventListener('resize', () => say('resized', { w: innerWidth, h: innerHeight, s: devicePixelRatio }));
 "#;
 
+/// A red page that turns blue at the first message.
+const PAINT: &str = r#"'use strict';
+document.body.style.background = 'rgb(255, 0, 0)';
+addEventListener('message', () => (document.body.style.background = 'rgb(0, 0, 255)'));
+"#;
+
 /// The files of the resources.
 #[derive(Default)]
 struct Packages {
@@ -479,6 +488,7 @@ impl Files for Packages {
                 "window.name = 'p1'; fetch('/__callback/named', { method: 'POST', body: '1' });"
             }
             ("form", "app.js") => FORM,
+            ("paint", "app.js") => PAINT,
             // Says so each time it is loaded.
             ("menu", "app.js") => "fetch('/__callback/here', { method: 'POST', body: '1' });",
             (_, "data.json") => "{}",
@@ -795,6 +805,66 @@ fn takes_input_of_the_focused_page(data: &Path) {
     backend.shutdown().unwrap();
 }
 
+/// What the browser paints reaches a texture that the game's side can open, or the helper says that
+/// it paints on the CPU. Which of the two a runner does, the log says.
+fn paints_into_a_shared_texture(data: &Path) {
+    let launcher = BundleLauncher::new(data.to_owned());
+    let clock = Arc::new(VirtualClock::new(0, 0));
+    let files = Arc::new(Packages::default());
+    let mut backend = CefBackend::new(Arc::new(launcher), files, || Some(0), clock);
+    backend.start(&UiConfig::default(), None).unwrap();
+    next(&mut backend);
+    let page = PageId::new(1);
+    backend.create_page(page, &page_of("paint", &[])).unwrap();
+    wait_for("the page", || {
+        let mut events = Vec::new();
+        backend.drain_events(&mut events).unwrap();
+        events.contains(&UiEvent::PageLoaded { page }).then_some(())
+    });
+    let full = CssRect::new(0.0, 0.0, 1280.0, 720.0);
+    backend.set_visible(page, true, full, 0).unwrap();
+
+    // The same adapter as the helper takes for 0.
+    let gpu = d3d::Gpu::new(0);
+    let mut out = io::stderr();
+    // Looks at each picture until the middle one has this colour. `false`: painted on the CPU.
+    let mut until = |backend: &mut CefBackend, what: &str, is_it: fn([u8; 4]) -> bool| {
+        wait_for(what, || {
+            let mut events = Vec::new();
+            backend.drain_events(&mut events).unwrap();
+            for event in events {
+                match event {
+                    UiEvent::Painted { paint, .. } => {
+                        let (width, height, pixel) = gpu.look(paint.handle);
+                        let number = paint.number;
+                        writeln!(out, "paint {number}: {width}x{height}, BGRA {pixel:?}").unwrap();
+                        backend.release_texture(paint.texture).unwrap();
+                        assert_eq!((width, height), (1280, 720));
+                        if is_it(pixel) {
+                            return Some(true);
+                        }
+                    }
+                    UiEvent::CpuPaintDropped { .. } => {
+                        writeln!(out, "the browser paints on the CPU here").unwrap();
+                        return Some(false);
+                    }
+                    _ => {}
+                }
+            }
+            None
+        })
+    };
+    if until(&mut backend, "a red picture", |[b, _, r, _]| {
+        r > 200 && b < 50
+    }) {
+        backend.send_message(page, b"{}").unwrap();
+        until(&mut backend, "a blue picture", |[b, _, r, _]| {
+            b > 200 && r < 50
+        });
+    }
+    backend.shutdown().unwrap();
+}
+
 /// Asked to run without a sandbox, the helper says why and ends.
 fn refuses_without_the_sandbox(program: &Path) {
     let (from_helper, their_out) = io::pipe().unwrap();
@@ -862,23 +932,40 @@ fn the_helper_runs_in_the_sandbox_or_not_at_all() {
     install(&zip, &data.0);
     let found = check_install(&data.0).unwrap();
     let (data, program) = (&data.0, &found.helper_path);
-    let parts: [(&str, &dyn Fn()); 6] = [
+    let parts: [(&str, &dyn Fn()); 7] = [
         ("sandbox", &|| runs_in_the_sandbox(data, program)),
         ("pages", &|| serves_the_pages_of_resources(data)),
         ("network", &|| reaches_no_network(data)),
         ("storage", &|| keeps_nothing_after_the_helper(data, program)),
         ("input", &|| takes_input_of_the_focused_page(data)),
+        ("paint", &|| paints_into_a_shared_texture(data)),
         ("no sandbox", &|| refuses_without_the_sandbox(program)),
     ];
+    // Past the capture of `cargo test`: a passed run says on what it ran, too.
+    let mut out = io::stderr();
+    for adapter in d3d::adapters() {
+        writeln!(out, "adapter: {adapter}").unwrap();
+    }
+    let log = data.join("logs").join("cef.log");
     // Each part runs whatever became of the others: a run on CI should say all it can.
     let mut failed = Vec::new();
     for (name, part) in parts {
         println!("=== {name}");
+        let _ = fs::remove_file(&log);
         let ran = catch_unwind(AssertUnwindSafe(|| {
             let _logs = Logs(data.clone());
             part();
         }));
         let ended = catch_unwind(|| gone(program));
+        let said = fs::read_to_string(&log).unwrap_or_default();
+        let count = |what: &str| said.lines().filter(|it| it.contains(what)).count();
+        let ends = count("GPU process exited unexpectedly");
+        let images = count("Could not find SharedImageBackingFactory");
+        writeln!(
+            out,
+            "{name}: GPU process ends {ends}, images not made {images}"
+        )
+        .unwrap();
         if ran.and(ended).is_err() {
             failed.push(name);
         }

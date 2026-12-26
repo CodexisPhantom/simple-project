@@ -128,12 +128,18 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
                 width,
                 height,
                 z,
-            } => view::show(page, visible, x, y, width, height, z),
+            } => {
+                view::show(page, visible, x, y, width, height, z);
+                view::changed();
+            }
             ToHelper::Resize {
                 width,
                 height,
                 scale,
-            } => view::resize(width, height, scale),
+            } => {
+                view::resize(width, height, scale);
+                view::changed();
+            }
             ToHelper::FrameRate { fps } => {
                 browser::MAX_FPS.store(fps, std::sync::atomic::Ordering::Relaxed);
                 view::frame_rate(fps);
@@ -147,8 +153,9 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
                 found,
                 more,
             } => requests::file_arrived(request, found, more, &body),
-            // What a texture is for comes with the painting (M7-003).
-            ToHelper::Start { .. } | ToHelper::Release { .. } => {}
+            ToHelper::Release { texture } => view::released(texture),
+            // Only the first message.
+            ToHelper::Start { .. } => {}
         }
     }
 }

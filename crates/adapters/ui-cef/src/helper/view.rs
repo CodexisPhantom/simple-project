@@ -3,12 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::ffi::c_int;
+use std::os::windows::io::RawHandle;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use cef_dll_sys::{
     cef_browser_host_t, cef_key_event_t, cef_key_event_type_t, cef_mouse_button_type_t,
-    cef_mouse_event_t, cef_process_id_t, cef_rect_t,
+    cef_mouse_event_t, cef_paint_element_type_t, cef_process_id_t, cef_rect_t,
 };
 use sixm_telemetry::{Clock as _, SystemClock};
 use sixm_ui::{MouseButton, Point, UiInput};
@@ -17,9 +18,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-use super::browser::release;
-use super::{api, requests, sys};
+use super::browser::{ADAPTER, release};
+use super::{api, requests, say, sys};
 use crate::input::{ALT, CAPS_LOCK, CONTROL, Event, SHIFT, Translator};
+use crate::paint::Painter;
+use crate::wire::FromHelper;
 
 /// The size of the view in CSS pixels and the pixels per CSS pixel. Until the client says, a
 /// usual screen.
@@ -42,6 +45,11 @@ static FRAMES: Mutex<BTreeMap<u32, String>> = Mutex::new(BTreeMap::new());
 /// The page that has the focus. 0: none.
 static FOCUSED: AtomicU32 = AtomicU32::new(0);
 static INPUT: Mutex<Option<Translator>> = Mutex::new(None);
+static PAINTER: Mutex<Option<Painter>> = Mutex::new(None);
+/// How often the client has changed what is seen: `Show` and `Resize`.
+static CHANGES: AtomicU32 = AtomicU32::new(0);
+/// How many of those the host page has drawn.
+static SETTLED: AtomicU32 = AtomicU32::new(0);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -125,6 +133,62 @@ pub(super) fn show(page: u32, visible: bool, x: f32, y: f32, width: f32, height:
     requests::run(&format!(
         "sixm.show({page}, {visible}, {x}, {y}, {width}, {height}, {z})"
     ));
+}
+
+/// What is seen has changed. The host page says when it has drawn it: a paint that was under way
+/// before then is of what is gone.
+pub(super) fn changed() {
+    let count = CHANGES.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    requests::run(&format!("sixm.settled({count})"));
+}
+
+/// The host page has drawn the first `count` changes. It is painted again, so that the client gets a
+/// picture that it takes also when nothing moves.
+pub(super) fn settled(count: u32) {
+    // A page can name its script like the host's and say this itself. So it never goes back and
+    // never passes what the client did.
+    SETTLED.fetch_max(
+        count.min(CHANGES.load(Ordering::Relaxed)),
+        Ordering::Relaxed,
+    );
+    repaint();
+}
+
+fn repaint() {
+    with_host(|host, it| {
+        if let Some(invalidate) = it.invalidate {
+            // SAFETY: the function of that host.
+            unsafe { invalidate(host, cef_paint_element_type_t::PET_VIEW) };
+        }
+    });
+}
+
+/// The browser painted the view into the texture behind `source`, which lives until this returns.
+pub(super) fn painted(source: RawHandle) {
+    let after = SETTLED.load(Ordering::Relaxed);
+    let mut said = Vec::new();
+    let copied = {
+        let mut painter = lock(&PAINTER);
+        let made = match painter.take() {
+            Some(it) => Ok(it),
+            None => Painter::new(ADAPTER.get().copied().unwrap_or(0)),
+        };
+        made.and_then(|it| painter.insert(it).paint(source, after, &mut said))
+    };
+    said.iter().for_each(say);
+    if let Err(text) = copied {
+        say(&FromHelper::Log { text });
+    }
+}
+
+/// The client gave back a texture.
+pub(super) fn released(texture: u64) {
+    let is_due = lock(&PAINTER)
+        .as_mut()
+        .is_some_and(|it| it.release(texture));
+    if is_due {
+        repaint();
+    }
 }
 
 /// The page has loaded into the frame with this identifier.
