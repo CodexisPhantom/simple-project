@@ -18,10 +18,11 @@ const OUTPUT: &str = "THIRD_PARTY_LICENSES.txt";
 const LINUX: &str = "x86_64-unknown-linux-gnu";
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
 /// What we give to others, and the systems it is for.
-const PROGRAMS: [(&str, &[&str]); 5] = [
+const PROGRAMS: [(&str, &[&str]); 6] = [
     ("sixm-server", &[LINUX, WINDOWS]),
     ("sixm-client", &[WINDOWS]),
     ("sixm-client-pengvin", &[LINUX]),
+    ("sixm-net-helper", &[LINUX]),
     ("sixm-launcher", &[LINUX, WINDOWS]),
     ("sixm-central", &[LINUX]),
 ];
