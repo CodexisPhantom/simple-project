@@ -12,14 +12,10 @@ use cef_dll_sys::{
 };
 use sixm_telemetry::{Clock as _, SystemClock};
 use sixm_ui::{MouseButton, Point, UiInput};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, ToUnicodeEx,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::browser::release;
-use super::{api, requests, sys};
-use crate::input::{ALT, CAPS_LOCK, CONTROL, Event, SHIFT, Translator};
+use super::{api, os, requests, sys};
+use crate::input::{ALT, CONTROL, Event, Translator};
 
 /// The size of the view in CSS pixels and the pixels per CSS pixel. Until the client says, a
 /// usual screen.
@@ -235,12 +231,6 @@ fn keys(
     let Some(send) = it.send_key_event else {
         return;
     };
-    // SAFETY: takes numbers.
-    let scan = unsafe { MapVirtualKeyW(u32::from(code), MAPVK_VK_TO_VSC_EX) };
-    // The `lParam` of the message Windows would have sent.
-    let extended = u32::from(scan & 0xff00 != 0) << 24;
-    let released = if down { 0 } else { 0xc000_0000 };
-    let native = 1 | ((scan & 0xff) << 16) | extended | released;
     // Alt alone, not Alt Gr.
     let is_system_key = c_int::from(modifiers & ALT != 0 && modifiers & CONTROL == 0);
     // SAFETY: zero is a valid value of every field.
@@ -253,14 +243,14 @@ fn keys(
     };
     event.modifiers = modifiers;
     event.windows_key_code = c_int::from(code);
-    event.native_key_code = native as c_int;
+    event.native_key_code = os::native_key(code, down);
     event.is_system_key = is_system_key;
     // SAFETY: the function of that host, with an event that lives until it returns.
     unsafe { send(host, &event) };
     if !down {
         return;
     }
-    for unit in typed(code, scan, modifiers) {
+    for unit in os::typed(code, modifiers) {
         event.type_ = cef_key_event_type_t::CEF_KEY_EVENT_CHAR;
         event.windows_key_code = c_int::from(unit);
         event.character = unit;
@@ -268,44 +258,6 @@ fn keys(
         // SAFETY: as above.
         unsafe { send(host, &event) };
     }
-}
-
-/// What the key types with what is held, in the layout of the window in front: the game's.
-fn typed(code: u16, scan: u32, modifiers: u32) -> Vec<u16> {
-    let mut state = [0u8; 256];
-    let held: [(u32, usize, u8); 4] = [
-        (SHIFT, 0x10, 0x80),
-        (CONTROL, 0x11, 0x80),
-        (ALT, 0x12, 0x80),
-        (CAPS_LOCK, 0x14, 0x01),
-    ];
-    for (flag, key, value) in held {
-        if modifiers & flag != 0 {
-            state[key] = value;
-        }
-    }
-    let mut text = [0u16; 8];
-    // SAFETY: the state has 256 bytes and the buffer the length that is given. A dead key stays in
-    // the state of this thread for the next one, as in any program.
-    let count = unsafe {
-        let layout = GetKeyboardLayout(GetWindowThreadProcessId(
-            GetForegroundWindow(),
-            std::ptr::null_mut(),
-        ));
-        ToUnicodeEx(
-            u32::from(code),
-            scan,
-            state.as_ptr(),
-            text.as_mut_ptr(),
-            text.len() as c_int,
-            0,
-            layout,
-        )
-    };
-    let count = usize::try_from(count).unwrap_or(0).min(text.len());
-    // Enter types too. The other controls are the browser's to handle from the key.
-    let types = |it: &u16| (*it >= 0x20 && *it != 0x7f) || *it == u16::from(b'\r');
-    text[..count].iter().copied().filter(types).collect()
 }
 
 /// Asks the frame of the focused page whether its renderer's main thread still takes messages.
