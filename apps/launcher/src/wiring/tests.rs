@@ -857,6 +857,12 @@ fn the_browser_comes_before_the_first_join_unless_there_are_no_pages() {
     assert_eq!(app.get_cef_version(), "133.0.0");
     assert!(saved(&folder).cef.installed);
 
+    // Turning back once it is there has nothing to do with pages.
+    app.set_trouble(Trouble::default());
+    app.set_is_travelling(true);
+    app.invoke_cancel_trip();
+    assert_eq!(app.get_trouble().problem, Problem::None);
+
     // It is whole: not fetched again.
     let requests = server.requests();
     assert_eq!(join(&app, &shell, "pages.example"), STARTED);

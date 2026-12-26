@@ -185,7 +185,6 @@ impl Shell {
                 can_cancel: true,
             }
         };
-        self.state().is_getting_pages = false;
         app.set_trip(trip);
         app.set_seconds(0);
         app.set_is_travelling(true);
@@ -296,7 +295,6 @@ impl Shell {
             move |shell, heard: Heard| {
                 let is_wanted = shell.is_wanted(&wanted);
                 if is_wanted {
-                    shell.state().is_getting_pages = heard.name.starts_with(PAGES);
                     let app = shell.app();
                     let mut trip = app.get_trip();
                     (trip.file, trip.done) = (heard.name.into(), heard.done);
@@ -761,8 +759,8 @@ impl Shell {
     pub(super) fn turn_back(&self) {
         self.end_journey();
         // Whoever does not want the browser bundle can still play, without the pages.
-        let was_getting_pages = std::mem::take(&mut self.state().is_getting_pages);
-        if was_getting_pages && self.app().get_is_travelling() {
+        let app = self.app();
+        if app.get_is_travelling() && app.get_trip().file.starts_with(PAGES) {
             return self.stop(Stop::Said(Problem::NoPages, String::new(), String::new()));
         }
         self.arrive_home();
