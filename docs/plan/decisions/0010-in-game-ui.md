@@ -35,6 +35,12 @@ Unknown until the game shows it: whether a layer lets the client start a program
 starts it. Not sandboxed: the helper's browser process runs with the player's rights. See
 [ui.md](../ui.md) §1 and §8.
 
+## Amendment: pages on Linux are painted on the CPU (#538)
+The helper also runs as a native program on Linux, with the sandbox of Chromium (user namespaces and
+seccomp) and no setuid program. It paints on the CPU, and the pictures go to the client through shared
+memory, not through shared textures: the overlay of PengVIn takes bytes, and the headless browser has no
+graphics card. Price: a copy of what changed in each picture. See [ui.md](../ui.md) §8.
+
 ## Alternatives rejected
 - CEF's browser process inside the game, with `no_sandbox`: a page that takes over its renderer then
   owns the computer.

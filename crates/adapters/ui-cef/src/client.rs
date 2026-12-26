@@ -324,13 +324,19 @@ impl CefBackend {
             }
             // The client goes on without pages, and the service says why, once.
             FromHelper::Failed { page: 0, detail }
-                if !helper.is_loaded && detail == wire::NO_SANDBOX =>
+                if !helper.is_loaded
+                    && [wire::NO_SANDBOX, wire::NO_USER_NAMESPACES].contains(&detail.as_str()) =>
             {
                 self.helper = None;
                 self.forget();
+                let reason = if detail == wire::NO_SANDBOX {
+                    PageFailure::SandboxNotEnforced
+                } else {
+                    PageFailure::UserNamespacesForbidden
+                };
                 events.push(UiEvent::PageFailed {
                     page: PageId::HOST,
-                    reason: PageFailure::SandboxNotEnforced,
+                    reason,
                 });
             }
             FromHelper::Failed { page: 0, detail } => {

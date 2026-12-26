@@ -1,50 +1,67 @@
 //! What `sixm-ui-helper` does: be CEF's browser process for the client, or one of the processes that
 //! CEF starts from the same program (ui.md §1 and §8).
 //!
-//! The browser process runs only with the sandbox that CEF's `bootstrap.exe` set up. It talks to the
-//! client over the two pipes whose handles the command line names.
+//! The browser process runs only with Chromium's sandbox: on Windows the one that CEF's
+//! `bootstrap.exe` set up, on Linux the one Chromium builds from user namespaces and seccomp. It talks
+//! to the client over two pipes whose handles the command line names, or over the socket that is its
+//! input.
 
 mod browser;
+#[cfg(target_os = "linux")]
+#[path = "helper/linux.rs"]
+mod os;
+#[cfg(windows)]
+#[path = "helper/windows.rs"]
+mod os;
 mod requests;
 mod sys;
 mod view;
 
 use std::ffi::{c_int, c_void};
-use std::fs::File;
 use std::io;
-use std::os::windows::ffi::OsStrExt as _;
-use std::os::windows::io::{FromRawHandle as _, RawHandle};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use cef_dll_sys::{cef_log_severity_t, cef_settings_t};
-use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
-use crate::wire::{self, FromHelper, NO_SANDBOX, PROTOCOL, ToHelper};
-use crate::{paint, sandbox};
+use crate::wire::{self, FromHelper, PROTOCOL, ToHelper};
 use sys::Api;
 
-/// The arguments that name the pipes, each followed by the number of a handle.
-pub(crate) const IN_ARGUMENT: &str = "--sixm-in=";
-pub(crate) const OUT_ARGUMENT: &str = "--sixm-out=";
+#[cfg(windows)]
+pub(crate) use os::{IN_ARGUMENT, OUT_ARGUMENT};
 
 static API: OnceLock<Api> = OnceLock::new();
-static TO_GAME: OnceLock<Mutex<File>> = OnceLock::new();
+static TO_GAME: OnceLock<Mutex<os::ToGame>> = OnceLock::new();
 
 /// The whole program. Returns its exit code.
 ///
 /// # Safety
 /// `sandbox_info` is what CEF's bootstrap program passed to the entry point of this library, or null.
+#[cfg(windows)]
 pub unsafe fn run(sandbox_info: *mut c_void) -> c_int {
+    start(sandbox_info)
+}
+
+/// The whole program. Returns its exit code.
+///
+/// # Safety
+/// `argc` and `argv` are those of `main`.
+#[cfg(target_os = "linux")]
+pub unsafe fn run(argc: c_int, argv: *mut *mut std::ffi::c_char) -> c_int {
+    os::keep_arguments(argc, argv);
+    start(std::ptr::null_mut())
+}
+
+/// Be what CEF asks of this process: one of its own, or the browser process.
+fn start(sandbox_info: *mut c_void) -> c_int {
     let Ok(program) = std::env::current_exe() else {
         return 1;
     };
-    let Ok(api) = Api::load(&program.with_file_name("libcef.dll")) else {
+    let Ok(api) = Api::load(&program.with_file_name(os::LIBRARY)) else {
         return 1;
     };
     let api = *API.get_or_init(|| api);
-    let args = sys::main_args();
+    let args = os::main_args();
     // SAFETY: CEF reads the command line of this process itself. It returns when a process that it
     // started is done, and at once with -1 in the browser process.
     let code = unsafe { (api.execute_process)(&args, browser::app(), sandbox_info) };
@@ -52,15 +69,15 @@ pub unsafe fn run(sandbox_info: *mut c_void) -> c_int {
         return code;
     }
     match converse(&program, sandbox_info) {
-        Ok(code) => end(code),
-        Err(_) => end(2),
+        Ok(code) => os::end(code),
+        Err(_) => os::end(2),
     }
 }
 
 /// The browser process: start CEF when the client says how, then do what it says until it is gone.
 fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
-    let mut from_game = pipe(IN_ARGUMENT)?;
-    let _ = TO_GAME.set(Mutex::new(pipe(OUT_ARGUMENT)?));
+    let (mut from_game, to_game) = os::channel()?;
+    let _ = TO_GAME.set(Mutex::new(to_game));
     let (start, _) = wire::read::<ToHelper>(&mut from_game)?;
     let ToHelper::Start {
         protocol,
@@ -80,19 +97,15 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
         Ok(3)
     };
     // No sandbox, no pages: there is no switch for it (ui.md §8).
-    if sandbox_info.is_null() || std::env::args_os().any(|it| it == "--no-sandbox") {
+    if !os::is_set_up(sandbox_info) || std::env::args_os().any(|it| it == "--no-sandbox") {
         return refuse("the sandbox of the browser cannot be set up".to_owned());
     }
     // Set up is not enforced, so it is tried (ui.md §8).
     let cache = data_folder(program).map(|data| data.join("cache"));
-    let is_enforced = cache.is_some_and(|cache| {
-        let _ = std::fs::create_dir_all(&cache);
-        sandbox::check(&cache)
-    });
-    if !is_enforced {
+    if let Err(why) = os::check_sandbox(cache.as_deref()) {
         say(&FromHelper::Failed {
             page: 0,
-            detail: NO_SANDBOX.to_owned(),
+            detail: why.to_owned(),
         });
         // Gone at once, the client could see the broken pipe before it reads why.
         while wire::read::<ToHelper>(&mut from_game).is_ok() {}
@@ -102,15 +115,7 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
     if adapter != 0 {
         let _ = browser::ADAPTER.set(adapter);
     }
-    // On a software adapter Chromium makes no shared picture, and ends its GPU process until it
-    // gives up on the whole browser (ui.md §3). Without them it paints on the CPU.
-    if paint::is_software(adapter).unwrap_or(false) {
-        browser::SHARES_TEXTURES.store(false, std::sync::atomic::Ordering::Relaxed);
-        let text = "the adapter draws on the CPU: the pages run, and nothing of them is shown";
-        say(&FromHelper::Log {
-            text: text.to_owned(),
-        });
-    }
+    os::use_adapter(adapter);
     if let Err(code) = initialize(program, log_severity, sandbox_info) {
         return refuse(format!("cef_initialize failed with code {code}"));
     }
@@ -162,26 +167,11 @@ fn converse(program: &Path, sandbox_info: *mut c_void) -> io::Result<u32> {
                 found,
                 more,
             } => requests::file_arrived(request, found, more, &body),
-            ToHelper::Release { texture } => view::released(texture),
+            ToHelper::Release { texture } => os::released(texture),
             // Only the first message.
             ToHelper::Start { .. } => {}
         }
     }
-}
-
-/// The pipe whose handle follows `argument` on the command line.
-fn pipe(argument: &str) -> io::Result<File> {
-    let handle = std::env::args_os()
-        .filter_map(|it| it.into_string().ok())
-        .find_map(|it| it.strip_prefix(argument)?.parse::<isize>().ok())
-        .filter(|it| *it > 0)
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    // No process of CEF gets it. SAFETY: a call on a number, which fails when it is no handle.
-    if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the client passed this handle for us alone, and it is taken once.
-    Ok(unsafe { File::from_raw_handle(handle as RawHandle) })
 }
 
 /// `%LOCALAPPDATA%\SixM`: the program lies in `cef\<version>\` of it.
@@ -197,11 +187,10 @@ fn initialize(program: &Path, severity: u8, sandbox_info: *mut c_void) -> Result
     let logs = data.join("logs");
     // CEF makes its cache folder, and no other.
     let _ = std::fs::create_dir_all(&logs);
-    let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().collect() };
-    let mut resources = wide(&bundle.join("resources"));
-    let mut locales = wide(&bundle.join("locales"));
-    let mut root = wide(&data.join("cache").join("cef").join(version));
-    let mut log = wide(&logs.join("cef.log"));
+    let mut resources = os::wide(&bundle.join("resources"));
+    let mut locales = os::wide(&bundle.join("locales"));
+    let mut root = os::wide(&data.join("cache").join("cef").join(version));
+    let mut log = os::wide(&logs.join("cef.log"));
 
     // SAFETY: zero is a valid value of every field: numbers, empty strings and the defaults of the
     // enumerations. No remote debugging port and no other program for CEF's processes, among others.
@@ -228,7 +217,7 @@ fn initialize(program: &Path, severity: u8, sandbox_info: *mut c_void) -> Result
     if severity <= 2 {
         requests::trace_into(&logs.join("requests.log"));
     }
-    let args = sys::main_args();
+    let args = os::main_args();
     // SAFETY: the structures have their size, the strings live until the call returns, the
     // application lives as long as the process and `sandbox_info` is CEF's own.
     let started = unsafe { (api().initialize)(&args, &settings, browser::app(), sandbox_info) };
@@ -253,18 +242,7 @@ fn say_with(message: &FromHelper, body: &[u8]) {
     if let Some(to_game) = TO_GAME.get() {
         let mut to_game = to_game.lock().unwrap_or_else(PoisonError::into_inner);
         if wire::write(&mut *to_game, message, body).is_err() {
-            end(0);
+            os::end(0);
         }
     }
-}
-
-/// Ends this process, and CEF's processes with it.
-///
-/// shortcut: without `CefShutdown`, so what a page stored in its last moments may be lost. Close the
-/// browser and shut down when pages keep something that matters.
-fn end(code: u32) -> ! {
-    // SAFETY: ends this process. No code of it runs afterwards, so CEF's threads cannot trip over
-    // what an orderly exit would take from under them.
-    unsafe { TerminateProcess(GetCurrentProcess(), code) };
-    std::process::abort()
 }

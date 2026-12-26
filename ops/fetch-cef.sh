@@ -6,8 +6,13 @@
 set -euo pipefail
 toml=$(dirname "$0")/../data/cef.toml
 folder=$1
-[ -f "$folder/Release/libcef.dll" ] && exit 0
-value() { sed -n "s/^$1 = \"\(.*\)\"$/\1/p" "$toml"; }
+# The one for Linux on Linux, else the one for Windows.
+case $(uname -s) in
+  Linux) table=linux-x64 library=libcef.so ;;
+  *) table=windows-x64 library=libcef.dll ;;
+esac
+[ -f "$folder/Release/$library" ] && exit 0
+value() { sed -n "/^\[$table\]/,/^size/s/^$1 = \"\(.*\)\"$/\1/p" "$toml"; }
 mkdir -p "$folder"
 archive=$folder.tar.bz2
 curl --fail --silent --show-error --location --max-time 600 --output "$archive" "$(value url)"
