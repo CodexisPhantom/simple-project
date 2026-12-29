@@ -72,7 +72,9 @@ impl TickClock {
     pub fn heard(&mut self, tick: Tick, now_us: i64) -> u32 {
         let ticks = i64::from(tick.0.wrapping_sub(self.origin.0).cast_signed());
         let offset = ticks * self.tick_us - now_us;
-        let forgotten = (now_us - self.measured_us) * FORGET_US_PER_S / 1_000_000;
+        // What waited for a game that loaded arrived before the clock started: nothing to forget.
+        let passed_us = (now_us - self.measured_us).max(0);
+        let forgotten = passed_us * FORGET_US_PER_S / 1_000_000;
         self.offset_us = offset.max(self.offset_us - forgotten);
         // Many arrivals in a row would each forget less than 1 µs, and so nothing in all.
         if forgotten > 0 {
@@ -179,6 +181,20 @@ mod tests {
                 last = next;
             }
         }
+    }
+
+    #[test]
+    fn what_waited_for_a_game_that_loaded_does_not_put_it_ahead() {
+        const LOADING_S: i64 = 120;
+        let now = LOADING_S * 1_000_000;
+        // The first frame comes long after `Welcome`, and reads what arrived since then.
+        let mut clock = TickClock::new(30, Tick(0), now);
+        for second in 0..=LOADING_S {
+            clock.heard(Tick(second as u32 * 30), second * 1_000_000);
+        }
+        let next = clock.next(now).expect("the first");
+        let ahead = i64::from(next.0) - LOADING_S * 30;
+        assert!((-1..=1).contains(&ahead), "{ahead} ticks ahead");
     }
 
     #[test]
